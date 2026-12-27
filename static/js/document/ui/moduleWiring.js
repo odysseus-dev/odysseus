@@ -4,7 +4,7 @@ import { addDocToTabs } from '../application/documentSession.js';
 
 import { API_BASE, _closingDocs, _lastSessionId, activeDocId, docs, isOpen } from '../application/documentState.js';
 
-import { _markDocumentDirty, saveDocument } from '../application/persistence.js';
+import { _markDocumentDirty, runSerializedWrite, saveDocument } from '../application/persistence.js';
 
 import { _escHtml, _isDocxLang, _isRenderLang, _isRichTextLang } from '../domain/documentKinds.js';
 
@@ -117,7 +117,15 @@ export function _wireSuggestions() {
     initSuggestions({
       getActiveDocId: () => activeDocId,
       getDocs: () => docs,
-      saveDocument,
+      runSerializedWrite,
+      async saveReview(docId, content, reviewed_revision) {
+        const response = await fetch(`${API_BASE}/api/document/${encodeURIComponent(docId)}`, {
+          method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({content, reviewed_revision, force_version: true, summary: 'Accepted suggestions'}),
+        });
+        if (!response.ok) throw new Error('Review save refused');
+        return response.json();
+      },
       showError: (msg) => uiModule?.showError?.(msg),
       uiModule,
       isOpen: () => isOpen,

@@ -5,9 +5,12 @@ Auto-compacts conversation history when approaching context window limits.
 Summarizes older messages via the same LLM, preserving key context.
 """
 
+import hashlib
 import json
+import copy
 import logging
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any, Dict, List, Optional
 
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
@@ -18,6 +21,10 @@ from src.settings import get_setting
 from core.models import ChatMessage
 
 logger = logging.getLogger(__name__)
+
+
+class ContextCompactionBlocked(ValueError):
+    """A deterministic projection cannot be submitted safely."""
 
 
 def _content_as_text(content: Any) -> str:
@@ -230,30 +237,80 @@ def normalize_compaction_summary(summary: str) -> str:
     return text.lstrip()
 
 
-def _sanitize_tool_messages(msgs: List[Dict]) -> List[Dict]:
-    """Normalize tool-call message ordering so strict providers accept the transcript.
+def _adjust_split_point_for_tool_groups(msgs: List[Dict], split_point: int) -> int:
+    """Adjust split_point so it does not divide an atomic tool-call group.
 
-    OpenAI's API requires every `role:"tool"` message to immediately
-    follow an assistant message that carries `tool_calls` (or another
-    tool message in the same batch). Gemini and some other providers
-    additionally require a function call turn to come immediately after
-    a user turn or a function response turn. Trimming the history can
-    break either rule, which triggers errors such as "messages with role
-    'tool' must be a response to a preceding message with 'tool_calls'"
-    and "Please ensure that function call turn comes immediately after
-    a user turn or after a function response turn."
-
-    The transcript is normalized against its own effective output: each
-    pass repairs the violations it can see and the passes repeat until
-    the result is stable, so the returned transcript itself satisfies
-    the ordering contract and sanitizing it again is a no-op. A
-    completed call/result batch whose predecessor is an adjacent
-    assistant text turn keeps its calls by merging that text into the
-    call message instead of dropping executed-tool evidence; a batch
-    that cannot get a user/tool predecessor (e.g. a transcript that
-    starts mid-history) is the only one dropped.
+    An assistant tool_calls message and its corresponding role: tool results
+    form one protocol group. Moving the split point before the group preserves
+    the entire group in the recent slice.
     """
-    work = list(msgs)
+    if split_point <= 0 or split_point >= len(msgs):
+        return split_point
+    i = 0
+    while i < len(msgs):
+        m = msgs[i]
+        if isinstance(m, Mapping) and m.get("role") == "assistant" and m.get("tool_calls"):
+            start = i
+            j = i + 1
+            while j < len(msgs) and isinstance(msgs[j], Mapping) and msgs[j].get("role") == "tool":
+                j += 1
+            end = j
+            if start < split_point < end:
+                return start if start > 0 else end
+            i = end
+        else:
+            i += 1
+    return split_point
+
+
+def _sanitize_one_tool_call(call: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(call, Mapping):
+        return None
+    cid = call.get("id")
+    if not cid or not isinstance(cid, (str, int)):
+        return None
+    cid_str = str(cid).strip()
+    if not cid_str:
+        return None
+    fn = call.get("function")
+    if not isinstance(fn, Mapping):
+        return None
+    name = fn.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    args = fn.get("arguments")
+    if args is None:
+        args_str = "{}"
+    elif isinstance(args, str):
+        args_str = args
+    elif isinstance(args, (dict, list)):
+        try:
+            args_str = json.dumps(args)
+        except Exception:
+            args_str = str(args)
+    else:
+        args_str = str(args)
+    return {
+        "id": cid_str,
+        "type": str(call.get("type") or "function"),
+        "function": {
+            "name": name.strip(),
+            "arguments": args_str,
+        },
+    }
+
+
+def _sanitize_tool_messages(msgs: List[Dict]) -> List[Dict]:
+    """Normalize tool-call ordering and atomic call/result groups.
+
+    Combines strict provider predecessor ordering (Gemini/OpenAI require a
+    ``user`` or ``tool`` predecessor for ``assistant`` ``tool_calls`` turns)
+    with atomic tool-group validation (matching ``tool_call_id`` pairs, no
+    duplicate/orphan results, no reused call IDs, safe handling of malformed
+    entries, and preservation of multimodal content when calls are stripped).
+    Iterates to a fixed point so sanitizing the output is a no-op.
+    """
+    work = [dict(m) for m in msgs if isinstance(m, Mapping)]
     for _ in range(2 * len(work) + 2):
         normalized = _normalize_tool_messages_once(work)
         if normalized == work:
@@ -263,12 +320,7 @@ def _sanitize_tool_messages(msgs: List[Dict]) -> List[Dict]:
 
 
 def _normalize_tool_messages_once(msgs: List[Dict]) -> List[Dict]:
-    """One normalization pass over an already-trimmed message list."""
-    # Merge the run of assistant text turns directly before an assistant
-    # tool_calls turn into a single assistant message carrying both, so the
-    # batch inherits the text run's predecessor (a user or tool message)
-    # instead of losing its tool_calls. Only plain-text content is merged;
-    # multimodal content stays untouched and falls through to the strip logic.
+    """One normalization pass combining predecessor merge and atomic group matching."""
     merged: List[Dict] = []
     for m in msgs:
         cur_text = m.get("content")
@@ -300,47 +352,523 @@ def _normalize_tool_messages_once(msgs: List[Dict]) -> List[Dict]:
                 continue
         merged.append(m)
 
-    # Strip tool_calls from assistant messages whose predecessor is not a
-    # user or tool message, then drop orphan tool messages and dangling
-    # tool_calls whose responses are gone.
-    cleaned: List[Dict] = []
-    in_batch = False  # are we right after an assistant tool_calls (or mid-batch)?
-    for m in merged:
-        role = m.get("role")
-        if role == "tool":
-            if in_batch:
-                cleaned.append(m)
-            # else: orphan — drop
-            continue
-        if role == "assistant" and m.get("tool_calls"):
-            prev_role = cleaned[-1].get("role") if cleaned else None
-            if prev_role not in ("user", "tool"):
-                # Invalid predecessor — strip tool_calls to avoid provider
-                # errors; keep the message only if it still carries content.
-                m = {k: v for k, v in m.items() if k != "tool_calls"}
-                in_batch = False
-                if not _has_preservable_content(m.get("content")):
-                    continue  # nothing left worth keeping
-                cleaned.append(m)
-                continue
-            in_batch = True
-        else:
-            in_batch = False
-        cleaned.append(m)
-
     out: List[Dict] = []
-    for i, m in enumerate(cleaned):
-        if m.get("role") == "assistant" and m.get("tool_calls"):
-            nxt = cleaned[i + 1] if i + 1 < len(cleaned) else None
-            if not (nxt and nxt.get("role") == "tool"):
-                # Dangling tool_calls — keep the message but strip the
-                # tool_calls so it's a plain assistant turn (preserves any
-                # text content the model produced alongside the calls).
-                m = {k: v for k, v in m.items() if k != "tool_calls"}
-                if not _has_preservable_content(m.get("content")):
-                    continue  # nothing left worth keeping
-        out.append(m)
+    seen_call_ids: set[str] = set()
+    i = 0
+    while i < len(merged):
+        m = merged[i]
+        if not isinstance(m, Mapping):
+            i += 1
+            continue
+        role = m.get("role")
+        tool_calls = m.get("tool_calls")
+        if role == "assistant" and tool_calls and isinstance(tool_calls, list):
+            prev_role = out[-1].get("role") if out else None
+            if prev_role not in ("user", "tool"):
+                stripped_m = {k: v for k, v in m.items() if k != "tool_calls"}
+                if _has_preservable_content(stripped_m.get("content")):
+                    out.append(stripped_m)
+                i += 1
+                continue
+
+            valid_calls = []
+            call_map = {}
+            for c in tool_calls:
+                clean_c = _sanitize_one_tool_call(c)
+                if clean_c:
+                    cid = clean_c["id"]
+                    if cid not in seen_call_ids and cid not in call_map:
+                        call_map[cid] = clean_c
+                        valid_calls.append(clean_c)
+            j = i + 1
+            tool_msgs = []
+            answered_call_ids = set()
+            while j < len(merged):
+                nxt = merged[j]
+                if not isinstance(nxt, Mapping) or nxt.get("role") != "tool":
+                    break
+                tid = str(nxt.get("tool_call_id") or "").strip()
+                if tid and tid in call_map and tid not in answered_call_ids:
+                    tool_msgs.append(dict(nxt))
+                    answered_call_ids.add(tid)
+                j += 1
+
+            matched_calls = [c for c in valid_calls if c["id"] in answered_call_ids]
+            if matched_calls and tool_msgs:
+                for c in matched_calls:
+                    seen_call_ids.add(c["id"])
+                updated_m = dict(m)
+                updated_m["tool_calls"] = matched_calls
+                out.append(updated_m)
+                out.extend(tool_msgs)
+            else:
+                stripped_m = {k: v for k, v in m.items() if k != "tool_calls"}
+                if _has_preservable_content(stripped_m.get("content")):
+                    out.append(stripped_m)
+            i = j
+        elif role == "assistant" and tool_calls:
+            stripped_m = {k: v for k, v in m.items() if k != "tool_calls"}
+            if _has_preservable_content(stripped_m.get("content")):
+                out.append(stripped_m)
+            i += 1
+        elif role == "tool":
+            # Orphan tool message with no preceding assistant tool_calls
+            i += 1
+        elif role != "assistant" and tool_calls:
+            # Stray tool_calls on non-assistant message
+            stripped_m = {k: v for k, v in m.items() if k != "tool_calls"}
+            out.append(stripped_m)
+            i += 1
+        else:
+            out.append(dict(m))
+            i += 1
     return out
+
+
+def _turn_call_ids(m: Mapping[str, Any]) -> set:
+    ids = set()
+    meta = m.get("metadata")
+    if isinstance(meta, Mapping):
+        events = meta.get("tool_events")
+        if isinstance(events, list):
+            for ev in events:
+                if isinstance(ev, Mapping):
+                    cid = ev.get("id") or (ev.get("native_call") or {}).get("id")
+                    if cid:
+                        ids.add(str(cid))
+        clean = meta.get("clean_v3_turn")
+        if isinstance(clean, list):
+            for part in clean:
+                if isinstance(part, Mapping):
+                    for tc in part.get("tool_calls") or []:
+                        if isinstance(tc, Mapping) and tc.get("id"):
+                            ids.add(str(tc["id"]))
+                    if part.get("tool_call_id"):
+                        ids.add(str(part["tool_call_id"]))
+    return ids
+
+
+def _is_already_projected_assistant(messages: Sequence[Mapping[str, Any]], idx: int) -> bool:
+    m = messages[idx]
+    if m.get("_tool_history") is True:
+        return True
+    if m.get("tool_calls"):
+        return True
+    turn_ids = _turn_call_ids(m)
+    if idx > 0:
+        prev = messages[idx - 1]
+        if isinstance(prev, Mapping):
+            if prev.get("_tool_history") is True:
+                if prev.get("role") == "tool" and turn_ids:
+                    if str(prev.get("tool_call_id") or "") in turn_ids:
+                        return True
+                else:
+                    return True
+            if (prev.get("metadata") or {}).get("source") == "prior tool results":
+                return True
+            if prev.get("role") == "tool" and turn_ids and str(prev.get("tool_call_id") or "") in turn_ids:
+                return True
+    if turn_ids:
+        for j in range(len(messages)):
+            if j == idx:
+                continue
+            other = messages[j]
+            if not isinstance(other, Mapping):
+                continue
+            for tc in other.get("tool_calls") or []:
+                if isinstance(tc, Mapping) and str(tc.get("id")) in turn_ids:
+                    return True
+            if str(other.get("tool_call_id") or "") in turn_ids:
+                return True
+    return False
+
+
+def _estimate_message_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
+    """Token estimate for messages, accounting for model-visible tool activity per message."""
+    return estimate_tokens(messages) + _tool_activity_tokens(messages)
+
+
+def _tool_activity_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
+    """Tokens that unprojected tool activity adds beyond the messages' own text.
+
+    Unlike estimate_tokens(), this depends on neighbouring messages, so callers
+    that drop messages must re-evaluate it on the transcript they keep.
+    """
+    from src.tool_history import (
+        _expand_turn,
+        _turn_events,
+        OLDER_RESULT_CHARS,
+        RECENT_RESULT_CHARS,
+        RECENT_TOOL_TURNS,
+    )
+
+    unprojected_indices = []
+    events_by_index = {}
+    for idx, m in enumerate(messages):
+        if not isinstance(m, Mapping) or m.get("role") != "assistant":
+            continue
+        if _is_already_projected_assistant(messages, idx):
+            continue
+        meta = m.get("metadata")
+        if not isinstance(meta, Mapping):
+            continue
+        events = meta.get("tool_events")
+        if isinstance(events, list) and events:
+            norm_events = []
+            for ev in events:
+                if isinstance(ev, Mapping):
+                    nev = dict(ev)
+                    if not nev.get("tool") and (nev.get("native_call") or {}).get("name"):
+                        nev["tool"] = nev["native_call"]["name"]
+                    norm_events.append(nev)
+            clean_events = _turn_events({"role": "assistant", "metadata": {"tool_events": norm_events}})
+            if clean_events:
+                events_by_index[idx] = clean_events
+                unprojected_indices.append(idx)
+        elif isinstance(meta.get("clean_v3_turn"), list):
+            unprojected_indices.append(idx)
+
+    if not unprojected_indices:
+        return 0
+
+    recent = set(sorted(events_by_index)[-RECENT_TOOL_TURNS:])
+    seen_ids: set[str] = set()
+    extra_tokens = 0
+
+    for idx in unprojected_indices:
+        m = messages[idx]
+        if idx in events_by_index:
+            limit = RECENT_RESULT_CHARS if idx in recent else OLDER_RESULT_CHARS
+            expanded = _expand_turn(events_by_index[idx], limit, seen_ids)
+            extra_tokens += estimate_tokens(expanded)
+        else:
+            clean = m.get("metadata", {}).get("clean_v3_turn") or []
+            clean_parts = []
+            for part in clean:
+                if not isinstance(part, Mapping):
+                    continue
+                p_role = part.get("role")
+                p_calls = part.get("tool_calls")
+                p_content = part.get("content")
+                if p_role == "assistant" and not p_calls and p_content == m.get("content"):
+                    continue
+                bounded_part = dict(part)
+                if isinstance(p_content, str) and len(p_content) > 1500:
+                    bounded_part["content"] = p_content[:1500]
+                if isinstance(p_calls, list):
+                    bounded_calls = []
+                    for tc in p_calls:
+                        if not isinstance(tc, Mapping):
+                            continue
+                        bounded_tc = dict(tc)
+                        fn = tc.get("function") if isinstance(tc.get("function"), Mapping) else tc
+                        args = str(fn.get("arguments") or "")
+                        if len(args) > 1500:
+                            new_fn = dict(fn)
+                            new_fn["arguments"] = args[:1500]
+                            bounded_tc["function"] = new_fn
+                        bounded_calls.append(bounded_tc)
+                    bounded_part["tool_calls"] = bounded_calls
+                clean_parts.append(bounded_part)
+            extra_tokens += estimate_tokens(clean_parts)
+
+    return extra_tokens
+
+
+def _msg_role(msg: Any) -> Optional[str]:
+    if isinstance(msg, Mapping):
+        return msg.get("role")
+    return getattr(msg, "role", None)
+
+
+def _msg_content(msg: Any) -> Any:
+    if isinstance(msg, Mapping):
+        return msg.get("content")
+    return getattr(msg, "content", None)
+
+
+def _msg_metadata(msg: Any) -> Dict[str, Any]:
+    if isinstance(msg, Mapping):
+        meta = msg.get("metadata")
+    else:
+        meta = getattr(msg, "metadata", None)
+    return meta if isinstance(meta, dict) else {}
+
+
+def _is_direct_user_message(message: Mapping[str, Any]) -> bool:
+    # Wrapped tool results and runtime corrections can use the user role.
+    if message.get("role") != "user" or message.get("_harness_control"):
+        return False
+    metadata = _msg_metadata(message)
+    return not (metadata.get("trusted") is False and bool(metadata.get("source")))
+
+
+def _current_request_index(messages: Sequence[Mapping[str, Any]]) -> Optional[int]:
+    """Select the latest direct request by provenance, with the synthetic-only fallback."""
+    fallback = None
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        metadata = _msg_metadata(message)
+        if message.get("role") != "user" or metadata.get("source") == "slash":
+            continue
+        if (
+            _is_direct_user_message(message)
+            and not message.get("_agent_injected")
+            and not (metadata.get("trusted") is False and metadata.get("tool_gate_untrusted") is True)
+        ):
+            return index
+        if fallback is None:
+            fallback = index
+    return fallback
+
+
+def _record_to_dict(msg: Any) -> Dict[str, Any]:
+    if isinstance(msg, Mapping):
+        return dict(msg)
+    if hasattr(msg, "to_dict") and callable(msg.to_dict):
+        return msg.to_dict()
+    out: Dict[str, Any] = {"role": _msg_role(msg), "content": _msg_content(msg)}
+    meta = _msg_metadata(msg)
+    if meta:
+        out["metadata"] = dict(meta)
+    return out
+
+
+_INTERNAL_HISTORY_KEYS = (
+    "_history_coord",
+    "_history_id",
+    "_history_sys_count",
+    "_history_total",
+)
+
+
+def _history_record_identity(msg: Any) -> tuple:
+    meta = _msg_metadata(msg)
+    db_id = meta.get("_db_id")
+    role = _msg_role(msg)
+    content = _msg_content(msg)
+
+    filtered_meta = {
+        k: v for k, v in meta.items()
+        if k not in _INTERNAL_HISTORY_KEYS
+    }
+
+    tool_calls = (
+        msg.get("tool_calls")
+        if isinstance(msg, Mapping)
+        else getattr(msg, "tool_calls", None)
+    )
+    tool_call_id = (
+        msg.get("tool_call_id")
+        if isinstance(msg, Mapping)
+        else getattr(msg, "tool_call_id", None)
+    )
+
+    record_payload = {
+        "db_id": str(db_id) if db_id is not None else None,
+        "role": str(role) if role is not None else None,
+        "content": content,
+        "tool_calls": tool_calls,
+        "tool_call_id": tool_call_id,
+        "metadata": filtered_meta,
+    }
+    canonical = json.dumps(
+        record_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    fingerprint = hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()
+    return (db_id, role, fingerprint)
+
+
+def _strip_internal_history_keys(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    cleaned: List[Dict[str, Any]] = []
+    for msg in messages:
+        if isinstance(msg, Mapping) and any(k in msg for k in _INTERNAL_HISTORY_KEYS):
+            cleaned.append({k: v for k, v in msg.items() if k not in _INTERNAL_HISTORY_KEYS})
+        else:
+            cleaned.append(msg)
+    return cleaned
+
+
+def _attach_history_coordinates(context_msgs: list, history: list) -> list:
+    """Tag context messages with their authoritative index and identity in session.history."""
+    if not history or not context_msgs:
+        return context_msgs
+
+    real_sys_cnt = 0
+    for h_msg in history:
+        if _msg_role(h_msg) == "system":
+            real_sys_cnt += 1
+        else:
+            break
+
+    total_len = len(history)
+    tagged = [dict(msg) if isinstance(msg, Mapping) else msg for msg in context_msgs]
+
+    if any(isinstance(m, dict) and "_history_coord" in m for m in tagged):
+        for m in tagged:
+            if not isinstance(m, dict) or "_history_coord" not in m:
+                continue
+            coord = m.get("_history_coord")
+            if isinstance(coord, int) and 0 <= coord < total_len:
+                m.setdefault("_history_id", _history_record_identity(history[coord]))
+                m.setdefault("_history_sys_count", real_sys_cnt)
+                m.setdefault("_history_total", total_len)
+        return tagged
+
+    search_start = 0
+    for h_idx, h_msg in enumerate(history):
+        h_meta = _msg_metadata(h_msg)
+        if h_meta.get("source") == "slash":
+            continue
+        h_role = _msg_role(h_msg)
+        h_content = _msg_content(h_msg)
+        h_db_id = h_meta.get("_db_id")
+
+        for m_idx in range(search_start, len(tagged)):
+            m = tagged[m_idx]
+            if not isinstance(m, dict) or "_history_coord" in m:
+                continue
+            if m.get("_tool_history") is True or m.get("_agent_injected") or m.get("_agent_base_message"):
+                continue
+            if m.get("role") == "tool" and h_role != "tool":
+                continue
+            if m.get("role") == "assistant" and m.get("tool_calls") and not h_meta.get("tool_calls"):
+                continue
+            m_meta = _msg_metadata(m)
+            if (
+                m.get("role") == "user"
+                and m_meta.get("trusted") is False
+                and m_meta.get("source")
+                and m_meta.get("source") != h_meta.get("source")
+            ):
+                continue
+            m_db_id = m_meta.get("_db_id")
+            if h_db_id is not None and m_db_id is not None and h_db_id != m_db_id:
+                continue
+            if h_role == m.get("role") and (
+                h_content == m.get("content") or bool(m.get("reasoning_content"))
+            ):
+                m["_history_coord"] = h_idx
+                m["_history_id"] = _history_record_identity(h_msg)
+                m["_history_sys_count"] = real_sys_cnt
+                m["_history_total"] = total_len
+                search_start = m_idx + 1
+                break
+    return tagged
+
+
+def _is_projected_companion(msg: Mapping[str, Any]) -> bool:
+    if msg.get("_tool_history") is True:
+        return True
+    meta = _msg_metadata(msg)
+    return meta.get("trusted") is False and meta.get("source") in {
+        "prior tool results",
+        "background tool result",
+    }
+
+
+def _filter_recent_convo_messages(
+    convo_msgs: List[Dict[str, Any]],
+    real_sys_cnt: int,
+    history_split_index: int,
+) -> List[Dict[str, Any]]:
+    recent: List[Dict[str, Any]] = []
+    for idx, msg in enumerate(convo_msgs):
+        coord = msg.get("_history_coord")
+        if isinstance(coord, int):
+            if real_sys_cnt <= coord < history_split_index:
+                continue
+            recent.append(msg)
+            continue
+        if _is_projected_companion(msg):
+            next_coord = None
+            for nxt in convo_msgs[idx + 1:]:
+                c = nxt.get("_history_coord")
+                if isinstance(c, int):
+                    next_coord = c
+                    break
+            if next_coord is not None and real_sys_cnt <= next_coord < history_split_index:
+                continue
+        recent.append(msg)
+    return recent
+
+
+def _format_convo_turn_for_summary(msg: Mapping[str, Any]) -> str:
+    """Format one conversation turn for summary input, including tool activity."""
+    role = str(msg.get("role", "user")).upper()
+    content = _content_as_text(msg.get("content"))
+
+    # Native assistant tool_calls
+    calls = msg.get("tool_calls")
+    if calls and isinstance(calls, list):
+        call_strs = []
+        for c in calls:
+            if not isinstance(c, Mapping):
+                continue
+            fn = c.get("function") if isinstance(c.get("function"), Mapping) else c
+            name = str(fn.get("name", "tool"))
+            args = str(fn.get("arguments", ""))[:200]
+            call_strs.append(f"{name}({args})")
+        calls_summary = "; ".join(call_strs)
+        if content:
+            return f"{role}: {content[:1000]}\n  [Tool calls: {calls_summary}]"
+        return f"{role} [Tool calls]: {calls_summary}"
+
+    # Native tool result message
+    if role == "TOOL":
+        call_id = str(msg.get("tool_call_id") or "")
+        return f"TOOL RESULT ({call_id}): {content[:1000]}"
+
+    # Stored assistant metadata (tool_events or clean_v3_turn)
+    meta = msg.get("metadata") or {}
+    if role == "ASSISTANT" and isinstance(meta, Mapping):
+        events = meta.get("tool_events")
+        if isinstance(events, list) and events:
+            event_strs = []
+            for ev in events:
+                if not isinstance(ev, Mapping) or ev.get("ask_user") or ev.get("context_only"):
+                    continue
+                nc = ev.get("native_call") if isinstance(ev.get("native_call"), Mapping) else {}
+                nr = ev.get("native_result") if isinstance(ev.get("native_result"), Mapping) else {}
+                t_name = str(ev.get("tool") or nc.get("name") or "")
+                raw_args = ev.get("command") or nc.get("arguments") or ev.get("arguments") or ""
+                if isinstance(raw_args, Mapping):
+                    raw_args = json.dumps(raw_args, sort_keys=True)
+                cmd = str(raw_args)[:150]
+                out = str(ev.get("output") or nr.get("content") or "")[:300]
+                event_strs.append(f"[{t_name}({cmd}) -> {out}]")
+            if event_strs:
+                events_summary = "\n  ".join(event_strs)
+                if content:
+                    return f"{role}: {content[:1000]}\n  {events_summary}"
+                return f"{role}:\n  {events_summary}"
+        clean = meta.get("clean_v3_turn")
+        if isinstance(clean, list) and clean:
+            clean_strs = []
+            for part in clean:
+                if not isinstance(part, Mapping):
+                    continue
+                p_role = part.get("role")
+                p_text = _content_as_text(part.get("content"))[:300]
+                if p_role == "tool":
+                    clean_strs.append(f"[Tool result: {p_text}]")
+                elif isinstance(part.get("tool_calls"), list) and part.get("tool_calls"):
+                    c_names = [
+                        (c.get("function") if isinstance(c.get("function"), Mapping) else {}).get("name")
+                        for c in part["tool_calls"]
+                        if isinstance(c, Mapping)
+                    ]
+                    clean_strs.append(f"[Tool calls: {c_names}]")
+            if clean_strs:
+                clean_summary = "\n  ".join(clean_strs)
+                if content:
+                    return f"{role}: {content[:1000]}\n  {clean_summary}"
+                return f"{role}:\n  {clean_summary}"
+
+    return f"{role}: {content[:2000]}"
 
 
 def _message_text_token_estimate(text: str) -> int:
@@ -465,7 +993,18 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     Reserves space for the response.
     """
     budget = context_length - reserve_tokens
-    used = estimate_tokens(messages)
+    # Text tokens are additive over messages, so count each message once and
+    # sum the counts below. Re-tokenizing the transcript for every dropped
+    # message made trimming quadratic in conversation length.
+    text_tokens = {}
+    for msg in messages:
+        if id(msg) not in text_tokens:
+            text_tokens[id(msg)] = estimate_tokens([msg])
+
+    def _text_tokens(msgs) -> int:
+        return sum(text_tokens[id(m)] if id(m) in text_tokens else estimate_tokens([m]) for m in msgs)
+
+    used = _text_tokens(messages) + _tool_activity_tokens(messages)
     if used <= budget:
         return messages
 
@@ -485,7 +1024,7 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
             convo_msgs.append(msg)
 
     # Protected messages count toward budget but are never dropped
-    protected_tokens = estimate_tokens(protected_msgs)
+    protected_tokens = _text_tokens(protected_msgs)
     budget -= protected_tokens
 
     # Priority: keep first system msg (preset prompt), drop others (memory, RAG, memo).
@@ -519,20 +1058,20 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     )
     extra_system = _non_essential[1:]
 
-    # Precompute per-message token counts once so trimming runs in O(n) instead
-    # of re-tokenizing the entire conversation on every dropped message.
-    # estimate_tokens() is strictly additive over message lists.
-    essential_tokens = sum(estimate_tokens([m]) for m in essential_system)
-    convo_token_list = [estimate_tokens([m]) for m in convo_msgs]
+    essential_tokens = _text_tokens(essential_system)
+    convo_token_list = [text_tokens[id(m)] for m in convo_msgs]
     convo_tokens = sum(convo_token_list)
+    # System messages carry no tool activity, so this stays valid while the
+    # extra and truncated system messages below change.
+    convo_activity = _tool_activity_tokens(essential_system + convo_msgs)
 
     # Try dropping extra system messages one by one (from the end)
-    if essential_tokens + convo_tokens <= budget:
+    if essential_tokens + convo_tokens + convo_activity <= budget:
         # Dropping extras was enough — try adding back some
         result = list(essential_system)
-        running_tokens = essential_tokens + convo_tokens
+        running_tokens = essential_tokens + convo_tokens + convo_activity
         for msg in extra_system:
-            msg_tokens = estimate_tokens([msg])
+            msg_tokens = _text_tokens([msg])
             if running_tokens + msg_tokens <= budget:
                 result.append(msg)
                 running_tokens += msg_tokens
@@ -548,7 +1087,7 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
             truncated_system["content"] = sys_text[:2000] + "\n[System prompt truncated for context limits]"
             essential_tokens = essential_tokens - estimate_tokens([essential_system[0]]) + estimate_tokens([truncated_system])
             essential_system[0] = truncated_system
-            if essential_tokens + convo_tokens <= budget:
+            if essential_tokens + convo_tokens + convo_activity <= budget:
                 return _sanitize_tool_messages(essential_system + protected_msgs + convo_msgs)
 
     # Still too big — drop older conversation turns BUT always keep the latest
@@ -556,21 +1095,6 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     # tool-call or a tool result, not the user's request; treating the last
     # message as "current" drops the real question and lets the model answer
     # stale context on the follow-up round.
-    PROTECT_RECENT = 10
-    def _is_direct_user_message(message: Dict) -> bool:
-        # Qwen transports runtime corrections as user-role messages. Their
-        # server-owned provenance must not make them replace the real request
-        # as the protected tail's anchor. Never infer this from prompt wording.
-        if message.get("role") != "user" or message.get("_harness_control"):
-            return False
-        metadata = message.get("metadata") or {}
-        # Textual tool transports intentionally wrap external results as user
-        # messages. They are context for the request, not a new request.
-        return not (
-            metadata.get("trusted") is False
-            and bool(metadata.get("source"))
-        )
-
     latest_user_idx = -1
     for idx in range(len(convo_msgs) - 1, -1, -1):
         if _is_direct_user_message(convo_msgs[idx]):
@@ -594,27 +1118,34 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
         prior_convo = convo_msgs[:-1] if convo_msgs else []
         prior_convo_tokens = convo_token_list[:-1] if convo_token_list else []
 
-    recent_prior_count = max(0, PROTECT_RECENT - len(current_tail))
-    if len(prior_convo) > recent_prior_count:
-        old_msgs = prior_convo[:-recent_prior_count] if recent_prior_count else prior_convo[:]
-        old_tokens = prior_convo_tokens[:-recent_prior_count] if recent_prior_count else prior_convo_tokens[:]
-        recent_msgs = (prior_convo[-recent_prior_count:] if recent_prior_count else []) + current_tail
-        recent_tokens_sum = (
-            sum(prior_convo_tokens[-recent_prior_count:]) if recent_prior_count else 0
-        ) + sum(current_tail_tokens)
-        running_tokens = essential_tokens + sum(old_tokens) + recent_tokens_sum
-        drop_idx = 0
-        while drop_idx < len(old_msgs) and running_tokens > budget:
-            running_tokens -= old_tokens[drop_idx]
-            drop_idx += 1
-        convo_msgs = old_msgs[drop_idx:] + recent_msgs
-    else:
-        running_tokens = essential_tokens + sum(prior_convo_tokens) + sum(current_tail_tokens)
-        drop_idx = 0
-        while drop_idx < len(prior_convo) and running_tokens > budget:
-            running_tokens -= prior_convo_tokens[drop_idx]
-            drop_idx += 1
-        convo_msgs = prior_convo[drop_idx:] + current_tail
+    # Drop complete prior turns, including each answer and tool exchange.
+    # An assistant response left at the front of a trimmed transcript loses
+    # its request and can mislead the provider about the active turn.
+    # Search the turn boundaries for the fewest dropped turns that fit, using
+    # the precomputed text counts. This keeps trimming near linear while the
+    # context-dependent tool activity is re-evaluated only per probe.
+    cuts = [0] + [
+        index for index in range(1, len(prior_convo)) if _is_direct_user_message(prior_convo[index])
+    ] + [len(prior_convo)]
+    kept_text = [0] * (len(prior_convo) + 1)
+    for index in range(len(prior_convo) - 1, -1, -1):
+        kept_text[index] = kept_text[index + 1] + prior_convo_tokens[index]
+    tail_text = sum(current_tail_tokens)
+
+    def _fits_after_cut(cut: int) -> bool:
+        activity = _tool_activity_tokens(essential_system + prior_convo[cut:] + current_tail)
+        return essential_tokens + kept_text[cut] + tail_text + activity <= budget
+
+    # The last cut drops every prior turn and is accepted unconditionally, as
+    # an emptied prior history ends the drop loop. Every other accepted cut fits.
+    low, high = 0, len(cuts) - 1
+    while low < high:
+        middle = (low + high) // 2
+        if _fits_after_cut(cuts[middle]):
+            high = middle
+        else:
+            low = middle + 1
+    convo_msgs = prior_convo[cuts[low]:] + current_tail
 
     # If the current request + tool tail is still too large, shrink that tail
     # instead of dropping the latest user turn. Native tool responses can be
@@ -647,6 +1178,78 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     return result
 
 
+def _summary_is_untrusted(messages) -> bool:
+    """Derive only positive provenance from the observations being summarized."""
+    from src.background_tool_jobs import background_result_context
+    from src.tool_capabilities import messages_contain_external_untrusted_context
+    from src.tool_history import project_tool_history
+
+    if messages_contain_external_untrusted_context(project_tool_history(messages)):
+        return True
+    for message in messages:
+        metadata = message.get("metadata") or {}
+        trace = metadata.get("clean_v3_turn")
+        if isinstance(trace, list):
+            if messages_contain_external_untrusted_context(trace):
+                return True
+            for part in trace:
+                if not isinstance(part, dict):
+                    continue
+                carried = (part.get("metadata") or {}).get("replayed_gate_sources")
+                if part.get("role") == "tool" or (
+                    part.get("role") == "assistant" and isinstance(carried, list)
+                    and any(isinstance(source, str) and source.strip() for source in carried)
+                ):
+                    return True
+        if background_result_context(metadata) or metadata.get("replayed_gate_sources"):
+            return True
+    return False
+
+
+def _summary_gate_metadata(untrusted: bool) -> dict:
+    # Build these fields from scratch. No approval state or caller authority
+    # travels with the summary, and removing the summary removes its marker.
+    return {"trusted": False, "source": "compacted tool context", "tool_gate_untrusted": True} if untrusted else {}
+
+
+def _required_compaction_indices(
+    records: List[Dict[str, Any]], retained_from: Optional[int] = None,
+) -> set[int]:
+    from src.context_projection import _protected_source_indices, partition_exchanges
+
+    required = _protected_source_indices(records)
+    latest_user = _current_request_index(records)
+    if latest_user is not None:
+        required.add(latest_user)
+    if retained_from is not None:
+        required.update(range(retained_from, len(records)))
+        for _, indices in partition_exchanges(records):
+            if required.intersection(indices):
+                required.update(indices)
+    return required
+
+
+def _matches_compaction_snapshot(session, snapshot, split, *, allow_append: bool) -> bool:
+    from src.context_projection import compute_source_digest
+
+    session_id = getattr(session, "id", None)
+    owner = getattr(session, "owner", None)
+    history = getattr(session, "history", None)
+    length = snapshot.get("length") if isinstance(snapshot, dict) else None
+    if (
+        not isinstance(history, list) or type(length) is not int or not 0 < length <= len(history)
+        or (not allow_append and length != len(history))
+        or session_id != snapshot.get("session_id") or owner != snapshot.get("owner")
+        or type(split) is not int or not 0 < split < length or split != snapshot.get("split")
+    ):
+        return False
+    try:
+        digest = compute_source_digest(history[:length], session_id=session_id, owner=owner)
+    except (TypeError, ValueError):
+        return False
+    return digest == snapshot.get("digest")
+
+
 async def maybe_compact(
     session,
     endpoint_url: str,
@@ -659,21 +1262,33 @@ async def maybe_compact(
     compaction_state: Optional[Dict[str, Any]] = None,
     deterministic: bool = False,
     context_length: Optional[int] = None,
+    nondestructive: bool = False,
 ) -> tuple:
     """Check context usage and compact if above threshold.
 
     ``context_length`` lets a caller that already resolved the turn's window
     supply it, so this helper does not query the endpoint a second time.
 
-    Returns (messages, context_length, was_compacted).
+    Returns (messages, context_length, was_compacted). Deterministic
+    nondestructive compaction raises ContextCompactionBlocked when required
+    context cannot be projected safely.
     """
     if context_length is None:
         context_length = get_context_length(endpoint_url, model)
-    used = estimate_tokens(messages)
+    used = _estimate_message_tokens(messages)
     pct = (used / context_length) * 100 if context_length else 0
     threshold = auto_compact_threshold_percent()
 
-    if pct < threshold:
+    preserve_raw = bool(getattr(session, "preserve_raw_history", False))
+    safe_mode = nondestructive or preserve_raw
+    reserve_tokens = max(512, int((context_length or 0) * 0.25)) if deterministic else 0
+    # A small window can exceed its reserved input budget before the summary
+    # trigger. In deterministic safe mode, that input still needs projection.
+    over_input_budget = (
+        deterministic and safe_mode and context_length > 0
+        and used > max(0, context_length - reserve_tokens)
+    )
+    if pct < threshold and not over_input_budget:
         return messages, context_length, False
 
     logger.info(
@@ -686,7 +1301,13 @@ async def maybe_compact(
         # to 75% so the next tool round has useful headroom. This path is not
         # persisted into interactive history and preserves the active request
         # through trim_for_context's protected-tail rules.
-        reserve_tokens = max(512, int(context_length * 0.25))
+        if safe_mode:
+            from src.context_projection import ContextProjector
+
+            projected = ContextProjector(context_length, reserve_tokens).project(messages)
+            if projected.blocked:
+                raise ContextCompactionBlocked("Required context cannot be projected safely")
+            return projected.messages, context_length, projected.messages != messages
         compacted = trim_for_context(
             messages,
             context_length,
@@ -703,28 +1324,161 @@ async def maybe_compact(
             )
         return compacted, context_length, changed
 
+    has_session_history = (
+        session is not None
+        and hasattr(session, "history")
+        and isinstance(session.history, list)
+        and len(session.history) > 0
+    )
+    if has_session_history:
+        working_messages = _attach_history_coordinates(messages, session.history)
+    else:
+        working_messages = [dict(m) if isinstance(m, Mapping) else m for m in messages]
+
+    has_coord_messages = any(
+        isinstance(m, Mapping) and isinstance(m.get("_history_coord"), int)
+        for m in working_messages
+    )
+
     # Split into system preface and conversation
     system_msgs = []
     convo_msgs = []
-    for msg in messages:
+    for msg in working_messages:
         if msg.get("role") == "system":
             system_msgs.append(msg)
         else:
             convo_msgs.append(msg)
 
-    if len(convo_msgs) < 4:
-        return messages, context_length, False
+    # Establish one authoritative stored-history selection for both summary input
+    # and persisted deletion boundaries whenever stored history is tracked.
+    history_split_index: Optional[int] = None
+    planned_state: Optional[Dict[str, Any]] = None
+    source_snapshot = None
 
-    # Split conversation: summarize older half, keep recent half
-    split_point = len(convo_msgs) // 2
-    older = convo_msgs[:split_point]
-    recent = convo_msgs[split_point:]
+    if has_session_history and safe_mode:
+        from src.context_projection import compute_source_digest
+
+        session_id = getattr(session, "id", None)
+        session_owner = getattr(session, "owner", None)
+        source_snapshot = {
+            "session_id": session_id,
+            "owner": session_owner,
+            "length": len(session.history),
+            "digest": compute_source_digest(session.history, session_id=session_id, owner=session_owner),
+        }
+    if has_session_history:
+        real_sys_cnt = 0
+        for m in session.history:
+            if _msg_role(m) == "system":
+                real_sys_cnt += 1
+            else:
+                break
+        convo_in_hist = [
+            (idx, m)
+            for idx, m in enumerate(session.history[real_sys_cnt:], start=real_sys_cnt)
+            if _msg_metadata(m).get("source") != "slash"
+        ]
+        if len(convo_in_hist) < 4:
+            return messages, context_length, False
+
+        hist_convo_dicts = [_record_to_dict(m) for _, m in convo_in_hist]
+        half = _adjust_split_point_for_tool_groups(
+            hist_convo_dicts, len(hist_convo_dicts) // 2
+        )
+        if half <= 0 or half >= len(convo_in_hist):
+            return messages, context_length, False
+
+        history_split_index = convo_in_hist[half][0]
+        split_point = half
+        older = hist_convo_dicts[:half]
+        recent = _filter_recent_convo_messages(
+            convo_msgs, real_sys_cnt, history_split_index
+        )
+        planned_state = {
+            "planned_session_id": getattr(session, "id", None),
+            "planned_history_len": len(session.history),
+            "history_sys_count": real_sys_cnt,
+            "planned_coord_ids": {
+                idx: _history_record_identity(m)
+                for idx, m in enumerate(session.history)
+            },
+        }
+    elif has_coord_messages:
+        first_coord_msg = next(
+            m
+            for m in working_messages
+            if isinstance(m, Mapping) and isinstance(m.get("_history_coord"), int)
+        )
+        real_sys_cnt = int(first_coord_msg.get("_history_sys_count", 0))
+        planned_total = first_coord_msg.get("_history_total")
+        coord_convo = [
+            (m["_history_coord"], m)
+            for m in convo_msgs
+            if isinstance(m.get("_history_coord"), int)
+            and m["_history_coord"] >= real_sys_cnt
+        ]
+        if len(coord_convo) < 4:
+            return messages, context_length, False
+
+        coord_dicts = [m for _, m in coord_convo]
+        half = _adjust_split_point_for_tool_groups(
+            coord_dicts, len(coord_dicts) // 2
+        )
+        if half <= 0 or half >= len(coord_convo):
+            return messages, context_length, False
+
+        history_split_index = coord_convo[half][0]
+        split_point = half
+        older = coord_dicts[:half]
+        recent = _filter_recent_convo_messages(
+            convo_msgs, real_sys_cnt, history_split_index
+        )
+        planned_state = {
+            "planned_session_id": None,
+            "planned_history_len": (
+                planned_total if isinstance(planned_total, int) else None
+            ),
+            "history_sys_count": real_sys_cnt,
+            "planned_coord_ids": {
+                m["_history_coord"]: m.get("_history_id") or _history_record_identity(m)
+                for m in working_messages
+                if isinstance(m, Mapping) and isinstance(m.get("_history_coord"), int)
+            },
+        }
+    else:
+        if len(convo_msgs) < 4:
+            return messages, context_length, False
+        split_point = len(convo_msgs) // 2
+        split_point = _adjust_split_point_for_tool_groups(convo_msgs, split_point)
+        older = convo_msgs[:split_point]
+        recent = convo_msgs[split_point:]
+
+    if safe_mode:
+        from src.context_projection import partition_exchanges
+
+        prompt_required = _required_compaction_indices(convo_msgs)
+        if has_session_history:
+            history_required = _required_compaction_indices(
+                [_record_to_dict(m) for m in session.history], history_split_index,
+            )
+            older = [message for (i, _), message in zip(convo_in_hist, older) if i not in history_required]
+        else:
+            required_ids = {id(convo_msgs[i]) for i in prompt_required}
+            older = [message for message in older if id(message) not in required_ids]
+        recent_ids = {id(message) for message in recent}
+        retained = prompt_required | {i for i, message in enumerate(convo_msgs) if id(message) in recent_ids}
+        for _, indices in partition_exchanges(convo_msgs):
+            if retained.intersection(indices):
+                retained.update(indices)
+        recent = [message for i, message in enumerate(convo_msgs) if i in retained]
+        if not older:
+            return messages, context_length, False
+
+    if source_snapshot is not None:
+        source_snapshot["split"] = history_split_index
 
     # Build the text to summarize
-    convo_text = "\n".join(
-        f"{msg.get('role', 'user').upper()}: {_content_as_text(msg.get('content'))[:2000]}"
-        for msg in older
-    )
+    convo_text = "\n".join(_format_convo_turn_for_summary(msg) for msg in older)
 
     # Count prior compactions from existing summary messages
     compaction_count = sum(
@@ -772,28 +1526,62 @@ async def maybe_compact(
         # caller nothing was summarized; trim_for_context handles length.
         return messages, context_length, False
     summary = normalize_compaction_summary(summary)
+    if not summary:
+        return messages, context_length, False
+    if source_snapshot is not None and not _matches_compaction_snapshot(
+        session, source_snapshot, history_split_index, allow_append=False,
+    ):
+        return messages, context_length, False
 
+    summary_untrusted = _summary_is_untrusted(older)
     summary_msg = {
         "role": "system",
         "content": f"[Conversation summary — earlier messages were compacted]\n{summary}",
     }
 
-    compacted = system_msgs + [summary_msg] + recent
+    if summary_untrusted:
+        summary_msg["metadata"] = _summary_gate_metadata(True)
+    if safe_mode:
+        summary_msg.setdefault("metadata", {}).update(
+            compacted=True, untrusted_context=True, execution_authority=False,
+        )
+        compacted = copy.deepcopy(_strip_internal_history_keys(system_msgs + [summary_msg] + recent))
+    else:
+        compacted = _strip_internal_history_keys(
+            _sanitize_tool_messages(system_msgs + [summary_msg] + recent)
+        )
 
-    # Update session history to match. Pass len(system_msgs) so the
-    # recent_history slice in _update_session_history uses the correct
-    # offset — session.history INCLUDES the system messages, but
-    # split_point is indexed against convo_msgs which does NOT. Without
-    # this, the slice drops the leading system message(s).
     if compaction_state is not None:
         compaction_state.update({
             "split_point": split_point,
             "summary": summary,
+            "summary_untrusted": summary_untrusted,
             "system_msg_count": len(system_msgs),
+            "history_split_index": history_split_index,
+            "planned_state": planned_state,
+            # The caller's chosen mode is part of the plan itself, whether the
+            # plan is applied now (persist) or deferred. A deferred plan that
+            # loses it would later default to destructive replace_messages.
+            "nondestructive": bool(nondestructive),
+            "preserve_raw_history": preserve_raw,
             "applied": False,
         })
+        if safe_mode:
+            compaction_state["source_snapshot"] = source_snapshot
     if persist:
-        _update_session_history(session, split_point, summary, system_msg_count=len(system_msgs))
+        updated = _update_session_history(
+            session,
+            split_point,
+            summary,
+            system_msg_count=len(system_msgs),
+            summary_untrusted=summary_untrusted,
+            history_split_index=history_split_index,
+            planned_state=planned_state,
+            nondestructive=safe_mode,
+            source_snapshot=source_snapshot,
+        )
+        if updated is False:
+            return messages, context_length, False
         if compaction_state is not None:
             compaction_state["applied"] = True
 
@@ -806,7 +1594,11 @@ async def maybe_compact(
     return compacted, context_length, True
 
 
-def apply_compaction_state(session, compaction_state: Optional[Dict[str, Any]]) -> bool:
+def apply_compaction_state(
+    session,
+    compaction_state: Optional[Dict[str, Any]],
+    nondestructive: bool = False,
+) -> bool:
     """Persist a route-specific compaction after that route commits output.
 
     Candidate prompts may be compacted speculatively while an explicit
@@ -821,14 +1613,34 @@ def apply_compaction_state(session, compaction_state: Optional[Dict[str, Any]]) 
     summary = state.get("summary")
     split_point = state.get("split_point")
     system_msg_count = state.get("system_msg_count", 0)
-    if not isinstance(summary, str) or not isinstance(split_point, int):
+    history_split_index = state.get("history_split_index")
+    if not isinstance(summary, str) or not (isinstance(split_point, int) or isinstance(history_split_index, int)):
         return False
-    _update_session_history(
-        session,
-        split_point,
-        summary,
-        system_msg_count=system_msg_count if isinstance(system_msg_count, int) else 0,
+    planned_state = state.get("planned_state")
+    nondestructive = bool(
+        nondestructive or state.get("nondestructive") or state.get("preserve_raw_history")
+        or getattr(session, "preserve_raw_history", False)
     )
+    if nondestructive and "source_snapshot" in state and state["source_snapshot"] is None:
+        return False
+    call_kwargs: Dict[str, Any] = {
+        "system_msg_count": system_msg_count if isinstance(system_msg_count, int) else 0,
+        "summary_untrusted": state.get("summary_untrusted") is True,
+        "history_split_index": history_split_index if isinstance(history_split_index, int) else None,
+        "nondestructive": nondestructive,
+    }
+    if isinstance(planned_state, dict):
+        call_kwargs["planned_state"] = planned_state
+    if "source_snapshot" in state:
+        call_kwargs["source_snapshot"] = state["source_snapshot"]
+    updated = _update_session_history(
+        session,
+        split_point if isinstance(split_point, int) else 0,
+        summary,
+        **call_kwargs,
+    )
+    if updated is False:
+        return False
     state["applied"] = True
     return True
 
@@ -851,41 +1663,175 @@ def apply_compaction_state_for_session(
     return apply_compaction_state(session, compaction_state) if session else False
 
 
-def _update_session_history(session, split_point: int, summary: str,
-                            system_msg_count: int = 0):
+def _update_session_history(
+    session,
+    split_point: int,
+    summary: str,
+    system_msg_count: int = 0,
+    summary_untrusted: bool = False,
+    *,
+    history_split_index: Optional[int] = None,
+    planned_state: Optional[Dict[str, Any]] = None,
+    nondestructive: bool = False,
+    source_snapshot: Optional[Dict[str, Any]] = None,
+):
     """Update the in-memory session history after compaction.
 
-    `split_point` is the index in `convo_msgs` (system-stripped). The
-    in-memory `session.history` includes leading system messages, so the
-    actual recent-history slice starts at `system_msg_count + split_point`.
-    Prepending `session.history[:system_msg_count]` to the new history
-    preserves persona, preset, and RAG system messages that would
-    otherwise be dropped.
+    Preserves stored session-history coordinates. Transient prompt messages
+    (persona, memory preface, RAG, external webpage text, and projected
+    tool messages) must never determine which persisted session records
+    are deleted or prepended as system messages.
     """
-    if not session or not hasattr(session, "history"):
-        return
+    nondestructive = nondestructive or getattr(session, "preserve_raw_history", False)
+    if not session or not hasattr(session, "history") or not isinstance(session.history, list):
+        return not nondestructive
 
-    effective_split = system_msg_count + split_point
-    if effective_split >= len(session.history):
-        return
+    if nondestructive and source_snapshot is not None and not _matches_compaction_snapshot(
+        session, source_snapshot, history_split_index, allow_append=True,
+    ):
+        return False
 
-    # Keep the recent messages, prepend summary AND the leading system
-    # messages so the system prompt survives compaction.
-    system_prefix = list(session.history[:system_msg_count])
+    # Determine true persisted system prefix from stored records
+    real_system_prefix = []
+    for m in session.history:
+        if _msg_role(m) == "system":
+            real_system_prefix.append(m)
+        else:
+            break
+    real_system_count = len(real_system_prefix)
+
+    # Verify planned selection identity if a deferred or coordinated plan was captured
+    if isinstance(planned_state, dict) and (not nondestructive or source_snapshot is None):
+        planned_session_id = planned_state.get("planned_session_id")
+        actual_session_id = getattr(session, "id", None)
+        if (
+            planned_session_id is not None
+            and actual_session_id is not None
+            and planned_session_id != actual_session_id
+        ):
+            return False
+        planned_history_len = planned_state.get("planned_history_len")
+        if isinstance(planned_history_len, int) and len(session.history) != planned_history_len:
+            return False
+        planned_sys_count = planned_state.get("history_sys_count")
+        if isinstance(planned_sys_count, int) and real_system_count != planned_sys_count:
+            return False
+        planned_coord_ids = planned_state.get("planned_coord_ids")
+        if isinstance(planned_coord_ids, dict):
+            for coord, expected_id in planned_coord_ids.items():
+                if not isinstance(coord, int) or coord < 0 or coord >= len(session.history):
+                    return False
+                if _history_record_identity(session.history[coord]) != expected_id:
+                    return False
+
+    # Determine effective split point in session.history
+    if history_split_index is not None and real_system_count <= history_split_index <= len(session.history):
+        effective_split = history_split_index
+    else:
+        convo_history = session.history[real_system_count:]
+        if not convo_history:
+            return False
+        if 0 < split_point < len(convo_history) and system_msg_count == real_system_count:
+            effective_split = real_system_count + split_point
+        else:
+            effective_split = real_system_count + (len(convo_history) // 2)
+
+    if effective_split > len(session.history) or effective_split <= real_system_count:
+        return False
+
+    if nondestructive:
+        from src.context_projection import compute_source_digest, extract_message_id, partition_exchanges
+
+        history = session.history
+        records = [_record_to_dict(m) for m in history]
+        retained = _required_compaction_indices(records, effective_split)
+        if source_snapshot is not None:
+            retained.update(_required_compaction_indices(records[:source_snapshot["length"]], effective_split))
+        retained.update(i for i in range(real_system_count, effective_split)
+                        if _msg_metadata(records[i]).get("source") == "slash")
+        for _, indices in partition_exchanges(records):
+            if retained.intersection(indices):
+                retained.update(indices)
+        summarized = [i for i in range(real_system_count, effective_split) if i not in retained]
+        if not summarized:
+            return False
+        summary = normalize_compaction_summary(summary)
+        summary_msg = ChatMessage(
+            role="system",
+            content=f"[Conversation summary]\n{summary}",
+            metadata={
+                "compacted": True,
+                "summarized_count": len(summarized),
+                "untrusted_context": True,
+                "execution_authority": False,
+                **_summary_gate_metadata(summary_untrusted or _summary_is_untrusted([records[i] for i in summarized])),
+            },
+        )
+        projected_history = history[:real_system_count] + [summary_msg] + [
+            history[i] for i in sorted(retained) if i >= real_system_count
+        ]
+        projection = {
+            "summary_msg": summary_msg,
+            "effective_split": effective_split,
+            "summarized_range": (real_system_count, effective_split),
+            "summarized_source_indices": summarized,
+            "summarized_message_ids": [extract_message_id(history[i], i) for i in summarized],
+            "source_digest": compute_source_digest(
+                history, session_id=getattr(session, "id", None), owner=getattr(session, "owner", None),
+            ),
+            "projected_history": copy.deepcopy(projected_history),
+            "summary": summary,
+            "untrusted": True,
+            "nondestructive": True,
+        }
+        if getattr(session, "active_projection", None) != projection:
+            session.active_projection = projection
+        return True
+
+    # Keep leading system messages only from real persisted system messages
+    system_prefix = list(session.history[:real_system_count])
     recent_history = session.history[effective_split:]
+    excluded_prefix = [
+        m for m in session.history[real_system_count:effective_split]
+        if _msg_metadata(m).get("source") == "slash"
+    ]
     summary = normalize_compaction_summary(summary)
     summary_msg = ChatMessage(
         role="system",
         content=f"[Conversation summary]\n{summary}",
-        metadata={"compacted": True, "summarized_count": split_point},
+        metadata={
+            "compacted": True,
+            "summarized_count": effective_split - real_system_count - len(excluded_prefix),
+            **_summary_gate_metadata(
+                summary_untrusted
+                or _summary_is_untrusted([
+                    item.to_dict() if hasattr(item, "to_dict") else item
+                    for item in session.history[real_system_count:effective_split]
+                    if _msg_metadata(item).get("source") != "slash"
+                ])
+            ),
+        },
     )
-    new_history = system_prefix + [summary_msg] + recent_history
+    new_history = system_prefix + [summary_msg] + excluded_prefix + recent_history
+
     try:
         from core.models import get_session_manager_instance
+
         manager = get_session_manager_instance()
     except Exception:
         manager = None
     if manager and getattr(session, "id", None):
-        if manager.replace_messages(session.id, new_history):
-            return
+        sessions_map = getattr(manager, "sessions", None)
+        is_managed = not isinstance(sessions_map, dict) or session.id in sessions_map
+        if is_managed:
+            try:
+                ok = manager.replace_messages(session.id, new_history)
+            except Exception:
+                logger.error("Failed to replace persisted history for session %s", session.id, exc_info=True)
+                return False
+            if not ok:
+                return False
+            session.history = new_history
+            return True
     session.history = new_history
+    return True

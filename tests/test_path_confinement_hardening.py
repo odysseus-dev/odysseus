@@ -15,7 +15,7 @@ from routes import emoji_routes, workspace_routes
 from routes.email import email_helpers
 from routes.mcp import mcp_routes
 from src.agent_tools import filesystem_tools
-from src.clean_agent_preview import missing_workspace_artifacts
+from src.agent_runtime.identity import artifact_identity, artifact_version
 from src.path_confinement import PathEscape, confine
 
 
@@ -109,16 +109,23 @@ def test_workspace_browse_rejects_control_characters(monkeypatch):
         assert exc.value.status_code == 400
 
 
-def test_missing_workspace_artifacts_ignores_symlink_escape(tmp_path):
+def test_declared_artifact_observation_ignores_symlink_escape(tmp_path):
+    # Harness V2 observes declared outputs through artifact_identity and
+    # artifact_version (the retired preview coordinator's helper is gone).
     ws = tmp_path / "ws"
     ws.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("secret", encoding="utf-8")
     (ws / "out.txt").symlink_to(outside)
+    (ws / "linked").symlink_to(tmp_path)
+    (ws / "real.txt").write_text("ok", encoding="utf-8")
 
-    # Symlink points outside workspace so it must not be treated as usable inside workspace
-    result = missing_workspace_artifacts("Create /workspace/out.txt now.", str(ws))
-    assert result == ()
+    # A link that leaves the workspace is never a usable workspace artifact.
+    for declared in ("/workspace/out.txt", "/workspace/linked/outside.txt"):
+        assert not artifact_identity(declared, str(ws)).startswith("workspace:")
+        assert artifact_version(declared, str(ws)) == "unobserved"
+    assert artifact_identity("/workspace/real.txt", str(ws)) == "workspace:real.txt"
+    assert artifact_version("/workspace/real.txt", str(ws)) not in {"unobserved", "missing-or-unreadable"}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file permission bits")

@@ -19,7 +19,7 @@ from src.agent_runtime import effects as fx
 from src.agent_runtime.authority import ExactOperation
 from src.agent_runtime.completion import _ledger
 from src.agent_runtime.effect_log import EffectLog
-from src.agent_runtime.journal import ActionJournal
+from src.agent_runtime.journal import ActionJournal, execute_action, record_dispatch_result
 from src.agent_runtime.owned_resources import BoundOwnedOperation
 from src.agent_runtime.process_resources import BoundProcessOperation, digest as process_digest
 from src.agent_runtime.remote_resources import BoundBackendOperation
@@ -45,12 +45,18 @@ def journal_for(store, parent=None):
     return journal
 
 
-def act(journal, monkeypatch, capture, tool="bash", content="{}", *, result=None, error=None):
+def act(journal, monkeypatch, capture, tool="bash", content="{}", *, result=None, error=None, process_exit=None):
     """One admitted action: claim at dispatch, then settle with a producer result."""
     action = journal.propose(ToolBlock(tool, content))
     monkeypatch.setattr(adapters, "capture_dispatch", lambda: capture)
     captured = adapters.begin_effect(journal, action)
     action.execution_id = action.action_id + ":execution:1"
+    action.transition("dispatched", execution_id=action.execution_id)
+    if process_exit is not None:
+        async def attest(_block):
+            record_dispatch_result(succeeded=process_exit == 0, subprocess_exit_code=process_exit)
+
+        asyncio.run(execute_action(attest, action, ToolBlock(tool, content)))
     if result is not None:
         action.finish(result)
     adapters.settle_effect(journal, action, captured, result=result, error=error)
@@ -118,6 +124,7 @@ def test_cleanup_failure_after_command_unsettles_required_artifact(tmp_path, sto
     journal.workspace, journal.observed_artifacts = str(workspace), ("out.txt",)
     write = journal.propose(ToolBlock("write_file", json.dumps({"path": "out.txt", "content": "x"})))
     write.execution_id = write.action_id + ":execution:1"
+    write.transition("dispatched", execution_id=write.execution_id)
     write.finish({"output": "Wrote", "exit_code": 0})
     (workspace).mkdir(exist_ok=True)
     (workspace / "out.txt").write_text("x")
@@ -212,6 +219,7 @@ def test_running_background_work_unsettles_later_required_artifact(tmp_path, sto
     journal.workspace = str(workspace)
     write = journal.propose(ToolBlock("write_file", json.dumps({"path": "out.txt", "content": "x"})))
     write.execution_id = write.action_id + ":execution:1"
+    write.transition("dispatched", execution_id=write.execution_id)
     write.finish({"output": "Wrote", "exit_code": 0})
     act(journal, monkeypatch, launch_capture(tmp_path), "bash", "#!bg\nsleep 1",
         result={"output": "Started", "exit_code": 0, "bg_job_id": "job1"})
@@ -428,6 +436,7 @@ def written_artifact(tmp_path, store):
     journal.workspace = str(workspace)
     write = journal.propose(ToolBlock("write_file", json.dumps({"path": "out.txt", "content": "x"})))
     write.execution_id = write.action_id + ":execution:1"
+    write.transition("dispatched", execution_id=write.execution_id)
     write.finish({"output": "Wrote", "exit_code": 0})
     return journal, CompletionRequirements(required_artifacts=("out.txt",), workspace_root=str(workspace))
 
@@ -521,7 +530,7 @@ def test_passing_tests_stay_a_test_fact_beside_an_external_effect(tmp_path, stor
     from src.agent_runtime.completion import completion_answer
     journal = journal_for(store)
     act(journal, monkeypatch, launch_capture(tmp_path), "bash", "pytest -q",
-        result={"output": "1 passed", "exit_code": 0})
+        result={"output": "1 passed", "exit_code": 0}, process_exit=0)
     remote_act(journal, monkeypatch, result={"stdout": "ok", "stderr": "", "exit_code": 0})
     ledger = _ledger(journal, CompletionRequirements())
     decision = ledger.evaluate()
@@ -535,7 +544,7 @@ def test_passing_tests_stay_a_test_fact_beside_an_external_effect(tmp_path, stor
 def test_unsettled_effect_after_verifier_blocks_verified_completion(tmp_path, store, monkeypatch):
     journal = journal_for(store)
     act(journal, monkeypatch, launch_capture(tmp_path), "bash", "pytest -q",
-        result={"output": "1 passed", "exit_code": 0})
+        result={"output": "1 passed", "exit_code": 0}, process_exit=0)
     assert _ledger(journal, CompletionRequirements()).evaluate().status == CompletionStatus.VERIFIED
     act(journal, monkeypatch, launch_capture(tmp_path, "d" * 32), "bash", "x", error=RuntimeError("lost"))
     decision = _ledger(journal, CompletionRequirements()).evaluate()
@@ -545,7 +554,7 @@ def test_unsettled_effect_after_verifier_blocks_verified_completion(tmp_path, st
 def test_settled_effect_after_verifier_keeps_verified(tmp_path, store, monkeypatch):
     journal = journal_for(store)
     act(journal, monkeypatch, launch_capture(tmp_path), "bash", "pytest -q",
-        result={"output": "1 passed", "exit_code": 0})
+        result={"output": "1 passed", "exit_code": 0}, process_exit=0)
     act(journal, monkeypatch, launch_capture(tmp_path, "d" * 32), "bash", "echo hi",
         result={"output": "hi", "exit_code": 0, "teardown": {"dead": True}})
     assert _ledger(journal, CompletionRequirements()).evaluate().status == CompletionStatus.VERIFIED
@@ -581,3 +590,83 @@ def test_the_omission_notice_never_lists_an_unverified_external_operation(store,
     answer, _ = completion_answer("I executed everything you asked.", ledger, ledger.evaluate())
     assert "Completed this turn" not in answer
     assert answer.endswith(DISCLOSURE)
+
+
+def test_deferred_takeover_effect_continuity_invalidates_student_read_observation(store, monkeypatch):
+    """Verify deferred handoff preserves EffectLog instance and invalidates student read."""
+    from src.agent_runtime.completion import bind_takeover_effects, get_takeover_effects
+
+    student_journal = journal_for(store)
+    record_v1 = OwnedResource("vault", "alice", "thread", "vault", "item-takeover", "rev-1")
+    record_v2 = OwnedResource("vault", "alice", "thread", "vault", "item-takeover", "rev-2")
+
+    # 1. Student records read observation
+    act(student_journal, monkeypatch, owned_capture("vault_get", {"id": "item-takeover"}, record_v1),
+        "vault_get", result={"output": "secret", "exit_code": 0})
+
+    obs = student_journal.effects.history().observations[0]
+    assert fx.freshness(obs, student_journal.effects.history()) is fx.Freshness.FRESH
+    assert obs.sequence == 1
+
+    # 2. Simulate deferred handoff context
+    with bind_takeover_effects(student_journal.run_id, student_journal.effects):
+        # Teacher verifies inherited effects
+        inherited_effects = get_takeover_effects(student_journal.run_id)
+        assert inherited_effects is student_journal.effects
+
+        teacher_journal = ActionJournal(parent_run_id=student_journal.run_id)
+        teacher_journal.effects = inherited_effects
+
+        # 3. Teacher performs write affecting the same resource
+        act(teacher_journal, monkeypatch, owned_capture("vault_unlock", {"id": "item-takeover"}, record_v2),
+            "vault_unlock", result={"output": "unlocked", "exit_code": 0})
+
+        # 4. Invalidation and sequence ordering across lineage
+        shared_history = teacher_journal.effects.history()
+        assert len(shared_history.observations) == 1
+        assert len(shared_history.claims) == 1
+        assert len(shared_history.outcomes) == 1
+
+        claim = shared_history.claims[0]
+        outcome = shared_history.outcomes[0]
+        assert obs.sequence == 1
+        assert claim.sequence == 2
+        assert outcome.sequence == 3
+
+        assert fx.freshness(obs, shared_history) is fx.Freshness.STALE
+        assert fx.invalidated_by(obs, shared_history) == (claim.effect_id,)
+
+    # Outside handoff context, no lineage leak
+    assert get_takeover_effects(student_journal.run_id) is None
+
+
+@pytest.mark.parametrize("error", [RuntimeError("mutation interrupted"), asyncio.CancelledError()])
+def test_approval_lineage_blocks_a_claim_after_an_unsettled_later_mutation(tmp_path, store, error):
+    from src.agent_runtime.resource_binding import resolve_filesystem_operation
+
+    original, requirements = written_artifact(tmp_path, store)
+    target = tmp_path / "ws" / "out.txt"
+    original.observed_artifacts = requirements.required_artifacts
+    original.capture_versions(original.actions[0])
+    original.completion_requirements = requirements
+    resumed = ActionJournal(workspace=original.workspace)
+    resumed.resume_evidence(original.pause_evidence())
+    assert _ledger(resumed, requirements).evaluate().can_complete
+    operation = ExactOperation.normalize("edit_file", json.dumps({
+        "path": "out.txt", "old_string": "x", "new_string": "replacement",
+    }))
+    bound = resolve_filesystem_operation(
+        operation, roots=(FilesystemRoot.seal(str(target.parent), owner="alice"),),
+        workspace=original.workspace, request_id="request",
+    )
+    action = resumed.propose(ToolBlock("edit_file", operation.input))
+    capture = adapters.begin_effect(resumed, action, capture=adapters.DispatchCapture(filesystem=bound))
+    action.execution_id = action.action_id + ":execution:1"
+    action.transition("dispatched", execution_id=action.execution_id)
+    target.write_text("partial")
+    adapters.settle_effect(resumed, action, capture, error=error)
+    decision = _ledger(resumed, requirements).evaluate()
+    assert not decision.can_complete
+    assert decision.missing_artifacts == ("out.txt",)
+    assert target.read_text() == "partial"
+    assert resumed.effects is original.effects

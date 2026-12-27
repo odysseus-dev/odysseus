@@ -146,19 +146,9 @@ def _has_active_chat_stream() -> bool:
     tasks must still wait for those runs; otherwise helpers like email
     auto-translate compete with the user's active chat on the same local model.
     """
-    try:
-        from routes import chat_routes as _chat_routes
-        active_streams = getattr(_chat_routes, "_active_streams", {}) or {}
-        if active_streams:
-            return True
-    except Exception:
-        pass
-    try:
-        from src import agent_runs
-        runs = getattr(agent_runs, "_RUNS", {}) or {}
-        return any(getattr(run, "status", None) == "running" for run in runs.values())
-    except Exception:
-        return False
+    from src.agent_runs import has_foreground_streams
+
+    return has_foreground_streams()
 
 
 @asynccontextmanager

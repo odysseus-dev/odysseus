@@ -1849,6 +1849,10 @@ function initializeEventListeners() {
     if (!options.silent && uiModule?.showToast) {
       uiModule.showToast(on ? 'Plan mode on' : 'Plan mode off', 1600);
     }
+    // The chat's server policy follows an explicit Plan toggle (Plan <-> Ask).
+    if (!options.silent) {
+      window.dispatchEvent(new CustomEvent('odysseus:plan-mode', { detail: { active: on } }));
+    }
   }
 
   function applyModeToToggles(mode) {

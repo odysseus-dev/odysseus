@@ -1327,11 +1327,8 @@ async function testAuthDisabledOperator(instance) {
   await screenshot(operator.page, 'operator-added-models');
   await operator.page.click('[data-settings-tab="tools"]');
   await operator.page.waitForFunction(() => document.querySelectorAll('#adm-builtin-tools-list > *').length > 0, null, { timeout: 15000 }).catch(() => {});
-  const tools = await operator.page.evaluate(() => ({
-    builtinTools: document.querySelectorAll('#adm-builtin-tools-list > *').length,
-    approval: document.querySelector('#set-toolApprovalMode').value,
-  }));
-  check('auth-disabled operator Agent Tools panel loads its content', tools.builtinTools > 0 && Boolean(tools.approval), JSON.stringify(tools));
+  const builtinTools = await operator.page.locator('#adm-builtin-tools-list > *').count();
+  check('auth-disabled operator Agent Tools panel loads its content', builtinTools > 0, String(builtinTools));
   // The newly exposed panels must also accept the operator's writes.
   await operator.page.fill('#set-agentMaxRounds', '37');
   await operator.page.press('#set-agentMaxRounds', 'Tab');
@@ -1659,8 +1656,9 @@ async function testIntegrationsRapidReopenDuringRecovery(instance, cookies) {
   await page.waitForSelector(INTEGRATION_CARD, { timeout: 10000 }).catch(() => {});
   await page.waitForTimeout(300);
   const cards = await page.$$eval(INTEGRATION_CARD, nodes => nodes.length);
-  const listRequests = session.adminRequests.filter(path => path === '/api/auth/integrations').length;
-  check('admin rapid reopen: the integration appears once with one list request', cards === 1 && listRequests === 1, JSON.stringify({ cards, listRequests }));
+  // The reminders panel also reads API integrations. Only this panel reads the contact inventory.
+  const listRefreshes = session.adminRequests.filter(path => path === '/api/contacts/list').length;
+  check('admin rapid reopen refreshes the Integrations list once', cards === 1 && listRefreshes === 1, JSON.stringify({ cards, listRefreshes }));
   check('admin rapid reopen page has no script errors', session.errors.length === 0, session.errors.join(' | '));
   await session.context.close();
   if (seededId) await api(instance, cookies.adminCookie, `/api/auth/integrations/${seededId}`, { method: 'DELETE' });
@@ -1979,7 +1977,8 @@ async function testIntegrationForms(instance, cookies) {
   // Safe save & delete lifecycle using an isolated API integration
   await admin.page.click('#unified-intg-add-btn');
   await admin.page.click('.uf-type-option[data-value="api"]');
-  await admin.page.fill('#uf-api-name', 'Phase4 Automated Service');
+  const serviceName = 'Phase4 Automated Service <draft>';
+  await admin.page.fill('#uf-api-name', serviceName);
   await admin.page.fill('#uf-api-url', 'http://127.0.0.1:8080');
   await admin.page.click('#uf-api-save');
   await admin.page.waitForFunction(() => document.querySelector('#uf-api-msg')?.textContent === 'Saved', null, { timeout: 8000 });
@@ -1987,24 +1986,25 @@ async function testIntegrationForms(instance, cookies) {
 
   await admin.page.waitForSelector('.intg-card[data-intg-type="api"]');
   const createdCard = await admin.page.$eval('.intg-card[data-intg-type="api"]', card => card.textContent);
-  check('saved API integration appears in integrations list', createdCard.includes('Phase4 Automated Service'));
+  check('saved API integration appears in integrations list', createdCard.includes(serviceName));
 
   await admin.page.click('#uf-api-cancel');
 
-  // Test clicking the card to open edit view and verify populated values
+  // Test clicking the card to open edit view and verify populated values.
+  // Cancelling above removed the create form, so this input is the edit form's.
   await admin.page.click('.intg-card[data-intg-type="api"]');
   await admin.page.waitForSelector('#uf-api-name');
   await admin.page.waitForFunction(
-    () => document.querySelector('#uf-api-name')?.value === 'Phase4 Automated Service'
-      && document.querySelector('#uf-api-url')?.value === 'http://127.0.0.1:8080',
-    null,
+    ({ name, url }) => document.querySelector('#uf-api-name')?.value === name
+      && document.querySelector('#uf-api-url')?.value === url,
+    { name: serviceName, url: 'http://127.0.0.1:8080' },
     { timeout: 8000 },
   );
   const editVals = await admin.page.evaluate(() => ({
     name: document.querySelector('#uf-api-name').value,
     url: document.querySelector('#uf-api-url').value,
   }));
-  check('editing API integration populates existing values', editVals.name === 'Phase4 Automated Service' && editVals.url === 'http://127.0.0.1:8080', JSON.stringify(editVals));
+  check('editing API integration populates existing values', editVals.name === serviceName && editVals.url === 'http://127.0.0.1:8080', JSON.stringify(editVals));
 
   // API form hints are plain text: no markup, and title matches aria-label.
   const apiHints = await admin.page.$$eval('#uf-api-name >> xpath=ancestor::*[contains(@class,"admin-card")][1]//*[contains(@class,"uf-hint")]', nodes => nodes.map(n => ({

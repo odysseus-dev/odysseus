@@ -455,8 +455,8 @@ def test_compare_mode_branch_skips_agent_runs_in_source():
     src = (Path(__file__).resolve().parents[1] / "routes" / "chat_routes.py").read_text(encoding="utf-8")
 
     branch_idx = src.index("if compare_mode:")
-    direct_return_idx = src.index("return StreamingResponse(_safe_stream(), media_type=", branch_idx)
-    detach_idx = src.index("agent_runs.start(session, _safe_stream())", branch_idx)
+    direct_return_idx = src.index("return _RequestOwnedStreamingResponse(_safe_stream(), media_type=", branch_idx)
+    detach_idx = src.index("_detached_run = agent_runs.start(", branch_idx)
 
     assert branch_idx < direct_return_idx < detach_idx, (
         "compare_mode must short-circuit to a direct (non-detached) "

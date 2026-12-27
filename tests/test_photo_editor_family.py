@@ -91,31 +91,6 @@ def test_full_inventory_contains_the_editor_tools():
     assert FAMILY <= set(preview.offered)
 
 
-def test_scope_preview_contract_keeps_only_the_editor_family():
-    from dataclasses import replace
-
-    from src.clean_agent_preview import scope_preview_contract
-
-    preview = resolve_full_inventory_contract(
-        schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy()
-    )
-    routed = resolve_turn_contract(
-        capabilities={"photo_editor"},
-        schemas=FUNCTION_TOOL_SCHEMAS,
-        policy=ToolPolicy(),
-        required_capabilities={"photo_editor"},
-    )
-    scoped = scope_preview_contract(
-        replace(preview, selection_mode="full_compact_experiment"),
-        routed,
-        frozenset({"photo_editor"}),
-        extra_tools=frozenset({"ask_user"}),
-    )
-    assert FAMILY <= set(scoped.offered)
-    assert "ask_user" in scoped.offered
-    assert not (CORE_NAMES & set(scoped.offered))
-
-
 def test_editor_agent_endpoint_reports_scoped_tools():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -171,7 +146,7 @@ async def _route_contract(monkeypatch, message, *, attachment_meta=(), form=None
             yield 'data: {"delta":"ok"}\n\n'
             yield "data: [DONE]\n\n"
 
-        route_patch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+        route_patch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
         request = _RouteRequest("agent")
         request._form.update({
             "message": message, "compare_mode": "false",
@@ -446,86 +421,43 @@ def test_run_editor_command_schema_advertises_canonical_shapes():
     assert "vignette" in desc  # names the banned invented ids
 
 
-def test_photo_editor_chat_without_canvas_asks_to_open_editor():
-    from src import clean_agent_preview
-
-    source = inspect.getsource(clean_agent_preview.stream_preview)
-    assert "not open on the editor canvas" in source
-    assert "'photo_editor' in (getattr(turn_contract, 'active_capabilities'" in source
-
-
-def test_chat_photo_edit_without_open_editor_short_circuits(monkeypatch):
-    """A photo-edit chat turn with no open editor must not run the tool loop.
-
-    Regression: offering the editor tools with no canvas made the model loop
-    on plan_edit/run_editor_command until the round cap and end with an empty
-    answer. The runtime now answers deterministically and asks the user to
-    open the image in the editor.
-    """
-    import asyncio
-    import json as _json
+@pytest.mark.parametrize("open_editor", [False, True])
+async def test_photo_edit_canvas_preflight_preserves_the_open_editor_affordance(monkeypatch, open_editor):
     from dataclasses import replace
 
-    import src.clean_agent_preview as module
+    from src.agent_runtime.authority import RequestAuthority
+    from src.agent_runtime.canonical_adapter import stream_application_turn
+    from tests.test_canonical_execution_candidate import frames, script
 
     contract = replace(
         resolve_full_inventory_contract(schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy()),
         active_capabilities=frozenset({"photo_editor"}),
     )
-    provider_calls = []
-
-    class _Client:
-        def __init__(self, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        def stream(self, *args, **kwargs):
-            provider_calls.append(kwargs.get("json"))
-            raise AssertionError("provider must not be called when no editor is open")
-
-    monkeypatch.setattr(module.httpx, "AsyncClient", _Client)
-
-    async def _run():
-        return [
-            chunk
-            async for chunk in module.stream_preview(
-                endpoint_url="http://test",
-                model="test",
-                headers={},
-                messages=[{"role": "user", "content": "make this black and white"}],
-                turn_contract=contract,
-                session_id="test",
-                owner="test",
-                disabled_tools=set(),
-                tool_policy=ToolPolicy(),
-                client_runtime_context={"web_ui_state": {"photo_editor_open": False}},
-            )
-        ]
-
-    chunks = asyncio.run(_run())
-    events = [
-        _json.loads(chunk[6:])
-        for chunk in chunks
-        if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]")
-    ]
-
-    assert provider_calls == []
-    contract_event = next(e for e in events if e.get("type") == "turn_contract")
-    assert "photo_editor" in contract_event["active_capabilities"]
-    final = next(e for e in events if e.get("type") == "final_response")
-    lowered = final["content"].lower()
-    assert "editor" in lowered and "open" in lowered
-    # One-click affordance contract for the chat UI.
-    assert final["photo_editor_action"] == {
-        "kind": "open_and_apply",
-        "prompt": "make this black and white",
-    }
-    assert not any(e.get("type") == "tool_start" for e in events)
+    requests = script(monkeypatch, [frames(answer="The editor is open.")]) if open_editor else script(monkeypatch, [])
+    prompt = "make this black and white"
+    chunks = [chunk async for chunk in stream_application_turn(
+        "http://test", "fixture", [{"role": "user", "content": prompt}],
+        owner="alice", session_id="photo-fixture", max_rounds=2, max_tokens=256,
+        max_tool_calls=4, context_length=4096, turn_contract=contract, tool_policy=ToolPolicy(),
+        client_runtime_context={"web_ui_state": {"photo_editor_open": open_editor}},
+        request_authority=RequestAuthority.empty(owner="alice", session_id="photo-fixture"),
+    )]
+    import json
+    from tests.test_canonical_execution_candidate import DONE
+    events = [json.loads(chunk[6:]) for chunk in chunks if chunk.startswith("data: ") and chunk != DONE]
+    assert not any(event.get("type") == "tool_start" for event in events)
+    if open_editor:
+        assert len(requests) == 1
+        assert not any("photo_editor_action" in event for event in events)
+    else:
+        assert not requests
+        contract_event = next(event for event in events if event.get("type") == "turn_contract")
+        assert "photo_editor" in contract_event["active_capabilities"]
+        decision = next(event["data"] for event in events if event.get("type") == "completion_decision")
+        assert decision["status"] == "awaiting_user"
+        final = next(event for event in events if event.get("type") == "final_response")
+        assert "Open the image in the editor" in final["content"]
+        assert final["photo_editor_action"] == {"kind": "open_and_apply", "prompt": prompt}
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -16,7 +16,6 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 import src.model_pricing as model_pricing
-import src.agent_loop as agent_loop
 import routes.chat_helpers as chat_helpers
 from core.database import Base, Session as DbSession
 
@@ -76,57 +75,6 @@ def test_subscription_endpoints_are_not_billed_per_token():
     assert model_pricing.is_subscription_endpoint("https://chatgpt.com/backend-api/codex/responses") is True
     assert model_pricing.is_subscription_endpoint("https://chatgpt.com/api") is False
     assert model_pricing.is_cost_tracked_endpoint("https://chatgpt.com/backend-api/codex") is False
-
-
-# --- _compute_final_metrics cost fields ---
-
-def _metrics(**kw):
-    base = dict(
-        messages=[],
-        full_response="hi",
-        total_duration=1.0,
-        time_to_first_token=0.1,
-        context_length=100000,
-        real_input_tokens=1000,
-        real_output_tokens=1000,
-        has_real_usage=True,
-        tool_events=[],
-        round_texts=[],
-        model="openai/gpt-5",
-    )
-    base.update(kw)
-    return agent_loop._compute_final_metrics(**base)
-
-
-def test_final_metrics_prefer_reported_cost():
-    m = _metrics(real_cost_usd=0.012345, endpoint_url="https://openrouter.ai/api/v1")
-    assert m["cost_usd"] == pytest.approx(0.012345)
-    assert m["cost_source"] == "reported"
-
-
-def test_final_metrics_estimate_when_not_reported():
-    m = _metrics(real_cost_usd=0.0, endpoint_url="https://openrouter.ai/api/v1")
-    assert m["cost_usd"] == pytest.approx(0.01)
-    assert m["cost_source"] == "estimated"
-
-
-def test_final_metrics_omit_cost_for_unknown_model():
-    m = _metrics(model="mystery-model", endpoint_url="https://openrouter.ai/api/v1")
-    assert "cost_usd" not in m
-    assert "cost_source" not in m
-
-
-def test_final_metrics_omit_cost_for_local_endpoint():
-    m = _metrics(model="qwen3", endpoint_url="http://localhost:11434/v1")
-    assert "cost_usd" not in m
-    assert "cost_source" not in m
-
-
-def test_final_metrics_omit_cost_without_endpoint_url():
-    # Unknown endpoint → bias to not over-bill (matches webui isLocalEndpoint).
-    m = _metrics(real_cost_usd=0.0, endpoint_url=None)
-    assert "cost_usd" not in m
-    assert "cost_source" not in m
 
 
 # --- persistence ---
@@ -202,10 +150,13 @@ def test_migration_adds_total_cost_usd_idempotently(tmp_path, monkeypatch):
     conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT)")
     conn.commit()
     conn.close()
-    monkeypatch.setattr(core_db, "DATABASE_URL", f"sqlite:///{db_file}")
-
-    core_db._migrate_add_total_cost_usd()
-    core_db._migrate_add_total_cost_usd()  # idempotent
+    engine = create_engine(f"sqlite:///{db_file}")
+    monkeypatch.setattr(core_db, "engine", engine)
+    try:
+        core_db._migrate_add_total_cost_usd()
+        core_db._migrate_add_total_cost_usd()  # idempotent
+    finally:
+        engine.dispose()
 
     conn = sqlite3.connect(db_file)
     try:

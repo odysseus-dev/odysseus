@@ -31,7 +31,7 @@ from src.tool_security import (
     is_public_blocked_tool,
     owner_is_admin_or_single_user,
 )
-from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result
+from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result, qualified_native_capability
 from src.tool_approvals import ExactToolApproval
 from src.tool_policy import ToolPolicy
 from src.client_tool_contract import TUI_ROUTED_BRIDGE_TOOL_NAMES
@@ -48,7 +48,7 @@ from src.tool_utils import _truncate, get_mcp_manager
 from src.tool_types import ToolBlock
 from src.agent_runtime.resource_binding import (
     NATIVE_FILESYSTEM_TOOLS, active_resource_operation, bind_resource_operation,
-    resolve_filesystem_operation,
+    requires_filesystem_binding, resolve_filesystem_operation,
 )
 from src.agent_runtime.resources import ExternalResource, NativeBackendResource, ResourceIdentityError
 from src.agent_runtime.remote_resources import (
@@ -1164,6 +1164,11 @@ def _display_tool_path(path: str) -> str:
     """Render a resolved workspace path through the stable `/workspace` alias."""
 
     value = str(path or "")
+    owned = active_owned_operation()
+    if owned is not None:
+        for attachment in owned.attachments:
+            if value == attachment.file.path:
+                return "odysseus://attachment/" + attachment.record.record_id
     workspace = get_active_workspace()
     if not workspace:
         return value
@@ -1616,8 +1621,9 @@ async def _direct_fallback(
         if tool in TOOL_HANDLERS:
             return await TOOL_HANDLERS[tool](content, ctx)
 
-    except Exception as e:
-        return {"error": f"{tool}: {e}", "exit_code": 1}
+    except Exception as error:
+        logger.warning("Native tool %s failed (%s)", tool, type(error).__name__)
+        return {"error": f"{tool}: execution failed", "exit_code": 1}
 
     return None
 
@@ -1652,7 +1658,27 @@ async def _document_tool_dispatch(
 # Dispatcher
 # ---------------------------------------------------------------------------
 
-from src.agent_runtime.journal import dispatched, mark_authorized, mark_dispatch, record_action
+
+# Document mutations are approvable only with a sealed editor revision.
+_GATE_APPROVAL_UNSUPPORTED_TOOLS = frozenset({"edit_document", "suggest_document", "update_document"})
+
+
+def _unverified_patch_result(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep a legacy patch report distinct from verified operation success."""
+    reported = dict(result)
+    code = reported.get("exit_code")
+    if type(code) is int:
+        reported["backend_reported_exit_code"] = code
+    reported.update({
+        "success": False,
+        "failure_kind": "durable_effect_unverified",
+        "operation_settlement": "unverified",
+        "effect_uncertain": True,
+        "settlement_message": "Patch effect is unverified; the mutation may have occurred.",
+    })
+    return reported
+
+from src.agent_runtime.journal import current_action_receipt, dispatched, mark_authorized, mark_dispatch, record_action, record_dispatch_result
 from src.agent_runtime.authority import (
     MISSING_AUTHORITY, ExactOperation, RequestAuthority, active_request_authority,
     bind_request_authority,
@@ -1664,6 +1690,12 @@ from src.browser_identity import (
     native_browser, parse_operation as parse_browser_operation, SESSION_ACTIONS, PAGE_FAILURE,
     page_unavailable, resolve_browser_operation, bind_browser_operation, revalidate_browser_operation,
 )
+
+
+async def _run_in_protected_view(mount, authority, block, **kwargs):
+    from src.workspace_broker.execution import run_in_view
+    header, result = await run_in_view(mount, authority, lambda: _execute_tool_block_impl(block, **kwargs))
+    return header or f"{getattr(block, 'tool_type', '')}: BLOCKED", result
 
 
 @record_action
@@ -1684,6 +1716,8 @@ async def execute_tool_block(
     active_document_id: Optional[str] = None,
     client_runtime_context: Optional[Dict[str, Any]] = None,
     request_authority=MISSING_AUTHORITY,
+    editor_revision=None,
+    mailbox_message=None,
 ) -> Tuple[str, Dict]:
     """Execute a single tool block. Returns (description, result_dict).
 
@@ -1691,6 +1725,13 @@ async def execute_tool_block(
     cwd confine to it) for the duration of this call, then delegate. Reset on the
     way out so the binding never leaks to the next tool call.
     """
+    from src.agent_runtime.invocation import current_invocation
+    from src.agent_runtime.runtime_hooks import _bind_gated_restriction, current_runtime_hook
+
+    action = current_action_receipt()
+    hook = current_runtime_hook(current_invocation(), role="DISPATCH",
+                                action_id=action.action_id if action is not None else None)
+
     if security_context is _MISSING_TOOL_SECURITY_CONTEXT:
         raise TypeError(
             "execute_tool_block requires security_context; pass a "
@@ -1712,10 +1753,18 @@ async def execute_tool_block(
         if delegated_tool_is_blocked(getattr(block, "tool_type", None), getattr(block, "content", None)):
             decision = security_context.decision_for(block.tool_type, block.content)
             return blocked_tool_result(block.tool_type, decision.reason)
+        if exact_approval is not None:
+            return blocked_tool_result(block.tool_type, "API-token callers cannot claim tool approvals.")
 
     authority = active_request_authority() if request_authority is MISSING_AUTHORITY else request_authority
+    if (security_context is NO_TOOL_SECURITY_CONTEXT and isinstance(authority, RequestAuthority)
+            and authority.autonomy is not None):
+        return blocked_tool_result(block.tool_type, "Autonomous dispatch requires a live security context.")
+    if hook is not None:
+        hook.require_dispatch_base(action, authority)
     parent = active_request_authority()
-    if isinstance(authority, RequestAuthority) and parent is not None and authority is not parent:
+    if (isinstance(authority, RequestAuthority) and parent is not None
+            and not authority.is_policy_restriction_of(parent)):
         authority = parent.intersect(authority)
     if isinstance(authority, RequestAuthority) and not authority.owner_is_current():
         return f"{getattr(block, 'tool_type', '')}: BLOCKED", {
@@ -1724,16 +1773,48 @@ async def execute_tool_block(
         }
     try:
         operation = ExactOperation.normalize(getattr(block, "tool_type", None), getattr(block, "content", None))
+        if exact_approval is not None and exact_approval.pending.mailbox_message is not None:
+            approved_message = exact_approval.pending.mailbox_message
+            if mailbox_message is not None and mailbox_message != approved_message:
+                raise ResourceIdentityError("Selected mailbox message differs from the exact approval")
+            mailbox_message = approved_message
+        if mailbox_message is not None:
+            from src.agent_runtime.mailbox import MailboxMessage
+
+            if not isinstance(mailbox_message, MailboxMessage) or operation.tool != "read_email":
+                raise ResourceIdentityError("Invalid server mailbox selection")
+            if exact_approval is not None and exact_approval.pending.mailbox_message is None:
+                raise ResourceIdentityError("The exact approval has no selected mailbox binding")
+            content = mailbox_message.bind_read(operation.input, owner=owner, session_id=session_id)
+            operation = ExactOperation.normalize(operation.transport_tool, content)
+        from src.settings import held_native_authority_enabled
+
+        qualified = qualified_native_capability(operation.transport_tool)
+        held_policy_capability = (
+            qualified is not None and not qualified.allows_exact_approval and held_native_authority_enabled()
+        )
+        if held_policy_capability and hook is not None and exact_approval is None:
+            qualified.canonical_input(operation.input)
         valid = isinstance(authority, RequestAuthority) and authority.bound_to(
             owner=owner, session_id=session_id, workspace=workspace)
         if valid:
+            base = authority
+            if hook is None and (exact_approval is not None or current_invocation() is not None):
+                from src.settings import get_setting
+
+                disabled_tools = set(disabled_tools or ()) | set(get_setting("disabled_tools", []) or ())
             authority = authority.restrict(tool_policy, disabled_tools)
+            if hook is not None:
+                _bind_gated_restriction(hook, action, base, authority)
         exact_admission = bool(
-            valid and not authority.inherited and not authority.restricted(operation)
+            valid and hook is None and not authority.inherited and not authority.restricted(operation)
             and exact_approval is not None and exact_approval.matches(
                 owner=owner, session_id=session_id, workspace=workspace,
-                tool_name=getattr(block, "tool_type", None), content=getattr(block, "content", None)))
-        admitted = valid and (authority.permits(operation) or exact_admission)
+                tool_name=getattr(block, "tool_type", None), content=getattr(block, "content", None),
+                request_authority=authority))
+        allow_autonomy = (isinstance(security_context, ToolRunSecurityContext)
+                          and not security_context.delegated_credential)
+        admitted = valid and (exact_admission or authority.permits(operation, allow_autonomy=allow_autonomy))
     except (ValueError, TypeError) as error:
         return f"{getattr(block, 'tool_type', '')}: invalid arguments", {
             "error": (f"Tool arguments are not valid JSON: {error}"
@@ -1741,7 +1822,35 @@ async def execute_tool_block(
             "exit_code": 1, "blocked": True,
             "failure_kind": "request_authority_denied",
         }
-    if not admitted:
+    if editor_revision is not None:
+        from src.agent_runtime.owned_resources import EDITOR_REVISION_TOOLS, EditorRevision
+
+        if not isinstance(editor_revision, EditorRevision) or operation.tool not in EDITOR_REVISION_TOOLS:
+            return f"{operation.transport_tool}: BLOCKED", {
+                "error": "Invalid server editor revision", "blocked": True, "exit_code": 1,
+                "failure_kind": "resource_identity_denied",
+            }
+        active_document_id = editor_revision.resource.record_id
+    if not admitted and valid and exact_approval is None and hook is None:
+        from backend.agent.capabilities import approval_eligible
+        from src.turn_contract import active_turn_contract
+        if isinstance(security_context, ToolRunSecurityContext) and approval_eligible(
+                authority, operation, security=security_context, contract=active_turn_contract()):
+            try:
+                from backend.agent.approval_flow import propose_exact_operation
+                card = propose_exact_operation(operation=operation, authority=authority,
+                    security=security_context, workspace=workspace, context=client_runtime_context,
+                    document_id=active_document_id, editor_revision=editor_revision)
+                return f"{operation.transport_tool}: APPROVAL REQUIRED", {
+                    'output': 'Waiting for exact user approval.', 'exit_code': None,
+                    'blocked': True, 'approval_required': True, 'policy': 'exact_operation_approval',
+                    'ask_user': card}
+            except (ValueError, TypeError, OSError, RuntimeError) as error:
+                return f"{operation.transport_tool}: BLOCKED", {
+                    'error': str(error), 'blocked': True, 'exit_code': 1,
+                    'failure_kind': 'approval_target_unavailable'}
+    held_approval = valid and hook is not None and exact_approval is not None
+    if not admitted and not held_approval:
         reason = "The exact operation is outside server request authority."
         if tool_policy and any(tool_policy.blocks(name) for name in email_tool_policy_names(getattr(block, "tool_type", ""))):
             reason = f"Execution of tool '{getattr(block, 'tool_type', '')}' is forbade by the active tool policy."
@@ -1754,13 +1863,48 @@ async def execute_tool_block(
 
     from src.turn_contract import active_turn_contract
     contract = active_turn_contract()
-    if contract is not None and not contract.permits(getattr(block, "tool_type", "")):
+    if (contract is not None and not exact_admission and not held_approval
+            and not contract.permits(getattr(block, "tool_type", ""))):
         return f"{getattr(block, 'tool_type', '')}: BLOCKED", {
             "error": "Tool is outside the requested turn capabilities.",
             "exit_code": 1, "failure_kind": "turn_contract_denied",
         }
 
     transport = operation.transport_tool
+    # SEC-01: a supervisor-installed protected workspace admits only the
+    # broker-mediated patch producer. Nothing here can install a mount.
+    from src.workspace_broker.execution import PROTECTED_EXEC_TOOLS
+    from src.workspace_broker.reads import PROTECTED_READ_TOOLS
+    from src.workspace_broker.runtime import UNMEDIATED_WORKSPACE_TOOLS, protected_workspace
+    protected = protected_workspace(getattr(authority, "workspace", None) or workspace)
+    if protected is not None and operation.tool == "bash" and _split_bg_marker(operation.input)[0]:
+        return f"{transport}: BLOCKED", {
+            "error": "Detached commands cannot use a disposable protected workspace view.",
+            "exit_code": 1, "blocked": True, "failure_kind": "protected_workspace_unmediated",
+        }
+    if (protected is not None and operation.tool in UNMEDIATED_WORKSPACE_TOOLS
+            and operation.tool not in PROTECTED_READ_TOOLS | PROTECTED_EXEC_TOOLS):
+        return f"{transport}: BLOCKED", {
+            "error": f"{operation.tool} is unavailable in a protected workspace; use apply_patch.",
+            "exit_code": 1, "blocked": True, "failure_kind": "protected_workspace_unmediated",
+        }
+    # Reads go through the broker query channel, the patch through admission,
+    # and execution through a disposable view whose changes come back as a
+    # proposed patch. Nothing else reaches the protected workspace.
+    protected_view = protected if protected is not None and operation.tool in PROTECTED_EXEC_TOOLS else None
+    if protected is not None and operation.tool != "apply_patch" and operation.tool not in PROTECTED_READ_TOOLS:
+        protected = None
+    if hook is not None and (
+        transport != "create_document" or exact_approval is not None or authority.inherited
+        or not isinstance(security_context, ToolRunSecurityContext)
+        or not getattr(hook, "document_creation_enabled", False)
+    ):
+        hook.refuse_unqualified_dispatch(action)
+        return f"{transport}: BLOCKED", {
+            "error": "Durable resource currentness proof unavailable",
+            "exit_code": 1, "blocked": True, "failure_kind": "durable_dispatch_unavailable",
+        }
+
     if operation.tool == "private_browser" and _legacy_private_browser_enabled():
         # The legacy process cannot establish the sealed browser/page identity
         # required by the current runtime. Never execute it ahead of resource
@@ -1793,7 +1937,21 @@ async def execute_tool_block(
             authority, operation, context=client_runtime_context,
             approved=pending.backend_operation if pending is not None else None,
             exact_admission=exact_admission)
+        if not authority.plan_allows_backend(operation, backend_operation.resource):
+            return f"{transport}: BLOCKED", {
+                "error": "Tool backend is outside the host-qualified plan read policy.",
+                "exit_code": 1, "blocked": True, "failure_kind": "request_authority_denied",
+            }
         external_resource_call = isinstance(backend_operation.resource, ExternalResource)
+        if external_resource_call and (protected is not None or protected_view is not None):
+            raise ResourceIdentityError("Protected workspace operations require the native backend")
+        qualified = qualified_native_capability(transport) if not external_resource_call else None
+        if qualified is not None and transport == "create_document" and hook is None:
+            qualified = None
+        if (qualified is not None and pending is None
+                and (authority.project_id is not None or not authority.project_scope_known)):
+            from src.agent_runtime.authority import current_capability_scope
+            current_capability_scope(authority)
         if operation.tool == "private_browser" and external_resource_call:
             raise ResourceIdentityError("External backend cannot supply native browser session authority")
         owned_operation = None
@@ -1820,6 +1978,8 @@ async def execute_tool_block(
                 authority, operation, document_id=active_document_id,
                 approved=pending.owned_operation if pending is not None else None,
                 exact_admission=exact_admission)
+        if editor_revision is not None:
+            editor_revision.require(owned_operation)
     except (ValueError, TypeError, OSError) as error:
         return f"{transport}: BLOCKED", {
             "error": str(error), "exit_code": 1, "blocked": True,
@@ -1827,7 +1987,19 @@ async def execute_tool_block(
             **({"policy": "exact_tool_approval"} if exact_approval is not None else {}),
         }
     resource_operation = None
-    if operation.tool in NATIVE_FILESYSTEM_TOOLS and not external_resource_call:
+    try:
+        filesystem_call = requires_filesystem_binding(operation)
+        if operation.tool == "pdf_extract" and filesystem_call:
+            if protected_workspace(authority.workspace) is not None:
+                raise ResourceIdentityError("Local PDF reads require a supported workspace reader")
+            if external_resource_call or not _owner_is_admin(owner):
+                raise ResourceIdentityError("Local PDF reads require native workspace access")
+    except (ValueError, TypeError, OSError) as error:
+        return f"{transport}: BLOCKED", {
+            "error": str(error), "exit_code": 1, "blocked": True,
+            "failure_kind": "resource_identity_denied",
+        }
+    if filesystem_call and not external_resource_call and protected is None:
         try:
             roots = authority.resource_roots
             approved_resource = exact_approval.pending.resource_operation if exact_approval is not None else None
@@ -1839,8 +2011,19 @@ async def execute_tool_block(
                 roots = tuple(dict.fromkeys(b.resource.root for b in approved_resource.bindings))
             if any(r.owner and r.owner != authority.owner for r in roots):
                 raise ValueError("Filesystem resource owner differs from request authority")
-            resource_operation = resolve_filesystem_operation(
-                operation, roots=roots, workspace=authority.workspace, request_id=authority.request_id)
+            if owned_operation is not None and owned_operation.attachments:
+                from src.agent_runtime.resource_binding import BoundFilesystemOperation, ResourceBinding
+
+                attachment, = owned_operation.attachments
+                args = json.loads(operation.input)
+                args["path"] = attachment.file.path
+                resource_operation = BoundFilesystemOperation(
+                    operation, json.dumps(args, sort_keys=True),
+                    (ResourceBinding("source", attachment.file),), authority.request_id,
+                )
+            else:
+                resource_operation = resolve_filesystem_operation(
+                    operation, roots=roots, workspace=authority.workspace, request_id=authority.request_id)
             if approved_resource is not None:
                 if approved_resource.request_id and approved_resource.request_id != authority.request_id:
                     raise ValueError("Approved resource belongs to another request")
@@ -1854,10 +2037,21 @@ async def execute_tool_block(
 
     approval_claimed = False
     if exact_approval is not None:
+        if qualified is not None and not getattr(qualified, "allows_exact_approval", True):
+            return (
+                f"{transport}: BLOCKED",
+                {
+                    "error": f"Tool '{transport}' does not permit exact-approval bypass.",
+                    "exit_code": 1,
+                    "blocked": True,
+                    "failure_kind": "exact_approval_refused",
+                },
+            )
         if (
             not isinstance(security_context, ToolRunSecurityContext)
-            or not security_context.external_untrusted_context_seen
-            or not exact_approval.pending.external_untrusted_context_seen
+            or (not exact_approval.pending.exact_only and (
+                not security_context.external_untrusted_context_seen
+                or not exact_approval.pending.external_untrusted_context_seen))
         ):
             return (
                 f"{getattr(block, 'tool_type', None)}: BLOCKED",
@@ -1909,6 +2103,7 @@ async def execute_tool_block(
             tool_name=getattr(block, "tool_type", None),
             content=getattr(block, "content", None),
             workspace=workspace,
+            request_authority=authority,
         )
         if not approval_claimed:
             return (
@@ -1921,25 +2116,85 @@ async def execute_tool_block(
                 },
             )
 
+    security_tool = transport if qualified is not None else getattr(block, "tool_type", None)
+    security_input = operation.input if qualified is not None else getattr(block, "content", None)
+    from src.agent_runtime.execution_policy import CONTAINED_EXECUTION_TOOLS
+
+    # This restriction belongs to the turn's sealed policy. Expiry or a chat
+    # approval cannot turn an already-running isolated turn into a networked one.
+    isolate_network = (authority.autonomy is not None and "network" not in authority.autonomy.permissions
+                       and operation.tool in CONTAINED_EXECUTION_TOOLS)
+    if isolate_network and external_resource_call and not approval_claimed:
+        return blocked_tool_result(transport, "This execution policy requires a native isolated backend.")
     if isinstance(security_context, ToolRunSecurityContext) and not approval_claimed:
         # A note-started chat's gate decides by which note the call changes.
         # Judge the id the binder resolved, the one the tool will write, not
         # the raw reference the model sent.
-        gate_content = getattr(block, "content", None)
+        gate_content = security_input
         if owned_operation is not None and getattr(block, "tool_type", None) == "manage_notes":
             gate_content = owned_operation.execution_input
         if isinstance(authority, RequestAuthority):
             with bind_request_authority(authority):
-                decision = security_context.decision_for(
-                    getattr(block, "tool_type", None),
-                    gate_content,
-                )
+                remote_execution = external_resource_call and operation.tool in CONTAINED_EXECUTION_TOOLS
+                depends_on_grant = (authority.autonomy is not None
+                                    and not authority.permits(operation, allow_autonomy=False))
+                from src.agent_runtime.execution_policy import yolo_git_target
+                if yolo_git_target(authority.autonomy, resource_operation):
+                    from src.tool_capabilities import ToolGateDecision
+                    decision = ToolGateDecision(False, "Git metadata needs separate approval under YOLO.")
+                elif remote_execution or depends_on_grant:
+                    # Session-wide and native-client conveniences only apply to
+                    # independently authorized operations. An Auto/YOLO grant
+                    # retains its own external-context and backend limits.
+                    decision = security_context.decision_for(
+                        security_tool, gate_content, allow_autonomy=not remote_execution,
+                        allow_session_bypass=not depends_on_grant)
+                else:
+                    decision = security_context.decision_for(security_tool, gate_content)
         else:
-            decision = security_context.decision_for(
-                getattr(block, "tool_type", None),
-                gate_content,
-            )
+            decision = security_context.decision_for(security_tool, gate_content)
         if not decision.allowed:
+            bound_target = editor_revision is not None or mailbox_message is not None
+            # THREAT_MODEL: the gate blocks "until the user authorises the action
+            # separately". Offer the existing exact, single-use approval for the
+            # refused call. Protected patch approvals also pin the reviewed preimages.
+            card_supported = bound_target or (
+                operation.tool not in _GATE_APPROVAL_UNSUPPORTED_TOOLS
+                and isinstance(authority, RequestAuthority) and bool(authority.owner)
+                and bool(authority.session_id))
+            if (card_supported and hook is None and not authority.inherited
+                    and not security_context.delegated_credential):
+                from backend.agent.approval_flow import propose_exact_operation
+
+                try:
+                    proposed_operation = operation
+                    if protected is not None and operation.tool == "apply_patch":
+                        from src.workspace_broker.producer import pin_patch_for_approval
+
+                        proposed_operation = await pin_patch_for_approval(protected, operation, authority)
+                    card = propose_exact_operation(
+                        operation=proposed_operation, authority=authority, security=security_context,
+                        workspace=workspace, context=client_runtime_context,
+                        document_id=active_document_id, editor_revision=editor_revision,
+                        mailbox_message=mailbox_message,
+                    )
+                except Exception as error:
+                    if bound_target and isinstance(error, (ValueError, TypeError, OSError, RuntimeError)):
+                        return f"{transport}: BLOCKED", {
+                            "error": str(error), "blocked": True, "exit_code": 1,
+                            "failure_kind": "approval_target_unavailable",
+                        }
+                    if bound_target:
+                        raise
+                    # The card is only an offer; the refusal below still holds.
+                    logger.warning("No exact approval for gated tool=%r", transport, exc_info=True)
+                    card = None
+                if card is not None:
+                    return f"{transport}: APPROVAL REQUIRED", {
+                        "output": "Waiting for exact user approval.", "exit_code": None,
+                        "blocked": True, "approval_required": True, "policy": "exact_operation_approval",
+                        "ask_user": card,
+                    }
             logger.warning(
                 "External-context policy blocked tool=%r",
                 getattr(block, "tool_type", None),
@@ -1948,6 +2203,16 @@ async def execute_tool_block(
                 getattr(block, "tool_type", None),
                 decision.reason or "Tool blocked by external-context policy.",
             )
+        isolate_network = isolate_network or bool(getattr(decision, "isolate_network", False))
+    if not approval_claimed and not authority.permits(operation, allow_autonomy=allow_autonomy):
+        return blocked_tool_result(transport, "The request no longer authorizes this operation.")
+    if authority.project_id is not None and (authority.autonomy is not None or protected or protected_view):
+        from src.agent_runtime.authority import current_capability_scope
+
+        try:
+            current_capability_scope(authority)
+        except ValueError:
+            return blocked_tool_result(transport, "The bound project scope is no longer available.")
 
     token = _active_workspace.set(workspace or None)
     from core.account_operations import AccountBusy, admitted_account_operation
@@ -1960,31 +2225,68 @@ async def execute_tool_block(
             browser_operation = replace(browser_operation, exact_approval=exact_approval)
         normalized = resource_operation or owned_operation
         sealed_document = owned_operation or (exact_approval.pending if approval_claimed else None)
+        from src.containment import network_isolation
         with (admitted_account_operation(authority.owner),
               bind_request_authority(authority), bind_resource_operation(resource_operation),
               bind_backend_operation(backend_operation), bind_owned_operation(owned_operation),
-              bind_process_operation(process_operation), bind_browser_operation(browser_operation)):
+              bind_process_operation(process_operation), bind_browser_operation(browser_operation),
+              network_isolation(isolate_network)):
             if not authority.owner_is_current():
                 raise AccountBusy("The account for this operation is no longer active.")
-            output = await _execute_tool_block_impl(
-                ToolBlock(transport, normalized.execution_input) if normalized is not None else block,
-                session_id=session_id,
-                disabled_tools=disabled_tools,
-                owner=owner,
-                progress_cb=progress_cb,
-                tool_policy=tool_policy,
-                approved_document_id=sealed_document.document_id if sealed_document is not None else None,
-                approved_document_version=sealed_document.document_version if sealed_document is not None else None,
-                approved_document_digest=sealed_document.document_digest if sealed_document is not None else None,
-                active_document_id=active_document_id,
-                client_runtime_context=client_runtime_context,
-            )
+            if hook is not None:
+                result = await hook.execute_document_creation()
+                output = (f"{transport}: {result['title']}", result)
+            elif protected is not None and operation.tool in PROTECTED_READ_TOOLS:
+                from src.workspace_broker.reads import run_protected_read
+                result = await dispatched(run_protected_read(
+                    protected, operation.tool, operation.input, authority=authority))
+                output = (f"{transport}: {operation.input.split(chr(10))[0][:80]}", result)
+            elif protected is not None:
+                from src.workspace_broker.runtime import dispatch_protected_patch
+                result = await dispatched(dispatch_protected_patch(
+                    protected, operation=operation,
+                    approval=exact_approval if approval_claimed else None))
+                first_line = operation.input.split(chr(10))[0][:80]
+                output = (f"{transport}: {first_line}" if first_line else transport, result)
+            else:
+                execution_block = block
+                if normalized is not None:
+                    execution_block = ToolBlock(transport, normalized.execution_input)
+                else:
+                    # The backend must receive the operation Gate08 admitted.
+                    # In particular, ordinary structured compatibility calls
+                    # must not reparse different raw bytes after authorization.
+                    execution_block = ToolBlock(transport, operation.input)
+                run_block = _execute_tool_block_impl
+                if protected_view is not None:
+                    from functools import partial
+                    run_block = partial(_run_in_protected_view, protected_view, authority)
+                output = await run_block(
+                    execution_block,
+                    session_id=session_id,
+                    disabled_tools=disabled_tools,
+                    owner=owner,
+                    progress_cb=progress_cb,
+                    tool_policy=tool_policy,
+                    approved_document_id=sealed_document.document_id if sealed_document is not None else None,
+                    approved_document_version=sealed_document.document_version if sealed_document is not None else None,
+                    approved_document_digest=sealed_document.document_digest if sealed_document is not None else None,
+                    active_document_id=active_document_id,
+                    client_runtime_context=client_runtime_context,
+                )
+        from src.tool_capabilities import tool_result_is_successful
+        action = current_action_receipt()
+        if operation.tool == "apply_patch" and tool_result_is_successful(output[1]):
+            from src.workspace_broker.authority import has_verified_broker_commit
+
+            local_patch = (resource_operation is not None and protected is None
+                           and (action is None or action._local_patch_checked))
+            if not local_patch and not has_verified_broker_commit(action=action, operation=operation):
+                output = (output[0], _unverified_patch_result(output[1]))
+        if action is not None and action.execution_attempted and not action.dispatch_classified:
+            record_dispatch_result(succeeded=tool_result_is_successful(output[1]))
         if isinstance(security_context, ToolRunSecurityContext):
-            security_context.observe_tool_result(
-                getattr(block, "tool_type", None),
-                output[1],
-                getattr(block, "content", None),
-            )
+            security_context.observe_tool_result(security_tool, output[1], security_input)
         return output
     except AccountBusy as error:
         return f"{transport}: BLOCKED", {
@@ -2313,7 +2615,18 @@ async def _execute_tool_block_impl(
             or {"error": "manage_bg_jobs: execution failed", "exit_code": 1}
     elif tool in ("create_document", "update_document", "edit_document",
                   "suggest_document", "manage_documents"):
-        desc = f"{tool}: {content.split(chr(10))[0][:80]}"
+        if tool == "create_document":
+            try:
+                from src.agent_tools.document_tools import _parse_document_creation
+
+                title = _parse_document_creation(content).title
+                if content.lstrip().startswith("{"):
+                    title = json.loads(content).get("title", title)
+                desc = f"create_document: {title[:80]}" if isinstance(title, str) else "create_document"
+            except (ValueError, TypeError, RecursionError):
+                desc = "create_document"
+        else:
+            desc = f"{tool}: {content.split(chr(10))[0][:80]}"
         result = await dispatched(_document_tool_dispatch(
             tool,
             content,
@@ -2592,6 +2905,9 @@ def format_tool_result(description: str, result: Dict) -> str:
         # next_offset notice. A heading or a second JSON copy of the content
         # would exhaust that budget and obscure the continuation again.
         return _truncate(result["response"])
+
+    if result.get("settlement_message"):
+        return _truncate(result["settlement_message"])
 
     parts = [f"### {description}"]
 

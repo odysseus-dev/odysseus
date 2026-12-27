@@ -1967,7 +1967,7 @@ def test_transcribe_media_normalizes_language_names(tmp_path: Path, monkeypatch)
 
 
 def test_new_visual_result_retires_prior_tool_images_only():
-    from src.agent_loop import _append_tool_results
+    from backend.agent.tool_history import append_tool_results
 
     messages = [
         {
@@ -1983,7 +1983,7 @@ def test_new_visual_result_retires_prior_tool_images_only():
             "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,user"}}],
         },
     ]
-    _append_tool_results(
+    append_tool_results(
         messages,
         "",
         [{"id": "call-1", "name": "inspect_media", "arguments": "{}"}],
@@ -2009,10 +2009,10 @@ def test_new_visual_result_retires_prior_tool_images_only():
 
 def test_text_only_tool_router_keeps_browser_result_text_without_inline_image():
     """A text-only vLLM route must not receive private-browser screenshots."""
-    from src.agent_loop import _append_tool_results
+    from backend.agent.tool_history import append_tool_results
 
     messages = []
-    _append_tool_results(
+    append_tool_results(
         messages,
         "",
         [{"id": "call-1", "name": "private_browser", "arguments": "{}"}],
@@ -2042,7 +2042,7 @@ def test_text_only_tool_router_keeps_browser_result_text_without_inline_image():
 
 
 def test_new_browser_snapshot_retires_prior_dom_and_same_batch_states():
-    from src.agent_loop import _append_tool_results
+    from backend.agent.tool_history import append_tool_results
 
     messages = [{
         "role": "tool",
@@ -2059,7 +2059,7 @@ def test_new_browser_snapshot_retires_prior_dom_and_same_batch_states():
         {"tool_name": "private_browser", "content": calls[1]["arguments"], "result": {"output": "newest DOM with refs"}},
     ]
 
-    _append_tool_results(
+    append_tool_results(
         messages, "", calls, [{}, {}], ["first state", "newest DOM with refs"],
         True, 2, tool_result_records=records, allow_visual_evidence=False,
     )
@@ -2070,14 +2070,14 @@ def test_new_browser_snapshot_retires_prior_dom_and_same_batch_states():
 
 
 def test_visual_evidence_window_is_bounded_with_explicit_override(monkeypatch):
-    from src.agent_loop import _append_tool_results
+    from backend.agent.tool_history import append_tool_results
 
     messages = []
     records = [{
         "tool_name": "inspect_media",
         "result": {"images": [{"mimeType": "image/jpeg", "data": str(i)}]},
     } for i in range(6)]
-    _append_tool_results(
+    append_tool_results(
         messages, "", [{"id": "call-1", "name": "inspect_media", "arguments": "{}"}], [{}], ["frames"], True, 1,
         tool_result_records=records,
     )
@@ -2086,7 +2086,7 @@ def test_visual_evidence_window_is_bounded_with_explicit_override(monkeypatch):
 
     messages.clear()
     monkeypatch.setenv("ODYSSEUS_MAX_VISUAL_EVIDENCE_IMAGES", "6")
-    _append_tool_results(
+    append_tool_results(
         messages, "", [{"id": "call-1", "name": "inspect_media", "arguments": "{}"}], [{}], ["frames"], True, 1,
         tool_result_records=records,
     )
@@ -2095,7 +2095,7 @@ def test_visual_evidence_window_is_bounded_with_explicit_override(monkeypatch):
 
     messages.clear()
     monkeypatch.setenv("ODYSSEUS_MAX_VISUAL_EVIDENCE_FRAMES", "6")
-    _append_tool_results(
+    append_tool_results(
         messages, "", [{"id": "call-1", "name": "inspect_media", "arguments": "{}"}], [{}], ["frames"], True, 1,
         tool_result_records=records,
     )
@@ -2106,7 +2106,7 @@ def test_visual_evidence_window_is_bounded_with_explicit_override(monkeypatch):
 
 
 def test_visual_frames_are_uniformly_bounded_within_one_media_result(monkeypatch):
-    from src.agent_loop import _append_tool_results
+    from backend.agent.tool_history import append_tool_results
 
     monkeypatch.setenv("ODYSSEUS_MAX_VISUAL_EVIDENCE_FRAMES", "3")
     messages = []
@@ -2119,7 +2119,7 @@ def test_visual_frames_are_uniformly_bounded_within_one_media_result(monkeypatch
             ],
         },
     }]
-    _append_tool_results(
+    append_tool_results(
         messages, "", [{"id": "call-1", "name": "inspect_media", "arguments": "{}"}], [{}], ["frames"], True, 1,
         tool_result_records=records,
     )

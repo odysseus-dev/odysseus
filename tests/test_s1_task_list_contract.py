@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from src.clean_agent_preview import preview_tool_result_text, tasks_terminal_response
+from backend.agent.compact_responses import preview_tool_result_text, tasks_terminal_response
 
 
 @pytest.mark.parametrize("title", [

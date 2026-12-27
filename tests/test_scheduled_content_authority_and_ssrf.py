@@ -24,7 +24,8 @@ def test_checkin_untusted_rss_runs_data_only_with_untrusted_provenance_and_block
         captured.update(kwargs)
         yield 'data: {"delta": "Clean digest"}\n\n'
 
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", fake_stream_agent_loop)
+    # The scheduler runs the canonical agent runtime through its application adapter.
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", fake_stream_agent_loop)
     monkeypatch.setattr("src.task_scheduler._resolve_task_timezone", lambda db, task: "UTC")
     monkeypatch.setattr("src.tool_implementations.do_manage_notes", AsyncMock(return_value={"results": "No notes"}))
     monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: None)

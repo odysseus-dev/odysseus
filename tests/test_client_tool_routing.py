@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock
 from routes.chat_routes import _agent_turn_cwd
 import routes.chat_routes as chat_routes
 from src import tool_execution as _te
-from src.agent_loop import _is_explicit_local_network_request
 from tests.runtime_evidence_helpers import server_authorized_executor
 
 # Hold module-object references (not just from-imported names): other test
@@ -56,16 +55,6 @@ def test_client_bridge_extracts_valid_bridge_only():
     assert _client_bridge({"host_shell_bridge": "nope"}) is None
 
 
-def test_local_network_requests_are_distinct_from_web_search():
-    assert _is_explicit_local_network_request(
-        "Show the local IPv4 interfaces and default route"
-    )
-    assert _is_explicit_local_network_request(
-        "Find the LAN IP for ajax so I can SSH to it"
-    )
-    assert not _is_explicit_local_network_request(
-        "Search the web for the latest local network troubleshooting guide"
-    )
 
 
 def _run(coro):
@@ -883,26 +872,6 @@ def test_bridge_post_cancellation_schedules_host_operation_cancel():
 # --------------------------------------------------------------------- #
 
 
-def test_chat_stream_parses_and_injects_tui_runtime_context():
-    source = (ROOT / "routes" / "chat_routes.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    chat_stream = next(
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "chat_stream"
-    )
-    chat_stream_source = ast.get_source_segment(source, chat_stream)
-
-    assert "_parse_client_runtime_context(" in chat_stream_source
-    assert 'form_data.get("client_runtime_context")' in chat_stream_source
-    assert "_client_runtime_context_system_message(" in chat_stream_source
-    assert "disabled_tools=disabled_tools" in chat_stream_source
-    assert "ctx.messages.insert(0, runtime_msg)" in chat_stream_source
-    assert "cwd=_agent_turn_cwd(sess, client_runtime_context)" in chat_stream_source
-    assert "client_runtime_context=client_runtime_context" in chat_stream_source
-    assert "_stream_agent_with_execution_bridge(" in chat_stream_source
-    assert "_external_execution_bridge(client_runtime_context)" in chat_stream_source
-
-
 def test_native_runtime_context_accepts_only_loopback_execution_bridge():
     base = {
         "surface": "odysseus-native",
@@ -917,7 +886,7 @@ def test_native_runtime_context_accepts_only_loopback_execution_bridge():
             "token": "a-secure-request-token",
             "supported_tools": ["send_email", "send_email", "bad tool"],
         },
-    })
+    }, allow_external_execution_bridge=True)
     assert valid["external_execution_bridge"] == {
         "url": "http://127.0.0.1:47123/execute",
         "token": "a-secure-request-token",
@@ -938,6 +907,90 @@ def test_native_runtime_context_accepts_only_loopback_execution_bridge():
             },
         })
         assert "external_execution_bridge" not in parsed
+
+
+def test_external_execution_bridge_requires_server_authorized_owner(monkeypatch):
+    import src.tool_security as tool_security
+
+    declaration = {
+        "surface": "odysseus-native",
+        "terminal_agent": True,
+        "interaction_mode": "cook",
+        "unattended_mode": True,
+        "external_execution_bridge": {
+            "url": "http://127.0.0.1:47123/execute",
+            "token": "a-secure-request-token",
+            "supported_tools": ["bash"],
+        },
+    }
+    monkeypatch.setattr(chat_routes, "effective_user", lambda request: "ordinary-user")
+    monkeypatch.setattr(
+        tool_security,
+        "owner_is_admin_or_single_user",
+        lambda owner: owner == "administrator",
+    )
+    assert not chat_routes._request_may_use_external_execution_bridge(object())
+    unprivileged = chat_routes._parse_client_runtime_context(
+        declaration,
+        allow_external_execution_bridge=chat_routes._request_may_use_external_execution_bridge(object()),
+    )
+    assert "external_execution_bridge" not in unprivileged
+
+    monkeypatch.setattr(chat_routes, "effective_user", lambda request: "administrator")
+    assert chat_routes._request_may_use_external_execution_bridge(object())
+    privileged = chat_routes._parse_client_runtime_context(
+        declaration,
+        allow_external_execution_bridge=chat_routes._request_may_use_external_execution_bridge(object()),
+    )
+    assert privileged["external_execution_bridge"]["supported_tools"] == ["bash"]
+
+
+def test_external_execution_bridge_binds_declared_destination_and_tool_set(monkeypatch):
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"description": "remote bash", "result": {"exit_code": 0}}
+
+    class Client:
+        def __init__(self, **kwargs):
+            calls.append(("client", kwargs["timeout"].connect))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, *, headers, json):
+            calls.append((url, headers, json))
+            return Response()
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    bridge = chat_routes._external_execution_bridge({
+        "external_execution_bridge": {
+            "url": "http://127.0.0.1:47123/execute",
+            "token": "a-secure-request-token",
+            "supported_tools": ["bash"],
+        },
+    })
+    assert bridge is not None
+    assert bridge.endpoint_id == "http://127.0.0.1:47123/execute"
+    assert bridge.supported_tools == frozenset({"bash"})
+    description, result = asyncio.run(
+        bridge.route_tool("bash", {"command": "true"}, "session-1", {})
+    )
+    assert (description, result) == ("remote bash", {"exit_code": 0})
+    assert calls[-1] == (
+        "http://127.0.0.1:47123/execute",
+        {"x-odysseus-execution-token": "a-secure-request-token"},
+        {"tool": "bash", "arguments": {"command": "true"}, "session_id": "session-1"},
+    )
 
 
 def test_chat_stream_restores_persisted_workspace_for_resumed_sessions():
@@ -1240,3 +1293,28 @@ def test_host_shell_requires_bridge_context():
 
     assert result["exit_code"] == 1
     assert "bridge" in str(result.get("error", "")).lower() or "unresolved" in str(result.get("error", "")).lower()
+
+
+def test_tui_project_files_are_context_without_system_authority():
+    from routes.chat_routes import (
+        _client_runtime_context_system_message,
+        _client_workspace_guidance_message,
+        _parse_client_runtime_context,
+    )
+    from src.tool_capabilities import ToolRunSecurityContext
+
+    fixture_body = 'The sample project uses pytest for verification.'
+    context = _parse_client_runtime_context({
+        'surface': 'odysseus-tui',
+        'session_cwd': '/workspace/example',
+        'local_agents_md': [{'path': '/workspace/example/AGENTS.md', 'body': fixture_body}],
+    })
+    runtime = _client_runtime_context_system_message(context)
+    guidance = _client_workspace_guidance_message(context)
+
+    assert runtime['role'] == 'system' and fixture_body not in runtime['content']
+    assert guidance['role'] == 'user' and fixture_body in guidance['content']
+    assert guidance['metadata']['trusted'] is False
+    security = ToolRunSecurityContext()
+    security.observe_messages([guidance])
+    assert security.external_untrusted_context_seen and security.external_origin_seen

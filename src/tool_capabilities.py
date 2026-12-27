@@ -7,7 +7,9 @@ run-local integrity gates before dispatch.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import re
 import uuid
@@ -16,7 +18,6 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
-from src.tool_approval_scopes import CHAT_SESSION_APPROVAL_CONTEXT_MARKER
 from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool
 
 
@@ -163,7 +164,6 @@ _register(
         "manage_session",
         "manage_skills",
         "manage_tasks",
-        "suggest_document",
         "todowrite",
     },
     ToolEffect.WRITE_PRIVATE,
@@ -178,6 +178,13 @@ _register(
     ToolEffect.WRITE_PRIVATE,
     # These tools resolve user-configured endpoints/accounts or read stored
     # email content before returning model-visible status text.
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
+    {"suggest_document"},
+    ToolEffect.WRITE_PRIVATE,
+    # Failed/partial suggestions return stored-source repair hints. Successful
+    # suggestions can resolve rendered FIND text back to stored HTML source.
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
 _register(
@@ -225,6 +232,8 @@ _register(
 _register(
     {"get_editor_screenshot"},
     ToolEffect.READ_PRIVATE,
+    # Canvas pixels and bridge exception text come from the UI/runtime.
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
 _register(
     {"plan_edit"},
@@ -301,6 +310,149 @@ _register(
 
 TOOL_CAPABILITIES: Mapping[str, ToolCapabilities] = MappingProxyType(dict(_REGISTRY))
 KNOWN_CAPABILITY_TOOLS = frozenset(TOOL_CAPABILITIES)
+
+@dataclass(frozen=True)
+class QualifiedNativeCapability:
+    """Host declaration for a native operation with a reviewed execution contract."""
+
+    identity: tuple[str, str, str]
+    argument_schema_json: str
+    adapter: str
+    execution_version: int
+    normalization: str
+    scope: str
+    effects: frozenset[ToolEffect]
+    result_integrity: ResultIntegrity
+    guarantees: str
+    policy_epoch: int
+    allows_exact_approval: bool = True
+
+    @property
+    def argument_schema(self) -> dict:
+        return json.loads(self.argument_schema_json)
+
+    @property
+    def material_revision(self) -> str:
+        from src.agent_runtime.authority import _json
+
+        material = {
+            "format": "odysseus-native-operation-v1",
+            "identity": self.identity,
+            "arguments": self.argument_schema,
+            "adapter": self.adapter,
+            "execution_version": self.execution_version,
+            "normalization": self.normalization,
+            "scope": self.scope,
+            "effects": sorted(effect.value for effect in self.effects),
+            "result_integrity": self.result_integrity.value,
+            "guarantees": self.guarantees,
+        }
+        return hashlib.sha256(_json(material).encode("ascii")).hexdigest()
+
+    @property
+    def plan_readable(self) -> bool:
+        return self.effects == frozenset({ToolEffect.READ_WORKSPACE})
+
+    def canonical_input(self, content: str) -> str:
+        """Validate bounded structured input, preserving legacy empty blocks."""
+        if self.identity[2] == "get_workspace":
+            if not isinstance(content, str) or len(content) > 4096:
+                raise ValueError("Workspace arguments must be a bounded JSON object")
+            from src.agent_runtime.authority import _invalid_constant, _json, _pairs
+            import jsonschema
+
+            try:
+                value = json.loads(content if content.strip() else "{}",
+                                   object_pairs_hook=_pairs, parse_constant=_invalid_constant)
+            except RecursionError as error:
+                raise ValueError("Workspace arguments exceed the supported nesting") from error
+            if not isinstance(value, dict):
+                raise ValueError("Workspace arguments must be a JSON object")
+            try:
+                jsonschema.validate(value, self.argument_schema)
+            except jsonschema.ValidationError as error:
+                raise ValueError("Workspace arguments disagree with the host schema") from error
+            return _json(value)
+
+        if self.identity[2] == "create_document":
+            if not isinstance(content, str) or len(content) > 2 * 1024 * 1024:
+                raise ValueError("Document creation arguments must be a bounded string under 2MB")
+            if not content.strip():
+                raise ValueError("Document creation requires a valid title")
+            from src.agent_tools.document_tools import _parse_document_creation
+            from src.agent_runtime.document_creation import extract_internal_upload_ids
+
+            draft = _parse_document_creation(content)
+            if not draft.title or not draft.title.strip():
+                raise ValueError("Document creation requires a valid title")
+            if draft.language not in {"markdown", "text", "plain"}:
+                raise ValueError("Only attachment-free text documents are qualified")
+            if extract_internal_upload_ids(draft.content):
+                raise ValueError("Document content must not contain internal upload references")
+            return content
+
+        raise ValueError(f"Unsupported qualified native capability: {self.identity}")
+
+
+# Advance execution_version when handler semantics change independently of
+# the fields below. Advance policy_epoch when the host withdraws old approvals.
+_WORKSPACE_CAPABILITY = QualifiedNativeCapability(
+    identity=("native", "odysseus", "get_workspace"),
+    argument_schema_json='{"type":"object","properties":{},"additionalProperties":false}',
+    adapter="src.agent_tools.filesystem_tools.GetWorkspaceTool.execute",
+    execution_version=1,
+    normalization="strict-json-object-v1;blank-legacy-means-empty",
+    scope="local-sqlite-current-owner-session-incarnation-project-revision-and-request-workspace-v1",
+    effects=TOOL_CAPABILITIES["get_workspace"].effects,
+    result_integrity=TOOL_CAPABILITIES["get_workspace"].result_integrity,
+    guarantees="bounded-workspace-label;no-producer-egress-or-mutation;no-automatic-replay",
+    policy_epoch=1,
+    allows_exact_approval=True,
+)
+
+_CREATE_DOCUMENT_SCHEMA_JSON = json.dumps({
+    "type": "object",
+    "properties": {
+        "title": {"type": "string", "description": "Document title"},
+        "language": {
+            "type": "string",
+            "enum": [
+                "python", "javascript", "typescript", "html", "css", "richtext",
+                "markdown", "json", "yaml", "bash", "sql", "rust", "go", "java",
+                "c", "cpp", "xml", "toml", "ini", "ruby", "php", "csv", "email",
+                "text", "plain", "svg",
+            ],
+            "description": "Editor language or format.",
+        },
+        "content": {"type": "string", "description": "The document content"},
+    },
+    "required": ["title", "content"],
+    "additionalProperties": False,
+}, separators=(",", ":"))
+
+_CREATE_DOCUMENT_CAPABILITY = QualifiedNativeCapability(
+    identity=("native", "odysseus", "create_document"),
+    argument_schema_json=_CREATE_DOCUMENT_SCHEMA_JSON,
+    adapter="src.agent_runtime.document_creation.commit_document_creation",
+    execution_version=2,
+    normalization="held-native-document-creation-v2;validated-structured-and-tagged-fields;attachment-free-text-only",
+    scope="local-sqlite-current-owner-session-incarnation-project-revision-and-request-document-v1",
+    effects=TOOL_CAPABILITIES["create_document"].effects,
+    result_integrity=TOOL_CAPABILITIES["create_document"].result_integrity,
+    guarantees="held-execution-only;attachment-free-text;two-key-conflict-identity;no-exact-approval",
+    policy_epoch=1,
+    allows_exact_approval=False,
+)
+
+
+def qualified_native_capability(tool_name: str) -> QualifiedNativeCapability | None:
+    """Resolve a host declaration by its exact native dispatch name."""
+    if tool_name == "get_workspace":
+        return _WORKSPACE_CAPABILITY
+    if tool_name == "create_document":
+        return _CREATE_DOCUMENT_CAPABILITY
+    return None
+
 
 _UNKNOWN_CAPABILITIES = _capabilities(
     ToolEffect.READ_PRIVATE,
@@ -474,6 +626,11 @@ def capabilities_for_tool(tool_name: Any) -> ToolCapabilities:
     """Return deterministic capabilities; malformed and unknown tools fail high."""
     if not isinstance(tool_name, str) or not tool_name:
         return _UNKNOWN_CAPABILITIES
+    if tool_name == "get_workspace":
+        qualified = qualified_native_capability(tool_name)
+        if qualified is None:
+            return _UNKNOWN_CAPABILITIES
+        return ToolCapabilities(qualified.effects, qualified.result_integrity)
     capabilities = TOOL_CAPABILITIES.get(tool_name)
     if capabilities is not None:
         return capabilities
@@ -689,7 +846,13 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
             local = [source.startswith("/workspace/") or source.lower().startswith("file:///workspace/")
                      for source in sources]
         else:
-            local = [os.path.isabs(source) or source.lower().startswith("file://") for source in sources]
+            from src.agent_runtime.resource_binding import local_pdf_selector
+
+            # Malformed local selectors fail closed at Gate08.
+            try:
+                local = [local_pdf_selector(content) is not None]
+            except (TypeError, ValueError):
+                local = [True]
         if any(local):
             effects = {ToolEffect.READ_WORKSPACE}
             if not all(local):
@@ -768,12 +931,13 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
 
 def tool_result_is_successful(result: Any) -> bool:
     """Return whether a result actually introduced successful tool output."""
+    code = result.get("exit_code") if isinstance(result, dict) else None
     return bool(
         isinstance(result, dict)
         and not result.get("blocked")
         and not result.get("approval_required")
         and not result.get("error")
-        and result.get("exit_code") in (None, 0)
+        and (code is None or type(code) is int and code == 0)
         and result.get("success") is not False
     )
 
@@ -800,7 +964,10 @@ def tool_result_should_arm_gate(
     if result.get("untrusted_content") is True:
         return True
     capabilities = capabilities_for_action(tool_name, content)
-    if capabilities.result_integrity is ResultIntegrity.SYSTEM:
+    # Failure text can contain runtime or storage diagnostics even for a tool
+    # whose successful results use only current inputs and server status.
+    if (capabilities.result_integrity is ResultIntegrity.SYSTEM
+            and tool_result_is_successful(result)):
         return False
     if tool_result_is_successful(result):
         return True
@@ -825,6 +992,18 @@ def tool_result_should_arm_gate(
     )
 
 
+def stored_result_is_self_derived(arguments: Any, content: Any) -> bool:
+    """Unsigned stored fields cannot establish that a result is self-derived.
+
+    Both the tool identity and its arguments are historical claims. Matching
+    words, IDs, or image signatures cannot turn those claims into server
+    provenance. Replay therefore arms for every stored tool observation,
+    including observations with empty result text but model-visible call
+    arguments. The live result decision remains separate and unchanged.
+    """
+    return False
+
+
 POST_EXTERNAL_BLOCKED_EFFECTS = frozenset(
     {
         ToolEffect.READ_PRIVATE,
@@ -840,20 +1019,31 @@ POST_EXTERNAL_BLOCKED_EFFECTS = frozenset(
 )
 
 
-# On by default: until agent processes run without network and side-effecting
-# non-process tools have their own exact-approval boundary, this gate is the
-# only check between injected external content and those tools. Set it to a
-# falsy value to opt out.
-TOOL_APPROVAL_GATE_ENABLED = (
+# Always on. ODYSSEUS_TOOL_APPROVAL_GATE used to switch the gate off for every
+# chat, owner and run with no scope, lifetime or revocation, which made
+# autonomous execution the same thing as unrestricted authorization. It is
+# retired: autonomy is the per-chat Auto or YOLO policy, an explicit grant bound
+# to one owner, chat and workspace (src.agent_runtime.execution_policy). The
+# module attribute remains only as an in-process switch for isolated tests.
+TOOL_APPROVAL_GATE_ENABLED = True
+TOOL_APPROVAL_GATE_ENV_RETIRED = (
     str(os.getenv("ODYSSEUS_TOOL_APPROVAL_GATE", "1")).strip().lower()
-    not in {"0", "false", "no", "off"}
+    in {"0", "false", "no", "off"}
 )
+if TOOL_APPROVAL_GATE_ENV_RETIRED:
+    logging.getLogger(__name__).warning(
+        "ODYSSEUS_TOOL_APPROVAL_GATE is retired and no longer disables the tool approval gate; "
+        "use a chat's Auto or YOLO execution policy instead")
 
 
 @dataclass(frozen=True)
 class ToolGateDecision:
     allowed: bool
     reason: str | None = None
+    # Set when an Auto/YOLO grant let an armed gate pass a code-executing call
+    # whose grant does not include the network: that execution must run with
+    # the network namespace isolated, or not at all.
+    isolate_network: bool = False
 
 
 _EXTERNAL_MESSAGE_SOURCES = frozenset(
@@ -931,6 +1121,7 @@ def delegated_tool_is_blocked(tool_name: Any, content: Any = None) -> bool:
 _SERVER_OWNED_CONTROL_PLANE_SOURCES = frozenset(
     {
         "skills",
+        "available skills index",
         "client runtime context",
         "backend runtime context",
         "integrations",
@@ -1234,9 +1425,21 @@ class ToolRunSecurityContext:
     # starts tainted counts, since nothing says the taint was only those.
     untrusted_beyond_note: bool | None = None
 
+    # Origin of the taint. Only observations of the bound workspace made by
+    # this server (live, or signed when replayed) keep this False; anything
+    # else, including any unverifiable carrier, sets it. Arming is unchanged.
+    # None means "unknown": an inherited taint then counts as external. Only a
+    # server handoff that tracked the origin (a teacher takeover) passes False.
+    external_origin_seen: bool | None = None
+    # Owner and workspace a replayed observation's signature must match.
+    provenance_owner: str = ""
+    provenance_workspace: str = ""
+
     def __post_init__(self) -> None:
         if self.untrusted_beyond_note is None:
             self.untrusted_beyond_note = bool(self.external_untrusted_context_seen)
+        if self.external_origin_seen is None or not self.external_untrusted_context_seen:
+            self.external_origin_seen = bool(self.external_untrusted_context_seen)
         if self.external_untrusted_context_seen and (
             not self.external_sources
             or any(
@@ -1248,22 +1451,10 @@ class ToolRunSecurityContext:
             self.prompt_external_untrusted_seen = True
 
     def observe_messages(self, messages: Iterable[dict]) -> None:
-        """Apply server-owned chat scope and promote untrusted prompt context."""
+        """Promote untrusted prompt context without deriving authority from messages."""
         message_list = list(messages or ())
         if self.delegated_credential:
-            # A delegated run has no human to grant chat-session scope, so a
-            # grant sitting in this chat's history (left by the owner's own
-            # browser) must not be picked up by a token driving the same chat.
             self.approval_gate_bypassed = False
-        elif any(
-            isinstance(message, dict)
-            and isinstance(message.get("metadata"), dict)
-            and message["metadata"].get(
-                CHAT_SESSION_APPROVAL_CONTEXT_MARKER
-            ) is True
-            for message in message_list
-        ):
-            self.approval_gate_bypassed = True
         for message in message_list:
             if not isinstance(message, dict):
                 continue
@@ -1271,19 +1462,45 @@ class ToolRunSecurityContext:
             if not isinstance(metadata, dict) or metadata.get("trusted") is not False:
                 continue
             if metadata.get("tool_gate_untrusted") is not True:
+                if messages_contain_external_untrusted_context([message]):
+                    self.external_untrusted_context_seen = True
+                    self.prompt_external_untrusted_seen = True
+                    self.external_origin_seen = True
                 continue
             source = str(metadata.get("source") or "").strip().casefold()
             if source and source not in self.external_sources:
                 self.external_sources.append(source)
             self.external_untrusted_context_seen = True
             self.prompt_external_untrusted_seen = True
-        if messages_contain_external_untrusted_context(message_list):
-            self.external_untrusted_context_seen = True
-            self.prompt_external_untrusted_seen = True
+            if not self._verified_workspace_carrier(message, metadata):
+                self.external_origin_seen = True
         if messages_contain_untrusted_beyond_note(message_list):
             self.untrusted_beyond_note = True
 
-    def decision_for(self, tool_name: Any, content: Any = None) -> ToolGateDecision:
+    def _verified_workspace_carrier(self, message: dict, metadata: dict) -> bool:
+        from src.observation_provenance import verify_carrier
+
+        return verify_carrier(metadata.get("gate_provenance"), message.get("content"),
+                              owner=self.provenance_owner, workspace=self.provenance_workspace)
+
+    def _autonomy_lift(self, tool_name: Any, content: Any, *, allow_autonomy: bool):
+        """A live Auto/YOLO grant of the request bound to this dispatch, if any."""
+        from src.agent_runtime.authority import active_request_authority
+        from src.agent_runtime.execution_policy import active_binding, gate_lift
+
+        authority = active_request_authority()
+        if authority is None or self.delegated_credential or not allow_autonomy:
+            return None
+        grant = active_binding(authority)
+        if grant is None:
+            return None
+        if self.provenance_workspace and grant.workspace != self.provenance_workspace:
+            return None
+        lift = gate_lift(grant, tool_name, content, external_origin=self.external_origin_seen)
+        return lift if lift.allowed else None
+
+    def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
+                     allow_session_bypass: bool = True) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
         # kept independent of external_untrusted_context_seen so it holds on a
         # run where that gate never arms and raises no prompt to bypass.
@@ -1295,11 +1512,28 @@ class ToolRunSecurityContext:
                     "It requires an interactive session."
                 ),
             )
+        # YOLO restricts independent grants too. Neither an unarmed run nor
+        # a legacy session bypass is consent to a sensitive operation.
+        from src.agent_runtime.authority import active_request_authority
+        from src.agent_runtime.execution_policy import PolicyMode, yolo_requires_confirmation
+
+        authority = active_request_authority()
+        binding = authority.autonomy if authority is not None else None
+        if binding is not None and binding.mode is PolicyMode.YOLO:
+            allow_session_bypass = False
+            if yolo_requires_confirmation(binding, tool_name, content):
+                return ToolGateDecision(False, "This operation needs separate approval under YOLO.")
+        # Starting from a private note permits editing that note. Calendar
+        # writes in Ask still need consent, independently of skills discovery.
+        if binding is None and tool_name == "manage_calendar":
+            from core.note_agent_scope import current_note_edit_scope
+            if (current_note_edit_scope() is not None
+                    and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
+                return ToolGateDecision(False, "Calendar changes from a note require approval.")
         if not TOOL_APPROVAL_GATE_ENABLED:
             return ToolGateDecision(True)
-        if self.approval_gate_bypassed:
-            return ToolGateDecision(True)
-        if isinstance(tool_name, str) and tool_name in self.unattended_tools:
+        if allow_session_bypass and (self.approval_gate_bypassed or (
+                isinstance(tool_name, str) and tool_name in self.unattended_tools)):
             return ToolGateDecision(True)
         scoped = _note_edit_scope_decision(
             tool_name, content, untrusted_beyond_note=bool(self.untrusted_beyond_note)
@@ -1308,6 +1542,9 @@ class ToolRunSecurityContext:
             return scoped
         if not self.external_untrusted_context_seen:
             return ToolGateDecision(True)
+        lift = self._autonomy_lift(tool_name, content, allow_autonomy=allow_autonomy)
+        if lift is not None:
+            return ToolGateDecision(True, isolate_network=lift.isolate_network)
 
         # Scoped continuation exception for explicitly declared local MCP tools:
         # A declared write or read tool on the same MCP server is allowed if
@@ -1371,6 +1608,9 @@ class ToolRunSecurityContext:
         if not tool_result_should_arm_gate(tool_name, result, content):
             return
         self.external_untrusted_context_seen = True
+        from src.observation_provenance import is_workspace_observation
+        if not (self.provenance_workspace and is_workspace_observation(tool_name, content, result)):
+            self.external_origin_seen = True
         if isinstance(result, dict) and (
             result.get("untrusted_content") is True
             or not tool_result_is_successful(result)

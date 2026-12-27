@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Tuple
 
@@ -434,6 +435,10 @@ class TaskScheduler:
         self._run_semaphore = asyncio.Semaphore(1)
         self._concurrency_cap = 1
         self._task_handles = {}
+        # Dispatch ownership starts before the coroutine's first instruction.
+        # Keep forced runs too: multiple force-runs can share one task ID.
+        self._owned_tasks = set()
+        self._stopping = False
 
     @contextlib.asynccontextmanager
     async def _executing_guard(self):
@@ -593,6 +598,15 @@ class TaskScheduler:
         return take
 
     async def start(self):
+        from src import shutdown
+        if shutdown.is_shutting_down() or (self._running and self._task is not None and not self._task.done()):
+            return
+        if any(not task.done() for task in self._owned_handles()):
+            raise RuntimeError("Scheduler startup requires prior execution cleanup to finish")
+        if self._stopping:
+            # A drained semaphore may still be bound to its previous loop.
+            self._run_semaphore = asyncio.Semaphore(self._concurrency_cap)
+        self._stopping = False
         # On startup, mark any leftover "running" task_runs as errored. Without
         # this, a server crash leaves rows stuck running indefinitely and the
         # _executing in-memory set forgets them, so the UI shows phantoms.
@@ -727,21 +741,57 @@ class TaskScheduler:
         except Exception as e:
             logger.debug(f"Cluster audit skipped: {e}")
 
-    async def stop(self):
+    def _owned_handles(self):
+        tasks = set(getattr(self, '_owned_tasks', ()))
+        tasks.update(self._task_handles.values())
+        tasks.update(t for attr in ('_task', '_note_pings_task', '_event_pings_task')
+                     if (t := getattr(self, attr, None)) is not None)
+        return tasks
+
+    async def stop(self, timeout: float = 10) -> int:
+        """Stop admission and cancel all owned work, with a bounded cleanup wait."""
+        self._stopping = True
         self._running = False
-        if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-        for attr in ("_note_pings_task", "_event_pings_task"):
-            t = getattr(self, attr, None)
-            if t:
-                t.cancel()
-                try: await t
-                except asyncio.CancelledError: pass
+        tasks = self._owned_handles()
+        for task in tasks:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+        pending = set()
+        if tasks:
+            done, pending = await asyncio.wait(tasks, timeout=max(0, timeout))
+            for task in done:
+                if not task.cancelled() and task.exception() is not None:
+                    logger.warning('Scheduler task failed during shutdown: %s', task.exception())
         logger.info("Task scheduler stopped")
+        return len(pending)
+
+    def _dispatch(self, task_id: str, *, chained=False, force=False) -> bool:
+        """Retain each execution from dispatch through cancellation cleanup."""
+        if getattr(self, '_stopping', False):
+            return False
+        coroutine = (self._run_chained(task_id) if chained else self._execute_task(
+            task_id, bypass_model_slot=force, release_executing=not force))
+        task = asyncio.create_task(coroutine)
+        if not hasattr(self, '_owned_tasks'):
+            self._owned_tasks = set()
+        self._owned_tasks.add(task)
+        if not chained:
+            self._task_handles[task_id] = task
+
+        def finished(handle):
+            self._owned_tasks.discard(handle)
+            if getattr(self, '_stopping', False) and not force:
+                self._executing.discard(task_id)
+            # Cancellation before startup cannot reach _execute_task.finally.
+            if self._task_handles.get(task_id) is handle:
+                self._task_handles.pop(task_id, None)
+                if not force:
+                    self._executing.discard(task_id)
+            if not handle.cancelled() and handle.exception() is not None:
+                logger.error('Dispatched task %s failed: %s', task_id, handle.exception())
+
+        task.add_done_callback(finished)
+        return True
 
     async def _note_pings_loop(self):
         """Built-in note-due scanner — ticks every 60s inside the scheduler.
@@ -842,6 +892,8 @@ class TaskScheduler:
             await asyncio.sleep(sleep_for)
 
     async def _check_due_tasks(self):
+        if getattr(self, '_stopping', False):
+            return
         from core.database import SessionLocal, ScheduledTask
         db = SessionLocal()
         try:
@@ -874,11 +926,15 @@ class TaskScheduler:
                 if foreground_active and due:
                     db.commit()
             for task_id in to_dispatch:
-                asyncio.create_task(self._execute_task(task_id))
+                self._dispatch(task_id)
         finally:
             db.close()
 
     async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True):
+        if getattr(self, '_stopping', False):
+            if release_executing:
+                self._executing.discard(task_id)
+            return
         # Create the run record with status="queued" BEFORE waiting on the
         # semaphore so the UI can show that a manually-triggered task is in
         # line behind another. Once we acquire the slot, flip to "running"
@@ -1089,6 +1145,7 @@ class TaskScheduler:
                 admission.enter_context(admitted_account_operation(task.owner))
                 if not authority.owner_is_current():
                     return
+                actual_model = None
                 if task_type == "action":
                     result, success = await self._execute_action(task, run_id=run_id)
                     run.status = "success" if success else "error"
@@ -1101,15 +1158,32 @@ class TaskScheduler:
                     run.result = result
                 else:
                     result = await self._execute_llm_task(task, db)
-                    run.status = "success"
-                    run.result = result
+                    from src.agent_runtime.outcome import RunText
+                    outcome = result.outcome if isinstance(result, RunText) else None
+                    actual_model = outcome.actual_model if outcome is not None else None
+                    run.status = outcome.scheduler_status if outcome is not None else "success"
+                    run.result = str(result)
+                    if outcome is not None and outcome.completion is not None:
+                        # Retain the gate's reason and unverified distinction in
+                        # the existing log column without changing run statuses.
+                        run.steps = json.dumps([{
+                            "type": "completion_decision", "data": outcome.completion,
+                        }])
+                    if outcome is not None and run.status != "success":
+                        run.error = outcome.scheduler_error
                 if not authority.owner_is_current():
                     db.rollback()
                     return
-                if getattr(self, "_last_run_model", None):
-                    run.model = self._last_run_model
+                # Record which model actually ran (resolved inside the executor).
+                delivered_model = actual_model or getattr(self, "_last_run_model", None)
+                if delivered_model:
+                    run.model = delivered_model
+                if getattr(self, '_stopping', False) or asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError
                 if run.status == "success":
-                    await self._deliver_task_result(task, result, db, model=getattr(self, "_last_run_model", None))
+                    await self._deliver_task_result(task, result, db, model=delivered_model)
+                if getattr(self, '_stopping', False) or asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError
             except TaskDeferred as defer:
                 if not authority.owner_is_current():
                     db.rollback()
@@ -1134,7 +1208,8 @@ class TaskScheduler:
                 msg = (
                     "Paused because Odysseus became active"
                     if foreground_cancel.get("hit")
-                    else "Stopped by user"
+                    else ("Stopped for application shutdown" if getattr(self, '_stopping', False)
+                          else "Stopped by user")
                 )
                 logger.info("Task '%s' %s", task.name, msg)
                 # Release the loop-owned transaction before the worker writes.
@@ -1239,7 +1314,7 @@ class TaskScheduler:
                 self._log_to_assistant(db, task, run.result or "[success]")
 
             # Task chaining — trigger the next task on success
-            if run.status == "success" and task.then_task_id:
+            if run.status == "success" and task.then_task_id and not getattr(self, '_stopping', False):
                 chain_id = task.then_task_id
                 chain_task = db.query(ScheduledTask).filter(ScheduledTask.id == chain_id).first()
                 if not chain_task or chain_task.owner != task.owner:
@@ -1249,7 +1324,7 @@ class TaskScheduler:
                     )
                 elif not self._has_chain_cycle(db, chain_id, owner=task.owner):
                     logger.info(f"Chaining: '{task.name}' → task {chain_id}")
-                    asyncio.create_task(self._run_chained(chain_id))
+                    self._dispatch(chain_id, chained=True)
                 else:
                     logger.warning(f"Skipping chain from '{task.name}': cycle detected")
 
@@ -1896,30 +1971,13 @@ class TaskScheduler:
         except Exception as e:
             logger.warning(f"[assistant] RAG tool selection failed, using all: {e}")
 
-        # Try using the agent loop for full tool access
-        try:
-            result = await self._run_agent_loop(
-                endpoint_url, model, task, session_id,
-                system_prompt=system_prompt, disabled_tools=disabled_tools or None,
-                relevant_tools=relevant_tools,
-                datetime_context_msg=_dt_msg,
-            )
-        except TaskEndpointAuthorityError:
-            raise
-        except Exception as e:
-            logger.warning(f"Agent loop failed for task '{task.name}', falling back to simple call: {e}")
-            from src.task_endpoint import task_llm_call_async
-            messages: list = [{"role": "system", "content": system_prompt}]
-            if _dt_msg:
-                messages.append(_dt_msg)
-            messages.append({"role": "user", "content": task.prompt})
-            result = await task_llm_call_async(
-                messages,
-                fallback_url=endpoint_url,
-                fallback_model=model,
-                owner=task.owner,
-                timeout=120,
-            )
+        result = await self._run_agent_loop(
+            endpoint_url, model, task, session_id,
+            system_prompt=system_prompt, disabled_tools=disabled_tools or None,
+            relevant_tools=relevant_tools, datetime_context_msg=_dt_msg,
+        )
+        from src.agent_runtime.outcome import RunText
+        outcome = result.outcome if isinstance(result, RunText) else None
 
         # Strip the model's chain-of-thought before saving/delivering. Task
         # output is LLM-only, so prose=True (which also removes untagged
@@ -1931,7 +1989,7 @@ class TaskScheduler:
         except Exception:
             pass
 
-        return result
+        return RunText(result, outcome) if outcome is not None else result
 
     async def _deliver_task_result(self, task, result: str, db, model: str = None):
         """Deliver a completed task result according to output_target.
@@ -2123,9 +2181,9 @@ class TaskScheduler:
                               block_all_tools: bool = False) -> str:
         """Run the full agent loop with tool access, collecting the final text."""
         _require_task_owner(task.owner)
-        from dataclasses import replace as _replace
-        from src.agent_loop import stream_agent_loop
         from src.agent_runtime.authority import restore_task_authority
+        from src.agent_runtime.canonical_adapter import stream_application_turn
+        from src.foreground_model_routing import FOREGROUND_AVAILABILITY_STATUSES
         from src.model_policy import require_model_allowed_for_owner
 
         require_model_allowed_for_owner(task.owner, model)
@@ -2160,9 +2218,8 @@ class TaskScheduler:
                 db2.close()
         except Exception as exc:
             raise TaskEndpointAuthorityError("Scheduled task endpoint is unavailable or unauthorized") from exc
-        full_text = ""
-        final_text_replaced = False
-        tool_results = []
+        from src.agent_runtime.outcome import OutcomeReader, RunText
+        reader = OutcomeReader()
         approval_pause = None
 
         # Honor per-task max_steps (defense against runaway agent loops).
@@ -2175,12 +2232,15 @@ class TaskScheduler:
             from src.interactive_gate import wait_for_interactive_quiet
             await wait_for_interactive_quiet(f"agent task {task.name}")
             from src.task_endpoint import resolve_task_candidates
-            _task_fallbacks = resolve_task_candidates(
+            candidates = resolve_task_candidates(
                 fallback_url=endpoint_url,
                 fallback_model=model,
                 fallback_headers=headers,
                 owner=task.owner or None,
-            )[1:]
+            )
+            _task_fallbacks = [
+                candidate for candidate in candidates if candidate[:2] != (endpoint_url, model)
+            ]
         except Exception:
             _task_fallbacks = []
         # Close the stream in this task on every exit, including the
@@ -2192,20 +2252,24 @@ class TaskScheduler:
         if not request_authority.owner_is_current():
             raise PermissionError("Scheduled task owner is no longer active.")
         if not request_authority.inherited:
-            request_authority = _replace(request_authority, inherited=True)
+            request_authority = replace(request_authority, inherited=True)
         if block_all_tools:
-            request_authority = _replace(
+            # Data-only check-in synthesis: no grants, no MCP, no tools.
+            request_authority = replace(
                 request_authority,
                 grants=(),
                 block_all=True,
                 disable_mcp=True,
             )
             relevant_tools = set()
-        async with contextlib.aclosing(stream_agent_loop(
+        async with contextlib.aclosing(stream_application_turn(
                 endpoint_url=endpoint_url,
                 model=model,
                 messages=messages,
+                max_tokens=4096,
                 max_rounds=_task_max_rounds,
+                max_tool_calls=0,
+                context_length=0,
                 session_id=session_id,
                 owner=task.owner,
                 workspace=request_authority.workspace or None,
@@ -2213,102 +2277,43 @@ class TaskScheduler:
                 disabled_tools=disabled_tools,
                 relevant_tools=relevant_tools,
                 fallbacks=_task_fallbacks,
+                fallback_statuses=FOREGROUND_AVAILABILITY_STATUSES,
+                fallback_on_empty=False,
                 workload="background",
                 request_authority=request_authority,
         )) as agent_stream:
             async for event_str in agent_stream:
-                if event_str.startswith("data: ") and not event_str.startswith("data: [DONE]"):
-                    try:
-                        data = json.loads(event_str[6:])
-                        # Capture text from all event types, not just delta
-                        if "delta" in data:
-                            if data.get("thinking"):
-                                continue
-                            if final_text_replaced:
-                                # A later answer supersedes the replacement,
-                                # as the completion gate treats it.
-                                full_text = ""
-                                final_text_replaced = False
-                            full_text += data["delta"]
-                        elif data.get("type") == "final_response":
-                            # The completion gate may present its sanitized
-                            # answer as one replacement instead of deltas.
-                            full_text = str(data.get("content") or "")
-                            final_text_replaced = True
-                        elif data.get("type") == "tool_output":
-                            # Tool results — capture summary so we have SOMETHING even
-                            # if the model never produces a final text response
-                            tool_summary = data.get("stdout") or data.get("output") or data.get("result") or ""
-                            if isinstance(tool_summary, str) and tool_summary.strip():
-                                tool_results.append(f"[{data.get('tool', '?')}] {tool_summary[:500]}")
-                            approval = data.get("ask_user")
-                            if (
-                                isinstance(approval, dict)
-                                and approval.get("kind") == "tool_approval"
-                            ):
-                                approval_pause = {
-                                    "tool": data.get("tool") or "tool",
-                                    "approval_id": approval.get("approval_id"),
-                                }
-                                # Scheduled tasks have no interactive surface that
-                                # can safely resume a one-use grant. Retire the
-                                # record immediately instead of leaving it pending
-                                # and report an explicit manual-action boundary.
-                                try:
-                                    from src.tool_approvals import tool_approval_store
-                                    tool_approval_store.consume(
-                                        approval_pause["approval_id"],
-                                        decision="deny",
-                                        owner=task.owner,
-                                        session_id=session_id,
-                                    )
-                                except Exception:
-                                    logger.debug(
-                                        "Could not retire scheduled-task approval",
-                                        exc_info=True,
-                                    )
-                                break
-                    except (json.JSONDecodeError, KeyError):
-                        pass
+                for data in reader.feed(event_str):
+                    approval = data.get("ask_user")
+                    if (data.get("type") == "tool_output" and isinstance(approval, dict)
+                            and approval.get("kind") == "tool_approval"):
+                        approval_pause = {
+                            "tool": data.get("tool") or "tool",
+                            "approval_id": approval.get("approval_id"),
+                        }
+                        # Preserve the scheduled task's manual-action boundary.
+                        try:
+                            from src.tool_approvals import tool_approval_store
+                            tool_approval_store.consume(
+                                approval_pause["approval_id"], decision="deny",
+                                owner=task.owner, session_id=session_id,
+                            )
+                        except Exception:
+                            logger.debug("Could not retire scheduled-task approval", exc_info=True)
+                if approval_pause is not None:
+                    break
+
+        outcome = reader.finish()
 
         if approval_pause is not None:
-            return (
+            return RunText(
                 "Scheduled task paused safely: "
                 f"{approval_pause['tool']} requested an exact action after "
                 "untrusted context. That action was not executed. Run this task "
-                "interactively to inspect and approve the action."
+                "interactively to inspect and approve the action.", outcome
             )
 
-        # Grace summarization — if the model exhausted rounds on tool calls
-        # without producing a final text response, do one last LLM call
-        # asking it to summarize what it did. Guarantees output.
-        if not full_text.strip():
-            try:
-                from src.task_endpoint import task_llm_call_async
-                grace_context = "You ran out of steps. "
-                if tool_results:
-                    grace_context += "Here's what your tools returned:\n" + "\n".join(tool_results[-5:])
-                else:
-                    grace_context += "No tool results were captured."
-                grace_context += "\n\nSummarize what you accomplished and what's still pending. Be concise."
-                full_text = await task_llm_call_async(
-                    messages=[
-                        {"role": "system", "content": system_content},
-                        {"role": "user", "content": grace_context},
-                    ],
-                    fallback_url=endpoint_url,
-                    fallback_model=model,
-                    fallback_headers=headers,
-                    owner=task.owner or None,
-                    timeout=30,
-                )
-                full_text = (full_text or "").strip()
-            except Exception as e:
-                logger.warning(f"Grace summarization failed: {e}")
-                if tool_results:
-                    full_text = "\n".join(tool_results[-5:])
-
-        return full_text or "(no output)"
+        return RunText(outcome.answer.strip() or outcome.error or "(no output)", outcome)
 
     async def _execute_research_task(self, task, db) -> str:
         """Execute a deep research task using DeepResearcher."""
@@ -2464,6 +2469,8 @@ class TaskScheduler:
         """Run a chained task. Acquires _executing membership the same way
         run_task_now does so an overlapping scheduler tick can't double-dispatch
         the same task while the chain run is in flight."""
+        if getattr(self, '_stopping', False):
+            return
         async with self._executing_guard():
             if task_id in self._executing:
                 return  # already in flight (manual trigger, scheduler tick, or another chain)
@@ -2578,15 +2585,15 @@ class TaskScheduler:
 
     async def run_task_now(self, task_id: str, *, force: bool = False):
         """Manually trigger a task execution."""
+        if getattr(self, '_stopping', False):
+            return False
         if force:
-            asyncio.create_task(self._execute_task(task_id, bypass_model_slot=True, release_executing=False))
-            return True
+            return self._dispatch(task_id, force=True)
         async with self._executing_guard():
             if task_id in self._executing:
                 return False
             self._executing.add(task_id)
-        asyncio.create_task(self._execute_task(task_id))
-        return True
+        return self._dispatch(task_id)
 
     async def stop_task(self, task_id: str) -> bool:
         """Request cancellation of a running/queued task and mark its run aborted."""

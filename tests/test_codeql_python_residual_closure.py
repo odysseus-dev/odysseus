@@ -9,12 +9,8 @@
 """
 
 import asyncio
-import json
-import os
 import re
-import shutil
 import socket
-import subprocess
 import threading
 import time
 import urllib.parse
@@ -545,14 +541,6 @@ def test_search_page_script_carries_the_response_csp_nonce(q):
     assert "<img" not in markup.lower()  # the payload is only ever present HTML-escaped
 
 
-def _chrome():
-    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
-        path = shutil.which(name)
-        if path:
-            return path
-    return None
-
-
 @pytest.fixture
 def live_csp_server():
     uvicorn = pytest.importorskip("uvicorn")
@@ -570,30 +558,24 @@ def live_csp_server():
     thread.join(timeout=10)
 
 
-def _render(chrome, url, profile):
-    out = subprocess.run(
-        [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
-         f"--user-data-dir={profile}", "--virtual-time-budget=5000", "--dump-dom", url],
-        capture_output=True, text=True, timeout=90,
-    )
-    return out.stdout
+def test_search_page_runs_under_production_csp_and_payload_does_not(live_csp_server):
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(f"{live_csp_server}/csp-control")
+            assert page.locator("body").count() == 1
+            assert page.locator("body").get_attribute("data-ran") is None
 
+            page.goto(f"{live_csp_server}/search/web?q=weather")
+            page.get_by_text("2 results", exact=False).wait_for()
+            assert page.locator('#results a[href="https://example.com/a"]').count() == 1
+            assert page.locator('#results a[href^="javascript:"]').count() == 0
 
-@pytest.mark.skipif(_chrome() is None, reason="needs a headless Chrome/Chromium")
-def test_search_page_runs_under_production_csp_and_payload_does_not(live_csp_server, tmp_path):
-    chrome = _chrome()
-    # Control: the production CSP really blocks nonce-less inline script.
-    control = _render(chrome, f"{live_csp_server}/csp-control", tmp_path / "p0")
-    assert "<body>" in control and "data-ran" not in control
-
-    normal = _render(chrome, f"{live_csp_server}/search/web?q=weather", tmp_path / "p1")
-    assert "2 results" in normal                                   # the page's script executed
-    assert 'href="https://example.com/a"' in normal
-    assert "javascript:" not in normal.split('id="results"', 1)[1]  # non-http result URL not linked
-
-    hostile = _render(
-        chrome, f"{live_csp_server}/search/web?q={urllib.parse.quote(_PAYLOAD)}", tmp_path / "p2",
-    )
-    assert "2 results" in hostile                                  # search still ran with that query
-    assert hostile.split("<title>", 1)[1].split("</title>", 1)[0] != "PWNED"  # escaped text, not run
-    assert "data-pwned" not in hostile
+            page.goto(f"{live_csp_server}/search/web?q={urllib.parse.quote(_PAYLOAD)}")
+            page.get_by_text("2 results", exact=False).wait_for()
+            assert page.title() != "PWNED"
+            assert page.locator("body").get_attribute("data-pwned") is None
+        finally:
+            browser.close()

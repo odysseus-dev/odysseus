@@ -1,6 +1,7 @@
 from pathlib import Path
 import re
 
+from tests.helpers.js_modules import gallery_library_source
 from tests.helpers.stylesheets import app_css, stylesheet_cache_version
 
 
@@ -21,7 +22,7 @@ def test_gallery_exposes_active_filter_organization():
 
 
 def test_gallery_cards_keep_badges_without_hover_inspect_label():
-    js = _read("static/js/gallery.js")
+    js = gallery_library_source()
     css = app_css()
 
     assert "gallery-card-overlay" in js

@@ -18,6 +18,14 @@ import { openCookbookDependencies } from './cookbook-diagnosis.js';
 import { _hwfitCache } from './cookbook-hwfit.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { normalizeCookbookModelDir } from './cookbookModelDirectories.js';
+import {
+  _repoLooksAwqLike, _repoLooksGgufLike, _modelSizeGb, _parseParamsB, _knownModelContextMax,
+  _isMiniMaxM3Model, _isMiniMaxM2Model, _modelContextMaxForServe, _sortCachedModels, _classifyCachedModel,
+} from './cookbook/domain/serve/modelMetadata.js';
+import {
+  _ggufFilesForModel, _runnableGgufFiles, _selectedGgufSizeGb, _projectorGgufFiles, _ggufFileLabel,
+  _serveTaskDisplayName,
+} from './cookbook/domain/serve/ggufFiles.js';
 
 // Shared state/functions injected by init()
 let _envState;
@@ -204,20 +212,6 @@ function _toggleServeFavorite(repo) {
   return next;
 }
 
-function _repoLooksAwqLike(model, repo) {
-  const q = String(model?.quant || '').toUpperCase();
-  const n = `${repo || ''} ${model?.repo_id || ''} ${model?.name || ''} ${model?.path || ''}`.toLowerCase();
-  return /^AWQ|^GPTQ/.test(q) || q === 'FP8' || /\b(awq|gptq|fp8)\b/i.test(n);
-}
-
-function _repoLooksGgufLike(model, repo) {
-  const q = String(model?.quant || '').toUpperCase();
-  const n = `${repo || ''} ${model?.repo_id || ''} ${model?.name || ''} ${model?.path || ''}`.toLowerCase();
-  const hasGgufFile = Array.isArray(model?.gguf_files)
-    && model.gguf_files.some(f => f && typeof f.rel_path === 'string' && /\.gguf$/i.test(f.rel_path));
-  return !!model?.is_gguf || hasGgufFile || /^Q[2-8]/.test(q) || /^IQ/.test(q) || q === 'GGUF' || n.includes('gguf');
-}
-
 function _serveBackendWarning(model, repo, backend, fields = {}) {
   const awqLike = _repoLooksAwqLike(model, repo);
   const ggufLike = _repoLooksGgufLike(model, repo);
@@ -394,86 +388,6 @@ function _normalizeServeCmdForLaunch(cmd) {
     .replace(/\s+__ODY_OR__\s+/g, ' || ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function _modelSizeGb(model, explicitGb = 0) {
-  const explicit = Number(explicitGb || 0);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  const bytes = Number(model?.size_bytes || 0);
-  if (Number.isFinite(bytes) && bytes > 0) return bytes / (1024 ** 3);
-  const gb = Number(
-    model?.size_gb
-    || model?.required_gb
-    || model?.vram_needed
-    || model?.min_vram_gb
-    || model?.recommended_ram_gb
-    || model?.min_ram_gb
-    || 0
-  );
-  if (Number.isFinite(gb) && gb > 0) return gb;
-  if (_isMiniMaxM3Model(model)) return 240;
-  return 0;
-}
-
-function _parseParamsB(text) {
-  const s = String(text || '');
-  const m = s.match(/(\d+(?:\.\d+)?)\s*([bBmMtT])\b/);
-  if (!m) return 0;
-  const n = parseFloat(m[1]);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  const unit = m[2].toLowerCase();
-  if (unit === 't') return n * 1000;
-  if (unit === 'b') return n;
-  if (unit === 'm') return n / 1000;
-  return 0;
-}
-
-function _knownModelContextMax(model) {
-  if (_isMiniMaxM3Model(model)) return 1048576;
-  return 0;
-}
-
-function _modelIdentityText(model) {
-  return [
-    model?.repo_id,
-    model?.quant_repo,
-    model?.name,
-    model?.id,
-    model?.path,
-    model?.model_path,
-    model?.served_model_name,
-    model?.quant,
-    model?.format,
-  ].filter(Boolean).join(' ').toLowerCase();
-}
-
-function _isMiniMaxM3Model(model) {
-  const name = _modelIdentityText(model);
-  return (
-    (/minimax/.test(name) && /\bm3\b/.test(name))
-    || /minimax-m3/.test(name)
-    || /models--cyankiwi--minimax-m3-awq-int4/.test(name)
-    || /cyankiwi\/minimax-m3-awq-int4/.test(name)
-  );
-}
-
-function _isMiniMaxM2Model(model) {
-  const name = _modelIdentityText(model);
-  return /minimax/.test(name) && /\bm2(?:\.\d+)?\b/.test(name);
-}
-
-function _modelContextMaxForServe(model, explicitMax) {
-  const explicit = Number(explicitMax || 0);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  const known = _knownModelContextMax(model);
-  if (known > 0) return known;
-  for (const key of ['context_length', 'max_position_embeddings', 'n_ctx_train', 'model_max_length', 'max_seq_len']) {
-    const value = Number(model?.[key] || 0);
-    if (Number.isFinite(value) && value > 0) return value;
-  }
-  const catalogCtx = Number(model?.context || 0);
-  if (Number.isFinite(catalogCtx) && catalogCtx > 0) return catalogCtx;
-  return 131072;
 }
 
 function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null) {
@@ -935,71 +849,6 @@ function _isIncompleteCachedModel(model) {
   );
 }
 
-function _formatGgufSize(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  if (n >= 1024 ** 3) return `${(n / (1024 ** 3)).toFixed(1)} GB`;
-  if (n >= 1024 ** 2) return `${Math.round(n / (1024 ** 2))} MB`;
-  return `${Math.max(1, Math.round(n / 1024))} KB`;
-}
-
-function _ggufFilesForModel(model) {
-  return Array.isArray(model?.gguf_files)
-    ? model.gguf_files.filter(f => f && typeof f.rel_path === 'string' && f.rel_path)
-    : [];
-}
-
-function _runnableGgufFiles(model) {
-  const files = _ggufFilesForModel(model);
-  const primary = files.filter(f => (f.role || 'model') === 'model');
-  return primary.length ? primary : files;
-}
-
-function _selectedGgufSizeGb(model, relPath) {
-  const file = _runnableGgufFiles(model).find(f => f.rel_path === relPath);
-  const bytes = Number(file?.size_bytes || 0);
-  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
-  return bytes / (1024 ** 3);
-}
-
-function _projectorGgufFiles(model) {
-  return _ggufFilesForModel(model)
-    .filter(f => (f.role || '') === 'projector' || /(^|\/)mmproj[^/]*\.gguf$/i.test(f.rel_path || f.name || ''))
-    .sort((a, b) => String(a.rel_path || a.name || '').localeCompare(String(b.rel_path || b.name || '')));
-}
-
-function _ggufFileLabel(file) {
-  const base = (file.name || file.rel_path || '').split('/').pop();
-  const size = _formatGgufSize(file.size_bytes);
-  const quant = file.quant ? `${file.quant} ` : '';
-  const parts = Number(file.parts || 0);
-  const split = parts > 1 ? `, ${parts} parts` : '';
-  const role = file.role && file.role !== 'model' ? ` ${file.role}` : '';
-  return `${quant}${base}${size || split ? ` (${[size, split.replace(/^, /, '')].filter(Boolean).join(', ')})` : ''}${role}`;
-}
-
-function _ggufTaskDisplayPart(model, relPath) {
-  const rel = String(relPath || '');
-  if (!rel) return '';
-  const file = _ggufFilesForModel(model).find(f => f.rel_path === rel);
-  if (file?.quant) return String(file.quant).toUpperCase().replace(/^UD-/, '');
-  const parts = rel.split('/').filter(Boolean);
-  const base = parts[parts.length - 1] || '';
-  const parent = parts.length > 1 ? parts[parts.length - 2] : '';
-  const text = `${parent} ${base}`;
-  const quant = text.match(/\b(?:UD-)?(?:IQ[1-8]_[A-Z0-9]+|Q[2-8]_K_[MLS]|Q[2-8]_[0-9A-Z]+|Q[2-8])\b/i);
-  if (quant) return quant[0].toUpperCase().replace(/^UD-/, '');
-  return base.replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '');
-}
-
-function _serveTaskDisplayName(shortName, model, fields) {
-  const name = String(shortName || '').trim();
-  const backend = String(fields?.backend || '').toLowerCase();
-  if (backend !== 'llamacpp' && backend !== 'ollama') return name;
-  const part = _ggufTaskDisplayPart(model, fields?.gguf_file);
-  return part && !name.includes(` · ${part}`) ? `${name} · ${part}` : name;
-}
-
 function _safeGgufRelPath(relPath) {
   const rel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
   if (!rel || rel.startsWith('../') || rel.includes('/../') || rel === '..') return '';
@@ -1134,17 +983,8 @@ function _rerenderCachedModels() {
   const searchVal = (document.getElementById('serve-search')?.value || '').toLowerCase().trim();
 
   const sortVal = document.getElementById('serve-sort')?.value || 'name';
-  const _parseSize = (s) => { const m = (s || '').match(/([\d.]+)\s*(GB|MB|KB)/i); if (!m) return 0; const n = parseFloat(m[1]); if (m[2] === 'GB') return n * 1024; if (m[2] === 'MB') return n; return n / 1024; };
-  if (sortVal === 'name') allModels.sort((a, b) => (a.repo_id || '').localeCompare(b.repo_id || ''));
-  else if (sortVal === 'size-desc') allModels.sort((a, b) => _parseSize(b.size) - _parseSize(a.size));
-  else if (sortVal === 'size-asc') allModels.sort((a, b) => _parseSize(a.size) - _parseSize(b.size));
-  else if (sortVal === 'recent') allModels.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
   const favorites = _loadServeFavorites();
-  allModels.sort((a, b) => {
-    const af = favorites.has(String(a.repo_id || '')) ? 1 : 0;
-    const bf = favorites.has(String(b.repo_id || '')) ? 1 : 0;
-    return bf - af;
-  });
+  _sortCachedModels(allModels, sortVal, favorites);
 
   let html = '';
   let visibleCount = 0;
@@ -4179,33 +4019,12 @@ function _renderCachedModelsData(list, data, host) {
   // Auto-detect type + family tags
   const _tagMap = {};
   const _familyMap = {};
-  const _families = [
-    [/qwen/i, 'qwen'], [/llama/i, 'llama'], [/mistral|mixtral/i, 'mistral'],
-	    [/deepseek/i, 'deepseek'], [/gemma/i, 'gemma'], [/phi/i, 'phi'],
-	    [/minimax/i, 'minimax'], [/glm/i, 'glm'],
-	    [/whisper/i, 'whisper'], [/command|cohere/i, 'cohere'],
-    [/yi-/i, 'yi'], [/intern/i, 'intern'], [/falcon/i, 'falcon'],
-  ];
   for (const m of allModels) {
-    const n = (m.repo_id || '').toLowerCase();
-    let tag = 'other';
-    if (m.backend === 'ollama' || m.is_ollama) tag = 'llm';
-		    else if (m.is_diffusion || m.is_video || m.is_image_gen || /(?:^|[-_/])(diffusion|image)(?:[-_/]|$)/i.test(n)) tag = 'image';
-    else if (/whisper|stt|asr/i.test(n)) tag = 'stt';
-    else if (/tts|cosyvoice|parler/i.test(n)) tag = 'tts';
-    else if (/embed|bge|minilm|e5-/i.test(n)) tag = 'embedding';
-    else if (/lora|adapter/i.test(n)) tag = 'lora';
-    else tag = 'llm';
+    const { tag, family } = _classifyCachedModel(m);
     m._tag = tag;
     _tagMap[tag] = (_tagMap[tag] || 0) + 1;
-    m._family = '';
-    for (const [re, fam] of _families) {
-      if (re.test(n)) { m._family = fam; _familyMap[fam] = (_familyMap[fam] || 0) + 1; break; }
-    }
-    if ((m.backend === 'ollama' || m.is_ollama) && !m._family) {
-      m._family = 'ollama';
-      _familyMap.ollama = (_familyMap.ollama || 0) + 1;
-    }
+    m._family = family;
+    if (family) _familyMap[family] = (_familyMap[family] || 0) + 1;
   }
 
   // Render tag chips

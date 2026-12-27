@@ -180,6 +180,7 @@ def test_mixed_rows_migration_idempotency_and_post_migration_rw(tmp_path, monkey
 
     stats1 = migrate_encrypt_session_headers(eng, batch_size=2)
     cdb._migrate_add_session_is_incognito_column(eng)
+    cdb._migrate_session_incarnation(eng)
     assert stats1["migrated"] == 2
     assert stats1["already_encrypted"] == 1
     assert stats1["empty"] == 2
@@ -662,6 +663,7 @@ def test_legacy_double_encoded_and_unusable_plaintext_rows_do_not_abort_migratio
     with caplog.at_level(logging.WARNING, logger="core.session_header_migration"):
         stats = migrate_encrypt_session_headers(eng, batch_size=3)
     cdb._migrate_add_session_is_incognito_column(eng)
+    cdb._migrate_session_incarnation(eng)
 
     assert stats["migrated"] == 3
     assert stats["quarantined"] == 5

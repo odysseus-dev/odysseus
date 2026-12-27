@@ -8,7 +8,20 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import stat
+from typing import NewType
 from .path_policy import _is_sensitive_path
+
+
+# Nominal identity domains, not runtime validation, allocation or authority.
+# Logical executions, attempts and stable schedule occurrences have no B1
+# allocator. Their future owners must supply them; never cast a journal ID
+# into one of those domains to manufacture a durable association.
+LogicalExecutionId = NewType('LogicalExecutionId', str)
+ExecutionAttemptId = NewType('ExecutionAttemptId', str)
+JournalInvocationId = NewType('JournalInvocationId', str)
+ActionDispatchId = NewType('ActionDispatchId', str)
+DetachedUIRunId = NewType('DetachedUIRunId', str)
+ScheduledOccurrenceId = NewType('ScheduledOccurrenceId', str)
 
 
 TUI_PYTHON_RUNNER_SETUP = (

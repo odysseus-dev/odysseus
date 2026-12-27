@@ -27,7 +27,18 @@ class DocumentCreate(BaseModel):
     language: Optional[str] = None
     content: str = ""
 
+class ReviewedDocumentRevision(BaseModel):
+    doc_id: str
+    session_id: Optional[str]
+    version: int
+    digest: str
+    # Compare the actual visible draft as well as the saved review. A human
+    # may have edited locally without creating a new server version yet.
+    draft: str
+
+
 class DocumentUpdate(BaseModel):
+    reviewed_revision: Optional[ReviewedDocumentRevision] = None
     content: str
     summary: Optional[str] = None
     force_version: bool = False

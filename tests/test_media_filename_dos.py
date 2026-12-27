@@ -134,6 +134,11 @@ def test_resolve_upload_file_path_skips_hidden_dirs_caches_misses_and_invalidate
     assert os.path.realpath(resolved) == os.path.realpath(str(new_file))
 
 
+# dev's legacy agent loop scanned the request for local media paths with this
+# helper. Harness V2 retired that loop and its canonical runtime does not scan
+# request prose for media paths, so the helper and its input surface are absent.
+@pytest.mark.xfail(strict=True, raises=ImportError,
+                   reason="dev's legacy agent loop media path scan is retired by Harness V2")
 def test_explicit_local_media_files_linear_under_repeated_prefixes():
     from src.agent_loop import _explicit_local_media_files
 

@@ -96,7 +96,7 @@ def main(argv=None):
         target = Path(directory)
         for name in ("app.py", "HARNESS_VERSION"):
             shutil.copy2(ROOT / name, target / name)
-        for name in ("core", "routes", "src", "services", "resources", "mcp_servers", "companion", "config", "static"):
+        for name in ("backend", "core", "routes", "src", "services", "resources", "mcp_servers", "companion", "config", "static"):
             shutil.copytree(ROOT / name, target / name, ignore=shutil.ignore_patterns("__pycache__", ".env", "secrets.env*", "*.db", "*.sqlite*"))
         chroma_guard.bind(("127.0.0.1", 0))
         port = _free_port()
@@ -150,22 +150,25 @@ def main(argv=None):
                 print(result.stderr, file=sys.stderr)
             return result.returncode
         finally:
-            stub.terminate()
-            stub.wait(timeout=10)
-            _stop_owned_server(server, server_identity)
-            log_file.close()
-            # NOTES_SERVER_LOG=<path> keeps the whole server log (the temp dir goes).
-            if os.environ.get("NOTES_SERVER_LOG"):
-                shutil.copyfile(log_path, os.environ["NOTES_SERVER_LOG"])
-            if result is None or result.returncode:
-                print(log_path.read_text(encoding="utf-8", errors="replace")[-8000:], file=sys.stderr)
-                if stub_log.exists():
-                    print("--- model requests: offered tools, last message ---", file=sys.stderr)
-                    for line in stub_log.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]:
-                        body = json.loads(line)["body"]
-                        tools = [t.get("function", {}).get("name") for t in body.get("tools") or []]
-                        last = (body.get("messages") or [{}])[-1]
-                        print(tools, last.get("role"), repr(str(last.get("content"))[:300]), file=sys.stderr)
+            try:
+                stub.terminate()
+                stub.wait(timeout=10)
+                _stop_owned_server(server, server_identity)
+            finally:
+                # Report the logs even when stopping a process failed.
+                log_file.close()
+                # NOTES_SERVER_LOG=<path> keeps the whole server log (the temp dir goes).
+                if os.environ.get("NOTES_SERVER_LOG"):
+                    shutil.copyfile(log_path, os.environ["NOTES_SERVER_LOG"])
+                if result is None or result.returncode:
+                    print(log_path.read_text(encoding="utf-8", errors="replace")[-8000:], file=sys.stderr)
+                    if stub_log.exists():
+                        print("--- model requests: offered tools, last message ---", file=sys.stderr)
+                        for line in stub_log.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]:
+                            body = json.loads(line)["body"]
+                            tools = [t.get("function", {}).get("name") for t in body.get("tools") or []]
+                            last = (body.get("messages") or [{}])[-1]
+                            print(tools, last.get("role"), repr(str(last.get("content"))[:300]), file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -7,28 +7,70 @@ under the same journal/turn authority; it never emits a successful terminal even
 """
 from __future__ import annotations
 
-from contextlib import aclosing
+from contextlib import aclosing, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import replace
 from functools import wraps
 from inspect import signature
 import json
 import re
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 from src.agent_evidence import (
     CompletionDecision, CompletionStatus, EvidenceKind, EvidenceLedger,
     requirements_from_runtime_context, _execution_obligation, _unquoted_statements,
-    _ARTIFACT_PATH,
+    _ARTIFACT_PATH, resource_confirmation,
 )
+from src.model_profiles import tool_schema_profile
+from .authority import active_request_authority
 from .effect_log import EffectLog
-from .journal import ActionJournal, bind_journal, current_journal
+from .invocation import ExecutionInvocation, InvocationBudget, bind_invocation
+from .journal import ActionJournal, current_journal
+
+if TYPE_CHECKING:
+    from .invocation_holder import ExecutionInvocationHolder
+
+
+_TAKEOVER_EFFECTS: ContextVar[dict[str, Any] | None] = ContextVar('takeover_effects', default=None)
+
+
+@contextmanager
+def bind_takeover_effects(parent_run_id: str | None, effects: Any):
+    """Hold a strong reference to parent effects during deferred handoff."""
+    if not parent_run_id or effects is None:
+        yield
+        return
+    current = _TAKEOVER_EFFECTS.get()
+    updated = dict(current) if current else {}
+    updated[parent_run_id] = effects
+    token = _TAKEOVER_EFFECTS.set(updated)
+    try:
+        yield
+    finally:
+        _TAKEOVER_EFFECTS.reset(token)
+
+
+def get_takeover_effects(parent_run_id: str | None) -> Any:
+    """Return the active deferred handoff EffectLog matching parent_run_id."""
+    if not parent_run_id:
+        return None
+    effects_map = _TAKEOVER_EFFECTS.get()
+    return effects_map.get(parent_run_id) if effects_map else None
 
 
 def _ledger(journal: ActionJournal, requirements) -> EvidenceLedger:
     """The single evidence view used for the decision and the prose filter."""
-    ledger = EvidenceLedger.from_tool_events(journal.evidence_events(), requirements)
+    events = journal.evidence_events()
+    ledger = EvidenceLedger.from_tool_events(events, requirements)
+    from .authority import active_request_authority
+
+    authority = active_request_authority()
+    if authority is not None:
+        ledger.record_resource_commits(events, owner=authority.owner, session_id=authority.session_id,
+                                       project_id=authority.project_id, check_scope=True)
     ledger.record_effects(journal.effect_entries(),
-                          {action.action_id: index for index, action in enumerate(journal.actions, 1)},
+                          journal.evidence_order(),
                           journal.partial_reads())
     return ledger
 
@@ -42,9 +84,9 @@ _TEST_STATUS_CLAIM = re.compile(
     r'(?:pass(?:ed|ing)?|succeeded|successful(?:ly)?|green)\b|'
     r'\b(?:zero|no|0)\s+(?:test\s+)?failures\b', re.I)
 _EXECUTION_CLAIM = re.compile(
-    r'\b(?:(?:I|we|I\'ve|we\'ve|and)\s+(?:have\s+)?(?:successfully\s+)?(?:ran|executed|tested|verified|created|updated|modified|wrote|saved|fixed|completed|sent|deleted|submitted|published|deployed|configured|uploaded)|'
-    rf'(?:file|artifact|command|script|service|server|email|message|record|resource|{_ARTIFACT_PATH})\s+(?:was\s+|has\s+been\s+|is\s+)?(?:successfully\s+)?(?:created|updated|written|saved|executed|started|sent|deleted|submitted|published|deployed|configured)|'
-    r'(?:successfully\s+)(?:ran|executed|created|updated|saved|completed|sent|deleted|submitted|published|deployed)|'
+    r'\b(?:(?:I|we|I\'ve|we\'ve|and)\s+(?:have\s+)?(?:successfully\s+)?(?:ran|called(?=\s+`?[\w-]+_[\w-]+)|executed|tested|verified|created|added|updated|edited|modified|wrote|saved|stored|fixed|completed|sent|deleted|submitted|published|deployed|configured|uploaded)|'
+    rf'(?:file|artifact|document|note|memory|command|script|service|server|email|message|record|resource|{_ARTIFACT_PATH})\s+(?:was\s+|has\s+been\s+|is\s+)?(?:successfully\s+)?(?:created|added|updated|edited|written|saved|stored|executed|started|sent|deleted|submitted|published|deployed|configured)|'
+    r'(?:successfully\s+)(?:ran|executed|created|added|updated|edited|saved|stored|completed|sent|deleted|submitted|published|deployed)|'
     r'(?:the\s+)?(?:remote\s+)?(?:operation|request|call|mutation|action)\s+(?:was\s+|has\s+)?(?:successfully\s+)?(?:completed|succeeded|finished))\b', re.I)
 _UNATTESTED_TEST_METRIC = re.compile(
     r'\b\d+\s+(?:(?:unit|integration)\s+)?tests?\s+pass(?:ed|ing)?\b|'
@@ -53,11 +95,13 @@ _UNBOUNDED_SUCCESS = re.compile(
     r'\b(?:everything|all\s+(?:bugs|issues))\s+(?:is\s+|are\s+|has\s+been\s+)?'
     r'(?:fixed|resolved|working)\b', re.I)
 _MUTATION_CLAIM = re.compile(
-    r'\b(?:created|updated|modified|wrote|written|saved|fixed|sent|deleted|submitted|published|deployed|configured|uploaded)\b', re.I)
+    r'\b(?:created|added|updated|edited|modified|wrote|written|saved|stored|fixed|sent|deleted|submitted|published|deployed|configured|uploaded)\b', re.I)
 _TEST_IDENTITY = re.compile(r'\b(?:pytest|unittest)\b', re.I)
 _TEST_SUBJECT = re.compile(r'\b(?:tests?|test suite|pytest|unittest|checks?|verification)\b', re.I)
 _CLAIM_PATH = re.compile(_ARTIFACT_PATH)
+_CLAIM_RESOURCE = re.compile(r'\b(document|note|memory)\b', re.I)
 _BARE_SUCCESS = re.compile(r'^\s*(?:done|completed|success|all done|all set|fixed)[.!]?\s*$', re.I)
+_BARE_RESOURCE_ACK = re.compile(r'(?:added|created|updated|edited|modified|saved|stored)[.!]?', re.I)
 _NON_REPORT_SCOPE = re.compile(
     r'^\s*(?:if|unless|suppose|imagine|hypothetically|for\s+(?:example|instance))\b|'
     r'\b(?:if|when|whenever|unless|until)\b|'
@@ -65,19 +109,32 @@ _NON_REPORT_SCOPE = re.compile(
     r'\b(?:says?|said|states?|stated|example)\b', re.I)
 
 
-def _current_run_claims(statement: str, *, execution_required: bool) -> list[tuple[str, str]]:
+_SELF_REPORT = re.compile(r"\s*(?:I|I've|successfully)\b", re.I)
+
+
+def _current_run_claims(statement: str, original: str, *, execution_required: bool,
+                        conversational: bool = False) -> list[tuple[str, str, str]]:
     """Classify asserted execution, separately from the turn's obligation.
 
     Past actions and current result/status predicates are reports. Conditional,
     modal, attributed and example clauses are scoped prose. Bare terminal
     success only carries execution meaning under an execution contract.
+
+    In a conversational turn (no tool was attempted and nothing obliged one)
+    a passive or generic sentence describes the world, not this run: "The
+    message was sent by Morse in 1844", "We added 2 and 3". Only a first-person
+    or subjectless report ("I created the note", "Saved it."), or one naming a
+    file path ("config.py was updated"), is still a claim.
     """
     if _BARE_SUCCESS.fullmatch(statement):
-        return [('terminal', statement)] if execution_required else []
+        return [('terminal', statement, original)] if execution_required else []
     actions = list(_EXECUTION_CLAIM.finditer(statement))
-    leading = re.match(r'^\s*(?:successfully\s+)?(?:created|updated|modified|wrote|saved)\b', statement, re.I)
+    leading = re.match(r'^\s*(?:successfully\s+)?(?:created|added|updated|edited|modified|wrote|saved|stored)\b', statement, re.I)
     if leading:
         actions.insert(0, leading)
+    if conversational:
+        actions = [match for match in actions if match is leading or _SELF_REPORT.match(match.group())
+                   or _CLAIM_PATH.search(match.group())]
     candidates = [('action', match) for match in actions]
     for kind, pattern in [('metric', _UNATTESTED_TEST_METRIC), ('metric', _UNBOUNDED_SUCCESS),
                           ('test', _TEST_CLAIM), ('test', _TEST_STATUS_CLAIM)]:
@@ -99,21 +156,63 @@ def _current_run_claims(statement: str, *, execution_required: bool) -> list[tup
                 kind = 'test'
             else:
                 kind = 'execution'
-        claims.append((kind, scope))
+        claims.append((kind, scope, original[match.start():end]))
     return claims
 
 
-def _supported_prose(text: str, ledger: EvidenceLedger, decision: CompletionDecision) -> tuple[str, str]:
-    """Remove unsupported assertions at statement boundaries; add no notice."""
+_EFFECTS_QUALIFIER = ("This is reported from the application's own receipt. It is separate from the omitted statement, "
+                      "which could not be verified; the omission is not a report that this operation failed.")
+_UNSETTLED_QUALIFIER = ('Other operations attempted in this turn were not all confirmed, '
+                        'so this does not report the whole task as complete.')
+
+
+def _verified_effects(ledger: EvidenceLedger, stated: set[str]) -> str:
+    """Independently verified commits, reported apart from withheld model prose.
+
+    Only confirmed owner, session and project scoped receipts appear. Their
+    presence never supports the model's statement: it is described as unverified
+    and an unsettled turn is not presented as complete. ``stated`` holds the
+    records whose receipt the server itself already placed in the answer; model
+    prose that merely repeats receipt wording never suppresses this report.
+    """
+    pending = [item for item in ledger.resource_commits if item.record_id not in stated]
+    if not pending:
+        return ''
+    text = resource_confirmation(pending) + ' ' + _EFFECTS_QUALIFIER
+    return text if ledger._acknowledgement_safe else text + ' ' + _UNSETTLED_QUALIFIER
+
+
+def _execution_required(ledger: EvidenceLedger) -> bool:
+    # A routing signal prevents an empty turn from claiming success. It does
+    # not impose a new artifact/verifier contract on a settled tool response.
+    return (_execution_obligation(ledger.requirements)
+            or (ledger.requirements.action_requested and not ledger.completed_operations()))
+
+
+def _supported_prose(text: str, ledger: EvidenceLedger,
+                     decision: CompletionDecision) -> tuple[str, str, set[str]]:
+    """Remove unsupported assertions at statement boundaries.
+
+    A resource-mutation statement that cannot be tied to a named identity is
+    an acknowledgement, not a confirmation. When the turn's confirmed commits
+    can stand for it, the statement is replaced once by the server's receipt
+    text for those commits instead of being reported as unsupported. The
+    third result names the records stated that way.
+    """
     incomplete = decision.reason if not decision.can_complete and decision.status != CompletionStatus.AWAITING_USER else ''
-    execution_required = _execution_obligation(ledger.requirements)
+    execution_required = _execution_required(ledger)
     # Bare "Done." cannot stand for an external effect nobody verified.
-    terminal_claims = execution_required or bool(ledger.unverified_external_effects())
+    terminal_claims = execution_required or ledger.uncertain_patch_effect or bool(ledger.unverified_external_effects())
     kept = []
     removed = ''
+    replaced = False
+    confirmed = {}
+    conversational = not ledger.events and not terminal_claims
     for statement, scoped in _unquoted_statements(text):
         why = ''
-        for claim, scope in _current_run_claims(scoped, execution_required=terminal_claims):
+        acknowledged = ()
+        for claim, scope, original in _current_run_claims(scoped, statement, execution_required=terminal_claims,
+                                                          conversational=conversational):
             paths = tuple(match.group().rstrip('.') for match in _CLAIM_PATH.finditer(scope))
             if claim == 'metric':
                 why = 'test counts, coverage or exhaustive correctness were not established by execution evidence'
@@ -123,23 +222,50 @@ def _supported_prose(text: str, ledger: EvidenceLedger, decision: CompletionDeci
                         or not ledger._supports_verifier_claim(identities, paths)):
                     why = 'no current passing executable verification supports the claim'
             elif claim == 'mutation':
-                if not ledger._supports_artifact_claim(EvidenceKind.ARTIFACT_MUTATION, paths):
+                resource = _CLAIM_RESOURCE.search(scope)
+                name = resource.group().lower() if resource else None
+                if name and ledger.supports_resource_claim(name, scope, original):
+                    pass
+                elif not name and ledger._supports_artifact_claim(EvidenceKind.ARTIFACT_MUTATION, paths):
+                    pass
+                elif commits := ledger.acknowledged_resource_commits(name, scope, original):
+                    acknowledged += commits
+                elif name:
+                    why = f'no matching committed {name} supports the execution claim'
+                else:
                     why = 'no matching artifact mutation supports the execution claim'
             elif claim == 'execution':
                 # A generic assertion cannot be tied confidently to a receipt;
                 # one naming operations this turn completed can.
-                if not ledger._supports_operation_claim(scope):
+                # Models put the names in code spans (I ran `manage_notes`
+                # with `action="list"`), which the scoped text blanks: read
+                # the operation names from the statement as written.
+                if not ledger._supports_operation_claim(original):
                     why = 'no matching operation supports the execution claim'
-            elif claim == 'terminal' and decision.status not in {CompletionStatus.SATISFIED, CompletionStatus.VERIFIED}:
+            elif claim == 'terminal' and (ledger.uncertain_patch_effect or decision.status not in {
+                    CompletionStatus.SATISFIED, CompletionStatus.VERIFIED}):
                 why = incomplete or 'no successful execution supports completion'
             if why:
                 break
         if why:
             removed = removed or why
+        elif acknowledged:
+            replaced = True
+            fresh = [item for item in acknowledged if item.record_id not in confirmed]
+            if fresh:
+                confirmed.update((item.record_id, item) for item in fresh)
+                indent = statement[:len(statement) - len(statement.lstrip())]
+                receipt = resource_confirmation(fresh)
+                # Only a whole, compatible acknowledgement of one settled
+                # commit can accompany the receipt. Never copy a free-form suffix.
+                if (decision.can_complete and len(ledger.resource_commits) == 1
+                        and _BARE_RESOURCE_ACK.fullmatch(text.strip())):
+                    receipt = text.strip() + ' ' + receipt
+                kept.append(indent + receipt)
         else:
             kept.append(statement)
-    prose = ''.join(kept).strip() if removed else text
-    return prose, removed
+    prose = ''.join(kept).strip() if removed or replaced else text
+    return prose, removed, set(confirmed)
 
 
 def completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDecision) -> tuple[str, str]:
@@ -171,18 +297,19 @@ def _disclosure(answer: str, ledger: EvidenceLedger) -> str:
 
 def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDecision) -> tuple[str, str]:
     incomplete = decision.reason if not decision.can_complete and decision.status != CompletionStatus.AWAITING_USER else ''
-    execution_required = _execution_obligation(ledger.requirements)
-    prose, removed = _supported_prose(text, ledger, decision)
+    execution_required = _execution_required(ledger)
+    prose, removed, stated = _supported_prose(text, ledger, decision)
+    effects = _verified_effects(ledger, stated) if removed else ''
     if incomplete or (removed and execution_required and decision.status in {CompletionStatus.UNVERIFIED, CompletionStatus.AWAITING_USER}):
         reason = incomplete or removed
-        missing = (' Missing artifacts: ' + ', '.join(decision.missing_artifacts) + '.'
+        missing = (' Affected paths: ' + ', '.join(decision.missing_artifacts) + '.'
                    if decision.missing_artifacts else '')
         notice = 'The task is incomplete: ' + reason.rstrip('.') + '.' + missing
         recorded = [path for path in ledger.requirements.required_artifacts
                     if ledger._supports_artifact_claim(EvidenceKind.ARTIFACT_MUTATION, (path,))]
         if removed and recorded:
             notice += ' Recorded artifact mutation: ' + ', '.join(recorded) + '.'
-        return notice + ('\n\n' + prose if prose.strip() else ''), reason
+        return notice + ('\n\n' + effects if effects else '') + ('\n\n' + prose if prose.strip() else ''), reason
     if removed and not execution_required and decision.status != CompletionStatus.VERIFIED:
         notice = 'Unsupported execution claims were omitted: ' + removed.rstrip('.') + '.'
         # The next turn reads this notice as its own words; say what did run
@@ -190,6 +317,7 @@ def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDe
         completed = ledger.completed_operations()
         if completed:
             notice += ' Completed this turn: ' + ', '.join(completed) + '.'
+        notice += '\n\n' + effects if effects else ''
         return (prose.rstrip() + '\n\n' + notice) if prose.strip() else notice, removed
     if decision.can_complete and (ledger.requirements.required_artifacts or ledger.requirements.verifier_required or removed):
         facts = []
@@ -197,20 +325,53 @@ def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDe
             facts.append('Output available: ' + ', '.join(ledger.requirements.required_artifacts) + '.')
         if decision.status == CompletionStatus.VERIFIED or ledger._supports_verifier_claim():
             facts.append('The latest executable verification passed.')
-        elif any(e.kind == EvidenceKind.ARTIFACT_VALIDATION and e.authoritative and e.success for e in ledger.events):
+        elif (ledger.requirements.required_artifacts
+              and sum(e.kind == EvidenceKind.ARTIFACT_VALIDATION and e.tool == "read_file"
+                      and e.authoritative and e.success and e.event_id in decision.evidence_ids
+                      for e in ledger.events) == len(ledger.requirements.required_artifacts)):
             facts.append('Artifact readback verified. No passing executable test result was recorded.')
         else:
             facts.append('No passing executable test result was recorded.')
-        summary = ' '.join(facts)
+        summary = ' '.join(([effects] if effects else []) + facts)
         return (prose.rstrip() + '\n\n' + summary) if prose.strip() else summary, removed
     return prose, removed
+
+
+_TAKEOVER_NOTE = '\n\n[teacher-takeover]'   # appended to the user's request by teacher_escalation
+
+
+def _trusted_request_text(messages, *, nested: bool, takeover: bool) -> str:
+    """The text a literal verification command may be read from.
+
+    The last user-role message that is not marked untrusted (tool output and retrieved text are folded
+    into the conversation as untrusted user-role entries), with list content joined from its text parts
+    as the coordinator does. A nested run's task text is written by the parent model and names nothing;
+    the one exception is a teacher takeover, whose message is the user's own request followed by a
+    server-written note that is cut off.
+    """
+    if nested and not takeover:
+        return ''
+    for message in reversed(messages or []):
+        if message.get('role') != 'user':
+            continue
+        metadata = message.get('metadata')
+        if isinstance(metadata, dict) and metadata.get('trusted') is False:
+            continue
+        content = message.get('content', '')
+        if isinstance(content, list):
+            content = ' '.join(str(b.get('text', '')) for b in content if isinstance(b, dict))
+        if not isinstance(content, str):
+            return ''
+        return content.split(_TAKEOVER_NOTE, 1)[0] if takeover else content
+    return ''
 
 
 def _event(data: dict) -> str:
     return 'data: ' + json.dumps(data) + '\n\n'
 
 
-def with_completion_gate(func):
+def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = None):
+    """Reuse an explicitly prepared root for a dormant durable consumer."""
     call_signature = signature(func)
 
     @wraps(func)
@@ -220,24 +381,55 @@ def with_completion_gate(func):
         arguments = call_signature.bind(*args, **kwargs)
         arguments.apply_defaults()
         bound = arguments.arguments
+        if holder is not None:
+            if (current_journal() is not None or bound.get('_parent_run_id') or bound.get('_is_teacher_run')
+                    or not holder.authority.bound_to(owner=bound.get('owner'), session_id=bound.get('session_id'),
+                                                     workspace=bound.get('workspace'))):
+                raise ValueError('Prepared completion requires the exact root request binding')
         messages = bound.get('messages') or []
         instruction = next((m.get('content', '') for m in reversed(messages)
                             if m.get('role') == 'user' and isinstance(m.get('content'), str)), '')
         context = bound.get('client_runtime_context') or {}
-        requirements = requirements_from_runtime_context(context, instruction=instruction)
+        # Literal verification commands are read only from the user's own, trusted, top-level message
+        # (see ``_trusted_request_text``); nothing else can introduce one.
+        trusted_instruction = _trusted_request_text(
+            messages, nested=bool(bound.get('_parent_run_id') or current_journal() is not None),
+            takeover=bool(bound.get('_is_teacher_run')))
+        requirements = requirements_from_runtime_context(
+            context, instruction=instruction, command_instruction=trusted_instruction)
         from src.tool_execution import vet_workspace
         # A completion declaration is not a filesystem permission. Only the
         # explicit, vetted runtime workspace may be read for artifact versions.
         trusted_workspace = vet_workspace(bound.get('workspace')) if bound.get('workspace') else ''
-        requirements = replace(requirements, workspace_root=trusted_workspace or '')
+        from backend.agent.capabilities import explanatory_request, explicit_execution_request, explicit_manager_write
+        from src.action_intents import classify_tool_intent
+
+        contract = bound.get('turn_contract')
+        action_requested = bool(getattr(contract, 'required', ()) or getattr(contract, 'unavailable', ())
+                                or explicit_manager_write(trusted_instruction)
+                                or explicit_execution_request(trusted_instruction)
+                                or (not explanatory_request(trusted_instruction)
+                                    and classify_tool_intent(trusted_instruction).needs_tools))
+        requirements = replace(requirements, workspace_root=trusted_workspace or '',
+                               action_requested=action_requested)
+        # The user's literal commands are fixed by the instruction alone; nothing
+        # the inner stream declares later can add or remove them.
+        user_commands = (requirements.required_commands, requirements.unresolved_commands)
         parent = current_journal()
-        journal = ActionJournal(
-            workspace=requirements.workspace_root, observed_artifacts=requirements.required_artifacts,
-            parent_run_id=bound.get('_parent_run_id') or (parent.run_id if parent is not None else None))
-        # One durable effect log per run lineage gives child effects and parent
-        # observations a single total order for invalidation.
-        journal.effects = (parent.effects if parent is not None and parent.effects is not None
-                           else EffectLog(journal.run_id))
+        parent_run_id = bound.get('_parent_run_id') or (parent.run_id if parent is not None else None)
+        if holder is None:
+            journal = ActionJournal(
+                workspace=requirements.workspace_root, observed_artifacts=requirements.required_artifacts,
+                parent_run_id=parent_run_id)
+            # One log per run lineage gives child and parent effects a total order.
+            if parent is not None and parent.effects is not None:
+                journal.effects = parent.effects
+            else:
+                inherited = get_takeover_effects(parent_run_id)
+                journal.effects = inherited if inherited is not None else EffectLog(journal.run_id)
+        else:
+            journal = holder.invocation.journal
+        journal.completion_requirements = requirements
         answer_events: list[dict] = []
         metrics_events: list[dict] = []
         answer = ''
@@ -246,8 +438,20 @@ def with_completion_gate(func):
         awaiting = False
         exhausted = False
         provider_error: str | None = None
-        with bind_journal(journal):
-            async with aclosing(func(*args, **kwargs)) as stream:
+        invocation = holder.invocation if holder is not None else ExecutionInvocation(
+            journal=journal, authority=active_request_authority(),
+            endpoint_url=bound.get('endpoint_url'), model=bound.get('model'),
+            schema_profile=tool_schema_profile(bound.get('model')),
+            selection_mode=getattr(bound.get('turn_contract'), 'selection_mode', None),
+            budget=InvocationBudget(
+                max_tokens=bound.get('max_tokens'), max_rounds=bound.get('max_rounds'),
+                max_tool_calls=bound.get('max_tool_calls'), context_length=bound.get('context_length')),
+            workload=bound.get('workload'))
+        scope = holder.scoped_body() if holder is not None else nullcontext()
+        with bind_invocation(invocation):
+            async with scope, aclosing(
+                holder.consume(func(*args, **kwargs)) if holder is not None else func(*args, **kwargs)
+            ) as stream:
                 async for chunk in stream:
                     if chunk.strip() == 'data: [DONE]':
                         done = True
@@ -265,6 +469,9 @@ def with_completion_gate(func):
                             continue
                         yield chunk
                         continue
+                    if journal.completion_requirements is not requirements:
+                        requirements = journal.completion_requirements
+                        user_commands = (requirements.required_commands, requirements.unresolved_commands)
                     kind = data.get('type')
                     if kind == 'completion_decision':
                         existing = data.get('data') or {}
@@ -277,7 +484,11 @@ def with_completion_gate(func):
                         awaiting |= bool((data.get('data') or {}).get('missing_workspace'))
                         if isinstance(declared, dict):
                             requirements = requirements_from_runtime_context({'completion_requirements': declared})
-                            requirements = replace(requirements, workspace_root=trusted_workspace or '')
+                            requirements = replace(
+                                requirements, workspace_root=trusted_workspace or '',
+                                action_requested=action_requested, required_commands=user_commands[0], unresolved_commands=user_commands[1],
+                                verifier_required=requirements.verifier_required or bool(user_commands[0]))
+                            journal.completion_requirements = requirements
                             # New obligations affect future receipts only. Never
                             # backfill historical versions with present bytes.
                             journal.observed_artifacts = tuple(dict.fromkeys(
@@ -343,21 +554,30 @@ def with_completion_gate(func):
                                    can_complete=False, reason='Model request failed')
             # Exhaustion limits execution; factual source synthesis can remain
             # useful and must not be replaced merely because the budget ended.
-            presentation_decision = ledger.evaluate(awaiting_user=awaiting) if exhausted and not provider_error else decision
+            synthesis = exhausted and not provider_error and not _BARE_RESOURCE_ACK.fullmatch(answer.strip())
+            presentation_decision = ledger.evaluate(awaiting_user=awaiting) if synthesis else decision
             filtered_answer, reason = _completion_answer(answer, ledger, presentation_decision)
             safe_answer = _disclose(filtered_answer, ledger)
             # Evaluate each earlier draft as well as the final replacement.
             # Never replay an unsupported intermediate success claim.
             draft = ''.join(str(e.get('delta') or e.get('content') or '')
-                            + (e['thinking'] if isinstance(e.get('thinking'), str) else '')
-                            for e in answer_events)
+                            for e in answer_events if e.get('thinking') is not True)
             _, unsafe_draft = completion_answer(draft, ledger, presentation_decision)
-            if not answer.strip() and unsafe_draft:
+            if not has_final and not answer.strip() and unsafe_draft:
                 reason = reason or unsafe_draft
                 safe_answer, _ = completion_answer(draft, ledger, presentation_decision)
-            if reason and _execution_obligation(requirements) and decision.can_complete and decision.status == CompletionStatus.UNVERIFIED:
+            if not safe_answer.strip() and not awaiting and not provider_error:
+                safe_answer = 'The model ended without a visible answer.'
+                if ledger.resource_commits:
+                    safe_answer = resource_confirmation(ledger.resource_commits) + '\n\n' + safe_answer
+                if decision.can_complete:
+                    decision = replace(decision, status=CompletionStatus.BLOCKED, can_complete=False,
+                                       reason='The model ended without a visible answer')
+            if reason and _execution_required(ledger) and decision.can_complete and decision.status == CompletionStatus.UNVERIFIED:
                 decision = CompletionDecision(CompletionStatus.UNVERIFIED, False, reason,
                                               decision.evidence_ids, decision.missing_artifacts)
+            if holder is not None:
+                holder.record_completion_decision(decision)
             released_at = perf_counter()
             if not provider_error:
                 yield _event({'type': 'completion_decision', 'data': decision.to_dict()})
@@ -389,7 +609,8 @@ def with_completion_gate(func):
                 metadata = event.setdefault('data', {})
                 metadata.update(completion_decision=decision.to_dict(), evidence_events=ledger.to_list(),
                                 action_receipts=journal.to_list(), completion_requirements=requirements.to_dict(),
-                                run_id=journal.run_id, parent_run_id=journal.parent_run_id)
+                                run_id=invocation.journal_invocation_id,
+                                parent_run_id=invocation.parent_journal_invocation_id)
                 if ledger.effects:
                     metadata['effect_assessments'] = [entry['assessment'].to_dict() for entry in ledger.effects]
                 metadata['completion_gate'] = {
@@ -422,7 +643,7 @@ def with_completion_gate(func):
             if provider_error:
                 yield provider_error
                 return
-            if done:
+            if done and holder is None:
                 yield 'data: [DONE]\n\n'
 
     return wrapped

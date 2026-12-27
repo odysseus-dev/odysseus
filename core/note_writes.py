@@ -307,9 +307,11 @@ def commit_note_transaction(
         raise
 
 
-def commit_if_unchanged(db, note: Note, stamp: Any, user: Optional[str] = None) -> None:
+def commit_if_unchanged(db, note: Note, stamp: Any, user: Optional[str] = None) -> Any:
     """Write `note`'s pending column changes only if its row still carries `stamp`.
 
+    Returns the `updated_at` this write committed, so a caller can tell its own
+    revision from a later writer's, or None when there was nothing to write.
     Raises NoteChanged (after a rollback) when the row moved on, or
     NotePermissionRevoked if a collaborator's write permission was revoked or
     downgraded. Without pending changes this commits under account lifecycle protection.
@@ -325,7 +327,7 @@ def commit_if_unchanged(db, note: Note, stamp: Any, user: Optional[str] = None) 
 
     if not changes:
         commit_note_transaction(db, actor=u, owner=owner)
-        return
+        return None
     table = Note.__table__
     note_id = note.id
     changes["updated_at"] = utcnow_naive()
@@ -380,6 +382,7 @@ def commit_if_unchanged(db, note: Note, stamp: Any, user: Optional[str] = None) 
     except Exception:
         db.rollback()
         raise
+    return changes["updated_at"]
 
 
 def _callable_accepts_user(fn: Callable) -> bool:

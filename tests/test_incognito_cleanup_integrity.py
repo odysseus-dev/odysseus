@@ -271,8 +271,8 @@ def test_deceptive_name_retention_owner_isolation_and_image_boundaries(tmp_path,
         db.close()
 
     monkeypatch.setattr(agent_runs_mod, "is_active", lambda sid: sid == "a-real-incog-run")
-    import routes.chat_routes as chat_routes_mod
-    monkeypatch.setattr(chat_routes_mod, "_active_streams", {"a-real-incog-stream": True})
+    # The registry the chat route records live foreground streams in.
+    monkeypatch.setattr(agent_runs_mod, "foreground_http_streams", {"a-real-incog-stream": True})
 
     # Fail-closed when owner is None and single_user_mode=False.
     noop = inc_mod.purge_incognito_sessions(owner=None, single_user_mode=False, session_factory=SL)
@@ -468,11 +468,7 @@ def test_auto_sort_endpoint_single_user_and_auth_enabled_owner_isolation(tmp_pat
     auth_state = {"user": None, "disabled": True}
     monkeypatch.setattr(session_routes_mod, "effective_user", lambda _req: auth_state["user"])
     monkeypatch.setattr(session_routes_mod, "_auth_disabled", lambda: auth_state["disabled"])
-    monkeypatch.setattr(
-        "routes.chat_routes._active_streams",
-        {"u-active", "a-active"},
-        raising=False,
-    )
+    monkeypatch.setattr(agent_runs_mod, "foreground_http_streams", {"u-active", "a-active"})
     monkeypatch.setattr(agent_runs_mod, "is_active", lambda _sid: False)
 
     seen_prompts: list[str] = []

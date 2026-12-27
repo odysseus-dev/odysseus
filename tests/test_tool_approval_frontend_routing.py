@@ -118,7 +118,7 @@ def test_ask_user_renderer_accepts_scoped_root_and_submit_callback():
     assert "const onSubmit = typeof renderOptions.onSubmit === 'function'" in renderer
     assert "kind: 'answer'" in renderer
     assert "kind: 'tool_approval'" in renderer
-    assert "function _markAskUserAnswered(card, text)" in renderer
+    assert "function _markAskUserAnswered(card, text, caption = 'Answered')" in renderer
     assert "function _answerAskUserCards(root, text)" in renderer
     assert "if (accepted !== false) _markAskUserAnswered(card, text);" in renderer
     assert "if (accepted !== false) _markAskUserAnswered(card, label);" in renderer

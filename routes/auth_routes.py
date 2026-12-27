@@ -1379,11 +1379,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 raise HTTPException(401, "Not authenticated")
         settings = without_retired_settings(_load_settings())
         if _auth_disabled() or (user and auth_manager.is_admin(user)):
-            # Deployment-level truth for the Tool approval row: a falsy
-            # ODYSSEUS_TOOL_APPROVAL_GATE disables the approval gate for every
-            # run regardless of the stored tool_approval_mode, so surface it to
-            # admins instead of letting the row mislead them the other way.
-            settings["tool_approval_gate_env_disabled"] = not tool_capabilities.TOOL_APPROVAL_GATE_ENABLED
+            # A deployment may still set the retired ODYSSEUS_TOOL_APPROVAL_GATE.
+            # It no longer disables the gate; tell admins so they can move to
+            # the per-chat Auto or YOLO execution policy.
+            settings["tool_approval_gate_env_retired"] = bool(tool_capabilities.TOOL_APPROVAL_GATE_ENV_RETIRED)
+            # Same for an instance that had the retired "Off" approval mode
+            # stored: it used to skip the cards, and no longer does.
+            settings["tool_approval_mode_off_retired"] = _load_settings().get("tool_approval_mode") == "off"
             return settings
         return project_user_settings(settings)
 
@@ -1441,9 +1443,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "agent_max_tool_calls": (0, 1000),  # 0 = unlimited
             "auto_compact_threshold_percent": (50, 95),
         }
-        _VALID_VALUES = {
-            "tool_approval_mode": {"ask", "off"},
-        }
+        _VALID_VALUES = {}
         for key in DEFAULT_SETTINGS:
             if key in RETIRED_SETTING_KEYS:
                 continue

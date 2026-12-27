@@ -444,32 +444,6 @@ class _FakeBrowserMcp:
         return "\n".join(lines)
 
 
-def test_raw_browser_mcp_is_hidden_when_private_browser_is_available() -> None:
-    from src.agent_loop import _build_system_prompt
-
-    messages, schemas = _build_system_prompt(
-        [{"role": "user", "content": "open https://example.com and take a screenshot"}],
-        "gpt-5.5",
-        None,
-        _FakeBrowserMcp(),
-        disabled_tools=set(),
-        relevant_tools={
-            "private_browser",
-            "builtin_browser",
-            "mcp__builtin_browser__browser_navigate",
-        },
-        compact=True,
-    )
-
-    prompt_text = "\n".join(str(message.get("content") or "") for message in messages)
-    schema_names = {
-        schema.get("function", {}).get("name")
-        for schema in schemas
-    }
-
-    assert "native tool schemas provided for this turn" in prompt_text
-    assert "mcp__builtin_browser__browser_navigate" not in prompt_text
-    assert "mcp__builtin_browser__browser_navigate" not in schema_names
 
 
 def test_generic_go_to_phrase_is_browser_interaction() -> None:

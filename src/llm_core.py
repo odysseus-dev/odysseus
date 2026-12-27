@@ -11,7 +11,9 @@ import re
 import os
 import math
 import ipaddress
-from contextlib import asynccontextmanager
+from collections import deque
+from enum import Enum
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
 from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
@@ -40,8 +42,11 @@ def _is_managed_stream_endpoint(url: str) -> bool:
     except ValueError:
         return False
 
-_LOCAL_MODEL_LOCKS: Dict[str, asyncio.Lock] = {}
+_LOCAL_MODEL_LOCKS: Dict[str, "_CrossLoopLock"] = {}
 _LOCAL_MODEL_WAITING_FOREGROUND: Dict[str, int] = {}
+_LOCAL_MODEL_WAITERS: Dict[str, int] = {}
+_LOCAL_MODEL_BACKGROUND_QUEUE: dict[str, deque] = {}
+_LOCAL_MODEL_WAITER_RECORDS: Dict[str, list] = {}
 _LOCAL_MODEL_CURRENT: Dict[str, Dict[str, object]] = {}
 
 
@@ -99,13 +104,341 @@ def _local_model_gate_enabled() -> bool:
 def _local_model_gate_key(target_url: str) -> str:
     """Identify one independently schedulable local inference endpoint."""
     parsed = urlparse(str(target_url or ""))
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host in {"localhost", "::1", "::ffff:127.0.0.1"}:
+        host = "127.0.0.1"
+    elif ":" in host:
+        host = f"[{ipaddress.IPv6Address(host).compressed}]"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     return f"{parsed.scheme.lower()}://{host}:{port}"
 
 
 def _gate_workload(workload: Optional[str]) -> str:
     return "background" if str(workload or "").lower() == "background" else "foreground"
+
+
+def _loop_eligible(loop: asyncio.AbstractEventLoop) -> bool:
+    """True when ``loop`` is live and not currently stopping."""
+    return not loop.is_closed() and loop.is_running() and not getattr(loop, "_stopping", False)
+
+
+def _resolve_waiter(future: asyncio.Future) -> None:
+    if not future.done():
+        future.set_result(None)
+
+
+class _LockWaiter:
+    __slots__ = ("loop", "future", "notified")
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, future: asyncio.Future):
+        self.loop = loop
+        self.future = future
+        self.notified = False
+
+
+class _CrossLoopLock:
+    """FIFO lock usable from tasks on different event loops (asyncio.Lock API subset).
+
+    The local model gate serializes one generation pipe for the whole process,
+    and B5-L-S runs provider rounds on caller-loop workers as well as on the
+    ASGI loop. Cross-loop notification never transfers ownership: release()
+    clears _locked and wakes the next eligible waiter, and the waiter acquires
+    _locked atomically under _mutex when it resumes on its own loop.
+    """
+
+    def __init__(self):
+        self._mutex = threading.Lock()
+        self._locked = False
+        self._waiters: deque = deque()
+        self._retired = False
+
+    def locked(self) -> bool:
+        with self._mutex:
+            return self._locked
+
+    def _evict_ineligible_locked(self) -> None:
+        """Drop waiters whose loops are closed, stopped, or stopping.
+
+        Stopped-but-unclosed loops still receive a wakeup callback so a loop
+        that later resumes re-enters acquire() cleanly without blocking live work.
+        """
+        if not self._waiters:
+            return
+        kept = deque()
+        for entry in self._waiters:
+            if _loop_eligible(entry.loop):
+                kept.append(entry)
+                continue
+            if not entry.loop.is_closed() and not entry.notified:
+                entry.notified = True
+                try:
+                    entry.loop.call_soon_threadsafe(_resolve_waiter, entry.future)
+                except RuntimeError:
+                    pass
+        self._waiters = kept
+
+    def _can_acquire_locked(self, entry: Optional[_LockWaiter]) -> bool:
+        if self._locked:
+            return False
+        if not self._waiters:
+            return True
+        return entry is not None and self._waiters[0] is entry
+
+    def _wake_next_locked(self) -> None:
+        if self._locked:
+            return
+        self._evict_ineligible_locked()
+        while self._waiters:
+            head = self._waiters[0]
+            if not head.notified:
+                try:
+                    head.loop.call_soon_threadsafe(_resolve_waiter, head.future)
+                except RuntimeError:
+                    self._waiters.popleft()
+                    continue
+                head.notified = True
+            break
+
+    def retire_if_idle(self) -> bool:
+        """Permanently invalidate this registry incarnation before unlinking it."""
+        with self._mutex:
+            if self._locked:
+                return False
+            self._retired = True
+            self._evict_ineligible_locked()
+            return True
+
+    async def acquire(self) -> bool:
+        loop = asyncio.get_running_loop()
+        entry: Optional[_LockWaiter] = None
+        try:
+            while True:
+                with self._mutex:
+                    if self._retired:
+                        if entry in self._waiters:
+                            self._waiters.remove(entry)
+                        return False
+                    self._evict_ineligible_locked()
+                    if self._can_acquire_locked(entry):
+                        if entry is not None and self._waiters and self._waiters[0] is entry:
+                            self._waiters.popleft()
+                        self._locked = True
+                        return True
+                    future = loop.create_future()
+                    if entry is None:
+                        entry = _LockWaiter(loop, future)
+                        self._waiters.append(entry)
+                    else:
+                        entry.future = future
+                        entry.notified = False
+                        if entry not in self._waiters:
+                            self._waiters.append(entry)
+                    if not self._locked:
+                        self._wake_next_locked()
+                # A notified head's loop may stop before the task resumes.
+                # Each live waiter rechecks without relying on a remote timer.
+                try:
+                    async with asyncio.timeout(0.02):
+                        await future
+                except TimeoutError:
+                    continue
+        except BaseException:
+            if entry is not None:
+                if not loop.is_closed():
+                    try:
+                        entry.future.cancel()
+                    except RuntimeError:
+                        pass
+                with self._mutex:
+                    try:
+                        self._waiters.remove(entry)
+                    except ValueError:
+                        pass
+                    if not self._locked:
+                        self._wake_next_locked()
+            raise
+
+    def release(self) -> None:
+        with self._mutex:
+            if not self._locked:
+                raise RuntimeError("Lock is not acquired")
+            self._locked = False
+            self._wake_next_locked()
+
+
+class _CrossLoopEvent:
+    """One-shot event set from any thread and awaited on its creator's loop."""
+
+    def __init__(self):
+        self._loop = asyncio.get_running_loop()
+        self._future = self._loop.create_future()
+
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop:
+        return self._loop
+
+    def set(self) -> None:
+        def mark():
+            if not self._future.done():
+                self._future.set_result(True)
+        if threading.get_ident() == getattr(self._loop, "_thread_id", None):
+            mark()
+            return
+        try:
+            self._loop.call_soon_threadsafe(mark)
+        except RuntimeError:
+            pass  # the waiter's loop is gone
+
+    async def wait(self) -> bool:
+        return await asyncio.shield(self._future)
+
+
+class _GateWaiter:
+    __slots__ = ("loop", "kind", "background_turn", "counted")
+
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        kind: str,
+        background_turn: Optional[_CrossLoopEvent] = None,
+    ):
+        self.loop = loop
+        self.kind = kind
+        self.background_turn = background_turn
+        self.counted = True
+
+
+_LOCAL_MODEL_STATE_LOCK = threading.Lock()
+
+
+def _cancel_scoped_background_task(gate_key: str, task: asyncio.Task, scope: object) -> None:
+    """Cancel ``task`` on its own loop only if ``scope`` still owns ``gate_key``."""
+    with _LOCAL_MODEL_STATE_LOCK:
+        current = _LOCAL_MODEL_CURRENT.get(gate_key)
+        still_active = (
+            current is not None
+            and current.get("scope") is scope
+            and current.get("task") is task
+            and current.get("workload") == "background"
+        )
+    if still_active and not task.done() and not task.cancelling():
+        task.cancel()
+
+
+def _remove_waiter_locked(gate_key: str, waiter: _GateWaiter) -> None:
+    """Decrement waiter accounting once for ``waiter`` and advance background queue if head."""
+    if not waiter.counted:
+        return
+    waiter.counted = False
+    records = _LOCAL_MODEL_WAITER_RECORDS.get(gate_key)
+    if records is not None:
+        try:
+            records.remove(waiter)
+        except ValueError:
+            pass
+        if not records:
+            del _LOCAL_MODEL_WAITER_RECORDS[gate_key]
+    remaining = _LOCAL_MODEL_WAITERS.get(gate_key, 0) - 1
+    if remaining > 0:
+        _LOCAL_MODEL_WAITERS[gate_key] = remaining
+    else:
+        _LOCAL_MODEL_WAITERS.pop(gate_key, None)
+    if waiter.kind == "foreground":
+        fg_remaining = _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) - 1
+        if fg_remaining > 0:
+            _LOCAL_MODEL_WAITING_FOREGROUND[gate_key] = fg_remaining
+        else:
+            _LOCAL_MODEL_WAITING_FOREGROUND.pop(gate_key, None)
+    elif waiter.background_turn is not None:
+        background_queue = _LOCAL_MODEL_BACKGROUND_QUEUE.get(gate_key)
+        if background_queue is not None:
+            try:
+                was_head = background_queue[0] is waiter.background_turn
+                background_queue.remove(waiter.background_turn)
+            except (IndexError, ValueError):
+                was_head = False
+            if not background_queue:
+                _LOCAL_MODEL_BACKGROUND_QUEUE.pop(gate_key, None)
+            elif was_head:
+                _advance_background_queue_locked(gate_key)
+
+
+def _prune_abandoned_waiters_locked(gate_key: str) -> None:
+    """Evict queued waiters whose event loops stopped or closed.
+
+    Only queued waiters are evicted; active ownership in _LOCAL_MODEL_CURRENT is
+    never revoked here. Stopped-but-unclosed background waiters are still
+    signalled so a later loop resumption wakes and re-registers cleanly.
+    """
+    records = _LOCAL_MODEL_WAITER_RECORDS.get(gate_key)
+    if not records:
+        return
+    abandoned = [w for w in list(records) if not _loop_eligible(w.loop)]
+    for waiter in abandoned:
+        if waiter.background_turn is not None and not waiter.loop.is_closed():
+            waiter.background_turn.set()
+        _remove_waiter_locked(gate_key, waiter)
+
+
+def _advance_background_queue_locked(gate_key: str) -> None:
+    """Ensure the head of ``_LOCAL_MODEL_BACKGROUND_QUEUE[gate_key]`` is live and signalled."""
+    background_queue = _LOCAL_MODEL_BACKGROUND_QUEUE.get(gate_key)
+    if not background_queue:
+        return
+    while background_queue and not _loop_eligible(background_queue[0].loop):
+        stale = background_queue.popleft()
+        if not stale.loop.is_closed():
+            stale.set()
+    if not background_queue:
+        _LOCAL_MODEL_BACKGROUND_QUEUE.pop(gate_key, None)
+    else:
+        background_queue[0].set()
+
+
+def _retire_local_model_lock(key: str, lock: _CrossLoopLock) -> None:
+    if key not in _LOCAL_MODEL_WAITERS and _LOCAL_MODEL_LOCKS.get(key) is lock and lock.retire_if_idle():
+        del _LOCAL_MODEL_LOCKS[key]
+
+
+def _register_local_model_waiter(gate_key: str, kind: str) -> tuple[_CrossLoopLock, _GateWaiter]:
+    from src.interactive_gate import has_foreground_activity
+
+    capacity = LLMConfig.LOCAL_MODEL_QUEUE_LIMIT
+    loop = asyncio.get_running_loop()
+    background_turn = None
+    # Gate state is shared by every event loop in the process (ASGI loop and
+    # B5-L-S caller-loop workers); mutate and inspect it only under the state lock.
+    with _LOCAL_MODEL_STATE_LOCK:
+        _prune_abandoned_waiters_locked(gate_key)
+        waiting = _LOCAL_MODEL_WAITERS.get(gate_key, 0)
+        if waiting >= capacity:
+            raise _LocalModelAdmissionError(503, "Local model queue is full")
+        background_queue = _LOCAL_MODEL_BACKGROUND_QUEUE.get(gate_key)
+        if kind == "background":
+            # Keep one waiting place available to foreground inference. With a
+            # one-place queue background work can still enter a free origin.
+            if capacity == 1:
+                lock = _LOCAL_MODEL_LOCKS.get(gate_key)
+                if (lock is not None and lock.locked()) or has_foreground_activity():
+                    raise _LocalModelAdmissionError(503, "Local model queue is full")
+            elif background_queue is not None and len(background_queue) >= capacity - 1:
+                raise _LocalModelAdmissionError(503, "Local model queue is full")
+            background_turn = _CrossLoopEvent()
+            if background_queue is None:
+                background_queue = deque()
+                _LOCAL_MODEL_BACKGROUND_QUEUE[gate_key] = background_queue
+                background_turn.set()
+            background_queue.append(background_turn)
+
+        gate_lock = _LOCAL_MODEL_LOCKS.get(gate_key)
+        if gate_lock is None:
+            gate_lock = _LOCAL_MODEL_LOCKS[gate_key] = _CrossLoopLock()
+        waiter_record = _GateWaiter(loop, kind, background_turn)
+        _LOCAL_MODEL_WAITER_RECORDS.setdefault(gate_key, []).append(waiter_record)
+        _LOCAL_MODEL_WAITERS[gate_key] = waiting + 1
+        if kind == "foreground":
+            _LOCAL_MODEL_WAITING_FOREGROUND[gate_key] = _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) + 1
+        return gate_lock, waiter_record
 
 
 @asynccontextmanager
@@ -122,61 +455,98 @@ async def _local_model_slot(target_url: str, model: str, workload: Optional[str]
         return
 
     gate_key = _local_model_gate_key(target_url)
-    gate_lock = _LOCAL_MODEL_LOCKS.setdefault(gate_key, asyncio.Lock())
     kind = _gate_workload(workload)
-    current_task = asyncio.current_task()
-    if kind == "foreground":
-        _LOCAL_MODEL_WAITING_FOREGROUND[gate_key] = (
-            _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) + 1
-        )
-        current = dict(_LOCAL_MODEL_CURRENT.get(gate_key, {}))
-        if current.get("workload") == "background":
-            task = current.get("task")
-            if isinstance(task, asyncio.Task) and not task.done():
-                logger.info(
-                    "[model-gate] cancelling background local model call for foreground request model=%s",
-                    model,
-                )
-                task.cancel()
-    else:
-        # Background work should not jump in while the browser/chat is active
-        # or while a foreground request is waiting to acquire the local model.
-        try:
-            from src.interactive_gate import has_foreground_activity
-        except Exception:
-            has_foreground_activity = lambda: False  # type: ignore
-        while (
-            _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) > 0
-            or has_foreground_activity()
-        ):
-            await asyncio.sleep(0.25)
+    from src.interactive_gate import has_foreground_activity
 
-    acquired = False
+    scope = object()
+    current = {
+        "task": asyncio.current_task(),
+        "scope": scope,
+        "workload": kind,
+        "url": target_url,
+        "model": model,
+    }
     try:
-        await gate_lock.acquire()
-        acquired = True
-        if kind == "foreground":
-            _LOCAL_MODEL_WAITING_FOREGROUND[gate_key] = max(
-                0, _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) - 1
-            )
-        _LOCAL_MODEL_CURRENT[gate_key] = {
-            "task": current_task,
-            "workload": kind,
-            "url": target_url,
-            "model": model,
-            "started": time.time(),
-        }
+        async with asyncio.timeout(LLMConfig.STREAM_TIMEOUT):
+            while True:
+                gate_lock, waiter_record = _register_local_model_waiter(gate_key, kind)
+                admitted = False
+                try:
+                    if kind == "foreground":
+                        with _LOCAL_MODEL_STATE_LOCK:
+                            active = _LOCAL_MODEL_CURRENT.get(gate_key)
+                        if active is not None and active["workload"] == "background":
+                            bg_task, bg_scope = active["task"], active["scope"]
+                            logger.info("[model-gate] cancelling background generation for model=%s", model)
+                            try:
+                                bg_task.get_loop().call_soon_threadsafe(
+                                    _cancel_scoped_background_task, gate_key, bg_task, bg_scope,
+                                )
+                            except RuntimeError:
+                                pass
+                    else:
+                        while True:
+                            try:
+                                async with asyncio.timeout(0.25):
+                                    await waiter_record.background_turn.wait()
+                            except TimeoutError:
+                                with _LOCAL_MODEL_STATE_LOCK:
+                                    _prune_abandoned_waiters_locked(gate_key)
+                                continue
+                            break
+
+                    while True:
+                        with _LOCAL_MODEL_STATE_LOCK:
+                            _prune_abandoned_waiters_locked(gate_key)
+                            if not waiter_record.counted:
+                                break
+                            foreground_waiting = _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0)
+                        if kind == "background":
+                            if foreground_waiting or has_foreground_activity():
+                                await asyncio.sleep(0.25)
+                                continue
+                        if not await gate_lock.acquire():
+                            break
+                        try:
+                            with _LOCAL_MODEL_STATE_LOCK:
+                                _prune_abandoned_waiters_locked(gate_key)
+                                foreground_waiting = _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0)
+                                if waiter_record.counted and (kind == "foreground" or not (
+                                        foreground_waiting or has_foreground_activity())):
+                                    current["started"] = time.time()
+                                    _remove_waiter_locked(gate_key, waiter_record)
+                                    _LOCAL_MODEL_CURRENT[gate_key] = current
+                                    admitted = True
+                        finally:
+                            if not admitted:
+                                gate_lock.release()
+                        if admitted:
+                            break
+                finally:
+                    if not admitted:
+                        with _LOCAL_MODEL_STATE_LOCK:
+                            _remove_waiter_locked(gate_key, waiter_record)
+                            _prune_abandoned_waiters_locked(gate_key)
+                            _retire_local_model_lock(gate_key, gate_lock)
+                if admitted:
+                    break
+                # Eviction invalidates this admission, including queue accounting.
+                # Rejoin the current incarnation within the original deadline.
+    except TimeoutError as error:
+        raise _LocalModelAdmissionError(503, "Local model admission timed out") from error
+
+    try:
         yield
     finally:
-        if kind == "foreground" and not acquired:
-            _LOCAL_MODEL_WAITING_FOREGROUND[gate_key] = max(
-                0, _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) - 1
-            )
-        if acquired and gate_lock.locked():
-            owner = _LOCAL_MODEL_CURRENT.get(gate_key, {}).get("task")
-            if owner is current_task:
+        with _LOCAL_MODEL_STATE_LOCK:
+            current = _LOCAL_MODEL_CURRENT.get(gate_key)
+            if current is not None and current.get("scope") is scope:
                 _LOCAL_MODEL_CURRENT.pop(gate_key, None)
             gate_lock.release()
+            _prune_abandoned_waiters_locked(gate_key)
+            _advance_background_queue_locked(gate_key)
+            _retire_local_model_lock(gate_key, gate_lock)
+
 
 class LLMConfig:
     """Configuration constants for LLM operations."""
@@ -186,6 +556,7 @@ class LLMConfig:
     MAX_RETRIES = 3
     RETRY_DELAY = 0.5
     STREAM_TIMEOUT = 300
+    LOCAL_MODEL_QUEUE_LIMIT = 32
     # TCP+TLS connect budget for a SINGLE attempt. The old hard-coded 3.0s
     # assumed LAN/Tailscale peers ('SYN in <100ms'); it is too tight for public
     # cloud endpoints (offshore APIs take ~0.5-1.5s cold, with jitter), so a
@@ -200,6 +571,10 @@ class _FallbackIneligibleHTTPException(HTTPException):
     """HTTP-shaped provider failure that must never advance a route chain."""
 
     fallback_eligible = False
+
+
+class _LocalModelAdmissionError(_FallbackIneligibleHTTPException):
+    """Local resource backpressure before the upstream request starts."""
 
 
 def _call_timeout(read_timeout) -> httpx.Timeout:
@@ -425,6 +800,57 @@ class _HarmonyStreamRouter:
         self._buf = "" if hold == 0 else self._buf[-hold:]
         self._append_text(out, emit)
         return out
+
+
+_INLINE_THINK_TAG = re.compile(
+    r"</?(?:mm:)?(?:think(?:ing)?|thought)(?:\s[^<>]*)?>"
+    r"|<\|channel>(?:thought|response)|<channel\|>", re.I,
+)
+_INLINE_THINK_PREFIXES = tuple(
+    f"<{slash}{namespace}{name}"
+    for slash in ("", "/") for namespace in ("", "mm:") for name in ("think", "thinking", "thought")
+) + ("<|channel>thought", "<|channel>response", "<channel|>")
+
+
+class _InlineThinkingStream:
+    """Split inline reasoning tags even when SSE splits the tags themselves."""
+
+    def __init__(self):
+        self.depth = 0
+        self.pending = ""
+
+    def feed(self, text: str, *, final: bool = False) -> List[Tuple[str, bool]]:
+        buffer = self.pending + text
+        self.pending = ""
+        parts = []
+        start = 0
+        for match in _INLINE_THINK_TAG.finditer(buffer):
+            if match.start() > start:
+                parts.append((buffer[start:match.start()], self.depth > 0))
+            tag = match.group().lower()
+            if tag in {"<channel|>", "<|channel>response"}:
+                self.depth = 0
+            elif tag.startswith("</"):
+                self.depth = max(0, self.depth - 1)
+            else:
+                self.depth += 1
+            start = match.end()
+        tail = buffer[start:]
+        tag_start = tail.rfind("<")
+        if tag_start >= 0:
+            suffix = tail[tag_start:].lower()
+            name = suffix.split(None, 1)[0]
+            attribute_prefix = (name in _INLINE_THINK_PREFIXES and len(suffix) > len(name)
+                                and suffix[len(name)].isspace() and ">" not in suffix)
+            if any(prefix.startswith(suffix) for prefix in _INLINE_THINK_PREFIXES) or attribute_prefix:
+                if not final:
+                    self.pending = tail[tag_start:]
+                    tail = tail[:tag_start]
+                elif suffix not in {"<", "</"}:
+                    tail = tail[:tag_start]
+        if tail:
+            parts.append((tail, self.depth > 0))
+        return parts
 
 
 def _stream_delta_event(text: str, *, thinking: bool = False) -> str:
@@ -654,31 +1080,85 @@ def _clear_host_dead(url: str) -> None:
         _host_fails.pop(key, None)
 
 
-# Shared async HTTP client. Reusing one client keeps connections warm:
-# repeat calls to api.anthropic.com / api.openai.com / openrouter skip the
-# 100-500ms TCP+TLS handshake. Lazy init so we bind to the running event loop.
+# Provider HTTP clients. Reusing a client keeps connections warm: repeat
+# calls to api.anthropic.com / api.openai.com / openrouter skip the
+# 100-500ms TCP+TLS handshake. An AsyncClient's pooled connections belong to
+# the event loop that opened them, so a client is only ever used on its owner
+# loop:
+# - ``_http_client`` is the primary client, owned by the first loop that
+#   needs one (the ASGI loop in a served process). A client installed here
+#   from outside is adopted by the loop that next asks for it.
+# - Every other running loop (B5-L-S caller-loop workers) gets its own client
+#   in ``_loop_http_clients``. Entries exist only for live loops; a loop that
+#   owns resources closes its client on that loop with
+#   ``aclose_loop_http_client`` before it stops.
 _http_client: Optional[httpx.AsyncClient] = None
+_http_client_owner: tuple = (None, None)  # (client, owner loop) recorded at creation or adoption
+_loop_http_clients: dict = {}
+_http_client_lock = threading.Lock()
 _http_limits = httpx.Limits(max_connections=100, max_keepalive_connections=30, keepalive_expiry=30.0)
 
-def _get_http_client() -> httpx.AsyncClient:
-    """Return process-wide AsyncClient. Per-request timeout is passed at call time."""
-    global _http_client
-    if _http_client is None or _http_client.is_closed:
-        from src.tls_overrides import llm_verify
-        from src.url_safety import SafeAsyncTransport
 
-        # Use the same DNS-pinned, direct route as the model endpoint probes.
-        # Passing HTTPX limits to a custom transport would not configure its pool.
-        _http_client = httpx.AsyncClient(
-            transport=SafeAsyncTransport(
-                block_private=_model_endpoint_block_private(),
-                verify=llm_verify(),
-                limits=_http_limits,
-            ),
-            trust_env=False,
-            follow_redirects=False,
-        )
-    return _http_client
+def _new_http_client() -> httpx.AsyncClient:
+    from src.tls_overrides import llm_verify
+    from src.url_safety import SafeAsyncTransport
+
+    # Use the same DNS-pinned, direct route as the model endpoint probes.
+    # Passing HTTPX limits to a custom transport would not configure its pool.
+    return httpx.AsyncClient(
+        transport=SafeAsyncTransport(
+            block_private=_model_endpoint_block_private(),
+            verify=llm_verify(),
+            limits=_http_limits,
+        ),
+        trust_env=False,
+        follow_redirects=False,
+    )
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    """Return the provider client owned by the running loop. Per-request timeout is passed at call time."""
+    global _http_client, _http_client_owner
+    loop = asyncio.get_running_loop()
+    with _http_client_lock:
+        for other in [other for other in _loop_http_clients if other.is_closed()]:
+            # A closed loop can no longer close its client. Drop the reference
+            # so the registry stays bounded by live loops.
+            del _loop_http_clients[other]
+        client = _http_client
+        owned, owner = _http_client_owner
+        if client is not None and not client.is_closed:
+            if client is not owned:
+                _http_client_owner = (client, loop)
+                return client
+            if owner is loop:
+                return client
+        if client is None or client.is_closed or owner is None or owner.is_closed():
+            # No usable primary: promote this live loop's existing open client
+            # before creating a replacement so live pools are never orphaned.
+            existing = _loop_http_clients.pop(loop, None)
+            if existing is not None and not existing.is_closed:
+                _http_client, _http_client_owner = existing, (existing, loop)
+                return existing
+            client = _new_http_client()
+            _http_client, _http_client_owner = client, (client, loop)
+            return client
+        client = _loop_http_clients.get(loop)
+        if client is None or client.is_closed:
+            client = _loop_http_clients[loop] = _new_http_client()
+        return client
+
+
+async def aclose_loop_http_client() -> None:
+    """Close the provider client owned by the running loop, on that loop."""
+    global _http_client, _http_client_owner
+    loop = asyncio.get_running_loop()
+    with _http_client_lock:
+        client = _loop_http_clients.pop(loop, None)
+        if client is None and _http_client_owner[1] is loop and _http_client is _http_client_owner[0]:
+            client, _http_client, _http_client_owner = _http_client, None, (None, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 def _get_cached_response(cache_key: str) -> Optional[str]:
     """Get cached response if it exists."""
@@ -798,7 +1278,7 @@ def _normalize_openai_chat_url(url: str) -> str:
 def _ollama_normalize_messages(messages: List[Dict]) -> List[Dict]:
     """Adapt Odysseus' canonical OpenAI-style messages to native Ollama /api/chat.
 
-    Two shape mismatches silently break requests:
+    Translate canonical chat fields to the native Ollama wire shape:
 
     1. Tool calls: Odysseus carries `function.arguments` as a JSON *string*.
        Native Ollama expects a JSON *object* and rejects the string form with
@@ -818,14 +1298,27 @@ def _ollama_normalize_messages(messages: List[Dict]) -> List[Dict]:
        through untouched, the vision-capable model never sees the picture,
        and the user gets "I can't see any image" even though the request
        succeeded.
+
+    Tool results identify their function with ``tool_name``. Resolve it only
+    from the adjacent assistant batch, since route-generated call IDs can
+    repeat in later rounds. Assistant ``reasoning_content`` becomes native
+    ``thinking``; neither field is synthesized when reasoning is absent.
     """
     out: List[Dict] = []
+    result_names: Dict[str, str] = {}
     for m in messages or []:
         if not isinstance(m, dict):
+            result_names = {}
             out.append(m)
             continue
 
         nm = dict(m)
+        if nm.get("role") != "tool":
+            result_names = {}
+        elif (name := result_names.get(str(nm.get("tool_call_id") or ""))):
+            nm["tool_name"] = name
+        if nm.get("role") == "assistant" and "reasoning_content" in nm:
+            nm.setdefault("thinking", nm.pop("reasoning_content"))
 
         # 1. Tool-call argument strings -> objects.
         tcs = nm.get("tool_calls")
@@ -842,6 +1335,8 @@ def _ollama_normalize_messages(messages: List[Dict]) -> List[Dict]:
                 call: Dict = {"function": {"name": fn.get("name", ""), "arguments": args or {}}}
                 if tc.get("id"):
                     call["id"] = tc["id"]
+                    if nm.get("role") == "assistant" and fn.get("name"):
+                        result_names[str(tc["id"])] = fn["name"]
                 new_calls.append(call)
             nm["tool_calls"] = new_calls
 
@@ -1347,6 +1842,7 @@ def _apply_hosted_thinking_mode(
     provider: str,
     model: str,
     thinking_mode: Optional[str],
+    target: str = "",
 ) -> None:
     """Translate the shared thinking switch for hosted APIs that support it."""
     mode = _normalize_thinking_mode(thinking_mode)
@@ -1354,7 +1850,9 @@ def _apply_hosted_thinking_mode(
     if not mode:
         return
     if provider == "openrouter":
-        if mode == "off" and _openrouter_requires_reasoning(model_id):
+        with _reasoning_cache_lock:
+            mandatory = _reasoning_route(target, model, payload) in _OPENROUTER_REASONING_MANDATORY
+        if mode == "off" and (mandatory or model_id.split(":", 1)[0] in {"x-ai/grok-4.5", "grok-4.5"}):
             payload.pop("reasoning", None)
             return
         payload["reasoning"] = {"enabled": True} if mode == "on" else {"effort": "none"}
@@ -1362,10 +1860,33 @@ def _apply_hosted_thinking_mode(
         payload["thinking"] = {"type": "enabled" if mode == "on" else "disabled"}
 
 
-def _openrouter_requires_reasoning(model: str) -> bool:
-    """Return whether OpenRouter exposes a model as reasoning-mandatory."""
-    model_id = str(model or "").strip().lower().split(":", 1)[0]
-    return model_id == "x-ai/grok-4.5" or model_id == "grok-4.5"
+# Only an explicit refusal of our opt-out establishes this capability.
+_OPENROUTER_REASONING_MANDATORY = {}
+_REASONING_CACHE_LIMIT = 128
+_reasoning_cache_lock = threading.Lock()
+
+
+def _reasoning_route(target, model, payload):
+    return target, model, json.dumps(payload.get("provider"), sort_keys=True)
+
+
+def _openrouter_refused_disabled_reasoning(raw, payload, model, target):
+    reasoning = payload.get("reasoning")
+    if not isinstance(reasoning, dict) or reasoning.get("effort") != "none":
+        return False
+    try:
+        error = json.loads(raw)["error"]
+        message = error["message"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    if not isinstance(message, str) or not re.match(r"^\s*Reasoning is mandatory\b", message, re.I):
+        return False
+    key = _reasoning_route(target, model, payload)
+    with _reasoning_cache_lock:
+        _OPENROUTER_REASONING_MANDATORY[key] = True
+        if len(_OPENROUTER_REASONING_MANDATORY) > _REASONING_CACHE_LIMIT:
+            del _OPENROUTER_REASONING_MANDATORY[next(iter(_OPENROUTER_REASONING_MANDATORY))]
+    return True
 
 
 def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> None:
@@ -1942,15 +2463,24 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
         if m.get("role") == "system":
             system_parts.append(m.get("content") or "")
         elif m.get("role") == "tool":
-            # Convert OpenAI tool result to Anthropic format
-            chat_messages.append({
-                "role": "user",
-                "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": m.get("tool_call_id", ""),
-                    "content": m.get("content", ""),
-                }],
-            })
+            # Parallel results belong to one user turn immediately after the
+            # assistant tool_use batch. Keep ordinary user text separate.
+            result = {
+                "type": "tool_result",
+                "tool_use_id": m.get("tool_call_id", ""),
+                "content": m.get("content", ""),
+            }
+            previous = chat_messages[-1] if chat_messages else {}
+            blocks = previous.get("content")
+            if (
+                previous.get("role") == "user"
+                and isinstance(blocks, list)
+                and blocks
+                and all(isinstance(block, dict) and block.get("type") == "tool_result" for block in blocks)
+            ):
+                blocks.append(result)
+            else:
+                chat_messages.append({"role": "user", "content": [result]})
         elif m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
             # Convert OpenAI assistant tool_calls to Anthropic format
             content = []
@@ -2108,6 +2638,8 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
         if not role:
             continue
         if role == "assistant":
+            if "tool_calls" in item and not isinstance(item["tool_calls"], list):
+                item.pop("tool_calls")
             # Re-add an explicit content=None when the message is tool-calls-only
             # (the None was stripped above) so the provider gets the spec-correct
             # `content: null`, not an omitted key.
@@ -2152,6 +2684,10 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
             for tc in tool_calls
             if isinstance(tc, dict) and tc.get("id")
         ]
+        # Ambiguous identities may describe effects that already happened.
+        # Refuse the request instead of silently erasing their observations.
+        if len(call_ids) != len(set(call_ids)):
+            raise ValueError("Duplicate native tool-call IDs in assistant batch")
         expected = set(call_ids)
         answered_ids = []
         tool_batch = []
@@ -2167,7 +2703,8 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
 
         if not tool_batch:
             plain = {k: v for k, v in msg.items() if k != "tool_calls"}
-            if (plain.get("content") or "").strip():
+            content = plain.get("content")
+            if (isinstance(content, str) and content.strip()) or (isinstance(content, list) and content):
                 repaired.append(plain)
             else:
                 logger.debug("Dropping unanswered assistant tool_calls before provider request")
@@ -2405,23 +2942,14 @@ def _apply_explicit_nonstream_reasoning_effort(
         payload["reasoning_effort"] = effort
 
 
-def _nonstream_openai_response_text(msg: Dict, thinking_mode: Optional[str]) -> str:
-    """Return the answer text of an OpenAI-compatible non-streaming message.
+def _nonstream_openai_response_text(msg: Dict) -> str:
+    """Return only visible answer text from non-streaming messages."""
+    from src.text_helpers import strip_think
 
-    With thinking off the caller wants only the answer, so an empty answer
-    stays empty even when the model spent its whole budget on reasoning.
-    Otherwise reasoning stands in for a missing answer, and Mistral's
-    structured thinking is kept ahead of its text.
-    """
-    thinking_off = _normalize_thinking_mode(thinking_mode) == "off"
-    reasoning = "" if thinking_off else msg.get("reasoning_content")
     content = msg.get("content")
-    if not isinstance(content, list):
-        return content or reasoning or ""
-    text_part, thinking_part = _normalize_mistral_content(content)
-    if thinking_part and not thinking_off:
-        return thinking_part + "\n\n" + (text_part or "")
-    return text_part or reasoning or ""
+    if isinstance(content, list):
+        content, _ = _normalize_mistral_content(content)
+    return strip_think(content, prompt_echo=False) if isinstance(content, str) else ""
 
 
 def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[float] = None,
@@ -2498,7 +3026,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         model_customization.apply_sampling(payload, url, model)
         _apply_local_generation_stability(payload, target_url, model)
         _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
-        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
+        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
         _apply_deepseek_v4_reasoning_defaults(
             payload, target_url, model, thinking_mode
         )
@@ -2519,9 +3047,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         elif provider == "ollama":
             response = _parse_ollama_response(data)
         else:
-            response = _nonstream_openai_response_text(
-                data["choices"][0]["message"], thinking_mode
-            )
+            response = _nonstream_openai_response_text(data["choices"][0]["message"])
         _set_cached_response(cache_key, response)
         return response
     except Exception:
@@ -2910,7 +3436,7 @@ async def llm_call_async(
         model_customization.apply_sampling(payload, url, model)
         _apply_local_generation_stability(payload, target_url, model)
         _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
-        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
+        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
         _apply_deepseek_v4_reasoning_defaults(
             payload, target_url, model, thinking_mode
         )
@@ -2963,9 +3489,7 @@ async def llm_call_async(
                 elif provider == "ollama":
                     response = _parse_ollama_response(data)
                 else:
-                    response = _nonstream_openai_response_text(
-                        data["choices"][0]["message"], thinking_mode
-                    )
+                    response = _nonstream_openai_response_text(data["choices"][0]["message"])
                 _set_cached_response(
                     cache_key,
                     response,
@@ -3063,35 +3587,748 @@ def _stream_target_url(url: str) -> str:
     return _normalize_openai_chat_url(url)
 
 
+def _native_stream_calls_valid(calls):
+    """Only complete JSON objects may cross the native dispatch boundary."""
+    ids = [call.get("id") for call in calls]
+    if len(ids) != len(set(ids)):
+        return False
+    for call in calls:
+        try:
+            if not call.get("id") or not call.get("name"):
+                return False
+            if not isinstance(json.loads(call.get("arguments")), dict):
+                return False
+        except (ValueError, TypeError):
+            return False
+    return True
+
+
+_OPENAI_SUCCESSFUL_FINISH_REASONS = frozenset({"stop", "tool_calls", "function_call"})
+
+
+class OpenAIStreamTermination:
+    """Whether an OpenAI-compatible stream may release its native tool calls.
+
+    One rule for every consumer of such a stream. Only the first choice is read,
+    like the delta that fills the call buffer. A successful ``finish_reason``
+    confirms the stream and any other one is unsuccessful for good, so a later
+    ``[DONE]`` cannot repair it. An explicit ``[DONE]`` is sufficient without a
+    finish reason; end of stream is not. Complete, unique, object-valued calls
+    are still required (:func:`_native_stream_calls_valid`).
+    """
+
+    __slots__ = ("confirmed", "unsuccessful", "truncated")
+
+    def __init__(self):
+        self.confirmed = False
+        self.unsuccessful = False
+        self.truncated = False
+
+    def observe(self, choices) -> None:
+        selected = choices[0] if choices and isinstance(choices[0], dict) else {}
+        reason = selected.get("finish_reason")
+        if reason is None:
+            return
+        self.truncated |= reason == "length"
+        if reason in _OPENAI_SUCCESSFUL_FINISH_REASONS:
+            self.confirmed = True
+        else:
+            self.unsuccessful = True
+
+    def releases(self, calls, *, done: bool) -> bool:
+        """*calls* are ``{id, name, arguments}`` mappings; none means nothing to release."""
+        if not calls:
+            return True
+        if self.unsuccessful or not (done or self.confirmed):
+            return False
+        return _native_stream_calls_valid(list(calls))
+
+
+TRUNCATED_PROVIDER_ROUND = "Provider output was truncated. Reduce the size of the call or increase the output limit."
+
+
+def _incomplete_stream_event(*, truncated=False):
+    return 'event: error\ndata: ' + json.dumps({
+        "error": TRUNCATED_PROVIDER_ROUND if truncated else "Incomplete provider stream", "status": 502,
+        "fallback_eligible": False,
+    }) + '\n\n'
+
+
+# Strict owners must reach validated EOF before releasing a tool call. Hosted
+# responses can legitimately take hundreds of milliseconds to close after DONE.
+# One absolute deadline for the whole trailer (never renewed by incoming data).
+_OPENAI_TRAILER_DRAIN_TIMEOUT_S = 1.5
+_OPENAI_DISPLAY_TRAILER_TIMEOUT_S = 0.05
+_STDLIB_WAIT_FOR = asyncio.wait_for
+_OPENAI_MAX_TRAILER_FRAME_BYTES = 16 * 1024
+_OPENAI_MAX_TRAILER_TOTAL_BYTES = 64 * 1024
+_OPENAI_MAX_TRAILER_FRAMES = 32
+_OPENAI_MAX_TRAILER_PHYSICAL_LINES = _OPENAI_MAX_TRAILER_FRAMES * 2 + 4
+_OPENAI_MAX_STREAM_LINE_BYTES = 4 * 1024 * 1024
+_SSE_MAX_EVENT_LINES = 4096
+_SSE_LINE_BREAK = re.compile(br"[\r\n]")
+_OPENAI_ALLOWED_TRAILER_TOP_KEYS = frozenset({"usage", "choices", "timings"})
+_OPENAI_ALLOWED_TRAILER_USAGE_KEYS = frozenset({
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "cost",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+})
+_OPENAI_ALLOWED_TRAILER_TIMINGS_KEYS = frozenset({
+    "predicted_per_second",
+    "prompt_per_second",
+    "predicted_ms",
+    "predicted_n",
+    "prompt_ms",
+    "prompt_n",
+    "cache_n",
+})
+
+
+class StreamCompletion(Enum):
+    TEXT_COMPATIBILITY = "text_compatibility"
+    LEGACY_AGENT = "legacy_agent"
+    STRICT = "strict"
+
+
+_UNCONFIRMED_PROVIDER_EOF = 'data: {"type":"provider_unconfirmed_eof"}\n\n'
+
+
+class _SSEFramingError(ValueError):
+    pass
+
+
+class _SSEPayloadError(_SSEFramingError):
+    pass
+
+
+class ProviderTransportCleanupError(RuntimeError):
+    pass
+
+
+@asynccontextmanager
+async def _provider_stream_context(client, *args, **kwargs):
+    response = None
+    stream_error = None
+    try:
+        async with client.stream(*args, **kwargs) as response:
+            try:
+                yield response
+            except BaseException as exc:
+                stream_error = exc
+                raise
+    except (Exception, asyncio.CancelledError) as exc:
+        if response is not None and exc is not stream_error:
+            raise ProviderTransportCleanupError("Provider transport cleanup failed") from exc
+        raise
+
+
+def _trailer_error_payload(message: str, status: int = 502) -> dict:
+    return {"error": message, "status": status, "fallback_eligible": False}
+
+
+def _trailer_error_chunk(message: str, status: int = 502) -> str:
+    return "event: error\ndata: " + json.dumps(_trailer_error_payload(message, status)) + "\n\n"
+
+
+def _normalize_single_token_count(value) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
+        value = int(value)
+    if value < 0 or value > (2**63 - 1):
+        return None
+    return value
+
+
+def _valid_trailer_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return value >= 0 and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _validate_openai_trailer_json(
+    t_j,
+    *,
+    actual_model: str,
+    requested_model: str,
+):
+    """Validate an entire OpenAI-compatible post-[DONE] JSON trailer frame.
+
+    Returns ("usage", usage_dict) only when every field in the frame is valid
+    for post-completion accounting. Mixed valid usage + late content, metadata,
+    or malformed fields are rejected as ("error", error_payload).
+    """
+    if not isinstance(t_j, dict):
+        return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+
+    if "error" in t_j:
+        t_err = t_j.get("error")
+        if t_err:
+            t_status = _provider_stream_error_status(t_err, default=400)
+            t_text = t_err.get("message") if isinstance(t_err, dict) else str(t_err)
+            return ("error", _trailer_error_payload(t_text or "Upstream request failed", t_status))
+        return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+
+    if "choices" in t_j:
+        choices = t_j.get("choices")
+        if not isinstance(choices, list):
+            return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+        if len(choices) > 0:
+            return ("error", _trailer_error_payload("Provider event after round termination", 502))
+
+    extra_keys = set(t_j) - _OPENAI_ALLOWED_TRAILER_TOP_KEYS
+    if extra_keys:
+        for key in ("id", "model", "response_id", "type"):
+            if key in extra_keys and (not isinstance(t_j.get(key), str) or not t_j.get(key).strip()):
+                return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+        known_late = {
+            "id", "model", "response_id", "type", "delta", "message",
+            "content", "text", "tool_calls", "function_call", "finish_reason",
+            "reasoning", "reasoning_content", "thinking", "object", "created",
+            "system_fingerprint", "service_tier",
+        }
+        if not extra_keys.issubset(known_late):
+            return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+        return ("error", _trailer_error_payload("Provider event after round termination", 502))
+
+    parsed_timings = {}
+    if "timings" in t_j and t_j.get("timings") is not None:
+        t_tm = t_j.get("timings")
+        if not isinstance(t_tm, dict) or not set(t_tm).issubset(_OPENAI_ALLOWED_TRAILER_TIMINGS_KEYS):
+            return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+        for value in t_tm.values():
+            if not _valid_trailer_number(value):
+                return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+        if t_tm.get("predicted_per_second"):
+            parsed_timings["gen_tps"] = round(t_tm["predicted_per_second"], 2)
+        if t_tm.get("prompt_per_second"):
+            parsed_timings["prefill_tps"] = round(t_tm["prompt_per_second"], 2)
+
+    if "usage" not in t_j:
+        return ("error", _trailer_error_payload("Provider event after round termination", 502))
+
+    t_u = t_j.get("usage")
+    if (
+        not isinstance(t_u, dict)
+        or not set(t_u).issubset(_OPENAI_ALLOWED_TRAILER_USAGE_KEYS)
+        or ("prompt_tokens" not in t_u and "completion_tokens" not in t_u)
+    ):
+        return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+
+    t_usage_data = _normalize_usage_counts(
+        t_u.get("prompt_tokens", 0),
+        t_u.get("completion_tokens", 0),
+    )
+    if t_usage_data is None:
+        return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+
+    if "total_tokens" in t_u and t_u.get("total_tokens") is not None:
+        if _normalize_single_token_count(t_u.get("total_tokens")) is None:
+            return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+
+    for details_key in ("prompt_tokens_details", "completion_tokens_details"):
+        if details_key in t_u and t_u.get(details_key) is not None and not isinstance(t_u.get(details_key), dict):
+            return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+
+    if "cost" in t_u and t_u.get("cost") is not None:
+        raw_cost = t_u.get("cost")
+        if not _valid_trailer_number(raw_cost):
+            return ("error", _trailer_error_payload("Malformed provider trailer", 502))
+        if raw_cost > 0:
+            t_usage_data["cost_usd"] = float(raw_cost)
+
+    t_usage_data.update(parsed_timings)
+    if actual_model:
+        t_usage_data["model"] = actual_model
+        if not _same_model_identity(actual_model, requested_model):
+            t_usage_data["requested_model"] = requested_model
+    return ("usage", t_usage_data)
+
+
+class _SSEStreamReader:
+    """Consume one complete SSE event at a time, with raw byte accounting.
+
+    Strict readers (execution-owning completion modes) reject every field
+    other than data, event, id and retry. A tolerant reader (display-only
+    TEXT_COMPATIBILITY) follows the SSE specification instead: unknown fields
+    are ignored, a field line without a colon has an empty value, and an
+    event whose data buffer is empty is not dispatched. Ignored lines are
+    still charged against every raw byte, line and event bound.
+    """
+
+    def __init__(self, response, *, tolerant=False):
+        self.tolerant = tolerant
+        if isinstance(response, httpx.Response) and not response.is_stream_consumed:
+            # Request identity encoding so HTTPX does not inflate an unbounded
+            # compressed chunk before the parser can apply its limits.
+            encoding = response.headers.get("content-encoding", "identity")
+            if encoding.strip().lower() != "identity":
+                raise _SSEFramingError("Unsupported provider stream content encoding")
+            # The response context owns close. HTTPX's aiter_raw also closes
+            # on EOF, which would put cleanup inside a timed fragment read.
+            self._bytes = response.stream.__aiter__()
+        elif callable(getattr(response, "aiter_bytes", None)):
+            self._bytes = response.aiter_bytes()
+        else:
+            self._bytes = None
+        # Older in-process response fixtures expose already separated data
+        # records, without the SSE blank lines that exist on the wire.
+        self._records = response.aiter_lines() if self._bytes is None else None
+        self._chunk = b""
+        self._offset = 0
+        self._line = bytearray()
+        self._first_line = True
+        self._after_cr = False
+        self._cr_in_trailer = False
+        self._data = []
+        self._event_name = ""
+        self._has_event_fields = False
+        self._frame_bytes = 0
+        self._frame_lines = 0
+        self._separator_bytes = 0
+        self._trailer = False
+        self._trailer_bytes = 0
+        self._trailer_lines = 0
+        self._trailer_events = 0
+        self._trailer_comments = 0
+
+    @property
+    def partial(self):
+        return bool(self._line or self._has_event_fields)
+
+    def enter_trailer(self):
+        self._trailer = True
+
+    def _fail(self):
+        raise _SSEFramingError(
+            "Malformed provider trailer" if self._trailer else "Malformed provider event"
+        )
+
+    def _count_trailer_bytes(self, size):
+        self._trailer_bytes += size
+        if self._trailer_bytes > _OPENAI_MAX_TRAILER_TOTAL_BYTES:
+            self._fail()
+
+    async def _read(self, iterator, deadline):
+        if deadline is None:
+            return await anext(iterator)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError
+        if asyncio.wait_for is _STDLIB_WAIT_FOR:
+            async with asyncio.timeout(remaining):
+                return await anext(iterator)
+        return await asyncio.wait_for(anext(iterator), timeout=remaining)
+
+    async def _next_line(self, deadline):
+        while True:
+            if self._offset == len(self._chunk):
+                self._chunk = b""
+                self._offset = 0
+                self._chunk = await self._read(self._bytes, deadline)
+                if not self._chunk:
+                    continue
+            if self._after_cr:
+                self._after_cr = False
+                if self._chunk[self._offset] == 10:
+                    self._offset += 1
+                    if self._cr_in_trailer:
+                        self._count_trailer_bytes(1)
+                    if self._separator_bytes:
+                        self._separator_bytes += 1
+                    continue
+
+            start = self._offset
+            limit = _OPENAI_MAX_TRAILER_FRAME_BYTES if self._trailer else _OPENAI_MAX_STREAM_LINE_BYTES
+            # Look only as far as the next byte that could exceed either cap.
+            available = max(0, limit - self._frame_bytes - self._separator_bytes)
+            if self._trailer:
+                available = min(available, _OPENAI_MAX_TRAILER_TOTAL_BYTES - self._trailer_bytes)
+            scan_end = min(len(self._chunk), start + available + 1)
+            match = _SSE_LINE_BREAK.search(self._chunk, start, scan_end)
+            end = match.start() if match else scan_end
+            size = end - start
+            if size:
+                if self._frame_bytes + self._separator_bytes + size > limit:
+                    self._fail()
+                self._frame_bytes += self._separator_bytes + size
+                self._separator_bytes = 0
+            if self._trailer:
+                self._count_trailer_bytes(size + bool(match))
+            self._line.extend(memoryview(self._chunk)[start:end])
+            self._offset = end + bool(match)
+            if match is None:
+                continue
+
+            self._after_cr = self._chunk[end] == 13
+            self._cr_in_trailer = self._trailer and self._after_cr
+            try:
+                # CR and LF cannot occur within a UTF-8 code point. The
+                # bounded physical line retains split code points verbatim.
+                line = self._line.decode("utf-8-sig" if self._first_line else "utf-8")
+            except UnicodeDecodeError:
+                self._fail()
+            self._first_line = False
+            self._separator_bytes = 1 if self._line else 0
+            self._line.clear()
+            return line
+
+    def _field(self, line):
+        field, colon, value = line.partition(":")
+        if self.tolerant:
+            if field == "data":
+                self._data.append(value.removeprefix(" "))
+            elif field == "event":
+                self._event_name = value.removeprefix(" ")
+            elif field not in ("id", "retry"):
+                return  # ignorable per the SSE specification; bytes already charged
+            self._has_event_fields = True
+            return
+        if field == "data" and colon:
+            self._data.append(value.removeprefix(" "))
+        elif field == "event" and colon:
+            self._event_name = value.removeprefix(" ")
+        elif field not in ("id", "retry"):
+            self._fail()
+        self._has_event_fields = True
+
+    async def next_event(self, deadline=None):
+        while True:
+            try:
+                if self._records is None:
+                    line = await self._next_line(deadline)
+                else:
+                    line = await self._read(self._records, deadline)
+                    size = len(line.encode("utf-8"))
+                    if self._trailer:
+                        self._count_trailer_bytes(size + 1)
+                    if size > (_OPENAI_MAX_TRAILER_FRAME_BYTES if self._trailer else _OPENAI_MAX_STREAM_LINE_BYTES):
+                        self._fail()
+            except StopAsyncIteration:
+                if self.partial:
+                    self._fail()
+                raise
+
+            if self._trailer:
+                self._trailer_lines += 1
+                if self._trailer_lines > _OPENAI_MAX_TRAILER_PHYSICAL_LINES:
+                    self._fail()
+
+            if line:
+                self._frame_lines += 1
+                if self._frame_lines > _SSE_MAX_EVENT_LINES:
+                    self._fail()
+            if line.startswith(":"):
+                if self._trailer:
+                    self._trailer_comments += 1
+                    if self._trailer_comments > _OPENAI_MAX_TRAILER_FRAMES:
+                        self._fail()
+                continue
+            if line:
+                self._field(line)
+                if self._records is None or not self._data:
+                    continue
+
+            self._frame_bytes = self._separator_bytes = self._frame_lines = 0
+            if not self._data and self._event_name and not self.tolerant:
+                self._fail()
+            data, event_name = self._data, self._event_name
+            self._data = []
+            self._event_name = ""
+            self._has_event_fields = False
+            if data:
+                if self._trailer:
+                    self._trailer_events += 1
+                    if self._trailer_events > _OPENAI_MAX_TRAILER_FRAMES:
+                        self._fail()
+                joined = "\n".join(data)
+                if self.tolerant and not joined:
+                    continue  # SSE: an empty data buffer dispatches nothing
+                return event_name, joined
+
+
+async def _sse_events(response, *, tolerant=False):
+    reader = _SSEStreamReader(response, tolerant=tolerant)
+    while True:
+        try:
+            yield await reader.next_event()
+        except StopAsyncIteration:
+            return
+
+
+def _openai_trailer_payload(event_name, data, *, actual_model, requested_model):
+    if data == "[DONE]":
+        return "error", _trailer_error_payload("Duplicate completion event")
+    if event_name not in ("", "message", "error"):
+        return "error", _trailer_error_payload("Provider event after round termination")
+    try:
+        payload = json.loads(data)
+    except (ValueError, RecursionError):
+        return "error", _trailer_error_payload("Malformed provider trailer")
+    if event_name == "error" and isinstance(payload, dict) and "error" not in payload:
+        status = _provider_stream_error_status(payload, default=400)
+        message = payload.get("message") or payload.get("text") or "Upstream request failed"
+        return "error", _trailer_error_payload(str(message), status)
+    return _validate_openai_trailer_json(
+        payload, actual_model=actual_model, requested_model=requested_model,
+    )
+
+
+async def _openai_trailers(reader, *, require_eof, actual_model, requested_model):
+    reader.enter_trailer()
+    deadline = time.monotonic() + (_OPENAI_TRAILER_DRAIN_TIMEOUT_S if require_eof else _OPENAI_DISPLAY_TRAILER_TIMEOUT_S)
+    while True:
+        try:
+            name, data = await reader.next_event(deadline)
+            if reader.tolerant and name not in ("", "message", "error"):
+                continue  # display-only compatibility ignores foreign event types
+            stripped = data.strip()
+            if stripped == "[DONE]" and name in ("", "message"):
+                continue
+            kind, payload = _openai_trailer_payload(
+                name, stripped, actual_model=actual_model, requested_model=requested_model,
+            )
+        except StopAsyncIteration:
+            return
+        except asyncio.TimeoutError:
+            if reader.partial:
+                yield "framing", _trailer_error_payload("Malformed provider trailer")
+            elif require_eof:
+                yield "error", _trailer_error_payload("Incomplete provider stream")
+            return
+        except _SSEFramingError as exc:
+            yield "framing", _trailer_error_payload(str(exc))
+            return
+        except httpx.ReadTimeout:
+            yield "error", _trailer_error_payload("Read timeout during trailer drain", 504)
+            return
+        except httpx.ProtocolError:
+            yield "framing", _trailer_error_payload("Malformed provider trailer")
+            return
+        except httpx.NetworkError:
+            yield "error", _trailer_error_payload("Network error during trailer drain")
+            return
+        if kind == "error" and payload["error"] in (
+            "Malformed provider trailer", "Duplicate completion event",
+            "Provider event after round termination",
+        ):
+            kind = "framing"
+        yield kind, payload
+        if kind != "usage":
+            return
+
+
+def _validate_openai_main_payload(payload):
+    if not isinstance(payload, dict):
+        raise _SSEFramingError("Malformed provider event")
+    if payload.get("error"):
+        return
+    choices = payload.get("choices")
+    if choices is not None and (
+        not isinstance(choices, list) or any(not isinstance(choice, dict) for choice in choices)
+    ):
+        raise _SSEFramingError("Malformed provider event")
+    if payload.get("usage") is not None and any(
+        key in payload for key in (
+            "text", "content", "delta", "message", "tool_calls", "function_call",
+            "finish_reason", "thinking", "reasoning", "reasoning_content",
+        )
+    ):
+        # Standard in-band usage may accompany choices and provider metadata.
+        # Output at the envelope level would bypass that interpretation.
+        raise _SSEFramingError("Malformed provider event")
+
+
+_STRICT_TRANSIENT_STATUSES = frozenset({408, 429, 502, 503, 504, 529})
+
+
+class StrictProviderRetry:
+    """One budget for all candidates of an owned strict round."""
+
+    def __init__(self):
+        self.retries = 0
+
+    def next_delay(self, retry_after):
+        from email.utils import parsedate_to_datetime
+        from random import uniform
+
+        if self.retries >= 2:
+            return None
+        delay = uniform(0.8, 1.2) * (1 if self.retries == 0 else 3)
+        if retry_after:
+            try:
+                delay = max(delay, float(retry_after))
+            except ValueError:
+                try:
+                    delay = max(delay, parsedate_to_datetime(retry_after).timestamp() - time.time())
+                except (ValueError, TypeError, OverflowError):
+                    pass
+        self.retries += 1
+        return min(delay, 15)
+
+
+def _note_precontent_http_failure(attempt, response):
+    if attempt is not None and response.status_code in _STRICT_TRANSIENT_STATUSES:
+        attempt["retry_after"] = (getattr(response, "headers", {}) or {}).get("Retry-After", "")
+
+
 async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Optional[float] = None,
                      max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS, headers: Optional[Dict] = None,
                      timeout: int = LLMConfig.STREAM_TIMEOUT, prompt_type: Optional[str] = None,
                      tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
                      tool_choice_none: bool = False, workload: str = "foreground",
-                     thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None):
+                     thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None,
+                     _d13_submission=None, _completion=StreamCompletion.TEXT_COMPATIBILITY,
+                     _strict_retry=None):
     target_url = _stream_target_url(url)
-    async with _local_model_slot(target_url, model, workload):
-        from src.agent_runtime.authority import active_request_authority
+    try:
+        async with _local_model_slot(target_url, model, workload), AsyncExitStack() as stack:
+            strict_options = {}
+            if _completion is not StreamCompletion.TEXT_COMPATIBILITY:
+                strict_options["_completion"] = _completion
+            if _d13_submission is not None:
+                _d13_submission.require_current(final=False)
+                client = await stack.enter_async_context(httpx.AsyncClient(
+                    transport=_d13_submission.provider.transport, trust_env=False,
+                ))
+                strict_options.update({"_d13_submission": _d13_submission, "_d13_client": client})
+            retry = (_strict_retry if _completion is StreamCompletion.STRICT
+                     and _d13_submission is None and _detect_provider(url) != "chatgpt-subscription"
+                     and all(tool.get("type") == "function" for tool in tools or ()) else None)
+            from src.agent_runtime.authority import active_request_authority
 
-        authority = active_request_authority()
-        if authority is not None and not authority.owner_is_current():
-            raise _FallbackIneligibleHTTPException(403, "The account for this operation is no longer active.")
-        async for chunk in _stream_llm_inner(
-            url,
-            model,
-            messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            headers=headers,
-            timeout=timeout,
-            prompt_type=prompt_type,
-            tools=tools,
-            session_id=session_id,
-            tool_choice_none=tool_choice_none,
-            thinking_mode=thinking_mode,
-            reasoning_effort=reasoning_effort,
-        ):
-            yield chunk
+            reasoning_retry = (_d13_submission is None and _detect_provider(url) == "openrouter"
+                               and _normalize_thinking_mode(thinking_mode) == "off")
+            while True:
+                # Every provider attempt is a new outbound request for the
+                # admitted account, including a pre-content retry.
+                authority = active_request_authority()
+                if authority is not None and not authority.owner_is_current():
+                    raise _FallbackIneligibleHTTPException(403, "The account for this operation is no longer active.")
+                attempt = {} if retry is not None or reasoning_retry else None
+                if attempt is not None:
+                    strict_options["_precontent_attempt"] = attempt
+                delay = None
+                emitted = False
+                async with aclosing(_stream_llm_inner(
+                    url,
+                    model,
+                    messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    headers=headers,
+                    timeout=timeout,
+                    prompt_type=prompt_type,
+                    tools=tools,
+                    session_id=session_id,
+                    tool_choice_none=tool_choice_none,
+                    thinking_mode=thinking_mode,
+                    reasoning_effort=reasoning_effort,
+                    **strict_options,
+                )) as stream:
+                    async for chunk in stream:
+                        if attempt and not emitted and chunk.startswith("event: error"):
+                            if attempt.get("mandatory_reasoning") and reasoning_retry:
+                                reasoning_retry = False
+                                if retry is None or retry.next_delay(None) is not None:
+                                    delay = 0
+                            elif retry is not None and "retry_after" in attempt:
+                                delay = retry.next_delay(attempt["retry_after"])
+                            if delay is not None:
+                                break
+                        emitted = True
+                        yield chunk
+                if delay is None:
+                    return
+                # The failed transport has closed before sleeping. Cancellation
+                # exits the owner scope and releases its model slot.
+                await asyncio.sleep(delay)
+
+    except _LocalModelAdmissionError as error:
+        if _d13_submission is not None:
+            raise
+        yield "event: error\ndata: " + json.dumps({
+            "error": error.detail, "status": error.status_code, "fallback_eligible": False,
+        }) + "\n\n"
+
+
+def _openai_stream_payload(url, target_url, provider, model, messages, temperature, max_tokens,
+                           tools, session_id, tool_choice_none, thinking_mode):
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "stream": True,
+    }
+    if _omit_temperature(provider, model):
+        payload.pop("temperature", None)
+    if provider not in {"openrouter", "groq"}:
+        payload["stream_options"] = {"include_usage": True}
+    if max_tokens and max_tokens > 0:
+        tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
+        payload[tok_key] = max_tokens
+    if tools:
+        payload["tools"] = _alias_harmony_tools(tools, model)
+    if tool_choice_none:
+        payload["tool_choice"] = "none"
+    # Mistral thinking-capable models — send reasoning_effort so Mistral
+    # activates thinking mode and returns structured reasoning_content.
+    # Effort level is configurable via ODYSSEUS_MISTRAL_REASONING_EFFORT
+    # (high / medium / low / none); default "high".
+    if provider == "mistral" and _supports_thinking(model):
+        payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
+    # For Ollama's OpenAI-compat /v1 endpoint with thinking models (qwen3,
+    # gemma4, etc.), suppress thinking so tool calls aren't swallowed inside
+    # <think> blocks. Ollama /v1 accepts "think": false as a top-level param.
+    if (
+        _is_ollama_openai_compat_url(url)
+        and _supports_thinking(model)
+        and not _is_odysseus_qwen_tool_router_model(model)
+    ):
+        payload["think"] = False
+    _apply_local_cache_affinity(payload, url, session_id)
+    model_customization.apply_sampling(payload, url, model)
+    _apply_local_generation_stability(payload, target_url, model)
+    _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
+    _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
+    _apply_deepseek_v4_reasoning_defaults(
+        payload, target_url, model, thinking_mode
+    )
+    _scrub_openai_chat_tool_reasoning(payload, target_url, model)
+    return payload
+
+
+def encode_d13_provider_input(provider, messages, *, tools, temperature, session_id):
+    """Encode the qualified OpenAI-compatible input with lossless source ordering."""
+    from src.context_projection import ContextCompactionBlocked
+
+    if _detect_provider(provider.url) != "openai" or not isinstance(provider.transport, httpx.MockTransport):
+        raise ContextCompactionBlocked("D13 provider contract is unavailable")
+    # The qualified endpoint accepts adjacent roles and separate system anchors.
+    # Metadata is Runtime evidence and does not enter the OpenAI chat protocol.
+    wire_messages = [{key: value for key, value in record.items() if key != "metadata"}
+                     for record in messages]
+    target = _normalize_openai_chat_url(provider.url)
+    payload = _openai_stream_payload(
+        provider.url, target, "openai", provider.model, copy.deepcopy(wire_messages),
+        model_customization.resolve_temperature(provider.url, provider.model, temperature),
+        provider.output_reserve, copy.deepcopy(tools), session_id, False, None,
+    )
+    reserve_key = "max_completion_tokens" if _uses_max_completion_tokens(provider.model) else "max_tokens"
+    if (payload["messages"] != wire_messages or payload.get("tools") != (tools or None)
+            or payload.get(reserve_key) != provider.output_reserve):
+        raise ContextCompactionBlocked("D13 provider adaptation changed protected input")
+    # These bytes are sent as the request body; httpx does not reserialize them.
+    return target, json.dumps(payload, ensure_ascii=False, allow_nan=False,
+                              separators=(",", ":")).encode("utf-8")
 
 
 async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperature: Optional[float] = None,
@@ -3100,7 +4337,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
                             tool_choice_none: bool = False, thinking_mode: Optional[str] = None,
                             reasoning_effort: Optional[str] = None,
-                            _retry_silent_local: bool = True):
+                            _retry_silent_local: bool = True, *, _d13_submission=None, _d13_client=None,
+                            _completion=StreamCompletion.TEXT_COMPATIBILITY, _precontent_attempt=None):
     """Stream LLM responses with improved error handling.
 
     Yields SSE chunks:
@@ -3109,92 +4347,69 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
       - event: error                       — errors
       - data: [DONE]                       — end of stream
     """
-    temperature = model_customization.resolve_temperature(url, model, temperature)
-    provider = _detect_provider(url)
-    messages_copy = _sanitize_llm_messages(messages)
-
-    # Consolidate multiple system messages into one at the start.
-    # Some models (e.g. Qwen3.5) reject system messages that aren't first.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
-
-    if provider == "anthropic":
-        target_url = _normalize_anthropic_url(url)
-        h = _build_anthropic_headers(headers)
-        payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens, stream=True, tools=tools)
-    elif provider == "ollama":
-        target_url = _normalize_ollama_url(url)
+    if _d13_submission is not None:
+        _completion = StreamCompletion.STRICT
+        provider = "openai"
+        target_url = _d13_submission.target
+        payload = json.loads(_d13_submission.body)
         h = {"Content-Type": "application/json"}
-        if headers:
-            h.update(headers)
-        payload = _build_ollama_payload(
-            model, messages_copy, temperature, max_tokens,
-            stream=True, tools=tools, num_ctx=get_context_length(url, model),
-        )
-        model_customization.apply_sampling(payload, url, model)
-    elif provider == "chatgpt-subscription":
-        target_url = _normalize_chatgpt_subscription_url(url)
-        h = _provider_headers(provider, headers)
-        payload = _build_chatgpt_responses_payload(
-            model, messages_copy, temperature, max_tokens, stream=True,
-            reasoning_effort=reasoning_effort,
-        )
     else:
-        target_url = _normalize_openai_chat_url(url)
-        payload = {
-            "model": model,
-            "messages": messages_copy,
-            "temperature": temperature,
-            "stream": True,
-        }
-        if _omit_temperature(provider, model):
-            payload.pop("temperature", None)
-        if provider not in {"openrouter", "groq"}:
-            payload["stream_options"] = {"include_usage": True}
-        if max_tokens and max_tokens > 0:
-            tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
-            payload[tok_key] = max_tokens
-        if tools:
-            payload["tools"] = _alias_harmony_tools(tools, model)
-        elif tool_choice_none:
-            payload["tool_choice"] = "none"
-        # Mistral thinking-capable models — send reasoning_effort so Mistral
-        # activates thinking mode and returns structured reasoning_content.
-        # Effort level is configurable via ODYSSEUS_MISTRAL_REASONING_EFFORT
-        # (high / medium / low / none); default "high".
-        if provider == "mistral" and _supports_thinking(model):
-            payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
-        # For Ollama's OpenAI-compat /v1 endpoint with thinking models (qwen3,
-        # gemma4, etc.), suppress thinking so tool calls aren't swallowed inside
-        # <think> blocks. Ollama /v1 accepts "think": false as a top-level param.
-        if (
-            _is_ollama_openai_compat_url(url)
-            and _supports_thinking(model)
-            and not _is_odysseus_qwen_tool_router_model(model)
-        ):
-            payload["think"] = False
-        _apply_local_cache_affinity(payload, url, session_id)
-        model_customization.apply_sampling(payload, url, model)
-        _apply_local_generation_stability(payload, target_url, model)
-        _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
-        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
-        _apply_deepseek_v4_reasoning_defaults(
-            payload, target_url, model, thinking_mode
-        )
-        _scrub_openai_chat_tool_reasoning(payload, target_url, model)
-        h = _provider_headers(provider, headers)
-        if provider == "copilot":
-            from src.copilot import apply_request_headers
-            apply_request_headers(h, messages_copy)
+        temperature = model_customization.resolve_temperature(url, model, temperature)
+        provider = _detect_provider(url)
+        try:
+            messages_copy = _sanitize_llm_messages(messages)
+        except ValueError as exc:
+            yield 'event: error\ndata: ' + json.dumps({
+                "error": str(exc), "status": 502, "fallback_eligible": False,
+            }) + '\n\n'
+            return
+
+        # Consolidate multiple system messages into one at the start.
+        # Some models (e.g. Qwen3.5) reject system messages that aren't first.
+        sys_parts = []
+        non_sys = []
+        for m in messages_copy:
+            if m.get("role") == "system":
+                sys_parts.append(m.get('content') or '')
+            else:
+                non_sys.append(m)
+        if sys_parts:
+            messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
+        else:
+            messages_copy = non_sys
+
+        if provider == "anthropic":
+            target_url = _normalize_anthropic_url(url)
+            h = _build_anthropic_headers(headers)
+            payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens, stream=True, tools=tools)
+        elif provider == "ollama":
+            target_url = _normalize_ollama_url(url)
+            h = {"Content-Type": "application/json"}
+            if headers:
+                h.update(headers)
+            payload = _build_ollama_payload(
+                model, messages_copy, temperature, max_tokens,
+                stream=True, tools=tools, num_ctx=get_context_length(url, model),
+            )
+            model_customization.apply_sampling(payload, url, model)
+        elif provider == "chatgpt-subscription":
+            target_url = _normalize_chatgpt_subscription_url(url)
+            h = _provider_headers(provider, headers)
+            payload = _build_chatgpt_responses_payload(
+                model, messages_copy, temperature, max_tokens, stream=True,
+                reasoning_effort=reasoning_effort,
+            )
+        else:
+            target_url = _normalize_openai_chat_url(url)
+            payload = _openai_stream_payload(
+                url, target_url, provider, model, messages_copy, temperature, max_tokens,
+                tools, session_id, tool_choice_none, thinking_mode,
+            )
+            h = _provider_headers(provider, headers)
+            if provider == "copilot":
+                from src.copilot import apply_request_headers
+                apply_request_headers(h, messages_copy)
+
 
     # Connect budget from LLMConfig.CONNECT_TIMEOUT (env LLM_CONNECT_TIMEOUT).
     # The dead-host cooldown still bounds a genuinely unreachable upstream, so a
@@ -3217,6 +4432,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         output_tokens = 0
         _responses_actual_model = ""
         _responses_model_announced = False
+        h = {**h, "Accept-Encoding": "identity"}
         try:
             client = _get_http_client()
             async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
@@ -3226,20 +4442,14 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                     friendly = _format_chatgpt_subscription_error(r.status_code, _chatgpt_safe_error(raw, h))
                     yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'
                     return
-                async for line in r.aiter_lines():
-                    if not line:
-                        continue
-                    if line.startswith("event:"):
-                        event_name = line[6:].strip()
-                        continue
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw:
-                        continue
+                async for event_name, raw in _sse_events(
+                    r, tolerant=_completion is StreamCompletion.TEXT_COMPATIBILITY,
+                ):
                     try:
                         data = json.loads(raw)
                     except json.JSONDecodeError:
+                        if _completion is not StreamCompletion.TEXT_COMPATIBILITY:
+                            raise _SSEFramingError("Malformed provider event") from None
                         continue
                     evt = data.get("type") or event_name
                     response_data = data.get("response") or {}
@@ -3311,7 +4521,12 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                         status = _provider_stream_error_status(err, default=400)
                         yield f'event: error\ndata: {json.dumps({"status": status, "text": _chatgpt_safe_error(text, h)})}\n\n'
                         return
-                yield "data: [DONE]\n\n"
+                if _completion is StreamCompletion.STRICT:
+                    yield _incomplete_stream_event()
+                else:
+                    if _completion is StreamCompletion.LEGACY_AGENT:
+                        yield _UNCONFIRMED_PROVIDER_EOF
+                    yield "data: [DONE]\n\n"
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             _cooled = _mark_host_dead(target_url)
             _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
@@ -3332,8 +4547,13 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
             yield f'event: error\ndata: {json.dumps({"error": "ChatGPT Subscription stream failed", "status": 502, "fallback_eligible": False})}\n\n'
         return
 
+    response_started = False
     # ── Native Ollama streaming ──
     if provider == "ollama":
+        import secrets
+        # Older native responses omit IDs. A positional ID alone repeats on
+        # every round and collides with the canonical replay ledger.
+        call_prefix = secrets.token_hex(12)
         _ollama_tool_calls: List[Dict] = []
         _harmony_router = _HarmonyStreamRouter()
         _ollama_actual_model = ""
@@ -3341,10 +4561,12 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         try:
             client = _get_http_client()
             async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
+                response_started = True
                 _clear_host_dead(target_url)
                 if r.status_code != 200:
                     raw = (await r.aread()).decode(errors="replace")
                     friendly = _format_upstream_error(r.status_code, raw, target_url)
+                    _note_precontent_http_failure(_precontent_attempt, r)
                     yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'
                     return
                 async for line in r.aiter_lines():
@@ -3353,6 +4575,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                     try:
                         j = json.loads(line)
                     except json.JSONDecodeError:
+                        if _completion is not StreamCompletion.TEXT_COMPATIBILITY:
+                            raise _SSEFramingError("Malformed provider event") from None
                         continue
                     if j.get("error"):
                         err = j.get("error")
@@ -3378,15 +4602,31 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             yield _stream_delta_event(part, thinking=is_thinking)
                     for tc in message.get("tool_calls") or []:
                         fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            _ollama_tool_calls.append({
-                                "id": tc.get("id") or f"call_{len(_ollama_tool_calls)}",
-                                "name": _unalias_harmony_tool_name(fn.get("name") or "", model),
-                                "arguments": json.dumps(fn.get("arguments") or {}),
-                            })
+                        if not fn.get("name"):
+                            # A call without a name can be neither dispatched nor
+                            # answered. Skipping it would release the rest of the
+                            # batch as if it were whole, or end a tool turn as an
+                            # answer with no error, so the stream is incomplete.
+                            yield _incomplete_stream_event()
+                            return
+                        # Native Ollama arguments must be an explicit object.
+                        # Missing/null/falsey containers are not zero-arg calls.
+                        arguments = fn.get("arguments")
+                        if not isinstance(arguments, dict):
+                            yield _incomplete_stream_event()
+                            return
+                        _ollama_tool_calls.append({
+                            "id": tc.get("id") or f"call_{call_prefix}_{len(_ollama_tool_calls)}",
+                            "name": _unalias_harmony_tool_name(fn.get("name") or "", model),
+                            "arguments": json.dumps(arguments),
+                        })
                     if j.get("done"):
                         for part, is_thinking in _harmony_router.flush():
                             yield _stream_delta_event(part, thinking=is_thinking)
+                        if (j.get("done_reason", "stop") != "stop"
+                                or not _native_stream_calls_valid(_ollama_tool_calls)):
+                            yield _incomplete_stream_event(truncated=j.get("done_reason") == "length")
+                            return
                         if _ollama_tool_calls:
                             yield f'data: {json.dumps({"type": "tool_calls", "calls": _ollama_tool_calls})}\n\n'
                         if j.get("prompt_eval_count") is not None or j.get("eval_count") is not None:
@@ -3403,10 +4643,12 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                 yield f'data: {json.dumps({"type": "usage", "data": normalized_usage})}\n\n'
                         yield "data: [DONE]\n\n"
                         return
-                for part, is_thinking in _harmony_router.flush():
-                    yield _stream_delta_event(part, thinking=is_thinking)
-                yield "data: [DONE]\n\n"
+                # EOF without Ollama's done frame cannot confirm completion,
+                # even when pending native arguments are already complete.
+                yield _incomplete_stream_event()
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            if _precontent_attempt is not None and not response_started:
+                _precontent_attempt["retry_after"] = ""
             _cooled = _mark_host_dead(target_url)
             _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
             logger.warning(f"Ollama stream connect to {target_url} failed: {e}{_tail}")
@@ -3435,32 +4677,32 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _anth_model_announced = False
         # Track tool_use blocks: {index: {id, name, arguments_json}}
         _anth_tool_blocks: Dict[int, Dict] = {}
+        _anth_open_blocks = set()
         _anth_block_idx = -1
         _anth_block_type = ""
+        _anth_stop_reason = None
+        _anth_stop_unsuccessful = False
+        h = {**h, "Accept-Encoding": "identity"}
         try:
             client = _get_http_client()
             async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
+                response_started = True
                 _clear_host_dead(target_url)
                 if r.status_code != 200:
                     raw = (await r.aread()).decode(errors="replace")
                     friendly = _format_upstream_error(r.status_code, raw, target_url)
+                    _note_precontent_http_failure(_precontent_attempt, r)
                     yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'
                     return
-                async for line in r.aiter_lines():
-                    # SSE allows "data:value" with no space after the colon
-                    # (the space is optional per the spec). Some gateways and
-                    # local servers omit it; gating on "data: " dropped their
-                    # entire stream.
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if not data or not data.startswith("{"):
-                        continue
+                async for event_name, data in _sse_events(
+                    r, tolerant=_completion is StreamCompletion.TEXT_COMPATIBILITY,
+                ):
                     try:
                         j = json.loads(data)
-                        evt = j.get("type", "")
+                        evt = j.get("type") or event_name
                         if evt == "content_block_start":
                             _anth_block_idx = j.get("index", _anth_block_idx + 1)
+                            _anth_open_blocks.add(_anth_block_idx)
                             cb = j.get("content_block") or {}
                             _anth_block_type = cb.get("type", "text")
                             if _anth_block_type == "tool_use":
@@ -3468,6 +4710,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     "id": cb.get("id") or f"call_{_anth_block_idx}",
                                     "name": cb.get("name") or "",
                                     "arguments": "",
+                                    "initial_input": cb.get("input"),
                                 }
                         elif evt == "content_block_delta":
                             delta = j.get("delta") or {}
@@ -3485,6 +4728,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     # Stream tool arg deltas for doc tools
                                     if partial and _anth_tool_blocks[idx].get("name") in ("create_document", "update_document", "edit_document"):
                                         yield f'data: {json.dumps({"type": "tool_call_delta", "index": idx, "name": _anth_tool_blocks[idx]["name"], "arg_delta": partial})}\n\n'
+                        elif evt == "content_block_stop":
+                            _anth_open_blocks.discard(j.get("index"))
                         elif evt == "message_start":
                             message_data = j.get("message") or {}
                             reported_model = _reported_model_name(
@@ -3519,6 +4764,19 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     _c_read, _c_write, _anth_input_tokens,
                                 )
                         elif evt == "message_delta":
+                            # message_stop closes transport, not generation success.
+                            # Keep failure sticky across contradictory later deltas.
+                            if "delta" in j:
+                                delta = j["delta"]
+                                if not isinstance(delta, dict):
+                                    _anth_stop_unsuccessful = True
+                                elif "stop_reason" in delta:
+                                    reason = delta["stop_reason"]
+                                    if (reason not in ("end_turn", "stop_sequence", "tool_use")
+                                            or (_anth_stop_reason is not None
+                                                and reason != _anth_stop_reason)):
+                                        _anth_stop_unsuccessful = True
+                                    _anth_stop_reason = reason
                             _u = j.get("usage") or {}
                             if not isinstance(_u, dict):
                                 _u = {}
@@ -3526,6 +4784,16 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                 _anth_usage_seen = True
                             _anth_output_tokens = _u.get("output_tokens", 0)
                         elif evt == "message_stop":
+                            valid_reasons = ("tool_use",) if _anth_tool_blocks else ("end_turn", "stop_sequence")
+                            if _anth_stop_unsuccessful or _anth_stop_reason not in valid_reasons:
+                                yield _incomplete_stream_event(truncated=_anth_stop_reason == "max_tokens")
+                                return
+                            for tb in _anth_tool_blocks.values():
+                                if not tb["arguments"]:
+                                    tb["arguments"] = json.dumps(tb["initial_input"])
+                            if _anth_open_blocks or not _native_stream_calls_valid(list(_anth_tool_blocks.values())):
+                                yield _incomplete_stream_event()
+                                return
                             # Emit accumulated tool calls in OpenAI-compatible format
                             if _anth_tool_blocks:
                                 calls = []
@@ -3557,9 +4825,13 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             yield f'event: error\ndata: {json.dumps({"error": err_msg, "status": status})}\n\n'
                             return
                     except json.JSONDecodeError:
+                        if _completion is not StreamCompletion.TEXT_COMPATIBILITY:
+                            raise _SSEFramingError("Malformed provider event") from None
                         continue
-                yield "data: [DONE]\n\n"
+                yield _incomplete_stream_event()
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            if _precontent_attempt is not None and not response_started:
+                _precontent_attempt["retry_after"] = ""
             _cooled = _mark_host_dead(target_url)
             _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
             logger.warning(f"Anthropic stream connect to {target_url} failed: {e}{_tail}")
@@ -3582,16 +4854,15 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     # ── OpenAI-compatible streaming ──
     # Accumulate native tool_calls across streaming chunks
     _tc_acc: Dict[int, Dict] = {}  # index -> {id, name, arguments}
+    _termination = OpenAIStreamTermination()
+    # Some OpenAI-compatible servers attach cumulative usage to output
+    # deltas. Only the last output snapshot can describe the complete round.
+    pending_output_usage = None
+    separate_usage_seen = False
     _tc_last_idx = [-1]  # most-recently-touched slot, for providers that omit `index`
-    # For thinking models: prepend <think> to first content delta so frontend
-    # can detect thinking-in-progress (some models output </think> but no <think>)
-    _thinking_model = _supports_thinking(model)
     _thinking_disabled = _normalize_thinking_mode(thinking_mode) == "off"
-    _first_content_sent = False
-    _in_think_tag = False        # True while consuming <think>…</think> content
-    _think_open_stripped = False  # opening <think> tag already removed
     _harmony_router = _HarmonyStreamRouter()
-    _harmony_active = False       # sticky: gpt-oss harmony <|channel|> stream detected
+    _inline_thinking = _InlineThinkingStream()
     _actual_model = ""
     _actual_model_announced = False
     _response_id_announced = ""
@@ -3604,30 +4875,36 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         return f'data: {json.dumps({"type": "tool_calls", "calls": calls})}\n\n'
 
     def _format_routed_content(parts: List[Tuple[str, bool]]) -> List[str]:
-        nonlocal _first_content_sent
         events = []
         for part, is_thinking in parts:
-            if is_thinking:
-                if not _thinking_disabled:
-                    events.append(_stream_delta_event(part, thinking=True))
-                continue
-            # Some thinking backends start normal content with a stray closing
-            # tag. Repair only that shape; do not wrap every first token for
-            # model families like MiniMax, which often stream ordinary answers.
-            if _thinking_model and not _first_content_sent and part.lstrip().lower().startswith("</think"):
-                part = "<think>" + part
-            _first_content_sent = True
-            events.append(_stream_delta_event(part))
+            routed = [(part, True)] if is_thinking else _inline_thinking.feed(part)
+            events.extend(_stream_delta_event(value, thinking=private)
+                          for value, private in routed if not private or not _thinking_disabled)
         return events
 
     try:
-        client = _get_http_client()
+        client = _d13_client if _d13_submission is not None else _get_http_client()
         h = await apply_kimi_code_headers_async(client, h, target_url)
-        async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
+        h = httpx.Headers(h)
+        h["Accept-Encoding"] = "identity"
+        if _d13_submission is not None:
+            request_body = {"content": _d13_submission.body, "follow_redirects": False}
+            _d13_submission.require_current(final=True)
+        else:
+            request_body = {"json": payload}
+        async with _provider_stream_context(
+            client, 'POST', target_url, headers=h, timeout=stream_timeout, **request_body,
+        ) as r:
+            response_started = True
             _clear_host_dead(target_url)
             if r.status_code != 200:
                 raw = (await r.aread()).decode(errors="replace")
+                if (r.status_code == 400 and provider == "openrouter" and _d13_submission is None
+                        and _precontent_attempt is not None
+                        and _openrouter_refused_disabled_reasoning(raw, payload, model, target_url)):
+                    _precontent_attempt["mandatory_reasoning"] = True
                 friendly = _format_upstream_error(r.status_code, raw, target_url)
+                _note_precontent_http_failure(_precontent_attempt, r)
                 yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'
                 return
 
@@ -3638,369 +4915,362 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 if first_token_budget > 0
                 else None
             )
-            line_iterator = r.aiter_lines().__aiter__()
+            reader = _SSEStreamReader(r, tolerant=_completion is StreamCompletion.TEXT_COMPATIBILITY)
+            done_seen = False
+            primary = None
             while True:
                 try:
-                    if not stream_received_event and first_token_budget > 0:
-                        remaining = (first_token_deadline or time.monotonic()) - time.monotonic()
-                        if remaining <= 0:
-                            raise asyncio.TimeoutError
-                        line = await asyncio.wait_for(
-                            line_iterator.__anext__(),
-                            timeout=remaining,
-                        )
-                    else:
-                        line = await line_iterator.__anext__()
+                    event_name, data = await reader.next_event(
+                        None if stream_received_event else first_token_deadline,
+                    )
                 except StopAsyncIteration:
                     break
                 except asyncio.TimeoutError as exc:
                     raise httpx.ReadTimeout("upstream emitted no first stream event") from exc
-                if not line:
-                    continue
-                # SSE allows "data:value" with no space after the colon; gating
-                # on "data: " silently dropped content + usage from providers
-                # that omit it.
-                if line.startswith("data:"):
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        for event in _format_routed_content(_harmony_router.flush()):
-                            yield event
-                        tc_event = _emit_tool_calls()
-                        if tc_event:
-                            yield tc_event
-                        yield "data: [DONE]\n\n"
+                data = data.strip()
+                if event_name not in ("", "message", "error"):
+                    if reader.tolerant:
+                        continue  # display-only compatibility ignores foreign event types
+                    raise _SSEFramingError("Malformed provider event")
+                if data == "[DONE]" and event_name != "error":
+                    if _termination.unsuccessful or not _termination.releases(_tc_acc.values(), done=True):
+                        yield _incomplete_stream_event(truncated=_termination.truncated)
                         return
-
-                    try:
-                        if data.strip():
-                            if data.startswith("{"):
-                                j = json.loads(data)
-                                # Empty choice frames are commonly used as
-                                # heartbeats by local gateways. Count only a
-                                # real response/error/usage frame as the
-                                # provider's first event.
-                                choices = j.get("choices") or []
-                                def _choice_has_meaningful_output(choice):
-                                    if not isinstance(choice, dict):
-                                        return False
-                                    if choice.get("finish_reason") is not None:
-                                        return True
-
-                                    def _meaningful(value):
-                                        # Gate on usable content, not merely a
-                                        # present field. Some local gateways
-                                        # emit whitespace heartbeats as
-                                        # ``content``; treating those as the
-                                        # first event disables the watchdog
-                                        # and can leave the request waiting
-                                        # for the full stream timeout.
-                                        if isinstance(value, str):
-                                            return bool(value.strip())
-                                        if isinstance(value, (list, tuple, dict)):
-                                            return bool(value)
-                                        return value is not None
-
-                                    for field in ("delta", "message"):
-                                        value = choice.get(field) or {}
-                                        if not isinstance(value, dict):
-                                            continue
-                                        if any(_meaningful(value.get(key)) for key in (
-                                            "content",
-                                            "tool_calls",
-                                            "reasoning_content",
-                                            "reasoning",
-                                            "thinking",
-                                        )):
-                                            return True
-                                    # A role-only message is a normal stream
-                                    # preamble, not usable output. Treating it
-                                    # as meaningful disables the local
-                                    # first-event watchdog and can leave a
-                                    # request waiting for the full read timeout.
+                    done_seen = True
+                    async for kind, payload_out in _openai_trailers(
+                        reader, require_eof=_completion is not StreamCompletion.TEXT_COMPATIBILITY,
+                        actual_model=_actual_model, requested_model=model,
+                    ):
+                        if kind != "usage":
+                            yield "event: error\ndata: " + json.dumps(payload_out) + "\n\n"
+                            return
+                        separate_usage_seen = True
+                        yield "data: " + json.dumps({"type": "usage", "data": payload_out}) + "\n\n"
+                    break
+                if event_name == "error":
+                    kind, primary = _openai_trailer_payload(
+                        event_name, data, actual_model=_actual_model, requested_model=model,
+                    )
+                    if kind != "error":
+                        raise _SSEFramingError("Malformed provider event")
+                    break
+                try:
+                    if data:
+                        if _completion is not StreamCompletion.TEXT_COMPATIBILITY and not data.startswith("{"):
+                            raise _SSEFramingError("Malformed provider event")
+                        if data.startswith("{"):
+                            j = json.loads(data)
+                            if _completion is not StreamCompletion.TEXT_COMPATIBILITY:
+                                _validate_openai_main_payload(j)
+                            if j.get("error"):
+                                err = j["error"]
+                                status = _provider_stream_error_status(err, default=400)
+                                message = err.get("message") if isinstance(err, dict) else str(err)
+                                primary = {"error": message or "Upstream request failed", "status": status}
+                                break
+                            # Empty choice frames are commonly used as
+                            # heartbeats by local gateways. Count only a
+                            # real response/error/usage frame as the
+                            # provider's first event.
+                            choices = j.get("choices") or []
+                            def _choice_has_meaningful_output(choice):
+                                if not isinstance(choice, dict):
                                     return False
+                                if choice.get("finish_reason") is not None:
+                                    return True
 
-                                has_meaningful_choice = any(
-                                    _choice_has_meaningful_output(choice)
-                                    for choice in choices
+                                def _meaningful(value):
+                                    # Gate on usable content, not merely a
+                                    # present field. Some local gateways
+                                    # emit whitespace heartbeats as
+                                    # ``content``; treating those as the
+                                    # first event disables the watchdog
+                                    # and can leave the request waiting
+                                    # for the full stream timeout.
+                                    if isinstance(value, str):
+                                        return bool(value.strip())
+                                    if isinstance(value, (list, tuple, dict)):
+                                        return bool(value)
+                                    return value is not None
+
+                                for field in ("delta", "message"):
+                                    value = choice.get(field) or {}
+                                    if not isinstance(value, dict):
+                                        continue
+                                    if any(_meaningful(value.get(key)) for key in (
+                                        "content",
+                                        "tool_calls",
+                                        "reasoning_content",
+                                        "reasoning",
+                                        "thinking",
+                                    )):
+                                        return True
+                                # A role-only message is a normal stream
+                                # preamble, not usable output. Treating it
+                                # as meaningful disables the local
+                                # first-event watchdog and can leave a
+                                # request waiting for the full read timeout.
+                                return False
+
+                            # Match the first choice consumed below. A transport
+                            # sentinel cannot override unsuccessful generation.
+                            _termination.observe(choices)
+                            has_meaningful_choice = any(
+                                _choice_has_meaningful_output(choice)
+                                for choice in choices
+                            )
+                            if os.getenv("ODYSSEUS_DEBUG_LLM_SHAPE", "").strip().lower() in {"1", "true", "yes", "on"}:
+                                first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+                                first_delta = first_choice.get("delta") or {}
+                                first_message = first_choice.get("message") or {}
+                                logger.info(
+                                    "[llm-first-token-frame] choices=%s meaningful=%s usage=%s error=%s choice_keys=%s delta_keys=%s message_keys=%s content_chars=%s tool_calls=%s finish=%s",
+                                    len(choices), has_meaningful_choice, bool(j.get("usage")), bool(j.get("error")),
+                                    sorted(first_choice), sorted(first_delta) if isinstance(first_delta, dict) else [],
+                                    sorted(first_message) if isinstance(first_message, dict) else [],
+                                    len(str(first_delta.get("content") or "")) if isinstance(first_delta, dict) else 0,
+                                    len(first_delta.get("tool_calls") or []) if isinstance(first_delta, dict) else 0,
+                                    first_choice.get("finish_reason"),
                                 )
-                                if os.getenv("ODYSSEUS_DEBUG_LLM_SHAPE", "").strip().lower() in {"1", "true", "yes", "on"}:
-                                    first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
-                                    first_delta = first_choice.get("delta") or {}
-                                    first_message = first_choice.get("message") or {}
-                                    logger.info(
-                                        "[llm-first-token-frame] choices=%s meaningful=%s usage=%s error=%s choice_keys=%s delta_keys=%s message_keys=%s content_chars=%s tool_calls=%s finish=%s",
-                                        len(choices), has_meaningful_choice, bool(j.get("usage")), bool(j.get("error")),
-                                        sorted(first_choice), sorted(first_delta) if isinstance(first_delta, dict) else [],
-                                        sorted(first_message) if isinstance(first_message, dict) else [],
-                                        len(str(first_delta.get("content") or "")) if isinstance(first_delta, dict) else 0,
-                                        len(first_delta.get("tool_calls") or []) if isinstance(first_delta, dict) else 0,
-                                        first_choice.get("finish_reason"),
-                                    )
-                                if has_meaningful_choice or j.get("error"):
-                                    stream_received_event = True
-                                if j.get("error"):
-                                    err = j.get("error")
-                                    status = _provider_stream_error_status(err, default=400)
-                                    text = err.get("message") if isinstance(err, dict) else str(err)
-                                    yield f'event: error\ndata: {json.dumps({"error": text or "Upstream request failed", "status": status})}\n\n'
-                                    return
-                                response_id = j.get("id")
+                            if has_meaningful_choice:
+                                stream_received_event = True
+                            response_id = j.get("id")
+                            if (
+                                isinstance(response_id, str)
+                                and response_id.strip()
+                                and response_id.strip() != _response_id_announced
+                            ):
+                                _response_id_announced = response_id.strip()
+                                yield f'data: {json.dumps({"type": "model_response_ref", "response_id": _response_id_announced, "model": str(j.get("model") or model)})}\n\n'
+                            chunk_model = j.get("model")
+                            if isinstance(chunk_model, str) and chunk_model.strip():
+                                _actual_model = chunk_model.strip()
                                 if (
-                                    isinstance(response_id, str)
-                                    and response_id.strip()
-                                    and response_id.strip() != _response_id_announced
+                                    not _actual_model_announced
+                                    and not _same_model_identity(_actual_model, model)
                                 ):
-                                    _response_id_announced = response_id.strip()
-                                    yield f'data: {json.dumps({"type": "model_response_ref", "response_id": _response_id_announced, "model": str(j.get("model") or model)})}\n\n'
-                                chunk_model = j.get("model")
-                                if isinstance(chunk_model, str) and chunk_model.strip():
-                                    _actual_model = chunk_model.strip()
-                                    if (
-                                        not _actual_model_announced
-                                        and not _same_model_identity(_actual_model, model)
-                                    ):
-                                        _actual_model_announced = True
-                                        yield f'data: {json.dumps({"type": "model_actual", "requested_model": model, "model": _actual_model})}\n\n'
-                                # Usage chunk (from stream_options)
-                                _choices = j.get("choices") or []
-                                _delta0 = _choices[0].get("delta") if (_choices and _choices[0] is not None) else None
-                                # Capture usage whenever the chunk carries it and
-                                # the delta has no actual output. Some gateways /
-                                # local servers attach usage to the FINAL delta,
-                                # which also carries role/finish_reason (so it is
-                                # not exactly None/{}/{"content": None}); gating on
-                                # those exact shapes discarded their token counts.
-                                _delta_has_output = isinstance(_delta0, dict) and (
-                                    _delta0.get("content")
-                                    or _delta0.get("reasoning_content")
-                                    or _delta0.get("reasoning")
-                                    or _delta0.get("thinking")
-                                    or _delta0.get("tool_calls")
+                                    _actual_model_announced = True
+                                    yield f'data: {json.dumps({"type": "model_actual", "requested_model": model, "model": _actual_model})}\n\n'
+                            # Usage chunk (from stream_options)
+                            _choices = j.get("choices") or []
+                            _delta0 = _choices[0].get("delta") if (_choices and _choices[0] is not None) else None
+                            _delta_has_output = isinstance(_delta0, dict) and (
+                                _delta0.get("content")
+                                or _delta0.get("reasoning_content")
+                                or _delta0.get("reasoning")
+                                or _delta0.get("thinking")
+                                or _delta0.get("tool_calls")
+                            )
+                            u = j.get("usage")
+                            _has_genuine_usage = (
+                                isinstance(u, dict)
+                                and (
+                                    "prompt_tokens" in u
+                                    or "completion_tokens" in u
                                 )
-                                u = j.get("usage")
-                                _has_genuine_usage = (
-                                    isinstance(u, dict)
-                                    and (
-                                        "prompt_tokens" in u
-                                        or "completion_tokens" in u
-                                    )
-                                )
-                                if _has_genuine_usage and not _delta_has_output:
-                                    _usage_data = _normalize_usage_counts(
-                                        u.get("prompt_tokens", 0),
-                                        u.get("completion_tokens", 0),
-                                    )
-                                    if _usage_data is None:
-                                        continue
-                                    # OpenRouter reports the actual USD cost of the
-                                    # turn in usage.cost — pass it through so the
-                                    # backend can persist real spend (estimator is
-                                    # the fallback, never the primary).
-                                    try:
-                                        _cost = float(u.get("cost") or 0.0)
-                                    except (TypeError, ValueError):
-                                        _cost = 0.0
-                                    if _cost > 0:
-                                        _usage_data["cost_usd"] = _cost
-                                    # llama.cpp puts a `timings` block alongside `usage` with the
-                                    # TRUE generation speed (predicted_per_second) — pure decode,
-                                    # excluding prefill/network. Pass it through so the UI shows the
-                                    # real gen t/s instead of recomputing tokens/wall-clock (which
-                                    # includes prefill and reads ~20-40% low). Prefill speed too.
-                                    _tm = j.get("timings")
-                                    if isinstance(_tm, dict):
-                                        if _tm.get("predicted_per_second"):
-                                            _usage_data["gen_tps"] = round(_tm["predicted_per_second"], 2)
-                                        if _tm.get("prompt_per_second"):
-                                            _usage_data["prefill_tps"] = round(_tm["prompt_per_second"], 2)
-                                    if _actual_model:
-                                        _usage_data["model"] = _actual_model
-                                        if not _same_model_identity(_actual_model, model):
-                                            _usage_data["requested_model"] = model
+                            )
+                            if _delta_has_output:
+                                pending_output_usage = None
+                            _usage_data = _normalize_usage_counts(
+                                u.get("prompt_tokens", 0), u.get("completion_tokens", 0),
+                            ) if _has_genuine_usage else None
+                            if _usage_data is not None:
+                                # OpenRouter reports the actual USD cost of the
+                                # turn in usage.cost — pass it through so the
+                                # backend can persist real spend (estimator is
+                                # the fallback, never the primary).
+                                try:
+                                    _cost = float(u.get("cost") or 0.0)
+                                except (TypeError, ValueError, OverflowError):
+                                    _cost = 0.0
+                                # json.loads accepts Infinity and out-of-range
+                                # literals; an infinite cost would reach clients
+                                # as the non-standard token Infinity.
+                                if math.isfinite(_cost) and _cost > 0:
+                                    _usage_data["cost_usd"] = _cost
+                                # llama.cpp puts a `timings` block alongside `usage` with the
+                                # TRUE generation speed (predicted_per_second) — pure decode,
+                                # excluding prefill/network. Pass it through so the UI shows the
+                                # real gen t/s instead of recomputing tokens/wall-clock (which
+                                # includes prefill and reads ~20-40% low). Prefill speed too.
+                                _tm = j.get("timings")
+                                if isinstance(_tm, dict):
+                                    if _tm.get("predicted_per_second"):
+                                        _usage_data["gen_tps"] = round(_tm["predicted_per_second"], 2)
+                                    if _tm.get("prompt_per_second"):
+                                        _usage_data["prefill_tps"] = round(_tm["prompt_per_second"], 2)
+                                if _actual_model:
+                                    _usage_data["model"] = _actual_model
+                                    if not _same_model_identity(_actual_model, model):
+                                        _usage_data["requested_model"] = model
+                                if _delta_has_output:
+                                    pending_output_usage = _usage_data
+                                else:
+                                    separate_usage_seen = True
                                     yield f'data: {json.dumps({"type": "usage", "data": _usage_data})}\n\n'
-                                elif "choices" in j:
-                                    _c0 = (j["choices"] or [None])[0]
-                                    if _c0 is None:
-                                        continue
-                                    delta = _c0.get("delta") or {}
-                                    if isinstance(delta, dict):
-                                        # Text content
-                                        # Reasoning tokens (VLLM --reasoning-parser, e.g. Qwen3/DeepSeek-R1, Nemotron). vLLM 0.20.2 / NIM emit the field as `reasoning`; older builds use `reasoning_content`. Some OpenAI-compatible Ollama builds use `thinking`.
-                                        reasoning = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking") or ""
-                                        content = delta.get("content") or ""
-                                        # Mistral structured content: content is a list of typed blocks
-                                        # ({"type": "thinking", ...}, {"type": "text", ...}). Split into
-                                        # reasoning + text so thinking streams into the thinking panel.
-                                        if isinstance(content, list):
-                                            text_part, thinking_part = _normalize_mistral_content(content)
-                                            if thinking_part:
-                                                reasoning = (reasoning + thinking_part) if reasoning else thinking_part
-                                            content = text_part
-                                        # DeepSeek may return reasoning_content even when the
-                                        # caller requests thinking=off, and its API requires that
-                                        # exact field on subsequent tool rounds. Preserve it in the
-                                        # reasoning channel for protocol continuity; consumers keep
-                                        # reasoning out of the visible final answer.
-                                        if reasoning and (
-                                            _normalize_thinking_mode(thinking_mode) != "off"
-                                            or "deepseek" in str(model or "").lower()
-                                        ):
-                                            _degenerate = degenerate_guard.check(reasoning)
-                                            if _degenerate:
-                                                yield _degenerate
-                                                return
-                                            yield _stream_delta_event(reasoning, thinking=True)
-                                        if content:
-                                            content = _strip_visible_chat_template_artifacts(content)
-                                            if not content:
-                                                continue
-                                            _degenerate = degenerate_guard.check(content)
-                                            if _degenerate:
-                                                yield _degenerate
-                                                return
-                                            content = re.sub(r"<mm:think(\s+[^>]*)?>", r"<think\1>", content, flags=re.IGNORECASE)
-                                            content = re.sub(r"</mm:think>", "</think>", content, flags=re.IGNORECASE)
-                                            stripped = content.lstrip()
-                                            # gpt-oss harmony format (<|channel|>analysis/final): route via the harmony
-                                            # stream router. Sticky once the first marker appears — distinct from the
-                                            # <think> path below (handled in the else, preserving #2588 behaviour).
-                                            if _harmony_active or "<|" in content:
-                                                _harmony_active = True
-                                                for event in _format_routed_content(_harmony_router.feed(content)):
-                                                    yield event
-                                            else:
-                                                # Auto-detect <think>…</think> in content stream.
-                                                # Covers Qwen3-derived models (Qwopus, QwQ forks) whose
-                                                # names don't match _THINKING_MODEL_PATTERNS but still
-                                                # emit literal <think> markup via llama.cpp --jinja.
-                                                if not _first_content_sent and not _thinking_model and not _in_think_tag and stripped.lower().startswith("<think"):
-                                                    _thinking_model = True
-                                                    _in_think_tag = True
-                                                if _in_think_tag:
-                                                    close_idx = content.lower().find("</think>")
-                                                    if close_idx != -1:
-                                                        # Split: up-to-</think> → thinking, remainder → content
-                                                        think_part = content[:close_idx]
-                                                        if not _think_open_stripped:
-                                                            # Strip the opening <think[...] > from the first chunk.
-                                                            # Use a dedicated flag — _first_content_sent stays False
-                                                            # throughout the think block, so it must not be reused.
-                                                            tag_end = think_part.lower().find(">")
-                                                            if tag_end != -1:
-                                                                think_part = think_part[tag_end + 1:]
-                                                            _think_open_stripped = True
-                                                        regular_part = content[close_idx + len("</think>"):]
-                                                        _in_think_tag = False
-                                                        if think_part and not _thinking_disabled:
-                                                            yield f'data: {json.dumps({"delta": think_part, "thinking": True})}\n\n'
-                                                        if regular_part:
-                                                            _first_content_sent = True
-                                                            yield f'data: {json.dumps({"delta": regular_part})}\n\n'
-                                                    else:
-                                                        # Still inside <think>: route to thinking channel
-                                                        if not _think_open_stripped:
-                                                            # Strip the opening <think[...] > tag (first chunk only)
-                                                            tag_end = stripped.lower().find(">")
-                                                            if tag_end != -1:
-                                                                content = stripped[tag_end + 1:]
-                                                            _think_open_stripped = True
-                                                        if content and not _thinking_disabled:
-                                                            yield f'data: {json.dumps({"delta": content, "thinking": True})}\n\n'
-                                                else:
-                                                    # Some thinking backends start normal content with a
-                                                    # stray closing tag. Repair only that shape; do not
-                                                    # wrap every first token for model families like
-                                                    # MiniMax, which often stream ordinary answers.
-                                                    if _thinking_model and not _first_content_sent and stripped.lower().startswith("</think"):
-                                                        content = "<think>" + content
-                                                    _first_content_sent = True
-                                                    yield f'data: {json.dumps({"delta": content})}\n\n'
-                                        # Native tool calls — accumulate across chunks
-                                        for tc in delta.get("tool_calls") or []:
-                                            if tc is None:
-                                                continue
-                                            func = tc.get("function") or {}
-                                            raw_idx = tc.get("index")
-                                            if raw_idx is None:
-                                                # Gemini's OpenAI-compat layer omits `index` on
-                                                # parallel tool calls (every delta arrives as
-                                                # index=None) and sends each call complete in one
-                                                # delta. Without this, all parallel calls collide
-                                                # into slot 0 — later calls overwrite the first's
-                                                # name and CORRUPT its arguments by concatenation,
-                                                # so only one malformed call survives and the
-                                                # follow-up round 400s. A function name marks the
-                                                # start of a new call → allocate a fresh slot;
-                                                # an arg-only continuation attaches to the last.
-                                                if func.get("name") or _tc_last_idx[0] < 0:
-                                                    # Next free slot ABOVE any existing key (not
-                                                    # len()), so a provider mixing integer indices
-                                                    # with index=None can never collide.
-                                                    idx = max(_tc_acc, default=-1) + 1
-                                                else:
-                                                    idx = _tc_last_idx[0]
-                                            else:
-                                                idx = raw_idx
-                                            _tc_last_idx[0] = idx
-                                            if idx not in _tc_acc:
-                                                _tc_acc[idx] = {"id": "", "name": "", "arguments": ""}
-                                            if tc.get("id"):
-                                                _tc_acc[idx]["id"] = tc["id"]
-                                            # Gemini 3 returns an opaque thought_signature in
-                                            # extra_content on the function-call delta. It MUST be
-                                            # echoed back on the assistant tool_call next round or the
-                                            # follow-up request 400s ("Function call is missing a
-                                            # thought_signature"). Preserve it verbatim; other
-                                            # providers never send it, so this is a no-op for them.
-                                            if tc.get("extra_content"):
-                                                _tc_acc[idx]["extra_content"] = tc["extra_content"]
-                                            if func.get("name"):
-                                                # Map harmony aliases back to real
-                                                # tool names before anything
-                                                # downstream sees them.
-                                                _tc_acc[idx]["name"] = _unalias_harmony_tool_name(func["name"], model)
-                                            if "arguments" in func:
-                                                # Guard against a null arguments delta: `func` can be
-                                                # {"arguments": None} (JSON null), and a raw `+= None`
-                                                # raises TypeError that the broad except swallows,
-                                                # silently dropping the rest of the chunk. Matches the
-                                                # Anthropic accumulator (`partial = ... or ""`) above.
-                                                _tc_acc[idx]["arguments"] += func["arguments"] or ""
-                                                # Stream tool arg deltas for doc tools
-                                                if func["arguments"] and _tc_acc[idx].get("name") in ("create_document", "update_document", "edit_document"):
-                                                    yield f'data: {json.dumps({"type": "tool_call_delta", "index": idx, "name": _tc_acc[idx]["name"], "arg_delta": func["arguments"]})}\n\n'
-                                elif "text" in j:
-                                    if j["text"]:
-                                        for event in _format_routed_content(_harmony_router.feed(j["text"])):
+                            if "choices" in j:
+                                _c0 = (j["choices"] or [None])[0]
+                                if _c0 is None:
+                                    continue
+                                delta = _c0.get("delta") or {}
+                                if isinstance(delta, dict):
+                                    # Text content
+                                    # Reasoning tokens (VLLM --reasoning-parser, e.g. Qwen3/DeepSeek-R1, Nemotron). vLLM 0.20.2 / NIM emit the field as `reasoning`; older builds use `reasoning_content`. Some OpenAI-compatible Ollama builds use `thinking`.
+                                    reasoning = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking") or ""
+                                    content = delta.get("content") or ""
+                                    # Mistral structured content: content is a list of typed blocks
+                                    # ({"type": "thinking", ...}, {"type": "text", ...}). Split into
+                                    # reasoning + text so thinking streams into the thinking panel.
+                                    if isinstance(content, list):
+                                        text_part, thinking_part = _normalize_mistral_content(content)
+                                        if thinking_part:
+                                            reasoning = (reasoning + thinking_part) if reasoning else thinking_part
+                                        content = text_part
+                                    # DeepSeek may return reasoning_content even when the
+                                    # caller requests thinking=off, and its API requires that
+                                    # exact field on subsequent tool rounds. Preserve it in the
+                                    # reasoning channel for protocol continuity; consumers keep
+                                    # reasoning out of the visible final answer.
+                                    if reasoning and (
+                                        _normalize_thinking_mode(thinking_mode) != "off"
+                                        or "deepseek" in str(model or "").lower()
+                                    ):
+                                        _degenerate = degenerate_guard.check(reasoning)
+                                        if _degenerate:
+                                            yield _degenerate
+                                            return
+                                        yield _stream_delta_event(reasoning, thinking=True)
+                                    content = _strip_visible_chat_template_artifacts(content)
+                                    if content:
+                                        _degenerate = degenerate_guard.check(content)
+                                        if _degenerate:
+                                            yield _degenerate
+                                            return
+                                        for event in _format_routed_content(_harmony_router.feed(content)):
                                             yield event
-                            else:
-                                if data.strip():
-                                    stream_received_event = True
-                                    for event in _format_routed_content(_harmony_router.feed(data)):
+                                    # Native tool calls — accumulate across chunks
+                                    for tc in delta.get("tool_calls") or []:
+                                        if tc is None:
+                                            continue
+                                        func = tc.get("function") or {}
+                                        raw_idx = tc.get("index")
+                                        if raw_idx is None:
+                                            # Gemini's OpenAI-compat layer omits `index` on
+                                            # parallel tool calls (every delta arrives as
+                                            # index=None) and sends each call complete in one
+                                            # delta. Without this, all parallel calls collide
+                                            # into slot 0 — later calls overwrite the first's
+                                            # name and CORRUPT its arguments by concatenation,
+                                            # so only one malformed call survives and the
+                                            # follow-up round 400s. A function name marks the
+                                            # start of a new call → allocate a fresh slot;
+                                            # an arg-only continuation attaches to the last.
+                                            if func.get("name") or _tc_last_idx[0] < 0:
+                                                # Next free slot ABOVE any existing key (not
+                                                # len()), so a provider mixing integer indices
+                                                # with index=None can never collide.
+                                                idx = max(_tc_acc, default=-1) + 1
+                                            else:
+                                                idx = _tc_last_idx[0]
+                                        else:
+                                            idx = raw_idx
+                                        _tc_last_idx[0] = idx
+                                        if idx not in _tc_acc:
+                                            _tc_acc[idx] = {"id": "", "name": "", "arguments": ""}
+                                        if tc.get("id"):
+                                            _tc_acc[idx]["id"] = tc["id"]
+                                        # Gemini 3 returns an opaque thought_signature in
+                                        # extra_content on the function-call delta. It MUST be
+                                        # echoed back on the assistant tool_call next round or the
+                                        # follow-up request 400s ("Function call is missing a
+                                        # thought_signature"). Preserve it verbatim; other
+                                        # providers never send it, so this is a no-op for them.
+                                        if tc.get("extra_content"):
+                                            _tc_acc[idx]["extra_content"] = tc["extra_content"]
+                                        if func.get("name"):
+                                            # Map harmony aliases back to real
+                                            # tool names before anything
+                                            # downstream sees them.
+                                            _tc_acc[idx]["name"] = _unalias_harmony_tool_name(func["name"], model)
+                                        if "arguments" in func:
+                                            # Guard against a null arguments delta: `func` can be
+                                            # {"arguments": None} (JSON null), and a raw `+= None`
+                                            # raises TypeError that the broad except swallows,
+                                            # silently dropping the rest of the chunk. Matches the
+                                            # Anthropic accumulator (`partial = ... or ""`) above.
+                                            _tc_acc[idx]["arguments"] += func["arguments"] or ""
+                                            # Stream tool arg deltas for doc tools
+                                            if func["arguments"] and _tc_acc[idx].get("name") in ("create_document", "update_document", "edit_document"):
+                                                yield f'data: {json.dumps({"type": "tool_call_delta", "index": idx, "name": _tc_acc[idx]["name"], "arg_delta": func["arguments"]})}\n\n'
+                            elif "text" in j:
+                                if j["text"]:
+                                    for event in _format_routed_content(_harmony_router.feed(j["text"])):
                                         yield event
-                    except Exception:
-                        # A malformed provider chunk must remain visible in
-                        # diagnostics.  Swallowing this exception makes a
-                        # valid model response look like an empty completion
-                        # and prevents the fallback layer from identifying the
-                        # adapter defect.
-                        logger.exception("Error parsing stream data")
-                        continue
+                        else:
+                            if data.strip():
+                                stream_received_event = True
+                                for event in _format_routed_content(_harmony_router.feed(data)):
+                                    yield event
+                except Exception:
+                    if _completion is not StreamCompletion.TEXT_COMPATIBILITY:
+                        raise _SSEPayloadError("Malformed provider event") from None
+                    logger.exception("Error parsing stream data")
+                    continue
 
-            # End of stream (no explicit [DONE] received)
-            for event in _format_routed_content(_harmony_router.flush()):
-                yield event
-            tc_event = _emit_tool_calls()
-            if tc_event:
-                yield tc_event
-            yield "data: [DONE]\n\n"
+            if primary is not None:
+                if _completion is StreamCompletion.STRICT:
+                    # A failed generation needs no EOF to fail. Observe only
+                    # immediate diagnostics while retaining its first status.
+                    async for kind, diagnostic in _openai_trailers(
+                        reader, require_eof=False, actual_model=_actual_model, requested_model=model,
+                    ):
+                        if kind == "framing":
+                            primary["secondary_framing_error"] = diagnostic["error"]
+                yield "event: error\ndata: " + json.dumps(primary) + "\n\n"
+                return
 
+            if not done_seen:
+                if (_termination.unsuccessful
+                        or (_completion is StreamCompletion.STRICT and not _termination.confirmed)
+                        or not stream_received_event
+                        or not _termination.releases(_tc_acc.values(), done=False)):
+                    yield _incomplete_stream_event(truncated=_termination.truncated)
+                    return
+                if _completion is StreamCompletion.LEGACY_AGENT and not _termination.confirmed:
+                    yield _UNCONFIRMED_PROVIDER_EOF
+        for event in _format_routed_content(_harmony_router.flush()):
+            yield event
+        for value, private in _inline_thinking.feed("", final=True):
+            if not private or not _thinking_disabled:
+                yield _stream_delta_event(value, thinking=private)
+        if pending_output_usage is not None and not separate_usage_seen:
+            yield f'data: {json.dumps({"type": "usage", "data": pending_output_usage})}\n\n'
+        tc_event = _emit_tool_calls()
+        if tc_event:
+            yield tc_event
+        yield "data: [DONE]\n\n"
+
+    except ProviderTransportCleanupError:
+        if _completion is StreamCompletion.STRICT:
+            raise
+        yield _trailer_error_chunk("Provider transport cleanup failed")
+    except _SSEFramingError as exc:
+        if _d13_submission is not None and isinstance(exc, _SSEPayloadError):
+            # Preserve held recovery handling for main-payload parse failures.
+            raise
+        yield _trailer_error_chunk(str(exc))
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        if _d13_submission is not None:
+            raise
+        if _precontent_attempt is not None and not response_started:
+            _precontent_attempt["retry_after"] = ""
         _cooled = _mark_host_dead(target_url)
         _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
         logger.warning(f"Stream connect to {target_url} failed: {e}{_tail}")
         yield f'event: error\ndata: {json.dumps({"error": f"Cannot reach {_host_key(target_url)}", "status": 503})}\n\n'
     except httpx.ReadTimeout as exc:
+        if _d13_submission is not None:
+            raise
         # Some self-hosted OpenAI-compatible servers accept a multimodal
         # follow-up but never emit its first SSE event.  Retry once without
         # llama.cpp/LM Studio cache affinity: the conversation is still sent
@@ -4009,6 +5279,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         # has already reached the caller.
         if (
             _retry_silent_local
+            and _completion is not StreamCompletion.STRICT
             and not locals().get("stream_received_event", True)
             and locals().get("first_token_budget", 0) > 0
             and _is_managed_stream_endpoint(target_url)
@@ -4017,7 +5288,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 "Local stream emitted no first event; retrying once without cache affinity: %s",
                 _host_key(target_url),
             )
-            async for retry_chunk in _stream_llm_inner(
+            async with aclosing(_stream_llm_inner(
                 url,
                 model,
                 messages,
@@ -4031,20 +5302,32 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 tool_choice_none=tool_choice_none,
                 thinking_mode=thinking_mode,
                 _retry_silent_local=False,
-            ):
-                yield retry_chunk
+                _completion=_completion,
+            )) as retry_stream:
+                async for retry_chunk in retry_stream:
+                    yield retry_chunk
             return
         logger.warning("LLM stream read timeout: %s", exc)
         yield f'event: error\ndata: {json.dumps({"error": "Read timeout", "status": 504})}\n\n'
     except httpx.PoolTimeout:
+        if _d13_submission is not None:
+            raise
         yield f'event: error\ndata: {json.dumps({"error": "Connection pool timeout", "status": 504})}\n\n'
     except httpx.WriteTimeout:
+        if _d13_submission is not None:
+            raise
         yield f'event: error\ndata: {json.dumps({"error": "Upstream timeout", "status": 504, "fallback_eligible": False})}\n\n'
     except httpx.ProtocolError:
+        if _d13_submission is not None:
+            raise
         yield f'event: error\ndata: {json.dumps({"error": "Upstream protocol error", "status": 502, "fallback_eligible": False})}\n\n'
     except httpx.NetworkError:
+        if _d13_submission is not None:
+            raise
         yield f'event: error\ndata: {json.dumps({"error": "Network error", "status": 502, "fallback_eligible": False})}\n\n'
     except Exception as e:
+        if _d13_submission is not None:
+            raise
         logger.error(f"Stream error: {e}")
         yield f'event: error\ndata: {json.dumps({"error": _stream_failure_message(e), "status": 502, "fallback_eligible": False})}\n\n'
 
@@ -4601,6 +5884,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
     retry_degenerate_stream_once = bool(
         kwargs.pop("retry_degenerate_stream_once", False)
     )
+    strict_settlement = kwargs.get("_completion") is StreamCompletion.STRICT
     eligible_statuses = None if fallback_statuses is None else frozenset(fallback_statuses)
 
     raw_candidates = list(candidates or [])
@@ -4686,7 +5970,9 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                     "max_tokens": bounded_max_tokens,
                 }
 
-        candidate_stream = _stream_candidate_with_context_recovery(
+        candidate_stream = stream_llm(
+            url, model, candidate_messages, headers=headers, **candidate_kwargs,
+        ) if strict_settlement else _stream_candidate_with_context_recovery(
             url,
             model,
             candidate_messages,
@@ -4754,6 +6040,9 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                         event_data = json.loads(chunk[6:])
                     except Exception:
                         pass
+                malformed = not isinstance(event_data, dict)
+                if malformed:
+                    event_data = {}
 
                 delta = event_data.get("delta")
                 event_type = event_data.get("type")
@@ -4763,6 +6052,19 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                     event_type == "tool_calls"
                     and bool(event_data.get("calls"))
                 )
+                if strict_settlement:
+                    if event_type == "usage":
+                        # A candidate can report billable work before failing
+                        # without providing semantic output.
+                        yield chunk
+                        continue
+                    if is_done or malformed or (
+                        chunk.startswith("data: ") and event_type not in ("model_actual", "model_response_ref")
+                    ):
+                        # Preserve the first semantic frame, including empty
+                        # deltas, fragments and malformed provider payloads.
+                        # A later error must be handled by the same round.
+                        substantive = True
 
                 if substantive and not emitted:
                     # First real output from a NON-primary candidate: tell the client
@@ -4815,6 +6117,8 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                 try:
                     await close_candidate()
                 except Exception as close_error:
+                    if strict_settlement:
+                        raise
                     logger.warning(
                         "[fallback] failed to close candidate %s stream: %s",
                         model,

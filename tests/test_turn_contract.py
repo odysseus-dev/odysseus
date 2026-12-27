@@ -4414,3 +4414,28 @@ def test_chinese_video_to_image_artifact_keeps_media_and_workspace_tools():
         "请完整浏览 /workspace/input/video.mp4，为每款零食截图并拼成清单图，"
         "输出到 /workspace/snack_checklist.jpg，交付前打开成品图检查。"
     ) == {"media_inspection", "shell_files"}
+
+
+@pytest.mark.parametrize("verb", ["Update", "Modify", "Revise", "Correct", "Replace", "Remove", "Clear"])
+def test_saved_description_does_not_create_list_contract(verb):
+    read = required_read_operation_for_request(f"{verb} my saved memory about my travel preference.")
+    assert read is None
+
+
+def test_search_saved_memory_seals_search():
+    read = required_read_operation_for_request("Search my saved memories for the workshop.")
+    assert read is not None
+    assert read.tool == "manage_memory"
+    assert dict(read.args) == {"action": "search", "text": "the workshop"}
+
+
+@pytest.mark.parametrize("prompt", [
+    "Show my saved memories, then correct the entry about my office.",
+    "Replace my saved memory about my travel preference and show it to me.",
+    "List my saved memories. Correct the office entry.",
+    "Show my saved memories. Correct the office entry. Two bullets.",
+    "Replace my saved office memory. Show me the corrected result.",
+    "List my saved memories and revise the entry describing the project.",
+])
+def test_mixed_memory_workflow_is_not_sealed_to_list(prompt):
+    assert required_read_operation_for_request(prompt) is None

@@ -1,24 +1,33 @@
 import asyncio
+from contextlib import ExitStack
+from pathlib import Path
+from dataclasses import dataclass
+import difflib
+import io
 import json
+import logging
 import os
 import re
-import difflib
 import secrets
 import shutil
-import time
+import stat
+import sys
 import tempfile
+import time
 from typing import Optional, Dict, Any, Tuple, List
 
 from src.constants import MAX_READ_CHARS, MAX_DIFF_LINES, MAX_OUTPUT_CHARS
-from src.path_confinement import is_inside
+from src.path_confinement import is_inside, canonical_root
+from src.grep_worker import (
+    MAX_MATCH_LINE as _CODENAV_MAX_LINE,
+    glob_to_regex as _glob_to_regex,
+    python_grep_worker as _python_grep_worker,
+    validate_descriptor as _validate_grep_descriptor,
+)
 
-_CODENAV_SKIP_DIRS = frozenset({
-    ".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pycache__",
-    ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
-    ".next", ".cache", "site-packages", ".idea", ".tox",
-})
+from src.agent_runtime.path_policy import CODENAV_SKIP_DIRS as _CODENAV_SKIP_DIRS
+
 _CODENAV_MAX_HITS = 200
-_CODENAV_MAX_LINE = 400
 _GREP_TIMEOUT_SECONDS = 20
 _GREP_STDERR_PREFIX = 20_000
 _STRUCTURED_DOCUMENT_SUFFIXES = frozenset({
@@ -27,6 +36,10 @@ _STRUCTURED_DOCUMENT_SUFFIXES = frozenset({
 _BINARY_ARTIFACT_SUFFIXES = _STRUCTURED_DOCUMENT_SUFFIXES | frozenset({
     ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".mp3", ".mp4", ".ogg",
     ".png", ".wav", ".webm", ".webp", ".zip",
+})
+_BINARY_NON_DOCUMENT_SUFFIXES = (_BINARY_ARTIFACT_SUFFIXES - _STRUCTURED_DOCUMENT_SUFFIXES) | frozenset({
+    ".avi", ".bin", ".dylib", ".exe", ".gz", ".m4v", ".mkv", ".mov",
+    ".mp3", ".mpeg", ".mpg", ".o", ".opus", ".pyc", ".so", ".tar", ".wasm",
 })
 
 
@@ -67,112 +80,44 @@ def _unwrap_fenced_source_body(body: str, path: str) -> str:
     return re.sub(r"\r?\n```\s*$", "", unwrapped)
 
 
-def _glob_to_regex(pat: str) -> "re.Pattern":
-    """Translate a forward-slash glob (**, *, ?) into a compiled regex.
-    `**/` matches zero or more complete directories.
-    `*` matches within a single path segment (does not cross /).
-    """
-    i, n, out = 0, len(pat), []
-    while i < n:
-        if pat[i : i + 3] == "**/":
-            out.append("(?:[^/]+/)*")
-            i += 3
-        elif pat[i : i + 2] == "**":
-            out.append(".*")
-            i += 2
-        elif pat[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif pat[i] == "?":
-            out.append("[^/]")
-            i += 1
-        else:
-            out.append(re.escape(pat[i]))
-            i += 1
-    return re.compile("".join(out))
+def _display_file_error(error: Exception) -> str:
+    from src.tool_execution import _display_tool_path, get_active_workspace
 
+    if isinstance(error, OSError) and error.errno is not None:
+        # System error text is useful without the exception's filenames.
+        return os.strerror(error.errno)
+    message = str(error)
+    workspace = get_active_workspace()
+    if workspace:
+        for root in sorted({workspace, canonical_root(workspace)}, key=len, reverse=True):
+            if root != os.sep:
+                message = re.sub(re.escape(root) + r"(?=$|[/\\\s'\"),:])", "/workspace", message)
+    if isinstance(error, OSError):
+        # A producer may raise OSError with a descriptive message and no errno.
+        # Keep the diagnostic while masking any incidental backing filename.
+        def display_path(match):
+            path = match.group()
+            if path == "/workspace" or path.startswith("/workspace/"):
+                return path
+            display = _display_tool_path(path)
+            return "[filesystem path]" if display == path else display
 
-def _validate_grep_descriptor(descriptor):
-    """Revalidate an inert parent snapshot without inherited ContextVars."""
-    path, identity, ancestors = descriptor
-    if os.path.islink(path) or os.path.realpath(path) != path:
-        raise ValueError("grep: resource path changed")
-    for parent, observed in ancestors:
-        info = os.stat(parent, follow_symlinks=False)
-        if not os.path.isdir(parent) or (info.st_dev, info.st_ino) != tuple(observed):
-            raise ValueError("grep: resource ancestor changed")
-    info = os.stat(path, follow_symlinks=False)
-    import stat
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1
-            or (info.st_dev, info.st_ino) != tuple(identity)):
-        raise ValueError("grep: resource identity changed")
+        message = re.sub(r"""(?<![\w:/])(?:[A-Za-z]:[\\/]|/)[^\s'"(),:;<>]+""", display_path, message)
+    return message
 
-
-def _python_grep_worker(payload: dict, output_queue) -> None:
-    """Spawn-safe fallback grep worker used when ripgrep is unavailable.
-
-    Keep this at module scope: a frozen Windows executable cannot safely be
-    relaunched as ``sys.executable -c ...``, while multiprocessing can invoke a
-    top-level target through its frozen-process bootstrap.
-    """
-    try:
-        flags = re.IGNORECASE if payload["ignore_case"] else 0
-        try:
-            regex = re.compile(payload["pattern"], flags)
-            glob_regex = (
-                _glob_to_regex(payload["glob"].replace("\\", "/"))
-                if payload["glob"]
-                else None
-            )
-        except re.error as exc:
-            output_queue.put(("error", f"grep: bad pattern: {exc}"))
-            return
-
-        max_hits = payload["max_hits"]
-        hits = 0
-
-        for descriptor in payload["files"]:
-            if hits >= max_hits:
-                break
-            path, identity, ancestors = descriptor
-            _validate_grep_descriptor(descriptor)
-            relative = os.path.relpath(path, payload["base"]).replace(os.sep, "/")
-            if glob_regex and not (
-                glob_regex.fullmatch(relative) or glob_regex.fullmatch(os.path.basename(path))
-            ):
-                continue
-            try:
-                with open(path, "r", encoding="utf-8", errors="strict") as handle:
-                    info = os.fstat(handle.fileno())
-                    if (info.st_dev, info.st_ino) != tuple(identity) or info.st_nlink > 1:
-                        raise ValueError("grep: resource identity changed before read")
-                    for number, line in enumerate(handle, 1):
-                        if regex.search(line):
-                            output_queue.put(("match", path, number, line.rstrip()[:_CODENAV_MAX_LINE]))
-                            hits += 1
-                            if hits >= max_hits:
-                                break
-            except UnicodeDecodeError:
-                continue
-            except OSError as error:
-                output_queue.put(("error", f"grep: {error}"))
-                return
-        output_queue.put(("done",))
-    except BaseException as exc:
-        try:
-            output_queue.put(("error", f"grep: fallback worker failed: {exc}"))
-        except BaseException:
-            pass
 
 def _unified_diff(old: str, new: str, path: str) -> Optional[Dict[str, Any]]:
     if old == new:
         return None
     old_lines = old.splitlines()
     new_lines = new.splitlines()
-    label = path or "file"
+    from src.tool_execution import _display_tool_path
+
+    label = _display_tool_path(path) if path else "file"
     diff_lines = list(difflib.unified_diff(
         old_lines, new_lines,
-        fromfile=f"a/{label}", tofile=f"b/{label}",
+        fromfile=label if label.startswith("/") else f"a/{label}",
+        tofile=label if label.startswith("/") else f"b/{label}",
         lineterm="",
     ))
     added = sum(1 for line in diff_lines if line.startswith("+") and not line.startswith("+++"))
@@ -208,7 +153,9 @@ def _edit_file_text(original: str, old: str, new: str, replace_all: bool) -> tup
 
 class EditFileTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        from src.tool_execution import _resolve_tool_path, _resolve_search_root, _truncate
+        from src.agent_runtime.resource_binding import active_resource_operation
+        from src.tool_execution import _display_tool_path, _resolve_tool_path
+        bound = active_resource_operation()
         try:
             args = json.loads(content) if content.strip().startswith("{") else {}
         except (json.JSONDecodeError, TypeError):
@@ -231,13 +178,26 @@ class EditFileTool:
         try:
             path = _resolve_tool_path(raw_path)
         except ValueError as e:
-            return {"error": f"edit_file: {e}", "exit_code": 1}
+            return {"error": f"edit_file: {_display_file_error(e)}", "exit_code": 1}
+        display_path = _display_tool_path(path)
         if old == new:
             return {"error": "edit_file: old_string and new_string are identical", "exit_code": 1}
 
         def _apply():
             """Helper function that performs the actual string replacement and file writing logic."""
             # Exact replacement must not normalize unrelated CRLF/CR newlines.
+            if bound is not None:
+                with bound.open_file(path) as fd:
+                    with os.fdopen(fd, "r+", encoding="utf-8", newline="", closefd=False) as handle:
+                        original = handle.read()
+                        updated, status = _edit_file_text(original, old, new, replace_all)
+                        if updated is not None:
+                            attempted.append(True)
+                            handle.seek(0)
+                            handle.truncate()
+                            handle.write(updated)
+                        return original, updated, status
+
             with open(path, "r", encoding="utf-8", newline="") as f:
                 original = f.read()
             updated, status = _edit_file_text(original, old, new, replace_all)
@@ -252,24 +212,24 @@ class EditFileTool:
         attempted = []
         partial = lambda: {"mutation_attempted": True} if attempted else {}
         try:
-            original, updated, status = await asyncio.to_thread(_apply)
+            original, updated, status = await _run_file_mutation(_apply)
         except FileNotFoundError:
-            return {"error": f"edit_file: {path}: not found (use write_file to create it)", "exit_code": 1, **partial()}
+            return {"error": f"edit_file: {display_path}: not found (use write_file to create it)", "exit_code": 1, **partial()}
         except (IsADirectoryError, UnicodeDecodeError):
-            return {"error": f"edit_file: {path}: not an editable text file", "exit_code": 1, **partial()}
+            return {"error": f"edit_file: {display_path}: not an editable text file", "exit_code": 1, **partial()}
         except PermissionError:
-            return {"error": f"edit_file: {path}: permission denied", "exit_code": 1, **partial()}
-        except OSError as e:
-            return {"error": f"edit_file: {path}: {e}", "exit_code": 1, **partial()}
+            return {"error": f"edit_file: {display_path}: permission denied", "exit_code": 1, **partial()}
+        except (OSError, ValueError) as e:
+            return {"error": f"edit_file: {display_path}: {_display_file_error(e)}", "exit_code": 1, **partial()}
 
         if status == "not_found":
-            return {"error": f"edit_file: old_string not found in {path}. Read the file and match it exactly.", "exit_code": 1}
+            return {"error": f"edit_file: old_string not found in {display_path}. Read the file and match it exactly.", "exit_code": 1}
         if status.startswith("not_unique"):
             n = status.split(":", 1)[1]
-            return {"error": f"edit_file: old_string is not unique in {path} ({n} matches). Add surrounding context or set replace_all=true.", "exit_code": 1}
+            return {"error": f"edit_file: old_string is not unique in {display_path} ({n} matches). Add surrounding context or set replace_all=true.", "exit_code": 1}
 
         n = original.count(old)
-        result = {"output": f"Edited {path} ({n} replacement{'s' if n != 1 else ''})", "exit_code": 0}
+        result = {"output": f"Edited {display_path} ({n} replacement{'s' if n != 1 else ''})", "exit_code": 0}
         diff = _unified_diff(original, updated, path)
         if diff:
             result["diff"] = diff
@@ -277,18 +237,40 @@ class EditFileTool:
 
 class ReadFileTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        from src.tool_execution import _resolve_tool_path, _resolve_search_root, _truncate
+        from src.tool_execution import _resolve_tool_path, _display_tool_path, get_active_workspace, _truncate
+        from src.agent_runtime.owned_resources import active_owned_operation
+        from src.agent_runtime.resource_binding import active_resource_operation
         raw_path, offset, limit = content.split("\n", 1)[0].strip(), 0, 0
         _stripped = content.strip()
-        if _stripped.startswith("{"):
+        if _stripped.startswith(("{", "[")):
             try:
                 _a = json.loads(_stripped)
                 if not isinstance(_a, dict):
                     return {"error": "read_file: expected a JSON object", "exit_code": 1}
                 raw_path_value = _a.get("path")
-                raw_path = raw_path_value.strip() if isinstance(raw_path_value, str) else ""
-                offset = int(_a.get("offset") or 0)
-                limit = int(_a.get("limit") or 0)
+                if not isinstance(raw_path_value, str) or not raw_path_value.strip():
+                    return {"error": "read_file: path required", "exit_code": 1}
+                if "\n" in raw_path_value or "\r" in raw_path_value:
+                    return {"error": "read_file: path must be a non-empty single-line string", "exit_code": 1}
+                raw_path = raw_path_value.strip()
+
+                raw_offset = _a.get("offset")
+                if raw_offset is None:
+                    raw_offset = 0
+                raw_limit = _a.get("limit")
+                if raw_limit is None:
+                    raw_limit = 0
+                if (
+                    isinstance(raw_offset, bool)
+                    or not isinstance(raw_offset, int)
+                    or raw_offset < 0
+                    or isinstance(raw_limit, bool)
+                    or not isinstance(raw_limit, int)
+                    or raw_limit < 0
+                ):
+                    return {"error": "read_file: offset and limit must be non-negative integers", "exit_code": 1}
+                offset = raw_offset
+                limit = raw_limit
             except (json.JSONDecodeError, TypeError, ValueError):
                 return {"error": "read_file: expected valid JSON arguments", "exit_code": 1}
         if not raw_path:
@@ -296,51 +278,125 @@ class ReadFileTool:
         try:
             path = _resolve_tool_path(raw_path)
         except ValueError as e:
-            return {"error": f"read_file: {e}", "exit_code": 1}
+            return {"error": f"read_file: {_display_file_error(e)}", "exit_code": 1}
+        suffix = os.path.splitext(path)[1].casefold()
+        if suffix in _BINARY_NON_DOCUMENT_SUFFIXES:
+            return {
+                "error": (
+                    f"read_file: cannot read binary artifact path {_display_tool_path(path)} as text. "
+                    "Use inspect_media for images/media or appropriate extraction tools."
+                ),
+                "exit_code": 1,
+            }
+
         try:
             def _read():
-                if os.path.splitext(path)[1].lower() in _STRUCTURED_DOCUMENT_SUFFIXES:
+                bound = active_resource_operation()
+                if bound is not None:
+                    bound.resolve_path(path)
+
+                owned = active_owned_operation()
+                attachment_read = owned is not None and any(item.file.path == path for item in owned.attachments)
+                ws = None if attachment_read else get_active_workspace()
+                if ws:
+                    real = os.path.realpath(path)
+                    if not is_inside(canonical_root(ws), real):
+                        raise ValueError(f"path '{_display_tool_path(path)}' escaped the workspace")
+
+                if suffix in _STRUCTURED_DOCUMENT_SUFFIXES:
+                    if not os.path.exists(path):
+                        raise FileNotFoundError(path)
+                    if os.path.isdir(path):
+                        raise IsADirectoryError(path)
                     from src.document_processor import extract_local_document
 
-                    extracted = extract_local_document(
-                        path,
-                        display_name=os.path.basename(path),
-                        analyze_embedded_images=False,
-                    )
+                    display_name = os.path.basename(path)
+                    if bound is None:
+                        extracted = extract_local_document(
+                            path, display_name=display_name, analyze_embedded_images=False,
+                        )
+                    else:
+                        # Some format decoders require a pathname, including
+                        # when a legacy document is converted by a child process.
+                        # Give them a private copy of the exact opened source.
+                        with bound.open_file(path, read_only=True) as fd, tempfile.TemporaryDirectory() as directory:
+                            copy_path = os.path.join(directory, display_name)
+                            with os.fdopen(fd, "rb", closefd=False) as source, open(copy_path, "xb") as target:
+                                shutil.copyfileobj(source, target)
+                            extracted = extract_local_document(
+                                copy_path, display_name=display_name, analyze_embedded_images=False,
+                            )
                     if offset > 0 or limit > 0:
-                        lines = extracted.splitlines(keepends=True)
-                        start = max(offset, 1) - 1
-                        stop = start + limit if limit > 0 else None
-                        return "".join(lines[start:stop])[:MAX_READ_CHARS]
-                    return extracted[:MAX_READ_CHARS + 1]
-                if offset > 0 or limit > 0:
-                    start = max(offset, 1)
-                    out, n, budget = [], 0, MAX_READ_CHARS
-                    with open(path, "r", encoding="utf-8", errors="replace") as f:
-                        for i, line in enumerate(f, 1):
-                            if i < start:
-                                continue
-                            if limit > 0 and n >= limit:
-                                break
-                            out.append(line)
-                            n += 1
-                            budget -= len(line)
-                            if budget <= 0:
-                                out.append(f"\n... [truncated at {MAX_READ_CHARS} chars]")
-                                break
-                    return "".join(out)
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    return f.read(MAX_READ_CHARS + 1)
+                        lines_extracted = extracted.splitlines(keepends=True)
+                        start_line = max(offset, 1) - 1
+                        stop_line = start_line + limit if limit > 0 else None
+                        return "".join(lines_extracted[start_line:stop_line])
+                    return extracted
+
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(path, flags)
+                try:
+                    st = os.fstat(fd)
+                    if stat.S_ISDIR(st.st_mode):
+                        raise IsADirectoryError(path)
+                    if not stat.S_ISREG(st.st_mode):
+                        raise ValueError(f"cannot read non-regular file {_display_tool_path(path)} as text")
+                    if bound is not None:
+                        sealed = next((binding.resource.identity for binding in bound.bindings
+                                       if binding.resource.path == path and binding.role == "source"), None)
+                        if sealed is None or (st.st_dev, st.st_ino) != (sealed.device, sealed.inode):
+                            raise ValueError("opened file does not match the sealed read source")
+
+                    proc_fd = f"/proc/self/fd/{fd}"
+                    if os.path.exists(proc_fd):
+                        opened_real = os.path.realpath(proc_fd)
+                        if ws and not is_inside(canonical_root(ws), opened_real):
+                            raise ValueError(f"path '{_display_tool_path(path)}' escaped the workspace")
+                        if bound is not None:
+                            bound.resolve_path(opened_real)
+                    elif ws and sys.platform.startswith("linux"):
+                        raise RuntimeError(f"Required descriptor inspection facility '{proc_fd}' is unavailable")
+
+                    with os.fdopen(fd, "rb") as raw_stream:
+                        fd = None
+                        chunk = raw_stream.read(8192)
+                        if b"\x00" in chunk:
+                            raise ValueError(f"cannot read binary file {_display_tool_path(path)} as text")
+                        raw_stream.seek(0)
+                        text_stream = io.TextIOWrapper(raw_stream, encoding="utf-8", errors="replace")
+
+                        if offset > 0 or limit > 0:
+                            start_line = max(offset, 1)
+                            out, n, budget = [], 0, MAX_READ_CHARS
+                            for i, line in enumerate(text_stream, 1):
+                                if i < start_line:
+                                    continue
+                                if limit > 0 and n >= limit:
+                                    break
+                                if len(line) > budget + 1:
+                                    line = line[: budget + 1]
+                                out.append(line)
+                                n += 1
+                                budget -= len(line)
+                                if budget <= 0:
+                                    break
+                            return "".join(out)
+                        return text_stream.read(MAX_READ_CHARS + 1)
+                finally:
+                    if fd is not None:
+                        os.close(fd)
+
             data = await asyncio.to_thread(_read)
         except FileNotFoundError:
-            return {"error": f"read_file: {path}: not found", "exit_code": 1}
+            return {"error": f"read_file: {_display_tool_path(path)}: not found", "exit_code": 1}
         except PermissionError:
-            return {"error": f"read_file: {path}: permission denied", "exit_code": 1}
+            return {"error": f"read_file: {_display_tool_path(path)}: permission denied", "exit_code": 1}
         except IsADirectoryError:
-            return {"error": f"read_file: {path}: is a directory (use ls)", "exit_code": 1}
-        except OSError as e:
-            return {"error": f"read_file: {path}: {e}", "exit_code": 1}
-        if not (offset > 0 or limit > 0) and len(data) > MAX_READ_CHARS:
+            return {"error": f"read_file: {_display_tool_path(path)}: is a directory (use ls)", "exit_code": 1}
+        except (ValueError, OSError, RuntimeError) as e:
+            return {"error": f"read_file: {_display_file_error(e)}", "exit_code": 1}
+
+        if len(data) > MAX_READ_CHARS:
             data = data[:MAX_READ_CHARS] + f"\n... [truncated at {MAX_READ_CHARS} chars]"
         return {"output": data, "exit_code": 0}
 
@@ -409,6 +465,22 @@ def _parse_write_intent(content: str) -> tuple[str, str, bool, bool]:
     return path.strip(), body, bool(delimiter), False
 
 
+async def _run_file_mutation(operation):
+    task = asyncio.create_task(asyncio.to_thread(operation))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # A dispatched mutation retains its owner until the descriptor closes.
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                continue
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
 class WriteFileTool:
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.tool_execution import _display_tool_path, _resolve_tool_path
@@ -425,7 +497,8 @@ class WriteFileTool:
         try:
             path = _resolve_tool_path(raw_path)
         except ValueError as e:
-            return {"error": f"write_file: {e}", "exit_code": 1}
+            return {"error": f"write_file: {_display_file_error(e)}", "exit_code": 1}
+        display_path = _display_tool_path(path)
         body = _unwrap_fenced_source_body(body, path)
         # A frequent multimodal artifact failure is writing SVG markup to a
         # path whose extension promises a raster image. The file exists, so
@@ -441,7 +514,7 @@ class WriteFileTool:
         ):
             return {
                 "error": (
-                    f"write_file: {path} contains SVG markup but has a raster "
+                    f"write_file: {display_path} contains SVG markup but has a raster "
                     "image extension. Write the SVG to a .svg path first, "
                     "then call inspect_media with that SVG as path and this "
                     "path as output_path to render a real raster image."
@@ -457,7 +530,7 @@ class WriteFileTool:
             target_existed = os.path.isfile(path)
             return {
                 "error": (
-                    f"write_file: refusing UTF-8 text for binary artifact path {path}. "
+                    f"write_file: refusing UTF-8 text for binary artifact path {display_path}. "
                     "Use Python or a format-specific creation tool, then inspect the result."
                 ),
                 "exit_code": 1,
@@ -471,6 +544,45 @@ class WriteFileTool:
         # may leave a partial file; report it so effect evidence stays honest.
         attempted = []
         try:
+            def _write_bound():
+                resource = next((item.resource for item in bound.bindings
+                                 if item.role == "destination" and item.resource.path == path), None)
+                if resource is None:
+                    raise ValueError("Path is not a sealed write destination")
+                if resource.identity is None:
+                    data = body.encode("utf-8")
+                    attempted.append(True)
+                    bound.publish_new_file(path, data, create_parents=True)
+                    return "", len(body)
+
+                implicit_empty = not body.strip() and not declared_clear
+                with ExitStack() as stack:
+                    try:
+                        fd = stack.enter_context(bound.open_file(path, read_only=implicit_empty))
+                        readable = True
+                    except PermissionError:
+                        fd = stack.enter_context(bound.open_file(path, write_only=True))
+                        readable = False
+                    if implicit_empty:
+                        existing_bytes = os.fstat(fd).st_size
+                        if existing_bytes > 0:
+                            raise _EmptyBodyWouldTruncate(path, existing_bytes)
+                        return "", 0
+
+                    old = None
+                    if readable:
+                        try:
+                            with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
+                                old = handle.read()
+                        except (UnicodeDecodeError, OSError):
+                            pass
+                    with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as handle:
+                        handle.seek(0)
+                        attempted.append(True)
+                        handle.truncate()
+                        handle.write(body)
+                    return old, len(body)
+
             def _write():
                 old = ""
                 try:
@@ -517,12 +629,12 @@ class WriteFileTool:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(body)
                 return old, len(body)
-            old_content, size = await asyncio.to_thread(_write)
+            old_content, size = await _run_file_mutation(_write_bound if bound is not None else _write)
         except _EmptyBodyWouldTruncate as e:
-            clear_call = json.dumps({"path": raw_path, "content": ""})
+            clear_call = json.dumps({"path": display_path, "content": ""})
             return {
                 "error": (
-                    f"write_file: refused to write an empty body over {e.path} — it holds "
+                    f"write_file: refused to write an empty body over {display_path} — it holds "
                     f"{e.existing_bytes} bytes, which the write would have destroyed, so "
                     f"the file is unchanged. To clear it on purpose, resend with an "
                     f"explicit empty content: {clear_call}"
@@ -530,22 +642,223 @@ class WriteFileTool:
                 "exit_code": 1,
             }
         except PermissionError:
-            return {"error": f"write_file: {path}: permission denied", "exit_code": 1,
+            return {"error": f"write_file: {display_path}: permission denied", "exit_code": 1,
                     **({"mutation_attempted": True} if attempted else {})}
-        except OSError as e:
-            return {"error": f"write_file: {path}: {e}", "exit_code": 1,
+        except (OSError, ValueError) as e:
+            return {"error": f"write_file: {display_path}: {_display_file_error(e)}", "exit_code": 1,
                     **({"mutation_attempted": True} if attempted else {})}
         committed_body = old_content if size == 0 and not declared_clear and not body.strip() else body
-        diff = _unified_diff(old_content, committed_body, path)
+        diff = _unified_diff(old_content, committed_body, path) if old_content is not None else None
         result = {
-            "output": (f"Wrote {size} bytes to {_display_tool_path(path)}" if attempted else
-                       f"No write performed for {_display_tool_path(path)} (implicit empty body)"),
+            "output": (f"Wrote {size} bytes to {display_path}" if attempted else
+                       f"No write performed for {display_path} (implicit empty body)"),
             "exit_code": 0,
             **({"write_noop": True} if not attempted else {}),
         }
         if diff:
             result["diff"] = diff
         return result
+
+@dataclass
+class _StagedPatchFile:
+    path: str
+    parent: int
+    name: str
+    old: bytes | None
+    original: tuple[int, int] | None
+    new: bytes | None
+    staged: str | None = None
+    backup: str | None = None
+    installed: tuple[int, int] | None = None
+    published: bool = False
+
+
+def _patch_file_at(parent, name, expected):
+    """Read the exact directory entry without following a replacement link."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    except FileNotFoundError:
+        if expected is not None:
+            raise ValueError("An existing patch target disappeared") from None
+        return None, None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (info.st_dev, info.st_ino) != expected:
+            raise ValueError("A patch target differs from the expected object")
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Patch target is a linked or non-regular file")
+        data = stream.read()
+        after = os.fstat(stream.fileno())
+        if (info.st_ctime_ns, info.st_size) != (after.st_ctime_ns, after.st_size):
+            raise ValueError("Patch target changed during read")
+        return info, data
+
+
+def _commit_bound_patch(bound, ops):
+    """Stage and verify a local patch below pinned parents with rollback on error."""
+    from src.agent_runtime.journal import record_legacy_patch_progress, record_local_patch_post_state
+
+    entries = []
+    created = {}
+    mutation_attempted = False
+
+    def mark_mutation():
+        nonlocal mutation_attempted
+        if not mutation_attempted:
+            record_legacy_patch_progress("mutation_attempted")
+            mutation_attempted = True
+
+    def enforce_preimage(entry, name):
+        _, data = _patch_file_at(entry.parent, name, entry.original)
+        if data != entry.old:
+            raise ValueError("A patch preimage changed before commit")
+
+    with ExitStack() as stack:
+        try:
+            bound.validate()
+            for op, binding in zip(ops, bound.bindings, strict=True):
+                resource = binding.resource
+                kind = op["kind"]
+                if kind == "add" and resource.identity is not None:
+                    raise ValueError("Patch add target already exists")
+                if len(resource.ancestors) < len(Path(resource.path).relative_to(resource.root.path).parts):
+                    mark_mutation()
+                fd, name, _ = stack.enter_context(bound._open_parent(
+                    resource.path, create_parents=kind == "add", created_parents=created))
+                original = (resource.identity.device, resource.identity.inode) if resource.identity else None
+                info, old = _patch_file_at(fd, name, original)
+                new = None
+                if kind == "add":
+                    new = op["content"].encode("utf-8")
+                elif kind == "update":
+                    text = old.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                    new = _apply_patch_hunks(text, op["hunks"], op["path"]).encode("utf-8")
+                entry = _StagedPatchFile(resource.path, fd, name, old, original, new)
+                entries.append(entry)
+                if new is not None:
+                    stage = ".odysseus-patch-" + secrets.token_hex(16)
+                    handle = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+                                     0o600, dir_fd=fd)
+                    entry.staged = stage
+                    with os.fdopen(handle, "wb") as stream:
+                        stream.write(new)
+                        stream.flush()
+                        if info is not None:
+                            os.fchmod(stream.fileno(), info.st_mode & 0o777)
+                        os.fsync(stream.fileno())
+                        staged_info = os.fstat(stream.fileno())
+                        entry.installed = (staged_info.st_dev, staged_info.st_ino)
+
+            def enforce_parent(entry):
+                with bound._open_parent(entry.path, created_parents=created) as (parent, _, _):
+                    if not os.path.samestat(os.fstat(parent), os.fstat(entry.parent)):
+                        raise ValueError("A patch parent changed before settlement")
+
+            def enforce_postimage(entry):
+                _, actual = _patch_file_at(entry.parent, entry.name, entry.installed)
+                if actual != entry.new:
+                    raise ValueError("Patch post-state changed before verification")
+
+            for entry in entries:
+                enforce_parent(entry)
+                enforce_preimage(entry, entry.name)
+                mark_mutation()
+                if entry.original is not None:
+                    backup = ".odysseus-patch-backup-" + secrets.token_hex(16)
+                    os.rename(entry.name, backup, src_dir_fd=entry.parent, dst_dir_fd=entry.parent)
+                    entry.backup = backup
+                    enforce_preimage(entry, backup)
+                if entry.staged is not None:
+                    # Link without replacement so a concurrent file creation is
+                    # never overwritten between backup and publication.
+                    _, staged = _patch_file_at(entry.parent, entry.staged, entry.installed)
+                    if staged != entry.new:
+                        raise ValueError("Staged patch content changed before publication")
+                    os.link(entry.staged, entry.name, src_dir_fd=entry.parent,
+                            dst_dir_fd=entry.parent, follow_symlinks=False)
+                    entry.published = True
+                    os.unlink(entry.staged, dir_fd=entry.parent)
+                    entry.staged = None
+                os.fsync(entry.parent)
+
+            for entry in entries:
+                enforce_parent(entry)
+                enforce_postimage(entry)
+        except (OSError, ValueError) as error:
+            restored = not created
+            for entry in reversed(entries):
+                try:
+                    if entry.published:
+                        enforce_postimage(entry)
+                        os.unlink(entry.name, dir_fd=entry.parent)
+                    if entry.backup is not None:
+                        os.link(entry.backup, entry.name, src_dir_fd=entry.parent,
+                                dst_dir_fd=entry.parent, follow_symlinks=False)
+                        os.unlink(entry.backup, dir_fd=entry.parent)
+                    os.fsync(entry.parent)
+                except (OSError, ValueError):
+                    restored = False
+            result = {"error": f"apply_patch: {error}", "exit_code": 1}
+            if mutation_attempted:
+                rollback = "restored_locally" if restored else "uncertain"
+                record_legacy_patch_progress(rollback)
+                result.update(mutation_attempted=True, patch_rollback=rollback, effect_uncertain=not restored)
+                if not restored:
+                    result["failure_kind"] = "patch_recovery_unresolved"
+            return result
+        else:
+            try:
+                for entry in entries:
+                    if entry.backup is not None:
+                        os.unlink(entry.backup, dir_fd=entry.parent)
+                        os.fsync(entry.parent)
+            except OSError:
+                record_legacy_patch_progress("uncertain")
+                return {"error": "Patch was applied but backup cleanup could not be verified.", "exit_code": 1,
+                        "mutation_attempted": True, "effect_uncertain": True,
+                        "failure_kind": "patch_recovery_unresolved"}
+        finally:
+            for entry in entries:
+                if entry.staged is not None:
+                    try:
+                        os.unlink(entry.staged, dir_fd=entry.parent)
+                    except OSError:
+                        logging.getLogger(__name__).warning("Could not remove a staged patch file",
+                                                           exc_info=True)
+
+    record_local_patch_post_state()
+    diffs = [_unified_diff(
+        (entry.old or b"").decode("utf-8", errors="replace"),
+        (entry.new or b"").decode("utf-8", errors="replace"), entry.path,
+    ) for entry in entries]
+    return _patch_success(len(entries), [diff for diff in diffs if diff], mutation_attempted)
+
+
+def _patch_success(file_count, diffs, mutation_attempted):
+    from src.agent_runtime.journal import record_legacy_patch_progress
+
+    added = sum(int(d.get("added") or 0) for d in diffs)
+    removed = sum(int(d.get("removed") or 0) for d in diffs)
+    diff_lines = "\n".join(d["text"] for d in diffs if d.get("text")).splitlines()
+    diff_text = "\n".join(diff_lines[:MAX_DIFF_LINES])
+    if len(diff_lines) > MAX_DIFF_LINES:
+        diff_text += f"\n... diff truncated at {MAX_DIFF_LINES} lines"
+    result = {
+        "output": f"Applied patch ({file_count} file{'s' if file_count != 1 else ''}, +{added}/-{removed})",
+        "exit_code": 0,
+        "mutation_attempted": mutation_attempted,
+    }
+    record_legacy_patch_progress("backend_reported_success")
+    if diffs:
+        result["diff"] = {
+            "text": diff_text,
+            "added": added,
+            "removed": removed,
+            "new_file": any(d.get("new_file") for d in diffs),
+            "file": "patch",
+        }
+    return result
+
 
 class ApplyPatchTool:
     async def execute(self, content: str, ctx: dict) -> dict:
@@ -556,6 +869,7 @@ class ApplyPatchTool:
         file is changed. That keeps agent edits reviewable and avoids fuzzy
         corruption when the model patches stale context.
         """
+        from src.agent_runtime.journal import record_legacy_patch_progress
         from src.tool_execution import _resolve_tool_path
 
         patch_text = content or ""
@@ -569,6 +883,26 @@ class ApplyPatchTool:
                 pass
         if not patch_text.strip():
             return {"error": "apply_patch: patch_text required", "exit_code": 1}
+
+        from src.agent_runtime.resource_binding import active_resource_operation
+
+        bound = active_resource_operation()
+        if bound is not None:
+            try:
+                ops = _parse_agent_patch(patch_text)
+            except ValueError as error:
+                return {"error": f"apply_patch: {error}", "exit_code": 1}
+            return await _run_file_mutation(lambda: _commit_bound_patch(bound, ops))
+
+        mutation_attempted = False
+        rollback = None
+        directories_may_remain = False
+
+        def mark_mutation() -> None:
+            nonlocal mutation_attempted
+            if not mutation_attempted:
+                mutation_attempted = True
+                record_legacy_patch_progress("mutation_attempted")
 
         try:
             ops = _parse_agent_patch(patch_text)
@@ -598,13 +932,17 @@ class ApplyPatchTool:
                 prepared.append((kind, path, old, new))
 
             staged: list[tuple[str, str]] = []
-            backups: list[tuple[str, str | None]] = []
+            backups: list[tuple[str, str, os.stat_result]] = []
+            new_installations: list[tuple[str, os.stat_result]] = []
             try:
                 for kind, path, _old, new in prepared:
                     if kind == "delete":
                         continue
                     directory = os.path.dirname(path) or "."
-                    os.makedirs(directory, exist_ok=True)
+                    if not os.path.isdir(directory):
+                        directories_may_remain = True
+                        mark_mutation()
+                        os.makedirs(directory, exist_ok=True)
                     fd, temp_path = tempfile.mkstemp(
                         prefix=f".{os.path.basename(path)}.odysseus-",
                         dir=directory,
@@ -626,6 +964,7 @@ class ApplyPatchTool:
 
                 for _kind, path, _old, _new in prepared:
                     if os.path.exists(path):
+                        original = os.lstat(path)
                         directory = os.path.dirname(path) or "."
                         fd, backup_path = tempfile.mkstemp(
                             prefix=f".{os.path.basename(path)}.odysseus-backup-",
@@ -633,38 +972,67 @@ class ApplyPatchTool:
                         )
                         os.close(fd)
                         os.unlink(backup_path)
+                        backups.append((path, backup_path, original))
+                        mark_mutation()
                         os.replace(path, backup_path)
-                        backups.append((path, backup_path))
-                    else:
-                        backups.append((path, None))
 
+                backed_up = {path for path, _backup, _original in backups}
                 staged_by_path = dict(staged)
                 for kind, path, _old, _new in prepared:
                     if kind != "delete":
-                        os.replace(staged_by_path[path], path)
+                        temp_path = staged_by_path[path]
+                        if path not in backed_up:
+                            new_installations.append((path, os.lstat(temp_path)))
+                        mark_mutation()
+                        os.replace(temp_path, path)
                 staged.clear()
             except BaseException:
-                for path, backup_path in reversed(backups):
+                restored = True
+                for path, installed in reversed(new_installations):
                     try:
-                        if os.path.exists(path):
+                        actual = os.lstat(path)
+                        if os.path.samestat(actual, installed):
                             os.unlink(path)
-                        if backup_path and os.path.exists(backup_path):
-                            os.replace(backup_path, path)
+                        else:
+                            restored = False
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        restored = False
+                for path, backup_path, original in reversed(backups):
+                    try:
+                        try:
+                            backup = os.lstat(backup_path)
+                        except FileNotFoundError:
+                            # The backup move may have failed before taking effect.
+                            if not os.path.samestat(os.lstat(path), original):
+                                restored = False
+                            continue
+                        if not os.path.samestat(backup, original):
+                            restored = False
+                            continue
+                        os.replace(backup_path, path)
+                    except OSError:
+                        restored = False
+                        logging.getLogger(__name__).warning(
+                            "Patch rollback could not restore %s from %s", path, backup_path, exc_info=True,
+                        )
+                if mutation_attempted:
+                    rollback = "restored_locally" if restored and not directories_may_remain else "uncertain"
+                    record_legacy_patch_progress(rollback)
+                raise
+            else:
+                for _path, backup_path, _original in backups:
+                    try:
+                        os.unlink(backup_path)
                     except OSError:
                         pass
-                raise
             finally:
                 for _path, temp_path in staged:
                     try:
                         os.unlink(temp_path)
                     except OSError:
                         pass
-                for _path, backup_path in backups:
-                    if backup_path:
-                        try:
-                            os.unlink(backup_path)
-                        except OSError:
-                            pass
 
             diffs = []
             for _kind, path, old, new in prepared:
@@ -672,27 +1040,18 @@ class ApplyPatchTool:
                 if diff:
                     diffs.append(diff)
         except (ValueError, UnicodeDecodeError, PermissionError, OSError) as e:
-            return {"error": f"apply_patch: {e}", "exit_code": 1}
+            result = {"error": f"apply_patch: {_display_file_error(e)}", "exit_code": 1}
+            if mutation_attempted:
+                result["mutation_attempted"] = True
+                result["effect_uncertain"] = rollback != "restored_locally"
+                if rollback is not None:
+                    result["patch_rollback"] = rollback
+                if rollback == "uncertain":
+                    result["failure_kind"] = "patch_recovery_unresolved"
+            return result
 
-        added = sum(int(d.get("added") or 0) for d in diffs)
-        removed = sum(int(d.get("removed") or 0) for d in diffs)
-        text_parts = [d.get("text", "") for d in diffs if d.get("text")]
-        diff_text = "\n".join(text_parts)
-        if len(diff_text.splitlines()) > MAX_DIFF_LINES:
-            diff_text = "\n".join(diff_text.splitlines()[:MAX_DIFF_LINES]) + f"\n... diff truncated at {MAX_DIFF_LINES} lines"
-        result = {
-            "output": f"Applied patch ({len(prepared)} file{'s' if len(prepared) != 1 else ''}, +{added}/-{removed})",
-            "exit_code": 0,
-        }
-        if diffs:
-            result["diff"] = {
-                "text": diff_text,
-                "added": added,
-                "removed": removed,
-                "new_file": any(d.get("new_file") for d in diffs),
-                "file": "patch",
-            }
-        return result
+        return _patch_success(len(prepared), diffs, mutation_attempted)
+
 
 def _parse_agent_patch(patch_text: str) -> List[Dict[str, Any]]:
     lines = patch_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -798,7 +1157,7 @@ class LsTool:
         try:
             root = _resolve_search_root(raw_path)
         except ValueError as e:
-            return {"error": f"ls: {e}", "exit_code": 1}
+            return {"error": f"ls: {_display_file_error(e)}", "exit_code": 1}
 
         def _ls():
             from src.agent_runtime.resources import _control_plane_snapshot
@@ -864,7 +1223,7 @@ class GlobTool:
         try:
             root = _resolve_search_root(str(args.get("path", "")))
         except ValueError as e:
-            return {"error": f"glob: {e}", "exit_code": 1}
+            return {"error": f"glob: {_display_file_error(e)}", "exit_code": 1}
 
         def _glob():
             from src.agent_runtime.resources import _control_plane_snapshot
@@ -980,7 +1339,11 @@ class GrepTool:
         try:
             root = _resolve_search_root(str(args.get("path", "")))
         except ValueError as e:
-            return {"error": f"grep: {e}", "exit_code": 1}
+            return {"error": f"grep: {_display_file_error(e)}", "exit_code": 1}
+
+        from threading import Event
+
+        stop_event = Event()
 
         def _grep():
             import multiprocessing
@@ -1003,6 +1366,8 @@ class GrepTool:
             snapshot = _control_plane_snapshot()
 
             def check_deadline():
+                if stop_event.is_set():
+                    raise TimeoutError("grep: cancelled")
                 if time.monotonic() >= deadline:
                     raise TimeoutError("grep: timed out")
 
@@ -1156,13 +1521,19 @@ class GrepTool:
                 capped = False
                 try:
                     while len(lines) < max_hits:
+                        if stop_event.is_set():
+                            break
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             timed_out = True
                             break
                         try:
-                            raw = output.get(timeout=remaining)
+                            raw = output.get(timeout=min(0.05, remaining))
                         except queue.Empty:
+                            if stop_event.is_set():
+                                break
+                            if time.monotonic() < deadline:
+                                continue
                             timed_out = True
                             break
                         if raw is None:
@@ -1173,7 +1544,7 @@ class GrepTool:
                     capped = len(lines) >= max_hits
                 finally:
                     stop_reader.set()
-                    if (timed_out or capped) and process.poll() is None:
+                    if (timed_out or capped or stop_event.is_set()) and process.poll() is None:
                         process.terminate()
                     try:
                         remaining = max(0.01, deadline - time.monotonic())
@@ -1245,22 +1616,17 @@ class GrepTool:
             # multithreaded process and can deadlock. Spawn is platform-safe and
             # PyInstaller-compatible via launcher's early freeze_support().
             payload = {
-                "root": base,
                 "base": base,
                 "files": tuple(files),
                 "pattern": pattern,
                 "ignore_case": ignore_case,
                 "glob": glob_pat,
                 "max_hits": max_hits,
-                "skip_dirs": tuple(_CODENAV_SKIP_DIRS),
-                "sensitive_names": tuple(
-                    set(_SENSITIVE_BASENAMES) | set(_SENSITIVE_FILE_PATTERNS)
-                ),
             }
             try:
-                context = multiprocessing.get_context("spawn")
-                output_queue = context.Queue(maxsize=max_hits + 2)
-                worker = context.Process(
+                grep_context = multiprocessing.get_context("spawn")
+                output_queue = grep_context.Queue(maxsize=max_hits + 2)
+                worker = grep_context.Process(
                     target=_python_grep_worker, args=(payload, output_queue)
                 )
                 worker.start()
@@ -1274,6 +1640,9 @@ class GrepTool:
             completed = False
             try:
                 while len(lines) < max_hits:
+                    if stop_event.is_set():
+                        error = "grep: cancelled"
+                        break
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         error = "grep: timed out"
@@ -1335,7 +1704,19 @@ class GrepTool:
                 return None, f"grep: fallback worker exited {worker.exitcode}"
             return lines, None
 
-        lines, err = await asyncio.to_thread(_grep)
+        grep_task = asyncio.create_task(asyncio.to_thread(_grep))
+        try:
+            lines, err = await asyncio.shield(grep_task)
+        except asyncio.CancelledError:
+            stop_event.set()
+            while not grep_task.done():
+                try:
+                    await asyncio.wait({grep_task})
+                except asyncio.CancelledError:
+                    continue
+            if not grep_task.cancelled():
+                grep_task.exception()
+            raise
         if err:
             return {"error": err, "exit_code": 1}
         if not lines:
@@ -1351,15 +1732,14 @@ class GrepTool:
         return {"output": _truncate(out), "exit_code": 0}
 
 class GetWorkspaceTool:
-    """Report the active workspace folder (no args). File tools are confined to
-    it; the shell starts there (cwd) but is NOT sandboxed."""
+    """Report the active workspace and the starting directory for native tools."""
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.tool_execution import get_active_workspace
         ws = get_active_workspace()
         if ws:
             return {
-                "output": "/workspace\n(File tools are confined to this folder; the shell starts "
-                          f"here but is not sandboxed and can reach outside it.)",
+                "output": "/workspace\n(Workspace tools start here and follow the active "
+                          "filesystem and containment policy.)",
                 "exit_code": 0,
             }
         return {

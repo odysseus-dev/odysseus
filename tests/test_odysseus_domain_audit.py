@@ -8,7 +8,7 @@ from scripts.odysseus_related_flow_audit import (
 )
 from scripts.odysseus_remaining_tool_audit import REMAINING_TOOLS, SFT_POLICY_DISABLED_TOOLS, tool_matrix
 from src.tool_index import ToolIndex
-from src.agent_loop import _SFT_DISABLED_WORKSPACE_TOOLS, _STATEFUL_TOOL_CARRYOVER_DOMAINS
+from src.agent_loop import _SFT_DISABLED_WORKSPACE_TOOLS
 
 
 def test_domain_matrix_has_twenty_cases_per_domain():
@@ -55,13 +55,6 @@ def test_skill_keyword_fallback_keeps_registry_tool_available():
     assert any("manage_skills" in tools for tools in matching)
 
 
-def test_stateful_domains_carry_one_round_after_use():
-    assert _STATEFUL_TOOL_CARRYOVER_DOMAINS["manage_skills"] == "skills"
-    assert _STATEFUL_TOOL_CARRYOVER_DOMAINS["manage_memory"] == "memory"
-    assert _STATEFUL_TOOL_CARRYOVER_DOMAINS["manage_documents"] == "documents"
-    assert _STATEFUL_TOOL_CARRYOVER_DOMAINS["manage_tasks"] == "notes_calendar_tasks"
-    assert _STATEFUL_TOOL_CARRYOVER_DOMAINS["ui_control"] == "ui"
-    assert _STATEFUL_TOOL_CARRYOVER_DOMAINS["list_served_models"] == "cookbook"
 
 
 def test_durable_history_is_the_tool_event_source_for_scoring():

@@ -789,15 +789,38 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": "tool name required (e.g. 'shell', 'search', 'bash')", "exit_code": 1}
             targets = _ALIASES.get(tool_name, [tool_name])
 
-            settings = load_settings()
-            current = list(settings.get("disabled_tools") or [])
-            before = set(current)
-            for t in targets:
-                if t not in current:
-                    current.append(t)
+            from src.settings import held_native_authority_enabled
+
+            if held_native_authority_enabled():
+                from src.agent_runtime.tool_policy_authority import (
+                    _get_raw_connection,
+                    disable_tool_in_db,
+                    list_disabled_tools_in_db,
+                    project_tool_policy_to_settings,
+                )
+                from src.database import SessionLocal
+
+                try:
+                    with SessionLocal() as policy_db:
+                        raw = _get_raw_connection(policy_db.connection())
+                        raw.execute("BEGIN IMMEDIATE")
+                        before = set(list_disabled_tools_in_db(raw))
+                        for target in targets:
+                            disable_tool_in_db(raw, target, disabled_by="agent")
+                        current = list_disabled_tools_in_db(raw)
+                        policy_engine = policy_db.get_bind()
+                        policy_db.commit()
+                except Exception:
+                    return {"error": "Authoritative tool policy is unavailable", "exit_code": 1}
+                project_tool_policy_to_settings(policy_engine)
+            else:
+                settings = load_settings()
+                current = list(settings.get("disabled_tools") or [])
+                before = set(current)
+                current.extend(target for target in targets if target not in before)
+                settings["disabled_tools"] = current
+                save_settings(settings)
             after = set(current)
-            settings["disabled_tools"] = current
-            save_settings(settings)
 
             changed = sorted(after.symmetric_difference(before))
             return {

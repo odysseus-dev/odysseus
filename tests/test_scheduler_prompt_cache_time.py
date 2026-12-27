@@ -4,8 +4,7 @@ a minute-level timestamp that busts the Anthropic prompt cache.
 Three focused tests:
 1. End-to-end: system prompt is clean; message ordering is [system, datetime
    user-context, task user-prompt] through the real _run_agent_loop.
-2. Fallback: same ordering when the agent loop raises and task_llm_call_async
-   is used directly.
+2. Failure: agent errors propagate without an ungated fallback call.
 3. Helper: current_datetime_context_message_for_tz() renders the correct local
    time for an explicit IANA timezone, and falls back to UTC for None or invalid.
 """
@@ -13,6 +12,7 @@ Three focused tests:
 from __future__ import annotations
 
 import json
+import pytest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -57,7 +57,7 @@ async def test_scheduler_agent_loop_path(monkeypatch):
         return
         yield  # async generator
 
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", _stub_stream)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", _stub_stream)
     monkeypatch.setattr("src.task_endpoint.resolve_task_candidates", lambda **kw: [])
 
     from src.task_scheduler import TaskScheduler
@@ -100,7 +100,7 @@ async def test_scheduler_retires_unattended_exact_approval(monkeypatch):
         }) + "\n\n"
 
     monkeypatch.setattr(
-        "src.agent_loop.stream_agent_loop",
+        "src.agent_runtime.canonical_adapter.stream_application_turn",
         fake_stream_agent_loop,
     )
     monkeypatch.setattr(
@@ -120,39 +120,25 @@ async def test_scheduler_retires_unattended_exact_approval(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Test 2 — fallback path receives the same datetime context
+# Test 2: execution failures cannot fall back to an ungated success.
 # ---------------------------------------------------------------------------
 
-async def test_scheduler_fallback_path(monkeypatch):
-    """When _run_agent_loop raises, task_llm_call_async must receive
-    [system, datetime user-context, task user-prompt] — the same ordering."""
+async def test_scheduler_execution_error_has_no_simple_fallback(monkeypatch):
     _patch_scheduler_deps(monkeypatch)
+    from unittest.mock import AsyncMock
+    from src.task_scheduler import TaskScheduler
 
-    captured = {}
-
-    async def _fail(*args, **kwargs):
+    async def fail(*args, **kwargs):
         raise RuntimeError("simulated failure")
 
-    async def _capture_call(messages, **kw):
-        captured["messages"] = list(messages)
-        return "fallback"
+    fallback = AsyncMock(return_value="fallback success claim")
+    monkeypatch.setattr("src.task_endpoint.task_llm_call_async", fallback)
+    scheduler = TaskScheduler(session_manager=None)
+    scheduler._run_agent_loop = fail
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        await scheduler._execute_llm_task(_make_task(prompt="send the digest"), db=None)
+    fallback.assert_not_awaited()
 
-    import src.task_endpoint as _te
-    monkeypatch.setattr(_te, "task_llm_call_async", _capture_call)
-
-    from src.task_scheduler import TaskScheduler
-    sched = TaskScheduler(session_manager=None)
-    sched._run_agent_loop = _fail
-    await sched._execute_llm_task(_make_task(prompt="send the digest"), db=None)
-
-    msgs = captured.get("messages", [])
-    assert len(msgs) == 3, f"expected 3 messages, got {len(msgs)}"
-    assert msgs[0]["role"] == "system"
-    assert "Current time:" not in msgs[0]["content"]
-    assert msgs[1]["role"] == "user"
-    assert "## Current date and time" in msgs[1]["content"]
-    assert msgs[2]["role"] == "user"
-    assert msgs[2]["content"] == "send the digest"
 
 
 # ---------------------------------------------------------------------------

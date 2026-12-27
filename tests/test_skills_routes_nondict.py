@@ -53,7 +53,7 @@ def test_autonomous_skill_test_reports_exact_approval_as_inconclusive(monkeypatc
     async def fail_eval(*args, **kwargs):
         raise AssertionError("approval pause must not be judged as a failed skill")
 
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", fake_loop)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", fake_loop)
     monkeypatch.setattr(skills_routes, "_eval_skill_run", fail_eval)
 
     transcript, verdict = asyncio.run(_run_skill_test_once(
@@ -85,7 +85,7 @@ def test_manual_skill_test_pauses_with_resumable_exact_approval(monkeypatch):
             "ask_user": approval,
         })
 
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", fake_loop)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", fake_loop)
     key = ("owner", "skill")
     _skill_test_jobs[key] = {
         "status": "running",
@@ -117,6 +117,9 @@ def test_manual_skill_test_records_saved_turns_after_baseline(monkeypatch):
         yield "data: " + json.dumps({"type": "agent_step", "round": 1})
         yield "data: " + json.dumps({"type": "tool_start", "tool": "notes", "command": "lookup"})
         yield "data: " + json.dumps({"delta": "done"})
+        # A real run ends with the completion gate's decision. Without one the
+        # outcome reader correctly reports no trusted terminal outcome.
+        yield "data: " + json.dumps({"type": "completion_decision", "data": {"status": "satisfied", "reason": "test"}})
         yield "data: " + json.dumps({"type": "metrics", "data": {"agent_rounds": 1, "tool_calls": 1}})
 
     async def fake_baseline(*args, **kwargs):
@@ -147,7 +150,7 @@ def test_manual_skill_test_records_saved_turns_after_baseline(monkeypatch):
         def update_skill(self, *args, **kwargs):
             self.updated.append((args, kwargs))
 
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", fake_loop)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", fake_loop)
     monkeypatch.setattr(skills_routes, "_run_skill_audit_arm", fake_baseline)
     monkeypatch.setattr(skills_routes, "_eval_skill_run", fake_eval)
 

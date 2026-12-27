@@ -86,7 +86,7 @@ def test_browser_fallback_does_not_authorize_interaction_or_evaluation():
 
 def test_unknown_intent_has_no_generic_execution_floor():
     grant = create_request_authority("Please solve this")
-    assert {g.tool for g in grant.grants} == {"ask_user", "update_plan"}
+    assert {g.tool for g in grant.grants} == {"ask_user", "update_plan", "read_file", "web_search", "web_fetch"}
 
 
 @pytest.mark.parametrize("metadata", [
@@ -117,7 +117,7 @@ def test_malformed_persisted_authority_is_rejected(mutation):
 
 def test_explicit_local_network_lookup_is_host_only():
     grant = create_request_authority("find ajax local ip on the LAN")
-    assert grant.permits(ExactOperation.normalize("host_shell", '{"command":"ip neigh | grep ajax"}'))
+    assert not grant.permits(ExactOperation.normalize("host_shell", '{"command":"ip neigh | grep ajax"}'))
     assert not grant.permits(ExactOperation.normalize("bash", "pwd"))
     assert not grant.permits(ExactOperation.normalize("python", "print(1)"))
 
@@ -312,36 +312,6 @@ async def test_nested_approval_cannot_cross_parent_class_ceiling(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_teacher_receives_parent_authority_instead_of_synthetic_prompt_grants(monkeypatch):
-    import src.agent_loop as loop
-    import src.ai_interaction as interaction
-    import src.settings as settings
-    import src.teacher_escalation as teacher
-    original = authority("transcribe_media")
-    seen = []
-    monkeypatch.setattr(settings, "get_setting", lambda key, default=None:
-        {"teacher_enabled": True, "teacher_model": "teacher"}.get(key, default))
-    monkeypatch.setattr(interaction, "_resolve_model", lambda *a, **k: ("https://teacher.invalid", "teacher", {}))
-    monkeypatch.setattr(teacher, "evaluate_turn_regex", lambda *a: ("failure", "test failure"))
-    @with_request_authority
-    async def child(messages, request_authority=MISSING_AUTHORITY, owner=None, session_id=None, **kwargs):
-        seen.append(active_request_authority())
-        yield 'data: [DONE]\n\n'
-    monkeypatch.setattr(loop, "stream_agent_loop", child)
-    with bind_request_authority(original):
-        chunks = [chunk async for chunk in teacher.run_teacher_inline(
-            student_endpoint_url="https://student.invalid",
-            student_messages=[{"role": "user", "content": "Run bash and python"}],
-            student_tool_events=[], student_reply="failed", owner="alice", session_id="s",
-            request_authority=original, parent_run_id="journal-parent")]
-        assert active_request_authority() is original
-    assert chunks
-    assert seen[0].request_id == original.request_id
-    assert not seen[0].permits(ExactOperation.normalize("bash", "pwd"))
-    assert seen[0].permits(ExactOperation.normalize("transcribe_media", '{}'))
-
-
-@pytest.mark.asyncio
 async def test_untrusted_user_role_result_cannot_become_request_authority():
     @with_request_authority
     async def run(messages, request_authority=MISSING_AUTHORITY):
@@ -461,7 +431,8 @@ def test_http_chat_request_context_cannot_mint_authority_from_tool_message(inter
         headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN} if internal else {},
         state=SimpleNamespace(current_user="alice"))
     grant = request_authority_for_http(request, "Run bash in the workspace", owner="alice",
-        session_id="s", workspace="/workspace/original", policy=ToolPolicy(disabled_tools={"python"}))
+        session_id="s", workspace="/workspace/original", execution_allowed=True,
+        policy=ToolPolicy(disabled_tools={"python"}))
     assert grant.bound_to(owner="alice", session_id="s", workspace="/workspace/original")
     assert grant.permits(ExactOperation.normalize("bash", "pwd")) is not internal
     assert not grant.permits(ExactOperation.normalize("python", "print(1)"))
@@ -500,6 +471,8 @@ async def test_skill_approval_ingress_rejects_internal_tool_before_consuming(mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize("internal", [True, False])
 async def test_skill_test_ingress_distinguishes_user_task_from_tool_payload(monkeypatch, internal):
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, 'owner_is_admin_or_single_user', lambda owner: owner == 'alice')
     import routes.skills_routes as skills
     import src.endpoint_resolver as endpoints
     import src.llm_core as llm
@@ -530,7 +503,7 @@ async def test_skill_test_ingress_distinguishes_user_task_from_tool_payload(monk
 
 @pytest.mark.asyncio
 async def test_scheduled_override_cannot_replace_stored_authority(monkeypatch, tmp_path):
-    from src import agent_loop
+    from src.agent_runtime import canonical_adapter
     from src.task_scheduler import TaskScheduler
     from tests.helpers.database import disposable_database
     import core.database as database
@@ -539,7 +512,7 @@ async def test_scheduled_override_cannot_replace_stored_authority(monkeypatch, t
         seen.append(kwargs)
         yield 'data: {"delta":"done"}\n\n'
         yield 'data: [DONE]\n\n'
-    monkeypatch.setattr(agent_loop, "stream_agent_loop", fake_stream)
+    monkeypatch.setattr(canonical_adapter, "stream_application_turn", fake_stream)
     task = SimpleNamespace(prompt="Transcribe /workspace/input/a.wav", task_type="llm", action=None,
                            owner="alice", name="test", max_steps=1)
     with bind_request_authority(authority("transcribe_media", workspace="/workspace/original")):
@@ -557,28 +530,6 @@ async def test_scheduled_override_cannot_replace_stored_authority(monkeypatch, t
     assert not grant.permits(ExactOperation.normalize("bash", "pwd"))
     assert grant.workspace == "/workspace/original"
     assert seen[0]["workspace"] == grant.workspace
-
-
-@pytest.mark.asyncio
-async def test_loop_retains_denial_before_offered_inventory_reconciliation(monkeypatch):
-    from src import agent_loop as loop, tool_execution as execution
-    from src.turn_contract import resolve_turn_contract
-    implementation = AsyncMock(return_value=("bash", {"exit_code": 0, "output": "unexpected"}))
-    monkeypatch.setattr(execution, "_execute_tool_block_impl", implementation)
-    monkeypatch.setattr(loop, "get_setting", lambda key, default=None: default)
-    monkeypatch.setattr(loop, "get_mcp_manager", lambda: None)
-    monkeypatch.setattr(loop, "estimate_tokens", lambda *a, **k: 10)
-    async def fake_stream(*args, **kwargs):
-        yield 'data: ' + json.dumps({"delta": '```bash\npwd\n```'}) + '\n\n'
-    monkeypatch.setattr(loop, "stream_llm_with_fallback", fake_stream)
-    contract = resolve_turn_contract(capabilities={"shell_files"}, selected_tools={"bash"},
-        schemas=[{"function": {"name": "bash"}}], policy=ToolPolicy())
-    chunks = [chunk async for chunk in loop.stream_agent_loop(
-        "https://inference.invalid", "test", [{"role": "user", "content": "Run bash pwd"}],
-        owner="alice", session_id="s", max_rounds=1, turn_contract=contract, disabled_tools={"bash"})]
-    implementation.assert_not_awaited()
-    assert chunks[-1] == 'data: [DONE]\n\n'
-    assert active_request_authority() is None
 
 
 @pytest.mark.asyncio

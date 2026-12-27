@@ -1,6 +1,5 @@
 """Tests for Featherless provider detection, setup, lazy discovery, and catalog search."""
 
-import asyncio
 import json
 import shutil
 import socket
@@ -41,7 +40,6 @@ with preserve_import_state("core.database", "src.database", "core.session_manage
         sys.modules["core.database"] = _core_db
 
     import routes.model_routes as model_routes
-    import src.llm_core as llm_core
     from routes.model_routes import (
         _effective_endpoint_kind,
         _probe_endpoint,
@@ -267,6 +265,7 @@ def test_create_featherless_endpoint(monkeypatch):
 
     monkeypatch.setattr(model_routes, "SessionLocal", FakeDb)
     monkeypatch.setattr(model_routes, "require_admin", lambda r: None)
+    monkeypatch.setattr(model_routes, "check_outbound_url", lambda *a, **kw: (True, ""))
     monkeypatch.setattr(model_routes, "_ping_endpoint", lambda *a, **kw: {"reachable": True, "error": None})
     monkeypatch.setattr(model_routes, "_load_settings", lambda: {})
     monkeypatch.setattr(model_routes, "_save_settings", lambda s: None)

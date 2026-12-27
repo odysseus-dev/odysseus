@@ -934,6 +934,7 @@ _ABSURD_USAGE_COUNT = 10**1000
                 }),
                 'data: ' + json.dumps({
                     "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn"},
                     "usage": {"output_tokens": 1},
                 }),
                 'data: ' + json.dumps({"type": "message_stop"}),
@@ -1006,6 +1007,7 @@ def test_provider_adapters_ignore_absurd_usage_without_losing_output(
                 }),
                 "data: " + json.dumps({
                     "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn"},
                     "usage": {"output_tokens": 1},
                 }),
                 "data: " + json.dumps({"type": "message_stop"}),

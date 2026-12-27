@@ -9,6 +9,7 @@ import ast
 import bisect
 import json
 import logging
+import math
 import re
 import shlex
 import warnings
@@ -18,6 +19,43 @@ from src.tool_types import ToolBlock, TOOL_TAGS
 from src.tool_security import BUILTIN_EMAIL_TOOLS
 
 logger = logging.getLogger(__name__)
+
+
+class StrictJSONContractError(ValueError):
+    """A syntactically valid JSON value that violates the strict data contract."""
+
+
+def _strict_json_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise StrictJSONContractError("Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def _strict_json_constant(value):
+    raise StrictJSONContractError(f"Non-finite JSON number: {value}")
+
+
+def _strict_json_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise StrictJSONContractError("Non-finite JSON number")
+    return number
+
+
+def _strict_json_decoder():
+    return json.JSONDecoder(
+        object_pairs_hook=_strict_json_pairs,
+        parse_constant=_strict_json_constant,
+        parse_float=_strict_json_float,
+    )
+
+
+def _strict_json_loads(value):
+    return _strict_json_decoder().decode(value)
+
 
 # ---------------------------------------------------------------------------
 # Regex patterns
@@ -86,8 +124,20 @@ def _fenced_tool_call(m) -> Optional[Tuple[str, str]]:
     """
     tag = m.group(1).lower()
     inline = (m.group(2) or "").strip()
-    body = (m.group(3) or "").strip()
+    body = m.group(3) or ""
+    if tag == "create_document" and not inline:
+        # The opening fence has already consumed its own line break. A
+        # separate blank title must reach the document parser as a blank title.
+        return tag, re.sub(r"\r?\n\Z", "", body)
+    body = body.strip()
     if not inline:
+        if tag not in _CODE_FENCE_TAGS and body.startswith(("{", "[")):
+            try:
+                _strict_json_loads(body)
+            except (StrictJSONContractError, RecursionError):
+                return None
+            except json.JSONDecodeError:
+                pass
         return tag, body
     if tag in _CODE_FENCE_TAGS:
         return None
@@ -95,7 +145,7 @@ def _fenced_tool_call(m) -> Optional[Tuple[str, str]]:
     # the tag line); the combined text must parse as JSON or nothing runs.
     content = f"{inline}\n{body}" if body else inline
     try:
-        json.loads(content)
+        _strict_json_loads(content)
     except (ValueError, TypeError):
         return None
     return tag, content
@@ -826,7 +876,7 @@ def _parse_raw_web_json_lookup(text: str) -> Optional[tuple[ToolBlock, tuple[int
     if not isinstance(text, str):
         return None
 
-    decoder = json.JSONDecoder()
+    decoder = _strict_json_decoder()
     for mention in _RAW_WEB_JSON_TOOL_RE.finditer(text):
         search_start = mention.end()
         search_end = min(len(text), search_start + 1200)
@@ -834,6 +884,8 @@ def _parse_raw_web_json_lookup(text: str) -> Optional[tuple[ToolBlock, tuple[int
             start = search_start + brace.start()
             try:
                 parsed, end = decoder.raw_decode(text[start:])
+            except (StrictJSONContractError, RecursionError):
+                return None
             except json.JSONDecodeError:
                 continue
             block = _raw_web_json_to_tool_block(parsed)
@@ -870,13 +922,20 @@ def _raw_openai_tool_call_to_block(value) -> Optional[ToolBlock]:
     if not name:
         return None
     tool_type = _TOOL_NAME_MAP.get(name, name)
-    raw_args = fn.get("arguments") or {}
+    if tool_type == "create_document":
+        from src.tool_schemas import function_call_to_tool_block
+
+        return function_call_to_tool_block(name, fn.get("arguments"))
+    raw_args = fn.get("arguments", {})
     try:
-        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-    except (json.JSONDecodeError, TypeError):
-        args = {}
+        args = _strict_json_loads(raw_args) if isinstance(raw_args, str) and raw_args.strip() else raw_args
+    except (ValueError, RecursionError):
+        return None
     if not isinstance(args, dict):
-        args = {}
+        if isinstance(args, str) and not args.strip():
+            args = {}
+        else:
+            return None
     # Common local-model typo seen in raw OpenAI JSON leaks.
     if "text" not in args and "tex" in args:
         args["text"] = args.get("tex")
@@ -913,12 +972,6 @@ def _raw_openai_tool_call_to_block(value) -> Optional[ToolBlock]:
         # remains distinguishable from a missing body.
         from src.tool_schemas import function_call_to_tool_block
         return function_call_to_tool_block(name, json.dumps(args))
-    elif tool_type == "create_document":
-        parts = [args.get("title", "Untitled")]
-        if args.get("language"):
-            parts.append(args["language"])
-        parts.append(args.get("content", ""))
-        content = "\n".join(parts)
     elif tool_type == "update_document":
         content = args.get("content", "")
     elif tool_type in ("edit_document", "suggest_document"):
@@ -994,10 +1047,12 @@ def _raw_openai_tool_call_to_block(value) -> Optional[ToolBlock]:
 def _parse_raw_openai_tool_call_json(text: str) -> Optional[ToolBlock]:
     if not isinstance(text, str) or '"function"' not in text:
         return None
-    decoder = json.JSONDecoder()
+    decoder = _strict_json_decoder()
     for match in re.finditer(r"[\[{]", text):
         try:
             parsed, _end = decoder.raw_decode(text[match.start():])
+        except (StrictJSONContractError, RecursionError):
+            return None
         except json.JSONDecodeError:
             continue
         block = _raw_openai_tool_call_to_block(parsed)
@@ -1112,25 +1167,32 @@ def _parse_qwen3_native_text_call(
     if fn_match:
         name, raw_body = fn_match
         args = {}
+        document = name.strip().casefold() == "create_document"
         for key, raw_value in _iter_named_blocks(
-            raw_body.rstrip(), _QWEN_PARAMETER_OPEN_RE, _QWEN_PARAMETER_CLOSE_RE,
+            raw_body, _QWEN_PARAMETER_OPEN_RE, _QWEN_PARAMETER_CLOSE_RE,
         ):
+            if key in args:
+                return None
             value = raw_value.strip()
             if value and value[0] in "[{\"":
                 try:
-                    args[key] = json.loads(value)
+                    args[key] = _strict_json_loads(value)
                     continue
+                except (StrictJSONContractError, RecursionError):
+                    return None
                 except (TypeError, json.JSONDecodeError):
                     pass
-            args[key] = value
+            args[key] = raw_value if document and key == "content" else value
         block = declared_or_builtin(name, args)
         if block:
             return block
 
-    decoder = json.JSONDecoder()
+    decoder = _strict_json_decoder()
     for match in re.finditer(r"[\[{]", text):
         try:
             value, _end = decoder.raw_decode(text[match.start():])
+        except (StrictJSONContractError, RecursionError):
+            return None
         except json.JSONDecodeError:
             continue
         if not isinstance(value, dict):
@@ -1152,8 +1214,8 @@ def _parse_qwen3_native_text_call(
                 continue
             if isinstance(args, str):
                 try:
-                    args = json.loads(args)
-                except (TypeError, json.JSONDecodeError):
+                    args = decoder.decode(args)
+                except (ValueError, RecursionError):
                     args = {}
             if not isinstance(args, dict):
                 args = {}
@@ -1279,7 +1341,9 @@ def _parse_xml_invoke(name, body) -> Optional[ToolBlock]:
     tool_name = name.lower()
     params = {}
     for pname, pval in _iter_named_blocks(body, _XML_PARAM_OPEN_RE, _XML_PARAM_CLOSE_RE):
-        params[pname] = pval.strip()
+        if pname in params:
+            return None
+        params[pname] = pval if tool_name == "create_document" and pname == "content" else pval.strip()
     # Local import to avoid a circular import at module load.
     from src.tool_schemas import function_call_to_tool_block
     return function_call_to_tool_block(tool_name, json.dumps(params))
@@ -1304,10 +1368,20 @@ def _parse_xml_direct_tool(name, body) -> Optional[ToolBlock]:
     body = body.strip()
     if not body:
         return None
+    if mapped == "create_document":
+        from src.agent_tools.document_tools import _parse_document_creation
+
+        try:
+            _parse_document_creation(body)
+        except (ValueError, RecursionError):
+            return None
+        return ToolBlock(mapped, body)
     try:
-        params = json.loads(body)
+        params = _strict_json_loads(body)
         if not isinstance(params, dict):
             params = {}
+    except StrictJSONContractError:
+        return None
     except json.JSONDecodeError:
         if mapped == "web_search":
             params = {"query": body}
@@ -1350,8 +1424,8 @@ def _parse_json_tool_call_body(body: str) -> Optional[ToolBlock]:
     if not stripped.startswith("{"):
         return None
     try:
-        parsed, _end = json.JSONDecoder().raw_decode(stripped)
-    except json.JSONDecodeError:
+        parsed, _end = _strict_json_decoder().raw_decode(stripped)
+    except (ValueError, RecursionError):
         return None
     if not isinstance(parsed, dict):
         return None
@@ -1436,10 +1510,16 @@ def _parse_stepfun_tool_call(tool_name: str, body: str) -> Optional[ToolBlock]:
     body = (body or "").strip()
     if not body:
         return None
+    if mapped == "create_document":
+        from src.tool_schemas import function_call_to_tool_block
+
+        return function_call_to_tool_block(mapped, body)
     try:
-        params = json.loads(body)
+        params = _strict_json_loads(body)
         if not isinstance(params, dict):
             params = {}
+    except StrictJSONContractError:
+        return None
     except json.JSONDecodeError:
         if mapped == "web_search":
             params = {"query": body}
@@ -1567,18 +1647,25 @@ def _parse_gemma_tool_call(tool_name: str, body: str) -> Optional[ToolBlock]:
     # Try standard JSON parsing
     params = {}
     try:
-        params = json.loads(body)
+        params = _strict_json_loads(body)
         if not isinstance(params, dict):
             params = {}
+    except StrictJSONContractError:
+        return None
     except json.JSONDecodeError:
         # Try unquoted keys repair: e.g. {query: "..."} -> {"query": "..."}
         try:
             repaired = re.sub(r'([{,]\s*)(\w+)\s*:', r'\1"\2":', body)
-            params = json.loads(repaired)
+            params = _strict_json_loads(repaired)
             if not isinstance(params, dict):
                 params = {}
-        except Exception:
-            params = dict(_iter_gemma_fallback_items(body))
+        except StrictJSONContractError:
+            return None
+        except json.JSONDecodeError:
+            try:
+                params = _strict_json_pairs(_iter_gemma_fallback_items(body))
+            except StrictJSONContractError:
+                return None
 
     from src.tool_schemas import function_call_to_tool_block
     return function_call_to_tool_block(tool_name, json.dumps(params))
@@ -1788,7 +1875,7 @@ def _parse_declared_direct_xml_calls(
         if not declared_name:
             continue
         try:
-            arguments = json.loads(body.strip())
+            arguments = _strict_json_loads(body.strip())
         except (TypeError, ValueError):
             continue
         if isinstance(arguments, dict):
@@ -1919,7 +2006,7 @@ def parse_tool_blocks(
                     continue
             if tag == "json" and additional_names:
                 try:
-                    flat_envelope = json.loads(content)
+                    flat_envelope = _strict_json_loads(content)
                 except (TypeError, ValueError):
                     flat_envelope = None
                 if (
@@ -1954,7 +2041,7 @@ def parse_tool_blocks(
                 declared_name = additional_names.get(raw_name.strip().lower())
                 if declared_name and separator:
                     try:
-                        arguments = json.loads(raw_arguments)
+                        arguments = _strict_json_loads(raw_arguments)
                     except (TypeError, ValueError):
                         arguments = None
                     if isinstance(arguments, dict):
@@ -1967,7 +2054,7 @@ def parse_tool_blocks(
                     # structurally and require that no prose follows it.
                     tail = text[m.end():].lstrip()
                     try:
-                        arguments, consumed = json.JSONDecoder().raw_decode(tail)
+                        arguments, consumed = _strict_json_decoder().raw_decode(tail)
                     except (TypeError, ValueError):
                         arguments, consumed = None, 0
                     remainder = tail[consumed:].strip() if consumed else tail

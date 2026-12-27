@@ -45,7 +45,13 @@ def request_teacher_takeover(**parameters):
     request = _TAKEOVER.get()
     if request is not None:
         journal = current_journal()
-        request.update(parameters, parent_run_id=journal.run_id if journal is not None else None)
+        update_params = {**parameters}
+        if journal is not None:
+            if journal.run_id is not None:
+                update_params.setdefault('parent_run_id', journal.run_id)
+            if journal.effects is not None:
+                update_params.setdefault('parent_effects', journal.effects)
+        request.update(update_params)
 
 
 def with_teacher_takeover(func):
@@ -84,6 +90,7 @@ def with_teacher_takeover(func):
                 yield 'data: [DONE]\n\n'
         finally:
             _TAKEOVER.reset(token)
+            request.clear()
 
     return wrapped
 
@@ -582,11 +589,13 @@ async def run_teacher_inline(
     active_email: Optional[Dict[str, str]] = None,
     turn_contract=None,
     parent_run_id: Optional[str] = None,
+    parent_effects: Any = None,
     external_untrusted_context_seen: bool = False,
     client_runtime_context: Optional[Dict[str, Any]] = None,
     plan_mode: bool = False,
     request_authority=None,
     delegated_credential: bool = False,
+    external_origin_seen: Optional[bool] = None,
 ):
     """Async generator. Yields SSE event strings.
 
@@ -600,155 +609,170 @@ async def run_teacher_inline(
     import json
     from src.settings import get_setting
 
-    # Gates
+    effects = parent_effects
+    parent_effects = None
+
     try:
-        if not get_setting("teacher_enabled", False):
+        # Gates
+        try:
+            if not get_setting("teacher_enabled", False):
+                return
+            teacher_spec = (get_setting("teacher_model", "") or "").strip()
+            if not teacher_spec:
+                return
+        except Exception:
             return
-        teacher_spec = (get_setting("teacher_model", "") or "").strip()
-        if not teacher_spec:
-            return
-    except Exception:
-        return
 
-    # Extract original user request — last user-role message
-    user_request = ""
-    for m in reversed(student_messages):
-        if m.get("role") != "user":
-            continue
-        c = m.get("content")
-        if isinstance(c, str):
-            user_request = c
-        elif isinstance(c, list):
-            user_request = next(
-                (p.get("text", "") for p in c
-                 if isinstance(p, dict) and p.get("type") == "text"),
-                "",
-            )
-        break
+        # Extract original user request: last user-role message
+        user_request = ""
+        for m in reversed(student_messages):
+            if m.get("role") != "user":
+                continue
+            c = m.get("content")
+            if isinstance(c, str):
+                user_request = c
+            elif isinstance(c, list):
+                user_request = next(
+                    (p.get("text", "") for p in c
+                     if isinstance(p, dict) and p.get("type") == "text"),
+                    "",
+                )
+            break
 
-    status, reason = evaluate_turn_regex(student_tool_events, student_reply)
-    if status != "failure":
-        # Tier 2: LLM self-evaluation check requires teacher_tier2_enabled
-        if not get_setting("teacher_tier2_enabled", False):
-            return
-        status, reason = await evaluate_turn_llm(
-            user_request=user_request,
-            tool_results=student_tool_events,
-            agent_reply=student_reply,
-            student_endpoint_url=student_endpoint_url,
-            owner=owner,
-        )
+        status, reason = evaluate_turn_regex(student_tool_events, student_reply)
         if status != "failure":
+            # Tier 2: LLM self-evaluation check requires teacher_tier2_enabled
+            if not get_setting("teacher_tier2_enabled", False):
+                return
+            status, reason = await evaluate_turn_llm(
+                user_request=user_request,
+                tool_results=student_tool_events,
+                agent_reply=student_reply,
+                student_endpoint_url=student_endpoint_url,
+                owner=owner,
+            )
+            if status != "failure":
+                return
+
+        # Resolve teacher endpoint
+        try:
+            from src.ai_interaction import _resolve_model
+            teacher_url, teacher_model, teacher_headers = await asyncio.to_thread(_resolve_model, teacher_spec, owner=owner)
+        except Exception as e:
+            logger.warning(f"teacher endpoint not resolvable ({teacher_spec!r}): {e}")
+            yield (
+                'data: ' + json.dumps({
+                    "type": "escalation_failed",
+                    "reason": f"teacher endpoint not resolvable: {e}",
+                }) + '\n\n'
+            )
             return
 
-    # Resolve teacher endpoint
-    try:
-        from src.ai_interaction import _resolve_model
-        teacher_url, teacher_model, teacher_headers = await asyncio.to_thread(_resolve_model, teacher_spec, owner=owner)
-    except Exception as e:
-        logger.warning(f"teacher endpoint not resolvable ({teacher_spec!r}): {e}")
-        yield (
-            'data: ' + json.dumps({
-                "type": "escalation_failed",
-                "reason": f"teacher endpoint not resolvable: {e}",
-            }) + '\n\n'
-        )
-        return
-
-    # Announce takeover so the frontend can render a banner
-    yield (
-        'data: ' + json.dumps({
+        # Announce takeover so the frontend can render a banner
+        takeover_payload = {
             "type": "teacher_takeover",
             "teacher_model": teacher_spec,
             "student_failure": reason,
-        }) + '\n\n'
-    )
+        }
+        if parent_run_id:
+            takeover_payload["parent_run_id"] = parent_run_id
+        yield 'data: ' + json.dumps(takeover_payload) + '\n\n'
 
-    # Build teacher messages. Strip the student's leading system
-    # prompts (the teacher's run will build its own fresh) but keep the
-    # user/assistant/tool history so the teacher sees what the student
-    # tried. The appended note leads with the user request text so RAG
-    # tool selection picks the right tools for the teacher's turn.
-    history = deepcopy([m for m in student_messages if m.get("role") != "system"])
-    note_content = (
-        f"{user_request or '(no user request captured)'}\n\n"
-        "[teacher-takeover] The previous attempt by the student model "
-        f"failed.\nFailure signal: {reason}\n"
-        "Please solve the request above using your own tools. The user "
-        "is watching your tool calls live."
-    )
-    teacher_messages = history + [{"role": "user", "content": note_content}]
+        # Build teacher messages. Strip the student's leading system
+        # prompts (the teacher's run will build its own fresh) but keep the
+        # user/assistant/tool history so the teacher sees what the student
+        # tried. The appended note leads with the user request text so RAG
+        # tool selection picks the right tools for the teacher's turn.
+        history = deepcopy([m for m in student_messages if m.get("role") != "system"])
+        note_content = (
+            f"{user_request or '(no user request captured)'}\n\n"
+            "[teacher-takeover] The previous attempt by the student model "
+            f"failed.\nFailure signal: {reason}\n"
+            "Please solve the request above using your own tools. The user "
+            "is watching your tool calls live."
+        )
+        teacher_messages = history + [{"role": "user", "content": note_content}]
 
-    # Recursively invoke the agent loop with the teacher's params.
-    # The _is_teacher_run flag prevents infinite recursion (the teacher
-    # run will skip its own escalation hook).
-    from src.agent_loop import stream_agent_loop
-    captured_tool_events: List[Dict[str, Any]] = []
-    captured_text_parts: List[str] = []
-    captured_metrics: Dict[str, Any] = {}
-    captured_decision: Dict[str, Any] = {}
+        # Enter the canonical engine with the teacher's parameters.
+        # The _is_teacher_run flag prevents infinite recursion (the teacher
+        # run will skip its own escalation hook).
+        from src.agent_runtime.completion import bind_takeover_effects
+        from src.agent_runtime.canonical_adapter import stream_application_turn
+        captured_tool_events: List[Dict[str, Any]] = []
+        captured_text_parts: List[str] = []
+        captured_metrics: Dict[str, Any] = {}
+        captured_decision: Dict[str, Any] = {}
 
-    async with aclosing(stream_agent_loop(
-        endpoint_url=teacher_url,
-        model=teacher_model,
-        messages=teacher_messages,
-        headers=teacher_headers,
-        owner=owner,
-        session_id=session_id,
-        workspace=workspace,
-        disabled_tools=set(disabled_tools) if disabled_tools is not None else None,
-        tool_policy=tool_policy,
-        active_document=active_document,
-        active_email=active_email,
-        turn_contract=turn_contract,
-        _parent_run_id=parent_run_id,
-        request_authority=request_authority,
-        external_untrusted_context_seen=external_untrusted_context_seen,
-        client_runtime_context=deepcopy(client_runtime_context),
-        plan_mode=plan_mode,
-        delegated_credential=delegated_credential,
-        _is_teacher_run=True,
-    )) as stream:
-        async for evt_str in stream:
-            # Swallow teacher's own [DONE] — outer loop emits the real one
-            if evt_str.strip() == 'data: [DONE]':
-                continue
-            if evt_str.startswith('event: error'):
-                yield evt_str
-                return
-            if evt_str.startswith("data: "):
-                try:
-                    payload = json.loads(evt_str[6:].strip())
-                except Exception:
-                    yield evt_str
-                    continue
-                if isinstance(payload, dict):
-                    payload["teacher"] = True
-                    typ = payload.get("type")
-                    if typ == 'completion_decision' and isinstance(payload.get('data'), dict):
-                        captured_decision = payload['data']
-                    if typ == "metrics" and isinstance(payload.get("data"), dict):
-                        # The outer chat route persists only the last metrics
-                        # payload. Keep a copy so any approval produced after the
-                        # recursive teacher run's metrics remains reloadable.
-                        captured_metrics = dict(payload["data"])
-                    if typ == "tool_output":
-                        captured_tool_event = {
-                            "tool": payload.get("tool"),
-                            "command": payload.get("command"),
-                            "output": payload.get("output"),
-                            "exit_code": payload.get("exit_code"),
-                        }
-                        if isinstance(payload.get("ask_user"), dict):
-                            captured_tool_event["ask_user"] = payload["ask_user"]
-                        captured_tool_events.append(captured_tool_event)
-                    if "delta" in payload and isinstance(payload["delta"], str):
-                        if payload.get("thinking"):
+        with bind_takeover_effects(parent_run_id, effects):
+            effects = None
+            async with aclosing(stream_application_turn(
+                endpoint_url=teacher_url,
+                model=teacher_model,
+                messages=teacher_messages,
+                max_tokens=4096,
+                max_rounds=20,
+                max_tool_calls=0,
+                context_length=0,
+                headers=teacher_headers,
+                owner=owner,
+                session_id=session_id,
+                workspace=workspace,
+                disabled_tools=set(disabled_tools) if disabled_tools is not None else None,
+                tool_policy=tool_policy,
+                active_document=active_document,
+                active_email=active_email,
+                turn_contract=turn_contract,
+                _parent_run_id=parent_run_id,
+                request_authority=request_authority,
+                external_untrusted_context_seen=external_untrusted_context_seen,
+                external_origin_seen=external_origin_seen,
+                client_runtime_context=deepcopy(client_runtime_context),
+                plan_mode=plan_mode,
+                delegated_credential=delegated_credential,
+                _is_teacher_run=True,
+            )) as stream:
+                async for evt_str in stream:
+                    # Swallow teacher's own [DONE]: outer loop emits the real one
+                    if evt_str.strip() == 'data: [DONE]':
+                        continue
+                    if evt_str.startswith('event: error'):
+                        yield evt_str
+                        return
+                    if evt_str.startswith("data: "):
+                        try:
+                            payload = json.loads(evt_str[6:].strip())
+                        except Exception:
+                            yield evt_str
                             continue
-                        captured_text_parts.append(payload["delta"])
-                    yield 'data: ' + json.dumps(payload) + '\n\n'
-                    continue
-            yield evt_str
+                        if isinstance(payload, dict):
+                            payload["teacher"] = True
+                            typ = payload.get("type")
+                            if typ == 'completion_decision' and isinstance(payload.get('data'), dict):
+                                captured_decision = payload['data']
+                            if typ == "metrics" and isinstance(payload.get("data"), dict):
+                                # The outer chat route persists only the last metrics
+                                # payload. Keep a copy so any approval produced after the
+                                # recursive teacher run's metrics remains reloadable.
+                                captured_metrics = dict(payload["data"])
+                            if typ == "tool_output":
+                                captured_tool_event = {
+                                    "tool": payload.get("tool"),
+                                    "command": payload.get("command"),
+                                    "output": payload.get("output"),
+                                    "exit_code": payload.get("exit_code"),
+                                }
+                                if isinstance(payload.get("ask_user"), dict):
+                                    captured_tool_event["ask_user"] = payload["ask_user"]
+                                captured_tool_events.append(captured_tool_event)
+                            if "delta" in payload and isinstance(payload["delta"], str):
+                                if payload.get("thinking"):
+                                    continue
+                                captured_text_parts.append(payload["delta"])
+                            yield 'data: ' + json.dumps(payload) + '\n\n'
+                            continue
+                    yield evt_str
+    finally:
+        effects = None
 
     # A takeover that paused for a question or exact action has not completed
     # yet. Its server-owned approval card is already in the live/persisted tool

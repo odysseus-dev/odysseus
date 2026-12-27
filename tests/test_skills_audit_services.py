@@ -39,14 +39,15 @@ def prompt_execution(monkeypatch):
             self.row['audit_verdict'] = verdict
 
     seen, grades = [], []
-    async def stream(url, model, messages, **kwargs):
+    async def stream(endpoint_url, model, messages, **kwargs):
         seen.append((deepcopy(messages), kwargs))
         yield 'data: {"delta":"executed"}\n\n'
+        yield 'data: {"type":"completion_decision","data":{"status":"satisfied"}}\n\n'
     async def evaluate(*args, **kwargs):
         return {'verdict': grades.pop(0) if grades else 'pass', 'issues': []}
     async def necessity(*args, **kwargs):
         return None
-    monkeypatch.setattr('src.agent_loop.stream_agent_loop', stream)
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', stream)
     monkeypatch.setattr(routes, '_eval_skill_run', evaluate)
     monkeypatch.setattr(routes, '_eval_skill_necessity', necessity)
     monkeypatch.setattr(routes, '_should_check_retrieval_precision', lambda *a: False)
@@ -205,7 +206,7 @@ async def test_audit_stream_failure_closes_and_restores_inherited_authority(monk
             yield 'event: error\ndata: {"error":"offline"}\n\n'
         finally:
             closed.append(asyncio.current_task())
-    monkeypatch.setattr('src.agent_loop.stream_agent_loop', stream)
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', stream)
     with bind_request_authority(authority):
         with pytest.raises(agent_runner.SkillAuditUnavailable, match='offline'):
             await agent_runner.run_audit_arm([], 'url', 'm', {}, 'alice')
@@ -234,14 +235,15 @@ async def test_manual_exception_closes_stream_and_finishes_without_publishing(mo
     job = {'status': 'running', 'log': [], '_run': {}, '_transcript': []}
     deps = replace(routes._audit_dependencies(), test_jobs={('alice', 'demo'): job},
                    run_arm=arm, evaluate_run=evaluate)
-    monkeypatch.setattr('src.agent_loop.stream_agent_loop', stream)
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', stream)
     manager = Manager()
     await agent_runner.run_test_job(('alice', 'demo'), 'demo', 'md', 'task', 'url', 'm', {},
                                  'alice', manager, deps=deps)
     assert closed == [asyncio.current_task()]
-    assert job['status'] == 'done' and '_run' not in job and '_transcript' not in job
-    assert {'type': 'error', 'error': 'stream failed'} in job['log']
-    assert manager.updates == [({'confidence': .4}, 'alice')]
+    assert job['status'] == 'error' and '_run' not in job and '_transcript' not in job
+    assert job['verdict']['verdict'] == 'unknown'
+    assert {'type': 'error', 'error': 'Execution stream interrupted'} in job['log']
+    assert manager.updates == []
 
 
 async def test_batch_exception_records_progress_and_finalizes_once():

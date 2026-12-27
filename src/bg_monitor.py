@@ -1,20 +1,22 @@
-"""Always-on monitor that auto-continues the agent when a background job
-(see src/bg_jobs.py) finishes.
+"""Singleton monitor for exactly linked background-job continuations.
 
-Reliability is the whole point: completion → agent re-invocation must never
-silently no-op. The monitor drains `bg_jobs.pending_followups()` every tick and
-only calls `mark_followed_up()` AFTER the agent run succeeds — so a transient
-failure is simply retried on the next tick. A timed-out/dead job still produces
-a follow-up ("the job failed/timed out"), so the user always hears back.
+The monitor processes jobs serially. Only provider failures with no observed
+execution evidence can retry, with persisted attempt bounds and backoff. The
+pre-execution barrier prevents replay after cancellation or lost diagnostics.
+Approval cards are delivered once for the next foreground turn.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
+import time
 import logging
+from contextlib import aclosing
+from dataclasses import replace
 from enum import Enum, auto
 
+from core.atomic_io import store_transaction
+from src.agent_runtime.outcome import OutcomeReader, RunOutcome
 from src import bg_jobs
 from src.prompt_security import untrusted_context_message
 
@@ -48,83 +50,81 @@ def _settle_launch_effect(resource, rec):
 
     Uses only the Wave 3-validated job identity and typed lifecycle facts from
     the server-owned record. Settlement is execution evidence; the delivered
-    output remains attributed content and verifies nothing. Best-effort: a
-    failure leaves the claim running/unknown and never blocks the follow-up.
+    output remains attributed content and verifies nothing. Failure to load or
+    settle recorded evidence requires manual review instead of a follow-up.
     """
     try:
         from src.agent_runtime.effect_adapters import settle_background_job
         from src.agent_tools.bg_job_tools import job_lifecycle_facts
-        settle_background_job(resource, job_lifecycle_facts(rec))
+        return settle_background_job(resource, job_lifecycle_facts(rec))
     except Exception as error:  # noqa: BLE001
         logger.warning("bg-followup: effect settlement for %s was not recorded: %s", rec.get("id"), error)
+        return None
 
 
 async def _drain_agent(sess, messages, request_authority=None):
-    """Run the agent loop headless against a session. Returns
-    (final_prose, tool_events) — tool_events in the same shape the live chat
-    saves, so the frontend rebuilds them as standard agent-thread tool cards."""
-    from src.agent_loop import stream_agent_loop
+    """Return a RunOutcome, also unpackable as (final_prose, tool_events).
+
+    Tool events retain the live chat's standard card shape.
+    """
     from src.agent_runtime.authority import RequestAuthority
-    full = ""
-    final_replaced = False
-    tool_events = []
-    round_num = 1
-    async for chunk in stream_agent_loop(
-        sess.endpoint_url, sess.model, messages,
+    from src.agent_runtime.canonical_adapter import stream_application_turn
+    reader = OutcomeReader()
+    request_authority = replace(
+        request_authority or RequestAuthority.admitted_empty(
+            owner=getattr(sess, "owner", None), session_id=sess.id),
+        inherited=True,
+    )
+    async with aclosing(stream_application_turn(
+        endpoint_url=sess.endpoint_url,
+        model=sess.model,
+        messages=messages,
         headers=getattr(sess, "headers", None),
         context_length=getattr(sess, "context_length", 0) or 0,
         session_id=sess.id,
+        max_tokens=4096,
         max_rounds=_FOLLOWUP_MAX_ROUNDS,
+        max_tool_calls=0,
         owner=getattr(sess, "owner", None),
-        workspace=request_authority.workspace or None if request_authority is not None else None,
-        request_authority=(request_authority or RequestAuthority.admitted_empty(
-            owner=getattr(sess, "owner", None), session_id=sess.id)),
-    ):
-        if not chunk.startswith("data: "):
-            continue
-        body = chunk[6:].strip()
-        if not body or body == "[DONE]":
-            continue
+        workspace=request_authority.workspace or None,
+        request_authority=request_authority,
+    )) as stream:
         try:
-            d = json.loads(body)
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(d, dict):
-            continue
-        if "delta" in d:
-            delta = d.get("delta")
-            if isinstance(delta, str):
-                if d.get("thinking"):
-                    continue
-                if final_replaced:
-                    # A later answer supersedes the replacement, as the
-                    # completion gate treats it.
-                    full = ""
-                    final_replaced = False
-                full += delta
-        elif d.get("type") == "final_response":
-            # The completion gate may present its sanitized answer as one
-            # replacement instead of deltas.
-            full = str(d.get("content") or "")
-            final_replaced = True
-        elif d.get("type") == "agent_step":
-            round_num = d.get("round", round_num)
-        elif d.get("type") == "tool_output":
-            # Mirror the live chat's tool_event shape (chat_routes / chatRenderer).
-            tool_event = {
-                "round": round_num,
-                "tool": d.get("tool"),
-                "command": d.get("command"),
-                "output": d.get("output"),
-                "exit_code": d.get("exit_code"),
-            }
-            if isinstance(d.get("ask_user"), dict):
-                # Preserve exact-approval cards from a tainted background-job
-                # continuation so the user can authorize the sealed action on
-                # the next foreground turn instead of losing it headlessly.
-                tool_event["ask_user"] = d["ask_user"]
-            tool_events.append(tool_event)
-    return full, tool_events
+            async for chunk in stream:
+                reader.feed(chunk)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("bg-followup stream interrupted", exc_info=True)
+            return reader.finish(interrupted=True)
+    return reader.finish()
+
+
+_FOLLOWUP_MAX_ATTEMPTS = 3
+
+
+@store_transaction(lambda: bg_jobs._STORE)
+def _followup_attempt(rec, *, outcome=None):
+    """Persist the retry barrier before execution against the exact job snapshot.
+
+    A crash, cancellation or lost diagnostics leaves retry_safe false. A future
+    tick retires that continuation instead of replaying uncertain effects.
+    """
+    jobs = bg_jobs._load()
+    current = jobs.get(rec['id'])
+    if current != rec:
+        return False
+    if outcome is None:
+        current['followup_attempts'] = current.get('followup_attempts', 0) + 1
+        current['followup_retry_safe'] = False
+    else:
+        current['followup_retry_safe'] = outcome.retry_safe
+        current['followup_outcome'] = outcome.status
+        current['followup_error'] = outcome.completion_error
+        current['followup_retry_after'] = time.time() + POLL_INTERVAL_S * 2 ** current['followup_attempts']
+    bg_jobs._save(jobs)
+    rec.update(current)
+    return True
 
 
 async def _run_followup(rec: dict) -> FollowupResult:
@@ -174,7 +174,14 @@ async def _run_followup(rec: dict) -> FollowupResult:
     try:
         resource = job_from_record(rec)
         validate_job(resource)
-        _settle_launch_effect(resource, rec)
+        launch_assessments = _settle_launch_effect(resource, rec)
+        if launch_assessments is None:
+            return FollowupResult.TERMINAL_UNFOLLOWABLE
+        launch_outcome = RunOutcome(effect_assessments=[item.to_dict() for item in launch_assessments])
+        if launch_outcome.effects_block_completion:
+            # Even starting a model continuation could retry this uncertain
+            # operation. Its owner must reconcile it before another run.
+            return FollowupResult.TERMINAL_UNFOLLOWABLE
         if not authority.grants or (resource.owner, resource.thread_id, resource.request_id) != (
                 str(getattr(sess, "owner", None) or "").strip().casefold(), sess.id, authority.request_id):
             return FollowupResult.TERMINAL_UNFOLLOWABLE
@@ -183,7 +190,34 @@ async def _run_followup(rec: dict) -> FollowupResult:
     context = sess.get_context_messages()
     context.append(_background_result_message(rec))
     authority = authority.restrict(disabled_tools=get_setting("disabled_tools", []) or ())
-    full, tool_events = await _drain_agent(sess, context, request_authority=authority)
+    # Read the current record so retries survive restarts and stale poll snapshots.
+    current = bg_jobs.peek(rec['id'])
+    if current is None or current.get('resource_identity') != rec.get('resource_identity'):
+        return FollowupResult.RETRYABLE_LATER
+    rec.update(current)
+    if (rec.get('followup_attempts', 0) >= _FOLLOWUP_MAX_ATTEMPTS
+            or rec.get('followup_retry_safe') is False):
+        logger.warning("bg-followup: job %s needs manual continuation after an uncertain or exhausted attempt", rec['id'])
+        return FollowupResult.TERMINAL_UNFOLLOWABLE
+    if rec.get('followup_retry_after', 0) > time.time():
+        return FollowupResult.RETRYABLE_LATER
+    if not _followup_attempt(rec):
+        return FollowupResult.RETRYABLE_LATER
+    result = await _drain_agent(sess, context, request_authority=authority)
+    if not isinstance(result, RunOutcome):
+        raise TypeError("Background continuation did not provide a RunOutcome")
+    # The launch belongs to an earlier run, while the continuation has its own
+    # journal. Both sets of authoritative assessments govern this completion.
+    result.effect_assessments.extend(launch_outcome.effect_assessments)
+    if result.effects_block_completion:
+        result.retry_safe = False
+    if not _followup_attempt(rec, outcome=result):
+        return FollowupResult.RETRYABLE_LATER
+    if not result.safe_to_complete and result.status != 'awaiting_user':
+        if result.retry_safe and rec['followup_attempts'] < _FOLLOWUP_MAX_ATTEMPTS:
+            return FollowupResult.RETRYABLE_LATER
+        return FollowupResult.TERMINAL_UNFOLLOWABLE
+    full, tool_events = result
     # An awaited continuation must not deliver a result after its immutable
     # linkage disappears or is replaced. This check grants no new authority.
     try:
@@ -202,13 +236,17 @@ async def _run_followup(rec: dict) -> FollowupResult:
             "tool_events": tool_events,
             "model": sess.model,
             "bg_job_id": rec["id"],
+            "run_outcome": result.status,
             "bg_result": bg_jobs.result_text(rec)[:4000],
         },
     ))
     sm.save_sessions()
     logger.info("bg-followup: auto-continued session %s for job %s (%d chars, %d tools)",
                 sess.id, rec["id"], len(full), len(tool_events))
-    return FollowupResult.COMPLETED
+    # Approval delivery is allowed once, but cannot retire uncertain effects as
+    # a successful follow-up. The persisted barrier prevents automatic replay.
+    return (FollowupResult.TERMINAL_UNFOLLOWABLE if result.effects_block_completion
+            else FollowupResult.COMPLETED)
 
 
 async def _process_followup(rec):
@@ -219,7 +257,8 @@ async def _process_followup(rec):
     elif outcome is FollowupResult.TERMINAL_UNFOLLOWABLE:
         if not bg_jobs.mark_unfollowable(rec["id"], expected_record=rec):
             return FollowupResult.RETRYABLE_LATER
-        logger.warning("bg-followup: job %s has no valid continuation linkage; retired from pending", rec.get("id"))
+        logger.warning("bg-followup: job %s continuation retired from pending (outcome=%s)",
+                       rec.get("id"), rec.get("followup_outcome", "invalid linkage or interrupted attempt"))
     return outcome
 
 
@@ -230,8 +269,8 @@ async def _loop():
                 try:
                     await _process_followup(rec)
                 except Exception as e:
-                    # Idempotent: leave followed_up=False so the next tick retries.
-                    logger.warning("bg-followup failed for %s (will retry): %s", rec.get("id"), e)
+                    # A persisted attempt barrier prevents replay after uncertain effects.
+                    logger.warning("bg-followup failed for %s; retry barrier retained: %s", rec.get("id"), e)
         except Exception as e:
             logger.warning("bg-monitor tick error: %s", e)
         await asyncio.sleep(POLL_INTERVAL_S)

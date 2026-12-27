@@ -15,9 +15,11 @@ from tests.process_resource_helpers import seed_linkage, launch_authority
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
+    from src.agent_runtime import effect_log
     workspace = tmp_path / "workspace"
-    workspace.mkdir()
+    workspace.mkdir(exist_ok=True)
     private = tmp_path / "private"
+    monkeypatch.setattr(effect_log, "EFFECTS_DIR", str(private / "effects"))
     monkeypatch.setattr(resources, "_LAUNCH_DIR", private / "launches")
     monkeypatch.setattr(bg_jobs, "_STORE", private / "jobs.json")
     monkeypatch.setattr(bg_jobs, "_JOBS_DIR", private / "jobs")
@@ -36,6 +38,21 @@ def seed(workspace, job_id="job", status="running"):
               "result_path": str(bg_jobs._JOBS_DIR / (job_id + ".result.json")),
               "log_path": str(bg_jobs._JOBS_DIR / (job_id + ".log"))}
     resource = seed_linkage(record, workspace, owner="alice", request_id="origin")
+    # A seeded job has the same durable launch evidence as a real dispatch.
+    # Follow-up safety must never depend on skipping the owning journal.
+    from uuid import uuid4
+    from src.agent_runtime import effects as fx
+    from src.agent_runtime.effect_log import EffectLog
+    effects = EffectLog(uuid4().hex)
+    dependency = fx.ResourceRef(fx.ResourceKind.PROCESS_LAUNCH, "launch",
+        ("process_launch", "native:containment", resource.owner, resource.request_id,
+         resource.thread_id, resource.generation), resource.generation, "0" * 64)
+    effects.claim(effect_id="launch", action_id="launch-action", operation=fx.OperationRef("bash", "", "0" * 64),
+                  dependencies=(dependency,))
+    effects.index_launch(resource.generation, "launch")
+    effects.outcome(effect_id="launch", execution=fx.ExecutionOutcome.RUNNING, impact=fx.Impact.POSSIBLE)
+    if status == "done":
+        record["exit_code"] = 0
     jobs = bg_jobs._load()
     jobs[job_id] = record
     bg_jobs._save(jobs)
@@ -151,6 +168,32 @@ def test_matching_continuation_preserves_original_authority(store):
     assert authority.request_id == "origin" and authority.inherited
     assert authority.permits(ExactOperation.normalize("bash", "printf output"))
     assert restore_background_authority("job", owner="bob", session_id="thread").grants == ()
+
+
+def test_version5_background_snapshot_drops_execution_and_keeps_the_read(store):
+    """A background snapshot has no prompt, so obsolete execution grants fail closed.
+
+    The launch publication and the sidecar carry the same version-5 authority,
+    which is the shape a job started before Gate 08 would restore.
+    """
+    from src.agent_runtime.process_resources import launch_path
+    resource, _ = seed(store, status="done")
+    sidecar = bg_jobs._JOBS_DIR / "job.authority.json"
+    data = json.loads(sidecar.read_text())
+    data["authority"]["version"] = 5
+    data["authority"].pop("approvable", None)
+    data["authority"]["grants"].append({"tool": "send_email", "actions": None, "inputs": None})
+    data["authority"]["grants"].append({"tool": "read_file", "actions": None, "inputs": None})
+    sidecar.write_text(json.dumps(data))
+    published = launch_path(resource.generation)
+    launch = json.loads(published.read_text())
+    launch["authority"] = data["authority"]
+    published.write_text(json.dumps(launch))
+    authority = restore_background_authority("job", owner="alice", session_id="thread")
+    assert authority.inherited and authority.approvable == frozenset()
+    assert not authority.permits(ExactOperation.normalize("bash", "printf output"))
+    assert not authority.permits(ExactOperation.normalize("send_email", '{"to":"a@b.c","subject":"s","body":"b"}'))
+    assert authority.permits(ExactOperation.normalize("read_file", '{"path":"README.md"}'))
 
 
 @pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])

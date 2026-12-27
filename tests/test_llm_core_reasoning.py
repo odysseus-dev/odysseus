@@ -187,20 +187,20 @@ def test_think_tag_gt_in_mid_reasoning_not_truncated(monkeypatch):
     assert any("answer" in d["delta"] for d in regular), regular
 
 
-def test_registered_thinking_model_stray_close_tag_repair_unchanged(monkeypatch):
-    # The existing </think> repair for registered models must not regress.
-    # A registered model that starts content with </think> gets <think> prepended.
+def test_registered_thinking_model_stray_close_tag_keeps_visible_answer(monkeypatch):
+    # A provider may emit only a closing marker before its visible answer.
+    # Neither a split marker nor a synthetic opener belongs to the answer.
     deltas = _run_stream(
-        "qwq-32b",  # registered in _THINKING_MODEL_PATTERNS
+        "qwq-32b",
         [
-            'data: {"choices":[{"delta":{"content":"</think>Here is my answer"}}]}',
+            'data: {"choices":[{"delta":{"content":"</thi"}}]}',
+            'data: {"choices":[{"delta":{"content":"nk>Here is my answer"}}]}',
             "data: [DONE]",
         ],
         monkeypatch,
     )
-    assert deltas, deltas
-    first = deltas[0]["delta"]
-    assert first.startswith("<think>"), f"expected repair prefix, got: {first!r}"
+    assert all(not delta.get("thinking") for delta in deltas)
+    assert "".join(delta["delta"] for delta in deltas) == "Here is my answer"
 
 
 def test_thinking_field_emits_thinking_chunk(monkeypatch):

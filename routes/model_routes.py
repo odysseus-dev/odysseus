@@ -3434,8 +3434,17 @@ def setup_model_routes(model_discovery):
         if is_delegated_credential(request):
             require_chat_api_token_scope(request)
         from src.agent_tools import TOOL_TAGS
-        settings = _load_settings()
-        disabled = set(settings.get("disabled_tools", []))
+        from src.settings import get_setting, held_native_authority_enabled
+
+        if held_native_authority_enabled():
+            from src.agent_runtime.tool_policy_authority import ToolPolicyError
+
+            try:
+                disabled = set(get_setting("disabled_tools", []))
+            except ToolPolicyError:
+                raise HTTPException(503, "Authoritative tool policy is unavailable") from None
+        else:
+            disabled = set(_load_settings().get("disabled_tools", []))
         tools = []
         for tag in sorted(TOOL_TAGS):
             tools.append({"id": tag, "enabled": tag not in disabled})
@@ -3454,9 +3463,29 @@ def setup_model_routes(model_discovery):
             # Owner impersonation can carry an admin username, so check the
             # authenticated transport rather than request.state.current_user.
             raise HTTPException(403, "Change tool policy in Settings > Agent Tools, not from chat")
-        settings = _load_settings()
-        settings["disabled_tools"] = body.disabled
-        _save_settings(settings)
+        from src.settings import held_native_authority_enabled
+
+        if held_native_authority_enabled():
+            from src.agent_runtime.tool_policy_authority import (
+                _get_raw_connection,
+                project_tool_policy_to_settings,
+                set_disabled_tools_in_db,
+            )
+
+            try:
+                with SessionLocal() as db:
+                    raw = _get_raw_connection(db.connection())
+                    admin_user = getattr(request.state, "current_user", None) or "admin"
+                    set_disabled_tools_in_db(raw, body.disabled, disabled_by=str(admin_user))
+                    policy_engine = db.get_bind()
+                    db.commit()
+            except Exception:
+                raise HTTPException(503, "Authoritative tool policy is unavailable") from None
+            project_tool_policy_to_settings(policy_engine)
+        else:
+            settings = _load_settings()
+            settings["disabled_tools"] = body.disabled
+            _save_settings(settings)
         return {"ok": True, "disabled": body.disabled}
 
     router._should_refresh_endpoint = _should_refresh_endpoint

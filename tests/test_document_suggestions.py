@@ -116,7 +116,7 @@ def test_suggestion_action_resolution_lifecycle():
     script = r"""
       import {
         initSuggestions,
-        acceptSuggestion,
+        acceptSuggestion, handleDocSuggestions,
         dismissSuggestion,
         clearAllSuggestions,
         getActiveSuggestions,
@@ -151,10 +151,11 @@ def test_suggestion_action_resolution_lifecycle():
         getActiveDocId: () => 'doc-abc',
         getDocs: () => docMap,
         storage: mockStorage,
-        saveDocument: (opts) => {
-          savedCalls.push(opts);
-          docContent = mockTextarea.value;
-          docMap.get('doc-abc').content = docContent;
+        isOpen: () => true,
+        runSerializedWrite: (_, write) => write(),
+        saveReview: (id, current_content, review) => {
+          savedCalls.push(review);
+          return {id, current_content, version_count: 2, reviewed_revision: {...review, version: 2}};
         },
         syncHighlighting: () => {},
         updateLineNumbers: () => {},
@@ -165,12 +166,13 @@ def test_suggestion_action_resolution_lifecycle():
         { id: 's2', find: 'jumps over', replace: 'leaps above', reason: 'Vigor' },
         { id: 's3', find: 'lazy dog', replace: 'sleepy hound', reason: 'Variety' },
       ];
-      setActiveSuggestions(initialSuggestions);
+      await handleDocSuggestions({doc_id: 'doc-abc', suggestions: initialSuggestions,
+        reviewed_revision: {doc_id: 'doc-abc', session_id: 'chat', version: 1, digest: 'original'}});
       setSuggestionTotal(3);
       _saveSuggestionsToStorage('doc-abc');
 
       // 1. Accept suggestion s1
-      acceptSuggestion('s1');
+      await acceptSuggestion('s1');
       const textAfterAccept = mockTextarea.value;
       const countAfterAccept = getActiveSuggestions().length;
       const remainingIdsAfterAccept = getActiveSuggestions().map(s => s.id);
@@ -251,13 +253,15 @@ def test_single_suggestion_card_rendering_and_interaction():
           getActiveDocId: () => 'doc-single',
           getDocs: () => docMap,
           isOpen: () => true,
-          saveDocument: () => {},
+          runSerializedWrite: (_, write) => write(),
+          saveReview: (id, current_content, review) => ({id, current_content, version_count: 2,
+            reviewed_revision: {...review, version: 2}}),
           syncHighlighting: () => {},
         });
 
         // Feed single suggestion
         await mod.handleDocSuggestions({
-          doc_id: 'doc-single',
+          doc_id: 'doc-single', reviewed_revision: {doc_id: 'doc-single', session_id: 'chat', version: 1, digest: 'original'},
           suggestions: [
             { id: 'sugg-one', find: 'Initial draft', replace: 'Polished', reason: 'Better tone & clarity' }
           ]
@@ -284,6 +288,7 @@ def test_single_suggestion_card_rendering_and_interaction():
 
         // Click Accept button
         acceptBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
         const appliedLength = mod.getActiveSuggestions().length;
         const textAfterClick = ta.value;
 
@@ -346,13 +351,15 @@ def test_multiple_suggestions_card_navigation_and_batch_queueing():
           getActiveDocId: () => 'doc-multi',
           getDocs: () => docMap,
           isOpen: () => true,
-          saveDocument: () => {},
+          runSerializedWrite: (_, write) => write(),
+          saveReview: (id, current_content, review) => ({id, current_content, version_count: 2,
+            reviewed_revision: {...review, version: 2}}),
           syncHighlighting: () => {},
         });
 
         // 1. Initial batch of 3 suggestions
         await mod.handleDocSuggestions({
-          doc_id: 'doc-multi',
+          doc_id: 'doc-multi', reviewed_revision: {doc_id: 'doc-multi', session_id: 'chat', version: 1, digest: 'original'},
           suggestions: [
             { id: 's1', find: 'alpha', replace: 'ALPHA', reason: 'Capitalize alpha' },
             { id: 's2', find: 'bravo', replace: 'BRAVO', reason: 'Capitalize bravo' },
@@ -372,7 +379,7 @@ def test_multiple_suggestions_card_navigation_and_batch_queueing():
 
         // 3. Send follow-up batch while reviewing (includes duplicate ID 's1' and duplicate find 'alpha')
         await mod.handleDocSuggestions({
-          doc_id: 'doc-multi',
+          doc_id: 'doc-multi', reviewed_revision: {doc_id: 'doc-multi', session_id: 'chat', version: 1, digest: 'original'},
           suggestions: [
             { id: 's1', find: 'alpha', replace: 'ALPHA_DUP', reason: 'Should be ignored' },
             { id: 's4', find: 'delta', replace: 'DELTA', reason: 'Capitalize delta' },
@@ -386,6 +393,7 @@ def test_multiple_suggestions_card_navigation_and_batch_queueing():
         // 4. Click Accept All
         const acceptAllBtn = getCard().querySelector('.doc-suggestion-accept-all');
         acceptAllBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
 
         const finalText = ta.value;
         const finalActiveCount = mod.getActiveSuggestions().length;

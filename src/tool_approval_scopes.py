@@ -62,11 +62,24 @@ def sign_chat_session_grant(
     return hmac.new(key, payload.encode("utf-8"), sha256).hexdigest()
 
 
-# Message-metadata keys the server writes and a caller never should. Both are
-# read back as authority: ``tool_events`` carries the approval cards, and the
-# context marker is projected onto a turn once a grant is found.
+# Message-metadata keys the server writes and a caller never should. All are
+# read back as authority or as provenance:
+# * ``tool_events`` carries the approval cards and, per executed call, the
+#   recorded text and arm decision the primary engine replays;
+# * ``clean_v3_turn`` is the compact engine's replayed tool trace, whose tool
+#   messages carry the arm decision its live run recorded;
+# * integrity decisions, carried sources and background payloads are server provenance;
+# * the context marker is projected onto a turn once a grant is found.
+# A caller who could write them could turn a replayed untrusted result into one
+# that does not arm the tool gate, or fake a grant.
 _SERVER_OWNED_METADATA_KEYS = (
     "tool_events",
+    "clean_v3_turn",
+    "trusted",
+    "tool_gate_untrusted",
+    "replayed_gate_sources",
+    "gate_provenance",
+    "background_tool_result",
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
 )
 
@@ -74,14 +87,21 @@ _SERVER_OWNED_METADATA_KEYS = (
 def sanitize_client_message_metadata(metadata):
     """Drop server-owned keys from a caller-supplied message metadata blob.
 
-    Routes that persist a message on the caller's behalf accept this blob
-    verbatim, which lets a caller write the shape of a resolved approval into
-    its own transcript. The grant check verifies a signature, so this is not
-    the control that closes that path; it keeps the state out of the
-    transcript in the first place. Anything else in the blob is left alone.
+    Every route that persists a message on the caller's behalf must pass the
+    blob through here. Metadata is an object: anything else (a JSON string
+    that some readers would parse, a list, a number) is dropped rather than
+    stored, so it cannot be read back as one. The caller's object is never
+    modified.
+
+    The grant check verifies a signature, so this is not what closes the grant
+    path; it keeps the state out of the transcript in the first place. For the
+    recorded replay decisions there is no signature, so keeping callers from
+    writing them is the control, and this is the one place that does it.
     """
+    if metadata is None:
+        return None
     if not isinstance(metadata, dict):
-        return metadata
+        return None
     if not any(key in metadata for key in _SERVER_OWNED_METADATA_KEYS):
         return metadata
     return {

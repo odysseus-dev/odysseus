@@ -47,7 +47,8 @@ class FakeMoveConn:
     def uid(self, command, *args):
         self.calls.append(("uid", command, *args))
         if command == "FETCH":
-            return "OK", [b"1 (UID 123)"] if "123" in self.present_uids else []
+            row = b"1 (UID 123 FLAGS ())" if args[-1] == "(UID FLAGS)" else b"1 (UID 123)"
+            return "OK", [row] if "123" in self.present_uids else []
         if command == "MOVE":
             return "NO", []
         if command == "STORE" and args and args[0] == b"123":
@@ -118,7 +119,8 @@ class FakeNoOpBulkMoveConn(FakeMoveConn):
     def uid(self, command, *args):
         self.calls.append(("uid", command, *args))
         if command == "FETCH":
-            rows = [f"{i} (UID {uid})".encode() for i, uid in enumerate(sorted(self.present_uids), 1)]
+            flags = " FLAGS ()" if args[-1] == "(UID FLAGS)" else ""
+            rows = [f"{i} (UID {uid}{flags})".encode() for i, uid in enumerate(sorted(self.present_uids), 1)]
             return "OK", rows
         if command == "MOVE":
             return "OK", []  # Server lies: reports success but moves nothing.

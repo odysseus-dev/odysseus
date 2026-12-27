@@ -25,7 +25,7 @@ def test_tool_header_has_semantic_icons_for_live_and_saved_calls():
 def test_tool_icons_are_navigation_targets_and_calendar_has_one_icon_path():
     chat = (ROOT / "static/js/chat.js").read_text(encoding="utf-8")
     renderer = (ROOT / "static/js/chatRenderer.js").read_text(encoding="utf-8")
-    agent_loop = (ROOT / "src/agent_loop.py").read_text(encoding="utf-8")
+    agent_loop = (ROOT / "backend/agent/tool_results.py").read_text(encoding="utf-8")
 
     assert "export function getToolActionTarget" in renderer
     assert "export function renderToolIcon" in renderer

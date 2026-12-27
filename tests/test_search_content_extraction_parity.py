@@ -80,7 +80,7 @@ async def test_web_fetch_delivers_linked_content_to_model(monkeypatch):
 
 
 def test_simple_listing_is_rendered_with_links_without_reranking():
-    from src.clean_agent_preview import page_listing_response
+    from backend.agent.compact_responses import page_listing_response
     entries = [{'title': 'Low points first', 'url': 'https://example.org/a'},
                {'title': 'High points second', 'url': 'https://example.org/b'}]
     text = page_listing_response(entries, 'top hackernews stories')

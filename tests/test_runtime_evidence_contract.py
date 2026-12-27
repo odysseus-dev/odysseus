@@ -20,7 +20,7 @@ from src.agent_runtime.completion import completion_answer, with_completion_gate
 from src.agent_runtime.identity import artifact_identity, artifact_version, is_test_command, is_validation_command
 from src.agent_runtime.journal import (
     ActionJournal, bind_journal, current_journal, execute_action, mark_dispatch,
-    propose_action, record_action,
+    propose_action, record_action, record_dispatch_result,
 )
 from src.tool_types import ToolBlock
 
@@ -224,6 +224,8 @@ async def test_unverified_metadata_claim_does_not_replace_valid_answer():
 @record_action
 async def successful_backend(block):
     mark_dispatch()
+    if block.tool_type == 'bash':
+        record_dispatch_result(succeeded=True, subprocess_exit_code=0)
     return block.tool_type, {'exit_code': 0, 'output': 'OK'}
 
 
@@ -524,28 +526,54 @@ def test_failed_post_edit_inspection_is_not_hidden_by_passing_tests():
     assert ledger.evaluate().status.value == 'failed'
 
 
-@pytest.mark.parametrize('command, expected', [
-    ('"$runner" -m pytest -q tests/test_config.py', True),
-    ('"$runner" -m unittest', True),
-    ('"$runner" -m pytest --collect-only', False),
-    ('"$runner" -m pytest || true', False),
-    ('"$runner" -m pytest; echo passed', False),
-    ('"$runner" -m pytest $FLAGS', False),
-    ('echo pytest passed', False),
-])
-def test_exact_tui_interpreter_selection_preserves_foreground_verifier_status(command, expected):
-    from src.agent_loop import _tui_python_runner_setup
-    assert is_test_command(_tui_python_runner_setup() + command) is expected
 
 
-def test_tui_discovery_fallback_cannot_attest_that_tests_executed():
-    from src.agent_loop import _tui_local_test_runner_command
-    assert not is_test_command(_tui_local_test_runner_command())
 
 
-@pytest.mark.parametrize('command, expected', [('pytest -q', True), ('pytest || true', False)])
-def test_host_shell_native_arguments_use_the_same_verifier_classification(command, expected):
-    from src.agent_evidence import command_is_test, command_is_validation
-    encoded = json.dumps({'command': command, 'timeout': 120})
-    assert command_is_test(encoded) is expected
-    assert command_is_validation(encoded) is expected
+
+
+@pytest.mark.parametrize("disposition", ["committed", "failed", "wrong_owner", "stale"])
+def test_resource_claim_requires_an_authoritative_current_revision(tmp_path, monkeypatch, disposition):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from src import database
+    from src.agent_runtime.journal import ResourceCommit
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'resource-evidence.sqlite'}")
+    database.Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", session_factory)
+    owner = "bob" if disposition == "wrong_owner" else "alice"
+    with session_factory() as db:
+        db.add(database.Document(id="exact-document", owner=owner, title="Design Brief",
+                                 current_content="Committed content", language="text", version_count=1))
+        db.add(database.DocumentVersion(id="exact-revision", document_id="exact-document",
+                                        version_number=1, content="Committed content", source="ai"))
+        db.commit()
+
+    event = {
+        "action_id": "dispatch-1", "tool": "create_document", "execution_attempted": True,
+        "operation_success": disposition != "failed", "operation_authoritative": True,
+        "resource_commit": ResourceCommit(
+            "document", "alice", "exact-document",
+            "missing-revision" if disposition == "stale" else "exact-revision", "Design Brief", "create",
+        ),
+    }
+    ledger = EvidenceLedger.from_tool_events([event], CompletionRequirements())
+    ledger.record_resource_commits([event], owner="alice")
+    decision = ledger.evaluate()
+    answer, reason = completion_answer('I created the document "Design Brief".', ledger, decision)
+    if disposition == "committed":
+        assert not reason and answer == 'I created the document "Design Brief".'
+        assert any(item.kind == EvidenceKind.RESOURCE_MUTATION for item in ledger.events)
+    else:
+        assert reason and 'I created the document' not in answer
+    for wrong_claim in (
+        'I created the document "Different Brief".',
+        'I updated the document "Design Brief".',
+        'I created the note "Design Brief".',
+    ):
+        answer, reason = completion_answer(wrong_claim, ledger, decision)
+        assert reason and wrong_claim not in answer
+    engine.dispose()

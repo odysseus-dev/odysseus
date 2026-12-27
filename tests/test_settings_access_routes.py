@@ -140,7 +140,9 @@ def test_get_settings_authorization_and_explicit_schema_matrix(monkeypatch):
     assert r_admin.status_code == 200
     body_admin = r_admin.json()
     assert body_admin["smtp_host"] == "mail.internal.corp"
-    assert "tool_approval_gate_env_disabled" in body_admin
+    # The admin-only approval gate field. Harness V2 retired the environment switch,
+    # so the field reports the retirement (tests/test_retired_settings_interfaces.py).
+    assert "tool_approval_gate_env_retired" in body_admin
 
     # 5. AUTH_ENABLED=false -> full settings without cookie
     client.cookies.clear()

@@ -49,7 +49,8 @@ async def _agent_disabled_tools(monkeypatch, *, form=None):
         yield "data: [DONE]\n\n"
 
     monkeypatch.setattr(chat_routes, "build_effective_tool_policy", capture_policy)
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", capture_agent_stream)
+    # The route runs the canonical agent runtime through its application adapter.
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent_stream)
     request = _RouteRequest("agent")
     request._form.update({"message": NOTES_PROMPT, "compare_mode": "false", **(form or {})})
     response = await endpoint(request)
@@ -83,13 +84,20 @@ async def test_malformed_disabled_tools_change_nothing(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_withheld_family_is_not_required(monkeypatch):
-    """The notes prompt routes to the notes family. With manage_notes withheld that family is
-    dropped from the turn, so the run is answered instead of refused as unavailable."""
+    """A tool the request withholds is dropped from the turn, so the run is answered
+    instead of refused as unavailable.
+
+    dev checks this through its capability families (notes and tasks). The Harness V2
+    canonical route offers the authorized catalog without families, which dev's family
+    routing still serves only on spec surfaces, so the same guarantee is checked on the
+    offered tools: manage_notes leaves the turn, nothing else does, and it is never
+    required or reported unavailable.
+    """
     await _agent_disabled_tools(monkeypatch)
     baseline = _agent_disabled_tools.contract
-    assert baseline is not None and {"notes", "tasks"} <= set(baseline["capabilities"])
+    assert baseline is not None and "manage_notes" in baseline["offered"]
 
     await _agent_disabled_tools(monkeypatch, form={"disabled_tools": json.dumps(["manage_notes"])})
     contract = _agent_disabled_tools.contract
-    assert "notes" not in contract["capabilities"] and "tasks" in contract["capabilities"]
+    assert set(contract["offered"]) == set(baseline["offered"]) - {"manage_notes"}
     assert "manage_notes" not in contract["required"] and "manage_notes" not in contract["unavailable"]

@@ -45,6 +45,7 @@ PREFIX = "ODYSSEUS_"
 # Source roots walked for reads. Order is irrelevant; results are sorted.
 SOURCE_ROOTS = (
     "app.py",
+    "backend",
     "launcher.py",
     "setup.py",
     "companion",
@@ -448,11 +449,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Reasoning effort for DeepSeek. Only `high` and `max` are accepted; any "
         "other value falls back to the default.",
     ),
-    "ODYSSEUS_QWEN_ROUTE_THINKING": (
-        "Model routing and providers", USER,
-        "Thinking policy for the Qwen routing step. An unrecognized value falls back "
-        "to `auto`.",
-    ),
     "ODYSSEUS_COPILOT_CLIENT_ID": (
         "Model routing and providers", USER,
         "GitHub OAuth client id for the Copilot device flow. The default is the "
@@ -490,7 +486,15 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Agent loop and tool execution", USER,
         "Security-relevant. On by default: after external content enters a run, "
         "tools that execute code, mutate state or cause external side effects need "
-        "a separate approval. Set to 0 to opt out.",
+        "a separate approval. Retired as an opt-out: 0 no longer disables the gate "
+        "and only logs a warning. Use a chat's Auto or YOLO policy.",
+    ),
+    "ODYSSEUS_TOOL_HISTORY_REPLAY": (
+        "Agent loop and tool execution", USER,
+        "On by default: later turns show the model the tool calls and results of "
+        "earlier turns instead of prose alone. Set to 0 to send the prose-only "
+        "history again. Tool events are still recorded and approvals are "
+        "unaffected.",
     ),
     "ODYSSEUS_LOCAL_MCP_READ_TOOLS": (
         "Agent loop and tool execution", USER,
@@ -554,16 +558,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_MAX_VISUAL_EVIDENCE_FRAMES": (
         "Agent loop and tool execution", USER,
         "How many video frames one tool result may contribute. Clamped to 1-8.",
-    ),
-    "ODYSSEUS_CAPTURE_MODEL_REQUESTS": (
-        "Agent loop and tool execution", INTERNAL,
-        "Truthy writes model-request snapshots for local debugging. The marker file "
-        "`/tmp/odysseus_capture_model_requests` enables the same thing.",
-    ),
-    "ODYSSEUS_EXPOSE_RAW_BROWSER_MCP": (
-        "Agent loop and tool execution", INTERNAL,
-        "Truthy stops hiding the raw Playwright MCP tools from agent prompts when "
-        "the private-browser tool is available.",
     ),
     "ODYSSEUS_TOOL_CONTRACT_ROOT": (
         "Agent loop and tool execution", INTERNAL,
@@ -844,54 +838,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "On by default. Keeps synthetic personal-assistant fixtures out of workspace "
         "mode; set 0, false, no or off to let them through.",
     ),
-    "ODYSSEUS_AJAX_TEST_URL": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Chat-completions URL of a live Ajax endpoint. Unset skips the opt-in live "
-        "Ajax email tests.",
-    ),
-    "ODYSSEUS_EDITOR_TEST_ENDPOINT": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Chat-completions URL the opt-in editor-writing and organizer smoke tools "
-        "drive. Both tools require it.",
-    ),
-    "ODYSSEUS_EDITOR_ACTIONS": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Comma-separated writing actions the editor-writing smoke tool runs. Unset "
-        "runs every action plus edit and update.",
-    ),
-    "ODYSSEUS_EDITOR_MAX_TOKENS": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Completion token limit for each editor-writing smoke request.",
-    ),
-    "ODYSSEUS_EDITOR_RICH_FIXTURE": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Set to 1 to run the editor-writing smoke tool against a rich-text document "
-        "fixture instead of Markdown.",
-    ),
-    "ODYSSEUS_EDITOR_TRACE": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Any non-empty value prints every stream event after each editor-writing "
-        "smoke action.",
-    ),
-    "ODYSSEUS_ORGANIZER_TRACE": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Any non-empty value prints each provider request the organizer smoke tool "
-        "sends.",
-    ),
-    "ODYSSEUS_ORGANIZER_AUTO_CHOICE": (
-        "Testing, capture and development tooling", INTERNAL,
-        "With organizer tracing on, any non-empty value replaces forced tool choice "
-        "with auto on traced requests.",
-    ),
-    "ODYSSEUS_ORGANIZER_TRACE_MESSAGES": (
-        "Testing, capture and development tooling", INTERNAL,
-        "With organizer tracing on, any non-empty value also prints the request "
-        "messages.",
-    ),
-    "ODYSSEUS_ORGANIZER_CASES": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Comma-separated organizer smoke case names to run. Unset runs every case.",
-    ),
     "ODYSSEUS_RUNTIME_REVISION": (
         "Testing, capture and development tooling", INTERNAL,
         "Revision string stamped into each captured SFT trace record, so a trace can "
@@ -989,7 +935,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_SPEC_THINK_QUESTION": ("Agent loop and tool execution", INTERNAL, "Thinking classifier question format: binary or kind5."),
     "ODYSSEUS_SPEC_THINK_ROUTER": ("Agent loop and tool execution", INTERNAL, "Enable router thinking decisions for explicitly configured Spec models."),
     "ODYSSEUS_SPEC_TOOL_FORMAT": ("Agent loop and tool execution", INTERNAL, "Use names for compact router tool signatures, otherwise include descriptions."),
-    "ODYSSEUS_SPEC_TRIM_PROMPT": ("Agent loop and tool execution", INTERNAL, "Enable prompt trimming for the selected Spec tool menu."),
     "ODYSSEUS_VISION_MAX_SIDE": ("Upload and media limits", USER, "Maximum pixel side for image attachments sent directly to a vision model."),
     "ODYSSEUS_VISION_MODELS": ("Model routing and providers", USER, "Comma-separated model-name fragments that explicitly support inline images."),
     "ODYSSEUS_VISION_PROBE": ("Model routing and providers", USER, "Allow a cached vision-capability probe against local model endpoints."),
@@ -1007,6 +952,22 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Agent loop and tool execution", INTERNAL,
         "Minimum confidence probability a spec-router direct-answer decision must "
         "reach before the no-tools path is taken.",
+    ),
+    "ODYSSEUS_CANONICAL_ENGINE_CANDIDATE": (
+        "Agent loop and tool execution", INTERNAL,
+        "Permit explicit canonical execution enrollment and satisfy the activation preflight for Harness V2 startup ownership.",
+    ),
+    "ODYSSEUS_HV2_ACTIVATE": (
+        "Agent loop and tool execution", USER,
+        "Activate the Harness V2 startup-owned SQLite persistence domain.",
+    ),
+    "ODYSSEUS_HV2_NATIVE_HTTP": (
+        "Agent loop and tool execution", INTERNAL,
+        "Enable experimental held-native HTTP serving when Harness V2 startup ownership is active.",
+    ),
+    "ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED": (
+        "Agent loop and tool execution", INTERNAL,
+        "Enable the SQLite held-native tool policy authority required by Harness V2 startup ownership.",
     ),
     "ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT": (
         "Deployment and first run", INTERNAL,

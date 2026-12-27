@@ -65,6 +65,9 @@ def test_safe_httpx_request_does_not_follow_redirect_to_metadata(local_http_serv
     [
         "http://169.254.169.254/latest/meta-data/",
         "http://100.100.100.200/latest/meta-data/",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "http://[FD00:0EC2:0000:0000:0000:0000:0000:0254]/latest/meta-data/",
+        "https://[fd00:ec2::254]:443/latest/api/token",
         "http://[::ffff:169.254.169.254]/",
         "http://[64:ff9b::169.254.169.254]/",
         "http://[fe80::1]/",
@@ -88,6 +91,28 @@ def test_safe_outbound_backend_blocks_dns_rebinding_to_metadata(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     with pytest.raises(OutboundAddressBlocked):
         backend.connect_tcp("rebind.example", 80, timeout=1.0)
+
+
+def test_safe_outbound_backend_blocks_dns_rebinding_to_ipv6_imds(monkeypatch):
+    import ipaddress
+    from src import caldav_sync, chat_helpers
+
+    backend = SafeOutboundBackend(block_private=False)
+
+    def fake_getaddrinfo(host, port, family=0, type=0):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fd00:ec2::254", port, 0, 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    with pytest.raises(OutboundAddressBlocked):
+        backend.connect_tcp("rebind6.example", 80, timeout=1.0)
+
+    assert chat_helpers._is_ip_safe_local(ipaddress.ip_address("fd00:ec2::254")) is False
+    assert chat_helpers._is_ip_safe_local(ipaddress.ip_address("fd12:3456::1")) is True
+    assert chat_helpers._is_safe_local_host("[fd00:ec2::254]") is False
+
+    monkeypatch.setenv("ODYSSEUS_ALLOW_PRIVATE_CALDAV", "1")
+    with pytest.raises(ValueError, match="not allowed"):
+        caldav_sync._validate_caldav_address(ipaddress.ip_address("fd00:ec2::254"))
 
 
 @pytest.mark.parametrize(

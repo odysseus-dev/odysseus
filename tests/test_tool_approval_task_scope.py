@@ -2,9 +2,7 @@
 
 import asyncio
 import json
-import re
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -144,7 +142,8 @@ def test_allow_for_chat_session_applies_to_later_turns_in_only_that_chat():
     assert messages[-1]["metadata"][CHAT_SESSION_APPROVAL_CONTEXT_MARKER] is True
     assert history[-1].metadata is None
 
-    future_turn = ToolRunSecurityContext(external_untrusted_context_seen=True)
+    future_turn = ToolRunSecurityContext(external_untrusted_context_seen=True,
+                                         approval_gate_bypassed=session.has_chat_session_approval())
     future_turn.observe_messages(messages)
     assert future_turn.approval_gate_bypassed is True
     assert future_turn.decision_for("bash").allowed is True
@@ -232,7 +231,8 @@ def test_private_continuation_state_is_canonical_bounded_and_digest_bound():
     ) is False
 
 
-def test_consumed_card_resolution_updates_memory_and_persisted_metadata(monkeypatch):
+@pytest.mark.parametrize('exact_only', [False, True])
+def test_consumed_card_resolution_updates_memory_and_persisted_metadata(monkeypatch, exact_only):
     from routes import chat_routes
 
     ask_user = {
@@ -291,10 +291,14 @@ def test_consumed_card_resolution_updates_memory_and_persisted_metadata(monkeypa
         sess,
         "approval-1",
         "approve",
+        exact_only=exact_only,
     ) is True
-    assert ask_user["resolved"] == "approve"
+    expected = 'approve_task' if exact_only else 'approve'
+    assert ask_user['resolved'] == expected
+    if exact_only:
+        assert '_server_grant' not in ask_user
     persisted = json.loads(db_message.meta_data)
-    assert persisted["tool_events"][0]["ask_user"]["resolved"] == "approve"
+    assert persisted["tool_events"][0]["ask_user"]["resolved"] == expected
     assert "_db_id" not in persisted
     assert db.committed is True
     assert db.rolled_back is False
@@ -312,59 +316,3 @@ def test_deny_resolution_stream_is_control_only():
     event = json.loads(chunks[0][len("data: "):])
     assert event == {"type": "tool_approval_resolved", "decision": "deny"}
     assert "Denied the" not in "".join(chunks)
-
-
-def test_route_context_agent_frontend_and_cache_bust_wire_the_contract():
-    root = Path(__file__).resolve().parents[1]
-    route = (root / "routes/chat_routes.py").read_text(encoding="utf-8")
-    helpers = (root / "routes/chat_helpers.py").read_text(encoding="utf-8")
-    agent = (root / "src/agent_loop.py").read_text(encoding="utf-8")
-    frontend = (root / "static/js/chat.js").read_text(encoding="utf-8")
-    renderer = (root / "static/js/chatRenderer.js").read_text(encoding="utf-8")
-    app = (root / "static/app.js").read_text(encoding="utf-8")
-    index = (root / "static/index.html").read_text(encoding="utf-8")
-    approvals = (root / "src/tool_approvals.py").read_text(encoding="utf-8")
-    capabilities = (root / "src/tool_capabilities.py").read_text(encoding="utf-8")
-    models = (root / "core/models.py").read_text(encoding="utf-8")
-
-    assert 'decision not in {"approve", "approve_task", "deny"}' in route
-    assert "set(pending_tool_approval.selected_tools)" in route
-    assert "pending_tool_approval.continuation_query" in route
-    assert "persist_user_message=not tool_approval_continuation" in route
-    assert "_mark_tool_approval_resolved(" in route
-    assert "_tool_approval_resolution_stream(decision)" in route
-    assert "Approved the exact" not in route
-    assert "Denied the" not in route
-    assert "continuation_context_message: str | None = None" in helpers
-    assert "persist_user_message: bool = True" in helpers
-    assert "_without_latest_matching_user_message(" not in helpers
-    assert "selected_tools=approval_selected_tools" in agent
-    assert "continuation_query=_retrieval_query or _last_user" in agent
-    assert "approval_gate_bypassed=_tool_approval_gate_bypassed(" in agent
-    assert "['approve', 'approve_task', 'deny']" in frontend
-    assert "input.value = label" not in frontend
-    assert "const msg = approvalForSend ? '' : el('message').value;" in frontend
-    assert "const skipBubble = _hideUserBubble || !!approvalForSend;" in frontend
-    assert "fd.append('message', approvalForSend ? '' : _finalMsgWithInject);" in frontend
-    assert "json.type === 'tool_approval_resolved'" in frontend
-    assert "if (aq.resolved) return null;" in renderer
-    assert "ev.ask_user && !ev.ask_user.resolved" in renderer
-    assert '"label": "Allow once"' not in approvals
-    assert '"label": "Allow for this task"' in approvals
-    assert '"label": "Allow for this chat session"' in approvals
-    assert "scope_for_decision(normalized_decision)" in approvals
-    assert "CHAT_SESSION_APPROVAL_CONTEXT_MARKER" in capabilities
-    assert "CHAT_SESSION_APPROVAL_CONTEXT_MARKER" in models
-
-    def version(source: str, module: str) -> str:
-        match = re.search(rf"(?:\./js/|\./|/static/js/){module}\.js\?v=([^'\"<]+)", source)
-        assert match, f"missing versioned {module}.js reference"
-        return match.group(1)
-
-    chat_version = version(app, "chat")
-    renderer_version = version(app, "chatRenderer")
-    stream_version = version(frontend, "chatStream")
-    assert version(index, "chat") == chat_version
-    assert version(frontend, "chatRenderer") == renderer_version
-    assert version(index, "chatRenderer") == renderer_version
-    assert version(index, "chatStream") == stream_version

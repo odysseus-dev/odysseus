@@ -4,14 +4,15 @@ import time
 
 import pytest
 
+from backend.agent import compact_responses, compact_tool_guards
 from routes import calendar_routes, chat_helpers as route_chat_helpers, chat_routes
 from services.memory import skill_format
 from src import (
     agent_evidence,
     browser_observation,
     chat_helpers,
-    clean_agent_preview,
     tool_parsing,
+    tool_result_summaries,
     tool_routing_experiment,
     turn_contract,
 )
@@ -95,11 +96,21 @@ def test_turn_contract_matchers_are_linear():
     )
 
 
-def test_clean_agent_preview_and_browser_observation_are_linear():
+def test_retained_compact_helpers_and_browser_observation_are_linear():
+    # Harness V2 retired src.clean_agent_preview. These are the helpers it
+    # kept from that module, with the same SEC remediations.
     _assert_fast(
-        clean_agent_preview.is_google_sorry_url,
-        "https://" + "a." * 20_000 + "example/sorry/",
+        compact_responses.tasks_terminal_response,
+        "1. " + "a (b) \u2014 " * 8_000 + "x",
     )
+    _assert_fast(compact_responses.note_search_result_empty, "no " + " " * 40_000 + "notes found x")
+    assert compact_responses.note_search_result_empty("  No notes   found. ") is True
+    assert compact_responses.note_search_result_empty("No notes found here") is False
+    guard = dict(canonical=lambda name: name, existing_message_tools=frozenset({"read_email"}),
+                 successful_email_identifiers=lambda history: {"uid": set(), "message_id": set()})
+    _assert_fast(compact_tool_guards.email_identifier_error, "read_email", {"uid": "<" * 40_000}, **guard)
+    assert "placeholders" in compact_tool_guards.email_identifier_error("read_email", {"uid": "<uid>"}, **guard)
+    assert "placeholders" not in compact_tool_guards.email_identifier_error("read_email", {"uid": "<a>b>"}, **guard)
     _assert_fast(
         browser_observation.compact_browser_observation,
         {"snapshot": "\t" * 40_000 + "generic"},
@@ -116,7 +127,7 @@ def test_clean_agent_preview_and_browser_observation_are_linear():
 
 
 def test_tool_routing_turn_contract_and_agent_loop_leaf_parsers_are_linear():
-    from src import agent_loop, tool_routing_experiment, turn_contract
+    from src import tool_routing_experiment, turn_contract
 
     _assert_fast(tool_routing_experiment.WEB_REFERENCE.search, "0" * 40_000 + "!")
     assert tool_routing_experiment.WEB_REFERENCE.search("visit example.com/docs") is not None
@@ -127,28 +138,10 @@ def test_tool_routing_turn_contract_and_agent_loop_leaf_parsers_are_linear():
     assert turn_contract._clause_capabilities("Please solve this task efficiently before the timeout (30s)") == set()
 
     _assert_fast(
-        agent_loop._memory_list_summary_from_tool_output,
+        tool_result_summaries._memory_list_summary_from_tool_output,
         "Memory: 0 saved entrie (" * 3_000,
     )
-    _assert_fast(
-        agent_loop._looks_like_web_preamble_only_response,
-        "Let me check." + "\t" * 550 + "x",
-    )
-    # Single-newline sentence boundary inside a preamble block must match original semantics
-    assert agent_loop._looks_like_web_preamble_only_response("Let me check.\nLet me search that.") is True
-    assert agent_loop._looks_like_web_preamble_only_response("Let me check. Let me search that.") is True
-    assert agent_loop._looks_like_web_preamble_only_response("Let me check.\r\nI will verify now.") is True
     assert route_chat_helpers.clean_repeated_assistant_content("ls.\n\n</think>\n\nHere is the answer.") == "Here is the answer."
     _assert_fast(route_chat_helpers.clean_repeated_assistant_content, "a" + "\n" * 40_000 + "ok")
-    _assert_fast(
-        agent_loop._recent_odysseus_note_title,
-        [
-            {"role": "user", "content": "create a note titled shopping " + "\t" * 40_000 + "x"},
-            {"role": "user", "content": "latest turn"},
-        ],
-    )
-    _assert_fast(
-        agent_loop._direct_source_media_extraction_requested,
-        "save frame " + "0" * 40_000,
-        artifact_paths=("clip.mp4",),
-    )
+    # The legacy loop's preamble, note-title and media-extraction leaf parsers
+    # were retired with that loop; no copy remains in the merged tree.

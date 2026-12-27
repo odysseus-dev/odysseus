@@ -44,6 +44,7 @@ Fail-closed rules, shared by every consumer
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import select
@@ -397,7 +398,15 @@ def open_pidfd(pid: Optional[int]) -> Optional[int]:
 
 
 def pidfd_exited(fd: int) -> bool:
-    return bool(select.select([fd], [], [], 0)[0])
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    events = poller.poll(0)
+    if not events:
+        return False
+    _, readiness = events[0]
+    if readiness & select.POLLNVAL:
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+    return bool(readiness & (select.POLLIN | select.POLLHUP))
 
 
 def pidfd_signal(fd: int, sig: int) -> bool:

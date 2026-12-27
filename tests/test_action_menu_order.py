@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 
 from tests.helpers.stylesheets import app_css
-from tests.helpers.js_modules import email_library_source
+from tests.helpers.js_modules import document_library_source, email_library_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_shared_action_menu_order_is_used_by_item_menus() -> None:
     expected_imports = {
-        "static/js/documentLibrary.js": "orderActionMenuItems",
         "static/js/tasks.js": "orderActionMenuItems",
         "static/js/sessions.js": "orderActionMenuItems",
         "static/js/research/panel.js": "orderActionMenuItems",
@@ -20,11 +19,11 @@ def test_shared_action_menu_order_is_used_by_item_menus() -> None:
         source = (ROOT / relative_path).read_text(encoding="utf-8")
         assert "actionMenuOrder.js" in source
         assert helper in source
-    # The email library is a package, so the import and the call can sit in
-    # different modules of it.
-    email = email_library_source()
-    assert "actionMenuOrder.js" in email
-    assert "orderActionMenuItems" in email
+    # Email library and Document library are modular packages, so the import
+    # and the call live inside their extracted modules.
+    for pkg_source in (email_library_source(), document_library_source()):
+        assert "actionMenuOrder.js" in pkg_source
+        assert "orderActionMenuItems" in pkg_source
 
 
 def test_common_action_order_matches_product_convention() -> None:
@@ -68,7 +67,6 @@ def test_dropdown_select_actions_use_the_canonical_icon() -> None:
     source = (ROOT / "static/js/actionMenuOrder.js").read_text(encoding="utf-8")
     assert "export const SELECT_MENU_ICON" in source
     for relative_path in (
-        "static/js/documentLibrary.js",
         "static/js/memory.js",
         "static/js/sessions.js",
         "static/js/skills.js",
@@ -78,6 +76,7 @@ def test_dropdown_select_actions_use_the_canonical_icon() -> None:
         module = (ROOT / relative_path).read_text(encoding="utf-8")
         assert "SELECT_MENU_ICON" in module
     assert "SELECT_MENU_ICON" in email_library_source()
+    assert "SELECT_MENU_ICON" in document_library_source()
 
 
 def test_email_filter_menu_has_context_title() -> None:
@@ -103,7 +102,11 @@ def test_email_search_options_menu_has_context_title() -> None:
 
 def test_email_date_headers_mark_unexpected_timeline_gaps() -> None:
     source = email_library_source()
-    assert "function _emailTimelineGapThreshold(items)" in source
+    date_sections = (
+        ROOT / "static/js/emailLibrary/domain/messageList/dateSections.js"
+    ).read_text(encoding="utf-8")
+    assert "export function _emailTimelineGapThreshold(items)" in date_sections
+    assert "const timelineGapThreshold = _emailTimelineGapThreshold(filtered);" in source
     assert "email-date-gap-break" in source
     assert "gapDays > 90 && gapDays > timelineGapThreshold" in source
 
@@ -304,8 +307,8 @@ def test_auto_unsubscribe_all_is_visibly_taller_than_toolbar_buttons() -> None:
 
 
 def test_email_mutation_tool_events_include_exact_arguments() -> None:
-    source = (ROOT / "src/agent_loop.py").read_text(encoding="utf-8")
-    start = source.index("# Emit tool_output (include ui_event data if present)")
+    source = (ROOT / "backend/agent/tool_results.py").read_text(encoding="utf-8")
+    start = source.index("# Keep exact arguments on email mutation events.")
     end = source.index("if tool_call_id:", start)
     event = source[start:end]
     assert '"mcp__email__bulk_email"' in event
@@ -379,7 +382,6 @@ def test_email_settings_sections_use_static_headers() -> None:
 def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> None:
     backend = (ROOT / "routes" / "email" / "email_routes.py").read_text()
     schema = (ROOT / "src" / "tool_schemas.py").read_text()
-    agent = (ROOT / "src" / "agent_loop.py").read_text()
     scan_start = backend.index('@router.get("/unsubscribe/scan")')
     scan_end = backend.index('@router.post("/unsubscribe/execute")', scan_start)
     scan_route = backend[scan_start:scan_end]
@@ -387,7 +389,6 @@ def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> N
     assert 'max_scan = max(limit, min(requested_max_scan or 500, 500))' in backend
     assert 'for start in range(0, len(uids), 100)' in backend
     assert 'capped at 500' in schema
-    assert '"max_scan": 500' in agent[agent.index('def _parse_qwen_explicit_unsubscribe_scan_request'):agent.index('def _parse_qwen_explicit_unsubscribe_email_request')]
     mcp = (ROOT / "mcp_servers" / "email_server.py").read_text()
     mcp_scan = mcp[mcp.index('def _scan_unsubscribe_candidates'):mcp.index('def _unsubscribe_email')]
     assert 'max_scan=500' in mcp_scan
@@ -398,7 +399,7 @@ def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> N
 
 def test_item_menus_share_the_standard_dropdown_classes() -> None:
     expected = {
-        "static/js/documentLibrary.js": "dropdown session-dropdown-menu doclib-card-dropdown",
+        "static/js/document/ui/library/documentsView.js": "dropdown session-dropdown-menu doclib-card-dropdown",
         "static/js/memory.js": "dropdown session-dropdown-menu memory-item-dropdown",
         "static/js/tasks.js": "dropdown session-dropdown-menu task-dropdown",
         "static/js/skills.js": "dropdown session-dropdown-menu skill-kebab-menu",

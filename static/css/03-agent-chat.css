@@ -1553,6 +1553,8 @@ body.fullwidth-chat .chat-history {
   color: var(--red);
   opacity: 1;
 }
+.agent-thread-node.approval .agent-thread-icon { color: var(--fg); }
+.agent-thread-node.approval .agent-thread-dot { background: var(--fg); }
 .agent-thread-node.error .agent-thread-icon {
   color: var(--color-error);
 }

@@ -43,7 +43,7 @@ def document_chat(tmp_path, monkeypatch):
         yield 'data: [DONE]\n\n'
 
     monkeypatch.setattr(chat_routes, "build_chat_context", context)
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", model)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", model)
     monkeypatch.setattr(chat_routes, "save_assistant_response", lambda *a, **kw: None)
     monkeypatch.setattr(chat_routes, "run_post_response_tasks", lambda *a, **kw: None)
     monkeypatch.setattr(document_tools, "_active_document_id", None)
