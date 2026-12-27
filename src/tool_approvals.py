@@ -123,6 +123,7 @@ def _binding_payload(
     selected_tools: Any,
     continuation_query: Any,
     external_origin_seen: bool = True,
+    external_sources: Any = (),
     effects: tuple[str, ...],
     result_integrity: str,
     request_authority: RequestAuthority | None = None,
@@ -152,6 +153,9 @@ def _binding_payload(
         # Whether that taint came from outside the bound workspace. Only a
         # workspace-origin taint can be lifted by the chat's Auto policy.
         "external_origin_seen": bool(external_untrusted_context_seen) and bool(external_origin_seen),
+        # A card without names counts as outside text.
+        "external_sources": (list(external_sources or ("prior tool results",))
+                             if external_untrusted_context_seen else []),
         "selected_tools": list(
             _normalized_selected_tools(selected_tools, required_tool=tool_name)
         ),
@@ -237,6 +241,8 @@ class PendingToolApproval:
     mailbox_message: "MailboxMessage | None" = None
     # Unknown origin is external: only a recorded workspace origin is liftable.
     external_origin_seen: bool = True
+    # Names of the untrusted text that the run had seen when it asked.
+    external_sources: tuple[str, ...] = ()
     # In-process presentation and evidence carried by this exact card.
     # This field does not contribute to any approval match or grant.
     continuation: Any = field(default=None, repr=False, compare=False)
@@ -403,6 +409,7 @@ class ExactToolApproval:
                 self.pending.external_untrusted_context_seen
             ),
             external_origin_seen=self.pending.external_origin_seen,
+            external_sources=self.pending.external_sources,
             selected_tools=self.pending.selected_tools,
             continuation_query=self.pending.continuation_query,
             effects=effects,
@@ -503,6 +510,7 @@ class ToolApprovalStore:
         external_untrusted_context_seen: bool,
         capabilities: ToolCapabilities,
         external_origin_seen: bool = True,
+        external_sources: Any = (),
         request_text: Any = "",
         request_authority: RequestAuthority | None = None,
         client_runtime_context: dict | None = None,
@@ -622,6 +630,7 @@ class ToolApprovalStore:
             document_digest=document_digest,
             external_untrusted_context_seen=external_untrusted_context_seen,
             external_origin_seen=external_origin_seen,
+            external_sources=external_sources,
             selected_tools=selected_tools,
             continuation_query=continuation_query,
             effects=effects,
@@ -651,6 +660,7 @@ class ToolApprovalStore:
                 "external_untrusted_context_seen"
             ],
             external_origin_seen=payload["external_origin_seen"],
+            external_sources=tuple(payload["external_sources"]),
             effects=effects,
             result_integrity=result_integrity,
             digest=_canonical_digest(payload),
@@ -783,33 +793,36 @@ class ToolApprovalStore:
     def retire_for_session_with_origin(self, *, owner: Any, session_id: Any) -> tuple[bool, bool]:
         """``retire_for_session``, also returning whether the carried taint
         came from outside the bound workspace (unknown counts as outside)."""
+        return self.retire_for_session_with_sources(owner=owner, session_id=session_id)[:2]
+
+    def retire_for_session_with_sources(
+        self, *, owner: Any, session_id: Any,
+    ) -> tuple[bool, bool, tuple[str, ...]]:
+        """``retire_for_session_with_origin``, also returning the names of the
+        untrusted text that the run behind the card had seen."""
         now = time.time()
         normalized_owner = _normalized_owner(owner)
         normalized_session = str(session_id or "")
         if not normalized_session:
-            return False, False
+            return False, False, ()
         with self._lock:
             self._purge_expired_locked(now)
-            retired_ids = [
-                approval_id
-                for approval_id, pending in self._pending.items()
+            retired = [
+                pending
+                for pending in self._pending.values()
                 if (
                     pending.owner == normalized_owner
                     and pending.session_id == normalized_session
                 )
             ]
-            carried_taint = any(
-                self._pending[approval_id].external_untrusted_context_seen
-                for approval_id in retired_ids
-            )
-            carried_external_origin = any(
-                self._pending[approval_id].external_untrusted_context_seen
-                and self._pending[approval_id].external_origin_seen
-                for approval_id in retired_ids
-            )
-            for approval_id in retired_ids:
-                self._pending.pop(approval_id, None)
-        return carried_taint, carried_external_origin
+            for pending in retired:
+                self._pending.pop(pending.approval_id, None)
+        tainted = [pending for pending in retired if pending.external_untrusted_context_seen]
+        return (
+            bool(tainted),
+            any(pending.external_origin_seen for pending in tainted),
+            tuple(source for pending in tainted for source in pending.external_sources),
+        )
 
 
 tool_approval_store = ToolApprovalStore()

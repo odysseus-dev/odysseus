@@ -921,6 +921,7 @@ async def stream_execution(options, profile):
             external_untrusted_context_seen=bool(options.get('external_untrusted_context_seen')),
             external_origin_seen=(options['external_origin_seen']
                                   if type(options.get('external_origin_seen')) is bool else None),
+            inherited_sources=tuple(options.get('inherited_sources') or ()),
             own_data_read=bool(options.get('own_data_read')),
             delegated_credential=bool(options.get('delegated_credential')),
             unattended_tools=NATIVE_WORKSPACE_TOOLS if native else frozenset(),
@@ -1886,6 +1887,7 @@ async def stream_execution(options, profile):
             active_document=options.get('active_document'), active_email=options.get('active_email'),
             external_untrusted_context_seen=security.external_untrusted_context_seen,
             external_origin_seen=security.external_origin_seen,
+            inherited_sources=security.all_sources,
             own_data_read=security.own_data_read,
             client_runtime_context=options.get('client_runtime_context'), plan_mode=bool(options.get('plan_mode')),
             delegated_credential=bool(options.get('delegated_credential')),

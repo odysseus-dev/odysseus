@@ -46,6 +46,7 @@ def propose_exact_operation(*, operation, authority, security, workspace, contex
         workspace=workspace, document_id=document_id,
         external_untrusted_context_seen=security.external_untrusted_context_seen,
         external_origin_seen=bool(security.external_origin_seen),
+        external_sources=security.all_sources,
         capabilities=capabilities_for_action(operation.transport_tool, operation.input),
         request_authority=authority, client_runtime_context=context, exact_only=True,
         mailbox_message=mailbox_message)

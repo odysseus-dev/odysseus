@@ -1580,8 +1580,15 @@ class ToolRunSecurityContext:
     # Owner and workspace a replayed observation's signature must match.
     provenance_owner: str = ""
     provenance_workspace: str = ""
+    # What an earlier run had seen whose taint this run inherits: the run that asked
+    # for an approval, or the model that this one replaces. Where it belongs between
+    # the messages of this run is not known, so it never says that data was read later.
+    inherited_sources: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if self.external_untrusted_context_seen and not self.all_sources:
+            # Unknown counts as outside text, also when known sources join it.
+            self.inherited_sources = ("prior tool results",)
         if self.untrusted_beyond_note is None:
             self.untrusted_beyond_note = bool(self.external_untrusted_context_seen)
         if self.external_origin_seen is None or not self.external_untrusted_context_seen:
@@ -1617,8 +1624,11 @@ class ToolRunSecurityContext:
                     self.external_untrusted_context_seen = True
                     self.prompt_external_untrusted_seen = True
                     self.external_origin_seen = True
+                    # A wrapper from before the marker counts as outside text whatever its name says.
+                    if "replayed context" not in self.external_sources:
+                        self.external_sources.append("replayed context")
                 continue
-            for source in gate_sources(metadata):
+            for source in gate_sources(metadata) or ["replayed context"]:
                 self._note_private_read(source.removeprefix("tool result: "))
                 source = source.casefold()
                 if source not in self.external_sources:
@@ -1635,9 +1645,14 @@ class ToolRunSecurityContext:
             self.untrusted_beyond_note = True
 
     @property
+    def all_sources(self) -> tuple[str, ...]:
+        """The names of what this run has seen and of what it inherited."""
+        return tuple(dict.fromkeys((*self.external_sources, *self.inherited_sources)))
+
+    @property
     def _outside_text_seen(self) -> bool:
         return self.external_untrusted_context_seen and (
-            not self.external_sources or any(map(_written_outside, self.external_sources)))
+            not self.all_sources or any(map(_written_outside, self.all_sources)))
 
     @property
     def images_as_links(self) -> bool:
@@ -1739,7 +1754,7 @@ class ToolRunSecurityContext:
         # Skills and other server-owned descriptors are control-plane metadata
         # rather than external result content; web/document/tool-result taint
         # still gates actions that can mutate state or execute code.
-        control_plane_only = bool(self.external_sources) and set(self.external_sources).issubset(
+        control_plane_only = bool(self.all_sources) and set(self.all_sources).issubset(
             _CONTROL_PLANE_CONTEXT_SOURCES
         )
         capabilities = capabilities_for_action(tool_name, content)

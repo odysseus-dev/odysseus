@@ -3000,6 +3000,8 @@ def setup_chat_routes(
         # Whether that taint came from outside the bound workspace; None lets
         # the engine treat any taint passed here as external.
         external_origin_seen = None
+        # Names of the text that this taint comes from.
+        inherited_sources = ()
         tool_approval_continuation = False
         # Workspace: confine the agent's file/shell tools to this folder.
         workspace, workspace_rejected = _resolve_request_workspace(
@@ -3362,6 +3364,7 @@ def setup_chat_routes(
                 )
                 if pending_taint:
                     external_origin_seen = bool(pending_tool_approval.external_origin_seen)
+                    inherited_sources = pending_tool_approval.external_sources
                 decision = str(tool_approval_decision or "").strip().lower()
                 if decision not in {"approve", "approve_task", "deny"}:
                     raise HTTPException(400, "Invalid tool approval decision.")
@@ -3429,8 +3432,8 @@ def setup_chat_routes(
                 # A retired card's taint keeps its recorded origin, so a
                 # workspace-only taint stays liftable by the chat's Auto policy
                 # while anything else remains external.
-                retired_tool_approval_taint, retired_external_origin = (
-                    tool_approval_store.retire_for_session_with_origin(
+                retired_tool_approval_taint, retired_external_origin, inherited_sources = (
+                    tool_approval_store.retire_for_session_with_sources(
                         owner=owner,
                         session_id=session,
                     )
@@ -5365,6 +5368,7 @@ def setup_chat_routes(
                         external_untrusted_context_seen=external_untrusted_context_seen,
                         external_origin_seen=(external_origin_seen
                                               if external_untrusted_context_seen else None),
+                        inherited_sources=inherited_sources,
                         delegated_credential=_delegated_credential,
                         exact_approval=exact_tool_approval,
                         client_runtime_context=client_runtime_context,
