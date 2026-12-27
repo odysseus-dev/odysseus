@@ -196,6 +196,19 @@ def _display_task_name(t: ScheduledTask) -> str:
     return t.name
 
 
+def _run_result(run: TaskRun) -> Optional[str]:
+    """Replace stale scheduler progress with the cancellation reason, keeping partial output."""
+    if run.status == "aborted" and (run.error or "").strip():
+        if (run.result or "").strip() in (
+            "Starting…",
+            "Starting...",
+            "Queued — waiting for a free slot…",
+            "Queued — waiting for Odysseus to be idle…",
+        ):
+            return run.error
+    return run.result
+
+
 def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> dict:
     defs = HOUSEKEEPING_DEFAULTS.get(t.action) if t.action else None
     d = {
@@ -245,7 +258,7 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
     if include_last_run_result and t.runs:
         last = t.runs[0]  # ordered desc by started_at
         d["last_run_status"] = last.status
-        d["last_run_result"] = (last.result or last.error or "")[:500]
+        d["last_run_result"] = (_run_result(last) or last.error or "")[:500]
     return d
 
 
@@ -256,7 +269,7 @@ def _run_to_dict(r: TaskRun) -> dict:
         "started_at": r.started_at.isoformat() + "Z" if r.started_at else None,
         "finished_at": r.finished_at.isoformat() + "Z" if r.finished_at else None,
         "status": r.status,
-        "result": r.result,
+        "result": _run_result(r),
         "error": r.error,
         "tokens_used": r.tokens_used,
         "model": r.model,
@@ -998,7 +1011,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             for r, t in rows:
                 if (t.action or "") == "check_email_urgency":
                     ts = r.started_at.replace(second=0, microsecond=0) if r.started_at else None
-                    text = (r.result or r.error or "").strip()
+                    text = (_run_result(r) or r.error or "").strip()
                     key = (ts, r.status or "", text)
                     if key in seen_urgency_rows:
                         continue
