@@ -783,6 +783,53 @@ def test_service_ddg_html_fallback_sends_safesearch(monkeypatch):
     assert seen["params"]["kp"] == "-2"
     assert seen["timeout"] <= 5
     assert results[0]["url"].startswith("https://notduckduckgo.com/")
+def _fake_ddgs(monkeypatch, items):
+    class FakeDDGS:
+        def text(self, *args, **kwargs):
+            return items
+
+    monkeypatch.setitem(sys.modules, "ddgs", type("FakeModule", (), {"DDGS": FakeDDGS}))
+
+
+def test_service_ddgs_drops_urls_that_cannot_be_opened(monkeypatch):
+    """ddgs can return an engine's relative redirect path instead of the page URL."""
+    _fake_ddgs(monkeypatch, [
+        {"title": "", "href": "/go/v1/AZCp9asBdD2OazBl4AHA", "body": "Relative redirect"},
+        {"title": "Script", "href": "javascript:void(0)", "body": "Not a page"},
+        {"title": "No host", "href": "https://", "body": "Not a page"},
+        {"title": "Example", "href": "https://example.com/page", "body": "Usable"},
+    ])
+
+    results = providers.duckduckgo_search("leaky faucet", count=5)
+
+    assert results == [
+        {"title": "Example", "url": "https://example.com/page", "snippet": "Usable"},
+    ]
+
+
+def test_service_ddgs_uses_html_fallback_when_no_url_is_usable(monkeypatch):
+    _fake_ddgs(monkeypatch, [
+        {"title": "", "href": "/go/v1/AZCp9asBdD2OazBl4AHA", "body": "Relative redirect"},
+    ])
+
+    class Response:
+        text = '''
+        <div class="result">
+          <a class="result__a" href="https://example.org/page">Example</a>
+          <a class="result__snippet">Usable</a>
+        </div>
+        '''
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(providers.httpx, "get", lambda *args, **kwargs: Response())
+
+    results = providers.duckduckgo_search("leaky faucet", count=5)
+
+    assert [item["url"] for item in results] == ["https://example.org/page"]
+
+
 def test_relevance_filter_falls_back_when_heuristic_rejects_every_result():
     rows = [{
         "title": "Bicycle buying guide",

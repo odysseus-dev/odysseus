@@ -460,6 +460,15 @@ def _resolve_ddg_redirect(raw: str) -> str:
     return resolved
 
 
+def _is_absolute_http_url(url: str) -> bool:
+    """True for http(s) URLs with a host, the only kind a source can link to."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+
+
 def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
     """Search using DuckDuckGo via the duckduckgo-search library. No API key needed."""
     count = count if count is not None else _get_result_count()
@@ -518,8 +527,11 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
         )
         results = []
         for item in raw:
-            url = item.get("href", "")
-            if not url:
+            url = str(item.get("href") or "").strip()
+            if not _is_absolute_http_url(url):
+                # ddgs can pass through an engine's own relative redirect
+                # path (for example "/go/v1/..."). It cannot be fetched or
+                # opened, so it is not a usable source.
                 continue
             results.append({
                 "title": item.get("title", ""),
