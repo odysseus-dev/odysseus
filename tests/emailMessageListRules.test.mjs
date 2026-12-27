@@ -227,7 +227,8 @@ test('the Email Library binds the extracted rules without redefining them', () =
   }
   const moved = {
     './domain/messageList/dateSections.js': ['_dateGroupEmailsWithPinned', '_emailDateBucketLabel', '_emailTimelineGapThreshold'],
-    './domain/messageList/rowMatching.js': ['_emailMatchesPill', '_formatEmailSuggestionDate'],
+    './domain/messageList/rowMatching.js': ['_emailMatchesPill'],
+    './domain/search/suggestions.js': ['_rankSuggestions'],
   };
   const declared = new Set(ast.body.flatMap(n => {
     const decl = n.type === 'ExportNamedDeclaration' ? n.declaration : n;
@@ -241,7 +242,7 @@ test('the Email Library binds the extracted rules without redefining them', () =
   }
 
   // Every call passes the entry module's clock in the position the rule reads it.
-  const clockArg = { _emailDateBucketLabel: 1, _dateGroupEmailsWithPinned: 2, _emailMatchesPill: 2, _formatEmailSuggestionDate: 1 };
+  const clockArg = { _emailDateBucketLabel: 1, _dateGroupEmailsWithPinned: 2, _emailMatchesPill: 2, _rankSuggestions: 4, _formatEmailSuggestionDate: 1 };
   const calls = {};
   const identifiers = new Set();
   const visit = (node) => {
@@ -251,7 +252,8 @@ test('the Email Library binds the extracted rules without redefining them', () =
       const name = node.callee.name;
       calls[name] = (calls[name] || 0) + 1;
       const arg = node.arguments[clockArg[name]];
-      assert.equal(arg?.type === 'Identifier' && arg.name, '_emailClock', `${name} call passes _emailClock`);
+      const expected = name === '_formatEmailSuggestionDate' ? 'clock' : '_emailClock';
+      assert.equal(arg?.type === 'Identifier' && arg.name, expected, `${name} call passes ${expected}`);
     }
     for (const value of Object.values(node)) {
       if (Array.isArray(value)) value.forEach(visit);
@@ -259,9 +261,19 @@ test('the Email Library binds the extracted rules without redefining them', () =
     }
   };
   visit(ast);
-  assert.equal(identifiers.has('_matchesQuery'), false, '_matchesQuery is reached only through _emailMatchesPill');
-  assert.deepEqual(calls, { _formatEmailSuggestionDate: 1, _emailMatchesPill: 1, _dateGroupEmailsWithPinned: 1, _emailDateBucketLabel: 1 });
+  assert.equal(identifiers.has('_formatEmailSuggestionDate'), false);
   assert.match(entry, /const _emailClock = \{ now: \(\) => Date\.now\(\) \};/);
+
+  // The ranker forwards the same injected clock to the shared date formatter.
+  const suggestions = parse(read('../static/js/emailLibrary/domain/search/suggestions.js'),
+    { ecmaVersion: 'latest', sourceType: 'module' });
+  const matching = suggestions.body.find(n => n.type === 'ImportDeclaration' && n.source.value === '../messageList/rowMatching.js');
+  assert.ok(matching?.specifiers.some(s => s.imported?.name === '_formatEmailSuggestionDate' && s.local.name === s.imported.name));
+  const ranker = suggestions.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id.name === '_rankSuggestions');
+  assert.equal(ranker.declaration.params[clockArg._rankSuggestions].name, 'clock');
+  visit(suggestions);
+  assert.equal(identifiers.has('_matchesQuery'), false, '_matchesQuery is reached only through _emailMatchesPill');
+  assert.deepEqual(calls, { _rankSuggestions: 1, _formatEmailSuggestionDate: 1, _emailMatchesPill: 1, _dateGroupEmailsWithPinned: 1, _emailDateBucketLabel: 1 });
 
   const exportsOf = (rel) => parse(read(rel), { ecmaVersion: 'latest', sourceType: 'module' }).body
     .filter(n => n.type === 'ExportNamedDeclaration').map(n => n.declaration.id.name).sort();
