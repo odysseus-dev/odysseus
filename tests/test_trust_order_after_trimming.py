@@ -87,3 +87,47 @@ def test_a_marker_that_only_the_request_carries_still_counts():
     gate = ToolRunSecurityContext()
     gate.observe_messages(gate_timeline(stored, sent))
     assert gate.external_origin_seen
+
+
+@pytest.mark.parametrize("entry", ["main", "wrapped"])
+@pytest.mark.parametrize("window", ["route", "engine", "group_limit", "evicted", "reverse"])
+async def test_retained_read_keeps_its_dependency(
+        monkeypatch, security_admin, gates, entry, window):  # noqa: F811
+    from core.models import ChatMessage, Session
+    from src.agent_runtime.authority import create_request_authority
+    from src.tool_history import project_tool_history
+    from tests.test_tool_history_gate_scope import _event
+
+    history = []
+    for i, tool in enumerate(("web_fetch", "manage_notes", "web_fetch")):
+        if window == "reverse" and i == 0:
+            continue
+        question = "read " + ("word " * 5300 if window == "engine" and i == 0 else "")
+        history.extend([ChatMessage("user", question), ChatMessage("assistant", "answer", metadata={
+            "tool_events": [_event(tool, {"content": "result"}, i)]})])
+        if (window == "group_limit" and i == 0) or (window == "evicted" and i == 2):
+            for _ in range(9):
+                history.extend([ChatMessage("user", "hello"), ChatMessage("assistant", "hi")])
+    history.append(ChatMessage("user", "next"))
+    session = Session("candidate", "chat", "http://test", "lifecycle-test", history=history)
+    original = session.get_context_messages()
+    messages = project_tool_history(original[2:] if window == "route" else original)
+    sent = script(monkeypatch, [frames(answer="Answered.")])
+    options = request(security_admin, entry, context_length=4096, max_tokens=256)
+    options.update(messages=messages, history_session=session, messages_hold_history=True,
+                   client_runtime_context={}, request_authority=create_request_authority(
+                       "next", owner="alice", session_id="candidate", workspace=str(security_admin)))
+    _, events = await run(options, entry)
+    assert not any(event.get("type") == "tool_start" for event in events)
+    ids = [m["tool_call_id"] for m in sent[0][0]["messages"] if m["role"] == "tool"]
+    evicted = window == "evicted" and entry == "wrapped"
+    assert ("tc-manage_notes-1" in ids) is not evicted
+    if window in ("route", "engine", "reverse") or entry == "wrapped":
+        assert "tc-web_fetch-0" not in ids
+    requires_approval = not evicted and window != "reverse"
+    assert gates
+    for gate in gates:
+        assert not gate.approval_gate_bypassed and not gate.unattended_tools
+        assert gate.private_read_after_outside is requires_approval
+        assert gate.decision_for("pdf_extract").allowed is not requires_approval
+    assert session.get_context_messages() == original

@@ -444,6 +444,7 @@ class _AgentRenderState:
         event = dict(event)
         if event.get("type") == "agent_step":
             self._round_start = len(self.content)
+            self.context_sources += tuple(event.pop("_turn_sources", ()))
             self.images_as_links |= event.get("images_as_links") is True
         elif event.get("type") in ("tool_start", "tool_output"):
             tool = str(event.get("tool") or "unknown tool")

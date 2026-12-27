@@ -1112,6 +1112,28 @@ def gate_sources(metadata: Mapping[str, Any]) -> list[str]:
     return [part for source in str(metadata.get("source") or "").split(";") if (part := source.strip())]
 
 
+def dependent_private_sources(timeline: Iterable[dict]) -> set[str]:
+    """Private results preceded by outside text, in a window before prefix trimming.
+
+    Only the most recent read of each source matters here. If it disappeared
+    with the prefix, so did every earlier read of the same source.
+    """
+    outside = False
+    dependent = set()
+    for message in timeline:
+        metadata = message.get("metadata") or {}
+        if metadata.get("trusted") is not False:
+            continue
+        if metadata.get("tool_gate_untrusted") is not True:
+            outside |= messages_contain_external_untrusted_context([message])
+            continue
+        for source in gate_sources(metadata):
+            if outside and _returns_private_data(source.removeprefix("tool result: ")):
+                dependent.add(source.casefold())
+            outside |= _written_outside(source.casefold())
+    return dependent
+
+
 def without_middle_mentions(sources: Iterable[str]) -> list[str]:
     """Keep the first and the last mention of each source.
 
@@ -1619,7 +1641,7 @@ class ToolRunSecurityContext:
         Outside text can ask the model to put what it knows in the address of an
         image. Showing that image would send the address without a click.
         """
-        return self.opened_file_seen or self._outside_text_seen
+        return self.opened_file_seen or self._outside_text_seen or self.private_read_after_outside
 
     def _note_private_read(self, tool_name: Any) -> None:
         if _returns_private_data(tool_name):

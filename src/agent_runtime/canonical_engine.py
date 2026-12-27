@@ -673,12 +673,14 @@ async def stream_execution(options, profile):
             return await execute_tool_block(block, **kwargs)
 
         execute_block = execute_tool_block if admit_dispatch is None else admitted_tool_block
+        trimmed_dependencies = set()
         if d13 is None:
             raw_history = validate_raw_history(
                 options['messages'], options.get('history_session'),
                 authority=invocation.authority, project_id=options.get('project_id'),
                 load_persisted=getattr(hook, 'load_persisted_history', None),
                 messages_hold_history=options.get('messages_hold_history') is True,
+                trimmed_dependencies=trimmed_dependencies,
             )
         else:
             snapshot, register, recheck = hook.capture_d13(options, profile)
@@ -932,7 +934,14 @@ async def stream_execution(options, profile):
             # later result of the same tool, so the gate follows the untrimmed order.
             security.observe_messages(gate_timeline(raw_history, options['messages'] if hook is None else ()))
         else:
+            from src.tool_capabilities import dependent_private_sources
+
+            trimmed_dependencies.update(dependent_private_sources(gate_timeline(raw_history, options['messages'])))
             security.observe_messages(retained_history_provenance(history))
+        # A retained private read keeps its ordering restriction across both
+        # windows. Dropped results supply neither prompt text nor authority.
+        if not trimmed_dependencies.isdisjoint(security.external_sources):
+            security.private_read_after_outside = True
         upload_context = None
         if options.get('uploaded_files'):
             from .route_request import inline_uploaded_files_context
@@ -951,6 +960,13 @@ async def stream_execution(options, profile):
                          (approved_plan_context(options), editor_context, email_context, upload_context)
                          if note is not None]
         security.observe_messages(context_notes)
+        # These notes arrive after the route has recorded the chat sources.
+        # Send their labels once, before the first draft or tool observation.
+        turn_sources = [
+            note['metadata']['source'] for note in context_notes
+            if (note.get('metadata') or {}).get('trusted') is False
+            and note['metadata'].get('tool_gate_untrusted') is True
+        ]
         round_limit, tool_limit = profile.limits(
             options.get('max_rounds', 20), options.get('max_tool_calls', 0), native=native,
             browser=any(s['function']['name'] == 'private_browser' for s in schemas))
@@ -1488,6 +1504,7 @@ async def stream_execution(options, profile):
                     state.rounds += 1
                     state.usage.begin_round()
                     yield event({'type': 'agent_step', 'round': state.rounds,
+                                 **({'_turn_sources': turn_sources} if state.rounds == 1 and turn_sources else {}),
                                  **({'images_as_links': True} if security.images_as_links else {})})
                 if context_budget and d13 is None and not defer_context and approval_exchange is None:
                     requested_output = max(0, int(options.get('max_tokens', 4096) or 0))

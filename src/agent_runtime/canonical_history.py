@@ -46,6 +46,7 @@ def validate_raw_history(
     authority: RequestAuthority | None = None,
     load_persisted: Callable[[], list[dict[str, Any]]] | None = None,
     messages_hold_history: bool = False,
+    trimmed_dependencies: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate and combine legitimate raw multi-turn conversation history.
 
@@ -59,6 +60,7 @@ def validate_raw_history(
 
     With ``messages_hold_history`` the caller built *messages* from the session.
     What it left out was trimmed or summarized and must not be added again.
+    A caller can collect the source labels of dependent reads for the gate.
     """
     effective_owner = authority.owner if isinstance(authority, RequestAuthority) else None
     effective_session = authority.session_id if isinstance(authority, RequestAuthority) else None
@@ -157,7 +159,12 @@ def validate_raw_history(
         # the same projection from the bound history before accepting it.
         from src.tool_history import project_tool_history
 
-        matched = replace_incoming_history(project_tool_history(combined))
+        projected = project_tool_history(combined)
+        matched = replace_incoming_history(projected)
+        if matched is None and messages_hold_history and trimmed_dependencies is not None:
+            from src.tool_capabilities import dependent_private_sources
+
+            trimmed_dependencies.update(dependent_private_sources(retained_history_provenance(projected)))
     if matched is not None:
         # HTTP ingress can already include the session's complete transcript
         # (potentially with stripped/normalized metadata). Preserve authoritative
