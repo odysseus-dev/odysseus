@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from tests.helpers.js_modules import email_library_source
+from tests.helpers.import_state import preserve_import_state
 
 
 # ── prompt-injection context wrapper ────────────────────────────
@@ -1130,11 +1131,12 @@ def _drop_route_module_cache(dotted_name):
 
 def _import_session_routes_for_filename():
     # Only the pure _sanitize_export_filename helper is exercised here, so import
-    # against the REAL core.database. Importing under a stub Session class would
-    # leak a stub-bound DbSession into the cached module and break later tests
-    # that reuse routes.session_routes (e.g. the archived-sessions filter).
-    _drop_route_module_cache("routes.session_routes")
-    return importlib.import_module("routes.session_routes")
+    # against the REAL core.database, and put the module that was there back.
+    # Other route modules hold functions of that one, so a second copy left in
+    # its place would take the patches of later tests without any effect.
+    with preserve_import_state("routes.session_routes"):
+        _drop_route_module_cache("routes.session_routes")
+        return importlib.import_module("routes.session_routes")
 
 
 def _import_gallery_routes_for_filename():
