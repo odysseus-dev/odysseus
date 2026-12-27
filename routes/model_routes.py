@@ -3096,7 +3096,7 @@ def setup_model_routes(model_discovery):
 
     @router.get("/default-chat")
     def get_default_chat(request: Request):
-        from src.auth_helpers import is_delegated_credential, require_chat_api_token_scope
+        from src.auth_helpers import effective_user, is_delegated_credential, require_chat_api_token_scope
         if is_delegated_credential(request):
             require_chat_api_token_scope(request)
         # SECURITY: resolve the default endpoint + model from the CALLER's
@@ -3106,12 +3106,9 @@ def setup_model_routes(model_discovery):
         # admin's pick into every new account's composer. If the user has
         # no per-user default yet, we resolve via the owner-scoped endpoint
         # lookup below (last-resort: first enabled endpoint THIS user owns).
-        # Unauthenticated single-user mode keeps the old behavior.
-        from src.auth_helpers import get_current_user as _gcu
-        try:
-            _user = _gcu(request) or ""
-        except Exception:
-            _user = ""
+        # Unauthenticated single-user mode keeps the old behavior. An API token
+        # acts for its owner: treating it as "no user" would skip the filter.
+        _user = effective_user(request) or ""
         # Admins resolve via the global defaults (they own them, and the
         # scoped resolution was making the picker disappear for them).
         # Regular users get per-user prefs with NO global fallback for the
