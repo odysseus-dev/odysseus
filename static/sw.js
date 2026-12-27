@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1201-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1208-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -154,10 +154,20 @@ const PRECACHE = [
   '/static/js/document/ui/previewModes.js',
   '/static/js/document/ui/importFromDevice.js',
   '/static/js/document/ui/fileProcessing.js',
+  '/static/js/document/ui/library/sortPicker.js',
+  '/static/js/document/ui/library/cardMenus.js',
+  '/static/js/document/ui/library/documentActions.js',
+  '/static/js/document/ui/library/documentsSelection.js',
+  '/static/js/document/ui/library/documentsView.js',
+  '/static/js/document/ui/library/chatsView.js',
+  '/static/js/document/ui/library/researchView.js',
+  '/static/js/document/ui/library/archiveView.js',
   '/static/js/document/ui/pdf/annotations.js',
   '/static/js/document/ui/pdf/geometry.js',
   '/static/js/document/ui/pdf/persistence.js',
   '/static/js/gallery.js?v=20260910promptcopy1',
+  '/static/js/gallery/domain/library/photoMetadata.js',
+  '/static/js/gallery/ui/library/photoGrid.js',
   '/static/js/chatRenderer.js?v=20260914metricssummary1',
   '/static/js/generatedImageResult.js',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
@@ -166,8 +176,12 @@ const PRECACHE = [
   '/static/js/executionPolicy.js?v=20261214policy',
   '/static/js/workspace.js',
   '/static/js/cookbook.js',
+  '/static/js/cookbook/domain/running/taskPresentation.js',
+  '/static/js/cookbook/domain/running/servePhase.js',
   '/static/js/cookbookModelDirectories.js',
   '/static/js/cookbookSchedule.js',
+  '/static/js/cookbook/domain/serve/modelMetadata.js',
+  '/static/js/cookbook/domain/serve/ggufFiles.js',
   '/static/js/search-chat.js',
   '/static/js/compare/index.js?v=20260909mobilepaneaddscroll1',
   '/static/js/compare/vote.js?v=20260828resendcaldrag1',
@@ -232,6 +246,8 @@ const PRECACHE = [
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20260829chatstyle12',
   '/static/js/slashCommands.js?v=20260921chatgptusage1',
+  '/static/js/tours/domain/tourDefinitions.js',
+  '/static/js/tours/ui/tourOverlay.js',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
   '/static/js/emailInbox.js?v=20260914aireply4',
   '/static/js/emailLibrary/index.js',
@@ -247,6 +263,9 @@ const PRECACHE = [
   '/static/js/emailLibrary/state.js',
   // emailInbox.js has always imported this one; it was never precached.
   '/static/js/emailLibrary/replyRecipients.js',
+  '/static/js/emailLibrary/domain/messageList/dateSections.js',
+  '/static/js/emailLibrary/domain/messageList/rowMatching.js',
+  '/static/js/emailLibrary/domain/search/suggestions.js',
   '/static/js/notes.js?v=20260911notesselectioncancel1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.

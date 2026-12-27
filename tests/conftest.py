@@ -30,8 +30,9 @@ def discard_mock_provider_clients():
 # File-backed databases remain fixture-owned. Cleanup restores the caller.
 # Keep the existing generated environment-reference locations stable.
 _database_environment = pytest.MonkeyPatch()
-from tests.helpers.worker_runtime import bootstrap_runtime, configure_runtime
+from tests.helpers.worker_runtime import bootstrap_runtime, configure_runtime, disable_sqlite_durability
 _runtime_environment = bootstrap_runtime()
+disable_sqlite_durability()
 # A file keeps the collection schema consistent across TestClient threads;
 # SingletonThreadPool can evict the populated in-memory main-thread database.
 # One patcher owns this variable, including restoration of an inherited URL.

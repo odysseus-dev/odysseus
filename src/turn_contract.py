@@ -3093,6 +3093,22 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
     Do not invent identifiers, resolve relative dates, extract a read from a
     compound request, or turn a summary/search into an obligatory operation.
     """
+    return _required_read_operation_for_request(message, history)
+
+
+def _required_read_operation_for_request(
+    message: str,
+    history: Iterable = (),
+    selected_cache: dict[str, frozenset[str] | None] | None = None,
+) -> RequiredReadOperation | None:
+    if selected_cache is None:
+        selected_cache = {}
+
+    def _selected_tools(candidate: str) -> frozenset[str] | None:
+        if candidate not in selected_cache:
+            selected_cache[candidate] = selected_tools_for_request(candidate)
+        return selected_cache[candidate]
+
     normalized_text = _normalize_request_lead(message)
     text, maximum = _read_request_and_limit(message)
     rows = list(history)
@@ -3151,7 +3167,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         return RequiredReadOperation(
             "list_emails", {"folder": "INBOX", "max_results": count}, count,
         )
-    if selected_tools_for_request(message) == frozenset({"web_fetch"}):
+    if _selected_tools(message) == frozenset({"web_fetch"}):
         # A bounded comparison of explicit public URLs is already a complete
         # web operation. Phrases such as "do not answer from memory" describe
         # evidence discipline and must not be parsed as a request to list the
@@ -3186,7 +3202,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         re.I,
     ):
         return RequiredReadOperation("manage_settings", {"action": "list"}, maximum)
-    if selected_tools_for_request(normalized_text) == frozenset({"ui_control"}):
+    if _selected_tools(normalized_text) == frozenset({"ui_control"}):
         # Pure surface navigation must not inherit a prior sealed data read.
         return None
     if re.fullmatch(
@@ -3701,7 +3717,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         return RequiredReadOperation(
             "list_emails", {"folder": "INBOX", "unread_only": True}, maximum,
         )
-    if selected_tools_for_request(text) == {"list_cached_models"}:
+    if _selected_tools(text) == {"list_cached_models"}:
         return RequiredReadOperation("list_cached_models", max_items=maximum)
     if re.fullmatch(
         _REQUEST_PREFIX + r"(?:my|our)\s+calend(?:ar|er)\s+events?"
@@ -4118,7 +4134,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
                 break
         else:
             return None
-    if selected_tools_for_request(text) == {"list_email_accounts"}:
+    if _selected_tools(text) == {"list_email_accounts"}:
         return RequiredReadOperation("list_email_accounts", max_items=maximum)
     if fuzzy_lookup_family := _fuzzy_possessive_lookup_family(text):
         tool, action = _FUZZY_SAFE_READS[fuzzy_lookup_family]
@@ -4260,7 +4276,11 @@ def _families_for_tool(tool: str) -> frozenset[str]:
     )
 
 
-def _clause_capabilities(text: str) -> set[str]:
+def _clause_capabilities(
+    text: str,
+    *,
+    _selected_cache: dict[str, frozenset[str] | None] | None = None,
+) -> set[str]:
     # A prohibition constrains authority; it must never grant the family named
     # only as the forbidden side effect (for example, "do not create a file").
     if _is_pure_action_prohibition(text):
@@ -4295,11 +4315,11 @@ def _clause_capabilities(text: str) -> set[str]:
     if delegated_m and text[delegated_m.end():]:
         # ``task`` labels the current instruction here; route the actual
         # request body instead of granting background-scheduler authority.
-        return _clause_capabilities(text[delegated_m.end():])
+        return _clause_capabilities(text[delegated_m.end():], _selected_cache=_selected_cache)
     if conditional := _CONDITIONAL_ACTION.fullmatch(text):
         # The premise supplies context; the post-condition clause owns the
         # requested side effect and therefore its product family.
-        return _clause_capabilities(conditional["action"])
+        return _clause_capabilities(conditional["action"], _selected_cache=_selected_cache)
     if (
         re.search(r"\b(?:tasks?|jobs?|automations?)\b(?!\s+ids?\b)", text, re.I)
         and re.search(
@@ -4403,10 +4423,13 @@ def _clause_capabilities(text: str) -> set[str]:
     personal_lookup = bool(_LOOKUP.search(text) or _PERSONAL_STORE_LOOKUP.search(text))
     if intent.reason == "explanatory feature question" and not personal_lookup:
         return set()
-    operation = required_read_operation_for_request(text)
+    selected_cache = {} if _selected_cache is None else _selected_cache
+    operation = _required_read_operation_for_request(text, (), selected_cache)
     if operation is not None:
         return set(_families_for_tool(operation.tool))
-    if selected := selected_tools_for_request(text):
+    if text not in selected_cache:
+        selected_cache[text] = selected_tools_for_request(text)
+    if selected := selected_cache[text]:
         return set().union(*(_families_for_tool(tool) for tool in selected))
     for family, pattern in _MEDIA_REQUESTS:
         if pattern.search(text):
@@ -6288,10 +6311,13 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
         recent = recently_executed_families(history, maximum=1)
         if recent:
             return frozenset({recent[0]})
-    operation = required_read_operation_for_request(text, history)
+    selected_cache: dict[str, frozenset[str] | None] = {}
+    operation = _required_read_operation_for_request(text, history, selected_cache)
     if operation is not None:
         return _families_for_tool(operation.tool)
-    selected = selected_tools_for_request(text)
+    if text not in selected_cache:
+        selected_cache[text] = selected_tools_for_request(text)
+    selected = selected_cache[text]
     if selected:
         # A complete exact operation owns its trailing result-presentation
         # clause (for example, search chat history and show the match). Do not
@@ -6301,7 +6327,9 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
     # cannot hide a second capability. Keep noun conjunctions intact.
     clauses = re.split(r"[;\n]|[.!?]\s+|\b(?:and|then)\s+(?=" + _ACTION_REQUEST + r")",
                        text, flags=re.I)
-    families = set().union(*(_clause_capabilities(clause) for clause in clauses))
+    families = set().union(
+        *(_clause_capabilities(clause, _selected_cache=selected_cache) for clause in clauses)
+    )
     if re.search(r"(?:file://)?/tmp_workspace(?:/|\b)", text, re.I):
         families.add("shell_files")
     if (
