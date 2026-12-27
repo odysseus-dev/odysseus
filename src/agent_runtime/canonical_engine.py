@@ -95,6 +95,27 @@ def event(payload):
     return 'data: ' + json.dumps(payload, ensure_ascii=False) + '\n\n'
 
 
+def _non_deferred_trim_context_window(
+    *,
+    context_budget: int,
+    requested_output: int,
+    tools,
+    messages,
+) -> int:
+    """Compute message trim window after reserving output, tool schemas, and images."""
+    from src.generation_budget import (
+        estimate_multimodal_image_tokens,
+        estimate_tool_schema_tokens,
+    )
+
+    reserved = (
+        max(0, int(requested_output or 0))
+        + estimate_tool_schema_tokens(tools)
+        + estimate_multimodal_image_tokens(messages)
+    )
+    return max(1, int(context_budget) - reserved)
+
+
 def _valid_cost(raw):
     """A provider-reported cost usable as spend, else None (unknown, never zero)."""
     if raw is None or isinstance(raw, bool):
@@ -1079,7 +1100,15 @@ async def stream_execution(options, profile):
                     break
             if approval_exchange is not None and context_budget and not defer_context:
                 reserved = max(0, int(options.get('max_tokens', 4096) or 0))
-                messages = trim_for_context(messages, max(1, int(context_budget) - reserved))
+                messages = trim_for_context(
+                    messages,
+                    _non_deferred_trim_context_window(
+                        context_budget=int(context_budget),
+                        requested_output=reserved,
+                        tools=offered_transport,
+                        messages=messages,
+                    ),
+                )
             if as_text and route_takes_tools and keeps_tools and shown_schemas:
                 prefix = dict(messages[0])
                 prefix['content'] = text_tools_prompt(prefix['content'], shown_schemas)
@@ -1516,7 +1545,17 @@ async def stream_execution(options, profile):
                                  **({'images_as_links': True} if security.images_as_links else {})})
                 if context_budget and d13 is None and not defer_context and approval_exchange is None:
                     requested_output = max(0, int(options.get('max_tokens', 4096) or 0))
-                    history = trim_for_context(history, max(1, int(context_budget) - requested_output))
+                    keeps_tools = recovering_answer in (None, AnswerRecovery.LIMIT)
+                    offered_tools = shown_schemas if offers_tools and keeps_tools else None
+                    history = trim_for_context(
+                        history,
+                        _non_deferred_trim_context_window(
+                            context_budget=int(context_budget),
+                            requested_output=requested_output,
+                            tools=offered_tools,
+                            messages=history,
+                        ),
+                    )
                 provider_options = {}
                 if state.pinned_route is not None:
                     route_url, route_model, route_headers, descriptor = state.pinned_route
