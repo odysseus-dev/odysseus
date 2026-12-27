@@ -265,6 +265,7 @@ const PRECACHE = [
   '/static/js/emailLibrary/replyRecipients.js',
   '/static/js/emailLibrary/domain/messageList/dateSections.js',
   '/static/js/emailLibrary/domain/messageList/rowMatching.js',
+  '/static/js/emailLibrary/domain/search/suggestions.js',
   '/static/js/notes.js?v=20260911notesselectioncancel1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.

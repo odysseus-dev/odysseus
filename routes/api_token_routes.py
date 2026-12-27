@@ -93,7 +93,10 @@ def _validate_self_scopes(request: Request, user: str, scopes: list[str]) -> Non
 
 
 def setup_api_token_routes() -> APIRouter:
-    router = APIRouter(prefix="/api", tags=["api_tokens"])
+    from fastapi import Depends
+    from src.agent_runtime.authority import refuse_internal_tool_request
+    router = APIRouter(prefix="/api", tags=["api_tokens"],
+                       dependencies=[Depends(refuse_internal_tool_request)])
 
     @router.get("/tokens")
     def list_tokens(request: Request):
