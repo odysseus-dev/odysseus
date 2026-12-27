@@ -116,13 +116,15 @@ class MemoryService:
     def delete(self, memory_id: str) -> bool:
         """Delete a memory by ID."""
         def remove(entries) -> bool:
-            entry = next((m for m in entries if m.get("id") == memory_id), None)
-            if entry is not None:
-                entries.remove(entry)
-            return entry is not None
+            matches = [m for m in entries if m.get("id") == memory_id]
+            if len(matches) != 1:
+                return False
+            entries.remove(matches[0])
+            return True
 
         if not self.manager.change(remove):
             return False
         if self.vector_store and self.vector_store.healthy:
-            self.vector_store.remove(memory_id)
+            from .remember import index_id
+            index_id(self.vector_store, self.manager, memory_id)
         return True

@@ -29,7 +29,7 @@ from core.session_manager import SessionManager
 from src.request_models import MemoryAddRequest
 from core.database import SessionLocal
 from src.llm_core import llm_call_async
-from services.memory.remember import index_id, index_memory, remember
+from services.memory.remember import index_id, remember
 from services.memory.tidy import ask_model, tidy_memories
 from src.memory import SharedMemoryId, drop_memory, only_memory, rewrite_memory
 from src.auth_helpers import get_current_user, require_user
@@ -158,6 +158,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             answer["earlier"] = kept.earlier
         return answer
 
+    @router.get("/", include_in_schema=False)
     @router.get("")
     def api_get_memory(request: Request):
         """Return all memory entries with their metadata."""
@@ -510,7 +511,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             logger.error(f"Memory import extraction failed: {e}")
             raise HTTPException(502, f"LLM extraction failed: {str(e)}")
 
-    @router.post("/{memory_id}/pin")
+    # ASGI has already decoded escaped slashes in legacy identifiers.
+    @router.post("/{memory_id:path}/pin")
     def pin_memory(request: Request, memory_id: str, pinned: bool = Form(True)):
         """Pin or unpin a memory. Pinned memories are always included in context."""
         def pin(entry):
@@ -519,7 +521,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         change_one(request, memory_id, pin, index=False)
         return {"ok": True, "pinned": pinned}
 
-    @router.post("/{memory_id}/separate")
+    @router.post("/{memory_id:path}/separate")
     def separate_memories(request: Request, memory_id: str):
         """Give each of the caller's memories that share this id an id of its own.
 
@@ -534,11 +536,11 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
 
         first, *others = _change_id(request, memory_id, separate)
         for entry in others:
-            index_memory(memory_vector, entry)
+            index_id(memory_vector, memory_manager, entry["id"])
         return {"ok": True, "separated": len(others), "ids": [first["id"], *(entry["id"] for entry in others)]}
 
     # Wildcard routes MUST come last — otherwise they swallow /import, /search, etc.
-    @router.get("/{memory_id}")
+    @router.get("/{memory_id:path}")
     def get_memory_item(request: Request, memory_id: str):
         """Get a specific memory item by ID."""
         user = _owner(request)
@@ -549,7 +551,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
 
         raise HTTPException(404, "Memory not found")
 
-    @router.put("/{memory_id}")
+    @router.put("/{memory_id:path}")
     def update_memory(request: Request, memory_id: str, text: str = Form(...), category: str = Form(None)):
         """Update an existing memory item with new text and optional category."""
         if not text.strip():
@@ -558,7 +560,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             entry, text, reason="edited", category=category))
         return {"ok": True, "message": "Memory updated successfully"}
 
-    @router.post("/{memory_id}/restore")
+    @router.post("/{memory_id:path}/restore")
     def restore_memory(request: Request, memory_id: str, position: int = Form(...), text: str = Form(...)):
         """Bring back an earlier text of a memory. The present one moves to its history."""
         def restore(entry):
@@ -571,6 +573,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         entry = change_one(request, memory_id, restore)
         return {"ok": True, "memory": entry}
 
+    # The scoped integration resolves the original route by its literal path.
+    @router.delete("/{memory_id:path}", include_in_schema=False)
     @router.delete("/{memory_id}")
     def delete_memory(request: Request, memory_id: str):
         """Delete a memory item by its ID."""

@@ -547,7 +547,7 @@ async function bulkDelete() {
   const deletedIds = [];
   for (const id of selectedIds) {
     try {
-      const res = await fetch(`${window.location.origin}/api/memory/${id}`, { method: 'DELETE' });
+      const res = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
         deleted++;
         deletedIds.push(id);
@@ -1234,7 +1234,7 @@ async function saveInlineEdit(id, newText, newCategory) {
     const params = new URLSearchParams({ text: newText });
     if (newCategory) params.append('category', newCategory);
 
-    const response = await fetch(`${window.location.origin}/api/memory/${id}`, {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: params
     });
@@ -1323,7 +1323,7 @@ export async function addNewMemory() {
 async function togglePin(id, pinned) {
   if (await separateFirst([id])) return;
   try {
-    const res = await fetch(`${window.location.origin}/api/memory/${id}/pin`, {
+    const res = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}/pin`, {
       method: 'POST',
       body: new URLSearchParams({ pinned: pinned.toString() })
     });
@@ -1346,7 +1346,7 @@ export async function deleteMemory(id) {
   if (!await uiModule.styledConfirm(`Delete this memory?\n"${memory.text}"`, { confirmText: 'Delete', danger: true })) return;
 
   try {
-    const response = await fetch(`${window.location.origin}/api/memory/${id}`, {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, {
       method: 'DELETE'
     });
 

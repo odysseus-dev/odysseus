@@ -216,16 +216,18 @@ class NativeMemoryProvider(MemoryProvider):
 
     async def delete(self, memory_id: str, *, owner: Optional[str] = None) -> bool:
         def remove(memories: List[Dict[str, Any]]) -> bool:
-            entry = next((e for e in memories if e.get("id") == memory_id
-                          and (owner is None or e.get("owner") == owner)), None)
-            if entry is not None:
-                memories.remove(entry)
-            return entry is not None
+            matches = [e for e in memories if e.get("id") == memory_id
+                       and (owner is None or e.get("owner") == owner)]
+            if len(matches) != 1:
+                return False
+            memories.remove(matches[0])
+            return True
 
         if not self.memory_manager.change(remove):
             return False
         if self._vector_available():
-            self.memory_vector.remove(memory_id)
+            from services.memory.remember import index_id
+            index_id(self.memory_vector, self.memory_manager, memory_id)
         return True
 
     def _vector_available(self) -> bool:

@@ -17,7 +17,7 @@ import re
 from typing import Any, Optional
 
 from services.memory.facts import covers, related, says_something_personal, statement_behind, statement_containing
-from services.memory.remember import announce, belongs_to, index_memory, keep_statement
+from services.memory.remember import announce, belongs_to, index_id, keep_statement
 from src.memory import MemoryStoreUnreadable
 
 logger = logging.getLogger(__name__)
@@ -422,7 +422,7 @@ async def extract_and_store(
             logger.error("Skipping auto memory extraction, store unreadable: %s", error)
             return
         for entry in learned:
-            index_memory(memory_vector, entry)
+            index_id(memory_vector, memory_manager, entry["id"])
         logger.info("Learned %d memories from a chat", len(learned))
         if learned:
             if _chat_key(session) in _readings:

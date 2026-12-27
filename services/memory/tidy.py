@@ -19,6 +19,7 @@ import os
 from typing import Any, Optional
 
 from services.memory.facts import adds_detail, content_words, same_fact, shared_words
+from services.memory.remember import index_id
 from src.memory import MemoryStoreUnreadable, absorb_memory, rewrite_memory
 from src.text_helpers import strip_closed_think_blocks
 
@@ -361,9 +362,9 @@ async def _tidy(manager, vector, ask: Ask | None, result: dict[str, Any], *, own
             expected[entry["id"]] = entry
         if vector is not None and vector.healthy:
             for memory_id in gone:
-                vector.remove(memory_id)
+                index_id(vector, manager, memory_id)
             for entry in rewritten:
-                vector.add(entry["id"], entry["text"])
+                index_id(vector, manager, entry["id"])
 
     entries, eligible = mine()
     result.update(before=len(entries), after=len(entries))

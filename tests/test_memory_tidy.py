@@ -499,3 +499,35 @@ def test_repair_leaves_out_an_id_that_became_shared_while_it_encoded(tmp_path, m
     lane._encode = encode
     assert _store(tmp_path, lane).repair(manager.load_all_for_update) == 0
     assert lane.documents == {}
+
+
+@pytest.mark.parametrize("change", ["delete", "edit", "collision"])
+def test_direct_index_publication_rechecks_store(tmp_path, manager, change):
+    from services.memory.remember import index_id
+
+    class Lane(_Lane):
+        def get(self, ids=None):
+            assert ids is None or ids == ["m"]
+            return super().get()
+
+    def encode(texts):
+        if texts == ["first"]:
+            if change == "delete":
+                manager.change(lambda rows: rows.clear())
+            elif change == "edit":
+                manager.change(lambda rows: rows[0].update(text="latest"))
+            else:
+                manager.change(lambda rows: rows.append(dict(rows[0], owner="bob")))
+            index_id(vector, manager, "m")
+        return [[0.0]]
+
+    manager.save([{"id": "m", "text": "first", "owner": "alice"}])
+    lanes = Lane({"m": "previous"}, encode), Lane({"m": "previous"})
+    vector = _store(tmp_path, *lanes)
+    index_id(vector, manager, "m")
+    expected = {"m": "latest"} if change == "edit" else {}
+    assert [lane.documents for lane in lanes] == [expected, expected]
+    if change == "collision":
+        lanes[0].documents["m"] = "old"
+        vector.repair(manager.load_all_for_update)
+        assert not lanes[0].documents

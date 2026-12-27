@@ -1607,7 +1607,7 @@ async function _cmdMemoryDelete(args, ctx) {
     if (shared.size) mems = (await (await fetch(`${API_BASE}/api/memory`, { credentials: 'same-origin' })).json()).memory || [];
     let deleted = 0;
     for (const m of mems) {
-      const res = await fetch(`${API_BASE}/api/memory/${m.id}`, { method: 'DELETE', credentials: 'same-origin' });
+      const res = await fetch(`${API_BASE}/api/memory/${encodeURIComponent(m.id)}`, { method: 'DELETE', credentials: 'same-origin' });
       if (res.ok) deleted++;
     }
     await typewriterReply(`Deleted ${deleted}/${mems.length} memories`);
@@ -1624,7 +1624,7 @@ async function _cmdMemoryDelete(args, ctx) {
     const match = (listData.memory || []).find(m => m.id.startsWith(memId));
     if (match) { memId = match.id; preview = match.text.slice(0, 50); }
   }
-  const res = await fetch(`${API_BASE}/api/memory/${memId}`, { method: 'DELETE', credentials: 'same-origin' });
+  const res = await fetch(`${API_BASE}/api/memory/${encodeURIComponent(memId)}`, { method: 'DELETE', credentials: 'same-origin' });
   if (res.ok) await typewriterReply(`Deleted: ${preview}${preview.length >= 50 ? '...' : ''}`);
   else slashReply(res.status === 409 ? 'Several memories share this ID. Separate them on the memory page first.' : 'Delete failed — check the ID');
   return true;

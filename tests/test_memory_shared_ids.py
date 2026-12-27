@@ -39,7 +39,7 @@ def api(tmp_path, monkeypatch):
         manager.save(list(rows))
         monkeypatch.setattr(memory_routes, "get_current_user", lambda request: state.user)
         router = memory_routes.setup_memory_routes(manager, SimpleNamespace(), memory_vector=vector)
-        table = {(route.path, method): route.endpoint for route in router.routes for method in route.methods}
+        table = {(route.path_format, method): route.endpoint for route in router.routes for method in route.methods}
 
         def call(method, path, *args, **kwargs):
             return table["/api/memory/{memory_id}" + path, method](None, *args, **kwargs)
@@ -157,3 +157,57 @@ async def test_the_agent_tool_refuses_an_ambiguous_change(api, monkeypatch, acti
     assert "share this ID" in result["error"] and app.stored() == before
     assert "error" not in await tools.do_manage_memory(action, owner="bob")
     assert app.stored()[:2] == before[:2]
+
+
+def test_separate_legacy_id_through_asgi(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.codex_routes import _find_endpoint
+
+    manager = MemoryManager(str(tmp_path))
+    foreign = _row("a/b", "other", owner="bob")
+    manager.save([_row("a/b", "tea"), _row("a/b", "coffee"), foreign])
+    monkeypatch.setattr(memory_routes, "get_current_user", lambda request: "alice")
+    app = FastAPI()
+    router = memory_routes.setup_memory_routes(manager, SimpleNamespace())
+    assert _find_endpoint(router, "DELETE", "/api/memory/{memory_id}") is not None
+    app.include_router(router)
+    with TestClient(app) as client:
+        path = "/api/memory/a%2Fb"
+        assert len(client.get("/api/memory/").json()["memory"]) == 2
+        assert client.delete(path).status_code == 409
+        response = client.post(path + "/separate")
+        assert response.status_code == 200 and response.json()["separated"] == 1
+        assert client.post(path + "/separate").json()["separated"] == 0
+        assert client.post(path + "/pin", data={"pinned": "true"}).status_code == 200
+        assert client.put(path, data={"text": "green tea"}).status_code == 200
+        assert client.get(path).status_code == 200
+        assert client.delete(path).status_code == 200
+    assert manager.load(owner="bob") == [foreign]
+    assert [entry["text"] for entry in manager.load(owner="alice")] == ["coffee"]
+
+
+async def test_provider_delete_refuses_ambiguous_owner_id(tmp_path):
+    from src.memory_provider import NativeMemoryProvider
+
+    manager = MemoryManager(str(tmp_path))
+    rows = [_row("m", "tea"), _row("m", "coffee"), _row("m", "other", owner="bob")]
+    manager.save(rows)
+    provider = NativeMemoryProvider(manager)
+    assert not await provider.delete("m", owner="alice")
+    assert manager.load_all() == rows
+    assert await provider.delete("m", owner="bob")
+    assert manager.load_all() == rows[:2]
+
+
+def test_service_delete_requires_one_match(tmp_path):
+    from services.memory.service import MemoryService
+
+    service = MemoryService(str(tmp_path))
+    rows = [_row("m", "tea"), _row("m", "coffee"), _row("n", "water")]
+    service.manager.save(rows)
+    assert not service.delete("m")
+    assert not service.delete("missing")
+    assert service.manager.load_all() == rows
+    assert service.delete("n")
+    assert service.manager.load_all() == rows[:2]

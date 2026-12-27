@@ -76,7 +76,16 @@ def index_id(vector: Any, manager: Any, memory_id: str) -> None:
     """
     if vector is None or not getattr(vector, "healthy", True):
         return
-    stored = [entry for entry in manager.load_all() if entry.get("id") == memory_id]
+    from src.memory_vector import MemoryVectorStore
+
+    try:
+        if isinstance(vector, MemoryVectorStore):
+            vector.repair(manager.load_all_for_update, memory_id=memory_id)
+            return
+        stored = [entry for entry in manager.load_all_for_update() if entry.get("id") == memory_id]
+    except Exception as error:
+        logger.warning("Memory index refresh failed for %s: %s", memory_id, error)
+        return
     if len(stored) == 1:
         index_memory(vector, stored[0])
         return
@@ -107,6 +116,6 @@ def remember(manager: Any, vector: Any, text: str, *, owner: Optional[str], cate
         prepare(new)
     kept = manager.change(lambda entries: keep_statement(entries, new, said=text))
     if kept.outcome != "known":
-        index_memory(vector, kept.entry)
+        index_id(vector, manager, kept.entry["id"])
         announce(owner)
     return kept

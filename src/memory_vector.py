@@ -185,7 +185,7 @@ class MemoryVectorStore:
         out.sort(key=lambda row: (-row["score"], lane_priority.get(row["embedding_lane"], 99)))
         return dedupe_results(out, id_key="memory_id", limit=k)
 
-    def repair(self, load: Callable[[], List[Dict]]) -> int:
+    def repair(self, load: Callable[[], List[Dict]], *, memory_id: str | None = None) -> int:
         """Make the index match the stored memories. Returns how many entries that took.
 
         ``load`` reads the store. It is called after the index was listed: a
@@ -194,10 +194,11 @@ class MemoryVectorStore:
         """
         if not self._healthy:
             return 0
+        # Ordinary edits and full repairs use the same publication check.
         lanes = []
         for lane in self._lanes:
             try:
-                held = lane.collection.get()
+                held = lane.collection.get(ids=[memory_id]) if memory_id is not None else lane.collection.get()
                 lanes.append((lane, dict(zip(held["ids"], held.get("documents") or []))))
             except Exception as e:
                 logger.warning("memory check failed in %s lane: %s", lane.name, e)
@@ -225,13 +226,15 @@ class MemoryVectorStore:
 
         @store_transaction(lambda: self._memory_file)
         def prune(candidates):
-            gone = candidates.difference(row.get("id") for row in load() if isinstance(row.get("id"), str))
+            gone = candidates.difference(unique(load()))
             for memory_id in gone:
                 self.remove(memory_id)
             return gone
 
         rows = load()
         memories = unique(rows)
+        if memory_id is not None:
+            memories = {memory_id: memories[memory_id]} if memory_id in memories else {}
         added = set()
         for lane, held in lanes:
             wrong = [dict(m) for m in memories.values() if str(m.get("text") or "").strip()
@@ -245,7 +248,9 @@ class MemoryVectorStore:
                     logger.warning("memory repair stopped in %s lane: %s", lane.name, e)
                     break
         candidates = {key for _lane, held in lanes for key in held}
-        candidates.difference_update(row["id"] for row in rows if isinstance(row.get("id"), str))
+        if memory_id is not None:
+            candidates = {memory_id}  # a removal also covers temporarily inactive lanes
+        candidates.difference_update(memories)
         gone = prune(candidates) if candidates else set()
         if added or gone:
             logger.info("Memory index repaired: %d added, %d removed", len(added), len(gone))
