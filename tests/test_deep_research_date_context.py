@@ -9,6 +9,7 @@ LLM or DB.
 """
 import asyncio
 from datetime import datetime
+from unittest.mock import AsyncMock
 
 from src.deep_research import (
     DeepResearcher,
@@ -86,6 +87,24 @@ def test_generate_queries_falls_back_to_original_question_when_model_returns_emp
         "latest AI news fact check",
         "latest AI news reliable sources",
     ]
+
+
+def test_generate_queries_discards_blank_suggestions():
+    fallback = ["latest AI news", "latest AI news fact check", "latest AI news reliable sources"]
+    for response, expected in (
+        ('[""]', fallback),
+        ('["   "]', fallback),
+        ('["", "  AI news  ", "   "]', ["AI news"]),
+    ):
+        r = DeepResearcher.__new__(DeepResearcher)
+        r.research_plan = ""
+        r.queries_used = set()
+        r._progress = None
+        r._llm = AsyncMock(return_value=response)
+
+        queries = asyncio.run(r._generate_queries("latest AI news", "", 1))
+
+        assert queries == expected
 
 
 def test_small_model_detection_uses_parameter_size_in_model_title():

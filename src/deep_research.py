@@ -763,8 +763,8 @@ class DeepResearcher:
             queries = self._parse_json_array(response)
             # Deduplicate
             new_queries = [
-                q for q in queries
-                if q not in self.queries_used and not _is_meta_search_query(q)
+                q for q in map(str.strip, queries)
+                if q and q not in self.queries_used and not _is_meta_search_query(q)
             ]
             # A weak/local model can return an empty response or malformed
             # JSON even when the question is perfectly searchable. Never let
