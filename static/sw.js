@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1207-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1208-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -265,6 +265,7 @@ const PRECACHE = [
   '/static/js/emailLibrary/replyRecipients.js',
   '/static/js/emailLibrary/domain/messageList/dateSections.js',
   '/static/js/emailLibrary/domain/messageList/rowMatching.js',
+  '/static/js/emailLibrary/domain/search/suggestions.js',
   '/static/js/notes.js?v=20260911notesselectioncancel1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.

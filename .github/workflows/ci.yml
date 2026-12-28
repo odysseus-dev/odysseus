@@ -70,6 +70,23 @@ jobs:
 
           publish_report
 
+  no-orjson-guard:
+    name: Dependency graph guard (no orjson)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        with:
+          version: "0.13.5"
+      - name: Verify resolved dependency graphs contain no orjson or chromadb
+        run: python scripts/check_no_orjson.py --resolve --python-versions 3.11.5 3.12 3.14
+
   python-syntax:
     name: Python syntax (compileall)
     runs-on: ubuntu-latest
@@ -299,6 +316,7 @@ jobs:
           uv pip install --system --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
           python scripts/check_ca_trust.py --python
           uv pip install --system -r requirements-dev.txt
+          python scripts/check_no_orjson.py --installed
         if: steps.docs-check.outputs.docs_only != 'true'
       - name: Prepare offline wheel test backends
         if: steps.docs-check.outputs.docs_only != 'true'

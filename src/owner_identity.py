@@ -34,6 +34,17 @@ def is_request_sentinel_owner(owner: str | None) -> bool:
     return owner_key(owner) in REQUEST_SENTINEL_OWNERS
 
 
+def matches_chat_origin_owner(chat_owner: str | None, owner: str) -> bool:
+    """Match a chat to the owner returned by require_user() or stored on a job.
+
+    Only explicit no-login mode pairs an empty request owner with a legacy
+    chat. The reserved local storage owner still requires an exact match.
+    """
+    if owner == "":
+        return auth_disabled() and chat_owner in (None, "")
+    return bool(owner) and chat_owner == owner and not is_request_sentinel_owner(owner)
+
+
 def effective_storage_owner(owner: str | None, *, auth_is_disabled: bool | None = None) -> Optional[str]:
     """Resolve the owner used for storage writes that need a real bucket.
 

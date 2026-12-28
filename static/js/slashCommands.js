@@ -2804,18 +2804,26 @@ async function _cmdTourCompare(args, ctx) {
     };
     tooltip.addEventListener('click', onClick);
   });
+  // The panes poll stops once the wait settles, so skipping here does not
+  // leave it re-arming for the rest of the page's life.
+  let waitSettled = false;
+  let pollTimer = null;
   const modalClosed = new Promise(resolve => {
     const tick = () => {
+      pollTimer = null;
+      if (waitSettled) return;
       if (!document.getElementById('compare-model-overlay')
           && (document.getElementById('compare-check-btn') || document.getElementById('cmp-eval-btn'))) {
         resolve('ready');
       } else {
-        setTimeout(tick, 200);
+        pollTimer = setTimeout(tick, 200);
       }
     };
     tick();
   });
   const waitRes = await Promise.race([skipDuringWait, modalClosed]);
+  waitSettled = true;
+  if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null; }
   if (waitRes === 'skip') { _clear(); return true; }
 
   // Small breather so any entry animation finishes before we measure.
@@ -3798,124 +3806,37 @@ async function _cmdTourTask2(args, ctx) {
 
 async function _cmdTourResearch(args, ctx) {
   // Clear the chat input so "/tour-research" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  clearTourInput();
+  ensureModalTourStyles();
 
-  // Shared tour-styles injection (same block as /tour, /tour-compare, /tour-cookbook).
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  const run = beginTourRun();
 
   // Open the research overlay if it's not already up.
   let overlay = document.getElementById('research-overlay');
   if (!overlay) {
     const opener = document.getElementById('tool-research-btn') || document.getElementById('rail-research');
     if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
+    for (let i = 0; i < 25 && run.isActive(); i++) {
+      const stillActive = await run.delay(80);
+      if (!stillActive || !run.isActive()) break;
       overlay = document.getElementById('research-overlay');
       if (overlay) break;
     }
   }
+  if (!run.isActive()) {
+    run.finish();
+    return true;
+  }
   if (!overlay) {
+    run.finish();
     slashReply('Could not open Deep Research. Try clicking the Deep Research tool first.');
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    document.querySelectorAll('.odysseus-highlight').forEach(e => e.classList.remove('odysseus-highlight'));
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
+  const tooltip = run.mount();
+  if (!tooltip) {
+    run.finish();
+    return true;
   }
 
   function _showStep(sel, text, opts) {
@@ -3924,35 +3845,32 @@ async function _cmdTourResearch(args, ctx) {
     const isLast = !!opts.isLast;
     const before = opts.before;
     const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
+    return run.waitForStep((done, setCleanup) => {
+      run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
+      if (!run.isActive()) return done('skip');
       const target = document.querySelector(sel);
-      if (!target) return resolve('skip');
-      _halos.push(_makeHalo(target));
+      if (!target) return done('skip');
+      run.addHalo(target);
       target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
       tooltip.classList.remove('tour-fade-in');
-      tooltip.innerHTML =
-        '<div class="tour-text">' + text + '</div>' +
-        '<div class="tour-nav">' +
-          '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-          '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-          '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-        '</div>';
+      tooltip.innerHTML = renderModalStepHtml(text, { isFirst, isLast });
       requestAnimationFrame(() => {
-        _positionTooltip(target, placement);
+        if (!run.isActive()) return;
+        positionModalTooltip(tooltip, target, placement);
         tooltip.classList.add('tour-fade-in');
       });
 
       const onClick = (e) => {
+        if (!run.isActive()) return;
         const hit = e.target.closest && e.target.closest('[data-act]');
         const act = hit && hit.dataset.act;
         if (!act) return;
-        tooltip.removeEventListener('click', onClick);
-        resolve(act);
+        done(act);
       };
       tooltip.addEventListener('click', onClick);
+      setCleanup(() => tooltip.removeEventListener('click', onClick));
     });
   }
 
@@ -3984,11 +3902,12 @@ async function _cmdTourResearch(args, ctx) {
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip' || !run.isActive()) { run.finish(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
-  _clear();
+  if (!run.isActive()) { run.finish(); return true; }
+  run.finish();
   {
     const _body = await typewriterReply('That’s Deep Research — hit Start or queue up many. You can also view past research in your ');
     const libLink = document.createElement('button');
@@ -4268,14 +4187,16 @@ async function _cmdTourLibrary(args, ctx) {
 
   for (let i = 0; i < editorSteps.length; i++) {
     const step = editorSteps[i];
+    // The Library has closed by now, so Back cannot return to its phase:
+    // disable it on the first editor step and stay put if it still fires.
     const res = await _showStep(step.sel, step.text, {
-      isFirst: false,
+      isFirst: i === 0,
       isLast: i === editorSteps.length - 1,
       before: step.before,
       placement: step.placement,
     });
     if (res === 'skip') { _clear(); return true; }
-    if (res === 'back') { if (i > 0) i -= 2; continue; }
+    if (res === 'back') { i = Math.max(i - 2, -1); continue; }
   }
 
   _clear();

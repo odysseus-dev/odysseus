@@ -151,7 +151,10 @@ class VaultLoginRequest(BaseModel):
 
 
 def setup_vault_routes():
-    router = APIRouter(prefix="/api/vault", tags=["vault"])
+    from fastapi import Depends
+    from src.agent_runtime.authority import refuse_internal_tool_request
+    router = APIRouter(prefix="/api/vault", tags=["vault"],
+                       dependencies=[Depends(refuse_internal_tool_request)])
 
     @router.get("/config")
     async def get_config(request: Request):

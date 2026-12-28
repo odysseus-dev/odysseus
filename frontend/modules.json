@@ -714,6 +714,10 @@
     {
       "source": "features/email/domain/messageList/rowMatching.js",
       "deployment": "js/emailLibrary/domain/messageList/rowMatching.js"
+    },
+    {
+      "source": "features/email/domain/search/suggestions.js",
+      "deployment": "js/emailLibrary/domain/search/suggestions.js"
     }
   ]
 }

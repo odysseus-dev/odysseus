@@ -76,6 +76,21 @@ def test_compose_files_forward_first_token_timeout():
         assert "ODYSSEUS_FIRST_TOKEN_TIMEOUT" in _compose_env_names(path), path.name
 
 
+@pytest.mark.parametrize("path", COMPOSE_FILES, ids=lambda path: path.name)
+def test_compose_forwards_background_task_settings(path):
+    compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+    env = compose["services"]["odysseus"]["environment"]
+    defaults = {
+        "BACKGROUND_TASK_FOREGROUND_GATE": "true",
+        "BACKGROUND_TASK_QUIET_MS": "1500",
+        "BACKGROUND_TASK_MAX_WAIT_SECONDS": "0",
+        "BACKGROUND_TASK_BROWSER_ACTIVE_SECONDS": "45",
+    }
+    for key, default in defaults.items():
+        values = [item for item in env if item.startswith(f"{key}=")]
+        assert values == [f"{key}=${{{key}:-{default}}}"]
+
+
 def test_default_compose_files_do_not_mount_host_docker_socket():
     for path in COMPOSE_FILES:
         text = path.read_text(encoding="utf-8")
