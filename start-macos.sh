@@ -21,8 +21,9 @@ cd "$REPO_DIR"
 # python-dotenv. Variables already set in the shell take priority over .env.
 if [ -f .env ]; then
     while IFS='=' read -r key value; do
-        [[ "$key" =~ ^[[:space:]]*# ]] && continue
-        [[ -z "${key// }" ]] && continue
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key%"${key##*[![:space:]]}"}"
+        [[ "$key" == \#* ]] && continue
         value="${value%%#*}"
         value="${value#"${value%%[![:space:]]*}"}"
         value="${value%"${value##*[![:space:]]}"}"
