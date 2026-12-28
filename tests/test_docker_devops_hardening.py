@@ -200,7 +200,7 @@ def test_docker_entrypoint_gates_socket_group_plumbing_on_explicit_opt_in():
 
 def test_docker_entrypoint_does_not_resolve_root_commands_from_app_local_path():
     script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
-    path_export = script.index('export PATH="/app/.local/bin:$PATH"')
+    path_export = script.index('export PATH="$USER_PATH"')
     gosu_capture = script.index('GOSU_BIN="$(command -v gosu)"')
     python_capture = script.index('PYTHON_BIN="$(command -v python)"')
     repair_call = script.index('"$PYTHON_BIN" -I /usr/local/bin/repair-ownership.py')
@@ -210,6 +210,35 @@ def test_docker_entrypoint_does_not_resolve_root_commands_from_app_local_path():
     assert gosu_capture < repair_call < path_export < setup_call
     assert python_capture < repair_call < path_export < setup_call
     assert final_exec > path_export
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX shell")
+@pytest.mark.parametrize("uid", ["0", "1000"])
+def test_docker_entrypoint_runs_no_command_of_the_service_user_as_root(tmp_path, uid):
+    """The service user can write /app/.local/bin and could leave a command there."""
+    system, personal, log = tmp_path / "system", tmp_path / "personal", tmp_path / "log"
+    script = tmp_path / "entrypoint.sh"
+    script.write_text((ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+                      .replace("/app/.local/bin", str(personal)), encoding="utf-8")
+
+    def command(folder, name, body):
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(f"#!{shutil.which('sh')}\n{body}\n", encoding="utf-8")
+        (folder / name).chmod(0o755)
+
+    command(system, "id", f'[ "$1" = -u ] && echo {uid} || echo 1000')
+    command(system, "getent", 'echo "odysseus:x:1000:1000::/app:/bin/sh"')
+    command(system, "cut", f'exec {shutil.which("cut")} "$@"')
+    command(system, "python", "exit 0")
+    command(system, "gosu", 'shift; SERVICE_USER=yes exec "$@"')
+    started_by = "${SERVICE_USER:-root}" if uid == "0" else "yes"
+    for name in ("id", "getent", "cut", "python", "gosu", "usermod", "stat", "uvicorn"):
+        command(personal, name, f'echo "{name} {started_by}" >> "{log}"')
+
+    done = subprocess.run([shutil.which("sh"), str(script), "uvicorn"], env={"PATH": str(system)},
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == ["uvicorn yes"]
 
 
 def _load_repair_ownership_module():

@@ -121,10 +121,13 @@ export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 
 # Make Cookbook-installed Python CLIs visible after `pip install --user`.
 # vLLM and helper scripts land here because /app is the non-root user's HOME.
-export PATH="/app/.local/bin:$PATH"
+# That user can write the directory, so root must not look up a command in it:
+# extend PATH only when nothing but gosu, by its full path, is left to run.
+USER_PATH="/app/.local/bin:$PATH"
 
 # Setup must succeed as the service user before starting the server.
 if [ "$(id -u)" -eq 0 ]; then
+    export PATH="$USER_PATH"
     "$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 
     # Drop root and run the actual app. `gosu` is preferred over `su` /
@@ -133,5 +136,6 @@ if [ "$(id -u)" -eq 0 ]; then
     exec "$GOSU_BIN" "$ODY_USER" "$@"
 fi
 
+export PATH="$USER_PATH"
 "$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 exec "$@"
