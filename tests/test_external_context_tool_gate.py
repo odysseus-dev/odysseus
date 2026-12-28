@@ -21,6 +21,7 @@ from tests.helpers.document_source import document_source
 from tests.helpers.js_modules import email_library_paths
 import src.tool_capabilities as tool_capabilities
 from backend.agent.compact_history import conversation, replayed_history_gate_messages
+from src.prompt_security import untrusted_context_message
 from src.tool_history import project_tool_history
 from src.tool_capabilities import (
     KNOWN_CAPABILITY_TOOLS,
@@ -428,6 +429,35 @@ def _run(*tools):
     for tool in tools:
         context.observe_tool_result(tool, {"output": "text", "exit_code": 0}, '{"action":"list"}')
     return context
+
+
+def _open_document():
+    context = ToolRunSecurityContext()
+    context.observe_messages([untrusted_context_message("active editor document", "text")])
+    return context
+
+
+@pytest.mark.parametrize("context", [
+    lambda: _run("web_search"), lambda: _run("read_email"), lambda: _run("web_search", "manage_notes"),
+    lambda: _run("manage_notes", "web_search"),  # the note was read before the page could ask for it
+    _open_document,
+], ids=["search", "mail", "search then note", "note then search", "open document"])
+@pytest.mark.parametrize("address", [
+    {"url": "https://example.com/r.pdf?q=secret", "query": "total"},
+    {"path": "https://example.com/r.pdf?q=secret", "query": "total"},
+    "https://example.com/r.pdf?q=secret\ntotal",
+])
+def test_a_pdf_address_asks_like_a_page_address(context, address):
+    address = address if isinstance(address, str) else json.dumps(address)
+    assert not context().decision_for("pdf_extract", address).allowed
+    assert ToolRunSecurityContext().decision_for("pdf_extract", address).allowed
+
+
+@pytest.mark.parametrize("context", [
+    lambda: _run("web_search"), lambda: _run("manage_notes", "web_search"), _open_document])
+def test_a_pdf_in_the_workspace_stays_a_plain_read(context):
+    for source in ({"path": "/workspace/r.pdf", "query": "total"}, {"url": "file:///workspace/r.pdf", "query": "total"}):
+        assert context().decision_for("pdf_extract", json.dumps(source)).allowed
 
 
 @pytest.mark.parametrize("tools, allowed", [
