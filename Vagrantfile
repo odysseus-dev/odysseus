@@ -93,7 +93,7 @@ Vagrant.configure("2") do |config|
   config.vm.synced_folder ".", "/vagrant", disabled: true
 
   # RDP forward (Vagrant auto-corrects the host port if 3389 is taken)
-  config.vm.network "forwarded_port", guest: 3389, host: 3389, id: "rdp", auto_correct: true
+  config.vm.network "forwarded_port", guest: 3389, host: 3389, host_ip: "127.0.0.1", id: "rdp", auto_correct: true
 
   config.vm.provider "virtualbox" do |vb|
     vb.name = "odysseus-sandbox"
