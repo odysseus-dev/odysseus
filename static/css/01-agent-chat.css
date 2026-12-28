@@ -2117,6 +2117,9 @@ body.bg-pattern-ascii-fireflies {
         position: relative;
         z-index: 20;
       }
+      html.keyboard-open .chat-container.welcome-active .chat-input-bar {
+        margin-bottom: 0;
+      }
       .chat-container.welcome-active:has(.chat-input-bar:focus-within) #welcome-screen,
       .chat-container.welcome-active:has(textarea#message:not(:placeholder-shown)) #welcome-screen {
         opacity: 0;
