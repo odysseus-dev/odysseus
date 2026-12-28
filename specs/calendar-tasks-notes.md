@@ -66,13 +66,13 @@ Task runtime behavior:
 - an interrupted run is not repeated by itself, because part of its work may already be done. This also holds after a shutdown or a crash. Its record names the reason and keeps what the run had reported, a recurring task continues at its next regular time, and the owner is told so that they can run it again. They are not told about a run that they stopped themselves, about a task with notifications off, or about housekeeping that looks at everything again on its next run;
 - a task keeps the permission it was given when it was saved. Built-in tasks without a stored permission get it when the scheduler starts; a task that a person wrote in an earlier version waits until its owner allows it;
 - a task may read its owner's own data (notes, calendar, mail and the like) after it has read the web. Changes that the task did not announce stop it. The reading tools of an MCP server that an administrator trusts are added when the run starts and are never stored with the task;
-- output targets include chat sessions, notifications, email, and MCP delivery paths;
+- output targets include chat sessions, notifications, email, and MCP delivery paths. MCP targets are admin-only, as every other use of an MCP tool is;
 - LLM and research tasks can carry a built-in `character_id` persona prompt that the scheduler prepends at execution time;
 - task-created chat sessions can be foldered under `Tasks`, and startup migration backfills task/research folders for legacy sessions;
 - event-bus triggers persist counters and `next_run` before scheduler handoff;
 - the in-process scheduler is gated by `ODYSSEUS_INPROCESS_TASKS`, and multiple enabled app processes can double-run work.
 - action tasks with `run_local`, `run_script`, `ssh_command`, or
-  `cookbook_serve` are admin-only. `routes.task_routes` enforces this on create/update/manual run and hides those actions from `/meta/actions` for non-admin owners; webhook and scheduler execution pause the task and clear `next_run` if an admin-only action belongs to a non-admin owner.
+  `cookbook_serve`, and tasks that send their result through an MCP server, are admin-only (`src.task_action_policy`). `routes.task_routes` enforces this on create/update/manual run and hides those actions and targets from `/meta/actions` and `/meta/output-targets` for non-admin owners; webhook and scheduler execution pause the task and clear `next_run` if an admin-only action belongs to a non-admin owner.
 - background LLM task execution uses the background workload path, and the
   scheduler cancels active in-process task runs of an account when that account becomes active in the browser.
 - `tidy_research` scans all persisted research files because broken JSON has no trustworthy owner stamp, so it runs only for admins or the explicit auth-disabled single-user operator and refuses regular/pre-setup callers before enumeration.

@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable, Dict, Tuple
 from core.auth import RESERVED_USERNAMES
 from src.owner_identity import REQUEST_SENTINEL_OWNERS, auth_disabled
 from src.task_action_policy import (
-    is_admin_only_task_action,
+    admin_only_task_reason,
     owner_has_admin_task_privileges,
 )
 
@@ -1098,11 +1098,8 @@ class TaskScheduler:
                 db.commit()
                 return
 
-            if (
-                is_admin_only_task_action(task.task_type, task.action)
-                and not owner_has_admin_task_privileges(task.owner)
-            ):
-                msg = f"Action '{task.action}' requires admin privileges"
+            msg = admin_only_task_reason(task.task_type, task.action, task.output_target)
+            if msg and not owner_has_admin_task_privileges(task.owner):
                 blocked = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if blocked:
                     blocked.status = "error"

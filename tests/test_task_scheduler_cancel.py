@@ -23,6 +23,7 @@ def scheduler_db(tmp_path, monkeypatch):
         name = Column(String)
         task_type = Column(String, default="llm")
         action = Column(String)
+        output_target = Column(String, default="session")
         status = Column(String, default="active")
         next_run = Column(DateTime)
         last_run = Column(DateTime)
