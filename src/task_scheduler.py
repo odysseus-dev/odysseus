@@ -1677,11 +1677,15 @@ class TaskScheduler:
         except Exception as e:
             raw["notes_tasks"] = f"Error: {e}"
 
+        # Administrators set up the integrations and the MCP servers, which hold
+        # their mail, messages and feeds. Nobody else's check-in reads them.
+        reads_servers = owner_has_admin_task_privileges(task.owner)
+
         # Auto-discover API integrations (Miniflux RSS, etc.).
         try:
             import httpx
             from src.integrations import load_integrations
-            for integ in load_integrations():
+            for integ in load_integrations() if reads_servers else ():
                 if not integ.get("enabled"):
                     continue
                 preset = integ.get("preset", "")
@@ -1741,7 +1745,7 @@ class TaskScheduler:
             logger.warning(f"Integrations discovery failed: {e}")
 
         # Auto-discover MCP sources
-        mcp = get_mcp_manager()
+        mcp = get_mcp_manager() if reads_servers else None
         if mcp:
             discovered = set()
             for server_id, tools in mcp._tools.items():

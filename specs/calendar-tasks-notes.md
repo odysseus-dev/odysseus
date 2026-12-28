@@ -72,7 +72,7 @@ Task runtime behavior:
 - event-bus triggers persist counters and `next_run` before scheduler handoff;
 - the in-process scheduler is gated by `ODYSSEUS_INPROCESS_TASKS`, and multiple enabled app processes can double-run work.
 - action tasks with `run_local`, `run_script`, `ssh_command`, or
-  `cookbook_serve`, and tasks that send their result through an MCP server, are admin-only (`src.task_action_policy`). `routes.task_routes` enforces this on create/update/manual run and hides those actions and targets from `/meta/actions` and `/meta/output-targets` for non-admin owners; webhook and scheduler execution pause the task and clear `next_run` if an admin-only action belongs to a non-admin owner.
+  `cookbook_serve`, and tasks that send their result through an MCP server, are admin-only (`src.task_action_policy`). `routes.task_routes` enforces this on create/update/manual run and hides those actions and targets from `/meta/actions` and `/meta/output-targets` for non-admin owners; webhook and scheduler execution pause the task and clear `next_run` if an admin-only action belongs to a non-admin owner. A check-in reads integrations and MCP servers for administrators only.
 - background LLM task execution uses the background workload path, and the
   scheduler cancels active in-process task runs of an account when that account becomes active in the browser.
 - `tidy_research` scans all persisted research files because broken JSON has no trustworthy owner stamp, so it runs only for admins or the explicit auth-disabled single-user operator and refuses regular/pre-setup callers before enumeration.

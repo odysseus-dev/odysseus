@@ -32,7 +32,7 @@ Odysseus is designed for **trusted users on a private network**, not public expo
 | Vault | ✓ | ✗ |
 | Settings | ✓ | ✗ |
 
-Non-admin defaults are in `core/auth.py:DEFAULT_PRIVILEGES`, and every privilege a route checks must be listed there (a test scans the source for `require_privilege` keys). Route enforcement is `src/auth_helpers.py:require_privilege`, which fails closed with accounts on: a missing auth manager or an error reading privileges is 503, and a malformed record or a key it does not carry is 403. Tool enforcement is in `src/tool_security.py:NON_ADMIN_BLOCKED_TOOLS`. Any tool whose name starts with `mcp__` is also blocked for non-admins, also as the target of a scheduled task's result (`src/task_action_policy.py`). Admins always get full access regardless of stored privilege values.
+Non-admin defaults are in `core/auth.py:DEFAULT_PRIVILEGES`, and every privilege a route checks must be listed there (a test scans the source for `require_privilege` keys). Route enforcement is `src/auth_helpers.py:require_privilege`, which fails closed with accounts on: a missing auth manager or an error reading privileges is 503, and a malformed record or a key it does not carry is 403. Tool enforcement is in `src/tool_security.py:NON_ADMIN_BLOCKED_TOOLS`. Any tool whose name starts with `mcp__` is also blocked for non-admins. The same goes for the target of a scheduled task's result (`src/task_action_policy.py`) and for what a check-in reads. Admins always get full access regardless of stored privilege values.
 
 ## Authentication
 
