@@ -846,6 +846,10 @@ def searxng_search_results(query: str, count: int = 10, time_filter: str = None)
     provider_query = _provider_friendly_query(query)
     settings = _get_search_settings()
     search_provider = settings.get("search_provider", "searxng")
+    if search_provider == "disabled":
+        logger.info("Search is disabled via admin settings")
+        return []
+
     result_count = _get_result_count()
     # Use configured count if caller used default
     if count == 10:
@@ -900,10 +904,6 @@ def searxng_search_results(query: str, count: int = 10, time_filter: str = None)
             search_cache_index.pop(cache_key, None)
 
     logger.debug(f"Search cache miss for query: {query}")
-
-    if search_provider == "disabled":
-        logger.info("Search is disabled via admin settings")
-        return []
 
     provider_chain = _build_provider_chain(search_provider)
 

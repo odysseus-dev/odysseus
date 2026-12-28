@@ -801,3 +801,12 @@ def test_relevance_filter_does_not_bypass_explicit_site_scope():
     }]
 
     assert core._filter_low_relevance_results("site:official.test bicycles", rows) == []
+
+
+def test_disabled_search_skips_paper_lookup(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, '_get_search_settings', lambda: {'search_provider': 'disabled'})
+    monkeypatch.setattr(core, '_get_result_count', lambda: 5)
+    monkeypatch.setattr(core, 'SEARCH_CACHE_DIR', tmp_path)
+    monkeypatch.setattr(core.httpx, 'get', lambda *args, **kwargs: pytest.fail('Unexpected web request'))
+
+    assert core.searxng_search_results('paper "Deep Residual Learning for Image Recognition"') == []
