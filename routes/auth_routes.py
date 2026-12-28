@@ -1,7 +1,7 @@
 """Authentication routes — login, logout, signup, status, user management."""
 
 from fastapi import APIRouter, Request, Response, HTTPException, UploadFile, File
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 import asyncio
 import contextlib
@@ -45,7 +45,9 @@ logger = logging.getLogger(__name__)
 
 
 class LoginRequest(BaseModel):
-    username: str
+    # A refused name is kept while its failures count, so one request must not
+    # bring a huge one. Older accounts may exceed the limit for new names.
+    username: str = Field(max_length=1000)
     password: str
     remember: bool = True
     totp_code: Optional[str] = None

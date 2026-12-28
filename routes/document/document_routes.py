@@ -16,6 +16,7 @@ from core.database import SessionLocal, Document, DocumentVersion
 from core.database import Session as DbSession
 from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
+from src.rate_limiter import extract_client_ip
 from src.session_search import _escape_like
 from src.upload_handler import reserve_upload_references
 from src.upload_limits import EMAIL_COMPOSE_UPLOAD_MAX_BYTES
@@ -266,7 +267,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if upload_handler is None:
             raise HTTPException(500, "Upload handler not configured")
 
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = extract_client_ip(request)
         try:
             meta = upload_handler.save_upload(file, client_ip, owner=user)
         except HTTPException:
@@ -361,7 +362,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if upload_handler is None:
             raise HTTPException(500, "Upload handler not configured")
 
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = extract_client_ip(request)
         try:
             meta = upload_handler.save_upload(file, client_ip, owner=user)
         except HTTPException:
