@@ -760,7 +760,13 @@ class DeepResearcher:
                 max_tokens=512 if getattr(self, "simple_research_mode", False) else 4096,
                 timeout=getattr(self, "query_timeout", 120),
             )
-            queries = self._parse_json_array(response)
+        except Exception as e:
+            logger.warning("Query generation failed: %s", e)
+            self._emit(phase="warning", message=f"Query generation failed: {e}")
+            response = None
+
+        try:
+            queries = self._parse_json_array(response) if response else []
             # Deduplicate
             new_queries = [
                 q for q in queries
