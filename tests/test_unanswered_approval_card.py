@@ -26,7 +26,7 @@ PAGE = "web page: https://news.example/a"
 
 def _address_allowed_after_a_note(gate):
     gate.observe_tool_result("manage_notes", {"output": "text", "exit_code": 0}, '{"action": "list"}')
-    return gate.decision_for("pdf_extract").allowed
+    return gate.decision_for("youtube_tool").allowed
 
 
 # --- the gate ----------------------------------------------------------------------

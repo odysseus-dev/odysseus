@@ -129,5 +129,5 @@ async def test_retained_read_keeps_its_dependency(
     for gate in gates:
         assert not gate.approval_gate_bypassed and not gate.unattended_tools
         assert gate.private_read_after_outside is requires_approval
-        assert gate.decision_for("pdf_extract").allowed is not requires_approval
+        assert gate.decision_for("youtube_tool").allowed is not requires_approval
     assert session.get_context_messages() == original

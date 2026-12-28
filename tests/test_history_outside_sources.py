@@ -128,7 +128,7 @@ async def test_an_address_after_a_note_asks_if_an_earlier_answer_had_outside_tex
         answer, = await write(patch, *sources)
     history = [*_turn(answer), *_turn(_answer(tools=["manage_notes"]))]
     gate, _ = await _next_turn(monkeypatch, security_admin, gates, history)
-    assert gate.decision_for("pdf_extract").allowed is not asks
+    assert gate.decision_for("youtube_tool").allowed is not asks
     assert gate.decision_for("manage_notes", '{"action": "list"}').allowed  # reading own data never asks
 
 
@@ -234,7 +234,7 @@ async def test_a_note_that_stays_keeps_the_page_that_was_trimmed(
         monkeypatch, security_admin, gates, history, entry,
         route_drops=2 if window == "route" else 0, context_length=4096)
     assert ("about the page" in str(messages)) is (window == "eight groups" and entry == "main")
-    assert not gate.decision_for("pdf_extract").allowed
+    assert not gate.decision_for("youtube_tool").allowed
 
 
 @pytest.mark.parametrize("sources, asks", [([PAGE], True), ([], False)])
@@ -264,7 +264,7 @@ async def test_a_merged_answer_keeps_the_names_of_both_parts(
     merged = routes.session.history[-1]
     assert merged.metadata["source"].split("; ")[:2] == [PAGE, "web search results"]
     gate, _ = await _next_turn(monkeypatch, security_admin, gates, routes.session.history, entry)
-    assert not gate.decision_for("pdf_extract").allowed
+    assert not gate.decision_for("youtube_tool").allowed
 
 
 def test_only_the_server_writes_the_names():
