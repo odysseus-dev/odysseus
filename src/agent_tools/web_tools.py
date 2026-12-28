@@ -2112,6 +2112,10 @@ class YouTubeTool:
         if channel.startswith("@"):
             channel = f"https://www.youtube.com/{channel}/videos"
         elif channel.startswith(("http://", "https://")):
+            if (urllib.parse.urlparse(channel).hostname or "").lower() not in {
+                "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+            }:
+                return {"error": "youtube_tool latest_channel_video: channel_url has to be on youtube.com", "exit_code": 1}
             if "/videos" not in urllib.parse.urlparse(channel).path:
                 channel = channel.rstrip("/") + "/videos"
         else:
