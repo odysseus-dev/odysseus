@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from unittest.mock import AsyncMock
 
 from src.deep_research import DeepResearcher
 from src.research_navigator import ResearchAction, ResearchNavigator, ResearchPage
@@ -580,6 +581,29 @@ def test_synthesis_prompt_includes_source_state_and_navigation_trace():
     assert '"primary_or_official": 1' in seen_prompt["text"]
     assert "web_fetch https://example.com/source -> ok; primary score 82" in seen_prompt["text"]
     assert "avoid overconfident conclusions" in seen_prompt["text"]
+
+
+def test_final_report_keeps_short_report_on_expansion_timeout():
+    researcher = _researcher(_ActionNavigator())
+    researcher.category = None
+    short_report = "## Conclusion\nThe release fixed the issue."
+    researcher._llm = AsyncMock(side_effect=[short_report, TimeoutError("expansion timed out")])
+
+    result = asyncio.run(researcher._final_report("What changed?", "rough notes"))
+
+    assert researcher._llm.await_count == 2
+    assert result == short_report
+
+
+def test_final_report_returns_draft_when_empty_report_expansion_times_out():
+    researcher = _researcher(_ActionNavigator())
+    researcher.category = None
+    researcher._llm = AsyncMock(side_effect=["", TimeoutError("expansion timed out")])
+
+    result = asyncio.run(researcher._final_report("What changed?", "rough notes"))
+
+    assert researcher._llm.await_count == 2
+    assert result == "rough notes"
 
 
 def test_final_report_prompt_includes_source_state_and_navigation_trace():
