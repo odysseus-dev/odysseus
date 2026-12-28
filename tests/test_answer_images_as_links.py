@@ -9,13 +9,16 @@ from types import SimpleNamespace
 import pytest
 from bs4 import BeautifulSoup
 
+from core import database
 from routes.email.email_helpers import _apply_email_style_mechanics
+from routes.task.task_routes import _run_to_dict
 from src.agent_runtime.outcome import OutcomeReader, RunText
 from src.prompt_security import untrusted_context_message
 from src.tool_capabilities import ToolRunSecurityContext
 from src.visual_report import _md_to_html, _sanitize_visual_html
 from tests.test_note_agent_edit_scope import _loop_run, db  # noqa: F401  (fixture)
 from tests.helpers.browser_page import page  # noqa: F401  (fixture)
+from tests.test_task_interruption_owner import _finish, scheduler  # noqa: F401  (fixture)
 
 PAGE = ("web_fetch", {"url": "https://example.com"})
 NOTES = ("manage_notes", {"action": "list"})
@@ -125,8 +128,6 @@ def test_the_mark_is_saved_with_the_answer():
 
 
 def test_the_mark_is_saved_with_a_task_result():
-    from routes.task.task_routes import _run_to_dict
-
     reader = OutcomeReader()
     reader.feed('data: {"type": "agent_step", "round": 1, "images_as_links": true}\n\n')
     assert RunText("text", reader.finish()).outcome.images_as_links is True
@@ -136,6 +137,15 @@ def test_the_mark_is_saved_with_a_task_result():
     assert _run_to_dict(SimpleNamespace(**run, steps=None))["images_as_links"] is False
     steps = json.dumps([{"type": "images_as_links"}])
     assert _run_to_dict(SimpleNamespace(**run, steps=steps))["images_as_links"] is True
+
+
+async def test_a_built_in_task_carries_the_mark(scheduler):  # noqa: F811
+    """Its text can quote a page or a mail, and nothing says whether it does."""
+    assert await scheduler.run_task_now("task-alice")
+    await scheduler.work.running("alice")
+    assert await _finish(scheduler) == {"alice": "success"}
+    with database.SessionLocal() as session:
+        assert _run_to_dict(session.query(database.TaskRun).one())["images_as_links"] is True
 
 
 FENCE = "```"

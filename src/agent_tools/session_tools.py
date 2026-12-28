@@ -473,14 +473,14 @@ async def manage_session(content: str, session_id: Optional[str] = None, owner: 
                 rag=False,
                 owner=owner,
             )
-            # Copy messages
-            history = source.get_context_messages()
-            if keep_count > 0:
-                history = history[:keep_count]
+            # Each message keeps its record of tools and sources, as in the page's fork.
+            history = source.history[:keep_count] if keep_count > 0 else list(source.history)
             from core.models import ChatMessage as InMemoryMsg
             new_sess = _session_manager.get_session(new_sid)
             for msg in history:
-                new_sess.add_message(InMemoryMsg(msg["role"], msg["content"]))
+                # Saving the copy writes its own id into this dict.
+                metadata = dict(msg.metadata) if isinstance(msg.metadata, dict) else None
+                new_sess.add_message(InMemoryMsg(msg.role, msg.content, metadata))
             try:
                 from src.event_bus import fire_event
                 fire_event("session_created", owner)

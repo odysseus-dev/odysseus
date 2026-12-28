@@ -112,10 +112,11 @@ def test_session_delivery_uses_in_memory_messages_with_manager(monkeypatch):
         "done",
     ]
     assert all(session_id == "existing-session" for session_id, _ in manager.messages)
-    assert all(
-        message.metadata == {"model": "test-model"}
-        for _, message in manager.messages
-    )
+    # A built-in action does not say what its text quotes, so the answer counts as unknown.
+    assert [message.metadata for _, message in manager.messages] == [
+        {"model": "test-model", "images_as_links": True},
+        {"model": "test-model", "images_as_links": True, "context_sources": ["prior tool results"]},
+    ]
 
 
 def test_a_chat_can_continue_after_a_task_answered_in_it():

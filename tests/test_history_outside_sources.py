@@ -15,6 +15,7 @@ from routes import chat_helpers, chat_routes
 from src import bg_monitor, context_compactor, llm_core
 from src.prompt_security import untrusted_context_message
 from src.request_models import ChatRequest
+from src.task_scheduler import TaskScheduler
 from src.tool_approval_scopes import sanitize_client_message_metadata
 from src.tool_history import context_record, project_tool_history
 from tests.approval_security_helpers import security_admin  # noqa: F401
@@ -22,6 +23,7 @@ from tests.test_background_resource_identity import seed, store  # noqa: F401
 from tests.test_canonical_execution_candidate import candidate, frames, request, run, script  # noqa: F401
 from tests.test_foreground_model_routing import _chat_endpoint, _chat_stream_endpoint, _RouteRequest
 from tests.test_hv2_g032_metadata_merge import SID, routes  # noqa: F401
+from tests.test_scheduler_prompt_cache_time import _make_task, _patch_scheduler_deps
 from tests.test_tool_history_gate_scope import _event
 from tests.test_trust_order_after_trimming import FILLER, gates  # noqa: F401
 from tests.test_wave3_background_followup import monitor_session  # noqa: F401
@@ -163,6 +165,50 @@ async def test_a_follow_up_names_the_output_of_its_background_job(store, monitor
     _, rec = seed(store, status="done")
     assert await bg_monitor._process_followup(rec) is bg_monitor.FollowupResult.COMPLETED
     assert monitor_session[-1][1].metadata["context_sources"] == ["background job output"]
+
+
+def _ran(tool):
+    return {"type": "tool_output", "tool": tool, "command": "{}", "output": "x", "exit_code": 0}
+
+
+async def _delivered(monkeypatch, *events, task_type="llm", added=None):
+    """The messages that the chat of a scheduled task keeps. The events are those of its run."""
+    async def stream(**_kwargs):
+        for event in events:
+            yield f"data: {json.dumps(event)}\n\n"
+
+    stored = []
+    scheduler = TaskScheduler(SimpleNamespace(add_message=lambda _session, message: stored.append(message)))
+    task = _make_task()
+    vars(task).update(id="t", task_type=task_type, output_target="session")
+    with monkeypatch.context() as patch:
+        _patch_scheduler_deps(patch)
+        patch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", stream)
+        patch.setattr("src.task_endpoint.resolve_task_candidates", lambda **_kwargs: [])
+        result = "report" if task_type != "llm" else await scheduler._run_agent_loop(
+            "http://ep/v1", "m", task, "s", untrusted_data_message=added and untrusted_context_message(added, "text"))
+        await scheduler._deliver_task_result(task, result, None)
+    return stored
+
+
+@pytest.mark.parametrize("run, names, asks", [
+    ({"events": [_ran("web_search")]}, ["tool result: web_search"], True),
+    # The order says that the page could have asked for the notes.
+    ({"events": [_ran("web_search"), _ran("manage_notes")]}, ["tool result: web_search", "tool result: manage_notes"], True),
+    ({"added": "scheduled_checkin_data"}, ["scheduled_checkin_data"], True),
+    ({"events": [{"type": "agent_step", "round": 1, "_turn_sources": [PAGE]}]}, [PAGE], True),
+    ({"task_type": "research"}, ["research report"], True),
+    ({"task_type": "action"}, ["prior tool results"], True),  # it does not say what it read
+    ({"events": [_ran("manage_notes")]}, ["tool result: manage_notes"], False),
+    ({}, None, False),
+])
+async def test_the_result_of_a_scheduled_task_names_what_its_run_had_read(
+        monkeypatch, security_admin, gates, run, names, asks):  # noqa: F811
+    question, answer = await _delivered(monkeypatch, *run.pop("events", ()), **run)
+    assert answer.metadata.get("context_sources") == names and "context_sources" not in question.metadata
+    history = [question, answer, *_turn(_answer(tools=["manage_notes"]))]
+    gate, _ = await _next_turn(monkeypatch, security_admin, gates, history)
+    assert gate.decision_for("youtube_tool").allowed is not asks
 
 
 async def test_a_second_model_names_what_was_added_but_not_the_tools_of_the_first(

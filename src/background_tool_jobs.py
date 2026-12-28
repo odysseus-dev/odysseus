@@ -177,7 +177,8 @@ class BackgroundToolJobs:
                             content += f'\n\n[Open research report](#research-{job.id})'
                         now = database.utcnow_naive()
                         meta = {'background_job_id': job.id, 'model': session.model,
-                            'timestamp': now.isoformat() + 'Z', 'background_tool_result': payload}
+                            'timestamp': now.isoformat() + 'Z', 'images_as_links': True,
+                            'background_tool_result': payload}
                         db.add(database.ChatMessage(id=message_id, session_id=job.session_id,
                             role='assistant', content=content, meta_data=json.dumps(meta), timestamp=now))
                         session.message_count = (session.message_count or 0) + 1

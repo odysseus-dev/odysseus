@@ -19,6 +19,7 @@ from src.task_action_policy import (
     admin_only_task_reason,
     owner_has_admin_task_privileges,
 )
+from src.tool_history import CONTEXT_SOURCES_KEY, context_sources
 
 logger = logging.getLogger(__name__)
 
@@ -1194,6 +1195,9 @@ class TaskScheduler:
                         run.steps = json.dumps(steps)
                     if outcome is not None and run.status != "success":
                         run.error = outcome.scheduler_error
+                if task_type in {"action", "research"}:
+                    # These do not say what they read. It can hold pages, mails or logs.
+                    run.steps = json.dumps([{"type": "images_as_links"}])
                 if not authority.owner_is_current():
                     db.rollback()
                     return
@@ -2085,8 +2089,18 @@ class TaskScheduler:
             meta["model"] = model_name
         if crew and crew.is_default_assistant:
             meta.update({"source": "cron", "task_id": task.id, "task_name": task.name})
-        if getattr(getattr(result, "outcome", None), "images_as_links", False):
+        # The chat stores only the text, so the message names what the run had read.
+        # Research and built-in actions have no outcome and do not say it.
+        outcome = getattr(result, "outcome", None)
+        if outcome is not None:
+            sources = outcome.sources
+        elif getattr(task, "task_type", None) == "research":
+            sources = ["research report"]
+        else:
+            sources = ["prior tool results"]
+        if outcome is None or outcome.images_as_links:
             meta["images_as_links"] = True
+        answer_meta = {**meta, **({CONTEXT_SOURCES_KEY: sources} if sources else {})}
 
         # Use SessionManager for persistence so in-memory cache stays in sync
         if self._session_manager and session_id:
@@ -2104,21 +2118,20 @@ class TaskScheduler:
                     MemChatMessage(
                         "assistant",
                         text,
-                        metadata=dict(meta),
+                        metadata=answer_meta,
                     ),
                 )
             except Exception:
                 logger.exception("Failed to deliver task %s through SessionManager", task.id)
         else:
             # Fallback: raw DB write (no session manager available)
-            msg_meta = json.dumps(meta)
             user_msg = ChatMessage(
                 id=str(uuid.uuid4()),
                 session_id=session_id,
                 role="user",
                 content=task.prompt or f"[Task] {task.name}",
                 timestamp=_utcnow(),
-                meta_data=msg_meta,
+                meta_data=json.dumps(meta),
             )
             assistant_msg = ChatMessage(
                 id=str(uuid.uuid4()),
@@ -2126,7 +2139,7 @@ class TaskScheduler:
                 role="assistant",
                 content=text,
                 timestamp=_utcnow(),
-                meta_data=msg_meta,
+                meta_data=json.dumps(answer_meta),
             )
             db.add(user_msg)
             db.add(assistant_msg)
@@ -2237,6 +2250,7 @@ class TaskScheduler:
             raise TaskEndpointAuthorityError("Scheduled task endpoint is unavailable or unauthorized") from exc
         from src.agent_runtime.outcome import OutcomeReader, RunText
         reader = OutcomeReader()
+        reader.outcome.context_sources.extend(context_sources(messages))
         approval_pause = None
 
         # Honor per-task max_steps (defense against runaway agent loops).

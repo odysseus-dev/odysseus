@@ -49,9 +49,17 @@ class RunOutcome:
     parent_run_id: str | None = None
     actual_model: str | None = None
     images_as_links: bool = False  # see ToolRunSecurityContext.images_as_links
+    context_sources: list[str] = field(default_factory=list)  # untrusted text that was added to the request
     # Operations the server refused (authorization denied). Read from the
     # server-authored action receipt, never from model text.
     refusals: list[dict] = field(default_factory=list)
+
+    @property
+    def sources(self) -> list[str]:
+        """What the run had read, by name, for a chat that stores only its answer."""
+        from src.tool_history import CONTEXT_SOURCES_KEY, replayed_gate_sources
+        return replayed_gate_sources({'role': 'assistant', 'content': self.answer, 'metadata': {
+            CONTEXT_SOURCES_KEY: self.context_sources, 'tool_events': self.tool_events}})
 
     @property
     def successful(self) -> bool:
@@ -329,6 +337,7 @@ class OutcomeReader:
             self._cancelled = True
         if kind == 'agent_step':
             out.images_as_links |= data.get('images_as_links') is True
+            out.context_sources.extend(data.get('_turn_sources') or ())
             self._round = data.get('round', self._round)
         if kind in {'tool_start', 'tool_progress', 'tool_output'}:
             self._dispatched = True

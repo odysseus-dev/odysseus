@@ -43,6 +43,7 @@ async def test_background_result_returns_once_to_origin_after_foreground_finishe
     assert result[0]['status'] == 'delivered'
     assert '17%' in result[0]['message']['content']
     assert '#research-rp-fixture' in result[0]['message']['content']
+    assert result[0]['message']['metadata']['images_as_links'] is True  # written from web pages
     assert jobs.list_for_chat('other', 'alice') == []
     assert jobs.list_for_chat('origin', 'bob') == []
     # Recreated worker models a server restart / repeated completion notice.
