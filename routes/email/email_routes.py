@@ -84,6 +84,13 @@ ODYSSEUS_MAIL_ORIGIN = "odysseus-ui"
 EMAIL_READ_ATTACHMENT_VERSION = 2
 _GOOGLE_OAUTH_IMAP_HOST = "imap.gmail.com"
 _GOOGLE_OAUTH_SMTP_HOST = "smtp.gmail.com"
+# Image types the inline-image route may render as a document in this origin.
+# The MIME type and the bytes come from the remote sender, and SVG runs script
+# when opened directly, so every other image type is sent as an attachment
+# (an <img> still renders it; a top-level navigation downloads it).
+_INLINE_IMAGE_RENDER_TYPES = frozenset({
+    "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/avif", "image/bmp",
+})
 _SERVER_OWNED_OAUTH_FIELDS = {
     "oauth_provider",
     "oauth_access_token",
@@ -4782,10 +4789,16 @@ def setup_email_routes():
                 filepath = _extract_attachment_to_disk(msg, idx, target_dir)
                 if not filepath:
                     raise HTTPException(status_code=404, detail="Inline image not found")
+                # Only raster images may render in this origin. Anything else
+                # the sender labels image/* (SVG above all) goes out as an
+                # attachment, so opening the URL directly downloads the file
+                # instead of running it in the reader's session.
+                render_inline = ct.lower() in _INLINE_IMAGE_RENDER_TYPES
+                disposition = "inline" if render_inline else "attachment"
                 return FileResponse(
                     path=str(filepath),
                     media_type=ct,
-                    headers={"Content-Disposition": f'inline; filename="{filepath.name}"'},
+                    headers={"Content-Disposition": f'{disposition}; filename="{filepath.name}"'},
                 )
             raise HTTPException(status_code=404, detail="Inline image not found")
         except HTTPException:
