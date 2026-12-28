@@ -1,4 +1,4 @@
-"""Browser regression coverage for Escape inside document and email windows."""
+"""Browser regression coverage for Escape inside dialogs and tool windows."""
 
 import json
 import subprocess
@@ -7,6 +7,44 @@ from tests.helpers.stylesheets import stylesheet_link_tags
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_escape_cancels_confirm_and_releases_keyboard() -> None:
+    script = r'''
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage();
+      await page.goto(`${process.env.ODYSSEUS_TEST_STATIC_ORIGIN}/static/js/documentStats.js`);
+      await page.setContent('__ODY_STYLESHEETS__<div class="modal" id="outer">' +
+        '<input id="trigger"><button id="next">Next</button></div>');
+      await page.evaluate(async () => {
+        const { styledConfirm } = await import('/static/js/ui.js');
+        document.getElementById('trigger').focus();
+        window.answer = 'pending';
+        styledConfirm('Continue?').then(value => { window.answer = value; });
+      });
+      await page.keyboard.press('Escape');
+      const result = await page.evaluate(() => ({
+        answer: window.answer,
+        focus: document.activeElement.id,
+        outerHidden: document.getElementById('outer').classList.contains('hidden'),
+      }));
+      await page.keyboard.press('Tab');
+      result.next = await page.evaluate(() => document.activeElement.id);
+      console.log(JSON.stringify(result));
+      await browser.close();
+    '''
+    script = script.replace("__ODY_STYLESHEETS__", stylesheet_link_tags())
+    result = subprocess.run(
+        ['node', '--input-type=module', '-e', script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        'answer': False, 'focus': 'trigger', 'outerHidden': False, 'next': 'next',
+    }
 
 
 def test_rich_escape_closes_toolbar_then_selection_badge() -> None:
