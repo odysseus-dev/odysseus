@@ -13,7 +13,7 @@ import Storage from './storage.js';
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import sessionModule from './sessions.js';
 import modelsModule from './models.js';
-import chatRenderer from './chatRenderer.js?v=20261221notecompact1';
+import chatRenderer from './chatRenderer.js?v=20261221keyboardgap1';
 import spinnerModule from './spinner.js';
 import themeModule from './theme.js?v=20261119appicon1';
 import documentModule from './document.js?v=20261202recipientdraft2';

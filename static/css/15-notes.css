@@ -2770,6 +2770,9 @@ body.notes-mobile-mode .note-form.note-form-new .note-form-type-seg {
 body.notes-mobile-mode .note-form.note-form-new .note-form-meta {
   padding-bottom: env(safe-area-inset-bottom, 0);
 }
+html.keyboard-open body.notes-mobile-mode .note-form.note-form-new .note-form-meta {
+  padding-bottom: 0;
+}
 body.notes-mobile-mode .note-form.note-form-new .note-form-close-mobile {
   display: inline-flex;
 }
