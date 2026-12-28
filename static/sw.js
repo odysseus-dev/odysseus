@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1541-splashkb2';
+const CACHE_NAME = 'odysseus-v1542-splashheight1';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -229,7 +229,7 @@ const PRECACHE = [
   '/static/js/foregroundFallbackSettings.js',
   '/static/js/admin.js?v=20261205quicksearchlabel1',
   '/static/js/chatgptSubscriptionUsage.js',
-  '/static/js/init.js?v=20260829chatstyle12',
+  '/static/js/init.js?v=20261221splashheight1',
   '/static/js/slashCommands.js?v=20261212quickgreet1',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
   '/static/js/emailInbox.js?v=20261214replydraft1',
@@ -317,7 +317,7 @@ const PRECACHE = [
   '/static/js/calendar/utils.js',
   '/static/js/calendar/reminders.js',
   '/static/js/group.js',
-  '/static/js/keyboard-shortcuts.js?v=20260829chatstyle12',
+  '/static/js/keyboard-shortcuts.js?v=20261221splashheight1',
   '/static/js/sidebar-layout.js?v=20260910sidebarbounce1',
   '/static/js/tileManager.js?v=20260910responsivebounds1',
   '/static/js/section-management.js',
