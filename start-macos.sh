@@ -20,12 +20,19 @@ cd "$REPO_DIR"
 # the command line every run — consistent with how app.py reads them via
 # python-dotenv. Variables already set in the shell take priority over .env.
 if [ -f .env ]; then
+    double_quoted='^"([^"]*)"[[:space:]]*(#.*)?$'
+    single_quoted="^'([^']*)'[[:space:]]*(#.*)?$"
     while IFS='=' read -r key value; do
         [[ "$key" =~ ^[[:space:]]*# ]] && continue
         [[ -z "${key// }" ]] && continue
-        value="${value%%#*}"
         value="${value#"${value%%[![:space:]]*}"}"
-        value="${value%"${value##*[![:space:]]}"}"
+        # A hash inside quotes belongs to the value.
+        if [[ "$value" =~ $double_quoted || "$value" =~ $single_quoted ]]; then
+            value="${BASH_REMATCH[1]}"
+        else
+            value="${value%%#*}"
+            value="${value%"${value##*[![:space:]]}"}"
+        fi
         [ -n "$key" ] && [ -z "${!key+x}" ] && export "$key=$value"
     done < .env
 fi
