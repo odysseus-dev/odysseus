@@ -2299,6 +2299,24 @@ body.notes-mobile-mode .note-card-mobile-edit {
   word-break: break-word;
 }
 
+.note-content-preview.note-md-preview {
+  white-space: normal;
+}
+.note-content-preview.note-md-preview p,
+.note-checklist-preview.note-md-preview p {
+  margin: 0 0 2px;
+}
+.note-content-preview.note-md-preview p:last-child,
+.note-checklist-preview.note-md-preview p:last-child {
+  margin-bottom: 0;
+}
+.note-content-preview.note-md-preview ul,
+.note-content-preview.note-md-preview ol,
+.note-checklist-preview.note-md-preview ul,
+.note-checklist-preview.note-md-preview ol {
+  margin: 1px 0;
+}
+
 .note-pin-btn {
   background: none;
   border: none;
