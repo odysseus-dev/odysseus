@@ -16,6 +16,12 @@ def test_lexical_filter_defers_when_it_cannot_assess_language(question, text):
     assert DeepResearcher._topic_relevant(question, text)
 
 
+def test_small_model_filter_matches_single_name_in_who_question():
+    question = "Who is Adele?"
+    assert DeepResearcher._topic_relevant(question, "Adele is an English singer and songwriter.")
+    assert not DeepResearcher._topic_relevant(question, "Boston tourism and hotels")
+
+
 def test_small_model_filter_still_rejects_unrelated_english():
     assert not DeepResearcher._topic_relevant("Boston Terrier neurology", "Boston tourism and hotels")
 

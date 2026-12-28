@@ -988,7 +988,7 @@ class DeepResearcher:
             "a", "about", "an", "and", "are", "be", "can", "does", "for",
             "from", "how", "in", "is", "it", "latest", "of", "on", "or",
             "prone", "should", "the", "this", "to", "was", "were", "what",
-            "when", "where", "which", "why", "with", "would",
+            "when", "where", "which", "who", "why", "with", "would",
         }
         return {
             token for token in re.findall(r"[^\W_]+", str(question or "").casefold())
