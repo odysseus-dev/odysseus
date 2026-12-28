@@ -10,7 +10,7 @@ import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20261221splashkb2';
+import chatModule from './js/chat.js?v=20261221splashlock1';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
 import documentModule from './js/document.js?v=20261202recipientdraft2';
 import searchChatModule from './js/search-chat.js';
@@ -22,7 +22,7 @@ import {
   settleSessionHydration
 } from './js/startupShell.js';
 import markdownModule from './js/markdown.js?v=20261205eventsmorecalendar1';
-import chatRenderer from './js/chatRenderer.js?v=20261221splashkb2';
+import chatRenderer from './js/chatRenderer.js?v=20261221splashlock1';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate
 // current-session state, so the picker can display one model while chat sends
@@ -34,7 +34,7 @@ import memoryModule from './js/memory.js';
 import voiceRecorderModule from './js/voiceRecorder.js';
 import censorModule from './js/censor.js';
 import galleryModule from './js/gallery.js?v=20261220gallerycascade1';
-import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20261221splashheight1';
+import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20261221splashlock1';
 import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20261211emailsource1';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
@@ -59,7 +59,7 @@ import groupModule from './js/group.js';
 import * as researchPanelModule from './js/research/panel.js?v=20261206researchsearch1';
 import ttsModule from './js/tts-ai.js?v=20261105ttsscroll1';
 import spinnerModule from './js/spinner.js';
-import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js?v=20261221splashheight1';
+import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js?v=20261221splashlock1';
 import { getSettings } from './js/appConfig.js';
 import { loadAuthStatus, settingsAccessFromStatus } from './js/authStatus.js';
 import { initSidebarLayout, syncRailSide } from './js/sidebar-layout.js?v=20260910sidebarbounce1';
@@ -3399,6 +3399,11 @@ function initializeEventListeners() {
 
   async function _handleNewChatAction({ preferModel = true, focus = true } = {}) {
       if (!sessionModule) return;
+      const _mobileUi = window.innerWidth <= 768 && (window.matchMedia?.('(hover: none)')?.matches || 'ontouchstart' in window);
+      if (_mobileUi) {
+        document.getElementById('welcome-screen')?.classList.remove('kb-hidden');
+        try { document.activeElement?.blur?.(); } catch (_) {}
+      }
       if (_closeCompareIfActive()) return;
       const hasOpenDocument = !!(
         documentModule
@@ -3439,7 +3444,7 @@ function initializeEventListeners() {
       const docBtn3 = el('overflow-doc-btn');
       if (docBtn3) docBtn3.classList.remove('active', 'has-docs');
       document.querySelectorAll('.session-item.active').forEach(s => s.classList.remove('active'));
-      if (focus) {
+      if (focus && !_mobileUi) {
         const input = el('message');
         if (input) { try { input.focus(); } catch (_) {} }
       }
@@ -4285,8 +4290,9 @@ function startOdysseusApp() {
   // Initial icon state
   _updateSendBtnIcon();
 
-  // Auto-focus input on load
-  if (messageInput) {
+  // Auto-focus input on load (desktop only — on phones it opens the keyboard
+  // and hides the welcome splash before the user has even seen it).
+  if (messageInput && !(window.innerWidth <= 768 && (window.matchMedia?.('(hover: none)')?.matches || 'ontouchstart' in window))) {
     setTimeout(() => messageInput.focus(), 100);
   }
 

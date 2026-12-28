@@ -153,6 +153,16 @@ body {
 }
 /* iOS keeps the full height when the keyboard opens; size the shell to what is visible */
 :root.keyboard-open body { height: var(--keyboard-viewport-height, var(--app-height)); }
+@media (max-width: 768px) {
+  html.keyboard-open body {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    overscroll-behavior: none;
+  }
+}
 
 /* Self-hosted Fira Code font */
 @font-face { font-family: 'Fira Code'; font-weight: 300; font-style: normal; font-display: swap; src: url('/static/fonts/FiraCode-Light.woff2') format('woff2'); }

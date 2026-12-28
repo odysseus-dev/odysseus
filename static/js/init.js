@@ -381,6 +381,7 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
       if (keyboardOpen) {
         root.style.setProperty('--keyboard-viewport-height', vv.height + 'px');
         root.style.setProperty('--keyboard-viewport-top', vv.offsetTop + 'px');
+        if (window.scrollY) { try { window.scrollTo(0, 0); } catch (_) {} }
       } else {
         root.style.removeProperty('--keyboard-viewport-height');
         root.style.removeProperty('--keyboard-viewport-top');
