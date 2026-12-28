@@ -4621,7 +4621,7 @@ def setup_chat_routes(
 
                 if not _skip_research:
                     # Phase 2: Start actual research
-                    def _on_research_done(_sid, _result, _sources, _findings):
+                    def _on_research_done(_sid, _result, _sources, _findings, *, failure=None):
                         """Persist research to DB when background task finishes."""
                         if incognito:
                             return
@@ -4630,7 +4630,11 @@ def setup_chat_routes(
                             if not _s or not _stream_session_current():
                                 logger.warning(f"Session {_sid} expired before research completed")
                                 return
-                            _md = {"research": True, "model": _s.model}
+                            _md = {"model": _s.model}
+                            if failure:
+                                _md.update({"failed": True, "failure": failure})
+                            else:
+                                _md["research"] = True
                             if _sources:
                                 _md["research_sources"] = _sources
                             if _findings:
@@ -4640,6 +4644,7 @@ def setup_chat_routes(
                                 _s, ChatMessage("assistant", _clean_res, metadata=_md), _session_identity
                             ):
                                 logger.info(f"Research result persisted to DB for session {_sid}")
+                                return True
                         except Exception as _e:
                             logger.error(f"Failed to persist research to DB: {_e}")
 
@@ -4674,6 +4679,7 @@ def setup_chat_routes(
                     )
 
                     _heartbeat_counter = 0
+                    status = None
                     _last_progress = {}
                     _sent_avg = False
                     while not _shutdown.is_shutting_down():
@@ -4705,8 +4711,22 @@ def setup_chat_routes(
                     if research_findings:
                         yield f"data: {json.dumps({'type': 'research_findings', 'data': research_findings})}\n\n"
 
-                    # Signal frontend to fetch and render the research result
-                    yield f"data: {json.dumps({'type': 'research_done', 'data': {'session_id': session}})}\n\n"
+                    # A failure before the first draft has no report callback.
+                    # Save it before the client reloads history and we clear the result.
+                    failure = None
+                    if status and status["status"] == "error":
+                        failure = {"status": 500, "message": "Research failed."}
+                        try:
+                            failure["message"] = research_handler.get_result(session) or failure["message"]
+                            if _on_research_done(session, failure["message"], [], [], failure=failure):
+                                failure = None
+                        except Exception:
+                            logger.exception("Failed to retrieve or save research error")
+
+                    if failure:
+                        yield f'event: error\ndata: {json.dumps({"error": failure["message"], "status": failure["status"]})}\n\n'
+                    else:
+                        yield f"data: {json.dumps({'type': 'research_done', 'data': {'session_id': session}})}\n\n"
                     yield "data: [DONE]\n\n"
                     research_handler.clear_result(session)
                     _stream_set(session, status="done")
