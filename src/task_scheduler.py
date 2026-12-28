@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Tuple
@@ -337,6 +338,25 @@ def _runs_on_time(task) -> bool:
     return (task.task_type or "") == "action" and (task.action or "") in ON_TIME_ACTIONS
 
 
+# Why a run ended early. Its owner reads this in Activity.
+STOPPED_BY_OWNER = "Stopped by user"
+INTERRUPTED_BY_OWNER = "Interrupted because you started using Odysseus"
+INTERRUPTED = "Interrupted before it finished, for example because a chat needed the model"
+
+
+def _end_run_early(run, reason: str) -> None:
+    """Record why a run ended early, before anything that it had reported."""
+    if run.status == "aborted":
+        return
+    reported = (run.result or "").strip()
+    if run.status == "queued" or reported == "Starting…":
+        reported = ""
+    run.status = "aborted"
+    run.error = reason
+    run.result = f"{reason}\n\n{reported}" if reported else reason
+    run.finished_at = _utcnow()
+
+
 def _digest_windows(now):
     """(label, start, end) buckets for the calendar check-in digest.
 
@@ -456,6 +476,7 @@ class TaskScheduler:
         # The background runs that have started, and whose they are. The activity
         # of that person stops them; a run that still waits just waits longer.
         self._interruptible = {}
+        self._end_reasons = weakref.WeakKeyDictionary()  # why a run was cancelled, when somebody did it on purpose
         # Strict serial execution — exactly one task runs at a time. Anything
         # else (manual trigger, scheduled dispatch, task chain) waits behind
         # the semaphore as "queued" and starts when the current run finishes.
@@ -503,7 +524,13 @@ class TaskScheduler:
         except Exception:
             logger.debug("Task progress update failed", exc_info=True)
 
-    def _mark_run_aborted(self, task_id: str, run_id: str | None = None, message: str = "Stopped by user") -> bool:
+    def _end_reason(self) -> str:
+        """Why the current run was cancelled."""
+        if getattr(self, '_stopping', False):
+            return "Stopped for application shutdown"
+        return self._end_reasons.get(asyncio.current_task(), INTERRUPTED)
+
+    def _mark_run_aborted(self, task_id: str, run_id: str | None = None, message: str = STOPPED_BY_OWNER) -> bool:
         """Mark an active run as aborted. Used by stop/cancel paths."""
         try:
             from core.database import SessionLocal, TaskRun
@@ -520,10 +547,7 @@ class TaskScheduler:
                 run = q.first()
                 if not run or run.status not in ("queued", "running"):
                     return False
-                run.status = "aborted"
-                run.error = message
-                run.result = run.result or message
-                run.finished_at = _utcnow()
+                _end_run_early(run, message)
                 db.commit()
                 return True
             finally:
@@ -533,15 +557,18 @@ class TaskScheduler:
             return False
 
     def _finish_cancelled_run(self, task_id: str, run_id: str, message: str):
-        """Persist running-task cancellation using a worker-owned DB session."""
+        """Record the end of a run that had started, in a worker-owned DB session.
+
+        The run is not repeated: part of its work may already be done. Its
+        owner is told and can run the task again. A recurring task continues
+        at its next regular time.
+        """
         from core.database import SessionLocal, ScheduledTask, TaskRun
+        tell = None
         with SessionLocal() as db:
             run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
             if run:
-                run.status = 'aborted'
-                run.error = message
-                run.result = run.result or message
-                run.finished_at = _utcnow()
+                _end_run_early(run, message)
             task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
             if task:
                 task.last_run = _utcnow()
@@ -554,7 +581,13 @@ class TaskScheduler:
                     )
                 else:
                     task.next_run = None
+                # Housekeeping looks at everything again on its next run.
+                repeats = task.action in self._SILENT_ACTIONS and task.schedule != "once"
+                if message != STOPPED_BY_OWNER and not repeats and getattr(task, "notifications_enabled", True):
+                    tell = task.name, task.owner
             db.commit()
+        if tell:
+            self.add_notification(tell[0], "aborted", task_id, owner=tell[1], body=message)
 
     def add_notification(self, task_name: str, status: str, task_id: str = None, owner: str = None, body: str = None):
         """Store a notification about a completed task run. Tagged with the
@@ -647,13 +680,15 @@ class TaskScheduler:
                     TaskRun.status.in_(("running", "queued"))
                 ).all()
                 if stale:
-                    now = _utcnow()
+                    # A run that had started is not repeated. One that only
+                    # waited did nothing yet, so its task stays due.
+                    started = [(r.task_id, r.id) for r in stale if r.status == "running"]
                     for r in stale:
-                        old_status = r.status or "running"
-                        r.status = "aborted"
-                        r.error = "Server restarted while task was " + old_status
-                        r.finished_at = now
+                        if r.status == "queued":
+                            _end_run_early(r, "Server restarted while task was queued")
                     db.commit()
+                    for task_id, run_id in started:
+                        self._finish_cancelled_run(task_id, run_id, "Server restarted while task was running")
                     logger.info(f"Cleared {len(stale)} stale task_runs from previous run")
             finally:
                 db.close()
@@ -986,7 +1021,7 @@ class TaskScheduler:
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
             # _execute_task_locked never runs and cannot update the Activity row.
-            await asyncio.to_thread(self._mark_run_aborted, task_id, run_id)
+            await asyncio.to_thread(self._mark_run_aborted, task_id, run_id, self._end_reason())
             await asyncio.to_thread(
                 self._defer_immediately_due_task, task_id, delay=timedelta(minutes=15),
             )
@@ -1196,8 +1231,7 @@ class TaskScheduler:
                 db.commit()
                 return
             except asyncio.CancelledError:
-                msg = ("Stopped for application shutdown" if getattr(self, '_stopping', False)
-                       else "Stopped by user")
+                msg = self._end_reason()
                 logger.info("Task '%s' %s", task.name, msg)
                 # Release the loop-owned transaction before the worker writes.
                 # Do not move a live ORM session/objects across threads.
@@ -2591,6 +2625,7 @@ class TaskScheduler:
             # A second cancel interrupts the first cancellation's async DB
             # cleanup, potentially leaving an overdue task immediately due.
             if not handle.cancelling():
+                self._end_reasons[handle] = STOPPED_BY_OWNER
                 handle.cancel()
             stopped = True
         async with self._executing_guard():
@@ -2613,6 +2648,7 @@ class TaskScheduler:
         stopped = 0
         for run, run_owner in list(self._interruptible.items()):
             if (owner is None or run_owner == owner) and not run.done() and not run.cancelling():
+                self._end_reasons[run] = INTERRUPTED_BY_OWNER
                 run.cancel()
                 stopped += 1
         if stopped:

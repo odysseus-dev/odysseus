@@ -141,6 +141,7 @@ def test_stop_task_cleans_up_queued_handle_and_run(scheduler_db):
         scheduler._executing_lock = asyncio.Lock()
         scheduler._run_semaphore = asyncio.Semaphore(1)
         scheduler._task_handles = {}
+        scheduler._end_reasons = {}
         scheduler._concurrency_cap = 1
         scheduler._task_defer_counts = {}
         await scheduler._run_semaphore.acquire()
@@ -294,7 +295,8 @@ def test_running_task_cancel_keeps_event_loop_responsive_during_database_lock(
     with session_local() as db:
         run = db.query(TaskRun).filter_by(task_id='running-task').one()
         assert run.status == 'aborted'
-        assert run.error == 'Stopped by user'
+        assert run.error == {'stop': 'Stopped by user',
+                             'activity': 'Interrupted because you started using Odysseus'}[through]
         assert run.finished_at is not None
         task = db.get(ScheduledTask, 'running-task')
         assert task.status == 'active'
