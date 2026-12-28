@@ -463,11 +463,17 @@ def _resolve_ddg_redirect(raw: str) -> str:
 def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
     """Search using DuckDuckGo via the duckduckgo-search library. No API key needed."""
     count = count if count is not None else _get_result_count()
+    time_map = {"day": "d", "week": "w", "month": "m", "year": "y"}
+    timelimit = time_map.get(time_filter)
+
     def _html_fallback() -> List[dict]:
         try:
-            response = httpx.get(
+            data = {"q": query, "kp": _safesearch_for("duckduckgo_html")}
+            if timelimit:
+                data["df"] = timelimit
+            response = httpx.post(
                 "https://html.duckduckgo.com/html/",
-                params={"q": query, "kp": _safesearch_for("duckduckgo_html")},
+                data=data,
                 headers={"User-Agent": WEB_FETCH_USER_AGENT},
                 # This is a last-resort compatibility path when the declared
                 # optional ``ddgs`` dependency is absent. Keep it short so a
@@ -502,11 +508,6 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
     except ImportError:
         logger.warning("duckduckgo-search package not installed; using HTML fallback")
         return _html_fallback()
-
-    timelimit = None
-    if time_filter:
-        time_map = {"day": "d", "week": "w", "month": "m", "year": "y"}
-        timelimit = time_map.get(time_filter)
 
     try:
         ddgs = DDGS()
