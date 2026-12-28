@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from core.middleware import INTERNAL_TOOL_USER
 from src.endpoint_resolver import resolve_endpoint
 from src.auth_helpers import _auth_disabled, get_current_user
-from src.owner_identity import REQUEST_SENTINEL_OWNERS
+from src.owner_identity import REQUEST_SENTINEL_OWNERS, matches_chat_origin_owner
 from src.constants import DEEP_RESEARCH_DIR
 from src import shutdown as _shutdown
 
@@ -569,7 +569,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             from core.database import SessionLocal, Session as DbSession
             with SessionLocal() as db:
                 origin = db.get(DbSession, body.origin_chat_id)
-                if origin is None or origin.owner != user:
+                if origin is None or not matches_chat_origin_owner(origin.owner, user):
                     raise HTTPException(404, 'Origin chat not found')
             if delivery is None:
                 raise HTTPException(503, 'Background chat delivery is unavailable')
@@ -635,7 +635,11 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         if body.origin_chat_id and 'max_rounds' not in body.model_fields_set:
             effective_max_rounds = 2
         if body.origin_chat_id:
-            delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
+            from src.background_tool_jobs import OriginChatNotFound
+            try:
+                delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
+            except OriginChatNotFound as exc:
+                raise HTTPException(404, 'Origin chat not found') from exc
         research_handler.start_research(
             session_id=session_id,
             query=body.query,
