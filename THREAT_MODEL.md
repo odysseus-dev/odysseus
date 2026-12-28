@@ -142,8 +142,8 @@ These are open, acknowledged, and contributor help is welcome:
 
 1. **Network egress of agent processes.** Linux containment uses bubblewrap with a private root, a workspace bind and a PID namespace. Auto and YOLO without the `network` permission additionally require a private network namespace on every native command in the turn. An approved Ask command or a YOLO command with `network` can reach internal services. The approval gate and scoped policy grant control this access.
 
-2. **SSRF via `/api/v1/chat` `base_url` parameter.** A chat-scoped API token can supply an arbitrary `base_url`; the server forwards the LLM request to that host without validating the scheme or address. PR #1039 fixes this.
+2. **The address behind a `base_url` in `/api/v1/chat` can change after the check.** A `base_url` from a chat-scoped API token must point to a public address when the request arrives (`validate_public_http_url`). The connection follows the rules for model servers, which allow private addresses, so a name that resolves differently a moment later is not caught.
 
 3. **`src/search/` partial consolidation.** `src.search.core` and `src.search.providers` correctly alias `services.search` via `sys.modules` replacement. `analytics`, `cache`, `content`, `query`, and `ranking` are still independent copies that can drift. The SSRF regression tests in `tests/test_webhook_ssrf_resilience.py` test `src.webhook_manager` directly (separate from search), so the safety net there is intact. See #1058.
 
-4. **Token scopes are coarse.** There is no way to grant a session a subset of the owning user's privileges. Companion/mobile tokens carry either `chat` or `admin` scope with no per-capability granularity.
+4. **Token scopes open routes, not single chats.** `src/api_token_capabilities.py` names every route that an API token may use and the scope it needs. All others answer 403. On those routes a token acts for its owner: a `chat` token reads and changes all chats of that account, and it can start Agent runs, where every tool that needs an administrator is refused.

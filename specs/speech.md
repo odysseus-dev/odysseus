@@ -68,7 +68,7 @@ TTS cache behavior:
 
 ## Security And Provenance
 
-Speech routes rely on app-wide authentication and do not implement route-local admin or scope checks. Bearer-token callers that pass app auth can reach speech stats/synthesis/cache-clear surfaces using global speech settings.
+Speech routes rely on app-wide authentication and do not implement route-local admin or scope checks. API tokens are refused, because `src.api_token_capabilities` lists no speech route.
 
 Endpoint providers send assistant text to configured `ModelEndpoint` URLs with optional bearer keys. Endpoint lookup is by configured endpoint ID and currently does not enforce per-request owner filtering. `ModelEndpoint.api_key` is encrypted at rest and forwarded only process-side.
 
@@ -93,6 +93,5 @@ Missing coverage includes route-level TTS success and failure shapes, auth/API-t
 ## Current Gaps
 
 - Visible speech settings UI is incomplete relative to backend settings.
-- Speech routes need a deliberate API-token/scope policy.
 - Endpoint speech providers need owner-isolation or explicit global-settings documentation.
 - TTS cache needs privacy policy: owner partition, TTL, no-store response headers, or accepted global cache semantics.

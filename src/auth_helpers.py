@@ -78,9 +78,9 @@ def is_delegated_credential(request: Request) -> bool:
     A bearer API token is minted by a person and then handed to something
     else: an integration, a script, a third party. :func:`effective_user`
     resolves it back to that person for ownership and attribution, which is
-    correct for data but wrong for authority. Only admins can mint tokens, so
-    every token resolves to an admin, and any gate that asks "is the owner an
-    admin?" answers yes for a credential the owner has given away.
+    correct for data but wrong for authority. The token of an admin resolves to
+    an admin, so any gate that asks "is the owner an admin?" answers yes for a
+    credential the owner has given away.
 
     Security decisions about what the AGENT may do should ask this instead, so
     a token cannot inherit the shell merely because its owner could use one.
