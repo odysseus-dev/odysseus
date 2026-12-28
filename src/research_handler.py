@@ -341,6 +341,32 @@ class ResearchHandler:
             if on_complete:
                 on_complete(*args, **kwargs)
 
+        def _save_partial(elapsed):
+            researcher = entry.get("researcher")
+            if not researcher:
+                return False
+            if not researcher.evolving_report:
+                # Continuations seed the findings list with the previous run's notes.
+                new_findings = researcher.findings[len(prior_findings or []):]
+                if not new_findings:
+                    return False
+                report = researcher._fallback_report(query, new_findings)
+                researcher.evolving_report = f"{prior_report}\n\n{report}" if prior_report else report
+
+            stats = self._record_partial_report(entry, researcher)
+            entry["result"] = self._format_research_report(
+                query, researcher.evolving_report, stats, elapsed,
+            )
+            entry["status"] = "done"
+            self._save_result(session_id, entry)
+            try:
+                sources = self._extract_sources(researcher.findings) if researcher.findings else []
+                findings = self._extract_raw_findings(researcher.findings) if researcher.findings else []
+                _guarded_complete(session_id, entry["result"], sources, findings)
+            except Exception as cb_err:
+                logger.warning(f"on_complete callback failed for partial research: {cb_err}")
+            return True
+
         async def _run():
             # Hard wall-clock timeout — saves partial results if an LLM call hangs
             # hard_timeout passed from start_research()
@@ -382,23 +408,7 @@ class ResearchHandler:
                     return
                 logger.error(f"Research hard timeout ({hard_timeout}s) for session {session_id}")
                 entry["status"] = "error"
-                # If we have partial results, save what we have
-                researcher = entry.get("researcher")
-                if researcher and researcher.evolving_report:
-                    stats = self._record_partial_report(entry, researcher)
-                    entry["result"] = self._format_research_report(
-                        query, researcher.evolving_report,
-                        stats, hard_timeout,
-                    )
-                    entry["status"] = "done"
-                    self._save_result(session_id, entry)
-                    try:
-                        sources = self._extract_sources(researcher.findings) if researcher.findings else []
-                        findings = self._extract_raw_findings(researcher.findings) if researcher.findings else []
-                        _guarded_complete(session_id, entry["result"], sources, findings)
-                    except Exception as e:
-                        logger.warning(f"on_complete callback failed in timeout branch: {e}")
-                else:
+                if not _save_partial(hard_timeout):
                     entry["result"] = f"Research timed out after {hard_timeout}s. The model may be too slow for deep research."
                 on_progress({"phase": "error", "message": f"Research timed out after {hard_timeout}s"})
             except asyncio.CancelledError:
@@ -408,27 +418,12 @@ class ResearchHandler:
                 if entry["status"] != "running":
                     return
                 logger.error(f"Background research failed: {e}", exc_info=True)
-                # Preserve partial findings if available (mirrors timeout branch)
-                researcher = entry.get("researcher")
-                if researcher and researcher.evolving_report:
-                    _elapsed = time.time() - entry["started_at"]
-                    stats = self._record_partial_report(entry, researcher)
-                    entry["result"] = self._format_research_report(
-                        query, researcher.evolving_report,
-                        stats, _elapsed,
-                    )
-                    entry["status"] = "done"
-                    self._save_result(session_id, entry)
-                    try:
-                        sources = self._extract_sources(researcher.findings) if researcher.findings else []
-                        findings = self._extract_raw_findings(researcher.findings) if researcher.findings else []
-                        _guarded_complete(session_id, entry["result"], sources, findings)
-                    except Exception as cb_err:
-                        logger.warning(f"on_complete callback failed in error branch: {cb_err}")
+                _elapsed = time.time() - entry["started_at"]
+                entry["status"] = "error"
+                if _save_partial(_elapsed):
                     on_progress({"phase": "warning", "message": f"Research finished with errors — partial results saved ({_elapsed:.0f}s elapsed)"})
                 else:
                     entry["result"] = str(e)
-                    entry["status"] = "error"
 
         task = asyncio.create_task(_run())
         entry["task"] = task
