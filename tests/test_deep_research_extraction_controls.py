@@ -45,6 +45,35 @@ async def test_search_and_extract_respects_extraction_concurrency():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["deadline", "cancel"])
+async def test_queued_extractions_stop_after_first_page(monkeypatch, stop):
+    researcher = _ControlledResearcher(extraction_concurrency=1, max_urls_per_round=3, max_time=120)
+    researcher._start_time = 0
+    now = 119
+    monkeypatch.setattr(time, "time", lambda: now)
+    started = []
+
+    async def extract(url, question, title):
+        nonlocal now
+        started.append(url)
+        await asyncio.sleep(0)
+        if stop == "deadline":
+            now += 60
+        else:
+            researcher.cancel()
+        return {"url": url, "summary": "ok"}
+
+    researcher._fetch_and_extract = extract
+    findings = await researcher._search_and_extract(["a"], "question")
+
+    first = "https://example.test/a/0"
+    assert started == [first]
+    assert findings == [{"url": first, "summary": "ok"}]
+    assert researcher.urls_fetched == {first}
+    assert [item["url"] for item in researcher.analyzed_urls] == [first]
+
+
+@pytest.mark.asyncio
 async def test_search_and_extract_tracks_all_urls_selected_for_analysis():
     researcher = _ControlledResearcher(extraction_concurrency=2, max_urls_per_round=2)
     researcher._start_time = time.time()

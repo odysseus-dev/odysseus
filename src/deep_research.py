@@ -1151,21 +1151,21 @@ class DeepResearcher:
         search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
 
         urls_to_fetch = []
+        pending_sources = {}
         for action in direct_reads:
             url = str(action.args.get("url") or "").strip()
-            if not url or url in self.urls_fetched:
+            if not url or url in self.urls_fetched or url in pending_sources:
                 continue
             assessment = assess_source(url, title=url)
-            self.urls_fetched.add(url)
             urls_to_fetch.append({"url": url, "title": url, "_research_action": action.tool})
-            self.analyzed_urls.append({
+            pending_sources[url] = {
                 "url": url,
                 "title": url,
                 "requested_by": action.args.get("requested_by") or action.tool,
                 "source_kind": assessment.kind,
                 "source_score": assessment.score,
                 "source_reason": assessment.reason,
-            })
+            }
 
         # Collect URLs from searches after direct reads so user-provided URLs
         # get extraction capacity first when max URLs per round is tight.
@@ -1177,7 +1177,7 @@ class DeepResearcher:
             if not result:
                 continue
             for r in result:
-                if isinstance(r, dict):
+                if isinstance(r, dict) and str(r.get("url") or "").strip() not in pending_sources:
                     raw_search_hits.append(r)
 
         search_limit = self.max_urls_per_round * max(1, len(queries))
@@ -1185,7 +1185,7 @@ class DeepResearcher:
             raw_search_hits, limit=search_limit, question=question
         ):
             url = str(r.get("url") or "").strip()
-            if not url or url in self.urls_fetched:
+            if not url or url in self.urls_fetched or url in pending_sources:
                 continue
             assessment = assess_source(
                 url,
@@ -1193,15 +1193,14 @@ class DeepResearcher:
                 summary=str(r.get("content") or r.get("snippet") or ""),
             )
             urls_to_fetch.append(r)
-            self.urls_fetched.add(url)
-            self.analyzed_urls.append({
+            pending_sources[url] = {
                 "url": url,
                 "title": r.get("title", "") or url,
                 "requested_by": "web_search",
                 "source_kind": assessment.kind,
                 "source_score": assessment.score,
                 "source_reason": assessment.reason,
-            })
+            }
 
         if self._cancelled or self._time_exceeded():
             return all_findings
@@ -1213,6 +1212,11 @@ class DeepResearcher:
 
         async def _bounded_extract(result: Dict) -> Optional[Dict]:
             async with semaphore:
+                if self._cancelled or self._time_exceeded():
+                    return None
+                url = str(result["url"]).strip()
+                self.urls_fetched.add(url)
+                self.analyzed_urls.append(pending_sources[url])
                 mode = result.get("_research_action") or "web_fetch"
                 args = (result["url"], question, result.get("title", ""))
                 if mode == "browser_read":
