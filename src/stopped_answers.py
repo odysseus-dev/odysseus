@@ -65,6 +65,18 @@ def shown_messages(history: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def after_rewrite(content: Any, metadata: Any, text: str) -> tuple[str, Any]:
+    """The content and the metadata to store when a model rewrote an answer.
+
+    Nobody checked the new wording of a draft either. It takes the place of the
+    draft, and models keep reading the notice.
+    """
+    if (isinstance(content, str) and NOTICE in content and isinstance(metadata, Mapping)
+            and (DRAFT_KEY in metadata or metadata.get("unverified") is True)):
+        return NOTICE, {**metadata, DRAFT_KEY: text}
+    return text, metadata
+
+
 def without_draft(message: dict[str, Any]) -> dict[str, Any]:
     """The message for a model. The stored one is not changed."""
     if DRAFT_KEY not in (message.get("metadata") or {}):

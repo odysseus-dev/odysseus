@@ -161,6 +161,65 @@ def test_an_edit_replaces_the_draft(routes):  # noqa: F811
     assert record.content == "My own words" and DRAFT_KEY not in record.metadata
 
 
+def _rewrite(routes, monkeypatch, text):  # noqa: F811
+    """What the Shorter and Simpler buttons do, with a model that answers *text*."""
+    from routes import chat_routes
+    from src import model_policy
+
+    async def model(*_args, **_kwargs):
+        yield f"data: {json.dumps({'delta': text})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_routes, "stream_llm", model)
+    monkeypatch.setattr(chat_routes, "SessionLocal", routes.sessions)
+    monkeypatch.setattr(chat_routes, "_verify_session_owner", lambda *_args: None)
+    monkeypatch.setattr(chat_routes, "effective_user", lambda _request: "u")
+    monkeypatch.setattr(model_policy, "require_model_allowed_for_owner", lambda *_args, **_kwargs: None)
+    router = chat_routes.setup_chat_routes(routes.manager, *[None] * 5)
+    endpoint = next(route.endpoint for route in router.routes if route.path == "/api/rewrite")
+
+    async def body():
+        return {"session_id": SID, "original_text": "as shown", "instruction": "shorter"}
+
+    async def run():
+        request = SimpleNamespace(json=body, app=SimpleNamespace(state=SimpleNamespace()))
+        async for _ in (await endpoint(request)).body_iterator:
+            pass
+
+    asyncio.run(run())
+    with routes.sessions() as db:
+        row = (db.query(database.ChatMessage).filter_by(role="assistant")
+               .order_by(database.ChatMessage.timestamp.desc()).first())
+        return row.content, json.loads(row.meta_data or "{}")
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_rewritten_draft_is_still_unchecked(routes, monkeypatch, merged):  # noqa: F811
+    _add(routes.manager, ChatMessage("user", "Go"), _stopped("The report was sent."))
+    if merged:
+        _add(routes.manager, ChatMessage("user", RESUME), ChatMessage("assistant", " Bye.", metadata={"model": "m"}))
+        assert routes.call("/api/session/{session_id}/merge-last-assistant", {"separator": ""})["merged"]
+    content, metadata = _rewrite(routes, monkeypatch, "Report sent.")
+    assert content == NOTICE and metadata[DRAFT_KEY] == "Report sent."
+
+    history = routes.manager.get_session(SID).history
+    assert "Report sent" not in str(_for_model(*history, ChatMessage("user", "What did you do?")))
+    assert shown_messages([history[-1].to_dict()])[0]["content"] == "Report sent."
+
+
+def test_the_users_own_words_and_a_checked_answer_are_rewritten_as_text(routes, monkeypatch):  # noqa: F811
+    _add(routes.manager, ChatMessage("user", "Go"), _stopped())
+    message_id = routes.manager.get_session(SID).history[-1].metadata["_db_id"]
+    routes.call("/api/session/{session_id}/edit-message", {"msg_id": message_id, "content": "My own words"})
+    content, metadata = _rewrite(routes, monkeypatch, "My words")
+    assert content == "My words" and DRAFT_KEY not in metadata
+
+    _add(routes.manager, ChatMessage("user", "And?"), ChatMessage("assistant", "All is done.", metadata={"model": "m"}))
+    content, metadata = _rewrite(routes, monkeypatch, "Done.")
+    assert content == "Done." and DRAFT_KEY not in metadata
+    assert routes.manager.get_session(SID).history[-1].content == "Done."
+
+
 @pytest.fixture
 def session_api(tmp_path, monkeypatch):
     import routes.session_routes as session_routes

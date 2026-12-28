@@ -96,7 +96,7 @@ from src.tool_policy import (
     web_search_enabled_for_turn,
 )
 from src.tool_approvals import tool_approval_store
-from src.stopped_answers import DRAFT_KEY, NOTICE, is_cancelled_placeholder
+from src.stopped_answers import DRAFT_KEY, NOTICE, after_rewrite, is_cancelled_placeholder
 from src.tool_capabilities import ToolRunSecurityContext, without_middle_mentions
 from src.tool_approval_scopes import stamp_chat_session_grant
 from src.tool_history import REPLAY_ONLY_EVENT_KEYS, context_record, context_sources
@@ -5967,9 +5967,11 @@ def setup_chat_routes(
                                 if (isinstance(msg, ChatMessage) and msg.role == 'assistant') or \
                                    (isinstance(msg, dict) and msg.get('role') == 'assistant'):
                                     if isinstance(msg, ChatMessage):
-                                        msg.content = full_response
+                                        msg.content, msg.metadata = after_rewrite(
+                                            msg.content, msg.metadata, full_response)
                                     else:
-                                        msg['content'] = full_response
+                                        msg['content'], msg['metadata'] = after_rewrite(
+                                            msg.get('content'), msg.get('metadata'), full_response)
                                     break
                             # Update in DB too
                             db = SessionLocal()
@@ -5981,7 +5983,13 @@ def setup_chat_routes(
                                     .first()
                                 )
                                 if db_msg:
-                                    db_msg.content = full_response
+                                    try:
+                                        stored = json.loads(db_msg.meta_data or "null")
+                                    except ValueError:
+                                        stored = None
+                                    db_msg.content, metadata = after_rewrite(db_msg.content, stored, full_response)
+                                    if metadata is not stored:
+                                        db_msg.meta_data = json.dumps(metadata)
                                     db.commit()
                             except Exception as e:
                                 logger.warning("Failed to update rewritten message in DB: %s", e)
