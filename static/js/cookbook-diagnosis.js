@@ -278,7 +278,7 @@ async function _clearGpuProcesses(panel) {
 
 export const ERROR_PATTERNS = [
   {
-    pattern: /tmux is required|tmux.*not found|tmux:\s*command not found|command not found:\s*tmux|No such file or directory:\s*['"]?tmux/i,
+    pattern: /(?:^|[\s\/])tmux(?: is required|:?[ \t]+(?:command )?not found)|command not found:\s*tmux\b|No such file or directory:\s*['"]?tmux\b/i,
     message: 'tmux is missing on this server.',
     suggestion: 'Suggested action: open Dependencies and install tmux on the selected server.',
     fixes: [
@@ -684,13 +684,8 @@ export const ERROR_PATTERNS = [
       { label: 'Copy install command', action: () => _copyText('curl -fsSL https://ollama.com/install.sh | sh') },
     ],
   },
-  // System build deps must be checked BEFORE the llama-server catch-all:
-  // a `cmake: command not found` failure ALSO produces `llama-server:
-  // command not found` later in the script (the build aborts then the
-  // run line fails) — pattern order is first-match-wins, so without
-  // these specific entries the user gets the misleading "install
-  // llama-cpp-python[server]" suggestion when the actual blocker is a
-  // missing OS-package toolchain that pip can't ship.
+  // Check build dependencies before the missing llama-server executable:
+  // if the build fails, the launch command can fail later in the same log.
   {
     pattern: /cmake: command not found|cmake.*not found.*Could not/i,
     message: 'cmake is required to compile llama.cpp from source, but it is not installed on this server.',
@@ -719,7 +714,12 @@ export const ERROR_PATTERNS = [
     ],
   },
   {
-    pattern: /llama-server.*command not found|llama\.cpp.*not found|No module named.*llama_cpp|No module named 'starlette_context'/i,
+    pattern: /\bllama-server(?:\.exe)?:[ \t]+(?:command )?not found|command not found:\s*llama-server\b/i,
+    message: 'The native llama-server executable was not found.',
+    suggestion: 'Suggested action: install the llama.cpp binaries and add their directory to PATH on the host running the model.',
+  },
+  {
+    pattern: /llama\.cpp.*not found|No module named.*llama_cpp|No module named 'starlette_context'/i,
     message: 'llama-cpp-python server is not installed. Run: pip install "llama-cpp-python[server]"',
     fixes: [
       { label: 'Open Dependencies', action: () => _openCookbookDependencies('llama_cpp') },
