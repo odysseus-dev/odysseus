@@ -573,7 +573,7 @@ class DeepResearcher:
                 self.evolving_report = report
 
             # DECIDE
-            if round_num >= self.min_rounds:
+            if self.min_rounds <= round_num < self.max_rounds:
                 depth_reason = self._needs_more_evidence_before_stop(round_num)
                 if depth_reason:
                     logger.info("Continuing research before stop decision: %s", depth_reason)

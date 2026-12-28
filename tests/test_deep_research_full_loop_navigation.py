@@ -58,17 +58,19 @@ class _LoopNavigator(ResearchNavigator):
 
 
 @pytest.mark.asyncio
-async def test_research_loop_continues_past_weak_fetch_and_uses_browser():
+@pytest.mark.parametrize("max_rounds, expected_stop_rounds", [(2, []), (3, [2])])
+async def test_research_loop_continues_past_weak_fetch_and_uses_browser(max_rounds, expected_stop_rounds):
     nav = _LoopNavigator()
     researcher = DeepResearcher(
         llm_endpoint="http://local.test/v1/chat/completions",
         llm_model="local-model",
-        max_rounds=3,
+        max_rounds=max_rounds,
         min_rounds=1,
         max_urls_per_round=1,
         extraction_concurrency=1,
     )
     researcher.navigator = nav
+    stop_rounds = []
     llm_calls = {"actions": 0}
 
     async def _fake_llm(messages, **kwargs):
@@ -88,6 +90,7 @@ async def test_research_loop_continues_past_weak_fetch_and_uses_browser():
         if "You are updating an evolving research report" in prompt:
             return "Synthesized report with gathered facts."
         if "You are deciding whether a research report is comprehensive enough" in prompt:
+            stop_rounds.append(researcher.round_count)
             return "YES — rendered and official evidence are both present."
         if "Write a **long, detailed, comprehensive** research report" in prompt:
             return "Final report with rendered and official evidence."
@@ -119,6 +122,7 @@ async def test_research_loop_continues_past_weak_fetch_and_uses_browser():
     assert nav.searches == ["interactive app page", "official docs"]
     assert nav.browser_reads == ["https://example.com/app"]
     assert researcher.round_count == 2
+    assert stop_rounds == expected_stop_rounds
     assert [a["query"] for a in researcher.action_trace] == [
         "interactive app page",
         "official docs",
