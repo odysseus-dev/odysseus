@@ -1136,6 +1136,7 @@ _http_limits = httpx.Limits(max_connections=100, max_keepalive_connections=30, k
 
 
 def _new_http_client() -> httpx.AsyncClient:
+    from src.endpoint_resolver import is_known_model_host
     from src.tls_overrides import llm_verify
     from src.url_safety import SafeAsyncTransport
 
@@ -1144,6 +1145,7 @@ def _new_http_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(
         transport=SafeAsyncTransport(
             block_private=_model_endpoint_block_private(),
+            private_hosts=is_known_model_host,
             verify=llm_verify(),
             limits=_http_limits,
         ),
@@ -1297,12 +1299,14 @@ def _must_identify_ollama(url: str, model: str, thinking_mode: Optional[str]) ->
 
 def _identify_ollama(url: str) -> None:
     """Ask a local server whether it is Ollama and remember the answer. Blocks."""
+    from src.endpoint_resolver import get_from_model_server
     from src.tls_overrides import llm_verify
 
     parsed = urlparse(url)
     kept_for = _OLLAMA_CHECK_SECONDS
     try:
-        answer = httpx.get(f"{parsed.scheme}://{parsed.netloc}/api/version", timeout=2.0, verify=llm_verify())
+        answer = get_from_model_server(
+            f"{parsed.scheme}://{parsed.netloc}/api/version", timeout=2.0, verify=llm_verify())
         is_ollama = answer.status_code == 200 and isinstance(answer.json().get("version"), str)
     except httpx.HTTPError:
         # It does not answer now. Do not wait for it again with every request.

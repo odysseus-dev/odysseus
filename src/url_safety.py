@@ -517,10 +517,17 @@ class SafeSyncTransport(_BaseTransport):
 
 
 class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
-    """httpcore async network backend enforcing outbound IP policy at connect time."""
+    """httpcore async network backend enforcing outbound IP policy at connect time.
 
-    def __init__(self, *, block_private: bool = False) -> None:
+    When the policy allows private addresses, ``private_hosts`` can limit them to
+    the hosts for which it returns True.
+    """
+
+    def __init__(
+        self, *, block_private: bool = False, private_hosts: Optional[Callable[[str], bool]] = None,
+    ) -> None:
         self.block_private = bool(block_private)
+        self._private_hosts = private_hosts
         self._real = _httpcore_mod.AnyIOBackend()
 
     async def connect_tcp(
@@ -542,6 +549,7 @@ class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
             raise _ConnectError(f"Host {host} did not resolve")
         vetted_ips: list[str] = []
         seen: set[str] = set()
+        private = None
         for _family, _socktype, _proto, _canon, sockaddr in infos:
             ip_str = str(sockaddr[0]).split("%")[0]
             try:
@@ -551,9 +559,12 @@ class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
             reason = _classify(ip, block_private=self.block_private)
             if reason:
                 raise OutboundAddressBlocked(reason)
+            private = private or _classify(ip, block_private=True)
             if ip_str not in seen:
                 seen.add(ip_str)
                 vetted_ips.append(ip_str)
+        if private and self._private_hosts and not await asyncio.to_thread(self._private_hosts, host):
+            raise OutboundAddressBlocked(f"{private}. Nobody set up a model server on {host}")
         last_err: Optional[Exception] = None
         for ip_str in vetted_ips:
             try:
@@ -600,7 +611,9 @@ class _SafeAsyncResponseStream(_AsyncByteStream):
 class SafeAsyncTransport(_AsyncBaseTransport):
     """Async httpx transport backed by a single DNS-pinned AsyncConnectionPool."""
 
-    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None, limits=None) -> None:
+    def __init__(
+        self, *, block_private: bool = False, verify=True, httpx_module=None, limits=None, private_hosts=None,
+    ) -> None:
         mod = httpx_module or _httpx_mod
         if mod is None:
             import httpx as mod
@@ -615,7 +628,7 @@ class SafeAsyncTransport(_AsyncBaseTransport):
             }
         self._pool = _httpcore_mod.AsyncConnectionPool(
             ssl_context=ssl_context,
-            network_backend=SafeAsyncOutboundBackend(block_private=block_private),
+            network_backend=SafeAsyncOutboundBackend(block_private=block_private, private_hosts=private_hosts),
             **pool_options,
         )
 

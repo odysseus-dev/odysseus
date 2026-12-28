@@ -513,11 +513,11 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
             return known, True
         return DEFAULT_CONTEXT, False
 
-    from src.endpoint_resolver import build_models_url
+    from src.endpoint_resolver import build_models_url, get_from_model_server
 
     models_url = build_models_url(endpoint_url)
     try:
-        r = httpx.get(models_url, timeout=REQUEST_TIMEOUT)
+        r = get_from_model_server(models_url, timeout=REQUEST_TIMEOUT)
         if r.is_success:
             data = r.json()
             models_list = data.get("data") or []

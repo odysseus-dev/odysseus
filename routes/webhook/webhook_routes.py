@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from core.database import SessionLocal, Webhook, ModelEndpoint
 from src.auth_helpers import owner_filter
+from src.url_safety import OutboundAddressBlocked
 from src.url_security import validate_public_http_url
 from src.webhook_manager import WebhookManager, validate_webhook_url, validate_events
 
@@ -395,10 +396,13 @@ def setup_webhook_routes(
         # Keep provenance until llm_core formats reports and summaries as source data.
         messages = sess.get_context_messages()
 
-        reply = await llm_call_async(
-            sess.endpoint_url, sess.model, messages,
-            headers=sess.headers, timeout=120,
-        )
+        try:
+            reply = await llm_call_async(
+                sess.endpoint_url, sess.model, messages,
+                headers=sess.headers, timeout=120,
+            )
+        except OutboundAddressBlocked:
+            raise HTTPException(400, "The model server of this chat has an address that is not allowed")
         sess.add_message(ChatMessage("assistant", reply))
         session_manager.save_sessions()
 

@@ -8,10 +8,13 @@ import json
 import ipaddress
 import logging
 import os
+import re
 import socket
 import subprocess
 from typing import Optional, Tuple, Dict
 from urllib.parse import urlparse, urlunparse
+
+import httpx
 
 from core.database import SessionLocal, ModelEndpoint
 from src.llm_core import _detect_provider, _host_match, _is_kimi_code_url, KIMI_CODE_USER_AGENT, _ollama_api_root
@@ -342,6 +345,40 @@ def resolve_owner_registered_endpoint_url(db, endpoint_url: str, owner: Optional
     """Return only the registered canonical base, never the caller's URL."""
     endpoint = resolve_owner_registered_endpoint(db, endpoint_url, owner)
     return normalize_base(endpoint.base_url)
+
+
+def is_known_model_host(host: str) -> bool:
+    """Whether the operator named this host: in a model endpoint, the photo editor's settings or the environment.
+
+    Only these hosts may lead the client for model servers to a private address.
+    Any other name came with a request. ``/api/v1/chat`` takes a public address and
+    keeps it in the chat, but its name can lead somewhere else by the next message.
+    """
+    from src.settings import load_settings
+    from src.url_security import is_local_host
+
+    host = host.lower()
+    if is_local_host(host):
+        return True
+    with SessionLocal() as db:
+        for (url,) in db.query(ModelEndpoint.base_url).distinct():
+            try:
+                if httpx.URL(url or "").raw_host.decode("ascii") == host:
+                    return True
+            except httpx.InvalidURL:
+                continue
+    # No other setting counts: some hold text of any account, such as the writing style of a mailbox.
+    settings = load_settings()
+    named = [*os.environ.values(), str(settings.get("editor_agent_base_url")), str(settings.get("editor_caption_base_url"))]
+    return host in re.findall(r"[\w.-]+", " ".join(named).lower())
+
+
+def get_from_model_server(url: str, **options):
+    """``httpx.get`` that keeps the rule of ``is_known_model_host``."""
+    if is_known_model_host(httpx.URL(url).raw_host.decode("ascii")):
+        return httpx.get(url, **options)
+    from src.url_safety import safe_httpx_request
+    return safe_httpx_request("GET", url, block_private=True, **options)
 
 
 def _validated_endpoint_base(url: str) -> str:
