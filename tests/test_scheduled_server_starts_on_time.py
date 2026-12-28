@@ -40,7 +40,6 @@ async def test_using_the_app_neither_delays_nor_stops_it(busy_app, monkeypatch):
     await busy_app._check_due_tasks()
     assert busy_app._executing == {"cookbook_serve"}
     await asyncio.wait_for(started.wait(), 5)
-    await asyncio.sleep(0.5)  # longer than the check that stops other tasks
     assert await busy_app.stop_background_tasks_for_foreground() == 0
     running = busy_app._task_handles["cookbook_serve"]
     finish.set()
@@ -48,7 +47,7 @@ async def test_using_the_app_neither_delays_nor_stops_it(busy_app, monkeypatch):
     with database.SessionLocal() as db:
         assert [(run.task_id, run.status) for run in db.query(TaskRun)] == [("cookbook_serve", "success")]
         assert db.get(ScheduledTask, "tidy_documents").next_run > task_scheduler._utcnow() + timedelta(minutes=10)
-    assert not busy_app._on_time and not busy_app._executing
+    assert not busy_app._executing
 
 
 async def test_its_owner_can_still_stop_it(busy_app, monkeypatch):

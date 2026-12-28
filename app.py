@@ -269,19 +269,42 @@ class _RequestTimeoutMiddleware(_BaseHTTPMiddleware):
             )
 
 
+async def _stop_own_background_tasks(request, *, reason):
+    """Whoever uses Odysseus comes first: stop the background tasks that run for this person.
+
+    Only the person at the browser does that, and only to their own tasks. An
+    API token has no access to tasks, and a call of the agent itself is not its
+    user. Without accounts every task belongs to the one user. With accounts, a
+    request that names nobody (LOCALHOST_BYPASS) stops nothing.
+    """
+    from src.agent_runtime.authority import is_internal_tool_request
+    from src.auth_helpers import is_delegated_credential
+
+    owner = getattr(request.state, "current_user", None) or None
+    if is_delegated_credential(request) or is_internal_tool_request(request) or (AUTH_ENABLED and not owner):
+        return
+    try:
+        await task_scheduler.stop_background_tasks_for_foreground(owner=owner, reason=reason)
+    except Exception:
+        logging.getLogger("app.foreground_gate").debug("foreground task stop failed", exc_info=True)
+
+
 class _InteractiveActivityMiddleware(_BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
+        from src.agent_runtime.authority import is_internal_tool_request
         from src.interactive_gate import should_track_interactive_request, track_interactive_request
 
         path = request.url.path or ""
         if not should_track_interactive_request(path, request.method):
             return await call_next(request)
-        async def _stop_background():
-            try:
-                await task_scheduler.stop_background_tasks_for_foreground(reason=f"foreground request {request.method} {path}")
-            except Exception:
-                logging.getLogger("app.foreground_gate").debug("foreground task stop failed", exc_info=True)
-        asyncio.create_task(_stop_background())
+        # Public pages are answered before the sign-in is checked.
+        public = AUTH_ENABLED and _is_auth_exempt(get_application_route_path(request.scope))
+        if public or is_internal_tool_request(request):
+            # A visitor who is not signed in and a call of the agent itself
+            # neither stop nor delay the work of an account.
+            return await call_next(request)
+        asyncio.create_task(_stop_own_background_tasks(
+            request, reason=f"foreground request {request.method} {path}"))
         async with track_interactive_request(path, request.method):
             return await call_next(request)
 
@@ -822,26 +845,15 @@ app.include_router(auth_router)
 
 
 @app.post("/api/activity/heartbeat")
-async def activity_heartbeat():
+async def activity_heartbeat(request: Request):
+    from functools import partial
     from src.interactive_gate import (
         mark_browser_activity,
         maybe_stop_background_tasks_for_heartbeat,
     )
 
     await mark_browser_activity()
-
-    async def _stop_background():
-        try:
-            await maybe_stop_background_tasks_for_heartbeat(
-                task_scheduler.stop_background_tasks_for_foreground
-            )
-        except Exception:
-            logging.getLogger("app.foreground_gate").debug(
-                "heartbeat task stop failed",
-                exc_info=True,
-            )
-
-    asyncio.create_task(_stop_background())
+    asyncio.create_task(maybe_stop_background_tasks_for_heartbeat(partial(_stop_own_background_tasks, request)))
     return {"ok": True}
 
 

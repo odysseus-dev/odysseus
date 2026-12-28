@@ -453,7 +453,9 @@ class TaskScheduler:
         self._executing_lock = threading.RLock()
         self._pending_notifications = []  # completed task notifications
         self._task_defer_counts = {}
-        self._on_time = set()  # running tasks that the user's activity does not stop
+        # The background runs that have started, and whose they are. The activity
+        # of that person stops them; a run that still waits just waits longer.
+        self._interruptible = {}
         # Strict serial execution — exactly one task runs at a time. Anything
         # else (manual trigger, scheduled dispatch, task chain) waits behind
         # the semaphore as "queued" and starts when the current run finishes.
@@ -530,7 +532,7 @@ class TaskScheduler:
             logger.debug("Task abort marker failed for %s", task_id, exc_info=True)
             return False
 
-    def _finish_cancelled_run(self, task_id: str, run_id: str, message: str, foreground: bool):
+    def _finish_cancelled_run(self, task_id: str, run_id: str, message: str):
         """Persist running-task cancellation using a worker-owned DB session."""
         from core.database import SessionLocal, ScheduledTask, TaskRun
         with SessionLocal() as db:
@@ -543,9 +545,7 @@ class TaskScheduler:
             task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
             if task:
                 task.last_run = _utcnow()
-                if foreground:
-                    task.next_run = _utcnow() + timedelta(minutes=15)
-                elif (task.trigger_type or 'schedule') == 'schedule':
+                if (task.trigger_type or 'schedule') == 'schedule':
                     task.next_run = compute_next_run(
                         task.schedule, task.scheduled_time, task.scheduled_day,
                         task.scheduled_date, after=_utcnow(),
@@ -1087,7 +1087,6 @@ class TaskScheduler:
 
             if _runs_on_time(task):
                 gate_foreground = False
-                self._on_time.add(task_id)
             if gate_foreground:
                 waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if waiting and waiting.status == "queued":
@@ -1129,27 +1128,8 @@ class TaskScheduler:
             # previous llm/research run's model. The executors set it once the
             # model is resolved.
             self._last_run_model = None
-            foreground_cancel = {"hit": False}
-            foreground_monitor = None
             if gate_foreground:
-                current_task = asyncio.current_task()
-
-                async def _cancel_if_foreground_active():
-                    # Give the just-finished quiet gate a tiny grace window,
-                    # then keep enforcing "background means background" while
-                    # a long email/LLM action is already running.
-                    await asyncio.sleep(0.1)
-                    from src.interactive_gate import has_foreground_activity
-                    while True:
-                        await asyncio.sleep(0.25)
-                        if has_foreground_activity():
-                            foreground_cancel["hit"] = True
-                            logger.info("Task '%s' interrupted because Odysseus became active", task.name)
-                            if current_task and not current_task.cancelling():
-                                current_task.cancel()
-                            return
-
-                foreground_monitor = asyncio.create_task(_cancel_if_foreground_active())
+                self._interruptible[asyncio.current_task()] = task.owner
             try:
                 admission.enter_context(admitted_account_operation(task.owner))
                 if not authority.owner_is_current():
@@ -1216,20 +1196,13 @@ class TaskScheduler:
                 db.commit()
                 return
             except asyncio.CancelledError:
-                msg = (
-                    "Paused because Odysseus became active"
-                    if foreground_cancel.get("hit")
-                    else ("Stopped for application shutdown" if getattr(self, '_stopping', False)
-                          else "Stopped by user")
-                )
+                msg = ("Stopped for application shutdown" if getattr(self, '_stopping', False)
+                       else "Stopped by user")
                 logger.info("Task '%s' %s", task.name, msg)
                 # Release the loop-owned transaction before the worker writes.
                 # Do not move a live ORM session/objects across threads.
                 db.close()
-                await asyncio.to_thread(
-                    self._finish_cancelled_run, task_id, run_id, msg,
-                    bool(foreground_cancel.get('hit')),
-                )
+                await asyncio.to_thread(self._finish_cancelled_run, task_id, run_id, msg)
                 return
             except (TaskNoop, AccountBusy) as noop:
                 if not authority.owner_is_current():
@@ -1257,13 +1230,6 @@ class TaskScheduler:
                     task.next_run = None
                 db.commit()
                 return
-            finally:
-                if foreground_monitor and not foreground_monitor.done():
-                    foreground_monitor.cancel()
-                    try:
-                        await foreground_monitor
-                    except asyncio.CancelledError:
-                        pass
 
             if not authority.owner_is_current():
                 db.rollback()
@@ -1423,7 +1389,7 @@ class TaskScheduler:
         finally:
             admission.close()
             db.close()
-            self._on_time.discard(task_id)
+            self._interruptible.pop(asyncio.current_task(), None)
             handle = self._task_handles.get(task_id)
             if handle is asyncio.current_task():
                 self._task_handles.pop(task_id, None)
@@ -2635,28 +2601,19 @@ class TaskScheduler:
         stopped = await asyncio.to_thread(self._mark_run_aborted, task_id) or stopped
         return stopped
 
-    async def stop_background_tasks_for_foreground(self, *, reason: str = "Odysseus became active") -> int:
-        """Cancel all in-process scheduler tasks because the user is active.
+    async def stop_background_tasks_for_foreground(self, *, owner: str | None = None,
+                                                   reason: str = "Odysseus became active") -> int:
+        """Stop the background runs of a person who starts to use Odysseus.
 
-        This is intentionally blunt for scheduled/background work: when the
-        user opens or uses Odysseus, foreground interaction wins immediately.
-        Manual force-runs can be restarted by the user; automatic jobs will be
-        deferred by their cancellation path instead of stealing the app.
+        ``owner`` is the account of that person, and the runs of other accounts
+        go on. None means that there are no accounts: every run belongs to the
+        one user. Each run records its own end, so this does not wait for the
+        database.
         """
-        async with self._executing_guard():
-            task_ids = [task_id for task_id in self._executing if task_id not in self._on_time]
         stopped = 0
-        for task_id in task_ids:
-            handle = self._task_handles.get(task_id)
-            if handle and not handle.done():
-                if not handle.cancelling():
-                    handle.cancel()
-                stopped += 1
-        # Cancel every handle before waiting on persistence. A contended SQLite
-        # writer must not stall the foreground request's event loop, or delay
-        # cancellation of the remaining background work.
-        for task_id in task_ids:
-            if await asyncio.to_thread(self._mark_run_aborted, task_id):
+        for run, run_owner in list(self._interruptible.items()):
+            if (owner is None or run_owner == owner) and not run.done() and not run.cancelling():
+                run.cancel()
                 stopped += 1
         if stopped:
             logger.info("Stopped %d background scheduler task(s): %s", stopped, reason)

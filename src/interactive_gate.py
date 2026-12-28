@@ -121,7 +121,7 @@ def _has_recent_browser_activity(now: float | None = None) -> bool:
 
 
 def has_foreground_activity(now: float | None = None) -> bool:
-    """Return True when foreground browser/model work should stop background jobs.
+    """Return True when foreground browser/model work should hold back background jobs.
 
     Passive polling endpoints are excluded by should_track_interactive_request,
     so active/recent request tracking is safe to use here. This matters during

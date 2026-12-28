@@ -61,7 +61,7 @@ Generated-image serving validates filename syntax before identity and access che
 ## Runtime Behavior
 
 - Request hard timeout applies to non-exempt paths that reach `_RequestTimeoutMiddleware`.
-- `src.interactive_gate` tracks foreground requests, browser heartbeats, and active chat streams. Background task/email work can wait for a quiet window so scheduled jobs do not compete with visible browser or model activity. Status polling and `/api/email/unread-state` are passive reads: they do not cancel running scheduled work or manufacture foreground pressure.
+- `src.interactive_gate` tracks foreground requests, browser heartbeats, and active chat streams. Background task/email work can wait for a quiet window so scheduled jobs do not compete with visible browser or model activity. Status polling and `/api/email/unread-state` are passive reads: they do not cancel running scheduled work or manufacture foreground pressure. Neither do public pages, which a visitor can open without signing in, nor the loopback calls of the agent itself.
 - YouTube support is initialized through `services.youtube.init_youtube()`.
 - Vector document RAG is initialized lazily through `src.rag_singleton.get_rag_manager()` and may be unavailable at startup.
 - `routes.workspace_routes` lets the browser choose a server directory for agent turns; execution confinement is enforced below the route layer by tool execution.

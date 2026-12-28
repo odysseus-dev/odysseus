@@ -62,7 +62,7 @@ Task webhook paths are auth-exempt at the app middleware layer only for `/api/ta
 Task runtime behavior:
 
 - task runs move through queued/running/success/error/skipped/aborted states;
-- scheduler/background execution waits for `src.interactive_gate` to report a quiet foreground window, and activity in the browser can defer or cancel running background work. `cookbook_serve` is the exception: a scheduled model server starts on time and activity does not interrupt its start;
+- scheduler/background execution waits for `src.interactive_gate` to report a quiet foreground window. Once a run has started, only its own account can interrupt it by using Odysseus in the browser; without accounts that is the one user. Other accounts and API tokens can make a run wait but never stop it. A visitor who is not signed in and a call of the agent itself do neither. `cookbook_serve` is the exception: a scheduled model server starts on time and activity does not interrupt its start;
 - a task keeps the permission it was given when it was saved. Built-in tasks without a stored permission get it when the scheduler starts; a task that a person wrote in an earlier version waits until its owner allows it;
 - a task may read its owner's own data (notes, calendar, mail and the like) after it has read the web. Changes that the task did not announce stop it. The reading tools of an MCP server that an administrator trusts are added when the run starts and are never stored with the task;
 - output targets include chat sessions, notifications, email, and MCP delivery paths;
@@ -73,7 +73,7 @@ Task runtime behavior:
 - action tasks with `run_local`, `run_script`, `ssh_command`, or
   `cookbook_serve` are admin-only. `routes.task_routes` enforces this on create/update/manual run and hides those actions from `/meta/actions` for non-admin owners; webhook and scheduler execution pause the task and clear `next_run` if an admin-only action belongs to a non-admin owner.
 - background LLM task execution uses the background workload path, and the
-  scheduler can abort/cancel active in-process task runs when foreground browser activity appears.
+  scheduler cancels active in-process task runs of an account when that account becomes active in the browser.
 - `tidy_research` scans all persisted research files because broken JSON has no trustworthy owner stamp, so it runs only for admins or the explicit auth-disabled single-user operator and refuses regular/pre-setup callers before enumeration.
 
 `routes.assistant_routes.py` owns crew/assistant settings and run-status surfaces that use the scheduler. `TaskScheduler.ensure_assistant_defaults()` currently seeds the personal assistant crew member and pinned assistant session, but no longer auto-creates Morning/Midday/Evening check-in tasks. Existing crew-linked check-in tasks are still rendered and managed when present.

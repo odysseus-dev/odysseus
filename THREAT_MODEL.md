@@ -101,6 +101,8 @@ When private data was read after outside text entered the run, even a trusted re
 
 A scheduled model task created directly by an administrator can use the trusted reads available when it runs. The next run uses the current trust setting and connection. A task created by the Agent stays within its saved permission limits even if a server becomes trusted later. The Agent cannot change the switch. Auto, YOLO, API tokens and delegated runs do not supply approval for these calls. At most 30 tools and 40,000 characters of schemas enter a request (`src/agent_runtime/user_mcp.py`).
 
+**Who can interrupt a running task.** Its owner, with the stop button or by using Odysseus in the browser, a change of that account, and a shutdown. Without accounts that is the one user. Another account, an API token, a call of the agent itself and a visitor who is not signed in stop no task (`app.py:_stop_own_background_tasks`). What remains: accounts share a local model server, and there a chat takes the model from a background answer that is being written, also from one of another account (`src/llm_core.py:_local_model_slot`).
+
 Four exemptions apply even when the gate is on, all deliberate:
 
 - Reading the user's own data never asks (`_OWN_DATA_READERS`: notes, calendar, memories, contacts, documents, chats, tasks, skills, mail and Cookbook lists). It shows the user's data to the model that the user chose, and asking before every read taught people to approve without looking. Passwords (`vault_*`), tokens, webhooks, settings and the tools of MCP servers that nobody marked as trusted still ask. The protection moved to the ways out:
