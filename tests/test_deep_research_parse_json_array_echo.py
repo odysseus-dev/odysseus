@@ -52,3 +52,18 @@ def test_code_fenced_array_still_parses():
 
 def test_no_array_returns_empty():
     assert _dr()._parse_json_array("no array here") == []
+
+
+def test_truncated_array_keeps_quoted_phrase():
+    text = r'["M4 \"memory bandwidth\" benchmarks", "Apple \"Silicon\"'
+    assert _dr()._parse_json_array(text) == ['M4 "memory bandwidth" benchmarks']
+
+
+def test_malformed_array_keeps_quoted_phrase():
+    text = r'["M4 \"memory bandwidth\" benchmarks", "other query",]'
+    assert _dr()._parse_json_array(text) == ['M4 "memory bandwidth" benchmarks', "other query"]
+
+
+def test_truncated_array_keeps_query_with_invalid_escape():
+    text = r"""["what\'s new in M4", "ok q", "cut"""
+    assert _dr()._parse_json_array(text) == [r"what\'s new in M4", "ok q"]
