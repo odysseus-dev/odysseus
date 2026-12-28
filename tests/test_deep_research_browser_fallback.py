@@ -1,5 +1,6 @@
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 from src.deep_research import DeepResearcher
 from src.research_navigator import ResearchNavigator, ResearchPage
@@ -212,3 +213,36 @@ def test_fetch_and_extract_uses_private_browser_when_text_extraction_is_weak(mon
     assert researcher.navigation_trace[0]["status"] == "low_quality"
     assert researcher.navigation_trace[-1]["tool"] == "browser_read"
     assert researcher.navigation_trace[-1]["status"] == "ok"
+
+
+def test_plain_text_rejection_retries_once_and_discards_both_rejections(monkeypatch):
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True)
+
+    nav = _WeakFetchNavigator()
+    researcher = _researcher_for_fetch(nav)
+    nav.browser_read = AsyncMock(wraps=nav.browser_read)
+    researcher._llm = AsyncMock(return_value="No relevant information was found on this page.")
+
+    finding = asyncio.run(researcher._fetch_and_extract(
+        "https://example.com/app", "What does the app do?", "Example App",
+    ))
+
+    assert finding is None
+    nav.browser_read.assert_awaited_once()
+    assert [entry["status"] for entry in researcher.navigation_trace] == ["low_quality", "low_quality"]
+
+
+def test_useful_plain_text_extraction_keeps_summary_and_evidence():
+    researcher = _researcher_for_fetch(_WeakFetchNavigator())
+    researcher._browser_fallback = AsyncMock()
+    response = "The app tracks expenses. " * 21 + "It does not contain ads."
+    researcher._llm = AsyncMock(return_value=response)
+
+    finding = asyncio.run(researcher._fetch_and_extract(
+        "https://example.com/app", "What does the app do?", "Example App",
+    ))
+
+    assert finding["summary"] == response[:500]
+    assert finding["evidence"] == response
+    assert researcher.navigation_trace[0]["status"] == "ok"
+    researcher._browser_fallback.assert_not_awaited()
