@@ -433,7 +433,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         answer_events: list[dict] = []
         metrics_events: list[dict] = []
         answer = ''
-        has_final = False
+        final_event: dict | None = None
         done = False
         awaiting = False
         exhausted = False
@@ -507,7 +507,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                         if first_answer_at is None:
                             first_answer_at = perf_counter()
                         answer = str(data.get('content') or '')
-                        has_final = True
+                        final_event = data
                         answer_events.append(data)
                         continue
                     if 'delta' in data or isinstance(data.get('thinking'), str):
@@ -522,9 +522,9 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                             if 'delta' not in data:
                                 continue
                         if data.get('thinking') is not True and 'delta' in data:
-                            if has_final:
+                            if final_event is not None:
                                 answer = ''
-                                has_final = False
+                                final_event = None
                             answer += str(data.get('delta') or '')
                         answer_events.append(data)
                         continue
@@ -533,7 +533,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                 yield provider_error
                 return
             presentation_replaced = False
-            if not provider_error and not has_final and requirements.required_artifacts:
+            if not provider_error and final_event is None and requirements.required_artifacts:
                 terminal_texts = next((event.get('data', {}).get('round_texts')
                                        for event in reversed(metrics_events)
                                        if isinstance(event.get('data', {}).get('round_texts'), list)
@@ -563,7 +563,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             draft = ''.join(str(e.get('delta') or e.get('content') or '')
                             for e in answer_events if e.get('thinking') is not True)
             _, unsafe_draft = completion_answer(draft, ledger, presentation_decision)
-            if not has_final and not answer.strip() and unsafe_draft:
+            if final_event is None and not answer.strip() and unsafe_draft:
                 reason = reason or unsafe_draft
                 safe_answer, _ = completion_answer(draft, ledger, presentation_decision)
             if not safe_answer.strip() and not awaiting and not provider_error:
@@ -581,9 +581,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             released_at = perf_counter()
             if not provider_error:
                 yield _event({'type': 'completion_decision', 'data': decision.to_dict()})
-            # When the only change is the server's effect disclosure, the
-            # model's answer events are released unchanged and the disclosure
-            # follows them, so no earlier-round text is dropped.
+            # Adding a disclosure alone must preserve earlier rounds.
             disclosure = _disclosure(filtered_answer, ledger)
             disclosure_only = bool(disclosure) and not (presentation_replaced or reason or unsafe_draft
                                                         or filtered_answer != answer)
@@ -599,9 +597,14 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                         yield _event(event)
                 yield _event({'type': 'final_response', 'content': safe_answer})
             else:
+                # A delta after final_response starts a new answer in both
+                # chat and headless consumers. Keep the disclosure on the
+                # snapshot that still owns the answer.
+                if disclosure_only and final_event is not None:
+                    final_event['content'] = safe_answer
                 for event in answer_events:
                     yield _event(event)
-                if disclosure_only:
+                if disclosure_only and final_event is None:
                     yield _event({'delta': disclosure})
             if provider_error:
                 yield _event({'type': 'completion_decision', 'data': decision.to_dict()})
