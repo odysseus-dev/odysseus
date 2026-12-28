@@ -1,9 +1,10 @@
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
 from src.deep_research import DeepResearcher
-from src.research_navigator import ResearchNavigator, ResearchPage
+from src.research_navigator import ResearchAction, ResearchNavigator, ResearchPage
 
 
 class _LoopNavigator(ResearchNavigator):
@@ -125,3 +126,70 @@ async def test_research_loop_continues_past_weak_fetch_and_uses_browser():
     ]
     assert any(f["retrieval"] == "browser" for f in researcher.findings)
     assert any(f["source_kind"] == "primary" for f in researcher.findings)
+
+
+def _empty_round_researcher():
+    researcher = DeepResearcher(
+        llm_endpoint="http://local.test/v1/chat/completions",
+        llm_model="Qwen3.5-4B",
+        min_rounds=3,
+    )
+    researcher.navigator = _LoopNavigator()
+    researcher._generate_queries = AsyncMock(side_effect=[["interactive app"], ["official docs"]])
+    researcher._llm = AsyncMock(side_effect=TimeoutError("local generation timeout"))
+    return researcher
+
+
+@pytest.mark.asyncio
+async def test_extraction_timeouts_are_not_a_search_outage():
+    researcher = _empty_round_researcher()
+    answer = await researcher.research("Research concrete facts about the question")
+
+    assert researcher._llm.await_count == 2
+    assert "Page analysis failed" in answer
+    assert "local generation timeout" in answer
+    assert "Search unavailable" not in answer
+
+
+@pytest.mark.asyncio
+async def test_empty_search_rounds_report_provider_error():
+    researcher = _empty_round_researcher()
+    researcher.navigator.search = AsyncMock(return_value=[])
+    researcher.navigator.last_search_error = "connection refused"
+    answer = await researcher.research("Research concrete facts about the question")
+
+    assert researcher.navigator.search.await_count == 2
+    assert "Search unavailable" in answer
+    assert "connection refused" in answer
+
+
+@pytest.mark.asyncio
+async def test_failed_search_after_extraction_timeout_reports_provider_error():
+    researcher = _empty_round_researcher()
+    researcher.navigator.search = AsyncMock(side_effect=[
+        [{"url": "https://docs.example.com/tool/release-notes"}],
+        [],
+    ])
+    researcher.navigator.last_search_error = "connection refused"
+    answer = await researcher.research("Research concrete facts about the question")
+
+    assert researcher._llm.await_count == 1
+    assert "Search unavailable" in answer
+    assert "connection refused" in answer
+    assert "Page analysis failed" not in answer
+
+
+@pytest.mark.asyncio
+async def test_direct_read_timeouts_are_not_a_search_outage():
+    researcher = _empty_round_researcher()
+    researcher._plan_research_actions = AsyncMock(side_effect=[
+        [ResearchAction("web_fetch", {"url": "https://docs.example.com/tool"})],
+        [ResearchAction("web_fetch", {"url": "https://docs.example.com/tool/release-notes"})],
+    ])
+    answer = await researcher.research("Research concrete facts about the question")
+
+    assert not researcher.navigator.searches
+    assert researcher._llm.await_count == 2
+    assert "Page analysis failed" in answer
+    assert "local generation timeout" in answer
+    assert "Search unavailable" not in answer
