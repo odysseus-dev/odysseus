@@ -2077,6 +2077,9 @@ class TaskScheduler:
                 except Exception:
                     pass
 
+        # RunText also carries the outcome of the run. It cannot be copied, and the
+        # next Agent turn of the chat copies its messages.
+        text = str(result or "")
         meta = {}
         if model_name:
             meta["model"] = model_name
@@ -2100,7 +2103,7 @@ class TaskScheduler:
                     session_id,
                     MemChatMessage(
                         "assistant",
-                        result or "",
+                        text,
                         metadata=dict(meta),
                     ),
                 )
@@ -2121,7 +2124,7 @@ class TaskScheduler:
                 id=str(uuid.uuid4()),
                 session_id=session_id,
                 role="assistant",
-                content=result or "",
+                content=text,
                 timestamp=_utcnow(),
                 meta_data=msg_meta,
             )
