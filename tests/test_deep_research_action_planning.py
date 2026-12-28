@@ -338,6 +338,12 @@ def test_direct_reads_do_not_consume_search_fetch_budget(monkeypatch):
     assert researcher.analyzed_urls[1]["requested_by"] == "web_search"
 
 
+def test_explicit_url_extraction_preserves_balanced_parentheses():
+    url = "https://en.wikipedia.org/wiki/Mercury_(planet)"
+    for question in (url, f"{url}.", f"(see {url})."):
+        assert DeepResearcher._extract_explicit_urls(question) == [url]
+
+
 def test_explicit_url_extraction_dedupes_and_strips_sentence_punctuation():
     researcher = _researcher(_ActionNavigator())
 
