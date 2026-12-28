@@ -297,13 +297,11 @@ class _InteractiveActivityMiddleware(_BaseHTTPMiddleware):
         from src.interactive_gate import should_track_interactive_request, track_interactive_request
 
         path = request.url.path or ""
-        if not should_track_interactive_request(path, request.method):
+        # A visitor who is not signed in and a call of the agent itself neither
+        # stop nor delay the work of an account.
+        if getattr(request.state, "skipped_login", False) or not should_track_interactive_request(path, request.method):
             return await call_next(request)
-        # Public pages are answered before the sign-in is checked.
-        public = AUTH_ENABLED and _is_auth_exempt(get_application_route_path(request.scope))
-        if public or is_internal_tool_request(request):
-            # A visitor who is not signed in and a call of the agent itself
-            # neither stop nor delay the work of an account.
+        if is_internal_tool_request(request):
             return await call_next(request)
         asyncio.create_task(_stop_own_background_tasks(
             request, reason=f"foreground request {request.method} {path}"))
@@ -553,6 +551,7 @@ if AUTH_ENABLED:
             if is_cors_preflight(request.method, request.headers):
                 return await call_next(request)
             if _is_auth_exempt(path):
+                request.state.skipped_login = True
                 return await call_next(request)
             # In-process internal-tool token bypass. Used by the agent
             # tool layer when it HTTP-loopbacks to admin-gated routes
