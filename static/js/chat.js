@@ -9,7 +9,7 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 import Storage from './storage.js';
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261221splashlock1';
+import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261221notedraft1';
 import { generatedImageResult } from './generatedImageResult.js';
 import chatStream from './chatStream.js?v=20261103imagefix1';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';

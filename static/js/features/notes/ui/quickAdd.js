@@ -49,6 +49,21 @@ export function createQuickAdd({
     let color = note?.color || '';
     let imageUrl = note?.image_url || '';
 
+    const draftKey = note ? `odysseus.noteDraft.edit.${note.id}` : 'odysseus.noteDraft.new';
+    let draft = null;
+    try { draft = JSON.parse(localStorage.getItem(draftKey) || 'null'); } catch (_) {}
+    if (draft && typeof draft === 'object') {
+      if (typeof draft.type === 'string') currentType = typeOf(draft.type);
+      if (typeof draft.text === 'string') noteText = draft.text;
+      if (Array.isArray(draft.rows)) todoRows = draft.rows.map(r => ({ id: r?.id || _uid(), text: String(r?.text || ''), done: !!r?.done }));
+      if (Object.prototype.hasOwnProperty.call(draft, 'color')) color = draft.color || '';
+      if (Object.prototype.hasOwnProperty.call(draft, 'imageUrl')) imageUrl = draft.imageUrl || '';
+      if (typeof draft.pinned === 'boolean') pinned = draft.pinned;
+      if (typeof draft.archived === 'boolean') archived = draft.archived;
+      if (Object.prototype.hasOwnProperty.call(draft, 'reminder')) reminder = draft.reminder || '';
+      if (typeof draft.repeat === 'string') repeat = draft.repeat;
+    }
+
     const isMobile = isMobileView;
     let originalCard = null;
     if (note) {
@@ -166,6 +181,8 @@ export function createQuickAdd({
     const moreBtn = form.querySelector('.note-form-more-btn');
     const moreMenu = form.querySelector('.note-form-more-menu');
     titleEl.value = String(note ? (note.title || '') : (initialText || '')).trimStart();
+    if (draft && typeof draft.title === 'string') titleEl.value = draft.title;
+    form.dataset.noteType = currentType;
 
     const syncToggles = () => {
       remindBtn.classList.toggle('active', !!reminder);
@@ -182,6 +199,7 @@ export function createQuickAdd({
           reminder = dueInput.value || '';
           repeat = repeatInput.value || 'none';
           syncToggles();
+          scheduleDraftSave?.();
         },
       });
     }
@@ -200,6 +218,7 @@ export function createQuickAdd({
     form.querySelector('.note-form-image-rm')?.addEventListener('click', () => {
       imageUrl = '';
       renderImagePreview();
+      scheduleDraftSave?.();
     });
     renderImagePreview();
     const colorRow = form.querySelector('.note-form-color-row');
@@ -268,6 +287,7 @@ export function createQuickAdd({
     archiveBtn.addEventListener('click', () => {
       if (note) {
         const id = note.id;
+        clearDraft();
         form.remove();
         cleanupForm();
         archiveNote?.(id);
@@ -301,6 +321,7 @@ export function createQuickAdd({
     });
     moreMenu.querySelector('[data-act="delete"]').addEventListener('click', () => {
       moreMenu.hidden = true;
+      clearDraft();
       if (!note) { closeForm(); return; }
       deleteNote?.(note.id);
       form.remove();
@@ -326,6 +347,32 @@ export function createQuickAdd({
         done: row.querySelector('.note-todo-check')?.getAttribute('aria-pressed') === 'true',
       }));
     };
+    let draftTimer = null;
+    const writeDraftNow = () => {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+      if (currentType === 'todo') captureTodoRows();
+      else captureText();
+      const payload = { title: titleEl.value, type: currentType, text: noteText, rows: todoRows, color, imageUrl, pinned, archived, reminder, repeat, updatedAt: Date.now() };
+      const hasContent = !!(String(payload.title || '').trim()
+        || (currentType !== 'draw' && String(payload.text || '').trim())
+        || (currentType === 'todo' && payload.rows.some(r => String(r.text || '').trim()))
+        || payload.imageUrl || payload.color || payload.reminder || payload.pinned || payload.archived);
+      try {
+        if (hasContent) localStorage.setItem(draftKey, JSON.stringify(payload));
+        else localStorage.removeItem(draftKey);
+      } catch (_) {}
+    };
+    const scheduleDraftSave = () => {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(writeDraftNow, 150);
+    };
+    const clearDraft = () => {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+      try { localStorage.removeItem(draftKey); } catch (_) {}
+    };
+
     const insertMarkdown = (markdown) => {
       if (currentType === 'todo') {
         captureTodoRows();
@@ -459,6 +506,7 @@ export function createQuickAdd({
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
       renderBody();
+      scheduleDraftSave?.();
       if (currentType !== 'draw') (bodyEl.querySelector('.note-form-content') || bodyEl.querySelector('.note-todo-input'))?.focus();
     };
     seg.classList.toggle('is-todo', currentType === 'todo');
@@ -481,10 +529,15 @@ export function createQuickAdd({
           const alt = String(file.name || 'image').replace(/[\[\]]/g, '');
           imageUrl = uploaded.url;
           renderImagePreview();
+          scheduleDraftSave?.();
         } catch (_) { uiModule?.showError?.('Image upload failed'); }
       });
     };
     wireAttach();
+    form.addEventListener('input', scheduleDraftSave);
+    form.addEventListener('change', scheduleDraftSave);
+    form.addEventListener('click', () => scheduleDraftSave());
+    window.addEventListener('pagehide', writeDraftNow);
 
     const visualViewport = window.visualViewport;
     const syncViewport = () => {
@@ -499,6 +552,8 @@ export function createQuickAdd({
     }
     let formResizeObserver = null;
     const cleanupForm = () => {
+      clearTimeout(draftTimer);
+      window.removeEventListener('pagehide', writeDraftNow);
       visualViewport?.removeEventListener('resize', syncViewport);
       visualViewport?.removeEventListener('scroll', syncViewport);
       formResizeObserver?.disconnect();
@@ -507,6 +562,7 @@ export function createQuickAdd({
       document.body.classList.remove('notes-note-editing');
     };
     const closeForm = () => {
+      if (currentType !== 'draw') writeDraftNow();
       if (originalCard && form.isConnected && !originalCard.isConnected) form.replaceWith(originalCard);
       else form.remove();
       cleanupForm();
@@ -559,6 +615,7 @@ export function createQuickAdd({
         if (archived) payload.archived = true;
         if (note) { payload.id = note.id; payload.body_revision = note.body_revision; }
         await createNote(payload);
+        clearDraft();
         form.remove();
         cleanupForm();
       } catch (err) {
