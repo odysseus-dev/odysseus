@@ -1363,7 +1363,7 @@ class DeepResearcher:
                 )
                 return None
 
-            parsed = self._parse_json_object(response)
+            parsed = self._parse_json_object(response) if response.strip() else {"summary": ""}
             if parsed:
                 parsed["url"] = url
                 parsed["title"] = title or page.title
