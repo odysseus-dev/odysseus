@@ -893,6 +893,9 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
                 ResultIntegrity.WORKSPACE_UNTRUSTED if all(local) else base.result_integrity,
                 known=base.known,
             )
+        if tool_name == "pdf_extract":
+            # It requests the address itself, so the address can carry data out, like web_fetch's.
+            return ToolCapabilities(base.effects | {ToolEffect.NETWORK_EGRESS}, base.result_integrity, known=base.known)
 
     if tool_name == "extract_text":
         payload = content

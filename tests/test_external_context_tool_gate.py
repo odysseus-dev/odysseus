@@ -126,7 +126,7 @@ def test_all_native_schema_tools_have_explicit_capabilities():
      {ToolEffect.BROKERED_NETWORK_READ, ToolEffect.NETWORK_EGRESS}, ResultIntegrity.EXTERNAL_UNTRUSTED),
     ("pdf_extract", {"path": "/workspace/a.pdf"}, {ToolEffect.READ_WORKSPACE}, ResultIntegrity.WORKSPACE_UNTRUSTED),
     ("pdf_extract", {"url": "https://example.com/a.pdf"},
-     {ToolEffect.BROKERED_NETWORK_READ}, ResultIntegrity.EXTERNAL_UNTRUSTED),
+     {ToolEffect.BROKERED_NETWORK_READ, ToolEffect.NETWORK_EGRESS}, ResultIntegrity.EXTERNAL_UNTRUSTED),
 ])
 def test_web_reader_capabilities_follow_concrete_sources(tool, content, effects, integrity):
     capability = capabilities_for_action(tool, content)
