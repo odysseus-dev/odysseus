@@ -1816,6 +1816,9 @@ class DeepResearcher:
                 if len(expanded.split()) > len(result.split()):
                     return expanded
 
+            if not result.strip():
+                logger.warning("Final report generation returned blank text, keeping the draft")
+                return report
             return result
         except Exception as e:
             logger.error(f"Final report generation failed: {e}")
