@@ -175,6 +175,9 @@ async def main():
     agent = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN, "X-Odysseus-Owner": "alice"}
     await case("visitor: sign-in page", visitor, "GET", "/login")
     await case("visitor: version", visitor, "GET", "/api/version")
+    await case("visitor: health", visitor, "GET", "/api/health")
+    await case("visitor: sign-in state", visitor, "GET", "/api/auth/status")
+    await case("visitor: missing file", visitor, "GET", "/static/no-such-file.css")
     await case("visitor: wrong password", visitor, "POST", "/api/auth/login", json={"username": "alice", "password": "x"})
     await case("visitor: private page", visitor, "GET", "/api/sessions")
     await case("token of alice", visitor, "GET", "/api/sessions", headers=bearer)
@@ -209,7 +212,8 @@ def requests(tmp_path_factory):
 
 
 @pytest.mark.parametrize("name, status", [
-    ("visitor: sign-in page", 200), ("visitor: version", 200), ("visitor: wrong password", 401),
+    ("visitor: sign-in page", 200), ("visitor: version", 200), ("visitor: health", 200),
+    ("visitor: sign-in state", 200), ("visitor: missing file", 404), ("visitor: wrong password", 401),
     ("visitor: private page", 401), ("token of alice", 200), ("agent for alice", 200),
     ("nobody in particular on this machine", 200), ("nobody in particular on this machine: heartbeat", 200)])
 def test_these_requests_stop_no_task(requests, name, status):
