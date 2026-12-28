@@ -6,9 +6,22 @@ import re
 import uuid
 
 from core import database
+from src.owner_identity import matches_chat_origin_owner
 from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
+
+
+class OriginChatNotFound(ValueError):
+    """The origin chat is unavailable to the requesting owner."""
+
+
+def _lock_origin(db, session_id):
+    """Read the chat in a fresh transaction and hold its owner stable until commit."""
+    if db.get_bind().dialect.name == 'sqlite':
+        db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+        return db.get(database.Session, session_id)
+    return db.get(database.Session, session_id, with_for_update=True)
 
 
 def background_result_context(metadata):
@@ -39,9 +52,9 @@ class BackgroundToolJobs:
         if not re.fullmatch(r'[A-Za-z0-9_-]+', job_id):
             raise ValueError('Invalid job ID')
         with database.SessionLocal() as db:
-            session = db.get(database.Session, session_id)
-            if session is None or session.owner != owner:
-                raise ValueError('Origin chat not found')
+            session = _lock_origin(db, session_id)
+            if session is None or not matches_chat_origin_owner(session.owner, owner):
+                raise OriginChatNotFound('Origin chat not found')
             previous = db.get(database.BackgroundToolJob, job_id)
             if previous:
                 if previous.session_id != session_id or previous.owner != owner:
@@ -67,7 +80,7 @@ class BackgroundToolJobs:
     def list_for_chat(self, session_id, owner):
         with database.SessionLocal() as db:
             session = db.get(database.Session, session_id)
-            if session is None or session.owner != owner:
+            if session is None or not matches_chat_origin_owner(session.owner, owner):
                 return []
             rows = db.query(database.BackgroundToolJob).filter_by(session_id=session_id, owner=owner).order_by(database.BackgroundToolJob.created_at).all()
             result = []
@@ -141,13 +154,14 @@ class BackgroundToolJobs:
                     if job.status != 'ready' or self.is_busy(job.session_id):
                         continue
                     session = db.get(database.Session, job.session_id)
-                    if not session or session.owner != job.owner:
+                    if not session or not matches_chat_origin_owner(session.owner, job.owner):
                         job.status = 'discarded'
                         db.commit()
                         continue
-                    payload = json.loads(job.payload)
+                    session_id = job.session_id
                     summary = job.summary
                     if not summary:
+                        payload = json.loads(job.payload)
                         if payload.get('error'):
                             summary = payload['report']
                         else:
@@ -162,14 +176,23 @@ class BackgroundToolJobs:
                         job.summary = strip_thinking(str(summary)).strip() or 'The report is available below.'
                         db.commit()
                     # A foreground reply may have started during inference.
-                    if self.is_busy(job.session_id):
+                    if self.is_busy(session_id):
                         continue
-                    db.expire_all()
-                    session = db.get(database.Session, job.session_id)
-                    if not session or session.owner != job.owner:
+
+                # Keep inference outside the lock. Read both rows afresh under
+                # the origin lock and hold it through the message and marker write.
+                with database.SessionLocal() as db:
+                    session = _lock_origin(db, session_id)
+                    job = db.get(database.BackgroundToolJob, job_id)
+                    if not job or job.session_id != session_id or job.status != 'ready' or not job.summary:
+                        continue
+                    if not session or not matches_chat_origin_owner(session.owner, job.owner):
+                        job.status = 'discarded'
+                        db.commit()
                         continue
                     message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'odysseus:background:{job.id}:{job.session_id}'))
                     if not db.get(database.ChatMessage, message_id):
+                        payload = json.loads(job.payload)
                         content = job.summary
                         if not payload.get('error'):
                             content += f'\n\n[Open research report](#research-{job.id})'
