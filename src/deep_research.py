@@ -534,6 +534,13 @@ class DeepResearcher:
 
             # SEARCH + EXTRACT
             round_findings = await self._execute_research_actions(actions, question)
+            # Fast fact mode has no second round if a pasted URL yields nothing.
+            if self.fast_fact_mode and not round_findings and not queries:
+                queries = await self._generate_queries(question, report, round_num)
+                if queries:
+                    actions = [ResearchAction("web_search", {"query": q}) for q in queries]
+                    self._record_action_plan(round_num, actions, source="query_fallback")
+                    round_findings = await self._execute_research_actions(actions, question)
             if round_findings:
                 findings.extend(round_findings)
                 self.findings = findings
