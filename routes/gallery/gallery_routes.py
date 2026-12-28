@@ -1812,17 +1812,20 @@ def setup_gallery_routes() -> APIRouter:
             if not ok:
                 raise HTTPException(400, f"Rejected endpoint URL: {reason}")
         chosen_model = (body.pop("_model", "") or "").strip()
+        from src.editor_image_settings import editor_image_models, require_image_model
         if body.pop("_use_image_settings", False) is True:
-            from src.editor_image_settings import editor_image_models
             from src.ai_interaction import _resolve_model
-            chosen_model = editor_image_models(owner=user)["edit"]
-            if not chosen_model:
+            configured_model = editor_image_models(owner=user)["edit"]
+            if not configured_model:
                 raise HTTPException(400, "Choose an image edit model in AI settings")
             try:
-                edit_url, chosen_model, _ = await asyncio.to_thread(_resolve_model, chosen_model, owner=user)
+                edit_url, chosen_model, _ = await asyncio.to_thread(_resolve_model, configured_model, owner=user)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
+            require_image_model(configured_model, user, chosen_model)
             requested_base = edit_url.removesuffix("/chat/completions").rstrip("/")
+        else:
+            require_image_model(chosen_model or str(body.get("model") or "").strip(), user)
         # Optional client-supplied id so GET /api/image/edit-progress can poll the
         # provider's step progress for this op. Ignored by providers that do not
         # implement the progress contract.
@@ -2187,6 +2190,8 @@ def setup_gallery_routes() -> APIRouter:
             if not ok:
                 raise HTTPException(400, f"Rejected endpoint URL: {reason}")
         chosen_model = (body.pop("_model", "") or "").strip()
+        from src.editor_image_settings import require_image_model
+        require_image_model(chosen_model, user)
         db = SessionLocal()
         try:
             base, api_key = _resolve_image_op_endpoint(db, user, requested_base, chosen_model)
@@ -2349,6 +2354,8 @@ def setup_gallery_routes() -> APIRouter:
             if not ok:
                 raise HTTPException(400, f"Rejected endpoint URL: {reason}")
         model = (body.get("_model") or "").strip()
+        from src.editor_image_settings import require_image_model
+        require_image_model(model, user)
 
         api_key = None
         if not requested_base:
