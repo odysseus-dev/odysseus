@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -220,6 +220,26 @@ def test_trusted_proxy_client_ip_extraction_and_spoof_resistance(monkeypatch):
     assert extract_client_ip(_req("198.51.100.10", "203.0.113.55")) == "198.51.100.10"
 
 
+@pytest.mark.parametrize("kind", ["pdf", "docx"])
+def test_document_imports_count_the_visitor_and_not_the_proxy(kind, monkeypatch):
+    from routes.document.document_routes import setup_document_routes
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.2")
+    counted = []
+
+    def save_upload(file, client_ip, owner=None):
+        counted.append(client_ip)
+        raise HTTPException(429, "limit")
+
+    app = FastAPI()
+    app.include_router(setup_document_routes(None, SimpleNamespace(save_upload=save_upload)))
+    response = TestClient(app, client=("10.0.0.2", 50000)).post(
+        f"/api/documents/import-{kind}", files={"file": (f"a.{kind}", b"x")},
+        headers={"X-Forwarded-For": "203.0.113.7"})
+    assert (response.status_code, counted) == (429, ["203.0.113.7"])
+
+
 @pytest.fixture
 def two_step_login(tmp_path, monkeypatch):
     """An account with two-step sign-in, and a way to try sign-ins from any address."""
@@ -259,6 +279,16 @@ def test_many_failures_stop_strangers_but_not_the_owner(two_step_login):
     assert login(code=totp.now(), address="192.0.2.7").status_code == 200
     # Other accounts are not affected.
     assert login(name="nobody", address="203.0.113.5").status_code == 401
+
+
+def test_a_sign_in_name_has_an_upper_limit(two_step_login):
+    """Every refused name is kept for a while, so one request must not store a huge one."""
+    mgr, _, login = two_step_login
+    assert login(name="n" * 1000).status_code == 401
+    assert login(name="n" * 1001).status_code == 422
+    # Accounts from before the limit for new names still work.
+    assert mgr.create_user("o" * 200, "AdaPass12345!")
+    assert login(name="o" * 200, address="192.0.2.9").status_code == 200
 
 
 def test_backup_codes_are_long_and_work_once(two_step_login):
