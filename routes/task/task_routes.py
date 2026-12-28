@@ -363,6 +363,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 headers = recent.headers or {}
             finally:
                 db.close()
+            from src.model_policy import require_model_allowed_for_owner
+            require_model_allowed_for_owner(owner, model)
 
             result = await llm_call_async(
                 url=url, model=model,

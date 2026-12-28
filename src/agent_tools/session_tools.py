@@ -14,7 +14,7 @@ import logging
 import uuid
 from typing import Dict, Optional
 
-from src.ai_interaction import get_session_manager, _resolve_model, AI_CHAT_TIMEOUT
+from src.ai_interaction import get_session_manager, _require_allowed, _resolve_model, AI_CHAT_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,10 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
             return {"error": str(e)}
 
     sid = str(uuid.uuid4())[:8]
+    try:
+        await asyncio.to_thread(_require_allowed, model, owner)
+    except ValueError as e:
+        return {"error": str(e)}
     try:
         _session_manager.create_session(
             session_id=sid,
@@ -238,6 +242,10 @@ async def send_to_session(content: str, session_id: Optional[str] = None, owner:
                 ),
                 "offline_transcript": True,
             }
+        try:
+            await asyncio.to_thread(_require_allowed, model, owner)
+        except ValueError as e:
+            return {"error": str(e)}
         context.append({"role": "user", "content": message})
 
         response = await llm_call_async(

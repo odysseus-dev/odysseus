@@ -5906,6 +5906,9 @@ def setup_chat_routes(
             sess = session_manager.get_session(session_id)
         except (KeyError, SessionNotFoundError):
             raise HTTPException(404, "Session not found")
+        from src.model_policy import require_model_allowed_for_owner
+        require_model_allowed_for_owner(
+            effective_user(request), sess.model, auth_manager=getattr(request.app.state, "auth_manager", None))
 
         messages = [
             {"role": "system", "content": (

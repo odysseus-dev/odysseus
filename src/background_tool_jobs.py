@@ -152,6 +152,8 @@ class BackgroundToolJobs:
                             summary = payload['report']
                         else:
                             try:
+                                from src.model_policy import require_model_allowed_for_owner
+                                require_model_allowed_for_owner(session.owner, session.model)
                                 summary = await asyncio.wait_for(self.summarize(session, payload), timeout=self.summary_timeout)
                             except Exception:
                                 logger.warning('Background result summary unavailable for job %s', job_id)

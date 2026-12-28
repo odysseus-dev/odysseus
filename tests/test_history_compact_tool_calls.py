@@ -215,6 +215,35 @@ def test_manual_compact_tolerates_dict_message_with_none_content(monkeypatch):
     assert "ASSISTANT: " in compact_prompt
 
 
+def test_manual_compact_refuses_a_model_that_the_owner_may_not_use(monkeypatch):
+    """The refusal arrives as such and the chat stays as it was."""
+    import src.endpoint_resolver as endpoint_resolver
+    import src.llm_core as llm_core
+    import src.model_context as model_context
+
+    async def no_call(*args, **kwargs):
+        raise AssertionError("no model may be asked")
+
+    monkeypatch.setattr(history_routes, "_verify_session_owner", lambda request, session_id: None)
+    monkeypatch.setattr("src.auth_helpers.effective_user", lambda request: "bob")
+    monkeypatch.setattr("src.model_policy.allowed_models_for_owner",
+                        lambda owner, auth_manager=None: frozenset({"cheap-mini"}))
+    monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *args, **kwargs: (None, None, None))
+    monkeypatch.setattr(llm_core, "llm_call_async", no_call)
+    monkeypatch.setattr(model_context, "get_context_length", lambda endpoint_url, model: 1000)
+    history = [ChatMessage(role="user", content=f"Question {number}") for number in range(8)]
+    manager = _FakeSessionManager(_FakeSession(list(history)))
+    app = FastAPI()
+    app.include_router(history_routes.setup_history_routes(manager))
+
+    response = TestClient(app).post("/api/session/session-1/compact")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Your account is not allowed to use model 'test-model'."
+    assert manager.session.history == history
+    assert manager.saved is False
+
+
 def test_registered_manual_compact_route_tolerates_none_content(monkeypatch):
     response, captured, manager = _registered_compact_response(
         monkeypatch,

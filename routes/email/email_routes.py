@@ -6855,6 +6855,10 @@ def setup_email_routes():
 
             if not original_body:
                 return {"success": False, "error": "No email body provided"}
+            from src.model_policy import allowed_models_for_owner, is_model_allowed
+            allowed_models = allowed_models_for_owner(owner)
+            if requested_model and not is_model_allowed(requested_model, allowed_models):
+                return {"success": False, "error": f"Your account is not allowed to use model '{requested_model}'."}
 
             # Skip cache lookup when the caller supplied a user_hint — the
             # cached generic reply doesn't reflect the instructions and
@@ -6918,7 +6922,7 @@ def setup_email_routes():
                     from core.database import SessionLocal as _SL, Session as _CS
                     _db = _SL()
                     sess = _db.query(_CS).filter(_CS.id == session_id, _CS.owner == owner).first()
-                    if sess and sess.endpoint_url:
+                    if sess and sess.endpoint_url and (requested_model or is_model_allowed(sess.model, allowed_models)):
                         url = sess.endpoint_url
                         # Some sessions stored headers double-encoded (a JSON
                         # string inside the JSON column), so the ORM hands back
@@ -6959,15 +6963,11 @@ def setup_email_routes():
             # Resolve the model against what the endpoint actually serves. A
             # stored session model can drift from the server's
             # --served-model-name, giving a 404 "model does not exist". Match
-            # by exact id, then basename; fall back to the first served model.
+            # by exact id, then basename; fall back to the first served model
+            # that this account may use.
             try:
-                from src.llm_core import list_model_ids
-                _avail = await asyncio.to_thread(list_model_ids, url, headers=headers)
-                if _avail and model not in _avail:
-                    import os as _os
-                    _base = _os.path.basename((model or "").rstrip("/"))
-                    _match = next((a for a in _avail if _os.path.basename(a.rstrip("/")) == _base), None)
-                    model = _match or _avail[0]
+                from src.model_lookup import served_model
+                model = await asyncio.to_thread(served_model, url, model, headers, owner)
             except Exception as _e:
                 logger.warning(f"AI reply model resolve failed: {_e}")
 

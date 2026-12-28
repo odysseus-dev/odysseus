@@ -313,6 +313,8 @@ async def self_check(
         return {"done": True, "issues": [], "retry_hint": "",
                 "reason": "unavailable", "text": "DONE"}
     base = bases[0]
+    if model and not _may_use(model, owner):
+        model = None
     mdl = await _resolve_model(base, str(model or local_model()), local_model())
     messages = [{
         "role": "user",
@@ -555,6 +557,18 @@ def _resolve_override_candidate(override: str, owner: Optional[str]) -> Optional
         return None
 
 
+def _may_use(model: str, owner: Optional[str]) -> bool:
+    """The account's list of allowed models applies to a model that the request names.
+
+    The model that is set up for the editor, and the Utility and Default models, are for everybody.
+    """
+    from src.endpoint_resolver import resolve_endpoint
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+
+    return (is_model_allowed(model, allowed_models_for_owner(owner)) or model == local_model()
+            or any(model == resolve_endpoint(prefix, owner=owner)[1] for prefix in ("utility", "default")))
+
+
 def _candidates(owner: Optional[str], override: Optional[str]) -> List[Dict[str, Any]]:
     cands: List[Dict[str, Any]] = []
     for base in local_bases():
@@ -574,7 +588,7 @@ def _candidates(owner: Optional[str], override: Optional[str]) -> List[Dict[str,
         pass
     if override:
         cand = _resolve_override_candidate(override, owner)
-        if cand is not None:
+        if cand is not None and _may_use(cand["model"], owner):
             cands.insert(0, cand)
             return cands
         # Unauthorized, invalid, foreign, disabled, or forged override:

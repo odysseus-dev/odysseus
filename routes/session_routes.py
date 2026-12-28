@@ -1301,6 +1301,8 @@ def setup_session_routes(
             owner=owner,
         )
         if not url or not model:
+            from src.model_policy import require_model_allowed_for_owner
+            require_model_allowed_for_owner(owner, session.model)
             url, model, headers = session.endpoint_url, session.model, session.headers
         if not url or not model:
             raise HTTPException(400, "No model configured for compaction")

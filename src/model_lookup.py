@@ -169,3 +169,20 @@ def resolve_first_model(names: Iterable[str], owner: Optional[str] = None) -> Ro
     if route is None:
         raise ValueError("None of these models is on a configured endpoint")
     return route
+
+
+def served_model(url: str, model: str, headers: Optional[Dict], owner: Optional[str]) -> Optional[str]:
+    """The name under which the endpoint serves ``model`` now, which can differ from a stored one.
+
+    If the endpoint has no such model, this is its first one that the owner may use.
+    """
+    from src.llm_core import list_model_ids
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+
+    served = list_model_ids(url, headers=headers)
+    if not served or model in served:
+        return model
+    leaf = model.rstrip("/").rsplit("/", 1)[-1]
+    renamed = next((name for name in served if name.rstrip("/").rsplit("/", 1)[-1] == leaf), None)
+    allowed = allowed_models_for_owner(owner)
+    return renamed or next((name for name in served if is_model_allowed(name, allowed)), None)

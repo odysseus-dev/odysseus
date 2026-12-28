@@ -644,20 +644,22 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
                 finally:
                     db.close()
             model = model or ((body.get("model") or "").strip() or None)
+            if model:
+                from src.model_policy import require_model_allowed_for_owner
+                require_model_allowed_for_owner(user, model)
         if not url or not model:
             raise HTTPException(400, "No model configured — set a Default or Utility model in Settings.")
 
         # Normalize against the endpoint's served models (avoids 404 model drift).
         try:
-            from src.llm_core import list_model_ids
-            _avail = list_model_ids(url, headers=headers)
-            if _avail and model not in _avail:
-                import os as _os
-                _base = _os.path.basename((model or "").rstrip("/"))
-                _match = next((a for a in _avail if _os.path.basename(a.rstrip("/")) == _base), None)
-                model = _match or _avail[0]
+            from src.model_lookup import served_model
+            served = served_model(url, model, headers, user)
         except Exception as _e:
             logger.warning(f"Skill-test model resolve failed: {_e}")
+            served = model
+        if not served:
+            raise HTTPException(403, "This endpoint has no model that your account may use.")
+        model = served
 
         return _job_coordinator.start_test_job(
             name, md, task, url, model, headers, user, skills_manager,
