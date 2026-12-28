@@ -562,7 +562,7 @@ class DeepResearcher:
             # SYNTHESIZE
             if findings:
                 if self.fast_fact_mode:
-                    report = self._compact_fact_report(question, findings)
+                    report = self._compact_fact_report(question, round_findings + (prior_findings or []))
                     self.evolving_report = report
                     break
                 self._emit(phase="analyzing", round=round_num,
