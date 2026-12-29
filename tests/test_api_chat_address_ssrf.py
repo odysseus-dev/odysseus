@@ -205,3 +205,37 @@ def test_is_known_model_host_and_get_tolerate_hostless_urls(servers):
     assert endpoint_resolver.is_known_model_host("") is False
     with pytest.raises(ValueError):
         endpoint_resolver.get_from_model_server("")
+
+
+def test_outbound_fake_consumes_private_hosts_without_weakening_production(servers, monkeypatch):
+    from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+    url = "https://unregistered.example/v1/models"
+    servers.lead_to(PRIVATE)
+    monkeypatch.delenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", raising=False)
+    with pytest.raises(url_safety.OutboundAddressBlocked):
+        endpoint_resolver.get_from_model_server(url)
+
+    seen = []
+
+    def fake_get(target, **kwargs):
+        assert "private_hosts" not in kwargs
+        seen.append(("GET", target))
+        return httpx.Response(200, json={"data": []})
+
+    def fake_post(target, **kwargs):
+        assert "private_hosts" not in kwargs
+        seen.append(("POST", target))
+        return httpx.Response(200, json={})
+
+    route_safe_requests_to_patched_httpx(monkeypatch)
+    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    assert url_safety.safe_httpx_request(
+        "GET", url, private_hosts=endpoint_resolver.is_known_model_host
+    ).status_code == 200
+    assert url_safety.safe_httpx_request(
+        "POST", url, private_hosts=endpoint_resolver.is_known_model_host
+    ).status_code == 200
+    assert seen == [("GET", url), ("POST", url)]

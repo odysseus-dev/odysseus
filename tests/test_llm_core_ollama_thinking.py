@@ -14,6 +14,7 @@ import pytest
 
 from src import llm_core
 from src.model_profiles import supports_user_thinking_toggle
+from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +28,7 @@ def local_server(monkeypatch):
             raise server["answer"]
         return server["answer"]
 
+    route_safe_requests_to_patched_httpx(monkeypatch)
     monkeypatch.setattr(llm_core, "_ollama_servers", {})
     monkeypatch.setattr(llm_core.httpx, "get", get)
     return server
