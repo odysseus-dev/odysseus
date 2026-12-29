@@ -196,3 +196,36 @@ async def test_a_denied_card_starts_nothing(chat):
     assert await chat("deny") is None
     with pytest.raises(HTTPException):
         await chat("approve")
+
+
+def test_unnamed_inherited_sources_arm_private_read_after_outside():
+    gate = ToolRunSecurityContext(
+        external_untrusted_context_seen=True,
+        inherited_sources=("prior tool results",),
+    )
+    assert gate.own_data_read is True
+    assert gate.private_read_after_outside is True
+    assert not gate.decision_for("youtube_tool").allowed
+
+
+def test_pending_approval_seals_private_read_after_outside():
+    store = ToolApprovalStore()
+    pending = _pending(
+        store,
+        external_sources=[PAGE, "tool result: manage_notes"],
+        private_read_after_outside=True,
+    )
+    assert pending.private_read_after_outside is True
+    taint, origin, sources, priv = store.retire_for_session_with_provenance(
+        owner="alice", session_id="session-1"
+    )
+    assert taint is True
+    assert origin is True
+    assert priv is True
+    assert PAGE in sources
+
+
+async def test_retired_card_propagates_private_read_after_outside_to_route(chat):
+    options = await chat()
+    assert options["external_untrusted_context_seen"] is True
+    assert "own_data_read" in options

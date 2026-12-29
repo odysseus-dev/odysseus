@@ -177,3 +177,37 @@ async def test_the_turn_keeps_the_permissions_of_the_request(run):
     assert turn["active_email"] == {"uid": "email-1"}
     assert turn["external_untrusted_context_seen"] and turn["delegated_credential"] and turn["plan_mode"]
     assert turn["_is_teacher_run"] is True
+
+
+async def test_takeover_without_saved_student_text_keeps_student_sources(monkeypatch):
+    from routes import chat_helpers, chat_routes
+    from tests.test_foreground_model_routing import _chat_stream_endpoint, _RouteRequest
+
+    captured = {}
+    student_tool = 'data: ' + json.dumps({"type": "tool_start", "tool": "web_fetch"}) + '\n\n'
+    student_metrics = 'data: ' + json.dumps({
+        "type": "metrics",
+        "data": {"model": "small", "tool_events": [{"round": 1, "tool": "web_fetch"}]},
+    }) + '\n\n'
+    takeover = 'data: ' + json.dumps({
+        "type": "teacher_takeover",
+        "model": "big",
+        "student_failure": "failed",
+    }) + '\n\n'
+    teacher_delta = 'data: ' + json.dumps({"delta": "Teacher answer."}) + '\n\n'
+    teacher_metrics = 'data: ' + json.dumps({
+        "type": "metrics",
+        "data": {"model": "big", "tool_events": []},
+    }) + '\n\n'
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, "agent", captured,
+        agent_chunks=[student_tool, student_metrics, takeover, teacher_delta, teacher_metrics, "data: [DONE]\n\n"],
+    )
+    monkeypatch.setattr(chat_routes, "save_assistant_response", chat_helpers.save_assistant_response)
+    response = await endpoint(_RouteRequest("agent"))
+    [chunk async for chunk in response.body_iterator]
+
+    saved = [m for m in captured["added_messages"] if m.role == "assistant"]
+    assert len(saved) == 1
+    assert saved[0].content == "Teacher answer."
+    assert "tool result: web_fetch" in (saved[0].metadata.get("context_sources") or [])

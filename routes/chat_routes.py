@@ -3003,6 +3003,7 @@ def setup_chat_routes(
         external_origin_seen = None
         # Names of the text that this taint comes from.
         inherited_sources = ()
+        inherited_own_data_read = False
         tool_approval_continuation = False
         # Workspace: confine the agent's file/shell tools to this folder.
         workspace, workspace_rejected = _resolve_request_workspace(
@@ -3366,6 +3367,7 @@ def setup_chat_routes(
                 if pending_taint:
                     external_origin_seen = bool(pending_tool_approval.external_origin_seen)
                     inherited_sources = pending_tool_approval.external_sources
+                    inherited_own_data_read = bool(pending_tool_approval.private_read_after_outside)
                 decision = str(tool_approval_decision or "").strip().lower()
                 if decision not in {"approve", "approve_task", "deny"}:
                     raise HTTPException(400, "Invalid tool approval decision.")
@@ -3433,11 +3435,14 @@ def setup_chat_routes(
                 # A retired card's taint keeps its recorded origin, so a
                 # workspace-only taint stays liftable by the chat's Auto policy
                 # while anything else remains external.
-                retired_tool_approval_taint, retired_external_origin, inherited_sources = (
-                    tool_approval_store.retire_for_session_with_sources(
-                        owner=owner,
-                        session_id=session,
-                    )
+                (
+                    retired_tool_approval_taint,
+                    retired_external_origin,
+                    inherited_sources,
+                    inherited_own_data_read,
+                ) = tool_approval_store.retire_for_session_with_provenance(
+                    owner=owner,
+                    session_id=session,
                 )
                 external_untrusted_context_seen = (
                     external_untrusted_context_seen or retired_tool_approval_taint
@@ -5370,6 +5375,7 @@ def setup_chat_routes(
                         external_origin_seen=(external_origin_seen
                                               if external_untrusted_context_seen else None),
                         inherited_sources=inherited_sources,
+                        own_data_read=inherited_own_data_read,
                         delegated_credential=_delegated_credential,
                         exact_approval=exact_tool_approval,
                         client_runtime_context=client_runtime_context,
@@ -5449,6 +5455,7 @@ def setup_chat_routes(
                                     # The first answer stays a message of its own,
                                     # as on the page. What follows is the teacher's.
                                     _metrics_to_save = _render_state.metadata(last_metrics)
+                                    _student_saved = False
                                     if _response_to_save := _answer_to_save(_metrics_to_save, full_response):
                                         _saved_id = _save_stream_response(
                                             sess, session_manager, session, _response_to_save, _metrics_to_save,
@@ -5460,12 +5467,15 @@ def setup_chat_routes(
                                         )
                                         if _saved_id:
                                             yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
+                                        _student_saved = True
+                                    _student_extra = [source for source in _render_state.sources
+                                                      if source not in _render_state.context_sources]
                                     _render_state = _AgentRenderState(takeover={
                                         key: data.get(key) for key in ("model", "student_failure")},
                                         images_as_links=_render_state.images_as_links,
-                                        context_sources=_render_state.context_sources,
-                                        earlier_sources=[source for source in _render_state.sources
-                                                         if source not in _render_state.context_sources])
+                                        context_sources=(_render_state.context_sources if _student_saved
+                                                         else [*_render_state.context_sources, *_student_extra]),
+                                        earlier_sources=_student_extra if _student_saved else [])
                                     _requested_model = data.get("model") or _requested_model
                                     _agent_requested_route = {}
                                     _agent_actual_endpoint_id = _agent_actual_endpoint_label = None

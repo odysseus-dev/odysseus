@@ -320,7 +320,8 @@ def replayed_gate_carriers(message: Mapping[str, Any]) -> list[dict[str, Any]]:
     the origin claims the projection computed.
     """
     carriers: list[dict[str, Any]] = []
-    for projected in project_tool_history([message])[:-1]:
+    projected_list = project_tool_history([message])
+    for projected in projected_list[:-1]:
         metadata = projected.get("metadata")
         if (
             isinstance(metadata, Mapping)
@@ -338,6 +339,23 @@ def replayed_gate_carriers(message: Mapping[str, Any]) -> list[dict[str, Any]]:
                 # Re-bound to the carrier's own (empty) text by this projection.
                 carried["gate_provenance"] = bind_projection("", provenance["claims"])
             carriers.append(carrier)
+    if not carriers and projected_list and _compact_trace_arms_gate(message):
+        retained = projected_list[-1]
+        retained_meta = retained.get("metadata") if isinstance(retained, Mapping) else None
+        if (
+            isinstance(retained_meta, Mapping)
+            and retained_meta.get("trusted") is False
+            and retained_meta.get("tool_gate_untrusted") is True
+        ):
+            carriers.append({
+                "role": "user",
+                "content": "",
+                "metadata": {
+                    "trusted": False,
+                    "tool_gate_untrusted": True,
+                    "source": str(retained_meta.get("source") or "replayed compact tool context"),
+                },
+            })
     return carriers
 
 

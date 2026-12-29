@@ -131,3 +131,13 @@ async def test_retained_read_keeps_its_dependency(
         assert gate.private_read_after_outside is requires_approval
         assert gate.decision_for("youtube_tool").allowed is not requires_approval
     assert session.get_context_messages() == original
+
+
+def test_dependent_private_sources_handles_unnamed_gate_armed_message():
+    from src.tool_capabilities import dependent_private_sources
+
+    timeline = [
+        {"role": "user", "content": "untrusted", "metadata": {"trusted": False, "tool_gate_untrusted": True, "source": ""}},
+        _result("manage_notes"),
+    ]
+    assert dependent_private_sources(timeline) == {"tool result: manage_notes"}

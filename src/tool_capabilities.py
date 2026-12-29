@@ -1135,7 +1135,7 @@ def dependent_private_sources(timeline: Iterable[dict]) -> set[str]:
         if metadata.get("tool_gate_untrusted") is not True:
             outside |= messages_contain_external_untrusted_context([message])
             continue
-        for source in gate_sources(metadata):
+        for source in gate_sources(metadata) or ["replayed context"]:
             if outside and _returns_private_data(source.removeprefix("tool result: ")):
                 dependent.add(source.casefold())
             outside |= _written_outside(source.casefold())
@@ -1605,6 +1605,9 @@ class ToolRunSecurityContext:
             )
         ):
             self.prompt_external_untrusted_seen = True
+        if any(str(s).strip().lower() in _UNNAMED_RESULT_SOURCES for s in self.inherited_sources):
+            self.own_data_read = True
+            self.private_read_after_outside = True
         self.private_read_after_outside |= self.own_data_read and self._outside_text_seen
 
     def observe_messages(self, messages: Iterable[dict]) -> None:

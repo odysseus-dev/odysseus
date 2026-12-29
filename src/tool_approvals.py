@@ -124,6 +124,7 @@ def _binding_payload(
     continuation_query: Any,
     external_origin_seen: bool = True,
     external_sources: Any = (),
+    private_read_after_outside: bool = False,
     effects: tuple[str, ...],
     result_integrity: str,
     request_authority: RequestAuthority | None = None,
@@ -156,6 +157,9 @@ def _binding_payload(
         # A card without names counts as outside text.
         "external_sources": (list(external_sources or ("prior tool results",))
                              if external_untrusted_context_seen else []),
+        "private_read_after_outside": (
+            bool(external_untrusted_context_seen) and bool(private_read_after_outside)
+        ),
         "selected_tools": list(
             _normalized_selected_tools(selected_tools, required_tool=tool_name)
         ),
@@ -243,6 +247,7 @@ class PendingToolApproval:
     external_origin_seen: bool = True
     # Names of the untrusted text that the run had seen when it asked.
     external_sources: tuple[str, ...] = ()
+    private_read_after_outside: bool = False
     # In-process presentation and evidence carried by this exact card.
     # This field does not contribute to any approval match or grant.
     continuation: Any = field(default=None, repr=False, compare=False)
@@ -410,6 +415,7 @@ class ExactToolApproval:
             ),
             external_origin_seen=self.pending.external_origin_seen,
             external_sources=self.pending.external_sources,
+            private_read_after_outside=self.pending.private_read_after_outside,
             selected_tools=self.pending.selected_tools,
             continuation_query=self.pending.continuation_query,
             effects=effects,
@@ -511,6 +517,7 @@ class ToolApprovalStore:
         capabilities: ToolCapabilities,
         external_origin_seen: bool = True,
         external_sources: Any = (),
+        private_read_after_outside: bool = False,
         request_text: Any = "",
         request_authority: RequestAuthority | None = None,
         client_runtime_context: dict | None = None,
@@ -631,6 +638,7 @@ class ToolApprovalStore:
             external_untrusted_context_seen=external_untrusted_context_seen,
             external_origin_seen=external_origin_seen,
             external_sources=external_sources,
+            private_read_after_outside=private_read_after_outside,
             selected_tools=selected_tools,
             continuation_query=continuation_query,
             effects=effects,
@@ -661,6 +669,7 @@ class ToolApprovalStore:
             ],
             external_origin_seen=payload["external_origin_seen"],
             external_sources=tuple(payload["external_sources"]),
+            private_read_after_outside=payload["private_read_after_outside"],
             effects=effects,
             result_integrity=result_integrity,
             digest=_canonical_digest(payload),
@@ -800,11 +809,18 @@ class ToolApprovalStore:
     ) -> tuple[bool, bool, tuple[str, ...]]:
         """``retire_for_session_with_origin``, also returning the names of the
         untrusted text that the run behind the card had seen."""
+        return self.retire_for_session_with_provenance(owner=owner, session_id=session_id)[:3]
+
+    def retire_for_session_with_provenance(
+        self, *, owner: Any, session_id: Any,
+    ) -> tuple[bool, bool, tuple[str, ...], bool]:
+        """``retire_for_session_with_sources``, also returning whether the
+        retired run had read private data after outside text."""
         now = time.time()
         normalized_owner = _normalized_owner(owner)
         normalized_session = str(session_id or "")
         if not normalized_session:
-            return False, False, ()
+            return False, False, (), False
         with self._lock:
             self._purge_expired_locked(now)
             retired = [
@@ -822,6 +838,7 @@ class ToolApprovalStore:
             bool(tainted),
             any(pending.external_origin_seen for pending in tainted),
             tuple(source for pending in tainted for source in pending.external_sources),
+            any(pending.private_read_after_outside for pending in tainted),
         )
 
 

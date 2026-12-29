@@ -322,3 +322,25 @@ async def test_a_damaged_record_names_nothing(monkeypatch, security_admin, gates
     answer = ChatMessage("assistant", "answer", metadata={"context_sources": stored})
     gate, _ = await _next_turn(monkeypatch, security_admin, gates, _turn(answer))
     assert not gate.external_untrusted_context_seen
+
+
+def test_replayed_gate_carriers_keeps_compact_turn_provenance():
+    from src.agent_runtime.canonical_history import retained_history_provenance
+    from src.tool_history import replayed_gate_carriers, replayed_gate_sources
+
+    compact_msg = {
+        "role": "assistant",
+        "content": "summary",
+        "metadata": {
+            "clean_v3_turn": [
+                {"role": "tool", "tool_call_id": "t1", "content": "external data"},
+            ]
+        },
+    }
+    carriers = replayed_gate_carriers(compact_msg)
+    assert carriers
+    assert carriers[-1]["metadata"]["trusted"] is False
+    assert carriers[-1]["metadata"]["tool_gate_untrusted"] is True
+    assert carriers[-1]["metadata"]["source"] == "replayed compact tool context"
+    assert "replayed compact tool context" in replayed_gate_sources(compact_msg)
+    assert retained_history_provenance([compact_msg])
