@@ -31,7 +31,7 @@ from typing import Any
 # Bump whenever the parser's output shape or splitting rules change. The
 # cache layer wraps turns as {"v": THREAD_PARSER_VERSION, "turns": [...]}
 # and treats anything with a different version as stale.
-THREAD_PARSER_VERSION = 6
+THREAD_PARSER_VERSION = 7
 
 # ── Locale tables (same as static/js/emailLibrary.js _TALON_*) ──
 
@@ -438,6 +438,7 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
         return None
     try:
         from bs4 import BeautifulSoup
+        from bs4.element import PreformattedString
     except Exception:
         return None  # bs4 not installed → caller falls back to plaintext / client parse
 
@@ -495,19 +496,26 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
 
     def _strip_trailing_attribution(html_chunk: str) -> str:
         text = re.sub(r"<[^>]+>", " ", html_chunk)
-        if not (_WROTE_LINE_RE.search(text) or _ORIG_RE.search(text) or _CJK_ATTRIB_LINE_RE.search(text)):
+        if not (
+            _WROTE_LINE_RE.search(text)
+            or re.search(rf"\bOn\s.+?\s{_WROTE}\s*:\s*$", text, re.IGNORECASE | re.DOTALL)
+            or _ORIG_RE.search(text)
+            or _CJK_ATTRIB_LINE_RE.search(text)
+        ):
             return html_chunk
         html_chunk = re.sub(
-            rf"(?:<br\s*/?>|</p>|</div>|\n)?\s*On\s.+?\s{_WROTE}\s*:\s*(?:</[^>]+>)*\s*$",
+            rf"(?:<br\s*/?>|</p>|</div>|\n)?(?:^|(?<=>)|(?<=\n))\s*On\s"
+            rf"(?:(?!</?(?:p|div|ul|ol|li|blockquote|table|tr|td)\b|<br\b)[\s\S]){{1,400}}?"
+            rf"\s{_WROTE}\s*:\s*(?:(?:</[^>]+>|<br\s*/?>)\s*)*$",
             "",
             html_chunk,
             flags=re.IGNORECASE | re.DOTALL,
         )
         html_chunk = re.sub(
             r"(?:<br\s*/?>|</p>|</div>|\n)?\s*"
-            r"(?:\d{4}[年/.-]\d{1,2}[月/.-]\d{1,2}日?(?:\s*[\(\(][^\)\)]+?[\)\)])?"
+            r"\d{4}[年/.-]\d{1,2}[月/.-]\d{1,2}日?(?:\s*[\(\(][^\)\)]+?[\)\)])?"
             r"\s+\d{1,2}:\d{2}(?:\s*[ＡＰAP][ＭM])?(?:に|、|,)?"
-            r"\s*(?:.+?\s+)?[<＜]?[\w.+\-]+@[\w.\-]+\.[A-Za-z]{2,}[>＞]?"
+            r"\s*(?:[^<>]+?\s+)?[<＜]?[\w.+\-]+@[\w.\-]+\.[A-Za-z]{2,}[>＞]?"
             r"\s*(?:のメッセージ|さんは(?:書|お?書き)きました|wrote)?\s*[:：]"
             r"\s*(?:</[^>]+>)*\s*$",
             "",
@@ -518,6 +526,47 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
 
     head_html = _strip_trailing_attribution("".join(str(n) for n in head_nodes))
     tail_html = "".join(str(n) for n in tail_nodes)
+
+    def _has_real_content(html_chunk: str) -> bool:
+        """True when a chunk holds more than whitespace or an attribution
+        line (e.g. "On <date>, <sender> wrote:<br>" left beside a quote)."""
+        if re.search(r"<(?:img|table|svg|video|audio|iframe)\b", html_chunk, re.IGNORECASE):
+            return True
+        text = re.sub(r"\s+", " ", html_chunk)
+        text = re.sub(r"<br\b[^>]*>|</(?:p|div|li|tr|h[1-6])>", "\n", text, flags=re.IGNORECASE)
+        text = _html.unescape(re.sub(r"<[^>]+>", " ", text))
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+        # An attribution is one line. The patterns below would also match a
+        # whole reply that merely starts with "On" or a date, and drop it.
+        if len(lines) != 1:
+            return bool(lines)
+        return not (
+            _CJK_ATTRIB_LINE_RE.match(lines[0])
+            or re.match(rf"^On\s.+?\s{_WROTE}\s*:$", lines[0], re.IGNORECASE)
+        )
+
+    if not _has_real_content(head_html):
+        head_html = ""
+    if not _has_real_content(tail_html):
+        tail_html = ""
+
+    if not head_html and not tail_html:
+        # Head/tail collection above only looks at the quote's immediate
+        # parent. If the quote is wrapped (div.gmail_extra), the new reply
+        # lives outside that wrapper and was missed. Recover it by removing
+        # every quote container from a clone and using what remains.
+        outside_soup = BeautifulSoup(html, "html.parser")
+        for n in outside_soup.find_all(["head", "style", "script", "title"]):
+            n.decompose()
+        for n in outside_soup.find_all(string=lambda t: isinstance(t, PreformattedString)):
+            n.extract()
+        for n in outside_soup.find_all(_is_quote_container):
+            if not n.decomposed:
+                n.decompose()
+        outside_root = outside_soup.body or outside_soup
+        outside_html = _strip_trailing_attribution(outside_root.decode_contents())
+        if _has_real_content(outside_html):
+            head_html = outside_html
 
     # Stitch head + tail. Tail (bottom-posted reply) goes first because
     # that's the most-recent / most-relevant content; head (which may just
