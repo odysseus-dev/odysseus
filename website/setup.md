@@ -792,6 +792,12 @@ mail does not ask, also not in scheduled tasks. Passwords and access tokens do.
 The agent can also stop model servers and downloads that Odysseus started, after
 you approve it on a card.
 
+An answer in Agent mode appears while it is being written. When it is complete,
+Odysseus checks what it says against what really happened, for example a note
+that the agent says it created, and replaces the text if the two do not match.
+
+### Upgrading with scheduled Cookbook servers
+
 **Before upgrading**, open Cookbook → Active. Record the model, host, session and
 end time for each scheduled server. Verify each server on its host, stop it
 and confirm it has exited before updating. Pause recurring launches during the upgrade.
@@ -802,10 +808,6 @@ the running process before stopping it manually. Check remote hosts too, even
 if the browser has lost its task list. Removing a card does not stop a server.
 Start a new scheduled run for any remaining window and resume paused schedules.
 Odysseus can only automate stops for launches it recorded itself.
-
-An answer in Agent mode appears while it is being written. When it is complete,
-Odysseus checks what it says against what really happened, for example a note
-that the agent says it created, and replaces the text if the two do not match.
 
 ### Built-in MCP servers (optional setup)
 

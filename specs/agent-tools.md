@@ -133,7 +133,7 @@ The "Trust this server's reading tools" switch (`PATCH /api/mcp/servers/{id}/tru
 
 Only a directly created `llm` schedule can gain trusted reads at run time. `restore_task_authority` checks the saved authority before making the continuation. For a direct schedule, `_with_trusted_mcp` adds eligible reads for this run without saving them with the task. An Agent-created task stays within its saved grants and backend bindings, including when it inherited no tools.
 
-MCP prompt/schema rendering includes server-provided input schemas, but names, types, and parameter hint text are sanitized and length-capped before entering the prompt. Per-server disabled tools filter listings, prompt descriptions, and function schemas; execution-time disabled-tool enforcement remains a separate hardening item.
+MCP prompt/schema rendering includes server-provided input schemas, but names, types, and parameter hint text are sanitized and length-capped before entering the prompt. Per-server disabled tools filter listings, prompt descriptions, and function schemas, and are refused at bind/execution time (`src.agent_runtime.remote_resources`).
 
 ## Intent And Recovery Helpers
 
