@@ -357,15 +357,18 @@ def is_known_model_host(host: str) -> bool:
     from src.settings import load_settings
     from src.url_security import is_local_host
 
-    host = host.lower()
+    host = (host or "").strip().lower()
+    if not host:
+        return False
     if is_local_host(host):
         return True
     with SessionLocal() as db:
         for (url,) in db.query(ModelEndpoint.base_url).distinct():
             try:
-                if httpx.URL(url or "").raw_host.decode("ascii") == host:
+                raw_host = httpx.URL(url or "").raw_host
+                if raw_host is not None and raw_host.decode("ascii").lower() == host:
                     return True
-            except httpx.InvalidURL:
+            except (httpx.InvalidURL, ValueError):
                 continue
     # No other setting counts: some hold text of any account, such as the writing style of a mailbox.
     settings = load_settings()
@@ -374,11 +377,17 @@ def is_known_model_host(host: str) -> bool:
 
 
 def get_from_model_server(url: str, **options):
-    """``httpx.get`` that keeps the rule of ``is_known_model_host``."""
-    if is_known_model_host(httpx.URL(url).raw_host.decode("ascii")):
-        return httpx.get(url, **options)
+    """Synchronous GET enforcing the model-server outbound address policy."""
+    from src.llm_core import _model_endpoint_block_private
     from src.url_safety import safe_httpx_request
-    return safe_httpx_request("GET", url, block_private=True, **options)
+
+    return safe_httpx_request(
+        "GET",
+        url,
+        block_private=_model_endpoint_block_private(),
+        private_hosts=is_known_model_host,
+        **options,
+    )
 
 
 def _validated_endpoint_base(url: str) -> str:

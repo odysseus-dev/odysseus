@@ -1607,6 +1607,7 @@ def apply_kimi_code_headers(headers: Optional[Dict], url: str) -> Dict[str, str]
         h["User-Agent"] = cached
         return h
     models_url = base_key.rstrip("/") + "/models"
+    from src.endpoint_resolver import is_known_model_host
     from src.tls_overrides import llm_verify
     from src.url_safety import safe_httpx_request
     for ua in KIMI_CODE_USER_AGENTS:
@@ -1617,6 +1618,7 @@ def apply_kimi_code_headers(headers: Optional[Dict], url: str) -> Dict[str, str]
                 "GET",
                 models_url,
                 block_private=_model_endpoint_block_private(),
+                private_hosts=is_known_model_host,
                 verify=llm_verify(),
                 follow_redirects=False,
                 httpx_module=httpx,
@@ -1668,6 +1670,7 @@ async def apply_kimi_code_headers_async(client, headers: Optional[Dict], url: st
 
 
 def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
+    from src.endpoint_resolver import is_known_model_host
     from src.tls_overrides import llm_verify
     from src.url_safety import safe_httpx_request
     h = apply_kimi_code_headers(headers, url)
@@ -1678,6 +1681,7 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
             "GET",
             url,
             block_private=_model_endpoint_block_private(),
+            private_hosts=is_known_model_host,
             verify=verify,
             follow_redirects=follow_redirects,
             httpx_module=httpx,
@@ -1692,6 +1696,7 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
             "GET",
             url,
             block_private=_model_endpoint_block_private(),
+            private_hosts=is_known_model_host,
             verify=verify,
             follow_redirects=follow_redirects,
             httpx_module=httpx,
@@ -1706,6 +1711,7 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
 
 
 def httpx_post_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
+    from src.endpoint_resolver import is_known_model_host
     from src.tls_overrides import llm_verify
     from src.url_safety import safe_httpx_request
 
@@ -1718,6 +1724,7 @@ def httpx_post_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
             "POST",
             url,
             block_private=_model_endpoint_block_private(),
+            private_hosts=is_known_model_host,
             verify=verify,
             follow_redirects=follow_redirects,
             httpx_module=httpx,
@@ -3067,12 +3074,14 @@ def list_model_ids(
     except Exception:
         try:
             if ":11434" in base_chat_url or "ollama" in base_chat_url.lower():
+                from src.endpoint_resolver import is_known_model_host
                 from src.url_safety import safe_httpx_request
                 root = base_chat_url.replace("/v1/chat/completions", "").replace("/chat/completions", "").rstrip("/")
                 r = safe_httpx_request(
                     "GET",
                     root + "/api/tags",
                     block_private=_model_endpoint_block_private(),
+                    private_hosts=is_known_model_host,
                     follow_redirects=False,
                     httpx_module=httpx,
                     timeout=timeout,

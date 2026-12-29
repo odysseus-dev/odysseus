@@ -34,9 +34,9 @@ def servers(tmp_path, monkeypatch):
             monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *args, **options: [
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 443))])
 
-        def register(base_url):
+        def register(base_url, ep_id="ep"):
             with database.SessionLocal() as db:
-                db.add(database.ModelEndpoint(id="ep", name="ep", base_url=base_url, is_enabled=True))
+                db.add(database.ModelEndpoint(id=ep_id, name=ep_id, base_url=base_url, is_enabled=True))
                 db.commit()
 
         manager.lead_to, manager.register, manager.connections = lead_to, register, connections
@@ -95,17 +95,113 @@ def test_helper_requests_follow_the_same_rule(servers, monkeypatch, registered):
         servers.register("https://direct.example:11434/v1")
     servers.lead_to(PRIVATE)
     asked = []
-    monkeypatch.setattr(httpx, "get", lambda address, **options: asked.append(address) or httpx.Response(
-        200, json={"data": [{"id": "m1", "context_length": 4096}], "version": "1"}))
+    real_safe = url_safety.safe_httpx_request
+
+    def fake_safe(method, address, **options):
+        asked.append((method, address, options.get("private_hosts")))
+        assert options.get("private_hosts") is endpoint_resolver.is_known_model_host
+        host = httpx.URL(address).raw_host.decode("ascii")
+        if not endpoint_resolver.is_known_model_host(host):
+            raise url_safety.OutboundAddressBlocked("private host blocked")
+        return httpx.Response(200, json={"data": [{"id": "m1", "context_length": 4096}], "version": "1"})
+
+    monkeypatch.setattr(url_safety, "safe_httpx_request", fake_safe)
     monkeypatch.setattr(model_context, "_context_cache", {})
     monkeypatch.setattr(model_context, "_recent_context_cache", {})
+    assert real_safe is not fake_safe
 
     if registered:
         llm_core._identify_ollama(url)
         assert model_context.get_context_length(url, "m1") == 4096
-        assert [httpx.URL(address).path for address in asked] == ["/api/version", "/v1/models"]
+        assert [httpx.URL(address).path for _, address, _ in asked] == ["/api/version", "/v1/models"]
     else:
         with pytest.raises(url_safety.OutboundAddressBlocked):
             llm_core._identify_ollama(url)
         assert model_context.get_context_length(url, "m1") == model_context.DEFAULT_CONTEXT
-        assert asked == []
+        assert [httpx.URL(address).path for _, address, _ in asked] == ["/api/version", "/v1/models"]
+
+
+@pytest.mark.parametrize("address", [PRIVATE, LOOPBACK])
+def test_sync_model_helpers_block_unregistered_private_hosts(servers, monkeypatch, address):
+    url = "https://rebind.example/v1/chat/completions"
+    models_url = "https://rebind.example/v1/models"
+    servers.lead_to(address)
+    sync_connections = []
+
+    def sync_connect(self, host, port, **options):
+        sync_connections.append(host)
+        raise httpcore.ConnectError("no network in this test")
+
+    monkeypatch.setattr(url_safety.SafeOutboundBackend, "connect_tcp", url_safety.SafeOutboundBackend.connect_tcp)
+    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", sync_connect, raising=False)
+    monkeypatch.setattr(url_safety, "socket", socket)
+    monkeypatch.delenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", raising=False)
+
+    with pytest.raises(url_safety.OutboundAddressBlocked):
+        llm_core.httpx_get_kimi_aware(models_url, {})
+    with pytest.raises(url_safety.OutboundAddressBlocked):
+        llm_core.httpx_post_kimi_aware(url, {}, json={})
+    assert llm_core.list_model_ids(url) == []
+    assert sync_connections == []
+
+
+def test_sync_model_helpers_allow_registered_private_host(servers, monkeypatch):
+    url = "https://direct.example/v1/chat/completions"
+    servers.register("https://direct.example/v1")
+    servers.lead_to(PRIVATE)
+    monkeypatch.delenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", raising=False)
+
+    attempted = []
+    real_socket = socket.socket
+
+    class _NoNetSocket:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def settimeout(self, timeout):
+            pass
+
+        def connect(self, sockaddr):
+            attempted.append(sockaddr[0])
+            raise OSError("no network in this test")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(socket, "socket", _NoNetSocket)
+    with pytest.raises(httpx.ConnectError):
+        llm_core.httpx_post_kimi_aware(url, {}, json={})
+    assert attempted == [PRIVATE]
+    assert real_socket is not _NoNetSocket
+
+
+@pytest.mark.parametrize("target", [
+    "http://169.254.169.254/latest/meta-data/",
+    "http://metadata.google.internal/computeMetadata/v1/",
+])
+def test_get_from_model_server_blocks_metadata_targets(servers, monkeypatch, target):
+    monkeypatch.delenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", raising=False)
+    servers.lead_to("169.254.169.254")
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: pytest.fail("raw httpx.get must not be called"))
+    with pytest.raises((ValueError, url_safety.OutboundAddressBlocked)):
+        endpoint_resolver.get_from_model_server(target)
+
+
+def test_get_from_model_server_honors_block_private_for_registered_host(servers, monkeypatch):
+    url = "https://direct.example/v1/models"
+    servers.register("https://direct.example/v1")
+    servers.lead_to(PRIVATE)
+    monkeypatch.setenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "true")
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: pytest.fail("raw httpx.get must not be called"))
+
+    with pytest.raises(url_safety.OutboundAddressBlocked):
+        endpoint_resolver.get_from_model_server(url)
+
+
+def test_is_known_model_host_and_get_tolerate_hostless_urls(servers):
+    servers.register("", ep_id="ep-empty")
+    servers.register("/relative/path", ep_id="ep-rel")
+    assert endpoint_resolver.is_known_model_host("unknown.example") is False
+    assert endpoint_resolver.is_known_model_host("") is False
+    with pytest.raises(ValueError):
+        endpoint_resolver.get_from_model_server("")

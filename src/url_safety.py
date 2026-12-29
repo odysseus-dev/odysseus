@@ -358,8 +358,11 @@ class SafeOutboundBackend(_SyncBackend):
     certificate verification intact via ``SyncStream.start_tls``.
     """
 
-    def __init__(self, *, block_private: bool = False) -> None:
+    def __init__(
+        self, *, block_private: bool = False, private_hosts: Optional[Callable[[str], bool]] = None,
+    ) -> None:
         self.block_private = bool(block_private)
+        self._private_hosts = private_hosts
 
     def connect_tcp(
         self,
@@ -375,6 +378,7 @@ class SafeOutboundBackend(_SyncBackend):
             infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
         if not infos:
             raise _ConnectError(f"Host {host} did not resolve")
+        private = None
         for _family, _socktype, _proto, _canon, sockaddr in infos:
             ip_str = str(sockaddr[0]).split("%")[0]
             try:
@@ -384,6 +388,9 @@ class SafeOutboundBackend(_SyncBackend):
             reason = _classify(ip, block_private=self.block_private)
             if reason:
                 raise OutboundAddressBlocked(reason)
+            private = private or _classify(ip, block_private=True)
+        if private and self._private_hosts and not self._private_hosts(host):
+            raise OutboundAddressBlocked(f"{private}. Nobody set up a model server on {host}")
         with _map_exceptions(exc_map):
             last_err: Optional[OSError] = None
             for family, socktype, proto, _canon, sockaddr in infos:
@@ -474,7 +481,14 @@ def _pinned_ssl_context(mod, verify):
 class SafeSyncTransport(_BaseTransport):
     """Sync httpx transport backed by a single DNS-pinned ConnectionPool."""
 
-    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None) -> None:
+    def __init__(
+        self,
+        *,
+        block_private: bool = False,
+        verify=True,
+        httpx_module=None,
+        private_hosts: Optional[Callable[[str], bool]] = None,
+    ) -> None:
         mod = httpx_module or _httpx_mod
         if mod is None:
             import httpx as mod
@@ -482,7 +496,10 @@ class SafeSyncTransport(_BaseTransport):
         ssl_context = _pinned_ssl_context(mod, verify)
         self._pool = _httpcore_mod.ConnectionPool(
             ssl_context=ssl_context,
-            network_backend=SafeOutboundBackend(block_private=block_private),
+            network_backend=SafeOutboundBackend(
+                block_private=block_private,
+                private_hosts=private_hosts,
+            ),
         )
 
     def handle_request(self, request):
@@ -708,6 +725,7 @@ def safe_httpx_request(
     url: str,
     *,
     block_private: bool = False,
+    private_hosts: Optional[Callable[[str], bool]] = None,
     verify=True,
     follow_redirects: bool = False,
     httpx_module=None,
@@ -726,7 +744,12 @@ def safe_httpx_request(
     if mod is None:
         import httpx as mod
 
-    transport = SafeSyncTransport(block_private=block_private, verify=verify, httpx_module=mod)
+    transport = SafeSyncTransport(
+        block_private=block_private,
+        verify=verify,
+        httpx_module=mod,
+        private_hosts=private_hosts,
+    )
     with mod.Client(
         transport=transport,
         follow_redirects=follow_redirects,
