@@ -43,6 +43,7 @@ def _due():
     lifecycle._save({name: {**note, "at": 0} for name, note in lifecycle._load().items()})
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the app can't list a server's workers on Windows")
 @pytest.mark.asyncio
 async def test_the_server_and_its_workers_end_when_the_window_ends(stops, server, monkeypatch):
     from src import process_ownership

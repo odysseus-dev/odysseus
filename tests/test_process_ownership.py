@@ -232,6 +232,16 @@ def test_the_procfs_token_reads_a_comm_containing_spaces_and_parens(monkeypatch,
 
 
 # ── The process tree ────────────────────────────────────────────────────────
+def test_an_ended_process_is_gone_while_its_handle_is_open(sleeper):
+    proc = sleeper()
+    token = po.start_token(proc.pid)
+    assert po.verify(proc.pid, token) == po.OWNED
+
+    proc.kill()
+    proc.wait()  # on Windows, Popen keeps its handle after this
+    assert po.verify(proc.pid, token) == po.GONE
+
+
 def test_descendants_walks_a_real_tree(sleeper):
     """The grandchild case: a shell that backgrounds work and the work itself."""
     proc = sleeper(("bash", "-c", "sleep 30 & sleep 30"))

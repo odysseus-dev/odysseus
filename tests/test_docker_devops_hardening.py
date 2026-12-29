@@ -227,7 +227,7 @@ def test_docker_entrypoint_does_not_resolve_root_commands_from_app_local_path():
     assert final_exec > path_export
 
 
-@pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX shell")
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="needs a POSIX host")
 @pytest.mark.parametrize("uid", ["0", "1000"])
 def test_docker_entrypoint_runs_no_command_of_the_service_user_as_root(tmp_path, uid):
     """The service user can write /app/.local/bin and could leave a command there."""

@@ -187,6 +187,7 @@ def _win32_token(pid: int) -> Optional[str]:
     from ctypes import wintypes
 
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
     kernel32 = ctypes.windll.kernel32
     handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
     if not handle:
@@ -205,6 +206,13 @@ def _win32_token(pid: int) -> Optional[str]:
         )
         if not ok:
             raise InspectionUnavailable(f"GetProcessTimes({pid})")
+        # An ended process can still be opened while another handle to it is
+        # open. A process that exits with code 259 still looks alive here.
+        exit_code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            raise InspectionUnavailable(f"GetExitCodeProcess({pid})")
+        if exit_code.value != STILL_ACTIVE:
+            return None
         stamp = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
         return f"win32:{stamp}"
     finally:
