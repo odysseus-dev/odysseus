@@ -1921,6 +1921,9 @@ def setup_gallery_routes() -> APIRouter:
             # Honor explicit model selection from the editor; fall back to gpt-image-1.
             # dall-e-3 has no edit endpoint — refuse it loudly so the user picks again.
             oa_model = chosen_model or "gpt-image-1"
+            if not chosen_model:
+                # The check above saw no name, or one that is not sent here.
+                require_image_model(oa_model, user)
             if "dall-e-3" in oa_model:
                 raise HTTPException(400, "dall-e-3 doesn't support image edits — pick gpt-image-1 or dall-e-2")
             data = {

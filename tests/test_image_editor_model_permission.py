@@ -123,3 +123,26 @@ def test_the_other_field_for_a_model_is_checked_too(editor):
 def test_the_saved_image_settings_follow_the_same_rule(editor, chosen, status, asked):
     answer, used = editor("inpaint", settings=chosen, _use_image_settings=True, _model="ignored")
     assert (answer.status_code, used) == (status, asked)
+
+
+@pytest.mark.parametrize("account, body, status, asked", [
+    ("bob", {}, 403, []),
+    ("bob", {"model": "cheap-image"}, 403, []),
+    ("bob", {"_model": "cheap-image"}, 200, ["cheap-image"]),
+    ("carol", {}, 200, ["gpt-image-1"]),
+])
+def test_the_default_model_of_an_openai_server_is_checked_too(editor, monkeypatch, account, body, status, asked):
+    server = ModelEndpoint(id="openai", name="openai", base_url="https://api.openai.com/v1", api_key="k",
+                           model_type="image", is_enabled=True)
+    monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *args: server)
+    answer, used = editor("inpaint", account, **body)
+    assert (answer.status_code, used) == (status, asked)
+
+
+def test_the_administrators_choice_covers_the_default_model(editor, monkeypatch):
+    server = ModelEndpoint(id="openai", name="openai", base_url="https://api.openai.com/v1", api_key="k",
+                           model_type="image", is_enabled=True)
+    monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *args: server)
+    monkeypatch.setattr("src.editor_image_settings.load_settings", lambda: {"image_model": "gpt-image-1"})
+    answer, used = editor("inpaint")
+    assert (answer.status_code, used) == (200, ["gpt-image-1"])
