@@ -88,6 +88,98 @@ def test_only_the_pages_own_add_and_reinstall_buttons_work(page):  # noqa: F811
     }
 
 
+def test_delegated_handlers_ignore_unowned_controls_matching_their_selectors(page):  # noqa: F811
+    result = page.evaluate("""async () => {
+      const calls = [];
+      const packages = [{name: 'vllm', pip: 'vllm', installed: true, target: 'remote'}];
+      window.fetch = async (url, options) => {
+        calls.push(`fetch:${options?.method || 'GET'} ${url}`);
+        const body = String(url).startsWith('/api/model-endpoints') ? [] : {packages};
+        return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
+      };
+      window.confirm = (text) => { calls.push(`confirm:${text}`); return false; };
+      const until = async (find) => {
+        for (let i = 0; i < 100; i++) {
+          if (find()) return find();
+          await new Promise((done) => setTimeout(done, 50));
+        }
+        throw new Error(`never shown: ${find}`);
+      };
+      document.body.innerHTML = '<div id="cookbook-modal" class="modal hidden"><div class="modal-content">'
+        + '<div class="modal-header"></div><div class="cookbook-body"></div></div></div><div id="inert-host"></div>';
+      await import('/static/js/markdown.js');
+      (await import('/static/js/cookbook.js')).default.open();
+      (await until(() => document.querySelector('.cookbook-tab[data-backend="Dependencies"]'))).click();
+      await until(() => document.querySelector('.cookbook-dep-installed-btn'));
+      const wired = {
+        endpoint: window._modelEndpointLinkWatcherWired === true,
+        reinstall: document._cookbookReinstallWired === true,
+      };
+      const host = document.getElementById('inert-host');
+      const fakeAddWithKey = document.createElement('button');
+      fakeAddWithKey.type = 'button';
+      fakeAddWithKey.className = 'model-endpoint-add-btn';
+      fakeAddWithKey.dataset.endpointUrl = 'http://127.0.0.1:9/v1';
+      fakeAddWithKey.dataset.endpointKey = 'guess';
+      const fakeAddLabel = document.createElement('span');
+      fakeAddLabel.textContent = 'Add';
+      fakeAddWithKey.appendChild(fakeAddLabel);
+
+      const fakeAddNoKey = document.createElement('button');
+      fakeAddNoKey.type = 'button';
+      fakeAddNoKey.className = 'model-endpoint-add-btn';
+      fakeAddNoKey.dataset.endpointUrl = 'http://127.0.0.1:9/v1';
+      fakeAddNoKey.textContent = 'Add';
+
+      const fakeReinstall = document.createElement('div');
+      fakeReinstall.className = 'dropdown-item-compact cookbook-dep-reinstall';
+      fakeReinstall.dataset.reinstallPkg = 'vllm';
+      const fakeReinstallLabel = document.createElement('span');
+      fakeReinstallLabel.textContent = 'Reinstall';
+      fakeReinstall.appendChild(fakeReinstallLabel);
+
+      host.append(fakeAddWithKey, fakeAddNoKey, fakeReinstall);
+      const matches = {
+        fakeAddWithKey: fakeAddWithKey.matches('.model-endpoint-add-btn'),
+        fakeAddLabelClosest: fakeAddLabel.closest('.model-endpoint-add-btn') === fakeAddWithKey,
+        fakeAddNoKey: fakeAddNoKey.matches('.model-endpoint-add-btn'),
+        fakeReinstall: fakeReinstall.matches('.cookbook-dep-reinstall'),
+        fakeReinstallLabelClosest: fakeReinstallLabel.closest('.cookbook-dep-reinstall') === fakeReinstall,
+      };
+
+      calls.length = 0;
+      const prevented = {};
+      for (const [name, target] of [
+        ['fakeAddWithKey', fakeAddWithKey],
+        ['fakeAddLabel', fakeAddLabel],
+        ['fakeAddNoKey', fakeAddNoKey],
+        ['fakeReinstall', fakeReinstall],
+        ['fakeReinstallLabel', fakeReinstallLabel],
+      ]) {
+        const event = new MouseEvent('click', {bubbles: true, cancelable: true});
+        target.dispatchEvent(event);
+        prevented[name] = event.defaultPrevented;
+      }
+      await new Promise((done) => setTimeout(done, 100));
+      return {
+        wired,
+        matches,
+        calls: [...calls],
+        prevented,
+        disabled: {
+          fakeAddWithKey: fakeAddWithKey.disabled,
+          fakeAddNoKey: fakeAddNoKey.disabled,
+        },
+      };
+    }""")
+    assert result["wired"] == {"endpoint": True, "reinstall": True}
+    assert all(result["matches"].values()), result["matches"]
+    assert result["calls"] == []
+    assert not any(result["prevented"].values()), result["prevented"]
+    assert result["disabled"] == {"fakeAddWithKey": False, "fakeAddNoKey": False}
+    assert page.foreign_requests == []
+
+
 def test_fixed_position_is_dropped_from_document_html(page):  # noqa: F811
     html = page.evaluate("""async (html) => {
       const {sanitizeAllowedHtml} = await import('/static/js/markdown.js');

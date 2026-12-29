@@ -182,17 +182,64 @@ def _ps_token(pid: int) -> Optional[str]:
     return f"ps:{' '.join(value.split())}"
 
 
+_WIN32_KERNEL32: Any = None
+
+
+def _win32_kernel32() -> Any:
+    """Return a private kernel32 handle with pointer-sized Win32 prototypes."""
+    global _WIN32_KERNEL32
+    if _WIN32_KERNEL32 is not None:
+        return _WIN32_KERNEL32
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    lp_filetime = ctypes.POINTER(wintypes.FILETIME)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetProcessTimes.argtypes = (
+        wintypes.HANDLE,
+        lp_filetime,
+        lp_filetime,
+        lp_filetime,
+        lp_filetime,
+    )
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    _WIN32_KERNEL32 = kernel32
+    return kernel32
+
+
 def _win32_token(pid: int) -> Optional[str]:
     import ctypes
     from ctypes import wintypes
 
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    STILL_ACTIVE = 259
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    SYNCHRONIZE = 0x00100000
+    WAIT_OBJECT_0 = 0x00000000
+    WAIT_TIMEOUT = 0x00000102
+    kernel32 = _win32_kernel32()
+    handle = kernel32.OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+        False,
+        int(pid),
+    )
     if not handle:
         return None
     try:
+        # An ended process can still be opened while another handle to it is
+        # open. A zero-timeout wait distinguishes a signaled (exited) process
+        # from a live one without confusing exit code 259 with STILL_ACTIVE.
+        wait_result = kernel32.WaitForSingleObject(handle, 0)
+        if wait_result == WAIT_OBJECT_0:
+            return None
+        if wait_result != WAIT_TIMEOUT:
+            raise InspectionUnavailable(
+                f"WaitForSingleObject({pid}) returned {wait_result}"
+            )
         creation = wintypes.FILETIME()
         exit_time = wintypes.FILETIME()
         kernel_time = wintypes.FILETIME()
@@ -206,13 +253,6 @@ def _win32_token(pid: int) -> Optional[str]:
         )
         if not ok:
             raise InspectionUnavailable(f"GetProcessTimes({pid})")
-        # An ended process can still be opened while another handle to it is
-        # open. A process that exits with code 259 still looks alive here.
-        exit_code = wintypes.DWORD()
-        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-            raise InspectionUnavailable(f"GetExitCodeProcess({pid})")
-        if exit_code.value != STILL_ACTIVE:
-            return None
         stamp = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
         return f"win32:{stamp}"
     finally:
