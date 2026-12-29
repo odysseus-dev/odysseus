@@ -19,10 +19,11 @@ Security invariant under test:
          service layer; they do not hardcode a value or drop the parameter
          (tests 4–5).
 """
-import sys
 from unittest.mock import MagicMock, AsyncMock
 
 import pytest
+
+from tests.helpers.import_state import clear_module, preserve_import_state
 
 
 # ---------------------------------------------------------------------------
@@ -68,20 +69,45 @@ class _Query:
 # Fixture: isolate cleanup module imports per-test
 # ---------------------------------------------------------------------------
 
+_CLEANUP_MODULES = (
+    "src.cleanup_service",
+    "routes.cleanup_routes",
+    "routes.cleanup.cleanup_routes",
+)
+
+
 @pytest.fixture
-def cleanup_imports(monkeypatch):
-    """Return (_apply_owner_filter, setup_cleanup_routes) from a clean import.
+def cleanup_imports():
+    """Bind both route paths to a fresh service for the duration of the test."""
+    with preserve_import_state(*_CLEANUP_MODULES):
+        for name in _CLEANUP_MODULES:
+            clear_module(name)
 
-    Drops any cached copy of the cleanup modules from sys.modules before
-    importing so that prior tests' monkeypatched state does not bleed in.
-    monkeypatch restores sys.modules entries on teardown.
-    """
-    monkeypatch.delitem(sys.modules, "src.cleanup_service", raising=False)
-    monkeypatch.delitem(sys.modules, "routes.cleanup_routes", raising=False)
+        import src.cleanup_service as svc
+        import routes.cleanup_routes as rts
 
-    import src.cleanup_service as svc
-    import routes.cleanup_routes as rts
-    return svc._apply_owner_filter, rts.setup_cleanup_routes
+        yield svc._apply_owner_filter, rts.setup_cleanup_routes
+
+
+@pytest.fixture
+def cached_cleanup_routes():
+    # Simulate test_cleanup_routes_shim importing the legacy path at collection.
+    with preserve_import_state(*_CLEANUP_MODULES):
+        import routes.cleanup_routes as cached
+
+        yield cached
+
+
+def test_cleanup_routes_bind_fresh_service(cached_cleanup_routes, request):
+    request.getfixturevalue("cleanup_imports")
+    from routes import cleanup_routes
+    from routes.cleanup import cleanup_routes as canonical
+    from src import cleanup_service
+
+    assert cleanup_routes is canonical
+    assert cleanup_routes.get_cleanup_preview is cleanup_service.get_cleanup_preview
+    assert cleanup_routes.cleanup_sessions is cleanup_service.cleanup_sessions
+    assert cleanup_routes is not cached_cleanup_routes
 
 
 # ---------------------------------------------------------------------------
