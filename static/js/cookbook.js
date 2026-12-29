@@ -1866,6 +1866,7 @@ async function _fetchDependencies() {
         reinstall.dataset.reinstallPkg = rowPkgName;
         reinstall.innerHTML = `<span class="dropdown-icon">${upIco}</span><span>Reinstall</span>`;
         reinstall.title = `Force-reinstall ${rowPkgName} without dependencies.`;
+        _ownReinstallEntries.add(reinstall);
         dropdown.appendChild(reinstall);
       }
       document.body.appendChild(dropdown);
@@ -1986,6 +1987,9 @@ async function _refreshScanDownloadTarget() {
     }
   }
 }
+
+// The Reinstall entries that this page made itself, not HTML from a document.
+const _ownReinstallEntries = new WeakSet();
 
 function _wireTabEvents(body) {
   // Tab switching
@@ -2251,7 +2255,7 @@ function _wireTabEvents(body) {
     document._cookbookReinstallWired = true;
     document.addEventListener('click', async (ev) => {
       const btn = ev.target.closest?.('.cookbook-dep-reinstall');
-      if (!btn) return;
+      if (!btn || !_ownReinstallEntries.has(btn)) return;
       const pkg = btn.dataset.reinstallPkg || '';
       if (!pkg) return;
       ev.preventDefault();

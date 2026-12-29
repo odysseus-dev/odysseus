@@ -37,6 +37,57 @@ def test_kept_html_in_an_answer_has_no_styles_or_page_marks(page):  # noqa: F811
     assert 'class="chat-link"' in html
 
 
+def test_only_the_pages_own_add_and_reinstall_buttons_work(page):  # noqa: F811
+    seen = page.evaluate("""async () => {
+      const calls = [];
+      const packages = [{name: 'vllm', pip: 'vllm', installed: true, target: 'remote'}];
+      window.fetch = async (url, options) => {
+        calls.push(`${options?.method || 'GET'} ${url}`);
+        const body = String(url).startsWith('/api/model-endpoints') ? [] : {packages};
+        return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
+      };
+      window.confirm = (text) => { calls.push(text); return false; };
+      const until = async (find) => {
+        for (let i = 0; i < 100; i++) {
+          if (find()) return find();
+          await new Promise((done) => setTimeout(done, 50));
+        }
+        throw new Error(`never shown: ${find}`);
+      };
+      const md = await import('/static/js/markdown.js');
+      document.body.innerHTML = '<div id="cookbook-modal" class="modal hidden"><div class="modal-content">'
+        + '<div class="modal-header"></div><div class="cookbook-body"></div></div></div><div id="outside"></div>';
+      (await import('/static/js/cookbook.js')).default.open();
+      (await until(() => document.querySelector('.cookbook-tab[data-backend="Dependencies"]'))).click();
+      const menu = await until(() => document.querySelector('.cookbook-dep-installed-btn'));
+      const box = document.getElementById('outside');
+      const seen = {};
+      const click = async (name, element) => {
+        calls.length = 0;
+        element.click();
+        await new Promise((done) => setTimeout(done, 100));
+        seen[name] = calls.filter((call) => /model-endpoints|^Reinstall/.test(call)).map((call) => call.split('\\n')[0]);
+      };
+      for (const [name, html] of Object.entries({
+        foreignAdd: '<a class="model-endpoint-add-btn" data-endpoint-url="http://127.0.0.1:9/v1" data-endpoint-key="guess" href="#x">More</a>',
+        foreignReinstall: '<a class="cookbook-dep-reinstall" data-reinstall-pkg="other" href="#x">More</a>',
+      })) {
+        box.innerHTML = md.mdToHtml(html, {shortcodes: false, commonmark: true});
+        await click(name, box.querySelector('a[class]'));
+      }
+      box.innerHTML = '<a href="http://127.0.0.1:9/v1">server</a>';
+      await click('ownAdd', await until(() => box.querySelector('button.model-endpoint-add-btn')));
+      menu.click();
+      await click('ownReinstall', await until(() => document.querySelector('.cookbook-dep-menu .cookbook-dep-reinstall')));
+      return seen;
+    }""")
+    assert seen == {
+        "foreignAdd": [], "foreignReinstall": [],
+        "ownAdd": ["GET /api/model-endpoints", "POST /api/model-endpoints"],
+        "ownReinstall": ["Reinstall vllm on this server?"],
+    }
+
+
 def test_fixed_position_is_dropped_from_document_html(page):  # noqa: F811
     html = page.evaluate("""async (html) => {
       const {sanitizeAllowedHtml} = await import('/static/js/markdown.js');

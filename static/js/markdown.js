@@ -2384,6 +2384,7 @@ function _appendEndpointAddButtons(root) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'model-endpoint-add-btn';
+    btn.dataset.endpointKey = RUN_KEY;
     btn.dataset.endpointUrl = new URL(href, window.location.origin).href.replace(/\/+$/, '');
     btn.title = 'Add this OpenAI-compatible endpoint to the model picker';
     btn.innerHTML = '<span aria-hidden="true">+</span><span>Add to model picker</span>';
@@ -2453,7 +2454,8 @@ async function _registerEndpointFromButton(btn) {
 
   document.addEventListener('click', (e) => {
     const btn = e.target.closest?.('.model-endpoint-add-btn');
-    if (!btn) return;
+    // Only a button that this page added itself, not HTML from a document.
+    if (!btn || btn.dataset.endpointKey !== RUN_KEY) return;
     e.preventDefault();
     e.stopPropagation();
     _registerEndpointFromButton(btn);
