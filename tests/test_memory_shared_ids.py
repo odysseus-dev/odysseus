@@ -211,3 +211,22 @@ def test_service_delete_requires_one_match(tmp_path):
     assert service.manager.load_all() == rows
     assert service.delete("n")
     assert service.manager.load_all() == rows[:2]
+
+
+def test_repair_skips_empty_id_without_aborting_other_rows(tmp_path):
+    from tests.test_memory_tidy import _Lane, _store
+
+    class StrictLane(_Lane):
+        def upsert(self, ids, embeddings, documents, metadatas=None):
+            if any(not str(i or "").strip() for i in ids):
+                raise ValueError("empty id")
+            super().upsert(ids, embeddings, documents, metadatas)
+
+    manager = MemoryManager(str(tmp_path))
+    (tmp_path / "memory.json").write_text(json.dumps([
+        {"id": "", "text": "bad row", "owner": "alice", "category": "fact"},
+        {"id": "good-1", "text": "valid row", "owner": "alice", "category": "fact"},
+    ]))
+    lane = StrictLane({})
+    assert _store(tmp_path, lane).repair(manager.load_all_for_update) == 1
+    assert lane.documents == {"good-1": "valid row"}

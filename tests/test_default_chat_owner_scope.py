@@ -107,3 +107,14 @@ def test_without_accounts_the_first_endpoint_is_the_default(server, monkeypatch)
     monkeypatch.setenv("AUTH_ENABLED", "false")
     server.endpoint("mine", None)
     assert server.ask(None).json() == _answer("mine")
+
+
+def test_an_admin_token_does_not_expose_another_users_private_endpoint(server):
+    server.endpoint("alices", "alice")
+    server.endpoint("admins", "root")
+    server.settings.update(default_endpoint_id="id-alices", default_model="model-alices")
+    assert server.ask("root", token=False).json() == _answer("alices")
+    assert server.ask("root", token=True).json() == _answer("admins")
+
+    server.settings.update(default_endpoint_id="", default_model="")
+    assert server.ask("root", token=True).json() == _answer("admins")

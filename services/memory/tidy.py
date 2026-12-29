@@ -58,7 +58,7 @@ def _entries(rows: Iterable[Any]) -> list[Memory]:
 def fingerprint(entries: Iterable[Any]) -> str:
     """Changes with any added, edited or deleted memory, and not with their order."""
     digest = hashlib.sha256()
-    fields = ("owner", "id", "text", "category", "timestamp")
+    fields = ("owner", "id", "text", "category")
     for record in sorted(json.dumps([e.get(field) for field in fields]) for e in _entries(entries)):
         digest.update(record.encode("utf-8"))
     return digest.hexdigest()
@@ -259,6 +259,17 @@ def _by_owner(entries: Iterable[Memory]) -> list[list[Memory]]:
     return list(groups.values())
 
 
+def _merge_comparable(row: Memory) -> tuple[Any, ...]:
+    """Fields whose change invalidates a pending merge decision."""
+    return (
+        row.get("owner"),
+        row.get("id"),
+        row.get("text"),
+        row.get("category"),
+        row.get("history"),
+    )
+
+
 def apply_merges(stored: list[Memory], merges: list[Merge]) -> tuple[list[str], list[Memory]]:
     """Change the stored entries. Returns removed ids and surviving entries of committed merges."""
     current = _unique_records(stored)
@@ -269,7 +280,9 @@ def apply_merges(stored: list[Memory], merges: list[Merge]) -> tuple[list[str], 
         # any member changed while the model was answering.
         members = (merge.keep, *merge.drop)
         if not merge.drop or any(
-            row.get("owner") != merge.keep.get("owner") or current.get(row["id"]) != row
+            row.get("owner") != merge.keep.get("owner")
+            or row["id"] not in current
+            or _merge_comparable(current[row["id"]]) != _merge_comparable(row)
             for row in members
         ):
             continue

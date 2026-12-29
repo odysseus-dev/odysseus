@@ -274,3 +274,14 @@ def test_work_that_only_wanted_a_model_for_help_goes_on_without_it(paths):
 ])
 def test_the_limit_is_for_what_a_limited_account_picks(paths, name, asked):
     assert paths[name]["asked"] == asked
+
+
+def test_served_model_basename_fallback_respects_allowlist(monkeypatch):
+    from src import llm_core, model_lookup, model_policy
+
+    monkeypatch.setattr(llm_core, "list_model_ids", lambda *_args, **_kwargs: ["org-b/model-x", "allowed-other"])
+    monkeypatch.setattr(model_policy, "allowed_models_for_owner", lambda _owner: frozenset({"org-a/model-x", "allowed-other"}))
+    assert model_lookup.served_model("http://example.test/v1", "org-a/model-x", {}, "bob") == "allowed-other"
+
+    monkeypatch.setattr(model_policy, "allowed_models_for_owner", lambda _owner: frozenset({"org-a/model-x", "org-b/model-x"}))
+    assert model_lookup.served_model("http://example.test/v1", "org-a/model-x", {}, "bob") == "org-b/model-x"

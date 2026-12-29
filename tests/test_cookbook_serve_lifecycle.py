@@ -506,3 +506,24 @@ async def test_endpoint_retry_has_no_process_authority(stops, monkeypatch, failu
     await lifecycle._tick()
     assert attempts == [{"expected_cookbook_serve_session_id": "s"}] * 2
     assert stopped == ["s"] and stops == ["s"] and not lifecycle._load()
+
+
+@pytest.mark.asyncio
+async def test_schedule_stop_during_stop_does_not_abort_cleanup(stops, monkeypatch):
+    deleted = []
+
+    async def stop(session_id, note):
+        assert lifecycle.schedule_stop(session_id, 30) is True
+        return True
+
+    async def delete_endpoint(endpoint_id, session_id):
+        deleted.append((endpoint_id, session_id))
+        return True
+
+    monkeypatch.setattr(lifecycle, "_stop", stop)
+    monkeypatch.setattr(lifecycle, "_delete_endpoint", delete_endpoint)
+    await lifecycle.note_started("s", host="fixture", endpoint_id="local-12345678")
+    assert await lifecycle.stop_started("s") is True
+    assert deleted == [("local-12345678", "s")]
+    assert stops == ["s"]
+    assert lifecycle._load() == {}

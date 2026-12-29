@@ -183,6 +183,14 @@ def served_model(url: str, model: str, headers: Optional[Dict], owner: Optional[
     if not served or model in served:
         return model
     leaf = model.rstrip("/").rsplit("/", 1)[-1]
-    renamed = next((name for name in served if name.rstrip("/").rsplit("/", 1)[-1] == leaf), None)
     allowed = allowed_models_for_owner(owner)
+    enforce_allowed = allowed is not None and is_model_allowed(model, allowed)
+    renamed = next(
+        (
+            name for name in served
+            if name.rstrip("/").rsplit("/", 1)[-1] == leaf
+            and (not enforce_allowed or is_model_allowed(name, allowed))
+        ),
+        None,
+    )
     return renamed or next((name for name in served if is_model_allowed(name, allowed)), None)

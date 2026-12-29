@@ -102,12 +102,20 @@ def _forget_current(ended: dict[str, dict], *, stopped: bool = False) -> bool:
     return bool(ours)
 
 
+def _same_launch(left: dict | None, right: dict | None) -> bool:
+    """Whether two notes refer to the same launch, ignoring mutable schedule time."""
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    return {k: v for k, v in left.items() if k != "at"} == {k: v for k, v in right.items() if k != "at"}
+
+
 @_registry_transaction
 def _begin_cleanup(session_id: str, stopped: dict) -> dict | None:
     """Drop all process authority before awaiting endpoint removal."""
     notes = _load()
     pending = {"cleanup": stopped["endpoint_id"], "started": stopped["started"]}
-    if notes.get(session_id, stopped) not in (stopped, pending):
+    current = notes.get(session_id, stopped)
+    if current != pending and not _same_launch(current, stopped):
         return None
     notes[session_id] = pending
     _save(notes)

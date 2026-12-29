@@ -203,7 +203,7 @@ class MemoryVectorStore:
             except Exception as e:
                 logger.warning("memory check failed in %s lane: %s", lane.name, e)
         def unique(rows):
-            valid = [row for row in rows if isinstance(row.get("id"), str)]
+            valid = [row for row in rows if isinstance(row.get("id"), str) and row["id"].strip()]
             counts = Counter(row["id"] for row in valid)
             return {row["id"]: row for row in valid if counts[row["id"]] == 1}
 

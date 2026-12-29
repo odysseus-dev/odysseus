@@ -227,8 +227,12 @@ def _win32_token(pid: int) -> Optional[str]:
         False,
         int(pid),
     )
+    ERROR_INVALID_PARAMETER = 87
     if not handle:
-        return None
+        err = ctypes.get_last_error()
+        if err == ERROR_INVALID_PARAMETER:
+            return None
+        raise InspectionUnavailable(f"OpenProcess({pid}) failed with error {err}")
     try:
         # An ended process can still be opened while another handle to it is
         # open. A zero-timeout wait distinguishes a signaled (exited) process

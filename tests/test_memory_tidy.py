@@ -531,3 +531,28 @@ def test_direct_index_publication_rechecks_store(tmp_path, manager, change):
         lanes[0].documents["m"] = "old"
         vector.repair(manager.load_all_for_update)
         assert not lanes[0].documents
+
+
+async def test_tidy_handles_legacy_rows_without_timestamp_and_uses_increments(tmp_path, monkeypatch):
+    from services.memory import tidy
+
+    (tmp_path / "memory.json").write_text(json.dumps([
+        {"id": "old-1", "text": "Alice drinks green tea", "owner": "alex", "category": "pref", "uses": 1},
+        {"id": "old-2", "text": "Alice likes green tea", "owner": "alex", "category": "pref", "uses": 0},
+    ]))
+    manager = MemoryManager(str(tmp_path))
+    clock = [1_700_000_000]
+    monkeypatch.setattr("src.memory.time.time", lambda: clock[0])
+
+    async def ask(_messages):
+        clock[0] += 5
+        manager.change(lambda rows: rows[0].__setitem__("uses", 4))
+        return json.dumps({"merges": [{"keep": 1, "drop": [2], "text": "Alice drinks green tea"}]})
+
+    vector = _store(tmp_path, _Lane({}))
+    result = await tidy.tidy_memories(manager, vector, ask, owner="alex")
+    assert not result.get("incomplete")
+    assert "error" not in result
+    assert result["after"] == 1
+    second = await tidy.tidy_memories(manager, vector, ask, owner="alex")
+    assert second.get("already_tidy") is True

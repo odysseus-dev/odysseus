@@ -417,7 +417,14 @@ def test_win32_token_wait_outcomes_and_handle_cleanup(monkeypatch):
 
     fake = _FakeKernel32(handle=None, wait_result=WAIT_TIMEOUT)
     monkeypatch.setattr(po, "_win32_kernel32", lambda: fake)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87, raising=False)
     assert po.verify(4242, expected_token) == po.GONE
+    assert fake.calls == [("OpenProcess", EXPECTED_ACCESS, False, 4242)]
+
+    fake = _FakeKernel32(handle=None, wait_result=WAIT_TIMEOUT)
+    monkeypatch.setattr(po, "_win32_kernel32", lambda: fake)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    assert po.verify(4242, expected_token) == po.UNVERIFIABLE
     assert fake.calls == [("OpenProcess", EXPECTED_ACCESS, False, 4242)]
 
 
