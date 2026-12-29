@@ -237,6 +237,60 @@ def project_tool_history(messages: Sequence[Mapping[str, Any]]) -> list[dict[str
     return projected
 
 
+def _compact_trace_gate_sources(message: Mapping[str, Any]) -> list[str]:
+    """Derive gate source labels for a compact ``clean_v3_turn`` trace.
+
+    Tool labels come only from paired assistant ``tool_calls`` names, never
+    from stored ``metadata.source`` values on tool rows.
+    """
+    if not isinstance(message, Mapping) or message.get("role") != "assistant":
+        return []
+    metadata = message.get("metadata")
+    trace = metadata.get("clean_v3_turn") if isinstance(metadata, Mapping) else None
+    if not isinstance(trace, list):
+        return []
+    calls: dict[str, str] = {}
+    for part in trace:
+        if not isinstance(part, Mapping) or part.get("role") != "assistant":
+            continue
+        proposed = part.get("tool_calls")
+        for call in proposed if isinstance(proposed, list) else ():
+            if not isinstance(call, Mapping):
+                continue
+            call_id = call.get("id")
+            function = call.get("function")
+            name = function.get("name") if isinstance(function, Mapping) else None
+            if isinstance(call_id, str) and call_id and isinstance(name, str) and name.strip():
+                calls[call_id] = name.strip()
+    sources: list[str] = []
+    has_unnamed = False
+    for part in trace:
+        if not isinstance(part, Mapping):
+            continue
+        role = part.get("role")
+        part_meta = part.get("metadata") if isinstance(part.get("metadata"), Mapping) else {}
+        if role == "tool":
+            call_id = part.get("tool_call_id")
+            name = calls.get(call_id) if isinstance(call_id, str) else None
+            if name:
+                sources.append(f"tool result: {name}")
+            else:
+                has_unnamed = True
+        elif role == "assistant":
+            carried = part_meta.get("replayed_gate_sources")
+            if isinstance(carried, list) and any(isinstance(s, str) and s.strip() for s in carried):
+                has_unnamed = True
+        elif messages_contain_external_untrusted_context([part]):
+            part_sources = gate_sources(part_meta)
+            if part_sources:
+                sources.extend(part_sources)
+            else:
+                has_unnamed = True
+    if has_unnamed:
+        sources.append("replayed compact tool context")
+    return without_middle_mentions(sources)
+
+
 def _compact_trace_arms_gate(message: Any) -> bool:
     if not isinstance(message, Mapping) or message.get("role") != "assistant":
         return False
@@ -347,15 +401,19 @@ def replayed_gate_carriers(message: Mapping[str, Any]) -> list[dict[str, Any]]:
             and retained_meta.get("trusted") is False
             and retained_meta.get("tool_gate_untrusted") is True
         ):
-            carriers.append({
-                "role": "user",
-                "content": "",
-                "metadata": {
-                    "trusted": False,
-                    "tool_gate_untrusted": True,
-                    "source": str(retained_meta.get("source") or "replayed compact tool context"),
-                },
-            })
+            trace_sources = _compact_trace_gate_sources(message) or [
+                str(retained_meta.get("source") or "replayed compact tool context")
+            ]
+            for source in trace_sources:
+                carriers.append({
+                    "role": "user",
+                    "content": "",
+                    "metadata": {
+                        "trusted": False,
+                        "tool_gate_untrusted": True,
+                        "source": source,
+                    },
+                })
     return carriers
 
 
