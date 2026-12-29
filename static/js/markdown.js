@@ -2369,6 +2369,11 @@ function _endpointNameFromUrl(url) {
   }
 }
 
+const _ownEndpointAddButtons = new WeakSet();
+let _modelEndpointLinkWatcherWired = false;
+const _UNTRUSTED_ENDPOINT_CONTAINERS =
+  'label, .email-bubbles, .email-bubble-body, .email-body, .email-reader-body, #email-reader-body, .doc-rich-preview, #doc-preview, #doc-email-richbody, .doc-preview-content, [contenteditable="true"]';
+
 function _appendEndpointAddButtons(root) {
   if (!root || !root.querySelectorAll) return;
   const anchors = root.matches?.('a[href]')
@@ -2377,6 +2382,7 @@ function _appendEndpointAddButtons(root) {
   for (const anchor of anchors) {
     if (anchor.dataset.endpointAddChecked === '1') continue;
     anchor.dataset.endpointAddChecked = '1';
+    if (anchor.closest?.(_UNTRUSTED_ENDPOINT_CONTAINERS)) continue;
     const href = anchor.getAttribute('href') || '';
     if (!_isModelEndpointUrl(href)) continue;
     if (anchor.nextElementSibling?.classList?.contains('model-endpoint-add-btn')) continue;
@@ -2384,10 +2390,10 @@ function _appendEndpointAddButtons(root) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'model-endpoint-add-btn';
-    btn.dataset.endpointKey = RUN_KEY;
     btn.dataset.endpointUrl = new URL(href, window.location.origin).href.replace(/\/+$/, '');
     btn.title = 'Add this OpenAI-compatible endpoint to the model picker';
     btn.innerHTML = '<span aria-hidden="true">+</span><span>Add to model picker</span>';
+    _ownEndpointAddButtons.add(btn);
     anchor.insertAdjacentElement('afterend', btn);
   }
 }
@@ -2395,6 +2401,11 @@ function _appendEndpointAddButtons(root) {
 async function _registerEndpointFromButton(btn) {
   const baseUrl = String(btn?.dataset?.endpointUrl || '').trim();
   if (!baseUrl || !_isModelEndpointUrl(baseUrl)) return;
+  const confirmed = await uiModule.styledConfirm(
+    `Add "${baseUrl}" to the model picker?`,
+    { title: 'Add model endpoint', confirmText: 'Add' },
+  );
+  if (!confirmed) return;
   const original = btn.innerHTML;
   btn.disabled = true;
   btn.innerHTML = '<span aria-hidden="true">...</span><span>Adding</span>';
@@ -2449,13 +2460,13 @@ async function _registerEndpointFromButton(btn) {
 }
 
 (function _watchModelEndpointLinks() {
-  if (window._modelEndpointLinkWatcherWired) return;
-  window._modelEndpointLinkWatcherWired = true;
+  if (_modelEndpointLinkWatcherWired) return;
+  _modelEndpointLinkWatcherWired = true;
 
   document.addEventListener('click', (e) => {
     const btn = e.target.closest?.('.model-endpoint-add-btn');
     // Only a button that this page added itself, not HTML from a document.
-    if (!btn || btn.dataset.endpointKey !== RUN_KEY) return;
+    if (!btn || !_ownEndpointAddButtons.has(btn)) return;
     e.preventDefault();
     e.stopPropagation();
     _registerEndpointFromButton(btn);

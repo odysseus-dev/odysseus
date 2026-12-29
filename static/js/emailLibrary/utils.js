@@ -210,7 +210,7 @@ function _sanitizeHtmlOnce(html) {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('on')) { el.removeAttribute(attr.name); continue; }
-      if (name === 'srcdoc') { el.removeAttribute(attr.name); continue; }
+      if (name === 'srcdoc' || name === 'name') { el.removeAttribute(attr.name); continue; }
       if (name === 'id' || name === 'class' || name.startsWith('data-')) {
         _keepMailMark(el, attr.name, attr.value);
         continue;

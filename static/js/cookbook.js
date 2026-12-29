@@ -1990,6 +1990,7 @@ async function _refreshScanDownloadTarget() {
 
 // The Reinstall entries that this page made itself, not HTML from a document.
 const _ownReinstallEntries = new WeakSet();
+let _cookbookReinstallWired = false;
 
 function _wireTabEvents(body) {
   // Tab switching
@@ -2251,8 +2252,8 @@ function _wireTabEvents(body) {
   // attaching listeners directly here would miss buttons that don't exist
   // yet. Use document-level delegation instead — the click always finds the
   // right .cookbook-dep-reinstall button no matter when it was painted.
-  if (!document._cookbookReinstallWired) {
-    document._cookbookReinstallWired = true;
+  if (!_cookbookReinstallWired) {
+    _cookbookReinstallWired = true;
     document.addEventListener('click', async (ev) => {
       const btn = ev.target.closest?.('.cookbook-dep-reinstall');
       if (!btn || !_ownReinstallEntries.has(btn)) return;

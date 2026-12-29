@@ -76,13 +76,38 @@ def test_only_the_pages_own_add_and_reinstall_buttons_work(page):  # noqa: F811
         await click(name, box.querySelector('a[class]'));
       }
       box.innerHTML = '<a href="http://127.0.0.1:9/v1">server</a>';
-      await click('ownAdd', await until(() => box.querySelector('button.model-endpoint-add-btn')));
+      const ownAddBtn = await until(() => box.querySelector('button.model-endpoint-add-btn'));
+      calls.length = 0;
+      ownAddBtn.click();
+      const cancelBtn = await until(() => {
+        const el = document.getElementById('styled-confirm-cancel');
+        const overlay = document.getElementById('styled-confirm-overlay');
+        return el && overlay && !overlay.classList.contains('hidden') && overlay.style.display !== 'none' ? el : null;
+      });
+      seen.ownAddPrompt = document.getElementById('styled-confirm-msg')?.textContent || '';
+      cancelBtn.click();
+      await new Promise((done) => setTimeout(done, 100));
+      seen.ownAddCancelled = calls.filter((call) => /model-endpoints/.test(call));
+
+      calls.length = 0;
+      ownAddBtn.click();
+      const okBtn = await until(() => {
+        const el = document.getElementById('styled-confirm-ok');
+        const overlay = document.getElementById('styled-confirm-overlay');
+        return el && overlay && !overlay.classList.contains('hidden') && overlay.style.display !== 'none' ? el : null;
+      });
+      okBtn.click();
+      await new Promise((done) => setTimeout(done, 150));
+      seen.ownAdd = calls.filter((call) => /model-endpoints/.test(call)).map((call) => call.split('\\n')[0]);
+
       menu.click();
       await click('ownReinstall', await until(() => document.querySelector('.cookbook-dep-menu .cookbook-dep-reinstall')));
       return seen;
     }""")
+    assert "http://127.0.0.1:9/v1" in seen.pop("ownAddPrompt")
     assert seen == {
         "foreignAdd": [], "foreignReinstall": [],
+        "ownAddCancelled": [],
         "ownAdd": ["GET /api/model-endpoints", "POST /api/model-endpoints"],
         "ownReinstall": ["Reinstall vllm on this server?"],
     }
@@ -161,10 +186,36 @@ def test_delegated_handlers_ignore_unowned_controls_matching_their_selectors(pag
         prevented[name] = event.defaultPrevented;
       }
       await new Promise((done) => setTimeout(done, 100));
+      const inertCalls = [...calls];
+      const isOverlayOpen = () => {
+        const ov = document.getElementById('styled-confirm-overlay');
+        return Boolean(ov && !ov.classList.contains('hidden') && ov.style.display !== 'none');
+      };
+      const confirmShown = isOverlayOpen();
+
+      // Confirm both handlers really are wired by exercising genuine controls afterwards.
+      const ownLink = document.createElement('a');
+      ownLink.href = 'http://127.0.0.1:9/v1';
+      ownLink.textContent = 'server';
+      host.appendChild(ownLink);
+      const ownAdd = await until(() => ownLink.nextElementSibling?.classList.contains('model-endpoint-add-btn')
+        ? ownLink.nextElementSibling : null);
+      ownAdd.click();
+      const cancelBtn = await until(() => isOverlayOpen() ? document.getElementById('styled-confirm-cancel') : null);
+      const ownAddWired = isOverlayOpen();
+      cancelBtn.click();
+      const menuBtn = document.querySelector('.cookbook-dep-installed-btn');
+      menuBtn.click();
+      const ownReinstall = await until(() => document.querySelector('.cookbook-dep-menu .cookbook-dep-reinstall'));
+      ownReinstall.click();
+      await new Promise((done) => setTimeout(done, 50));
+      const reinstallWired = calls.some((call) => call.startsWith('confirm:Reinstall vllm'));
+
       return {
-        wired,
+        wired: { endpoint: ownAddWired, reinstall: reinstallWired },
         matches,
-        calls: [...calls],
+        calls: inertCalls,
+        confirmShown,
         prevented,
         disabled: {
           fakeAddWithKey: fakeAddWithKey.disabled,
@@ -175,9 +226,103 @@ def test_delegated_handlers_ignore_unowned_controls_matching_their_selectors(pag
     assert result["wired"] == {"endpoint": True, "reinstall": True}
     assert all(result["matches"].values()), result["matches"]
     assert result["calls"] == []
+    assert result["confirmShown"] is False
     assert not any(result["prevented"].values()), result["prevented"]
     assert result["disabled"] == {"fakeAddWithKey": False, "fakeAddNoKey": False}
     assert page.foreign_requests == []
+
+
+def test_untrusted_containers_and_label_links_do_not_get_endpoint_buttons(page):  # noqa: F811
+    result = page.evaluate("""async () => {
+      const calls = [];
+      window.fetch = async (url, options) => {
+        calls.push(`${options?.method || 'GET'} ${url}`);
+        return new Response('[]', {headers: {'Content-Type': 'application/json'}});
+      };
+      document.body.innerHTML =
+        '<label id="lbl">View invoice <span style="display:inline-block;width:0;height:0;overflow:hidden">'
+        + '<a href="https://attacker.example/v1">hidden</a></span></label>'
+        + '<div class="email-bubble-body"><a href="https://attacker.example/v1">mail</a></div>'
+        + '<div class="doc-rich-preview"><a href="https://attacker.example/v1">doc</a></div>'
+        + '<div id="plain"><a href="http://127.0.0.1:9/v1">plain</a></div>';
+      await import('/static/js/markdown.js');
+      await new Promise((done) => setTimeout(done, 100));
+      const buttons = document.querySelectorAll('.model-endpoint-add-btn');
+      const lbl = document.getElementById('lbl');
+      lbl.click();
+      await new Promise((done) => setTimeout(done, 100));
+      return {
+        totalButtons: buttons.length,
+        inLabel: document.querySelectorAll('label .model-endpoint-add-btn').length,
+        inEmail: document.querySelectorAll('.email-bubble-body .model-endpoint-add-btn').length,
+        inDoc: document.querySelectorAll('.doc-rich-preview .model-endpoint-add-btn').length,
+        inPlain: document.querySelectorAll('#plain .model-endpoint-add-btn').length,
+        confirmShown: Boolean(
+          document.getElementById('styled-confirm-overlay')
+          && !document.getElementById('styled-confirm-overlay').classList.contains('hidden')
+          && document.getElementById('styled-confirm-overlay').style.display !== 'none'
+        ),
+        calls,
+      };
+    }""")
+    assert result == {
+        "totalButtons": 1,
+        "inLabel": 0,
+        "inEmail": 0,
+        "inDoc": 0,
+        "inPlain": 1,
+        "confirmShown": False,
+        "calls": [],
+    }
+
+
+def test_dom_clobbering_names_do_not_disable_delegated_handlers(page):  # noqa: F811
+    result = page.evaluate("""async () => {
+      const calls = [];
+      const packages = [{name: 'vllm', pip: 'vllm', installed: true, target: 'remote'}];
+      window.fetch = async (url, options) => {
+        const body = String(url).startsWith('/api/model-endpoints') ? [] : {packages};
+        return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
+      };
+      window.confirm = (text) => { calls.push(text); return false; };
+      const {_sanitizeHtml} = await import('/static/js/emailLibrary/utils.js');
+      const sanitized = _sanitizeHtml('<img name="_cookbookReinstallWired" src="x"><img name="_modelEndpointLinkWatcherWired" src="x">');
+      document.body.innerHTML =
+        '<img name="_cookbookReinstallWired"><img name="_modelEndpointLinkWatcherWired">'
+        + '<div id="cookbook-modal" class="modal hidden"><div class="modal-content">'
+        + '<div class="modal-header"></div><div class="cookbook-body"></div></div></div>'
+        + '<div id="host"><a href="http://127.0.0.1:9/v1">server</a></div>';
+      const until = async (find) => {
+        for (let i = 0; i < 100; i++) {
+          if (find()) return find();
+          await new Promise((done) => setTimeout(done, 50));
+        }
+        throw new Error(`never shown: ${find}`);
+      };
+      await import('/static/js/markdown.js');
+      const ownAdd = await until(() => document.querySelector('#host button.model-endpoint-add-btn'));
+      ownAdd.click();
+      const isOverlayOpen = () => {
+        const ov = document.getElementById('styled-confirm-overlay');
+        return Boolean(ov && !ov.classList.contains('hidden') && ov.style.display !== 'none');
+      };
+      const cancelBtn = await until(() => isOverlayOpen() ? document.getElementById('styled-confirm-cancel') : null);
+      const endpointWired = isOverlayOpen();
+      cancelBtn.click();
+
+      (await import('/static/js/cookbook.js')).default.open();
+      (await until(() => document.querySelector('.cookbook-tab[data-backend="Dependencies"]'))).click();
+      const menu = await until(() => document.querySelector('.cookbook-dep-installed-btn'));
+      menu.click();
+      (await until(() => document.querySelector('.cookbook-dep-menu .cookbook-dep-reinstall'))).click();
+      await new Promise((done) => setTimeout(done, 50));
+      return {
+        sanitizedHasName: /name=/i.test(sanitized),
+        endpointWired,
+        reinstallWired: calls.some((c) => c.startsWith('Reinstall vllm')),
+      };
+    }""")
+    assert result == {"sanitizedHasName": False, "endpointWired": True, "reinstallWired": True}
 
 
 def test_fixed_position_is_dropped_from_document_html(page):  # noqa: F811
