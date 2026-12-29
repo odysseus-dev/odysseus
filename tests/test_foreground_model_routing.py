@@ -927,6 +927,33 @@ async def test_note_chat_saves_the_answer_the_loop_recovers_after_the_error(monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("note_chat", [False, True])
+@pytest.mark.parametrize("answer, saved", [
+    ("The task is incomplete: Model request failed.", ""),
+    ("The task is incomplete: Model request failed.\n\nHalf an answer", "Half an answer\n\n"),
+    ("The task is incomplete: Model request failed. Affected paths: a.md.",
+     "The task is incomplete: Model request failed. Affected paths: a.md.\n\n"),
+])
+async def test_a_failed_request_is_explained_once(monkeypatch, note_chat, answer, saved):
+    captured = {}
+    final = 'data: ' + json.dumps({"type": "final_response", "content": answer}) + '\n\n'
+    terminal = 'data: {"type": "agent_terminal", "data": {"failed": true, "failure": {"status": 502}}}\n\n'
+    error_chunk = 'event: error\ndata: {"status": 502, "error": "boom"}\n\n'
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, "agent", captured, capture_completion=True,
+        agent_chunks=[final, error_chunk] if note_chat else [final, terminal, error_chunk],
+    )
+    if note_chat:
+        _note_scoped(monkeypatch)
+
+    response = await endpoint(_RouteRequest("agent"))
+    [chunk async for chunk in response.body_iterator]
+
+    [(saved_args, _)] = captured["saved"]
+    assert saved_args[3] == saved + "[Agent stopped: Model request failed (HTTP 502)]"
+
+
+@pytest.mark.asyncio
 async def test_note_chat_keeps_the_agent_terminal_sent_after_the_error(monkeypatch):
     # With partial output the loop sends agent_terminal after the error; its
     # save (round texts, tool events) is the one kept, not a second one.

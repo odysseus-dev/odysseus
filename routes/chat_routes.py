@@ -30,6 +30,7 @@ from src.agent_loop import (
     _looks_like_workspace_coding_request,
 )
 from src.owner_identity import acting_owner
+from src.agent_runtime.completion import with_failure_note
 from src.agent_runtime.provider_error import ProviderFailure, parse_provider_failure
 from src.agent_runtime.model_tool_surface import (
     _configured_model_tool_surface,
@@ -5511,12 +5512,7 @@ def setup_chat_routes(
                                     last_metrics = terminal_metadata
                                     failure = ProviderFailure.from_dict(terminal_metadata.get("failure"))
                                     terminal_metadata["failure"] = failure.as_dict()
-                                    terminal_content = full_response.strip()
-                                    failure_note = f"[Agent stopped: {failure.message}]"
-                                    if terminal_content:
-                                        terminal_content = f"{terminal_content}\n\n{failure_note}"
-                                    else:
-                                        terminal_content = failure_note
+                                    terminal_content = with_failure_note(full_response, failure.message)
                                     if not _terminal_saved:
                                         _saved_id = _save_stream_response(
                                             sess,
@@ -5623,13 +5619,7 @@ def setup_chat_routes(
                         # what the loop answered (text before the error, or
                         # the answer it recovered after it) and why it
                         # stopped. Not post-processed, not completed.
-                        failure_note = f"[Agent stopped: {_pending_failure.message}]"
-                        terminal_content = full_response.strip()
-                        terminal_content = (
-                            f"{terminal_content}\n\n{failure_note}"
-                            if terminal_content
-                            else failure_note
-                        )
+                        terminal_content = with_failure_note(full_response, _pending_failure.message)
                         terminal_metadata = _render_state.metadata({
                             **(last_metrics or {}),
                             "failed": True,

@@ -309,6 +309,18 @@ def _disclosure(answer: str, ledger: EvidenceLedger) -> str:
     return ('\n\n' + summary) if answer.strip() else summary
 
 
+REQUEST_FAILED = 'Model request failed'
+
+
+def with_failure_note(answer: str, message: str) -> str:
+    """The saved text of a failed turn. The note has the status, so the plain notice goes."""
+    note = f'[Agent stopped: {message}]'
+    notice, _, rest = answer.strip().partition('\n\n')
+    if notice == f'The task is incomplete: {REQUEST_FAILED}.':
+        answer = rest
+    return f'{answer.strip()}\n\n{note}' if answer.strip() else note
+
+
 def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDecision) -> tuple[str, str]:
     incomplete = decision.reason if not decision.can_complete and decision.status != CompletionStatus.AWAITING_USER else ''
     execution_required = _execution_required(ledger)
@@ -574,7 +586,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             if provider_error:
                 reached_limit = parse_provider_failure(provider_error).output_limit
                 decision = replace(decision, status=CompletionStatus.FAILED, can_complete=False,
-                                   reason=OUTPUT_LIMIT_MESSAGE if reached_limit else 'Model request failed')
+                                   reason=OUTPUT_LIMIT_MESSAGE if reached_limit else REQUEST_FAILED)
             # Exhaustion limits execution; factual source synthesis can remain
             # useful and must not be replaced merely because the budget ended.
             synthesis = exhausted and not provider_error and not _BARE_RESOURCE_ACK.fullmatch(answer.strip())
