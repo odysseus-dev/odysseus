@@ -8,12 +8,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.asset_versions import asset_version
+
 
 ROOT = Path(__file__).resolve().parents[1]
 TTS_JS = ROOT / "static" / "js" / "tts-ai.js"
 CHAT_CSS = ROOT / "static" / "css" / "03-agent-chat.css"
 TTS_VERSION = "20261105ttsscroll1"
-CSS_VERSION = "20261207userbubble1"
+CSS_VERSION = asset_version("03-agent-chat.css")
 
 
 def test_readalong_highlights_the_existing_answer_in_place():

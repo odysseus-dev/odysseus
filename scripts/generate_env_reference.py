@@ -982,6 +982,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_AJAX_JEV_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Timeout in seconds for a decision adapter request."),
     "ODYSSEUS_AJAX_JEV_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional decision adapter service."),
     "ODYSSEUS_PRIVATE_BROWSER_LEGACY": ("Agent loop and tool execution", INTERNAL, "Explicit opt-in to the legacy browser compatibility transport; disabled by default."),
+    "ODYSSEUS_SPEC_IMAGES": ("Search", INTERNAL, "Set to 0, false, no or off to disable image results under web-search answers."),
+    "ODYSSEUS_SPEC_IMAGE_COUNT": ("Search", INTERNAL, "How many image results to show under a web-search answer."),
     "ODYSSEUS_SPEC_BROWSER_FALLBACK": ("Agent loop and tool execution", INTERNAL, "Optional browser routing fallback: mcp, web, or 0 to disable."),
     "ODYSSEUS_SPEC_MODE": ("Agent loop and tool execution", INTERNAL, "Spec routing mode for explicitly configured models, including strict and driver."),
     "ODYSSEUS_SPEC_ROUTER_MIN_CONF": ("Agent loop and tool execution", INTERNAL, "Minimum tool-selection confidence accepted from the router."),

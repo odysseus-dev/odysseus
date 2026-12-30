@@ -70,12 +70,10 @@ try {
     await page.locator('#notes-search').fill('');
     await page.locator('#notes-select-btn').click();
     await page.locator('.note-card-cb').first().check({ force: mobile });
-    await page.locator('#notes-send-agent').click();
-    assert.equal(await page.locator('.note-card-selectmode').count(), 3, 'rejected selection stays selected');
-    await page.evaluate(() => window.addEventListener('odysseus:notes-context-selected', e => { window.referenceSelected = e.detail.noteIds; e.detail.accepted = true; }, { once: true }));
-    await page.locator('#notes-send-agent').click();
+    assert.equal(await page.locator('.note-card-selectmode').count(), 3);
+    assert.equal(await page.locator('#notes-send-agent').count(), 0);
+    await page.evaluate(() => document.querySelector('#notes-select-btn').click());
     assert.equal(await page.locator('.note-card-selectmode').count(), 0);
-    assert.equal((await page.evaluate(() => window.referenceSelected)).length, 1);
     await page.locator('#notes-search').fill('checklist');
     await page.evaluate(() => window.referenceNotes.closePanel());
     await page.locator('#notes-pane').waitFor({ state: 'detached' });
@@ -109,9 +107,9 @@ try {
       await page.locator('.note-card').first().waitFor();
       assert.equal(await page.locator('.note-card-selectmode').count(), 0);
     }
-    if (mobile) await page.locator('[data-note-id="plain"] .note-card-title').tap();
-    else await page.locator('[data-note-id="plain"] .note-card-title').click();
-    // The note window is the editor on every device. Opening it writes nothing.
+    // Cards edit inline in the grid; the note window opens from chat and note
+    // links. Opening it writes nothing.
+    await page.evaluate(() => window.notesModule.openNoteWindow('plain'));
     const body = page.locator('#note-window-modal .note-window-body');
     await body.waitFor();
     assert.equal(await body.textContent(), 'Visit https://example.org and keep this draft.');

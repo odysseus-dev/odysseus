@@ -36,6 +36,11 @@ def _make_cert_bundle(tmp_path: Path, cn: str, san_dns: list[str], *, self_signe
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=7))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .add_extension(x509.KeyUsage(
+            digital_signature=True, key_cert_sign=True, crl_sign=True, content_commitment=False,
+            key_encipherment=False, data_encipherment=False, key_agreement=False,
+            encipher_only=False, decipher_only=False), critical=True)
         .sign(ca_key, hashes.SHA256())
     )
     if self_signed:
@@ -55,6 +60,8 @@ def _make_cert_bundle(tmp_path: Path, cn: str, san_dns: list[str], *, self_signe
             .not_valid_before(now - datetime.timedelta(days=1))
             .not_valid_after(now + datetime.timedelta(days=7))
             .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+            # Python 3.13+ verifies strictly and rejects a leaf without this.
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
             .sign(ca_key, hashes.SHA256())
         )
     tag = f"{cn}-{'ss' if self_signed else 'ca'}"

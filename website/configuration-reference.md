@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **178** `ODYSSEUS_*` variables: 104 an operator may want to set, and 74 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **180** `ODYSSEUS_*` variables: 104 an operator may want to set, and 76 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -226,13 +226,13 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
+| `ODYSSEUS_AJAX_JEV_` | *unset* | `src/ajax_jev_decision.py` | Prefix for per-job decision adapter opt-ins; each job is disabled by default. |
+| `ODYSSEUS_AJAX_JEV_TIMEOUT` | `str(default)` | `src/ajax_jev_decision.py` | Timeout in seconds for a decision adapter request. |
+| `ODYSSEUS_AJAX_JEV_URL` | `'http://127.0.0.1:8765'` | `src/ajax_jev_decision.py` | Base URL of the optional decision adapter service. |
 | `ODYSSEUS_AJAX_REQUIRED_SEARCH` | `'1'` | `src/clean_agent_preview.py` | Set to 0, false, no or off to stop binding a sole Ajax web_search tool to required. |
 | `ODYSSEUS_CAPTURE_MODEL_REQUESTS` | `''` | `src/agent_loop.py` | Truthy writes model-request snapshots for local debugging. The marker file `/tmp/odysseus_capture_model_requests` enables the same thing. |
 | `ODYSSEUS_EXPOSE_RAW_BROWSER_MCP` | `''` | `src/agent_loop.py` | Truthy stops hiding the raw Playwright MCP tools from agent prompts when the private-browser tool is available. |
 | `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'1'` | `routes/chat_routes.py` (+5 more) | Explicit opt-in to the legacy browser compatibility transport; disabled by default. |
-| `ODYSSEUS_AJAX_JEV_` | *unset* | `src/ajax_jev_decision.py` | Prefix for per-job decision adapter opt-ins; each job is disabled by default. |
-| `ODYSSEUS_AJAX_JEV_TIMEOUT` | `str(default)` | `src/ajax_jev_decision.py` | Timeout in seconds for a decision adapter request. |
-| `ODYSSEUS_AJAX_JEV_URL` | `'http://127.0.0.1:8765'` | `src/ajax_jev_decision.py` | Base URL of the optional decision adapter service. |
 | `ODYSSEUS_SPEC_BROWSER_FALLBACK` | `'0'` | `src/spec_router.py` | Optional browser routing fallback: mcp, web, or 0 to disable. |
 | `ODYSSEUS_SPEC_DIRECT_MIN_P` | `'0.9'` | `src/clean_agent_preview.py` | Minimum confidence probability a spec-router direct-answer decision must reach before the no-tools path is taken. |
 | `ODYSSEUS_SPEC_DIRECT_MODE` | `'tool_choice_none'` | `src/clean_agent_preview.py` | Controls how the spec router answers high-confidence direct-answer turns; either tool_choice_none (default) or empty_menu. |
@@ -270,6 +270,8 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_FOLLOWUP_MODEL` | *unset* | `routes/chat_helpers.py` | Model override for post-search follow-up generation; defaults to the session model. |
 | `ODYSSEUS_SPEC_FOLLOWUPS` | *unset* | `routes/chat_helpers.py` | Set to 0, false, no or off to disable post-search follow-up question chips. |
 | `ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT` | `'10'` | `routes/chat_helpers.py` | Seconds allowed for follow-up generation before it fails open. |
+| `ODYSSEUS_SPEC_IMAGES` | `'1'` | `routes/chat_helpers.py` | Set to 0, false, no or off to disable image results under web-search answers. |
+| `ODYSSEUS_SPEC_IMAGE_COUNT` | `'11'` | `routes/chat_helpers.py` | How many image results to show under a web-search answer. |
 
 ### Speech and vision models
 
@@ -341,7 +343,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 139 of the 178 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 141 of the 180 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the

@@ -2,6 +2,8 @@
 import re
 from pathlib import Path
 
+from tests.helpers.asset_versions import asset_ref
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -24,5 +26,5 @@ def test_app_bundle_cache_key_was_bumped_for_the_ui_fix():
     sw = (ROOT / "static/sw.js").read_text(encoding="utf-8")
     app = (ROOT / "static/app.js").read_text(encoding="utf-8")
     assert "import uiModule from './js/ui.js?v=20261221smoothscroll1';" in app
-    assert "/static/app.js?v=20261207userbubble1" in index
-    assert "/static/app.js?v=20261207userbubble1" in sw
+    assert asset_ref("/static/app.js") in index
+    assert asset_ref("/static/app.js") in sw

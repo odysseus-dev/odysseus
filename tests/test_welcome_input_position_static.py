@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from tests.helpers.asset_versions import asset_ref
+
 
 def test_welcome_chat_input_sits_higher():
     css = Path("static/css/01-agent-chat.css").read_text(encoding="utf-8")
@@ -19,8 +21,8 @@ def test_welcome_and_composer_lift_together_on_first_paint():
     assert "transform: translateY(40px);" in css
     assert "transform 0.82s cubic-bezier(0.42, 0, 0.58, 1)" in css
     assert "body:not(.welcome-ready) .chat-container.welcome-active .chat-input-bar" in css
-    assert "11-tasks.css?v=20261207userbubble1" in index
-    assert "11-tasks.css?v=20261207userbubble1" in sw
+    assert asset_ref("11-tasks.css") in index
+    assert asset_ref("11-tasks.css") in sw
 
 
 def test_mobile_composer_keeps_safe_area_out_of_its_inner_padding():
@@ -33,5 +35,5 @@ def test_mobile_composer_keeps_safe_area_out_of_its_inner_padding():
     assert marker in css
     block = css[css.index(marker):css.index(marker) + 700]
     assert "padding-bottom: 10px;" in block
-    assert "01-agent-chat.css?v=20261207userbubble1" in index
-    assert "01-agent-chat.css?v=20261207userbubble1" in sw
+    assert asset_ref("01-agent-chat.css") in index
+    assert asset_ref("01-agent-chat.css") in sw

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from tests.helpers.asset_versions import asset_ref
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -246,4 +248,4 @@ def test_export_dialog_stacks_above_every_editor_window():
     rule = rule[:rule.index('}')]
     assert 'z-index: 1000000;' in rule
     index = (ROOT / 'static/index.html').read_text(encoding='utf-8')
-    assert '13-image-editor.css?v=20261207userbubble1' in index
+    assert asset_ref("13-image-editor.css") in index

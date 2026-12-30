@@ -6,6 +6,7 @@ import asyncio
 import time
 import shutil
 import socket
+from pathlib import Path
 
 MIN_PYTHON_VERSION = (3, 11, 5)
 

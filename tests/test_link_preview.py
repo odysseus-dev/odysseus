@@ -4,6 +4,8 @@ import pytest
 
 from routes import link_preview_routes as preview
 
+from tests.helpers.asset_versions import asset_ref
+
 
 def test_normalize_url_strips_fragment_and_rejects_unsafe_links():
     assert preview._normalize_url(
@@ -74,8 +76,8 @@ def test_chat_links_open_preview_before_navigation():
     assert "anchor.target = '_blank'" in js
     assert "window.open" not in js
     assert "linkPreview.js?v=20261204preloadlinks1" in app
-    assert "app.js?v=20261207userbubble1" in index
-    assert "app.js?v=20261207userbubble1" in sw
+    assert asset_ref("app.js") in index
+    assert asset_ref("app.js") in sw
 
 
 def test_link_preview_open_action_is_rendered_above_media():

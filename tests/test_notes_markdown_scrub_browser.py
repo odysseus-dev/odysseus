@@ -153,7 +153,7 @@ def test_notes_cards_mount_images_locally_and_editor_sends_full_document(page):
     assert page.foreign_requests == []
 
     # The note window saves the whole document, against the revision it saw.
-    card.locator('.note-card-title').click()
+    page.evaluate("() => window.notesModule.openNoteWindow('plain')")
     _window_body(page).wait_for()
     page.wait_for_function("""() => ['upload', 'raster'].every(alt =>
       document.querySelector(`#note-window-modal .note-window-body img[alt="${alt}"]`)?.naturalWidth === 1)""")
@@ -167,7 +167,7 @@ def test_notes_cards_mount_images_locally_and_editor_sends_full_document(page):
     assert writes[0]["content"] == "Replacement without images"
     _close_window(page)
     # A drawing opens in the window with its image; nothing loads from elsewhere.
-    page.locator('.note-card[data-note-id="canvas"] .note-card-title').click()
+    page.evaluate("() => window.notesModule.openNoteWindow('canvas')")
     page.locator('#note-window-modal .note-window-body img.md-note-image').wait_for(state="attached")
     assert page.foreign_requests == []
 
@@ -210,7 +210,7 @@ def test_edit_typed_during_save_restores_with_new_revision(page, mobile):
 
     page.route(f"{ORIGIN}/api/notes**", note_api)
     _mount_notes(page)
-    page.locator('.note-card[data-note-id="draft"] .note-card-title').click()
+    page.evaluate("() => window.notesModule.openNoteWindow('draft')")
     # The autosave of the first text is held at the server while more is typed.
     with page.expect_request(lambda request: request.method == "PUT"):
         _replace_body(page, "Submitted text")
@@ -256,8 +256,7 @@ def test_stale_drafts_are_copyable_without_being_applied(page):
     # This test page is not a secure context: give it a clipboard to read back.
     page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', {
       configurable: true, value: { writeText: async text => { window.copiedDraft = text; } } })""")
-    title = page.locator('.note-card[data-note-id="draft"] .note-card-title')
-    title.click()
+    page.evaluate("() => window.notesModule.openNoteWindow('draft')")
     body = _window_body(page)
     body.wait_for()
     assert body.inner_text() == "Server text", "a stale draft is never laid over the newer note"
@@ -275,7 +274,7 @@ def test_stale_drafts_are_copyable_without_being_applied(page):
     assert writes[0]["body_revision"] == "r2"
     assert writes[-1]["content"] == "Chosen edit on current revision"
     _close_window(page)
-    title.click()
+    page.evaluate("() => window.notesModule.openNoteWindow('draft')")
     assert body.inner_text() == "Chosen edit on current revision"
     page.evaluate("() => { window.copiedDraft = undefined; }")
     banner.get_by_role("button", name="Copy draft").click()

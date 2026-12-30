@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -85,7 +86,7 @@ def test_adult_block_setting_is_wired_into_settings_and_live_browser():
 
     panel_start = index.index('data-settings-panel="browser"')
     panel_end = index.index('data-settings-panel="reminders"')
-    panel = index[panel_start:panel_end]
+    panel = re.sub(r"\s+</h2>", "</h2>", index[panel_start:panel_end])
     assert 'id="settings-block-adult"' in panel
     assert "Browser</h2>" in panel
     home_at = panel.index("Home page</h2>")
@@ -93,7 +94,7 @@ def test_adult_block_setting_is_wired_into_settings_and_live_browser():
     private_at = panel.index("Browser</h2>")
     custom_at = panel.index("Custom blocklist (admin)</h2>")
     assert home_at < browsing_at < private_at < custom_at
-    private_card = panel[panel.rindex('<div class="admin-card"', 0, private_at):private_at]
+    private_card = panel[panel.rindex('class="admin-card"', 0, private_at):private_at]
     assert 'display:none' in private_card
     assert "if (!admin) return;" in settings
     assert "card.style.display = 'none'" in settings

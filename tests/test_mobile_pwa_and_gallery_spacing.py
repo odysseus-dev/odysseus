@@ -2,6 +2,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from tests.helpers.asset_versions import asset_ref
+
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = (ROOT / "static" / "index.html").read_text()
 CSS = (ROOT / "static" / "css" / "09-gallery.css").read_text()
@@ -55,4 +57,4 @@ def test_gallery_cards_use_padding_box_square_without_aspect_ratio():
     assert "padding-top: 100%" in square
     assert ".gallery-card > img," in square
     assert "position: absolute" in square
-    assert "/static/css/09-gallery.css?v=20261207userbubble1" in INDEX
+    assert asset_ref("/static/css/09-gallery.css") in INDEX

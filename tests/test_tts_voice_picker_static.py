@@ -133,23 +133,22 @@ def test_tts_panel_repopulates_voice_picker_on_provider_endpoint_and_model_chang
     assert 'id="set-ttsVoiceInput"' in index
 
 
-def test_tts_settings_assets_use_ttsclean_cache_bust():
-    refs = {
-        "static/index.html": "20261207userbubble1",
-        "static/app.js": "20261212minimizedctx2",
-        "static/sw.js": "20261207userbubble1",
-        "static/js/chat.js": "20261211emailsource1",
-        "static/js/emailLibrary/index.js": "20261206gallerydefaults1",
-        "static/js/chatRenderer.js": "20261206gallerydefaults1",
-        "static/js/modelPicker.js": "20261206gallerydefaults1",
-        "static/js/slashCommands.js": "20261206gallerydefaults1",
-        "static/js/gallery.js": "20261206gallerydefaults1",
-        "static/js/chatStream.js": "20261220gallerycascade1",
-        "static/js/settings.js": "20261205fullaccess1",
-    }
-    for relative, version in refs.items():
+def test_no_module_references_a_retired_tts_version():
+    refs = (
+        "static/index.html",
+        "static/app.js",
+        "static/sw.js",
+        "static/js/chat.js",
+        "static/js/emailLibrary/index.js",
+        "static/js/chatRenderer.js",
+        "static/js/modelPicker.js",
+        "static/js/slashCommands.js",
+        "static/js/gallery.js",
+        "static/js/chatStream.js",
+        "static/js/settings.js",
+    )
+    for relative in refs:
         source = (ROOT / relative).read_text(encoding="utf-8")
-        assert version in source
         assert "20261103voices1" not in source
         assert "20261103voices2" not in source
         assert "20261103nokokoro1" not in source

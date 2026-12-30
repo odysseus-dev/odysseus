@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from tests.helpers.asset_versions import asset_ref
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,5 +24,5 @@ def test_sidebar_search_can_sort_results():
     assert "sortSelect.addEventListener('change'" in js
 
     assert '.search-controls' in css
-    assert '01-agent-chat.css?v=20261207userbubble1' in html
-    assert '01-agent-chat.css?v=20261207userbubble1' in (ROOT / 'static/sw.js').read_text(encoding='utf-8')
+    assert asset_ref("01-agent-chat.css") in html
+    assert asset_ref("01-agent-chat.css") in (ROOT / 'static/sw.js').read_text(encoding='utf-8')

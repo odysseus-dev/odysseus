@@ -1649,6 +1649,18 @@ def _strip_delimited(text: str, open_re, close_re, replacement: str = "") -> str
     return "".join(out)
 
 
+def _strip_spans(text: str, spans) -> str:
+    """Remove ``(start, _, _, end)`` spans, in the shape _iter_delimited yields."""
+    out, last = [], 0
+    for start, _inner_start, _inner_end, end in sorted(spans):
+        if end <= last:
+            continue
+        out.append(text[last:max(start, last)])
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def strip_angle_tags(text: str, replacement: str = "", *, allow_empty: bool = False) -> str:
     """Linear equivalent of replacing ``<[^>]+>`` (or ``<[^>]*>``).
 

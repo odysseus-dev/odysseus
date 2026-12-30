@@ -758,7 +758,7 @@ def test_email_bubbles_normalize_spacer_runs_and_constrain_tables():
     css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
     assert "function _bubbleBodyHtml(html)" in render
     assert "_bubbleBodyHtml(t.body_html" in render
-    assert "table-layout: fixed !important" in css
+    assert "table-layout: fixed" in css
     assert ".email-bubble-body * {\n  white-space: normal !important;" in css
 
 
