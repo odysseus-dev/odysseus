@@ -661,7 +661,7 @@ function _initModelPickerDropdown() {
     });
   }
 
-async function _pick(m) {
+async function _pick(m, { keepFocus = false } = {}) {
     _defaultPendingSeq++;
     try {
       window.__odysseusLastPickedRoute = {
@@ -694,10 +694,10 @@ async function _pick(m) {
     try { document.dispatchEvent(new CustomEvent('odysseus:model-picked', { detail: m })); } catch {}
 
     // Blur search input before closing to dismiss keyboard on mobile
-    if (document.activeElement) document.activeElement.blur();
+    if (!keepFocus && document.activeElement) document.activeElement.blur();
     _close();
     // Refocus main textarea — skip on mobile to avoid keyboard bounce
-    if (window.innerWidth >= 768) {
+    if (!keepFocus && window.innerWidth >= 768) {
       const _ta = document.getElementById('message');
       if (_ta) setTimeout(() => _ta.focus(), 50);
     }
@@ -755,7 +755,7 @@ async function _pick(m) {
     const sessions = _deps.getSessions();
     const current = sessions.find(x => x.id === currentSessionId);
     const pending = _deps.getPendingChat();
-    if ((current && current.model) || (pending && pending.modelId)) return;
+    if (!detail.force && ((current && current.model) || (pending && pending.modelId))) return;
 
     if (window.modelsModule && window.modelsModule.refreshModels) {
       try { await window.modelsModule.refreshModels(false); } catch (_) {}
@@ -769,7 +769,8 @@ async function _pick(m) {
       if (targetEndpointId && String(item.endpoint_id || '') !== targetEndpointId) continue;
       const models = (item.models || []).concat(item.models_extra || []);
       const displays = (item.models_display || []).concat(item.models_extra_display || []);
-      const idx = targetModel ? models.indexOf(targetModel) : (models.length ? 0 : -1);
+      const named = targetModel ? models.indexOf(targetModel) : -1;
+      const idx = named < 0 && models.length && (!targetModel || detail.force) ? 0 : named;
       if (idx >= 0) {
         match = {
           mid: models[idx],
@@ -792,7 +793,7 @@ async function _pick(m) {
         providerText: [detail.endpointName || '', detail.url || ''].filter(Boolean).join(' '),
       };
     }
-    if (match) await _pick(match);
+    if (match) await _pick(match, { keepFocus: !!detail.force });
   });
 
   btn.addEventListener('pointerdown', (e) => {

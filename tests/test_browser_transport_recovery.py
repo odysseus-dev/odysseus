@@ -76,6 +76,7 @@ async def test_stream_recovers_navigation_then_fetch_without_email_classifier(mo
         def __init__(self, **kwargs): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
+        async def get(self, *args, **kwargs): raise module.httpx.ConnectError('fixture')
         def stream(self, *args, **kwargs):
             requests.append(kwargs['json'])
             return Response(next(responses))

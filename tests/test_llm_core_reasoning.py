@@ -265,3 +265,11 @@ def test_harmony_commentary_channel_no_marker_or_toolarg_leak(monkeypatch):
     assert "<|message|>" not in thinking + answer
     assert "commentary" not in answer
     assert "to=functions.web_search" not in thinking + answer
+
+
+def test_local_tool_router_stop_list_fits_vllm_limit():
+    payload = {"max_tokens": 32}
+    llm_core._apply_local_generation_stability(payload, "http://127.0.0.1:8000/v1/chat/completions", "Ajax")
+    assert len(payload["stop"]) <= 4
+    for marker in ("|end|", "<|end|>", "<|im_end|>", "<|endoftext|>", "</s>"):
+        assert any(stop in marker for stop in payload["stop"])

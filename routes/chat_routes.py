@@ -3888,6 +3888,8 @@ def setup_chat_routes(
         _global_disabled = get_setting("disabled_tools", [])
         if _global_disabled and isinstance(_global_disabled, list):
             disabled_tools.update(_global_disabled)
+        if not str(get_setting("teacher_model", "") or "").strip() and not re.search(r"\bteacher\b", str(message or ""), re.I):
+            disabled_tools.add("ask_teacher")
 
         # Light auto-escalation: the user is in chat mode and just expressed a
         # notes/calendar/email intent. Grant the relevant managers but withhold

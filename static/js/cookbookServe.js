@@ -7,7 +7,7 @@
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
-import { modelColor } from './chatRenderer.js?v=20261221notedraft1';
+import { modelColor } from './chatRenderer.js?v=20261231ajax1';
 import {
   bindMenuDismiss,
   dismissOrRemove,
@@ -15,9 +15,11 @@ import {
   unbindExpandedCardDismiss,
 } from './escMenuStack.js';
 import { openCookbookDependencies } from './cookbook-diagnosis.js';
-import { _hwfitCache } from './cookbook-hwfit.js';
+import { _hwfitCache, openServerSettings } from './cookbook-hwfit.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { normalizeCookbookModelDir } from './cookbookModelDirectories.js';
+import { isAjaxModel, ajaxServeDefault, ajaxLoraModules, ajaxRouterCmd, ajaxVllmMtp, isAjaxRouterTask, ROUTER_PORT } from './cookbookAjax.js';
+import { listeningPorts, nextFreePort } from './cookbookPorts.js';
 
 // Shared state/functions injected by init()
 let _envState;
@@ -67,7 +69,7 @@ const SERVE_STATE_KEY = 'cookbook-serve-state';
 const SERVE_FAVORITES_KEY = 'cookbook-serve-favorite-models';
 
 let _cachedAllModels = [];
-const _CACHED_MODELS_SCAN_KEY = 'cookbook_cached_models_scan_v3_ltx_video';
+const _CACHED_MODELS_SCAN_KEY = 'cookbook_cached_models_scan_v4_bundled_adapters';
 const _CACHED_MODELS_SCAN_TTL = 6 * 3600 * 1000;
 let _cachedModelsFetchId = 0;
 let _cachedModelsRequestController = null;
@@ -411,6 +413,9 @@ function _modelSizeGb(model, explicitGb = 0) {
     || 0
   );
   if (Number.isFinite(gb) && gb > 0) return gb;
+  // Scanned folders only carry a formatted size ("7.4 GB").
+  const text = String(model?.size || '').match(/^([\d.]+)\s*([MGT])B$/i);
+  if (text && Number(text[1]) > 0) return Number(text[1]) * { M: 1 / 1024, G: 1, T: 1024 }[text[2].toUpperCase()];
   if (_isMiniMaxM3Model(model)) return 240;
   return 0;
 }
@@ -701,6 +706,9 @@ function _estimateMlxContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, 
 
   const usableGb = Math.max(1, unifiedPoolGb - Math.max(4.0, unifiedPoolGb * 0.10));
   const freeForKv = usableGb - modelGb;
+  if (freeForKv > 0 && isAjaxModel(model?.repo_id)) {
+    return { ctx: modelMax, modelGb, reason: "MLX grows the context as needed, up to the model's limit" };
+  }
   const name = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`.toLowerCase();
   const totalParams = _parseParamsB(name) || Math.max(1, modelGb / 0.58);
   const activeMatch = name.match(/\ba(\d+(?:\.\d+)?)b\b/);
@@ -786,6 +794,7 @@ function _dependencyPkgForServeBackend(backend, modelName = '') {
   if (backend === 'mlx_image' && (nm.includes('mi-gan') || nm.includes('migan') || nm.includes('lama'))) return 'mlx_lama_swift';
   if (backend === 'mlx_image' && nm.includes('ddcolor')) return 'mlx_ddcolor_swift';
   if (backend === 'diffusers' && nm.includes('krea')) return 'krea_diffusers';
+  if (backend === 'mlx' && isAjaxModel(modelName)) return 'mlx_vlm';
   const packageByBackend = {
     vllm: 'vllm',
     sglang: 'sglang',
@@ -795,6 +804,119 @@ function _dependencyPkgForServeBackend(backend, modelName = '') {
     diffusers: 'diffusers',
   };
   return packageByBackend[backend];
+}
+
+/** Hardware of the machine Launch points at: the last scan when it was this machine, else ask it. */
+async function _serveTargetHardware() {
+  if (_hwfitCache?.system && String(_hwfitCache._scannedHost || '') === String(_envState.remoteHost || '')) return _hwfitCache.system;
+  const target = _selectedServeTarget(null);
+  const params = new URLSearchParams();
+  if (target.host) {
+    params.set('host', target.host);
+    const port = _getPort(target.host);
+    if (port) params.set('ssh_port', port);
+    if (target.platform) params.set('platform', target.platform);
+  }
+  try {
+    const res = await _fetchCookbookWithTimeout(`/api/hwfit/system?${params}`, { credentials: 'same-origin' }, 20000);
+    return res.ok ? await res.json() : null;
+  } catch { return null; }
+}
+
+/** Look the model's files up again: an update moves them to a new folder, so the saved list may point at files that are gone. */
+async function _refreshCachedRow(m) {
+  const sig = document.getElementById('hwfit-cached-list')?.dataset.cookbookScanSig;
+  if (!sig) return true;
+  try {
+    const res = await _fetchCookbookWithTimeout(`/api/model/cached${sig === 'local' ? '' : sig}`, { credentials: 'same-origin' }, 15000);
+    const data = res.ok ? await res.json() : null;
+    if (!Array.isArray(data?.models) || data.error) return true;
+    _writeCachedModelScan(sig, data);
+    const row = data.models.find(x => x.repo_id === m.repo_id);
+    if (row) Object.assign(m, row);
+    return !!row;
+  } catch { return true; }
+}
+
+/** The file a saved choice means, also when an update moved it to a new snapshot folder. */
+function _savedFileChoice(files, saved) {
+  const name = path => String(path || '').replace(/^[0-9a-f]{40}\//, '');
+  return files.find(x => x.rel_path === saved)?.rel_path || (saved && files.find(x => name(x.rel_path) === name(saved))?.rel_path) || saved;
+}
+
+/** Point a saved command or path at the snapshot folder this model is in now. */
+function _withCurrentSnapshot(text, m) {
+  const folder = `models--${String(m?.repo_id || '').replace(/\//g, '--')}/snapshots/`;
+  const current = String(m?.gguf_files?.[0]?.rel_path || '').match(/^[0-9a-f]{40}(?=\/)/)?.[0]
+    || JSON.stringify([m?.bundled_adapters, m?.router_dir]).split(folder)[1]?.match(/^[0-9a-f]{40}/)?.[0];
+  if (!current) return text;
+  return String(text || '').split(folder).map((part, i) => (i ? part.replace(/^[0-9a-f]{40}/, current) : part)).join(folder);
+}
+
+/** Small spinner with a text beside it, for a scan in progress. `stop()` removes it. */
+function _scanningLabel(text, size = 14) {
+  const wp = spinnerModule.createWhirlpool(size);
+  const element = document.createElement('div');
+  element.className = 'hwfit-scanning';
+  element.setAttribute('role', 'status');
+  element.style.cssText = 'display:flex;align-items:center;justify-content:flex-start;gap:8px;';
+  wp.element.style.margin = '0';
+  wp.element.style.flex = 'none';
+  const label = document.createElement('span');
+  label.textContent = text;
+  element.append(wp.element, label);
+  return { element, stop: () => { wp.destroy(); element.remove(); } };
+}
+
+/** Ports other programs already use on the selected machine, so the panel can suggest a free one. */
+async function _serveTargetBusyPorts() {
+  const target = _selectedServeTarget(null);
+  if (target.platform === 'windows') return [];
+  const list = 'ss -tln 2>/dev/null || netstat -an -p tcp 2>/dev/null';
+  const command = target.host
+    ? `ssh -o ConnectTimeout=4 -o StrictHostKeyChecking=no ${_sshPrefix(target.port)}${target.host} ${JSON.stringify(list)}` : list;
+  try {
+    const res = await _fetchCookbookWithTimeout('/api/shell/exec', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command }),
+    }, 8000);
+    return listeningPorts((await res.json()).stdout);
+  } catch { return []; }
+}
+
+/** The Ajax-Router repo on its own: something to start, but not a chat model. */
+const _isRouterOnly = (m) => !!(m?.is_adapter && m.router_dir);
+
+async function _startAjaxRouter(m, target) {
+  if (target.platform === 'windows') {
+    uiModule.showToast('The Ajax Router needs Linux or macOS. Pick another server for it.', 8000);
+    return;
+  }
+  const port = nextFreePort(await _serveTargetBusyPorts(), Number(ROUTER_PORT));
+  await _launchServeTask('Ajax Router', 'Ajax-Router', ajaxRouterCmd(m.router_dir, !!target.host, _shellQuote, port), {}, target.host,
+    { serverKey: target.serverKey, serverName: target.serverName });
+}
+
+/** Whether a router already answers for a model on `target`. */
+async function _checkAjaxRouter(target) {
+  const res = await _fetchCookbookWithTimeout('/api/cookbook/ajax-router/check', {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: target.host || null }),
+  }, 10000);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** Start the router next to a launched Ajax unless one is already running or starting. */
+async function _ensureAjaxRouter(m, target) {
+  const { _loadTasks } = await import('./cookbookRunning.js');
+  if (_loadTasks().some(t => isAjaxRouterTask(t) && ['running', 'queued'].includes(t.status))) return;
+  const router = await _checkAjaxRouter(target);
+  if (router.running) return;
+  if (router.configured) {
+    if (router.url) uiModule.showToast(`The Ajax Router set for this app (${router.url}) is not answering. Ajax runs without it until it is back.`, 9000);
+    return;
+  }
+  uiModule.showToast('Starting the Ajax Router too. Its first start downloads a 1.7 GB model.', 7000);
+  await _startAjaxRouter(m, target);
 }
 
 function _looksLikeAdapterModel(m) {
@@ -838,6 +960,18 @@ function _cachedAdapterSelectHtml(kind, currentRepo = '') {
   return `<label class="hwfit-cached-adapter-label ${cls}" style="grid-column:1 / -1;">Cached adapter <select class="hwfit-cached-adapter-select" data-adapter-kind="${esc(kind)}" style="height:30px;width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;font:inherit;font-size:11px;"><option value="">Choose cached adapter…</option>${opts}</select></label>`;
 }
 
+/** Set Ajax's MTP to what the installed vLLM handles, unless the user picked a value. */
+function _followVllmVersion(panel, version) {
+  const select = panel.querySelector('select[data-field="spec_tokens"]');
+  const picked = panel.querySelector('[data-field="spec_tokens_picked"]');
+  if (!select || !picked) return;
+  const best = ajaxVllmMtp(version);
+  for (const option of select.options) if (option.value !== '0') option.textContent = option.value === best ? `${option.value} (best)` : option.value;
+  if (picked.value || select.value === best) return;
+  select.value = best;
+  select.dispatchEvent(new CustomEvent('change', { bubbles: true, detail: 'auto' }));
+}
+
 async function _fetchServeRuntimePackage(panel, backend) {
   const repo = (panel.closest('.doclib-card, .memory-item')?.dataset?.repo) || '';
   const packageByBackend = {
@@ -855,8 +989,8 @@ async function _fetchServeRuntimePackage(panel, backend) {
   if (target.host) {
     params.set('host', target.host);
     if (target.port) params.set('ssh_port', target.port);
-    if (target.venv) params.set('venv', target.venv);
   }
+  if (target.venv) params.set('venv', target.venv);
   if (repo) params.set('model_hint', repo);
   const res = await _fetchCookbookWithTimeout('/api/cookbook/packages' + (params.toString() ? '?' + params.toString() : ''), { credentials: 'same-origin' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -951,7 +1085,7 @@ function _ggufFilesForModel(model) {
 
 function _runnableGgufFiles(model) {
   const files = _ggufFilesForModel(model);
-  const primary = files.filter(f => (f.role || 'model') === 'model');
+  const primary = files.filter(f => (f.role || 'model') === 'model' && !_isAdapterGguf(f));
   return primary.length ? primary : files;
 }
 
@@ -966,6 +1100,17 @@ function _projectorGgufFiles(model) {
   return _ggufFilesForModel(model)
     .filter(f => (f.role || '') === 'projector' || /(^|\/)mmproj[^/]*\.gguf$/i.test(f.rel_path || f.name || ''))
     .sort((a, b) => String(a.rel_path || a.name || '').localeCompare(String(b.rel_path || b.name || '')));
+}
+
+function _isAdapterGguf(file) {
+  return (file.role || '') === 'adapter'
+    || /(?:^|[-_.])(?:lora|adapter)(?:[-_.]|$)/i.test(String(file.rel_path || file.name || '').split('/').pop());
+}
+
+function _adapterGgufFiles(model) {
+  return _ggufFilesForModel(model)
+    .filter(_isAdapterGguf)
+    .sort((a, b) => String(a.rel_path || '').localeCompare(String(b.rel_path || '')));
 }
 
 function _ggufFileLabel(file) {
@@ -993,6 +1138,8 @@ function _ggufTaskDisplayPart(model, relPath) {
 }
 
 function _serveTaskDisplayName(shortName, model, fields) {
+  const chosen = String(fields?.launch_name || '').trim();
+  if (chosen) return chosen;
   const name = String(shortName || '').trim();
   const backend = String(fields?.backend || '').toLowerCase();
   if (backend !== 'llamacpp' && backend !== 'ollama') return name;
@@ -1122,6 +1269,26 @@ function _ggufSearchDirExpr(model, repo) {
   return `"$HOME/.cache/huggingface/hub/models--${repo.replace(/\//g, '--')}/snapshots"`;
 }
 
+/** Redraw the list but leave a card with an open launch panel, and what was typed in it, untouched. */
+function _replaceCardsAroundOpen(list, html) {
+  const open = list.querySelector('.doclib-card-expanded[data-repo]');
+  const fresh = document.createElement('div');
+  fresh.innerHTML = html;
+  const cards = [...fresh.children];
+  const place = open ? cards.findIndex(card => card.dataset.repo === open.dataset.repo) : -1;
+  if (place < 0) {
+    open?.querySelector('.hwfit-serve-panel')?._cleanupServePanel?.();
+    list.replaceChildren(...cards);
+    list.style.minHeight = '';
+    list.style.maxHeight = '';
+    return null;
+  }
+  for (const node of [...list.childNodes]) if (node !== open) node.remove();
+  open.before(...cards.slice(0, place));
+  open.after(...cards.slice(place + 1));
+  return open;
+}
+
 function _rerenderCachedModels() {
   const list = document.getElementById('hwfit-cached-list');
   const tagContainer = document.getElementById('serve-tags');
@@ -1149,7 +1316,7 @@ function _rerenderCachedModels() {
   let html = '';
   let visibleCount = 0;
   for (const m of allModels) {
-	    if (m.is_adapter && !m.is_diffusion && !m.is_video) continue;
+	    if (m.is_adapter && !m.is_diffusion && !m.is_video && !m.router_dir) continue;
     if (activeTag && m._tag !== activeTag) continue;
     if (searchVal && !(m.repo_id || '').toLowerCase().includes(searchVal)) continue;
     visibleCount++;
@@ -1196,7 +1363,7 @@ function _rerenderCachedModels() {
     html += `</div>`;
   }
   if (!visibleCount) html += '<div class="hwfit-loading">No matching models</div>';
-  list.innerHTML = html;
+  const openCard = _replaceCardsAroundOpen(list, html);
 
   // Wire tag chips
   if (tagContainer) {
@@ -1241,6 +1408,7 @@ function _rerenderCachedModels() {
 
   // Wire menu on each cached model
   list.querySelectorAll('.hwfit-cached-menu-btn').forEach(btn => {
+    if (openCard?.contains(btn)) return;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       // Toggle: if a dropdown for THIS button is already open, close it
@@ -1285,7 +1453,7 @@ function _rerenderCachedModels() {
       if (m && (m.status === 'downloading' || m.status === 'stalled' || m.has_incomplete)) {
         items.push({ label: 'Resume download', icon: _retryIco, action: 'retry' });
       }
-      if (m && m.status === 'ready') items.push({ label: 'Schedule…', icon: _schedIco, action: 'schedule' });
+      if (m && m.status === 'ready' && !_isRouterOnly(m)) items.push({ label: 'Schedule…', icon: _schedIco, action: 'schedule' });
       items.push({ label: 'Select', icon: _selectIco, action: 'select' });
       items.push({ label: 'Delete', icon: _deleteIco, action: 'delete', danger: true });
       for (const opt of items) {
@@ -1370,6 +1538,7 @@ function _rerenderCachedModels() {
 
   // Wire click on card to expand serve panel
   list.querySelectorAll('.memory-item[data-repo]').forEach(item => {
+    if (item === openCard) return;
     item.addEventListener('click', async (e) => {
       if (e.target.closest('a, .hwfit-cached-menu-btn, .memory-item-btn, .hwfit-serve-panel')) return;
       if (document.getElementById('hwfit-cache-select')?.classList.contains('active')) return;
@@ -1389,6 +1558,40 @@ function _rerenderCachedModels() {
           uiModule.showToast?.(`${(m.name || m.repo_id || 'Model').split('/').pop()} is not ready yet.`);
         }
         return;
+      }
+
+      if (_isRouterOnly(m)) {
+        if (await uiModule.styledConfirm('Start the Ajax Router? The first start also downloads its 1.7 GB model and the server software.', { confirmText: 'Start' })) {
+          await _startAjaxRouter(m, _selectedServeTarget(null));
+        }
+        return;
+      }
+
+      let _hwSystem = null;
+      let _busyPorts = [];
+      let _running = null;
+      let _routerRunning = false;
+      if (!item.classList.contains('doclib-card-expanded')) {
+        if (item.dataset.serveScanning) return;
+        item.dataset.serveScanning = '1';
+        const scanning = _scanningLabel(`Scanning ${_selectedServeTarget(null).serverName || 'this machine'}: model files, hardware and free ports…`);
+        scanning.element.style.cssText += 'padding:8px 10px;font-size:12px;opacity:0.8;flex-basis:100%;';
+        item.style.flexWrap = 'wrap';
+        item.appendChild(scanning.element);
+        let found = true;
+        try {
+          [_hwSystem, _busyPorts, _running, found, _routerRunning] = await Promise.all([_serveTargetHardware(), _serveTargetBusyPorts(), import('./cookbookRunning.js'), _refreshCachedRow(m),
+            m.router_dir && isAjaxModel(repo) ? _checkAjaxRouter(_selectedServeTarget(null)).then(r => !!r.running, () => false) : false]);
+        } finally {
+          scanning.stop();
+          item.style.flexWrap = '';
+          delete item.dataset.serveScanning;
+        }
+        if (!found) {
+          uiModule.showToast(`${repo.split('/').pop()} is no longer on this machine. Download it again to launch it.`, 8000);
+          _fetchCachedModels(true);
+          return;
+        }
       }
 
       // Toggle — close if already open
@@ -1461,6 +1664,9 @@ function _rerenderCachedModels() {
       if (!_allowedBackends.has(defaultBackend)) defaultBackend = _backendChoices[0]?.[0] || detectedBackend;
       const savedMatchesBackend = !_imageBackend && (_repoForcedBackend || (ss.backend || 'vllm') === detectedBackend);
       const sv = (k, def) => (ss[k] !== undefined && savedMatchesBackend) ? ss[k] : def;
+      // Ajax ships with tested settings; ignore values left over from another model.
+      const _isAjax = isAjaxModel(repo);
+      const svx = (k, def) => _isAjax ? svm(k, ajaxServeDefault(repo, defaultBackend, k, def)) : sv(k, def);
       const defaultTp = defaultBackend === 'llamacpp' ? '1' : sv('tp', _isMiniMaxMSeries ? '8' : '1');
       const detectedGpuIds = _allGpuIds(_getGpuToggleTotal?.());
       const defaultGpus = defaultBackend === 'llamacpp'
@@ -1469,18 +1675,18 @@ function _rerenderCachedModels() {
           ? ss.gpus
           : (_es.gpus || detectedGpuIds));
       const tpOpts = [1,2,4,8].map(n => `<option${defaultTp==String(n)?' selected':''}>${n}</option>`).join('');
-      const dtypeOpts = ['auto','float16','bfloat16'].map(d => `<option value="${d}"${sv('dtype','auto')===d?' selected':''}>${d}</option>`).join('');
+      const dtypeOpts = ['auto','float16','bfloat16'].map(d => `<option value="${d}"${svx('dtype','auto')===d?' selected':''}>${d}</option>`).join('');
       // KV cache default — most models are fine on auto, but a few
       // (e.g. DeepSeek-V3/V4/R1 MoE) need fp8 explicitly or the launch
       // OOMs. _detectModelOptimizations seeds opts.kvCacheDtype for
       // those families; honour it unless the user has a saved override.
       const _kvOptsCheck = _detectModelOptimizations(repo);
       const _kvAutoDefault = (_kvOptsCheck && _kvOptsCheck.kvCacheDtype) || (_isMiniMaxMSeries ? 'fp8' : 'auto');
-      const _kvSelected = sv('vllm_kv_cache_dtype', _kvAutoDefault);
+      const _kvSelected = svx('vllm_kv_cache_dtype', _kvAutoDefault);
       const vllmKvCacheOpts = ['auto','fp8'].map(d => `<option value="${d}"${_kvSelected===d?' selected':''}>${d}</option>`).join('');
       const _l = (name, tip) => `<span>${name}<span class="hwfit-hint" title="${tip}">?</span></span>`;
       const _ggufChoices = _runnableGgufFiles(m);
-      const _savedGguf = String(sv('gguf_file', '') || '');
+      const _savedGguf = _savedFileChoice(_ggufChoices, String(sv('gguf_file', '') || ''));
       const _preferredGgufInclude = String(sv('_preferredGgufInclude', '') || '').replace(/\*/g, '').toLowerCase();
       const _preferredGguf = _preferredGgufInclude
         ? (_ggufChoices.find(f => String(f.rel_path || '').toLowerCase().includes(_preferredGgufInclude))
@@ -1498,7 +1704,7 @@ function _rerenderCachedModels() {
       const _defaultServeModel = _isMiniMaxM3 ? _minimaxM3Snapshot : (m.is_local_dir && m.path ? `${m.path}/${repo}` : repo);
       const _savedModelPath = String(svm('model_path', _defaultServeModel) || '').trim();
       const _modelPathValue = _savedModelPath || _defaultServeModel;
-      const _defaultServedModelName = _isMiniMaxM3 ? repo : '';
+      const _defaultServedModelName = _isMiniMaxM3 ? repo : ajaxServeDefault(repo, defaultBackend, 'served_model_name', '');
       // Build save slots
       const _allPresets = _loadPresets();
       const _repoShort = repo.split('/').pop();
@@ -1567,19 +1773,22 @@ function _rerenderCachedModels() {
         // Default to GPU mode when hwfit detected a GPU backend on the
         // current target — CPU as a global default sent the user down a
         // 35GB-model-on-CPU rabbit hole (-ngl 0, no flash-attn, no GPU
-        // offload). Falls back to CPU only when hwfit detected no GPU
-        // (cpu_x86 / generic / unscanned) or the cache is stale.
-        const _hwBackend = String(_hwfitCache?.system?.backend || '').toLowerCase();
-        const _hwScanMatch = String(_hwfitCache?._scannedHost || '') === String(_envState.remoteHost || '');
-        const _llamaModeDefault = (_hwScanMatch && ['cuda', 'rocm', 'vulkan', 'metal', 'mps', 'apple'].includes(_hwBackend)) ? 'gpu' : 'cpu';
+        // offload). Falls back to CPU only when no GPU was detected
+        // (cpu_x86 / generic) or the machine could not be checked.
+        const _hwBackend = String(_hwSystem?.backend || '').toLowerCase();
+        const _llamaModeDefault = (['cuda', 'rocm', 'vulkan', 'metal', 'mps', 'apple'].includes(_hwBackend)) ? 'gpu' : 'cpu';
         const _savedUnified = !!sv('unified_mem', false);
-        const _llamaModeRaw = sv('llama_mode', _llamaModeDefault);
+        const _llamaModeRaw = _isAjax ? svm('llama_mode', _llamaModeDefault) : sv('llama_mode', _llamaModeDefault);
         const _llamaMode = _savedUnified && _llamaModeRaw !== 'cpu' ? 'unified' : _llamaModeRaw;
         panelHtml += `<label class="hwfit-backend-llamacpp">${_l('Inference','CPU = -ngl 0. GPU = -ngl 99. Unified = GPU offload plus GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 for unified-memory CUDA systems.')}<div class="mode-toggle mode-toggle-three${_llamaMode === 'gpu' ? ' mode-mid' : (_llamaMode === 'unified' ? ' mode-third' : '')}" data-llama-mode-toggle style="display:flex;width:100%;height:32px;position:relative;top:2px;"><button type="button" class="mode-toggle-btn${_llamaMode === 'cpu' ? ' active' : ''}" data-llama-mode="cpu" aria-pressed="${_llamaMode === 'cpu'}" style="flex:1;"><span style="position:relative;top:-7px;">CPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'gpu' ? ' active' : ''}" data-llama-mode="gpu" aria-pressed="${_llamaMode === 'gpu'}" style="flex:1;"><span style="position:relative;top:-7px;">GPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'unified' ? ' active' : ''}" data-llama-mode="unified" aria-pressed="${_llamaMode === 'unified'}" style="flex:1;"><span style="position:relative;top:-7px;">Unified</span></button></div><input type="hidden" class="hwfit-sf" data-field="llama_mode" value="${esc(_llamaMode)}" /><input type="hidden" class="hwfit-sf" data-field="unified_mem" value="${_llamaMode === 'unified' ? '1' : ''}" /></label>`;
       }
       panelHtml += `<label>${_l('venv / conda','Path to a Python venv, or a Conda env name/path when the selected server uses Conda.')}<input type="text" class="hwfit-sf hwfit-sf-wide" data-field="venv" value="${esc(sv('venv', _es.envPath || _srvVenv || ''))}" placeholder="~/venv or conda-env" /></label>`;
-      const defaultPort = defaultBackend === 'ollama' ? '11434' : _nextAvailablePort();
-      panelHtml += `<label>${_l('Port','HTTP port for the API server')}<input type="text" class="hwfit-sf" data-field="port" value="${esc(sv('port', defaultPort))}" /></label>`;
+      const defaultPort = defaultBackend === 'ollama' ? '11434' : _nextAvailablePort(_busyPorts);
+      const _savedPort = String(sv('port', defaultPort));
+      // Keep a saved port held by one of our own models: Launch then offers to replace it.
+      const _portTaken = defaultBackend !== 'ollama' && _busyPorts.includes(_savedPort)
+        && !_running._loadTasks().some(t => t.type === 'serve' && String(_running._taskPort(t)) === _savedPort && (t.status === 'running' || t.status === 'ready' || t._serveReady));
+      panelHtml += `<label>${_l('Port','HTTP port for the API server')}<input type="text" class="hwfit-sf" data-field="port" value="${esc(_portTaken ? defaultPort : _savedPort)}" /></label>`;
       const _activeGpus = (defaultGpus || '').split(',').map(s => s.trim()).filter(Boolean);
       const detectedGpuCount = Number(_getGpuToggleTotal?.() || 0);
       const _gpuMax = Math.max(detectedGpuCount || 8, ...(_activeGpus.map(Number).filter(n => !isNaN(n)).map(n => n + 1)));
@@ -1609,6 +1818,16 @@ function _rerenderCachedModels() {
       } else if (_defaultGguf) {
         panelHtml += `<input type="hidden" class="hwfit-sf" data-field="gguf_file" value="${esc(_defaultGguf)}" />`;
       }
+      const _loraChoices = _adapterGgufFiles(m);
+      if (_loraChoices.length) {
+        const _savedLora = _savedFileChoice(_loraChoices, svm('llama_lora', null));
+        const _loraSel = _savedLora === '' || _loraChoices.some(x => x.rel_path === _savedLora) ? _savedLora : (_isAjax ? _loraChoices[0].rel_path : '');
+        const _loraOpts = [['', 'None'], ..._loraChoices.map(x => [x.rel_path, _ggufFileLabel(x)])]
+          .map(([v, l]) => `<option value="${esc(v)}"${v === _loraSel ? ' selected' : ''}>${esc(l)}</option>`).join('');
+        panelHtml += `<div class="hwfit-serve-row hwfit-backend-llamacpp">`;
+        panelHtml += `<label class="hwfit-backend-llamacpp">${_l('Adapter','LoRA adapter GGUF found beside the model. Adds --lora.')}<select class="hwfit-sf hwfit-sf-wide" data-field="llama_lora">${_loraOpts}</select></label>`;
+        panelHtml += `</div>`;
+      }
       // Row 2: Core settings — the handful you actually touch every launch.
       // TP / Context / GPU / GPU Mem / Max Seqs / Dtype. Everything else
       // (Swap, KV Cache, Attention backend, Env vars, llama.cpp batch/ubatch)
@@ -1625,14 +1844,36 @@ function _rerenderCachedModels() {
       // lives in the Scan/Download toolbar — see cookbook.js .hwfit-ctx-control).
       const _knownCtxDefault = _knownModelContextMax({ ...m, repo_id: repo });
       const _ctxDefault = _knownCtxDefault ? String(_knownCtxDefault) : (m.context_length || m.context || '20000');
-      const _ctxSavedValue = sv('ctx', _ctxDefault);
+      const _ctxSavedValue = svx('ctx', _ctxDefault);
       const _ctxValue = _isMiniMaxMSeries && ['20000', '32768'].includes(String(_ctxSavedValue)) ? _ctxDefault : _ctxSavedValue;
-      panelHtml += `<label class="hwfit-context-label">${_l('Context','Max tokens per request. Calculate suggests a value from model limit + selected GPU VRAM; edit manually to override.')}<span class="hwfit-context-control"><input type="text" class="hwfit-sf" data-field="ctx" value="${esc(_ctxValue)}" /><button type="button" class="hwfit-context-calc-btn cookbook-btn" title="Calculate and use suggested context from scanned hardware">Auto</button></span><span class="hwfit-auto-ctx-note"></span></label>`;
-      panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang">${_l('Max Seqs','Maximum concurrent requests. Lower = less memory. Default 4 — prosumer GPUs often OOM on vLLM default 256 during CUDA graph capture.')}<input type="text" class="hwfit-sf" data-field="max_seqs" value="${esc(sv('max_seqs', '4'))}" placeholder="4" /></label>`;
+      panelHtml += `<label class="hwfit-context-label">${_l('Context','Max tokens per request. Set from the scanned hardware and the model limit; type a number to override, Auto to go back.')}<span class="hwfit-context-control"><input type="text" class="hwfit-sf" data-field="ctx" value="${esc(_ctxValue)}" /><button type="button" class="hwfit-context-calc-btn cookbook-btn" title="Calculate and use suggested context from scanned hardware">Auto</button></span><span class="hwfit-auto-ctx-note"></span></label>`;
+      if (_isAjax && m.router_dir && _serveTarget.platform !== 'windows') {
+        // Without an NVIDIA card or Apple silicon the router needs seconds per step; the built-in tool selection is better there.
+        const _routerFast = _routerRunning || ['cuda', 'metal', ''].includes(String(_hwSystem?.backend || '').toLowerCase());
+        const _routerOn = _routerFast && !!svm('ajax_router', true);
+        const _routerBtn = (on, text) => `<button type="button" class="mode-toggle-btn${on === _routerOn ? ' active' : ''}" data-router-on="${on ? '1' : ''}" aria-pressed="${on === _routerOn}" style="flex:1;"><span style="position:relative;top:-7px;">${text}</span></button>`;
+        panelHtml += `<label class="hwfit-router-label">${_l('Router','The small model that picks tools for Ajax. Launch starts it with Ajax unless it is already running. Its first start downloads a 1.7 GB model. Off by default where it would be too slow (no NVIDIA card or Apple silicon): Odysseus then picks the tools itself.')}<div class="mode-toggle${_routerOn ? ' mode-right' : ''}" data-router-toggle style="display:flex;width:100px;height:32px;position:relative;top:2px;">${_routerBtn(false, 'Off')}${_routerBtn(true, 'On')}</div><input type="checkbox" class="hwfit-sf" data-field="ajax_router" style="display:none;"${_routerOn ? ' checked' : ''} /></label>`;
+      }
+      if (_isAjax) {
+        const _mtpHelp = engine => _l('MTP', engine === 'vllm'
+          ? 'Tokens Ajax guesses ahead per step. Faster. On from vLLM 0.36; older versions can lose the prompt with it, so it stays Off there.'
+          : 'Tokens Ajax guesses ahead per step. Same answers, written faster. The default is the fastest setting we measured; Off disables it.');
+        for (const [engine, field] of [['vllm', 'spec_tokens'], ['llamacpp', 'llama_spec_tokens'], ['mlx', 'mlx_mtp_tokens']]) {
+          const best = ajaxServeDefault(repo, engine, field, '0');
+          const current = String(svm(field, best));
+          const values = [...new Set(['0', '1', '2', '3', '4', '5', current])];
+          panelHtml += `<label class="hwfit-backend-${engine} hwfit-mtp-label">${_mtpHelp(engine)}<select class="hwfit-sf" data-field="${field}">${values.map(v => `<option value="${esc(v)}"${v === current ? ' selected' : ''}>${v === '0' ? 'Off' : `${esc(v)}${v === best ? ' (best)' : ''}`}</option>`).join('')}</select></label>`;
+        }
+        panelHtml += '<input type="checkbox" class="hwfit-sf" data-field="speculative" checked style="display:none;" /><input type="checkbox" class="hwfit-sf" data-field="llama_speculative_mtp" checked style="display:none;" />'
+          + `<input type="hidden" class="hwfit-sf" data-field="spec_tokens_picked" value="${svm('spec_tokens_picked', '') ? '1' : ''}" />`
+          + `<input type="hidden" class="hwfit-sf" data-field="spec_method" value="${esc(ajaxServeDefault(repo, 'vllm', 'spec_method', 'mtp'))}" />`;
+      }
+      panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang">${_l('Max Seqs','Maximum concurrent requests. Lower = less memory. Default 4 — prosumer GPUs often OOM on vLLM default 256 during CUDA graph capture.')}<input type="text" class="hwfit-sf" data-field="max_seqs" value="${esc(svx('max_seqs', '4'))}" placeholder="4" /></label>`;
       // GPU "auto" field removed — the GPU button strip below already
       // writes data-field="gpus" (the canonical comma-separated device
       // list) and the command builders now read from that single source.
-      panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang">${_l('GPU Mem','Fraction of GPU memory (0.0–1.0). Lower if OOM')}<input type="text" class="hwfit-sf" data-field="gpu_mem" value="${esc(sv('gpu_mem', _isMiniMaxMSeries ? '0.95' : '0.90'))}" /></label>`;
+      panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang">${_l('GPU Mem','Fraction of GPU memory (0.0–1.0). Lower if OOM')}<input type="text" class="hwfit-sf" data-field="gpu_mem" value="${esc(svx('gpu_mem', _isMiniMaxMSeries ? '0.95' : '0.90'))}" /></label>`;
+      panelHtml += `<label class="hwfit-launch-name">${_l('Name','Name for this launch, shown in Cookbook and in the chat model list. Empty uses the model name.')}<input type="text" class="hwfit-sf" data-field="launch_name" value="${esc(svm('launch_name', ''))}" placeholder="${esc(shortName)}" maxlength="80" autocomplete="off" /></label>`;
       panelHtml += `</div>`;
       // ── Advanced (collapsed by default) ──
       // Everything below the fold is tuning users only touch occasionally:
@@ -1653,7 +1894,7 @@ function _rerenderCachedModels() {
       // system nvcc) → FlashAttention → xformers. Forcing FLASH_ATTN skips
       // the JIT entirely, fixing the `nvcc fatal: Unsupported gpu
       // architecture 'compute_89'` failure mode on Ada / Hopper hosts.
-      const _attnDefault = _isMiniMaxMSeries ? 'TRITON_ATTN' : '';
+      const _attnDefault = _isMiniMaxMSeries ? 'TRITON_ATTN' : ajaxServeDefault(repo, defaultBackend, 'vllm_attn_backend', '');
       const _attnSelected = _isMiniMaxMSeries
         ? (String(svm('vllm_attn_backend', '') || '').trim() || _attnDefault)
         : svm('vllm_attn_backend', _attnDefault);
@@ -1662,8 +1903,11 @@ function _rerenderCachedModels() {
       panelHtml += `<label class="hwfit-backend-vllm">${_l('Attention','vLLM VLLM_ATTENTION_BACKEND. auto = vLLM picks (often FLASHINFER, which JITs and can fail on old nvcc). FLASH_ATTN skips the JIT entirely.')}<select class="hwfit-sf" data-field="vllm_attn_backend" style="height:32px;">${vllmAttnBackendOpts}</select></label>`;
       panelHtml += `<label class="hwfit-backend-vllm">${_l('Block Size','vLLM --block-size. Controls KV-cache block granularity. Leave blank for runtime default; some sparse-attention or custom runtimes need a specific value.')}<input type="text" class="hwfit-sf" data-field="vllm_block_size" value="${esc(svm('vllm_block_size', _isMiniMaxM3 ? '128' : ''))}" placeholder="auto" /></label>`;
       panelHtml += `<label class="hwfit-backend-vllm">${_l('Swap','vLLM CPU swap space in GB. Blank/off omits the flag; enter a positive number only for older vLLM runtimes that support --swap-space.')}<input type="text" class="hwfit-sf" data-field="swap" value="${esc(sv('swap', ''))}" placeholder="off" /></label>`;
+      let _savedLoraModules = _withCurrentSnapshot(svx('vllm_lora_modules', _isAjax ? ajaxLoraModules(m) : ''), m);
+      // The adapter inside the Ajax folder may have been renamed since this was saved.
+      if (_isAjax && _savedLoraModules.includes(`models--${repo.replace(/\//g, '--')}/`)) _savedLoraModules = ajaxLoraModules(m) || _savedLoraModules;
       panelHtml += _cachedAdapterSelectHtml('vllm_lora_modules', repo);
-      panelHtml += `<label class="hwfit-backend-vllm" style="grid-column:1 / -1;">${_l('LoRA Modules','vLLM LoRA modules, one per line or comma-separated, using name=path. Adds --enable-lora --lora-modules.')}<input type="text" class="hwfit-sf" data-field="vllm_lora_modules" value="${esc(sv('vllm_lora_modules', ''))}" placeholder="style=/path/to/lora or style=org/repo" style="width:100%;" /></label>`;
+      panelHtml += `<label class="hwfit-backend-vllm" style="grid-column:1 / -1;">${_l('LoRA Modules','vLLM LoRA modules, one per line or comma-separated, using name=path. Adds --enable-lora --lora-modules.')}<input type="text" class="hwfit-sf" data-field="vllm_lora_modules" value="${esc(_savedLoraModules)}" placeholder="style=/path/to/lora or style=org/repo" style="width:100%;" /></label>`;
       {
         const _envPresetDefault = _isMiniMaxM3 ? 'minimax_m3_cuda' : '';
         const _envPresetVal = svm('vllm_env_preset', _envPresetDefault);
@@ -1680,7 +1924,7 @@ function _rerenderCachedModels() {
       // already exported so they expand correctly here.
       // CSS places this beside vLLM's Env Preset, but lets it span the full
       // row for SGLang where that preset field is hidden.
-      panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang hwfit-extra-env-label">${_l('Env','Extra KEY=VALUE env-var pairs prepended to the launch (space-separated). The Env Preset above covers the usual MiniMax M3 values; use this for additional overrides.')}<input type="text" class="hwfit-sf" data-field="extra_env" value="${esc(svm('extra_env', sv('extra_env','')))}" placeholder="NCCL_P2P_DISABLE=1" style="width:100%;" /></label>`;
+      panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang hwfit-extra-env-label">${_l('Env','Extra KEY=VALUE env-var pairs prepended to the launch (space-separated). The Env Preset above covers the usual MiniMax M3 values; use this for additional overrides.')}<input type="text" class="hwfit-sf" data-field="extra_env" value="${esc(svm('extra_env', svx('extra_env','')))}" placeholder="NCCL_P2P_DISABLE=1" style="width:100%;" /></label>`;
       panelHtml += `</div>`;
       // Row 2b: Diffusers settings
       const diffDefaultNegative = 'low quality, blurry, out of focus, deformed, distorted, disfigured, unfinished, smudged, watermark, artifacts';
@@ -1727,7 +1971,7 @@ function _rerenderCachedModels() {
       const _rp_name = _rp_flag ? _rp_flag.split(' ')[1] : '';
       panelHtml += `<div class="hwfit-serve-checks hwfit-backend-vllm hwfit-backend-sglang">`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="trust_remote"${sv('trust_remote',_isMiniMaxMSeries)?' checked':''} /> Trust Remote Code${_h('SGLang/vLLM: allow model code from HuggingFace via --trust-remote-code')}</label>`;
-      panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-backend-sglang"><input type="checkbox" class="hwfit-sf" data-field="auto_tool"${sv('auto_tool',_nativeToolDefault)?' checked':''} /> Auto Tool Choice${_h('SGLang/vLLM: enable native tool calling and auto-pick the detected tool-call parser')}</label>`;
+      panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-backend-sglang"><input type="checkbox" class="hwfit-sf" data-field="auto_tool"${svx('auto_tool',_nativeToolDefault)?' checked':''} /> Auto Tool Choice${_h('SGLang/vLLM: enable native tool calling and auto-pick the detected tool-call parser')}</label>`;
       // Always-render the Reasoning Parser, Expert Parallel, and MoE Env
       // checkboxes — the model-family detection above is a hint, not a
       // hard gate. User asked to keep these visible regardless so that
@@ -1735,7 +1979,7 @@ function _rerenderCachedModels() {
       // them without dropping back to the raw command box.
       panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-backend-sglang"><input type="checkbox" class="hwfit-sf" data-field="reasoning_parser" data-parser="${esc(_rp_name || '')}"${sv('reasoning_parser',_reasoningDefault)?' checked':''} /> Reasoning Parser${_rp_name ? ` <span class="hwfit-parser-tag">${esc(_rp_name)}</span>` : ''}${_h('SGLang/vLLM: splits thinking tokens into a reasoning channel using the detected parser.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="enforce_eager"${sv('enforce_eager',false)?' checked':''} /> Disable CUDA Graphs${_h('vLLM: --enforce-eager. SGLang: --disable-cuda-graph. Slower, but useful for graph-capture crashes.')}</label>`;
-      panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="prefix_cache"${sv('prefix_cache',false)?' checked':''} /> Prefix / Radix Cache${_h('vLLM: prefix caching. SGLang: RadixAttention prefix cache; when off Odysseus adds --disable-radix-cache.')}</label>`;
+      panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="prefix_cache"${svx('prefix_cache',false)?' checked':''} /> Prefix / Radix Cache${_h('vLLM: prefix caching. SGLang: RadixAttention prefix cache; when off Odysseus adds --disable-radix-cache.')}</label>`;
       // Inline the previously-second vLLM checks row so Expert Parallel /
       // Speculative / MoE Env sit next to Prefix Caching with no gap. All
       // three are vLLM-only — class-gated so they hide on SGLang. Always
@@ -1746,15 +1990,15 @@ function _rerenderCachedModels() {
       panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm"><input type="checkbox" class="hwfit-sf" data-field="disable_custom_all_reduce"${sv('disable_custom_all_reduce',_isMiniMaxM3)?' checked':''} /> Disable Custom All Reduce${_h('vLLM --disable-custom-all-reduce. Useful for some 8-GPU/nightly configurations.')}</label>`;
       {
         const _specDef = _opts2_row3.spec || { method: 'mtp', tokens: 3 };
-        const _specMethod = String(sv('spec_method', _specDef.method) ?? _specDef.method);
-        const _specTokens = String(sv('spec_tokens', String(_specDef.tokens)) ?? _specDef.tokens);
+        const _specMethod = String(svx('spec_method', _specDef.method) ?? _specDef.method);
+        const _specTokens = String(svx('spec_tokens', String(_specDef.tokens)) ?? _specDef.tokens);
         const _specMethods = ['mtp', 'qwen3_next_mtp', 'eagle', 'medusa', 'ngram'];
         if (!_specMethods.includes(_specMethod)) _specMethods.unshift(_specMethod);
         const _specOpts = _specMethods.map(m => {
           const safeMethod = String(m ?? '');
           return `<option value="${esc(safeMethod)}"${safeMethod === _specMethod ? ' selected' : ''}>${esc(safeMethod)}</option>`;
         }).join('');
-        panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="speculative" /> Speculative <select class="hwfit-sf hwfit-spec-method" data-field="spec_method" title="vLLM --speculative-config method">${_specOpts}</select><input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="spec_tokens" value="${esc(_specTokens)}" min="1" max="10" title="num_speculative_tokens" style="width:44px;" /><span class="hwfit-help-chip hwfit-help-chip-inline" title="MTP / speculative decoding is supported on a few model families only — turn it on when the model card explicitly recommends it. On supported models it can boost inference throughput up to ~3×; on unsupported models it will either be ignored or fail to launch." style="margin-left:6px;">?</span></label>`;
+        if (!_isAjax) panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="speculative"${_isAjax && svx('speculative',false)?' checked':''} /> Speculative <select class="hwfit-sf hwfit-spec-method" data-field="spec_method" title="vLLM --speculative-config method">${_specOpts}</select><input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="spec_tokens" value="${esc(_specTokens)}" min="1" max="10" title="num_speculative_tokens" style="width:44px;" /><span class="hwfit-help-chip hwfit-help-chip-inline" title="MTP / speculative decoding is supported on a few model families only — turn it on when the model card explicitly recommends it. On supported models it can boost inference throughput up to ~3×; on unsupported models it will either be ignored or fail to launch." style="margin-left:6px;">?</span></label>`;
       }
       // Always-render MoE Env Vars — the env vars dict is empty for
       // most dense models (toggle is a no-op then), but for MoE families
@@ -1810,10 +2054,10 @@ function _rerenderCachedModels() {
       panelHtml += `<div class="hwfit-serve-checks hwfit-backend-llamacpp hwfit-llama-checks-row">`;
       panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="flash_attn"${sv('flash_attn',false)?' checked':''} /> Flash Attn${_h('--flash-attn on: faster attention + needed for quantized KV cache. Auto by default.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="llama_cpu_overflow"${sv('llama_cpu_overflow',false)?' checked':''} /> Allow CPU overflow${_h('OFF (default): cookbook blocks launches that would overflow GPU VRAM. ON: layers/KV cache that do not fit get pushed to CPU (slow).')}</label>`;
-      panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="vision"${sv('vision',false)?' checked':''} /> Vision${_h('Serve with the vision encoder so the model can read images. Auto-finds an mmproj-*.gguf next to the model. Adds ~1 GB VRAM.')}</label>`;
+      panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="vision"${svx('vision',false)?' checked':''} /> Vision${_h('Serve with the vision encoder so the model can read images. Auto-finds an mmproj-*.gguf next to the model. Adds ~1 GB VRAM.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="llama_no_mmap"${sv('llama_no_mmap',false)?' checked':''} /> No mmap${_h('Adds --no-mmap. Useful for some high-context/local-storage setups.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="llama_no_warmup"${sv('llama_no_warmup',false)?' checked':''} /> Skip warmup${_h('Adds --no-warmup. Reduces startup memory spikes; llama.cpp defaults to warming up.')}</label>`;
-      panelHtml += `<label class="hwfit-sf-cb hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="llama_speculative_mtp"${sv('llama_speculative_mtp',false)?' checked':''} /> MTP Spec${_h('llama.cpp native MTP speculative decoding: --spec-type draft-mtp. Requires a GGUF with MTP heads.')} <input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="llama_spec_tokens" value="${esc(String(sv('llama_spec_tokens', '3') ?? '3'))}" min="1" max="10" title="--spec-draft-n-max" /></label>`;
+      if (!_isAjax) panelHtml += `<label class="hwfit-sf-cb hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="llama_speculative_mtp"${svx('llama_speculative_mtp',false)?' checked':''} /> MTP Spec${_h('llama.cpp native MTP speculative decoding: --spec-type draft-mtp. Requires a GGUF with MTP heads.')} <input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="llama_spec_tokens" value="${esc(String(svx('llama_spec_tokens', '3') ?? '3'))}" min="1" max="10" title="--spec-draft-n-max" /></label>`;
       panelHtml += `</div>`;
       // Row 3b: Checkboxes (diffusers)
       panelHtml += `<div class="hwfit-serve-checks hwfit-backend-diffusers hwfit-backend-mlx_image hwfit-diff-checks-row">`;
@@ -1832,7 +2076,7 @@ function _rerenderCachedModels() {
       // Extra args sits below the vLLM checks (Reasoning Parser + Spec)
       // so it reads as "after the advanced toggles, any other flags".
       panelHtml += `<div class="hwfit-serve-extra">`;
-      panelHtml += `<label>Extra args<input type="text" class="hwfit-sf" data-field="extra" value="${esc(sv('extra', ''))}" placeholder="--flag value" /></label>`;
+      panelHtml += `<label>Extra args<input type="text" class="hwfit-sf" data-field="extra" value="${esc(svx('extra', ''))}" placeholder="--flag value" /></label>`;
       panelHtml += `</div>`;
       // ── End Advanced fold ──
       panelHtml += `</details>`;
@@ -1940,7 +2184,10 @@ function _rerenderCachedModels() {
           // that the backend serve-command validator must reject as unsafe.
           const selectedProjector = _projectorGgufFiles(m)[0];
           f._mmproj_path = selectedProjector ? _selectedGgufExpr(m, repo, selectedProjector.rel_path) : '';
+          const selectedLora = _adapterGgufFiles(m).find(file => file.rel_path === f.llama_lora);
+          f._lora_path = selectedLora ? _selectedGgufExpr(m, repo, selectedLora.rel_path) : '';
         }
+        f._adapter_dir = isAjaxModel(repo) ? (m.bundled_adapters || [])[0] || '' : '';
         if (f.reasoning_parser) {
           const _rpEl2 = panel.querySelector('[data-field="reasoning_parser"]');
           f._reasoning_parser_value = _rpEl2?.dataset?.parser || '';
@@ -1954,6 +2201,8 @@ function _rerenderCachedModels() {
           f.extra_env = envParts.join(' ');
         }
         let cmd = _buildServeCmd(f, serveModel, backend);
+        // The repo name alone would be looked up, and downloaded again, in the default cache.
+        if (m.hub_dir && serveModel === repo && !['llamacpp', 'ollama'].includes(backend) && f.platform !== 'windows') cmd = `HF_HUB_CACHE=${_shellQuote(m.hub_dir)} ${cmd}`;
         if (f.extra && f.extra.trim()) cmd += ' ' + f.extra.trim();
         const missingVisionProjector = backend === 'llamacpp' && !!f.vision && !f._mmproj_path;
         panel._visionMissingProjector = missingVisionProjector;
@@ -1980,7 +2229,8 @@ function _rerenderCachedModels() {
       const _ctxEl0 = panel.querySelector('[data-field="ctx"]');
       const _ctxAutoNote = panel.querySelector('.hwfit-auto-ctx-note');
       const _ctxCalcBtn = panel.querySelector('.hwfit-context-calc-btn');
-      if (_ctxEl0) _ctxEl0.dataset.autoCtx = '0';
+      // Follow the hardware until someone types a context for this model.
+      if (_ctxEl0) _ctxEl0.dataset.autoCtx = svm('ctx_auto', !(_modelSs && _hasOwn(_modelSs, 'ctx'))) ? '1' : '0';
       panel._contextProfileData = panel._contextProfileData || null;
       function _collectServeFields() {
         const f = {};
@@ -1990,7 +2240,7 @@ function _rerenderCachedModels() {
         });
         return f;
       }
-      function _updateRecommendedCtx(apply = true) {
+      function _updateRecommendedCtx(apply = true, allowFallback = false) {
         if (!_ctxEl0) return;
         const f = _collectServeFields();
         const backend = f.backend || 'vllm';
@@ -2028,7 +2278,8 @@ function _rerenderCachedModels() {
             ? `MLX-LM server does not expose a context-length flag; Cookbook maps this estimate to MLX --max-tokens using scanned unified memory and model size.`
             : `Estimated from model size, selected GPU VRAM, GPU utilization, TP, and KV dtype.`;
         }
-        if (apply && _ctxEl0.dataset.autoCtx === '1') {
+        const measured = !fit.needsHardwareScan && !fit.needsModelSize;
+        if (apply && _ctxEl0.dataset.autoCtx === '1' && (allowFallback || (measured && !_cmdManuallyEdited))) {
           const next = String(fit.ctx);
           if (_ctxEl0.value !== next) {
             _ctxEl0.value = next;
@@ -2083,8 +2334,11 @@ function _rerenderCachedModels() {
         _ctxEl0.addEventListener('blur', () => _clampCtx(false));
         if (_ctxCalcBtn) {
           let _ctxAutoTouchHandled = false;
-          const _runContextAuto = async () => {
+          const _runContextAuto = async (clicked = true) => {
             if (_ctxCalcBtn.disabled) return;
+            if (_ctxAutoNote) _ctxAutoNote.textContent = 'Scanning memory for the context size…';
+            _ctxEl0.style.opacity = '0.5';
+            let scanned = true;
             const oldHtml = _ctxCalcBtn.innerHTML;
             let calcWp = null;
             _ctxCalcBtn.disabled = true;
@@ -2099,6 +2353,7 @@ function _rerenderCachedModels() {
             try {
               await _loadContextProfile();
             } catch (err) {
+              scanned = false;
               if (_ctxAutoNote) {
                 _ctxAutoNote.textContent = 'context scan failed';
                 _ctxAutoNote.title = err?.message || 'context scan failed';
@@ -2107,12 +2362,13 @@ function _rerenderCachedModels() {
               if (calcWp) calcWp.destroy();
               _ctxCalcBtn.disabled = false;
               _ctxCalcBtn.innerHTML = oldHtml;
+              _ctxEl0.style.opacity = '';
             }
-            _ctxEl0.dataset.autoCtx = '1';
-            _updateRecommendedCtx(true);
-            _ctxEl0.dataset.autoCtx = '0';
+            if (clicked) _ctxEl0.dataset.autoCtx = '1';
+            if (clicked || scanned) _updateRecommendedCtx(true, clicked);
             _clampCtx(false);
           };
+          panel._scanContext = () => _runContextAuto(false);
           _ctxCalcBtn.addEventListener('pointerup', (ev) => {
             if (ev.pointerType !== 'touch') return;
             ev.preventDefault();
@@ -2139,8 +2395,9 @@ function _rerenderCachedModels() {
       // the rest of the serve panel was off — but this clamp is essential.
       (async () => {
         try {
+          if (panel._scanContext && _ctxEl0.dataset.autoCtx === '1') { await (panel._contextScan = panel._scanContext()); return; }
           const { ctxMax, weightsGb } = await _loadContextProfile();
-          if (ctxMax > 0 || weightsGb > 0) _updateRecommendedCtx(false);
+          if (ctxMax > 0 || weightsGb > 0) _updateRecommendedCtx(true);
         } catch { /* clamp falls back to the static default */ }
       })();
 
@@ -2331,7 +2588,7 @@ function _rerenderCachedModels() {
         if (titleChip) titleChip.remove();
         const backend = panel.querySelector('[data-field="backend"]')?.value || 'vllm';
         const noteText = note.querySelector('.hwfit-serve-runtime-text');
-        const _writeNote = (s) => { if (noteText) noteText.textContent = s; else note.textContent = s; };
+        const _writeNote = (s) => { panel._runtimeScanning?.stop(); panel._runtimeScanning = null; if (noteText) noteText.textContent = s; else note.textContent = s; };
         if (!['vllm', 'sglang', 'llamacpp', 'mlx', 'mlx_image', 'diffusers'].includes(backend)) {
           note.style.display = 'none';
           _writeNote('');
@@ -2353,17 +2610,23 @@ function _rerenderCachedModels() {
         const seq = (panel._runtimeReadinessSeq || 0) + 1;
         panel._runtimeReadinessSeq = seq;
         note.style.display = '';
-        _writeNote('Checking runtime on selected server…');
+        _writeNote('');
+        const engineName = { vllm: 'vLLM', sglang: 'SGLang', llamacpp: 'llama.cpp', mlx: 'MLX', mlx_image: 'MLX', diffusers: 'Diffusers' }[backend];
+        panel._runtimeScanning = _scanningLabel(`Checking ${engineName} on ${_selectedServeTarget(panel).serverName || 'this machine'}…`, 12);
+        (noteText || note).appendChild(panel._runtimeScanning.element);
         note.style.borderColor = '';
         note.style.color = 'var(--fg-muted)';
         try {
           const { pkg, target } = await _fetchServeRuntimePackage(panel, backend);
           if (panel._runtimeReadinessSeq !== seq) return;
           _writeNote(_runtimeNoteText(backend, pkg, target));
+          if (_isAjax && backend === 'vllm') _followVllmVersion(panel, pkg?.installed_version);
           if (pkg?.installed === null || pkg?.probe_error) {
             note.style.color = 'var(--fg-muted)';
             note.style.borderColor = 'color-mix(in srgb, var(--fg) 16%, transparent)';
             note.style.background = 'color-mix(in srgb, var(--fg) 4%, transparent)';
+          } else if (!pkg?.installed && _isAjax && backend === 'mlx') {
+            _writeNote('MLX is installed for you on the first launch, which takes a few minutes longer.');
           } else if (!pkg?.installed) {
             note.style.color = 'var(--red)';
             note.style.borderColor = 'color-mix(in srgb, var(--red) 40%, transparent)';
@@ -2397,6 +2660,10 @@ function _rerenderCachedModels() {
           note.style.color = 'var(--fg-muted)';
         }
       }
+      const mtpPicked = panel.querySelector('[data-field="spec_tokens_picked"]');
+      if (mtpPicked) panel.addEventListener('change', e => {
+        if (e.target?.dataset?.field === 'spec_tokens' && e.detail !== 'auto') mtpPicked.value = '1';
+      }, true);
       updateRuntimeReadinessNote();
       const runtimeServerSelect = document.getElementById('hwfit-server-select') || document.getElementById('hwfit-dl-server');
       if (runtimeServerSelect) {
@@ -2427,7 +2694,7 @@ function _rerenderCachedModels() {
           });
         } else {
           const fields = {
-            backend: cmd.includes('llama_cpp') || cmd.includes('llama-server') ? 'llamacpp' : cmd.includes('mlx_image_server') ? 'mlx_image' : cmd.includes('mlx_lm.server') ? 'mlx' : cmd.includes('diffusion_server') ? 'diffusers' : cmd.includes('sglang') ? 'sglang' : cmd.includes('ollama') ? 'ollama' : 'vllm',
+            backend: cmd.includes('llama_cpp') || cmd.includes('llama-server') ? 'llamacpp' : cmd.includes('mlx_image_server') ? 'mlx_image' : /mlx_lm\.server|mlx_vlm_server/.test(cmd) ? 'mlx' : cmd.includes('diffusion_server') ? 'diffusers' : cmd.includes('sglang') ? 'sglang' : cmd.includes('ollama') ? 'ollama' : 'vllm',
             port: _ex(/--port\s+(\d+)/) || '8000',
             tp: _ex(/--tensor-parallel-size\s+(\d+)/) || '1',
             ctx: _ex(/--max-model-len\s+(\d+)/) || _ex(/--context-length\s+(\d+)/) || _ex(/--max-tokens\s+(\d+)/) || _ex(/--n_ctx\s+(\d+)/) || _ex(/-c\s+(\d+)/) || '8192',
@@ -2472,6 +2739,7 @@ function _rerenderCachedModels() {
           if (_specMatch) {
             fields.spec_method = _specMatch[1];
             fields.spec_tokens = _specMatch[2];
+            fields.spec_tokens_picked = '1';
           }
           panel.querySelectorAll('.hwfit-sf').forEach(el => {
             const f = el.dataset.field;
@@ -2746,7 +3014,7 @@ function _rerenderCachedModels() {
             }
           }
           updateCmd();
-          try { _updateRecommendedCtx(false); } catch {}
+          try { _updateRecommendedCtx(true); } catch {}
         });
       });
 
@@ -3206,8 +3474,8 @@ function _rerenderCachedModels() {
             updateRuntimeReadinessNote();
           }
           updateCmd();
-          if (['backend', 'tp', 'gpu_mem', 'vllm_kv_cache_dtype', 'gpus'].includes(e.target.dataset.field)) {
-            try { _updateRecommendedCtx(false); } catch {}
+          if (['backend', 'tp', 'gpu_mem', 'vllm_kv_cache_dtype', 'gpus', 'gguf_file'].includes(e.target.dataset.field)) {
+            try { _updateRecommendedCtx(true); } catch {}
           }
         });
       });
@@ -3241,6 +3509,19 @@ function _rerenderCachedModels() {
       // pill matches Agent/Chat), updates the hidden data-field input,
       // and fires a change event so the existing field-change handler
       // rebuilds the serve cmd (sets -ngl 99 vs -ngl 0 and unified env).
+      panel.querySelector('[data-router-toggle]')?.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        const btn = ev.target.closest('[data-router-on]');
+        if (!btn) return;
+        const on = !!btn.dataset.routerOn;
+        const group = ev.currentTarget;
+        group.classList.toggle('mode-right', on);
+        group.querySelectorAll('[data-router-on]').forEach(b => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
+        panel.querySelector('[data-field="ajax_router"]').checked = on;
+      });
       panel.querySelectorAll('[data-llama-mode-toggle]').forEach(group => {
         group.querySelectorAll('.mode-toggle-btn').forEach(btn => {
           btn.addEventListener('click', (e) => {
@@ -3314,7 +3595,7 @@ function _rerenderCachedModels() {
       // Track manual edits
       let _cmdManuallyEdited = false;
       const _cmdTextarea = panel.querySelector('.hwfit-serve-cmd');
-      const _savedManualCmd = String(svm('_manual_cmd', '') || '').trim();
+      const _savedManualCmd = _withCurrentSnapshot(svm('_manual_cmd', ''), m).trim();
       if (_cmdTextarea && _savedManualCmd) {
         panel._cmd = _savedManualCmd;
         _cmdTextarea.value = _formatServeCmdPreview(_savedManualCmd);
@@ -3416,6 +3697,8 @@ function _rerenderCachedModels() {
         // stale preset or typo (e.g. 16000000) overflows and, with a quantized
         // KV cache, can crash the GPU. Skip only if the user hand-edited the raw
         // command (then we respect their literal text).
+        // Launched before the scan was done: wait for the context it finds.
+        if (!_cmdManuallyEdited) await panel._contextScan;
         if (!_cmdManuallyEdited) _clampCtx(true);
         if (!_cmdManuallyEdited) updateCmd();
         // Pasted commands often carry hidden newlines / CRs / tabs from copies
@@ -3432,10 +3715,16 @@ function _rerenderCachedModels() {
           else serveState[el.dataset.field] = el.value;
         });
         serveState.backend = serveState.backend || (_detectBackend(m).backend) || 'vllm';
+        serveState.ctx_auto = _ctxEl0?.dataset.autoCtx === '1';
         const launchTarget = _selectedServeTarget(panel);
         if (serveState.backend === 'llamacpp' && serveState.vision && !/(?:^|\s)(?:--mmproj|--clip_model_path)\b/.test(launchCmd)) {
           _restoreLaunchBtn();
           uiModule.showToast('Vision is checked, but no mmproj projector is in the launch command. Refresh cached models after downloading mmproj, or add --mmproj manually.', 8000);
+          return;
+        }
+        if (['llamacpp', 'vllm', 'mlx'].includes(serveState.backend) && isAjaxModel(repo) && !/(?:^|\s)--(?:lora(?:_path|-modules)?|adapter-path)\s/.test(launchCmd)) {
+          _restoreLaunchBtn();
+          uiModule.showToast('Ajax only works fully with its adapter, and none is selected. Download the whole Ajax folder again, refresh cached models, then relaunch.', 9000);
           return;
         }
         if ((serveState.backend === 'diffusers' || serveState.backend === 'mlx_image') && _remoteWindowsDiffusersUnsupported(launchTarget)) {
@@ -3700,7 +3989,7 @@ function _rerenderCachedModels() {
           const _port = _portMatch ? _portMatch[1] : '';
           if (_port) {
             const _portHost = (launchTarget.host || '').trim();
-            const _checkInner = `ss -tlnp 2>/dev/null | awk '$4 ~ /:${_port}$/ {print; exit}' || netstat -tlnp 2>/dev/null | awk '$4 ~ /:${_port}$/ {print; exit}'`;
+            const _checkInner = `ss -tlnp 2>/dev/null | grep ':${_port} ' || lsof -nP -iTCP:${_port} -sTCP:LISTEN 2>/dev/null | grep LISTEN`;
             const _cmd = _portHost
               ? `ssh -o ConnectTimeout=4 -o StrictHostKeyChecking=no ${_sshPrefix(launchTarget.port)}${_portHost} ${JSON.stringify(_checkInner)}`
               : _checkInner;
@@ -3811,6 +4100,10 @@ function _rerenderCachedModels() {
             // in the Serve panel pre-filled with these settings (Edit button).
             const taskDisplayName = _serveTaskDisplayName(shortName, m, serveState);
             await _launchServeTask(taskDisplayName, repo, launchCmd, serveState, serveHost, { serverKey: serveServerKey, serverName: serveServerName, launchAnyway });
+            if (serveState.ajax_router) {
+              try { await _ensureAjaxRouter(m, launchTarget); }
+              catch (err) { uiModule.showToast(`Ajax was launched, but its router could not be started: ${err.message}`, 9000); }
+            }
           });
         } finally {
           _envState.env = origEnv;
@@ -4027,7 +4320,7 @@ async function _promptResumeIncompleteModel(m, itemEl = null) {
 }
 
 function _retryCachedModel(repo, m) {
-  const payload = { repo_id: repo };
+  const payload = { repo_id: repo, disable_xet: true };
   if (_envState.hfToken) payload.hf_token = _envState.hfToken;
   const _target = _serverFromCacheSelection();
   const srv = _target.server || {};
@@ -4101,7 +4394,7 @@ export async function openServePanelForRepo(repo, fields) {
   // exact repo OR by the short (last-segment) name, else the card is never found.
   const _short = repo.split('/').pop();
   const _esc = (v) => (window.CSS && CSS.escape) ? CSS.escape(v) : v;
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 150; i++) {
     let card = document.querySelector(`.memory-item[data-repo="${_esc(repo)}"]`);
     if (!card && _short && _short !== repo) {
       card = document.querySelector(`.memory-item[data-repo="${_esc(_short)}"]`)
@@ -4124,9 +4417,11 @@ export async function openServePanelForRepo(repo, fields) {
       try { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
       return true;
     }
+    // The list can come from a saved scan older than this download: look again.
+    if (i === 10) _fetchCachedModels(true);
     await new Promise(r => setTimeout(r, 100));
   }
-  uiModule.showToast('Model not found in cache — switch to the Serve tab manually');
+  uiModule.showToast(`${_short} was not found on the selected server. Check the server at the top of Launch, or download it there first.`, 8000);
   return false;
 }
 
@@ -4255,8 +4550,8 @@ async function _fetchCachedModelsImpl(fresh = false, opts = {}) {
   _dlWrap.appendChild(_dlLabel);
   let scanSig = '';
   let preserveRows = false;
+  let host = _envState.remoteHost || '';
   try {
-    let host = _envState.remoteHost || '';
     let selectedServer = null;
     const _serverByCacheValue = (val) => {
       if (val === 'local') return null;
@@ -4379,13 +4674,15 @@ async function _fetchCachedModelsImpl(fresh = false, opts = {}) {
     if (fetchId !== _cachedModelsFetchId) return;
     if (preserveRows) {
       list.querySelector('.cookbook-cached-scan-error')?.remove();
-      list.insertAdjacentHTML('beforeend', `<div class="cookbook-cached-scan-error" style="display:flex;align-items:center;justify-content:center;gap:8px;padding:7px 0;color:var(--color-warning,#f0ad4e);font-size:11px;"><span>Refresh failed: ${esc(e.message)}</span><button type="button" class="hwfit-gpu-btn cookbook-cached-scan-retry" style="height:24px;padding:2px 8px;">Retry</button></div>`);
+      list.insertAdjacentHTML('beforeend', `<div class="cookbook-cached-scan-error" style="display:flex;align-items:center;justify-content:center;gap:8px;padding:7px 0;color:var(--color-warning,#f0ad4e);font-size:11px;"><span>Refresh failed: ${esc(e.message)}</span><button type="button" class="hwfit-gpu-btn cookbook-cached-scan-retry" style="height:24px;padding:2px 8px;">Retry</button><button type="button" class="hwfit-gpu-btn cookbook-scan-settings" style="height:24px;padding:2px 8px;">Server settings</button></div>`);
+      list.querySelector('.cookbook-scan-settings')?.addEventListener('click', () => openServerSettings(host));
       list.querySelector('.cookbook-cached-scan-retry')?.addEventListener('click', () => {
         _fetchCachedModels(true);
       });
       return;
     }
-    list.innerHTML = `<div class="hwfit-loading" style="flex-direction:column;gap:8px;text-align:center;"><div style="color:var(--red);font-weight:600;">Cached model scan failed</div><div style="font-size:11px;opacity:0.65;max-width:420px;line-height:1.4;">${esc(e.message)}</div><button type="button" class="hwfit-gpu-btn serve-empty-scan-btn" style="height:26px;padding:3px 10px;">Retry</button></div>`;
+    list.innerHTML = `<div class="hwfit-loading" style="flex-direction:column;gap:8px;text-align:center;"><div style="color:var(--red);font-weight:600;">Cached model scan failed</div><div style="font-size:11px;opacity:0.65;max-width:420px;line-height:1.4;">${esc(e.message)}</div><div style="display:flex;gap:8px;"><button type="button" class="hwfit-gpu-btn serve-empty-scan-btn" style="height:26px;padding:3px 10px;">Retry</button><button type="button" class="hwfit-gpu-btn cookbook-scan-settings" style="height:26px;padding:3px 10px;">Server settings</button></div></div>`;
+    list.querySelector('.cookbook-scan-settings')?.addEventListener('click', () => openServerSettings(host));
     list.querySelector('.serve-empty-scan-btn')?.addEventListener('click', () => {
       _fetchCachedModels(true);
     });

@@ -12,7 +12,7 @@ import shlex
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from routes._validators import validate_remote_host, validate_ssh_port
 from routes.cookbook_output import HF_PARTIAL_BLOB_HELPER
@@ -400,6 +400,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "def gguf_role(name):",
         "    n = name.lower()",
         "    if n.startswith('mmproj') or 'mmproj' in n: return 'projector'",
+        "    if re.search(r'(?:^|[-_.])(?:lora|adapter)(?:[-_.]|$)', n): return 'adapter'",
         "    return 'model'",
         "def gguf_quant(name):",
         "    m = re.search(r'(?i)(UD-)?(IQ[0-9]_[A-Z0-9_]+|Q[0-9](?:_[A-Z0-9]+)+|BF16|F16|FP16|F32|Q8_0)', name)",
@@ -430,12 +431,31 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "    files.extend(split_groups.values())",
         "    files.sort(key=lambda f: (f.get('role') != 'model', f.get('rel_path', '')))",
         "    return files",
-        "def scan_hf(cache):",
+        "def bundled_adapters(base):",
+        "    # A base model folder may carry its LoRA adapter in a direct subfolder.",
+        "    if not os.path.isfile(os.path.join(base, 'config.json')): return []",
+        "    out = []",
+        "    for name in sorted(os.listdir(base)):",
+        "        sub = os.path.join(base, name)",
+        "        if not os.path.isdir(sub) or not safe_path(sub): continue",
+        "        if not os.path.isfile(os.path.join(sub, 'adapter_config.json')): continue",
+        "        if any(os.path.isfile(os.path.join(sub, w)) for w in ('adapter_model.safetensors', 'adapters.safetensors')): out.append(os.path.abspath(sub))",
+        "    return out",
+        "def router_dir(base):",
+        "    # Ajax ships its tool router next to the model, in router/. The router's own repo has it at the top.",
+        "    for sub in (os.path.join(base, 'router'), base):",
+        "        if safe_path(sub) and os.path.isfile(os.path.join(sub, 'ajax-router', 'adapter_model.safetensors')): return os.path.abspath(sub)",
+        "    return ''",
+        "def scan_hf(cache, hub_dir=''):",
         "    if not os.path.isdir(cache): return",
         "    for d in sorted(os.listdir(cache)):",
         "        if not d.startswith('models--'): continue",
         "        rid = d.replace('models--','').replace('--','/')",
-        "        if rid in seen: continue",
+        "        if rid in seen:",
+        "            # An empty leftover in one cache must not hide the real download in another.",
+        "            empty = [m for m in models if m['repo_id'] == rid and m['size_bytes'] < 2 ** 20 and not m['has_incomplete']]",
+        "            if not hub_dir or not empty: continue",
+        "            models.remove(empty[0])",
         "        seen.add(rid)",
         "        blobs = os.path.join(cache, d, 'blobs')",
         "        sz, nf, ic = 0, 0, False",
@@ -471,7 +491,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "            sz2, nf2, ic2 = snapshot_size()",
         "            sz, nf, ic = sz2, nf2, ic or ic2",
         "        is_video = bool(re.search(r'(?i)(^|/)Lightricks/LTX-|(^|/)LTX[-_/]|video|text-to-video|image-to-video', rid))",
-        "        is_diffusion = is_video; is_adapter = bool(re.search(r'(?i)(lora|adapter|peft|qlora|control[-_]?lora|diffusion[-_]?lora)', rid)); gguf_files = []",
+        "        is_diffusion = is_video; is_adapter = bool(re.search(r'(?i)(lora|adapter|peft|qlora|control[-_]?lora|diffusion[-_]?lora)', rid)); gguf_files = []; bundled = []; router = ''",
         "        if os.path.isdir(snap):",
         "            for sd in os.listdir(snap):",
         "                sf = os.path.join(snap, sd)",
@@ -484,8 +504,10 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                        if _lfn.endswith('.safetensors') and re.search(r'(?i)(ltx|video|upscaler)', _lfn): is_video = True; is_diffusion = True",
         "                        if _lfn in ('adapter_config.json','adapter_model.safetensors','pytorch_lora_weights.safetensors') or 'lora' in _lfn:",
         "                            is_adapter = True",
+        "                bundled += bundled_adapters(sf); router = router or router_dir(sf)",
         "                for f in collect_ggufs(sf): f['rel_path'] = sd + '/' + f['rel_path']; gguf_files.append(f)",
-        "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
+        "        if bundled or any(f['role'] == 'model' for f in gguf_files): is_adapter = False",
+        "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files,'bundled_adapters':bundled,'router_dir':router,'hub_dir':hub_dir})",
         "def hf_cache_paths():",
         "    candidates = []",
         "    def add(p):",
@@ -514,8 +536,12 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "def scan_dir(p):",
         "    p = normalize_model_dir(p)",
         "    if not os.path.isdir(p) or not safe_path(p): return",
+        "    # Downloads sent to this folder land in <folder>/hub, in the Hugging Face cache layout.",
+        "    hub = os.path.join(p, 'hub')",
+        "    has_hub = safe_path(hub) and os.path.isdir(hub) and any(d.startswith('models--') for d in os.listdir(hub))",
+        "    if has_hub: scan_hf(hub, os.path.abspath(hub))",
         "    for d in sorted(os.listdir(p)):",
-        "        if d.startswith('.'): continue",
+        "        if d.startswith('.') or (has_hub and d == 'hub'): continue",
         "        if d.startswith('models--'): continue",
         "        fp = os.path.join(p, d)",
         "        if not os.path.isdir(fp) or os.path.islink(fp) or not safe_path(fp): continue",
@@ -528,7 +554,8 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                if fn in ('adapter_config.json','adapter_model.safetensors','pytorch_lora_weights.safetensors') or 'lora' in fn.lower(): is_adapter = True",
         "            if is_model: break",
         "        if not is_model: continue",
-        "        gguf_files = collect_ggufs(fp)",
+        "        gguf_files = collect_ggufs(fp); bundled = bundled_adapters(fp); router = router_dir(fp)",
+        "        if bundled or any(f['role'] == 'model' for f in gguf_files): is_adapter = False",
         "        seen.add(d)",
         "        sz, nf = 0, 0",
         "        for dp, _, fns in safe_walk(fp):",
@@ -536,7 +563,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                try: nf += 1; sz += os.path.getsize(os.path.join(dp, fn))",
         "                except Exception: pass",
         "        is_diff = os.path.exists(os.path.join(fp, 'model_index.json'))",
-        "        models.append({'repo_id':d,'size_bytes':sz,'nb_files':nf,'has_incomplete':False,'path':p,'is_local_dir':True,'is_diffusion':is_diff,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
+        "        models.append({'repo_id':d,'size_bytes':sz,'nb_files':nf,'has_incomplete':False,'path':p,'is_local_dir':True,'is_diffusion':is_diff,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files,'bundled_adapters':bundled,'router_dir':router})",
         "def parse_size(num, unit):",
         "    try: n = float(num)",
         "    except Exception: return 0",
@@ -1797,6 +1824,19 @@ def _append_llama_server_shim_reconciliation_lines(runner_lines: list[str]) -> N
     runner_lines.append('_odysseus_resolve_llama_server || true')
 
 
+def _append_llama_server_mtp_check_lines(runner_lines: list[str]) -> None:
+    """Stop with a clear message: a llama-server without MTP cannot load a model file that has it."""
+    runner_lines.extend([
+        'if ! llama-server --help 2>&1 | grep -q draft-mtp; then',
+        '  echo "ERROR: this llama-server is too old for this model. Update llama.cpp on this machine, then launch again."',
+        '  echo "Found: $(command -v llama-server)"',
+        '  echo',
+        '  echo "=== Process exited with code 1 ==="',
+        '  exec bash -i',
+        'fi',
+    ])
+
+
 def _append_llama_server_finalization_lines(runner_lines: list[str], platform_hint: str = "") -> None:
     """Reconcile post-install launcher availability and enforce fail-closed invariant.
 
@@ -1859,6 +1899,7 @@ class ModelDownloadRequest(BaseModel):
     repo_id: str
     backend: str | None = None  # "hf" (default) or "ollama"
     include: str | None = None  # glob pattern e.g. "*Q4_K_M*"
+    exclude: str | None = None  # glob pattern of files to leave out, e.g. "*Q8_0.gguf"
     hf_token: str | None = None
     env_prefix: str | None = None  # e.g. "source ~/venv/bin/activate"
     remote_host: str | None = None  # e.g. "gpu-box" — run download on this host via SSH
@@ -1866,6 +1907,7 @@ class ModelDownloadRequest(BaseModel):
     platform: str | None = None    # "linux", "termux", or "windows"
     local_dir: str | None = None   # base dir to download into (a per-model subfolder is created under it); None = default HF cache
     disable_hf_transfer: bool = False  # skip the Rust hf_transfer downloader — slower but far more reliable on large files (used by retries)
+    disable_xet: bool = False  # plain HTTP instead of Xet, for connections where Xet stalls
 
 
 class ServeRequest(BaseModel):
@@ -1881,6 +1923,8 @@ class ServeRequest(BaseModel):
     # with older callers; catalog-backed launches can set this without relying
     # on model-name heuristics in the generated runner.
     runtime_adapter: str | None = None
+    # Name the user gave this launch; shown in Cookbook and in the chat's model list.
+    launch_name: str | None = Field(default=None, max_length=80)
 
 
 def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
@@ -1923,6 +1967,9 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     if "Application startup complete" in flat:
         return {"phase": "ready", "status": "ready"}
     if re.search(r'Ollama API ready on port\s+\d+', flat, re.I):
+        return {"phase": "ready", "status": "ready"}
+    # llama-server writes no access log; its slot lines remain once the startup line scrolls away
+    if re.search(r'listening on https?://|all slots are idle|\bslot (?:launch_slot_|print_timing|release):', flat):
         return {"phase": "ready", "status": "ready"}
     # HTTP access logs (e.g. GET /v1/models 200 OK) mean the server is up and serving
     if re.search(r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*\d{3}', flat):

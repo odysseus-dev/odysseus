@@ -17,6 +17,7 @@ import os
 import ntpath
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 import sys
@@ -575,6 +576,22 @@ def _scp_exec_argv(
     return argv
 
 
+def _ssh_reuse_options() -> List[str]:
+    """Options that let several short commands share one ssh login."""
+    if IS_WINDOWS:
+        return []
+    # Unix socket paths are limited to about 100 characters, so keep this short.
+    folder = Path("/tmp") / f"odysseus-ssh-{os.getuid()}"
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        info = folder.lstat()
+    except OSError:
+        return []
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return []
+    return ["-o", "ControlMaster=auto", "-o", f"ControlPath={folder}/%C", "-o", "ControlPersist=60"]
+
+
 def run_ssh_command(
     remote: str,
     ssh_port: str | None,
@@ -584,16 +601,20 @@ def run_ssh_command(
     connect_timeout: int | None = None,
     strict_host_key_checking: bool | None = None,
     text: bool = True,
+    reuse_connection: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run an ssh command with centralized timeout and stderr/stdout capture."""
+    argv = _ssh_exec_argv(
+        remote,
+        ssh_port,
+        remote_cmd=remote_cmd,
+        connect_timeout=connect_timeout,
+        strict_host_key_checking=strict_host_key_checking,
+    )
+    if reuse_connection:
+        argv[1:1] = _ssh_reuse_options()
     return subprocess.run(
-        _ssh_exec_argv(
-            remote,
-            ssh_port,
-            remote_cmd=remote_cmd,
-            connect_timeout=connect_timeout,
-            strict_host_key_checking=strict_host_key_checking,
-        ),
+        argv,
         timeout=timeout,
         capture_output=True,
         text=text,

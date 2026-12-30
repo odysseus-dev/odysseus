@@ -85,6 +85,7 @@ def test_cold_catalog_and_refresh_use_mutable_data(monkeypatch, tmp_path):
     monkeypatch.setattr(discovery, 'HF_COLLECTION_MODELS_CACHE', tmp_path / 'hwfit/hf_collection_models.json')
     for file in ['hf_models.json', 'mlx_community_models.json']:
         assert (ROOT / 'services/hwfit/data' / file).read_text() == '[]\n'
+    monkeypatch.setattr(models, 'AJAX_MODELS', ())
     assert models.get_models() == []
     row = {'name': 'test/runtime', 'parameter_count': '3B', 'quantization': 'F16'}
     monkeypatch.setattr(discovery, 'fetch_collection_models', lambda source: [dict(row, name='mlx-community/test' if source['mlx_only'] else row['name'])] if source.get('mlx_only') else [row])

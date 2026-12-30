@@ -124,6 +124,8 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
             break
     if model_ctx_max <= 0:
         model_ctx_max = 131072  # conservative default when the catalog omits it
+    # Largest context to aim for; catalog rows with cheap long context opt in to their full limit.
+    full_ctx = model_ctx_max if model.get("full_context") else 131072
 
     # Vision models need headroom for the image encoder (~1 GB on top of weights).
     is_vision = bool(
@@ -166,9 +168,9 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
         fq = serve_quant or model.get("quantization") or "GGUF"
         specs = [
             # key, label, prefer_quant, full_fit, kv_type, ctx, note
-            ("quality", "Quality", fq, False, "q8_0", 131072,
+            ("quality", "Quality", fq, False, "q8_0", full_ctx,
              "Sharp q8 KV cache + full context. Best long-context accuracy; offloads MoE layers to CPU if needed."),
-            ("balanced", "Balanced", fq, False, "q4_0", 131072,
+            ("balanced", "Balanced", fq, False, "q4_0", full_ctx,
              "Compact q4 KV at full context — good speed/quality mix."),
             ("speed", "Speed", fq, False, "q4_0", 32768,
              "Trimmed context + light KV for the fastest tokens/s."),
@@ -176,9 +178,9 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
     else:
         specs = [
             # key, label, prefer_quant, full_fit, kv_type, ctx, note
-            ("quality", "Quality", "Q6_K", False, "q8_0", 131072,
+            ("quality", "Quality", "Q6_K", False, "q8_0", full_ctx,
              "Biggest quant + sharp q8 KV cache. Best answers; offloads MoE layers to CPU if needed."),
-            ("balanced", "Balanced", "Q4_K_M", False, "q4_0", 131072,
+            ("balanced", "Balanced", "Q4_K_M", False, "q4_0", full_ctx,
              "Q4 weights + compact q4 KV. Good speed/quality mix at full context."),
             ("speed", "Speed", "Q4_K_M", True, "q4_0", 32768,
              "Smallest offload + trimmed context for the fastest tokens/s."),

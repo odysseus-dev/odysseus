@@ -15,7 +15,7 @@ import { _hwfitCache, _hwfitDebounce, _hwfitFetch, _hwfitInit, _hwfitRenderList,
 import {
   initRunning,
   _loadTasks, _saveTasks, _addTask, _removeTask,
-  _tmuxCmd, _renderRunningTab, _clearCookbookNotif,
+  _tmuxCmd, _renderRunningTab, _scanForRunningModels, _clearCookbookNotif,
   _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace, _serveAutoRetryRemove,
   _startBackgroundMonitor, _syncFromServer,
   _retryDownload, _nextAvailablePort, _processQueue,
@@ -462,6 +462,7 @@ export function _detectReasoningParser(modelName) {
 export function _detectToolParser(modelName) {
   const n = (modelName || '').toLowerCase();
   if (_isStepFunStepModel(modelName)) return 'step3p5';
+  if (isAjaxModel(modelName)) return 'qwen3_coder';
   if (n.includes('qwen3') && n.includes('coder')) return 'qwen3_coder';
   if (n.includes('qwen3')) return 'qwen3_xml';
   if (n.includes('qwen')) return 'hermes';   // Qwen2.5 / Qwen2 / Qwen1.5
@@ -732,7 +733,7 @@ export function _buildServeCmd(f, modelName, backend) {
         ? f.reasoning_parser : (f._reasoning_parser_value || _detectReasoningParser(modelName) || '');
       if (rp) cmd += ` --reasoning-parser ${rp}`;
     }
-    if (f.speculative) {
+    if (f.speculative && String(f.spec_tokens) !== '0') {
       const _specMethod = (f.spec_method || 'mtp').trim() || 'mtp';
       const _specToksRaw = parseInt(f.spec_tokens, 10);
       const _specToks = (Number.isFinite(_specToksRaw) && _specToksRaw > 0) ? _specToksRaw : 3;
@@ -878,10 +879,15 @@ export function _buildServeCmd(f, modelName, backend) {
     if (_llamaBatch) _lcExtra += ` --batch-size ${_llamaBatch}`;
     const _llamaUBatch = _llamaNum(f.llama_ubatch_size);
     if (_llamaUBatch) _lcExtra += ` --ubatch-size ${_llamaUBatch}`;
-    if (f.llama_speculative_mtp) {
+    if (f.llama_speculative_mtp && String(f.llama_spec_tokens) !== '0') {
       const specTokens = parseInt(f.llama_spec_tokens, 10);
       const specN = Number.isFinite(specTokens) && specTokens > 0 ? specTokens : 3;
       _lcExtra += ` --spec-type draft-mtp --spec-draft-n-max ${specN}`;
+    }
+    // LoRA adapter GGUF that ships beside the base model.
+    if (f._lora_path) {
+      _lcExtra += ` --lora "${f._lora_path}"`;
+      _lcpExtra += ` --lora_path "${f._lora_path}"`;
     }
     // Vision: serve the multimodal projector so the model can read images. The
     // mmproj path is resolved at runtime (find mmproj-*.gguf next to the model);
@@ -978,6 +984,15 @@ export function _buildServeCmd(f, modelName, backend) {
   } else if (backend === 'mlx') {
     const mlxPy = _isWindows() ? 'python' : _py3Bin;
     const mlxHost = f.host ? '0.0.0.0' : '127.0.0.1';
+    if (isAjaxModel(modelName)) {
+      // Ajax needs mlx-vlm: it loads the adapter and reads pictures.
+      cmd += `${mlxPy} scripts/mlx_vlm_server.py --model ${_shellQuote(modelName)}`;
+      if (f._adapter_dir) cmd += ` --adapter-path ${_shellQuote(f._adapter_dir)}`;
+      const mtpTokens = parseInt(f.mlx_mtp_tokens, 10) || 0;
+      // mlx-vlm counts the token the model itself writes as part of the block.
+      if (mtpTokens > 0) cmd += ` --draft-model ${_shellQuote(modelName)} --draft-kind mtp --draft-block-size ${mtpTokens + 1}`;
+      return `${cmd} --host ${mlxHost} --port ${f.port || '8080'}`;
+    }
     cmd += `${mlxPy} -m mlx_lm.server --model ${_shellQuote(modelName)} --host ${mlxHost} --port ${f.port || '8080'}`;
     const mlxMaxTokens = String(f.ctx || '').trim();
     if (/minimax|mini-max/i.test(modelName)) {
@@ -1073,14 +1088,16 @@ async function _fetchDependencies() {
       _depHost = _depSrv.host || ''; _depPort = _depSrv.port || ''; _depVenv = _depSrv.envPath || ''; _depPlatform = _depSrv.platform || '';
     } else if (_envState.remoteHost) {
       _depHost = _envState.remoteHost; _depPort = _getPort(_envState.remoteHost) || ''; _depVenv = _envState.envPath || ''; _depPlatform = _envState.platform || '';
+    } else {
+      _depVenv = (_envState.servers || []).find(s => !s.host || s.host === 'local')?.envPath || '';
     }
     const _pkgParams = new URLSearchParams();
     if (_depHost) {
       _pkgParams.set('host', _depHost);
       if (_depPort) _pkgParams.set('ssh_port', _depPort);
-      if (_depVenv) _pkgParams.set('venv', _depVenv);
       if (_depPlatform) _pkgParams.set('platform', _depPlatform);
     }
+    if (_depVenv) _pkgParams.set('venv', _depVenv);
     // Pass the detected backend so the server can build a single
     // OS+backend-aware install command per row (e.g. add nvidia-cuda-toolkit
     // on a CUDA-Debian box, vulkan-headers on a Vulkan-Arch box, etc.)
@@ -1181,6 +1198,8 @@ async function _fetchDependencies() {
       const winBlocked = !isLocal && _isWindows() && _winUnsupported.has(pkg.name);
       const note = pkg.status_note ? `<div class="memory-item-meta" style="font-size:10px;opacity:0.65;margin-top:3px;">${esc(pkg.status_note)}</div>` : '';
       const updateNote = pkg.installed && pkg.pip_update_available === false && pkg.update_note ? `<div class="memory-item-meta" style="font-size:10px;opacity:0.55;margin-top:3px;">${esc(pkg.update_note)}</div>` : '';
+      const newVersion = pkg.new_version
+        ? `<div class="cookbook-dep-new">New version ${esc(pkg.new_version.version)} available, you have ${esc(pkg.new_version.installed)}${pkg.new_version.requires_python ? ` <span>(Python ${esc(pkg.new_version.requires_python)})</span>` : ''}</div>` : '';
       // Reinstall actions live in the Installed dropdown, alongside Update.
       // Keeping them in one menu avoids a second action pill changing the row
       // layout on narrow screens.
@@ -1223,6 +1242,7 @@ async function _fetchDependencies() {
         + `<div class="memory-item-meta" style="font-size:10px;opacity:0.5;margin-top:2px;">${esc(pkg.desc)}</div>`
         + note
         + updateNote
+        + newVersion
         + `</div>`
         + _rebuildBtn
         + _buildDepsBtn
@@ -2082,6 +2102,7 @@ function _wireTabEvents(body) {
       servers.push({ name, host, port, env, envPath, color, modelDirs: dirs, downloadDir, platform });
     });
     _envState.servers = servers;
+    if (_hasRemoteServer()) document.getElementById('cookbook-docker-note')?.remove();
     // Auto-default: when the user has configured EXACTLY ONE remote server
     // and hasn't picked one yet, select it. Without this, the dropdown
     // stays on "Local" so the eventual serve/scan/launch resolves to no
@@ -2595,6 +2616,14 @@ function _wireTabEvents(body) {
         uiModule.showToast('Pick the GGUF quant, then press Download again.');
         return;
       }
+      const filter = ollamaName ? {} : ajaxDownloadFilter(repo, autoInclude || pickerInclude);
+      const file = String(autoInclude || pickerInclude || '').replace(/\*/g, '');
+      const shortName = repo.split('/').pop();
+      const displayName = file ? `${shortName} · ${_ggufQuantFromPath(file) || file.replace(/\.gguf$/i, '')}` : shortName;
+      _queueRepoDownload({ repo, ...filter, displayName, ollama: !!ollamaName });
+      dlInput.value = '';
+    };
+    const _queueRepoDownload = ({ repo, include, exclude, displayName, ollama = false }) => {
       // Resolve the host straight from THIS window's server dropdown, by index
       // into the (consistent) servers list. We deliberately don't use
       // _envState.remoteHost — there can be multiple copies of the cookbook
@@ -2610,9 +2639,12 @@ function _wireTabEvents(body) {
       let env = host ? (_hsrv.env || 'none') : _envState.env;
       let envPath = host ? (_hsrv.envPath || '') : _envState.envPath;
       const payload = { repo_id: repo };
-      if (ollamaName) payload.backend = 'ollama';
-      if (autoInclude || pickerInclude) payload.include = autoInclude || pickerInclude;
-      if (_envState.hfToken && !ollamaName) payload.hf_token = _envState.hfToken;
+      if (ollama) payload.backend = 'ollama';
+      if (include) payload.include = include;
+      if (exclude) payload.exclude = exclude;
+      if (_envState.hfToken && !ollama) payload.hf_token = _envState.hfToken;
+      const srvDir = (_serverByVal(srvVal) || _localServer())?.downloadDir;
+      if (srvDir && !ollama) payload.local_dir = srvDir;
       if (host) { payload.remote_host = host; const _sp3 = _getPort(host); if (_sp3) payload.ssh_port = _sp3; }
       const srvPlatform = _getPlatform(host);
       if (srvPlatform) payload.platform = srvPlatform;
@@ -2630,13 +2662,10 @@ function _wireTabEvents(body) {
           payload.env_prefix = 'eval "$(conda shell.bash hook)" && conda activate ' + _shellQuote(envPath);
         }
       }
-      const shortName = repo.split('/').pop();
-      const displayName = payload.include
-        ? `${shortName} · ${_ggufQuantFromPath(String(payload.include).replace(/\*/g, '')) || String(payload.include).replace(/\*/g, '').replace(/\.gguf$/i, '')}`
-        : shortName;
-      _retryDownload(displayName, payload);
-      dlInput.value = '';
+      return _retryDownload(displayName, payload);
     };
+    _wireDockerNote(body);
+    _wireAjaxNews(body, _queueRepoDownload);
     dlBtn.addEventListener('click', triggerDownload);
     dlInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') triggerDownload();
@@ -3117,6 +3146,189 @@ export function _serverEntryHtml(s, i, defaultServer, forceRemote, isNew) {
   return html;
 }
 
+const _localServer = () => _envState.servers.find(s => !s.host || s.host === 'local');
+
+const DOCKER_NOTE_KEY = 'cookbook_docker_note_closed_v1';
+const _hasRemoteServer = () => (_envState.servers || []).some(s => !_isLocalEntry(s));
+
+function _dockerNoteHtml() {
+  if (!_envState.hostContainer || _hasRemoteServer()) return '';
+  try { if (localStorage.getItem(DOCKER_NOTE_KEY) === '1') return ''; } catch {}
+  return `<section class="cookbook-news cookbook-docker-note" id="cookbook-docker-note" aria-label="Running Odysseus in Docker">
+    <div class="cookbook-news-text"><strong>Running Odysseus in Docker?</strong>
+      <span id="cookbook-docker-msg" aria-live="polite">Add your computer as a server first, so models run on it and not inside the container.</span></div>
+    <div class="cookbook-news-actions">
+      <button type="button" class="cookbook-btn cookbook-news-go" id="cookbook-docker-add">Add this computer</button>
+    </div>
+    <div class="cookbook-docker-command" hidden><code></code><button type="button" class="cookbook-btn">Copy</button></div>
+    <button type="button" class="cookbook-news-close" id="cookbook-docker-close" aria-label="Close this note" title="Close">&times;</button>
+  </section>`;
+}
+
+function _addThisComputer(host) {
+  const server = { name: 'This computer', host, port: '', env: 'none', envPath: '', color: '', platform: '', modelDirs: ['~/.cache/huggingface/hub'], downloadDir: '' };
+  _envState.servers = [...(_envState.servers || []).filter(s => s.host !== host), server];
+  _envState.defaultServer = host;
+  _envState.remoteHost = host;
+  _envState.remoteServerKey = _serverKey(server);
+  _envState.env = 'none';
+  _envState.envPath = '';
+  _envState.platform = '';
+  _persistEnvState();
+  document.dispatchEvent(new CustomEvent('cookbook:servers-changed', { detail: { servers: _envState.servers.slice() } }));
+  _renderRecipes();
+  uiModule.showToast('Connected. Models now run on this computer.');
+}
+
+function _wireDockerNote(body) {
+  const note = body.querySelector('#cookbook-docker-note');
+  if (!note) return;
+  const msg = note.querySelector('#cookbook-docker-msg');
+  const add = note.querySelector('#cookbook-docker-add');
+  const box = note.querySelector('.cookbook-docker-command');
+  const request = async (method) => {
+    const res = await _fetchCookbookUiWithTimeout('/api/cookbook/this-computer', { method, credentials: 'same-origin' }, 20000);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  };
+  const openManualForm = () => {
+    body.querySelector('.cookbook-tab[data-backend="Settings"]')?.click();
+    body.querySelector('#cookbook-server-add')?.click();
+  };
+  const waitForComputer = async () => {
+    while (note.isConnected) {
+      await new Promise(done => setTimeout(done, 3000));
+      if (!note.isConnected) return;
+      let state = null;
+      try { state = await request('GET'); } catch {}
+      if (!note.isConnected) return;
+      if (state?.status === 'connected') return _addThisComputer(state.host);
+      if (state?.status === 'failed') msg.textContent = `Odysseus still cannot reach this computer. Check that SSH is on and not blocked by a firewall. ${state.error || ''}`;
+    }
+  };
+  add.addEventListener('click', async () => {
+    add.disabled = true;
+    try {
+      const data = await request('POST');
+      if (!data.ok) { openManualForm(); return; }
+      box.querySelector('code').textContent = data.command;
+      box.hidden = false;
+      add.hidden = true;
+      msg.textContent = 'Paste this in a terminal on this computer (Mac or Linux). It lets Odysseus start models here over SSH, and asks before it turns anything on.';
+      waitForComputer();
+    } catch (error) {
+      msg.textContent = `Could not prepare the command: ${error.message}`;
+    } finally { add.disabled = false; }
+  });
+  box.querySelector('button').addEventListener('click', async () => {
+    await _copyText(box.querySelector('code').textContent);
+    msg.textContent = 'Copied. Paste it in a terminal on this computer. Waiting for it to connect...';
+  });
+  note.querySelector('#cookbook-docker-close').addEventListener('click', () => {
+    try { localStorage.setItem(DOCKER_NOTE_KEY, '1'); } catch {}
+    note.remove();
+  });
+}
+
+const AJAX_NEWS_KEY = 'cookbook_ajax_news_closed_v1';
+
+function _ajaxNewsHtml() {
+  try { if (localStorage.getItem(AJAX_NEWS_KEY) === '1') return ''; } catch {}
+  const options = AJAX_VERSIONS.map(v => `<option value="${esc(v.id)}">${esc(v.label)}: ${esc(v.needs)}</option>`).join('');
+  return `<section class="cookbook-news" id="cookbook-ajax-news" aria-label="News: Ajax is out" hidden>
+    <span class="cookbook-news-logo" role="img" aria-label="Ajax"></span>
+    <div class="cookbook-news-text"><strong>Ajax is out, built for Odysseus. Try it out!</strong>
+      <span>A 9B model that searches the web, reads files and uses tools. <a href="https://huggingface.co/pewdsiepie/Ajax-9B" target="_blank" rel="noopener">Read more</a></span></div>
+    <div class="cookbook-news-actions">
+      <select class="cookbook-field-input" id="cookbook-ajax-version" aria-label="Ajax version">${options}</select>
+      <button type="button" class="cookbook-btn cookbook-news-go" id="cookbook-ajax-go">Download</button>
+    </div>
+    <button type="button" class="cookbook-news-close" id="cookbook-ajax-close" aria-label="Close this news" title="Close">&times;</button>
+  </section>`;
+}
+
+function _wireAjaxNews(body, queueDownload) {
+  const card = body.querySelector('#cookbook-ajax-news');
+  if (!card) return;
+  const select = card.querySelector('#cookbook-ajax-version');
+  const go = card.querySelector('#cookbook-ajax-go');
+  const current = () => AJAX_VERSIONS.find(v => v.id === select.value) || AJAX_VERSIONS[0];
+  const serverSelect = document.getElementById('hwfit-dl-server');
+  let check = 0;
+  let started = false;
+  const closeForGood = () => {
+    try { localStorage.setItem(AJAX_NEWS_KEY, '1'); } catch {}
+    card.remove();
+  };
+  // Without a scan result every version is listed with what it needs; with one, only those that run there.
+  const showVersions = ({ ids, onRam } = {}) => {
+    const picked = select.dataset.picked ? select.value : '';
+    const versions = ids ? ids.map(id => AJAX_VERSIONS.find(v => v.id === id)) : AJAX_VERSIONS;
+    select.innerHTML = versions.map((v, i) =>
+      `<option value="${v.id}">${v.label}${ids ? (i ? '' : (onRam ? ' (best fit, on RAM)' : ' (best fit)')) : `: ${v.needs}`}</option>`).join('');
+    if (picked && versions.some(v => v.id === picked)) select.value = picked;
+  };
+  const get = async (url) => {
+    try { const res = await _fetchCookbookUiWithTimeout(url, {}, 30000); return res.ok ? await res.json() : null; } catch { return null; }
+  };
+  const targetParams = (server) => {
+    const params = new URLSearchParams();
+    if (server.host && server.host !== 'local') {
+      params.set('host', server.host);
+      if (server.port) params.set('ssh_port', server.port);
+      if (server.platform) params.set('platform', server.platform);
+    }
+    return params;
+  };
+  /** Whether the machine already has Ajax, or null when it could not be checked. */
+  const hasAjax = async (server) => {
+    const params = targetParams(server);
+    const dirs = (server.modelDirs || []).filter(d => d && d !== '~/.cache/huggingface/hub');
+    if (dirs.length) params.set('model_dir', dirs.join(','));
+    const data = await get(`/api/model/cached?${params}`);
+    if (!data || data.error) return null;
+    return (data.models || []).some(m => AJAX_VERSIONS.some(v => ajaxVersionReady(v, m)));
+  };
+  // The news is only for people who have Ajax on none of their machines.
+  const checkAllServers = async () => {
+    const servers = [_localServer() || {}, ...(_envState.servers || []).filter(s => s.host && s.host !== 'local')];
+    const results = await Promise.all(servers.map(async (server) => {
+      const found = await hasAjax(server);
+      if (found && card.isConnected) closeForGood();
+      return found;
+    }));
+    if (card.isConnected && results.includes(false)) card.hidden = false;
+  };
+  // Ask the selected machine itself: the shared scan results can belong to another server.
+  const checkServer = async () => {
+    const mine = ++check;
+    const server = _serverByVal(serverSelect?.value) || _localServer() || {};
+    showVersions();
+    const system = await get(`/api/hwfit/system?${targetParams(server)}`);
+    if (mine !== check || !card.isConnected || !system || system.error) return;
+    showVersions(ajaxVersionsFor(system, server.platform || system.platform));
+  };
+  select.addEventListener('change', () => { select.dataset.picked = '1'; });
+  document.querySelectorAll('#hwfit-server-select, #hwfit-dl-server').forEach(el => el.addEventListener('change', () => {
+    delete select.dataset.picked;
+    setTimeout(checkServer, 0);
+  }));
+  go.addEventListener('click', async () => {
+    const version = current();
+    go.disabled = true;
+    const size = version.exclude ? ` · ${version.id === 'gguf-q8' ? 'Q8_0' : 'Q4_K_M'}` : '';
+    try {
+      await queueDownload({ repo: version.repo, exclude: version.exclude, displayName: version.repo.split('/').pop() + size });
+      started = true;
+    } finally { go.disabled = false; }
+  });
+  card.querySelector('#cookbook-ajax-close').addEventListener('click', closeForGood);
+  // Once a download was started here, look again whenever the user changes tab.
+  body.querySelectorAll('.cookbook-tab').forEach(tab => tab.addEventListener('click', () => { if (started && card.isConnected) checkAllServers(); }));
+  checkServer();
+  checkAllServers();
+}
+
 function _renderRecipes() {
   const body = document.querySelector('#cookbook-modal .cookbook-body');
   if (!body) return;
@@ -3133,6 +3345,9 @@ function _renderRecipes() {
   html += '<button class="cookbook-tab" data-backend="Dependencies"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>Dependencies</button>';
   html += '<button class="cookbook-tab" data-backend="Settings"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</button>';
   html += '</div>';
+
+  html += _dockerNoteHtml();
+  html += _ajaxNewsHtml();
 
   // Search group
   html += '<div class="cookbook-group" data-backend-group="Search" style="flex:0 0 auto;">';
@@ -3369,7 +3584,7 @@ function _renderRecipes() {
   // ── HuggingFace Token block ─────────────────────────────────────────
   html += '<div class="admin-card" style="flex:0 0 auto;display:flex;flex-direction:column;">';
   html += '<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:2px;">';
-  html += '<h2 style="margin:0;padding:0;line-height:1;">HuggingFace Token</h2>';
+  html += '<h2 style="margin:0;padding:0;line-height:1;"><a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener" title="Get a token on Hugging Face" style="color:inherit;text-underline-offset:3px;">HuggingFace Token</a></h2>';
   html += '</div>';
   html += '<p class="memory-desc doclib-desc">Personal access token for downloading gated and private models.</p>';
   html += '<div class="memory-toolbar">';
@@ -3428,6 +3643,7 @@ function _renderRecipes() {
 // ── Public API ──
 
 import * as Modals from './modalManager.js';
+import { AJAX_VERSIONS, ajaxDownloadFilter, ajaxVersionReady, isAjaxModel, ajaxVersionsFor } from './cookbookAjax.js';
 
 let _rendered = false;
 
@@ -3575,6 +3791,7 @@ export async function open(opts) {
     _rendered = true;
     _clearCookbookNotif();
     try { _renderRunningTab(); } catch (e) { console.error('[cookbook] renderRunningTab failed', e); }
+    _scanForRunningModels();
   };
   const _cookbookStateSignature = () => {
     let presets = '', serveState = '', favorites = '';

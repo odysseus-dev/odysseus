@@ -541,3 +541,38 @@ def test_the_omission_notice_names_nothing_when_nothing_completed():
     ledger = _receipts(('manage_notes', {'action': 'delete', 'id': 'n2'}, 1))
     answer, _ = completion_answer('I executed everything you asked.', ledger, ledger.evaluate())
     assert answer == 'Unsupported execution claims were omitted: no matching operation supports the execution claim.'
+
+
+_EVENT = ('manage_calendar', {'action': 'create_event', 'title': 'Dentist'}, 0)
+_SHELL = ('bash', {'command': 'ls'}, 0)
+
+
+@pytest.mark.parametrize('claim, calls', [
+    ('I created the calendar event for Thursday.', (_EVENT,)),
+    ('Created Dentist for Thursday at 15:00.', (_EVENT,)),
+    ('I updated your note.', (('manage_notes', {'action': 'update', 'id': 'n1'}, 0), _SHELL)),
+    ('I deleted the task.', (('manage_tasks', {'action': 'delete', 'task_id': 't1'}, 0),)),
+    ('Your new chat "Trip" has been created. I created the chat for you.', (('create_session', {'name': 'Trip'}, 0),)),
+    ('I saved the contact.', (('manage_contact', {'action': 'add', 'name': 'Nina'}, 0),)),
+    ('I updated the memory.', (('manage_memory', {'action': 'edit', 'id': 'm1'}, 0),)),
+])
+def test_a_record_claim_with_a_matching_receipt_is_kept(claim, calls):
+    ledger = _receipts(*calls)
+    assert completion_answer(claim, ledger, ledger.evaluate()) == (claim, '')
+
+
+@pytest.mark.parametrize('claim, calls', [
+    ('I created the calendar event for Thursday.', (('manage_calendar', {'action': 'list_events'}, 0),)),
+    ('I created the calendar event for Thursday.', (('manage_calendar', {'action': 'create_event'}, 1),)),
+    ('I deleted the calendar event.', (_EVENT,)),
+    ('I updated config.py.', (_EVENT,)),
+    ('I created the file.', (_EVENT,)),
+    ('I created it.', (_EVENT, _SHELL)),
+    ('I created the note.', (_EVENT,)),
+    ('I created the chat.', (('create_session', {'name': 'Trip'}, 1),)),
+    ('I saved the contact.', (('manage_contact', {'action': 'list'}, 0),)),
+])
+def test_a_record_claim_without_a_matching_receipt_is_still_removed(claim, calls):
+    ledger = _receipts(*calls)
+    answer, reason = completion_answer(claim, ledger, ledger.evaluate())
+    assert reason and claim not in answer

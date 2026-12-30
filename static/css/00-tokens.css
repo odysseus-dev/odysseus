@@ -95,6 +95,10 @@
   /* Full-height sheets start clear of the status-bar blur; flush when there is no inset */
   --sheet-top: calc(var(--safe-top) + min(var(--safe-top), 24px));
   --app-height: 100dvh;
+  /* Height of every full-height sheet on phones. Unlike --app-height it ignores the keyboard in a browser tab,
+     where sheets hang from the bottom of the full page. */
+  --screen-height: 100dvh;
+  --sheet-height: calc(var(--screen-height) - var(--sheet-top));
 }
 /* The on-screen keyboard covers the home indicator */
 :root.keyboard-open { --safe-bottom: 0px; }
@@ -104,7 +108,10 @@
    stops body's background reaching the canvas, so html paints it instead. */
 @media (display-mode: standalone) {
   @supports (-webkit-touch-callout: none) {
-    :root { --app-height: 100lvh; }
+    :root { --app-height: 100lvh; --screen-height: 100lvh; }
+    /* Pages iOS starts below the status bar are not as tall as the screen; lvh would make them slide */
+    :root.below-status-bar { --app-height: 100dvh; --screen-height: 100dvh; }
+    :root.keyboard-open { --screen-height: var(--keyboard-viewport-height, 100lvh); }
     html { height: var(--app-height); background-color: var(--bg); }
     body { contain: layout; overflow: clip; }
   }
@@ -156,7 +163,8 @@ body {
 @media (max-width: 768px) {
   html.keyboard-open body {
     position: fixed;
-    top: 0;
+    /* iOS can pan the visible area down the page; without this the composer ends that far above the keyboard */
+    top: var(--keyboard-viewport-top, 0px);
     left: 0;
     right: 0;
     width: 100%;

@@ -10353,3 +10353,31 @@ body.ge-alt-eyedropper .ge-brush-cursor {
   font-size: 11px;
   line-height: 1.35;
 }
+
+/* Everything the editor floats on <body>. --ge-lift (toolWindowZOrder.js)
+   follows the editor window, so a raised window can never cover these. */
+.ge-mask-properties-panel { z-index: calc(9999 + var(--ge-lift, 0)) !important; }
+#ge-fx-dock,
+#ge-history-panel,
+.ge-float-window { z-index: calc(10005 + var(--ge-lift, 0)) !important; }
+.ge-adj-popup,
+.ge-fx-popup,
+.ge-transform-popup,
+#ge-inpaint-section.ge-inpaint-popover { z-index: calc(10010 + var(--ge-lift, 0)) !important; }
+#ge-fx-menu-backdrop { z-index: calc(10014 + var(--ge-lift, 0)) !important; }
+.ge-fx-menu,
+.ge-add-layer-menu,
+.ge-layer-lock-menu,
+.ge-layers-merge-menu,
+.ge-dock-tabs-menu,
+.ge-swatch-menu { z-index: calc(10015 + var(--ge-lift, 0)) !important; }
+.ge-direct-text-editor { z-index: calc(10020 + var(--ge-lift, 0)) !important; }
+.ge-direct-text-handle { z-index: calc(10021 + var(--ge-lift, 0)) !important; }
+.ge-sam-overlay,
+.ge-pcrop-overlay { z-index: calc(10022 + var(--ge-lift, 0)) !important; }
+#ge-shortcuts-popover { z-index: calc(10024 + var(--ge-lift, 0)) !important; }
+.ge-command-palette { z-index: calc(10026 + var(--ge-lift, 0)) !important; }
+.ge-layer-thumb,
+.ge-effect-drag-ghost,
+.ge-eyedropper-cursor-loupe,
+.ge-slider-bubble { z-index: calc(10028 + var(--ge-lift, 0)) !important; }

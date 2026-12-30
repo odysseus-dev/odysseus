@@ -94,6 +94,7 @@ async def test_spec_unavailable_contract_finishes_before_provider_call(monkeypat
 
 @pytest.mark.parametrize("subset,base_browser", [("0", True), ("1", True)])
 def test_spec_browser_allowed_keeps_executable_tool(monkeypatch, subset, base_browser):
+    monkeypatch.setenv("ODYSSEUS_SPEC_GRANULARITY", "episode")  # once-per-turn narrowing
     routed = _route(monkeypatch, set(), subset=subset, base_browser=base_browser)
     assert routed.routing_experiment == "spec-router"
     assert not routed.unavailable
@@ -183,6 +184,7 @@ def test_spec_direct_answer_is_not_blocked_by_unavailable_tool_policy(monkeypatc
 
 
 def test_router_preserves_explicit_private_browser_when_it_picks_bulk_email(monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_SPEC_GRANULARITY", "episode")  # once-per-turn narrowing
     fake = types.ModuleType("src.spec_router")
     fake.LAST_DECISIONS = [{
         "choice": "t10",

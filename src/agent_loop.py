@@ -21,6 +21,7 @@ import shlex
 import shutil
 import time
 import hashlib
+from src.ajax_model import is_ajax_model
 from src.web_recovery import WebRecoveryBudget
 from itertools import count
 from datetime import date, datetime, timedelta
@@ -8743,6 +8744,24 @@ def _model_tool_surface_cache_get(key: tuple) -> Optional[str]:
 
 
 def _configured_model_tool_surface_raw(
+    endpoint_url: str,
+    model: str,
+    owner: Optional[str] = None,
+    headers: Optional[Dict] = None,
+    endpoint_id: Optional[str] = None,
+) -> str:
+    """The stored preference; router mode only counts while a router answers in time."""
+    from src import spec_router
+
+    surface = _stored_model_tool_surface(endpoint_url, model, owner, headers=headers, endpoint_id=endpoint_id)
+    if is_ajax_model(model):
+        # Ajax has one harness: with its router (the default) or, as "full", without it.
+        surface = {"compact": "spec", "full": "compact"}.get(surface, surface)
+        return "compact" if surface == "spec" and not spec_router.enabled() else surface
+    return "" if surface == "spec" and not spec_router.enabled() else surface
+
+
+def _stored_model_tool_surface(
     endpoint_url: str,
     model: str,
     owner: Optional[str] = None,
@@ -21669,6 +21688,20 @@ def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_too
     return new
 
 
+def _spec_round_contract(turn_contract, routed, model):
+    """Keep the full menu when tools are picked before each step instead.
+
+    A pick the request policy blocks still ends the turn with a clear reply.
+    """
+    from src.ajax_model import round_granularity
+    if (routed is turn_contract or not round_granularity(model)
+            or getattr(routed, "routing_experiment", "") == "spec-policy-denied"):
+        return routed
+    from src.turn_contract import _ACTIVE_CONTRACT
+    _ACTIVE_CONTRACT.set(turn_contract)
+    return turn_contract
+
+
 def _spec_router_menu(turn_contract):
     """Router catalog, shortlisted to this turn's tools when it is over the router limit."""
     try:
@@ -21731,8 +21764,9 @@ def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url,
         # owner the un-narrowed contract is kept aside so an off-menu call is
         # still admitted at the enforcement point (seen != allowed).
         _spec_keep_pre_router_contract(turn_contract, owner)
-        return _apply_spec_decision_to_contract(
+        routed = _apply_spec_decision_to_contract(
             turn_contract, picks, decided, disabled_tools, tool_policy, messages)
+        return _spec_round_contract(turn_contract, routed, model)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract
@@ -21764,8 +21798,9 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
         # owner the un-narrowed contract is kept aside so an off-menu call is
         # still admitted at the enforcement point (seen != allowed).
         _spec_keep_pre_router_contract(turn_contract, owner)
-        return _apply_spec_decision_to_contract(
+        routed = _apply_spec_decision_to_contract(
             turn_contract, picks, decided, disabled_tools, tool_policy, messages)
+        return _spec_round_contract(turn_contract, routed, model)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract
@@ -21900,27 +21935,36 @@ async def stream_agent_loop(
 
     if is_compact_preview_contract(turn_contract):
         from src.clean_agent_preview import stream_preview
-        async for chunk in stream_preview(
-            endpoint_url=endpoint_url, model=model, messages=messages, headers=headers,
-            turn_contract=turn_contract, session_id=session_id, owner=owner,
-            disabled_tools=set(disabled_tools) | _caller_hard_denials, tool_policy=tool_policy,
-            active_document=active_document,
-            active_email=active_email,
-            history_session=history_session,
-            external_untrusted_context_seen=external_untrusted_context_seen,
-            delegated_credential=delegated_credential,
-            workspace=workspace,
-            client_runtime_context=client_runtime_context,
-            external_tool_schemas=external_tool_schemas,
-            max_tokens=max_tokens,
-            max_rounds=max_rounds,
-            max_tool_calls=max_tool_calls,
-            temperature=temperature,
-            # The route's prepared, typed context window; the compact runtime
-            # must not resolve it a second time.
-            context_resolution=context_resolution,
-        ):
-            yield chunk
+        from src.ajax_model import is_ajax_model
+        from src.clean_agent_preview import with_ajax_workspace_files
+        from src.turn_attachments import staged_attachments
+        turn_contract = with_ajax_workspace_files(
+            turn_contract, model, workspace, set(disabled_tools) | _caller_hard_denials, tool_policy, owner)
+        from src.turn_contract import _ACTIVE_CONTRACT
+        _ACTIVE_CONTRACT.set(turn_contract)
+        with staged_attachments(uploaded_files if is_ajax_model(model) else None, workspace) as turn_files:
+            async for chunk in stream_preview(
+                endpoint_url=endpoint_url, model=model, messages=messages, headers=headers,
+                turn_contract=turn_contract, session_id=session_id, owner=owner,
+                disabled_tools=set(disabled_tools) | _caller_hard_denials, tool_policy=tool_policy,
+                active_document=active_document,
+                active_email=active_email,
+                history_session=history_session,
+                external_untrusted_context_seen=external_untrusted_context_seen,
+                delegated_credential=delegated_credential,
+                workspace=workspace,
+                client_runtime_context=client_runtime_context,
+                external_tool_schemas=external_tool_schemas,
+                max_tokens=max_tokens,
+                max_rounds=max_rounds,
+                max_tool_calls=max_tool_calls,
+                temperature=temperature,
+                # The route's prepared, typed context window; the compact runtime
+                # must not resolve it a second time.
+                context_resolution=context_resolution,
+                uploaded_files=turn_files,
+            ):
+                yield chunk
         return
 
     if turn_contract is not None:

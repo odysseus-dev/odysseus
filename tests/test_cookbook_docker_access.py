@@ -1,3 +1,5 @@
+import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock
 from types import SimpleNamespace
 
@@ -331,3 +333,78 @@ def test_local_ollama_download_probe_keeps_docker_fallback_when_allowed():
     assert "docker ps" in rendered
     assert "docker exec ${ODYSSEUS_OLLAMA_CONTAINER}" in rendered
     assert "ODYSSEUS_OLLAMA_PULL_CMD" in rendered
+
+
+@pytest.mark.parametrize("containerized", [True, False])
+def test_cookbook_state_says_whether_odysseus_runs_in_a_container(tmp_path, monkeypatch, containerized):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
+    monkeypatch.setattr(cookbook_routes, "running_in_container", lambda: containerized)
+    router = cookbook_routes.setup_cookbook_routes()
+    get_state = next(
+        route.endpoint for route in router.routes
+        if route.path == "/api/cookbook/state" and "GET" in route.methods
+    )
+    state = asyncio.run(get_state(SimpleNamespace()))
+    assert state["env"]["hostContainer"] is containerized
+
+
+def test_docker_note_shows_only_in_a_container_without_a_server():
+    js = Path(__file__).resolve().parents[1] / "static" / "js"
+    cookbook = (js / "cookbook.js").read_text(encoding="utf-8")
+    running = (js / "cookbookRunning.js").read_text(encoding="utf-8")
+    assert "if (!_envState.hostContainer || _hasRemoteServer()) return '';" in cookbook
+    assert "delete env.hostContainer;" in running
+
+
+def _this_computer_endpoints(tmp_path, monkeypatch, *, container="0123456789ab", ssh_code=0):
+    monkeypatch.setattr(cookbook_routes, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
+    monkeypatch.setattr(cookbook_routes, "running_in_container", lambda: bool(container))
+    monkeypatch.setattr(cookbook_routes, "container_id", lambda: container)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(
+        cookbook_routes, "run_ssh_command_async",
+        AsyncMock(return_value=(ssh_code, b"ok" if ssh_code == 0 else b"", b"" if ssh_code == 0 else b"refused")),
+    )
+    router = cookbook_routes.setup_cookbook_routes()
+    return {
+        method: route.endpoint for route in router.routes
+        if route.path == "/api/cookbook/this-computer" for method in route.methods
+    }
+
+
+def test_this_computer_waits_then_connects_with_the_name_the_script_reports(tmp_path, monkeypatch):
+    calls = _this_computer_endpoints(tmp_path, monkeypatch)
+    assert asyncio.run(calls["GET"](SimpleNamespace())) == {"status": "waiting"}
+    (tmp_path / "cookbook_this_computer").write_text("sam\n", encoding="utf-8")
+    assert asyncio.run(calls["GET"](SimpleNamespace())) == {
+        "status": "connected", "host": "sam@host.docker.internal",
+    }
+
+
+def test_this_computer_reports_a_blocked_connection(tmp_path, monkeypatch):
+    calls = _this_computer_endpoints(tmp_path, monkeypatch, ssh_code=255)
+    (tmp_path / "cookbook_this_computer").write_text("sam\n", encoding="utf-8")
+    assert asyncio.run(calls["GET"](SimpleNamespace()))["status"] == "failed"
+
+
+def test_this_computer_rejects_a_name_that_is_not_a_plain_user(tmp_path, monkeypatch):
+    calls = _this_computer_endpoints(tmp_path, monkeypatch)
+    (tmp_path / "cookbook_this_computer").write_text("-oProxyCommand=x\n", encoding="utf-8")
+    with pytest.raises(HTTPException):
+        asyncio.run(calls["GET"](SimpleNamespace()))
+
+
+def test_this_computer_offers_no_command_outside_a_container(tmp_path, monkeypatch):
+    calls = _this_computer_endpoints(tmp_path, monkeypatch, container="")
+    assert asyncio.run(calls["POST"](SimpleNamespace()))["ok"] is False
+
+
+def test_container_id_comes_from_the_mount_table(tmp_path):
+    from src.host_docker_access import container_id
+
+    table = tmp_path / "mountinfo"
+    table.write_text(f"1 2 8:1 /var/lib/docker/containers/{'ab12' * 16}/hostname /etc/hostname rw\n", encoding="utf-8")
+    assert container_id(str(table)) == "ab12ab12ab12"
+    assert container_id(str(tmp_path / "missing")) == ""

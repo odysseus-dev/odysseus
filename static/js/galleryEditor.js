@@ -209,6 +209,9 @@ import { createCommandPalette } from './editor/build/command-palette.js';
 import { applyWorkspace as _applyWorkspace } from './editor/workspaces.js';
 import { createPrecisionGuides } from './editor/precision-guides.js';
 import { wireViewMenu } from './editor/wire-view-menu.js';
+import { followEditorWindowZ } from './toolWindowZOrder.js';
+
+let _stopFollowingWindowZ = null;
 
 const API_BASE = window.location.origin;
 
@@ -3388,6 +3391,9 @@ export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) 
     if (uiModule) uiModule.showError('Editor container missing');
     return;
   }
+  _stopFollowingWindowZ?.();
+  const editorModal = state.container.closest('.modal');
+  _stopFollowingWindowZ = editorModal ? followEditorWindowZ(editorModal) : null;
   state.container.style.display = 'flex';
 
   // A reopen without a close in between must not stack a second set of
@@ -3786,6 +3792,8 @@ export function closeEditor(options = {}) {
   state.compareBaselineCanvas = null;
   state.compareActive = false;
   state.container = null;
+  _stopFollowingWindowZ?.();
+  _stopFollowingWindowZ = null;
   _setSidePanelRefresh(null);
   window.__galleryEditLive = false;
   return true;

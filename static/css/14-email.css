@@ -4902,7 +4902,8 @@ body.notes-view .chat-container { flex: 1; min-width: 0; }
   body.notes-view .notes-mobile-grabber {
     display: block;
     flex-shrink: 0;
-    height: 18px;
+    height: 22px;
+    margin-bottom: -6px;
     position: relative;
     background: var(--bg);
     touch-action: none;
@@ -4911,7 +4912,7 @@ body.notes-view .chat-container { flex: 1; min-width: 0; }
   body.notes-view .notes-mobile-grabber::before {
     content: '';
     position: absolute;
-    top: 7px;
+    top: 16px;
     left: 50%;
     transform: translateX(-50%);
     width: 36px;

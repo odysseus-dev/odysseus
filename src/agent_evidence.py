@@ -642,6 +642,21 @@ _GENERIC_OPERATION_WORDS = frozenset({
 })
 
 
+_RECORD_TOOLS = {
+    "manage_calendar": r"events?|calendars?|appointments?|meetings?",
+    "manage_notes": r"notes?|to-?dos?|lists?|checklists?|reminders?",
+    "manage_tasks": r"tasks?|reminders?|schedules?",
+    "create_session": r"chats?|sessions?|conversations?",
+    "manage_memory": r"memory|memories|facts?",
+    "manage_contact": r"contacts?|address\s+book",
+}
+_RECORD_ACTIONS = {
+    "create": (r"created|saved|wrote|written", ("create", "add")),
+    "update": (r"updated|modified|fixed|configured", ("update", "edit", "move", "toggle", "pause", "resume")),
+    "delete": (r"deleted", ("delete", "remove")),
+}
+
+
 class EvidenceLedger:
     def __init__(self, requirements: CompletionRequirements | None = None) -> None:
         self.requirements = requirements or CompletionRequirements()
@@ -1033,6 +1048,32 @@ class EvidenceLedger:
         return all(any((tool, action) == operation and ok and action_id not in external
                        for tool, action, ok, action_id in self._operations)
                    for operation in named)
+
+    def _supports_record_claim(self, statement: str) -> bool:
+        """A "created"/"updated"/"deleted" claim about a record in this app.
+
+        It needs a successful receipt of that kind of action naming the same
+        kind of record, no failed one, and no unverified external effect.
+        """
+        if self.unverified_external_effects() or re.search(
+                r'\b(?:remote|files?|scripts?|artifacts?|sent|submitted|published|deployed|uploaded)\b', statement, re.I):
+            return False
+        verbs = [verb for verb, (words, _) in _RECORD_ACTIONS.items()
+                 if re.search(rf'\b(?:{words})\b', statement, re.I)]
+        records = [tool for tool, nouns in _RECORD_TOOLS.items()
+                   if re.search(rf'\b(?:{nouns})\b', statement, re.I)]
+        if not records and all(tool in _RECORD_TOOLS for tool, *_ in self._operations):
+            # Only record tools ran, so an unnamed "I created it" means one of theirs.
+            records = [tool for tool, *_ in self._operations]
+        if not verbs or not records:
+            return False
+        for verb in verbs:
+            prefixes = _RECORD_ACTIONS[verb][1]
+            results = [ok for tool, action, ok, _ in self._operations
+                       if tool in records and (action or tool).lower().startswith(prefixes)]
+            if not results or not all(results):
+                return False
+        return True
 
     def completed_operations(self) -> tuple[str, ...]:
         """"tool action" for each operation with a successful receipt, in order.

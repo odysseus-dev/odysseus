@@ -23,7 +23,7 @@ import { TOOLS as _TOOLS } from '../build/toolbar.js?v=20261010brushpresets';
 import { state } from '../state.js';
 import { createApplyImageTool } from '../ai-tool-runner.js';
 import { colorForName as _colorForName, formatCropRect as _formatCropRect } from '../nl-edit.js';
-import { resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from '../ai-models.js?v=20261119customapi2';
+import { isHostedEditEndpoint, resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from '../ai-models.js?v=20261119customapi2';
 import { finishQuickEditJob } from '../quick-edit-job.js';
 import { lookRecipeSteps } from '../look-recipes.js';
 import { combineLayers as _combineLayers } from '../shape-boolean.js';
@@ -2054,6 +2054,9 @@ export function createQuickEdit({
         || /\b(?:cutout|cut\s*out|knock\s*out|isolate)\b[^.]*\b(?:subject|foreground|person|them|him|her|object|it)\b/.test(p);
     };
 
+    const _isBareBackgroundRemoval = (text) =>
+      /^\s*(?:please\s+)?(?:remove|delete|erase|cut\s*out|get\s+rid\s+of)\s+(?:the\s+)?(?:bg|background|backdrop)\s*[.!]?\s*$/i.test(String(text || ''));
+
     // Style/"look" edits: the whole feel changes (often generative or a heavy
     // grade). Used to decide when the VL self-check should run.
     const _looksLook = (text) => /\b(?:look|style|vintage|retro|cinematic|dramatic|moody|film|polaroid|glamou?r|glossy|editorial|headshot|poster|noir|neon|sepia|faded|washed|instagram|wes\s+anderson|ghibli|blade\s+runner|national\s+geographic)\b/i.test(String(text || ''));
@@ -2259,12 +2262,24 @@ export function createQuickEdit({
         // Background/scene replacement has a dedicated server pipeline
         // (subject mask -> repaint the inverse -> harmonise + contact shadow ->
         // paste the subject back), which is better than a masked generative fill.
-        const regionOp = _regionSelectionOp(prompt);
+        // Only the user's own image server has that pipeline. A hosted model, or
+        // Edit mode, gets the prompt as a normal whole-image edit.
+        const namedRegion = _regionSelectionOp(prompt);
+        const aboutBackground = namedRegion === 'selection.background' || /\b(?:bg|background|backdrop)\b/i.test(prompt);
+        const wholeImage = aboutBackground
+          && (_getQuickEditMode() === 'edit' || isHostedEditEndpoint(resolveQuickEditModel()?.endpoint));
+        let regionOp = wholeImage ? null : namedRegion;
         if (regionOp === 'selection.background') {
-          await _runQuickControlOp('ai.replaceBackground', { prompt, steps: 4 });
-          try { if (typeof mark === 'number') await _runQuickControlOp('history.collapse', { mark }); } catch (_) {}
-          _setAiCommandStatus('', '');
-          return { ok: true };
+          try {
+            await _runQuickControlOp('ai.replaceBackground', { prompt, steps: 4 });
+            try { if (typeof mark === 'number') await _runQuickControlOp('history.collapse', { mark }); } catch (_) {}
+            _setAiCommandStatus('', '');
+            return { ok: true };
+          } catch (err) {
+            if (signal && signal.aborted) throw err;
+            regionOp = null;
+            _setAiCommandStatus('Editing the image…', 'running');
+          }
         }
         // Other named regions (sky) scope the generative edit so the model paints
         // only that area and the rest of the photo is preserved.
@@ -2329,11 +2344,13 @@ export function createQuickEdit({
         }
       }
       // Explicit background removal is a deterministic rembg op — never let it
-      // reach the generative model, whatever the routing mode. Previously an
+      // reach the generative model. In Gen and Edit, where the user picked the
+      // model, only the bare command counts: "a cup with no background clutter"
+      // is a prompt. Previously an
       // Image/AI-mode prompt ("remove background") went to the model, so a rembg
       // outage turned into an AI repaint (often a blank canvas) instead of a
       // clear "rembg is unavailable" error.
-      if (_looksBackgroundRemoval(prompt)) {
+      if (_looksBackgroundRemoval(prompt) && (!['gen', 'edit'].includes(mode) || _isBareBackgroundRemoval(prompt))) {
         _setAiCommandStatus('Removing the background…', 'running');
         try {
           await _executeQuickEditLocal(prompt);

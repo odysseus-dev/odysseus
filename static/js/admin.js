@@ -15,6 +15,7 @@ import {
 import { getSettings, getTools, invalidateSettings, invalidateTools } from './appConfig.js';
 import { initModelCustomization, openModelCustomization } from './settings/modelCustomization.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
+import { foundServers, renderFoundModels, scanRunningModels, wireFoundModels } from './cookbookFound.js';
 
 let initialized = false;
 let modalEl = null;
@@ -774,9 +775,7 @@ function renderFeatherlessPanel(panel, ep, row) {
     const sortedIds = Array.from(enabledSet).sort((a, b) => a.localeCompare(b));
     enabledListEl.innerHTML = sortedIds.map(id => {
       const displayName = id.split('/').pop() || id;
-      const mode = ['none', 'compact', 'full', 'spec'].includes(String(toolModes[id] || '').toLowerCase())
-        ? String(toolModes[id]).toLowerCase()
-        : '';
+      const mode = _toolModeFor(id, toolModes[id]);
       return `<div title="${esc(id)}" data-ep-model-row data-model-id="${esc(id)}" class="adm-model-row">
         <label class="adm-model-label">
           <input type="checkbox" class="adm-cb-hidden" data-featherless-enabled-id="${esc(id)}" checked>
@@ -786,11 +785,7 @@ function renderFeatherlessPanel(panel, ep, row) {
         <div class="adm-model-tools-col">
           <span class="adm-model-tools-label" title="Select the tool schema profile for this model">Tools</span>
           <select class="adm-model-tool-mode admin-tools-select" data-ep-model-id="${esc(id)}" data-original-tool-mode="${esc(toolModes[id] || '')}">
-            <option value="" ${mode === '' ? 'selected' : ''}>Auto</option>
-            <option value="full" ${mode === 'full' ? 'selected' : ''}>Regular tools</option>
-            <option value="compact" ${mode === 'compact' ? 'selected' : ''}>Ajax Compact</option>
-            <option value="spec" ${mode === 'spec' ? 'selected' : ''}>Ajax_jev (router)</option>
-            <option value="none" ${mode === 'none' ? 'selected' : ''}>Tools off</option>
+            ${_toolModeOptions(mode)}
           </select>
         </div>
       </div>`;
@@ -965,6 +960,18 @@ function renderFeatherlessPanel(panel, ep, row) {
   }
 }
 
+const _isAjaxModel = id => /(?:^|[-_.])ajax(?:[-_.:]|$)/i.test(String(id || '').replace(/\/+$/, '').split('/').pop());
+
+function _toolModeFor(id, stored) {
+  const mode = String(stored || '').toLowerCase();
+  return ['none', 'full', 'spec'].includes(mode) ? mode : (_isAjaxModel(id) ? 'spec' : 'full');
+}
+
+function _toolModeOptions(mode) {
+  return [['spec', 'Ajax Router'], ['full', 'Basic'], ['none', 'Tools off']]
+    .map(([value, label]) => `<option value="${value}"${value === mode ? ' selected' : ''}>${label}</option>`).join('');
+}
+
 // ChatGPT per-endpoint usage panel expanded state persistence.
 // Preserves only endpoint/auth identifiers, never tokens, secrets, or labels.
 // providerAuthSessionId is ProviderAuthSession.id, independently UUID-generated
@@ -1030,6 +1037,21 @@ function endpointModelTotal(ep) {
   return Math.max(0, total);
 }
 
+function showEndpoint(id) {
+  _endpointGallerySelectedId = id;
+  applyEndpointGalleryView();
+  setTimeout(() => {
+    const row = document.querySelector(`[data-adm-ep-id="${CSS.escape(String(_endpointGallerySelectedId))}"]`);
+    if (!row) return;
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const panel = row.querySelector('[data-adm-ep-models-panel]');
+    if (panel && panel.classList.contains('hidden')) {
+      const header = row.querySelector('[data-adm-ep-header]') || row;
+      header.click();
+    }
+  }, 120);
+}
+
 function ensureEndpointGallery() {
   const panel = document.querySelector('[data-settings-panel="added-models"]');
   if (!panel) return null;
@@ -1064,19 +1086,7 @@ function ensureEndpointGallery() {
     applyEndpointGalleryFilter();
   });
   const openTile = tile => {
-    if (!tile) return;
-    _endpointGallerySelectedId = tile.dataset.admEpGalleryId;
-    applyEndpointGalleryView();
-    setTimeout(() => {
-      const row = document.querySelector(`[data-adm-ep-id="${CSS.escape(String(_endpointGallerySelectedId))}"]`);
-      if (!row) return;
-      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const panel = row.querySelector('[data-adm-ep-models-panel]');
-      if (panel && panel.classList.contains('hidden')) {
-        const header = row.querySelector('[data-adm-ep-header]') || row;
-        header.click();
-      }
-    }, 120);
+    if (tile) showEndpoint(tile.dataset.admEpGalleryId);
   };
   gallery.addEventListener('click', event => openTile(event.target.closest('[data-adm-ep-gallery-id]')));
   gallery.addEventListener('keydown', event => {
@@ -1708,9 +1718,7 @@ async function loadEndpoints() {
                 <a href="#" data-ep-select-none="${epId}">None</a>
               </span>
             </div>${warningHtml}${showSearch ? `<input type="search" class="mcp-tools-search" placeholder="Search ${sortedModels.length} models..." data-ep-search="${epId}">` : ''}<div class="mcp-tools-list">` + sortedModels.map(m => {
-              const mode = ['none', 'compact', 'full', 'spec'].includes(String(m.tool_mode || '').toLowerCase())
-                ? String(m.tool_mode).toLowerCase()
-                : '';
+              const mode = _toolModeFor(m.id, m.tool_mode);
               return `<div title="${esc(m.id)}" data-ep-model-row data-search="${esc((m.display + ' ' + m.id).toLowerCase())}" class="adm-model-row">
                 <label class="adm-model-label">
                   <input type="checkbox" class="adm-cb-hidden" data-ep-model-id="${esc(m.id)}" ${(usesPinnedPicker ? m.is_pinned : !m.is_hidden) ? 'checked' : ''}>
@@ -1719,12 +1727,8 @@ async function loadEndpoints() {
                 </label>
                 <div class="adm-model-tools-col">
                   <span class="adm-model-tools-label" title="Select the tool schema profile for this model">Tools</span>
-                  <select class="adm-model-tool-mode admin-tools-select" data-ep-model-id="${esc(m.id)}" data-original-tool-mode="${esc(m.tool_mode || '')}" data-tool-mode-touched="0" title="Auto uses Odysseus compact for Odysseus/Ajax names and Regular tools for every other model">
-                    <option value="" ${mode === '' ? 'selected' : ''}>Auto</option>
-                    <option value="full" ${mode === 'full' ? 'selected' : ''}>Regular tools</option>
-                    <option value="compact" ${mode === 'compact' ? 'selected' : ''}>Ajax Compact</option>
-                    <option value="spec" ${mode === 'spec' ? 'selected' : ''}>Ajax_jev (router)</option>
-                    <option value="none" ${mode === 'none' ? 'selected' : ''}>Tools off</option>
+                  <select class="adm-model-tool-mode admin-tools-select" data-ep-model-id="${esc(m.id)}" data-original-tool-mode="${esc(m.tool_mode || '')}" data-tool-mode-touched="0" title="Ajax Router picks the best tools for each step. Basic offers the standard tools.">
+                    ${_toolModeOptions(mode)}
                   </select>
                 </div>
               </div>`;
@@ -1808,7 +1812,7 @@ async function _saveEpModelState(epId, panel) {
     const value = String(sel.value || '').toLowerCase();
     const original = String(sel.dataset.originalToolMode || '').toLowerCase();
     if (modelId && (sel.dataset.toolModeTouched === '1' || original)) {
-      modelToolModes[modelId] = ['none', 'compact', 'full', 'spec'].includes(value) ? value : '';
+      modelToolModes[modelId] = ['none', 'full', 'spec'].includes(value) ? value : '';
     }
   });
   const total = panel.querySelectorAll('input.adm-cb-hidden[type=checkbox]').length;
@@ -2829,6 +2833,35 @@ function initEndpointForm() {
         msg.innerHTML = '<span style="font-size:11px;opacity:0.55;">Ollama ready to test.</span>';
         msg.className = '';
       }
+    });
+  }
+
+  // Same scan as Cookbook: this machine and every server set up there.
+  const scanBtn = el('adm-epLocalScanBtn');
+  const foundSec = el('adm-epLocalFound');
+  if (scanBtn && foundSec) {
+    const showFound = () => renderFoundModels(foundSec, foundServers(), { esc, modelLogo: name => (providerLogo(name) ? `<span class="cookbook-found-logo">${providerLogo(name)}</span>` : '') });
+    const label = scanBtn.innerHTML;
+    wireFoundModels(foundSec, {
+      onAdded: (name) => {
+        uiModule.showToast(`Added ${name}`);
+        loadEndpoints();
+        window.dispatchEvent(new CustomEvent('ge:model-endpoints-updated', { detail: { model: name } }));
+      },
+      onError: (message) => uiModule.showError(message),
+      onDone: showFound,
+    });
+    scanBtn.addEventListener('click', async () => {
+      const msg = _endpointMsg('local');
+      msg.className = 'adm-ep-inline-msg';
+      msg.textContent = 'Scanning your machines for running models…';
+      scanBtn.disabled = true;
+      scanBtn.textContent = 'Scanning…';
+      await scanRunningModels({ force: true });
+      showFound();
+      msg.textContent = foundServers().length ? '' : 'No running models found on your machines.';
+      scanBtn.innerHTML = label;
+      scanBtn.disabled = false;
     });
   }
 
@@ -4520,6 +4553,13 @@ export function open(tab) {
   settingsModule.open(tab || 'services');
 }
 
+/** Open Settings at one saved endpoint, where it can be renamed, tested or removed. */
+export async function openEndpoint(id) {
+  open('added-models');
+  await loadEndpoints();
+  if (id) showEndpoint(id);
+}
+
 export function close() {
   stopLogsPolling();
   settingsModule.close();
@@ -4527,5 +4567,5 @@ export function close() {
 
 export { shouldDisplayEndpointBaseUrl, isFeatherlessEndpoint, endpointDetailHtml, renderFeatherlessPanel };
 
-const adminModule = { open, close, _initData, get _initialized() { return initialized && (!_canLoadAdminData() || _adminDataLoaded); } };
+const adminModule = { open, openEndpoint, close, _initData, get _initialized() { return initialized && (!_canLoadAdminData() || _adminDataLoaded); } };
 export default adminModule;

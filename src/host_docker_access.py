@@ -1,6 +1,7 @@
 """Policy checks for explicit host Docker access from a container."""
 
 import os
+import re
 import stat
 from collections.abc import Mapping
 
@@ -42,6 +43,16 @@ def running_in_container(
     except OSError:
         return False
     return any(token in contents for token in ("docker", "containerd", "kubepods"))
+
+
+def container_id(mountinfo_path: str = "/proc/self/mountinfo") -> str:
+    """This container's id, or "" when it cannot be told (hostname is not reliable)."""
+    try:
+        with open(mountinfo_path, "r", encoding="utf-8") as handle:
+            match = re.search(r"/containers/(?:overlay-containers/)?([0-9a-f]{64})/", handle.read())
+    except OSError:
+        return ""
+    return match.group(1)[:12] if match else ""
 
 
 def host_docker_access_enabled(

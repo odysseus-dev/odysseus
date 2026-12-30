@@ -224,14 +224,14 @@ body.wa-open { overflow: hidden; }
   #whatsapp-modal.modal:not(#theme-modal):not(#styled-confirm-overlay) > .wa-window.modal-content {
     width: 100vw;
     max-width: 100vw;
-    height: 95dvh !important;
-    min-height: 95dvh !important;
-    max-height: 95dvh !important;
+    height: var(--sheet-height) !important;
+    min-height: var(--sheet-height) !important;
+    max-height: var(--sheet-height) !important;
     border-radius: 14px 14px 0 0;
     border-left: 0;
     border-right: 0;
     border-bottom: 0;
-    margin-bottom: calc(-1 * env(safe-area-inset-bottom, 0px)) !important;
+    margin-bottom: 0 !important;
   }
   #whatsapp-modal .modal-body { flex: 1 1 0 !important; min-height: 0 !important; }
   .wa-chat-list:has(.wa-chat-card.doclib-card-expanded) > .wa-chat-card:not(.doclib-card-expanded) {

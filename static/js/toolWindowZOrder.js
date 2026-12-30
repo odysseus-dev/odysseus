@@ -42,5 +42,25 @@ const DOCK_OVERLAY_FLOOR = 10030;
 // modal (#4720). Derive the value from the live stack instead, sharing the same
 // single source of truth as nextToolWindowZ().
 export function topPortalZ(options = {}) {
-  return Math.max(topToolWindowZ(options), DOCK_OVERLAY_FLOOR) + 1;
+  const { root = globalThis.document } = options;
+  const lift = parseInt(root?.documentElement?.style?.getPropertyValue?.('--ge-lift'), 10) || 0;
+  return Math.max(topToolWindowZ(options), DOCK_OVERLAY_FLOOR + lift) + 1;
+}
+
+// The image editor's floating panels and menus live on <body> with fixed
+// layers between 9999 and 10030. --ge-lift moves that whole band above the
+// editor window whenever the window itself has been raised past it.
+export function followEditorWindowZ(modal) {
+  const root = document.documentElement;
+  const sync = () => {
+    const z = parseInt(getComputedStyle(modal).zIndex, 10) || 0;
+    root.style.setProperty('--ge-lift', String(Math.max(0, z - 9998)));
+  };
+  const observer = new MutationObserver(sync);
+  observer.observe(modal, { attributes: true, attributeFilter: ['style', 'class'] });
+  sync();
+  return () => {
+    observer.disconnect();
+    root.style.removeProperty('--ge-lift');
+  };
 }

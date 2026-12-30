@@ -119,3 +119,37 @@ def test_sidebar_labels_the_browser_plainly_and_sorts_it_first():
     assert '<span class="grow">Browser</span>' in index
     assert "Private Browser" not in index
     assert "setLoading('Starting private browser…');" in live
+
+
+class _ChallengedPrivateBrowser(_FakePrivateBrowser):
+    async def execute(self, content, ctx):
+        result = await super().execute(content, ctx)
+        if json.loads(content)["action"] == "read":
+            result["output"] = (
+                "Just a moment...\nhttps://example.com/\n\n"
+                "Enable JavaScript and cookies to continue"
+            )
+        return result
+
+
+def test_bot_check_page_is_not_returned_as_content(monkeypatch):
+    fake = _ChallengedPrivateBrowser()
+    monkeypatch.setattr(web_tools_prewave3, "PrivateBrowserTool", lambda: fake)
+    monkeypatch.setattr(content_mod, "fetch_webpage_content", lambda *a, **k: {
+        "content": "", "title": "", "error": "HTTP 403",
+    })
+
+    result = asyncio.run(WebFetchTool().execute(
+        json.dumps({"url": "https://example.com"}), {"session_id": "session-1"},
+    ))
+
+    assert result["exit_code"] == 1
+    assert "HTTP 403" in result["error"]
+    assert "Just a moment" not in json.dumps(result)
+
+
+def test_long_article_about_bot_checks_is_still_content():
+    from src.agent_tools.web_tools import _is_access_challenge
+
+    assert not _is_access_challenge("How sites verify you are human. " * 400)
+    assert not _is_access_challenge("A short page about gardening.")

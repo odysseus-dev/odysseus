@@ -517,7 +517,7 @@ def test_remove_background_intent_matches_common_phrasings():
 def test_remove_background_never_falls_back_to_the_generative_model():
     # A rembg outage must report the failure, not send "remove background" to
     # the image model (which repainted a blank canvas instead).
-    guard = QUICK_EDIT[QUICK_EDIT.index("if (_looksBackgroundRemoval(prompt)) {"):]
+    guard = QUICK_EDIT[QUICK_EDIT.index("if (_looksBackgroundRemoval(prompt) && "):]
     guard = guard[:guard.index("// Explicit \"harmonize / blend the layers\"")]
     assert "await _executeQuickEditLocal(prompt);" in guard
     assert "Could not remove the background:" in guard
@@ -646,7 +646,7 @@ def test_auto_scopes_generative_edits_to_named_regions():
     assert "const _regionSelectionOp = (text) => {" in QUICK_EDIT
     assert "return 'selection.sky';" in QUICK_EDIT
     assert "return 'selection.background';" in QUICK_EDIT
-    assert "const regionOp = _regionSelectionOp(prompt);" in QUICK_EDIT
+    assert "const namedRegion = _regionSelectionOp(prompt);" in QUICK_EDIT
     assert "scoped = !!(state.wandMask && state.wandMask.width && state.wandMask.height);" in QUICK_EDIT
     assert "if (!scoped) await _runQuickControlOp('selection.selectAll', {});" in QUICK_EDIT
     # Generative prompts skip the client keyword planner (so a sky/foreground
@@ -675,6 +675,15 @@ def test_background_replacement_uses_the_dedicated_server_pipeline():
     assert "run: (p) => _aiReplaceBackground((p && p.prompt) || '')" in CONTROL_COMMANDS
     assert "if (regionOp === 'selection.background') {" in QUICK_EDIT
     assert "await _runQuickControlOp('ai.replaceBackground', { prompt, steps: 4 });" in QUICK_EDIT
+
+
+def test_background_prompts_respect_the_chosen_mode_and_model():
+    # The replace-background pipeline exists only on the user's own image server:
+    # Edit mode and hosted models get a normal whole-image edit, and so does any
+    # server that rejects the pipeline.
+    assert "(_getQuickEditMode() === 'edit' || isHostedEditEndpoint(resolveQuickEditModel()?.endpoint))" in QUICK_EDIT
+    assert "let regionOp = wholeImage ? null : namedRegion;" in QUICK_EDIT
+    assert "(!['gen', 'edit'].includes(mode) || _isBareBackgroundRemoval(prompt))" in QUICK_EDIT
 
 
 def test_quick_edit_can_ai_fill_the_empty_canvas():

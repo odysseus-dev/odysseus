@@ -2052,6 +2052,25 @@ body.bg-pattern-ascii-fireflies {
       flex-direction:column;
       gap:2px;
     }
+    #welcome-screen .welcome-start {
+      pointer-events: auto;
+      margin-top: 18px;
+      max-width: 320px;
+      font-size: 0.85rem;
+      line-height: 1.5;
+      color: var(--fg);
+    }
+    #welcome-screen .welcome-start[hidden], #welcome-screen .welcome-tip[hidden] { display: none; }
+    .link-button {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: var(--accent, var(--red));
+      font: inherit;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+    }
     /* Incognito toggle — on welcome screen */
     .incognito-btn {
       pointer-events: auto;

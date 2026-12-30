@@ -36,6 +36,7 @@ import {
 } from './cookbook.js';
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import spinnerModule from './spinner.js';
+import { isAjaxModel } from './cookbookAjax.js';
 import { _loadTasks, _tmuxGracefulKill, _nextAvailablePort, _taskPort } from './cookbookRunning.js';
 import { openCookbookDependencies } from './cookbook-diagnosis.js';
 
@@ -130,8 +131,8 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     if (host) {
       params.set('host', host);
       if (port) params.set('ssh_port', String(port));
-      if (envPath) params.set('venv', envPath);
     }
+    if (envPath) params.set('venv', envPath);
     const r = await _fetchHwfitWithTimeout('/api/cookbook/packages' + (params.toString() ? '?' + params : ''));
     if (!r.ok) return true; // An unavailable probe must not falsely block launch.
     const d = await r.json();
@@ -365,7 +366,7 @@ export function _renderGpuToggles(system) {
 // service restart, and a reload still shows a spinner while it re-fetches. Cache
 // the last successful /models result per param-signature in localStorage so a
 // reload paints instantly, then we refresh in the background and swap.
-const _SCAN_CACHE_KEY = 'hwfit_scan_cache_v1';
+const _SCAN_CACHE_KEY = 'hwfit_scan_cache_v2';
 const _MANUAL_HW_KEY = 'hwfit_manual_hardware_v1';
 const _CTX_KEY = 'hwfit_target_context_v1';
 const _CTX_PRESETS = [8192, 16384, 32768, 50000, 131072, 0]; // 0 = model max
@@ -546,6 +547,18 @@ function _writeScanCache(sig, data) {
   } catch {}
 }
 
+/** Open the Settings tab at one server's entry. An empty host is this machine. */
+export function openServerSettings(host = '') {
+  document.querySelector('#cookbook-modal .cookbook-tab[data-backend="Settings"]')?.click();
+  const entry = [...document.querySelectorAll('.cookbook-server-entry')]
+    .find(row => (row.querySelector('.cookbook-srv-host')?.value?.trim() || '') === (host || ''));
+  if (!entry) return;
+  requestAnimationFrame(() => {
+    entry.scrollIntoView({ block: 'center' });
+    entry.querySelector('.cookbook-srv-host')?.focus({ preventScroll: true });
+  });
+}
+
 // Render a clear scan-failure card into the model list: which server failed, the
 // underlying reason (small), and a Retry button that forces a fresh probe. Used
 // for both the backend-reported error (SSH/probe failure) and network failures,
@@ -559,9 +572,11 @@ function _hwfitShowError(list, host, detail) {
   div.innerHTML =
     `<div style="color:var(--red);font-weight:600;">Couldn't scan ${where}</div>`
     + (detail ? `<div style="opacity:0.6;font-size:11px;max-width:340px;line-height:1.4;">${esc(detail)}</div>` : '')
-    + `<button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="margin-top:2px;height:26px;">↻ Retry</button>`;
+    + `<div style="display:flex;gap:8px;margin-top:2px;"><button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="height:26px;">↻ Retry</button>`
+    + `<button type="button" class="hwfit-gpu-btn cookbook-scan-settings" style="height:26px;">Server settings</button></div>`;
   list.innerHTML = '';
   list.appendChild(div);
+  div.querySelector('.cookbook-scan-settings').addEventListener('click', () => openServerSettings(host));
   const rb = div.querySelector('#hwfit-retry');
   if (rb) rb.addEventListener('click', () => { _resetGpuToggleState(); _hwfitFetch(true); });
 }
@@ -810,8 +825,9 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
         if (_cacheFetchToken !== _hwfitFetchToken) return;
         if (d && d.error) throw new Error(d.error);
         // Exclude stalled (download-shell) entries — a 12 KB README-only
-        // folder shouldn't count as "downloaded" in the Scan/Download list.
-        _cachedModelIds = new Set((d.models || []).filter(m => m.status !== 'stalled').map(m => m.repo_id));
+        // folder shouldn't count as "downloaded" in the Scan/Download list, nor
+        // should a running download or an empty leftover folder (0 MB).
+        _cachedModelIds = new Set((d.models || []).filter(m => !['stalled', 'downloading'].includes(m.status) && m.size !== '0 MB').map(m => m.repo_id));
         _setLastCacheHost(remoteKey);
         // Re-mark rows if already rendered
         list.querySelectorAll('.hwfit-row[data-model]').forEach(row => {
@@ -1777,6 +1793,11 @@ export function _expandModelRow(row, modelData) {
         } else {
           _runModelDownload(panel, modelData, backend, _qrHost);
         }
+        return;
+      }
+      // Ajax needs its adapter and tested settings, which the Launch panel fills in.
+      if (isAjaxModel(modelData.name)) {
+        panel.querySelector('.hwfit-serve-expand-btn')?.click();
         return;
       }
       // Detect backend and port now — the pre-launch guard below needs them.

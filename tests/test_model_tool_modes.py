@@ -142,3 +142,18 @@ def test_models_select_one_of_two_tool_schema_profiles():
         tool_schema_profile("provider/Ajax_c375")
         == ODYSSEUS_COMPACT_TOOL_SCHEMA_PROFILE
     )
+
+
+def test_ajax_has_only_its_router_and_the_basic_harness(monkeypatch):
+    from src import spec_router
+
+    def surface(stored, router, model="Ajax"):
+        monkeypatch.setattr(agent_loop, "_stored_model_tool_surface", lambda *a, **k: stored)
+        monkeypatch.setattr(spec_router, "enabled", lambda *a, **k: router)
+        return agent_loop._configured_model_tool_surface_raw("http://127.0.0.1:1/v1", model)
+
+    assert surface("spec", True) == surface("compact", True) == "spec"
+    assert surface("spec", False) == surface("compact", False) == "compact"
+    assert surface("full", True) == surface("full", False) == "compact"
+    assert surface("none", True) == "none"
+    assert surface("full", True, model="other-model") == "full"

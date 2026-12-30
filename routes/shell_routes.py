@@ -3,6 +3,8 @@
 import asyncio
 import contextlib
 import importlib
+import importlib.metadata
+import inspect
 import json
 import logging
 import os
@@ -25,6 +27,7 @@ from src.host_docker_access import (
     running_in_container as _running_in_container,
 )
 from src.optional_deps import prepare_optional_dependency_import
+from routes.cookbook.latest_versions import newer_versions
 from src.auth_helpers import _auth_disabled
 from src import process_lifecycle
 from src import shutdown as _shutdown
@@ -111,6 +114,14 @@ def _ssh_base_argv(host: str, ssh_port: str | None) -> list[str]:
         argv += ["-p", port]
     argv.append(str(host).strip())
     return argv
+
+
+def _venv_command(venv: str | None, name: str) -> str | None:
+    """Path of `name` inside a local virtual environment, or None."""
+    if not venv:
+        return None
+    root = os.path.expanduser(venv.strip()).removesuffix("/bin/activate")
+    return shutil.which(name, path=os.path.join(root, "bin"))
 
 
 def _venv_activate_prefix(venv: str | None) -> str:
@@ -353,6 +364,22 @@ def _package_status_note(name: str, probe: dict) -> str:
     return ""
 
 
+def _installed_dist_version(pkg: dict, probe: dict | None, on_remote: bool) -> str:
+    """Version of the installed Python distribution, or "" when it is not known."""
+    name = _pip_dist_name(pkg)
+    dists = probe.get("dists") if isinstance(probe, dict) else None
+    if isinstance(dists, dict) and dists.get(name):
+        return str(dists[name])
+    if isinstance(probe, dict) and probe.get("cli_version"):
+        return str(probe["cli_version"])
+    if on_remote:
+        return ""
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return ""
+
+
 def _package_pip_update_status(
     pkg: dict, probe: dict | None = None
 ) -> PackageUpdateStatus:
@@ -430,6 +457,16 @@ def _prepend_user_install_bins_to_path() -> None:
         os.environ["PATH"] = os.pathsep.join(parts)
 
 
+def _cli_dist_version(cli, dist):
+    """Version of `dist` in the environment that owns the command `cli`, which may not be ours."""
+    import glob
+    import os
+
+    root = os.path.dirname(os.path.dirname(os.path.realpath(cli or "")))
+    found = glob.glob(os.path.join(glob.escape(root), "lib", "python3*", "site-packages", dist + "-*.dist-info"))
+    return os.path.basename(found[0])[len(dist) + 1:-len(".dist-info")] if cli and len(found) == 1 else ""
+
+
 def _package_probe_script(names: list[str]) -> str:
     names_lit = ",".join(repr(n) for n in names)
     return f"""
@@ -460,7 +497,7 @@ dist_names={{
 	    'libreoffice':[],
 	    'hf_transfer':['hf-transfer','hf_transfer'],
 	}}
-	bin_names={{
+bin_names={{
     'vllm':['vllm'],
     'llama_cpp':['llama-server'],
     'mflux':['mflux-generate-qwen', 'mflux-generate'],
@@ -513,6 +550,7 @@ def dist_status(ds):
             pass
     return out
 
+{inspect.getsource(_cli_dist_version)}
 def probe(n):
     mods = {{n: mod_status(n)}}
     if n == 'diffusers':
@@ -538,7 +576,8 @@ def probe(n):
                     found = p
                     break
             files[key] = found
-    return {{'modules': mods, 'dists': dists, 'binaries': bins, 'files': files}}
+    cli_version = _cli_dist_version(bins.get('vllm'), 'vllm') if n == 'vllm' else ''
+    return {{'modules': mods, 'dists': dists, 'binaries': bins, 'files': files, 'cli_version': cli_version}}
 
 print(json.dumps({{n: probe(n) for n in names}}))
 """
@@ -1690,6 +1729,7 @@ def setup_shell_routes() -> APIRouter:
         # backend preflight handles ordinary models.
         # Remote check: for remote-target packages, probe the selected server's
         # venv over SSH so a remote `pip install` actually reflects here.
+        installed_versions: dict[str, str] = {}
         remote_status: dict = {}
         remote_details: dict = {}
         remote_probe_error = ""
@@ -1878,16 +1918,18 @@ def setup_shell_routes() -> APIRouter:
                     "dists": {},
                 }
             elif pkg["name"] == "vllm":
-                _vllm_cli = shutil.which("vllm")
+                _vllm_env_cli = _venv_command(venv, "vllm")
+                _vllm_cli = _vllm_env_cli or shutil.which("vllm")
                 pkg["installed"] = _vllm_cli is not None
                 if pkg["installed"]:
                     try:
-                        _vllm_version = importlib_metadata.version(_pip_dist_name(pkg))
+                        _vllm_version = None if _vllm_env_cli else importlib_metadata.version(_pip_dist_name(pkg))
                     except importlib_metadata.PackageNotFoundError:
                         _vllm_version = None
                     probe = {
                         "binaries": {"vllm": _vllm_cli},
                         "dists": {"vllm": _vllm_version} if _vllm_version else {},
+                        "cli_version": _cli_dist_version(_vllm_cli, "vllm"),
                     }
                     pkg["status_note"] = _package_status_note("vllm", probe)
             else:
@@ -2014,6 +2056,8 @@ def setup_shell_routes() -> APIRouter:
                 pkg["pip_update_available"] = update_status.available
                 if update_status.note:
                     pkg["update_note"] = update_status.note
+                if update_status.available or (probe or {}).get("cli_version"):
+                    installed_versions[pkg["name"]] = pkg["installed_version"] = _installed_dist_version(pkg, probe, on_remote)
 
             if pkg["name"] == "docker":
                 status = _docker_row_status(
@@ -2027,6 +2071,9 @@ def setup_shell_routes() -> APIRouter:
                 )
                 pkg["applicable"] = status.applicable
                 pkg["install_hint"] = status.install_hint
+        by_dist = {_pip_dist_name(pkg): pkg for pkg in packages if installed_versions.get(pkg["name"])}
+        for dist, latest in (await newer_versions({d: installed_versions[p["name"]] for d, p in by_dist.items()})).items():
+            by_dist[dist]["new_version"] = {**latest, "installed": installed_versions[by_dist[dist]["name"]]}
         result = {"packages": packages}
         if len(_PACKAGE_STATUS_CACHE) >= _PACKAGE_STATUS_CACHE_MAX:
             oldest_key = min(_PACKAGE_STATUS_CACHE, key=lambda key: _PACKAGE_STATUS_CACHE[key][0])

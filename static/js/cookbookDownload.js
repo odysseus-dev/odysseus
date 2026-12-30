@@ -5,6 +5,7 @@
 // ============================================
 
 import uiModule from './ui.js?v=20261221smoothscroll1';
+import { ajaxDownloadFilter } from './cookbookAjax.js';
 import { _diagnose, _showDiagnosis, _clearDiagnosis } from './cookbook-diagnosis.js';
 
 // Shared state/functions injected by init()
@@ -482,7 +483,7 @@ export async function _runModelDownload(panel, model, backend, hostOverride) {
   const repo = backend === 'ollama'
     ? (model.ollama || model.ollama_name || model.name)
     : (ggufSource?.repo || model.quant_repo || model.name);
-  const include = backend === 'llamacpp' ? _ggufIncludePattern(model, ggufSource) : null;
+  const { include, exclude } = ajaxDownloadFilter(repo, backend === 'llamacpp' ? _ggufIncludePattern(model, ggufSource) : null);
 
   _syncEnvFromPanel(panel);
 
@@ -528,6 +529,7 @@ export async function _runModelDownload(panel, model, backend, hostOverride) {
 
   const payload = { repo_id: repo, backend };
   if (include) payload.include = include;
+  if (exclude) payload.exclude = exclude;
   // Large downloads are where hf_transfer most often dies near the end. Use the
   // plain HuggingFace downloader up front for big model files; it is slower, but
   // resumes cached partials more reliably.

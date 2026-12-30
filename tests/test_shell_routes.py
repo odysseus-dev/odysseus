@@ -900,3 +900,13 @@ class TestRejectCrossSite:
 
     def test_missing_header_allowed(self):
         assert _reject_cross_site(self._req({})) is None
+
+
+def test_package_probe_script_runs():
+    import json
+    import subprocess
+    import sys
+
+    proc = subprocess.run([sys.executable, "-c", _package_probe_script(["vllm", "tmux"])], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert set(json.loads(proc.stdout.strip().splitlines()[-1])) == {"vllm", "tmux"}

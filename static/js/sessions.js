@@ -5,9 +5,9 @@ import { formatArchiveAge } from './shared/domain/relativeTime.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 import Storage from './storage.js';
 import uiModule, { autoResize, styledPrompt } from './ui.js?v=20261221smoothscroll1';
-import chatRenderer from './chatRenderer.js?v=20261221notedraft1';
+import chatRenderer from './chatRenderer.js?v=20261231ajax1';
 import { providerLogo } from './providers.js';
-import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20261103imagefix1';
+import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20261230autopick1';
 import themeModule from './theme.js?v=20261119appicon1';
 import spinnerModule from './spinner.js';
 import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.js';
@@ -49,11 +49,10 @@ const _prevSessionTitles = new Map();
 // === copy-chat header (debug trace block) ===
 function _toolSurfaceLabel(mode) {
   const m = String(mode == null ? '' : mode).toLowerCase();
-  if (m === 'full') return 'Regular tools';
-  if (m === 'compact') return 'Ajax Compact';
-  if (m === 'spec') return 'Ajax_jev (router)';
+  if (m === 'full') return 'Basic';
+  if (m === 'compact' || m === 'spec') return 'Ajax Router';
   if (m === 'none') return 'Tools off';
-  if (!m) return 'Auto';
+  if (!m) return 'Default';
   return 'unknown';
 }
 

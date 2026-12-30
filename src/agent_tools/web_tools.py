@@ -439,6 +439,21 @@ class WebSearchTool:
         return {"output": output, "exit_code": 0,
                 "evidence_status": "available" if sources else "empty"}
 
+_ACCESS_CHALLENGE = re.compile(
+    r"\A\s*(?:just a moment|client challenge|security verification|verify you are human|403 forbidden)\b"
+    r"|challenge-error-text|captcha-delivery\.com|\bvar dd\s*=\s*\{"
+    r"|enable javascript and cookies to continue|performing security verification"
+    r"|access is temporarily restricted|verify (?:that )?you are (?:a )?human",
+    re.IGNORECASE,
+)
+
+
+def _is_access_challenge(text: str) -> bool:
+    """Whether a rendered page is only a bot check or refusal, not content."""
+
+    return len(text) < 6000 and bool(_ACCESS_CHALLENGE.search(text))
+
+
 class WebFetchTool:
     _MAX_BATCH_URLS = 12
     _MAX_BATCH_CONCURRENCY = 4
@@ -691,6 +706,9 @@ class WebFetchTool:
         text = ""
         if read_result.get("exit_code") == 0:
             text = str(read_result.get("output") or "").strip()
+
+        if _is_access_challenge(text):
+            return None
 
         screenshot_result = await _run("screenshot")
         images = screenshot_result.get("images")

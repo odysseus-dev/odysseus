@@ -91,5 +91,5 @@ async def test_source_update_report_is_not_an_unperformed_edit(monkeypatch):
     )]
     events = [json.loads(c[6:]) for c in chunks if c.startswith('data: ') and '[DONE]' not in c]
     final = next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'),
-                 ''.join(e.get('delta', '') for e in events))
+                 ''.join(e.get('delta', '') for e in events if not e.get('thinking')))
     assert final == answer, events

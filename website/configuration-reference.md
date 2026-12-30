@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **180** `ODYSSEUS_*` variables: 104 an operator may want to set, and 76 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **183** `ODYSSEUS_*` variables: 104 an operator may want to set, and 79 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -232,6 +232,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_AJAX_REQUIRED_SEARCH` | `'1'` | `src/clean_agent_preview.py` | Set to 0, false, no or off to stop binding a sole Ajax web_search tool to required. |
 | `ODYSSEUS_CAPTURE_MODEL_REQUESTS` | `''` | `src/agent_loop.py` | Truthy writes model-request snapshots for local debugging. The marker file `/tmp/odysseus_capture_model_requests` enables the same thing. |
 | `ODYSSEUS_EXPOSE_RAW_BROWSER_MCP` | `''` | `src/agent_loop.py` | Truthy stops hiding the raw Playwright MCP tools from agent prompts when the private-browser tool is available. |
+| `ODYSSEUS_FULL_RESEARCH` | `''` | `src/clean_agent_preview.py` | Lifts the per-turn web search caps for long research questions; the step limit still applies. |
 | `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'1'` | `routes/chat_routes.py` (+5 more) | Explicit opt-in to the legacy browser compatibility transport; disabled by default. |
 | `ODYSSEUS_SPEC_BROWSER_FALLBACK` | `'0'` | `src/spec_router.py` | Optional browser routing fallback: mcp, web, or 0 to disable. |
 | `ODYSSEUS_SPEC_DIRECT_MIN_P` | `'0.9'` | `src/clean_agent_preview.py` | Minimum confidence probability a spec-router direct-answer decision must reach before the no-tools path is taken. |
@@ -239,18 +240,20 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_SPEC_DIRECT_NOTOOLS` | `''` | `src/clean_agent_preview.py` | Set to 1, true, yes or on to enable the spec router's direct-answer no-tools path for high-confidence answer_directly decisions. |
 | `ODYSSEUS_SPEC_FORCE_SEARCH` | `'1'` | `src/clean_agent_preview.py` | Default on; force the first call when the router confidently picks web_search alone. |
 | `ODYSSEUS_SPEC_FORCE_SEARCH_MIN_P` | `'0.5'` | `src/clean_agent_preview.py` | Minimum router confidence for forcing the first web_search call. |
+| `ODYSSEUS_SPEC_GRANULARITY` | `''` | `src/ajax_model.py` | Set to round to let the router pick tools before every step instead of once per turn. |
 | `ODYSSEUS_SPEC_MODE` | `'strict'` | `src/agent_loop.py` (+1 more) | Spec routing mode for explicitly configured models, including strict and driver. |
 | `ODYSSEUS_SPEC_ROUTER_MAX_OPTIONS` | `'93'` | `src/spec_router.py` | Maximum tool options sent to the Spec router; larger menus are shortlisted. |
 | `ODYSSEUS_SPEC_ROUTER_MIN_CONF` | `'0.3'` | `src/spec_router.py` | Minimum tool-selection confidence accepted from the router. |
-| `ODYSSEUS_SPEC_ROUTER_MODEL` | `'odysseus-s60'` | `src/spec_router.py` | Decision adapter model used for tool routing. |
+| `ODYSSEUS_SPEC_ROUTER_MODEL` | `''` | `src/spec_router.py` | Decision adapter model used for tool routing. |
 | `ODYSSEUS_SPEC_ROUTER_SECOND` | `'0.25'` | `src/spec_router.py` | Minimum confidence for adding a secondary tool candidate. |
-| `ODYSSEUS_SPEC_ROUTER_TIMEOUT` | `'0.5'` | `src/spec_router.py` | Time budget in seconds for a router decision. |
-| `ODYSSEUS_SPEC_ROUTER_URL` | `''` | `src/spec_router.py` | Base URL of the optional Spec router; an empty URL disables requests. |
+| `ODYSSEUS_SPEC_ROUTER_TIMEOUT` | `'3.0'` | `src/spec_router.py` | Time budget in seconds for a router decision. |
+| `ODYSSEUS_SPEC_ROUTER_URL` | *unset* | `routes/cookbook_routes.py` (+1 more) | Base URL of the optional Spec router; an empty URL disables requests. |
 | `ODYSSEUS_SPEC_THINK_MIN_P` | `'0.5'` | `src/spec_router.py` | Minimum router confidence for enabling thinking. |
-| `ODYSSEUS_SPEC_THINK_MODEL` | `os.getenv('ODYSSEUS_SPEC_ROUTER_MODEL', 'odysseus-s60')` | `src/spec_router.py` | Optional thinking decision adapter model, falling back to the tool router model. |
-| `ODYSSEUS_SPEC_THINK_QUESTION` | `'binary'` | `src/spec_router.py` | Thinking classifier question format: binary or kind5. |
-| `ODYSSEUS_SPEC_THINK_ROUTER` | `'0'` | `src/spec_router.py` | Enable router thinking decisions for explicitly configured Spec models. |
+| `ODYSSEUS_SPEC_THINK_MODEL` | `''` | `src/spec_router.py` | Optional thinking decision adapter model, falling back to the tool router model. |
+| `ODYSSEUS_SPEC_THINK_QUESTION` | `''` | `src/spec_router.py` | Thinking classifier question format: binary or kind5. |
+| `ODYSSEUS_SPEC_THINK_ROUTER` | `''` | `src/spec_router.py` | Enable router thinking decisions for explicitly configured Spec models. |
 | `ODYSSEUS_SPEC_TOOL_FORMAT` | `''` | `src/spec_router.py` | Use names for compact router tool signatures, otherwise include descriptions. |
+| `ODYSSEUS_SPEC_TOPK` | `'8'` | `src/clean_agent_preview.py` | How many router-ranked tools a step keeps when routing runs before every step. |
 | `ODYSSEUS_SPEC_TRIM_PROMPT` | `'1'` | `src/agent_loop.py` | Enable prompt trimming for the selected Spec tool menu. |
 | `ODYSSEUS_THINK_AFTER_WEB` | `'1'` | `src/clean_agent_preview.py` | Default on; enable reasoning on rounds after a web tool has run. |
 | `ODYSSEUS_THINK_MIN_TEMP` | `'0'` | `src/clean_agent_preview.py` | Minimum temperature for reasoning rounds; zero disables the floor. |
@@ -343,7 +346,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 141 of the 180 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 144 of the 183 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the

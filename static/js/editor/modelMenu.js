@@ -8,6 +8,8 @@
  * hidden until Show all is enabled.
  */
 
+import { topPortalZ } from '../toolWindowZOrder.js';
+
 let _closeActive = null;
 
 export function enhanceModelSelect(select) {
@@ -150,6 +152,7 @@ export function enhanceModelSelect(select) {
 
     panel = document.createElement('div');
     panel.className = 'ge-model-menu';
+    panel.style.zIndex = String(Math.max(10060, topPortalZ()));
     panel.innerHTML = `
       <div class="ge-model-search">
         <input type="text" placeholder="Search models…" autocomplete="off" aria-label="Search models">

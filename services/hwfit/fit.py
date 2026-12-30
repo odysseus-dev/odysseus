@@ -484,7 +484,7 @@ def analyze_model(model, system, target_quant=None, scoring_use_case=None, targe
         # picked a GGUF quant tier (Q4/Q8/etc.), do not treat same-bit
         # AWQ/GPTQ/FP8/FP4 builds as equivalent; those formats are separate
         # serving paths and only appear when explicitly selected or unfiltered.
-        if target_quant:
+        if target_quant and target_quant != native_quant:
             if not any(target_quant.startswith(p) for p in native_quant_prefixes):
                 return None
             _tb, _nb = _quant_bits(target_quant), _quant_bits(native_quant)
@@ -494,7 +494,7 @@ def analyze_model(model, system, target_quant=None, scoring_use_case=None, targe
     elif target_quant:
         # User picked a specific quant
         quant_to_try = target_quant
-    elif gpu_count >= 2:
+    elif gpu_count >= 2 and not model.get("is_gguf"):
         # Multi-GPU box: vLLM/SGLang can't serve GGUF Q* quants (those are
         # llama.cpp-only). Default non-prequantized models to BF16 so the row
         # is meaningful on a multi-GPU rig. If BF16 doesn't fit, the model

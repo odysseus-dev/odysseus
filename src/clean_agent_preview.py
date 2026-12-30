@@ -12,12 +12,14 @@ import re
 import sys
 import time
 from contextlib import asynccontextmanager
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
 import httpx
+from urllib.parse import urlsplit
 import jsonschema
 
 from src.context_compactor import (
@@ -37,6 +39,7 @@ from src.tool_schemas import (
     normalized_native_function_argument_error,
 )
 from src.tool_types import ToolBlock
+from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import iter_email_addresses, parse_tool_blocks, strip_tool_blocks, strip_angle_tags
 from src.text_scanning import (
     contains_detailed_sequence_request,
@@ -246,6 +249,8 @@ NATIVE_WORKSPACE_TOOLS = (
     | NATIVE_WORKSPACE_WRITE_TOOLS
     | NATIVE_WORKSPACE_EXECUTE_TOOLS
 )
+# Steps after one of these are real work, which Ajax was benchmarked on with reasoning on.
+AJAX_WORK_TOOLS = NATIVE_WORKSPACE_TOOLS | {'bash'}
 ALLOWED_EFFECTS = frozenset({
     ToolEffect.READ_PUBLIC, ToolEffect.READ_PRIVATE, ToolEffect.READ_WORKSPACE,
     ToolEffect.BROKERED_NETWORK_READ, ToolEffect.WRITE_PRIVATE,
@@ -302,6 +307,23 @@ def search_tool_choice_request(request):
     if len(selected) != 1:
         return request
     return {**request, 'tools': selected, 'tool_choice': 'required'}
+
+
+_LLAMA_SERVERS = {}
+
+
+async def is_llama_server(endpoint_url):
+    """True when a llama.cpp server answers at this address; it names itself in every reply."""
+    parts = urlsplit(str(endpoint_url or ''))
+    origin = f'{parts.scheme}://{parts.netloc}'
+    if origin not in _LLAMA_SERVERS:
+        try:
+            async with httpx.AsyncClient(timeout=1.0) as client:
+                reply = await client.get(f'{origin}/health')
+        except (httpx.HTTPError, httpx.InvalidURL):
+            return False
+        _LLAMA_SERVERS[origin] = 'llama.cpp' in reply.headers.get('server', '').casefold()
+    return _LLAMA_SERVERS[origin]
 
 
 def provider_compatible_tool_choice_request(request, model):
@@ -879,6 +901,7 @@ def _partial_json_string_field(raw, field):
     marker = re.search(r'"' + re.escape(field) + r'"\s*:\s*"', raw)
     if not marker:
         return ''
+    raw = raw.split('\n[Tool result truncated at ', 1)[0]
     start = marker.end()
     escaped = False
     end = len(raw)
@@ -1208,6 +1231,59 @@ def direct_shell_output_request(user_text):
         text,
         re.I,
     ))
+
+
+_PANEL_REQUEST = re.compile(
+    r"(?:(?:ok(?:ay)?|now|then|next|hey|please)[,\s]+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
+    r"(?P<verb>open(?:\s+up)?|show|bring\s+up|pull\s+up|go\s+to)\s+(?:me\s+)?(?P<own>my\s+|the\s+)?"
+    r"(?P<panel>calendar|schedule|documents|library|gallery|e-?mails?|inbox|mail|chats|sessions|history|notes|"
+    r"tasks|memor(?:y|ies)|brain|skills|settings|preferences|themes?|cookbook)"
+    r"(?:\s+(?P<view>day|week|month|year|agenda)(?:\s+view)?)?(?P<window>\s+(?:panel|window|page|tab|app))?"
+    r"(?:\s+(?:please|again|for\s+me|now))*[\s.!?]*",
+    re.I,
+)
+
+
+def open_panel_request_args(text):
+    """Arguments for a message that only asks to open a window, else None."""
+    match = _PANEL_REQUEST.fullmatch(str(text or '').strip())
+    if not match:
+        return None
+    panel = match['panel'].casefold().replace('-', '')
+    if match['view'] and panel not in {'calendar', 'schedule'}:
+        return None
+    # "Show my notes" asks for the content, and "open tasks" can mean unfinished ones.
+    if not match['window'] and (
+        (match['verb'].casefold() == 'show' and panel not in {'calendar', 'schedule', 'settings', 'cookbook'})
+        or (panel == 'tasks' and not match['own'])
+    ):
+        return None
+    args = {'action': 'open_panel', 'name': panel}
+    if match['view']:
+        args['view'] = match['view'].casefold()
+    return args
+
+
+class _ReadyToolCall:
+    """A provider response that already holds one tool call."""
+
+    headers = {}
+
+    def __init__(self, name, args):
+        self._call = {'index': 0, 'id': 'open_panel_1', 'type': 'function',
+                      'function': {'name': name, 'arguments': json.dumps(args)}}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    def raise_for_status(self):
+        return None
+
+    async def aiter_lines(self):
+        yield 'data: ' + json.dumps({'choices': [{'delta': {'tool_calls': [self._call]}}]})
 
 
 def ui_panel_terminal_response(raw, *, args=None):
@@ -1552,6 +1628,8 @@ def progressive_thinking_for_turn(model, offered_schemas, thinking_mode=None, *,
         # snippets instead of checking them or searching again.
         if web_evidence and think_after_web_enabled():
             return True
+        if tool_failed:
+            return True
         if isinstance(router_think, dict) and 'think' in router_think:
             return bool(router_think.get('think'))
         return True
@@ -1647,6 +1725,19 @@ def think_after_web_enabled():
         '0', 'false', 'off', 'no'}
 
 
+def split_local_times(name, args):
+    """Accept a calendar start or end written as one text, "2027-01-14T15:00"."""
+    if canonical(name) != 'manage_calendar':
+        return
+    for key in ('local_start', 'local_end'):
+        value = args.get(key)
+        if not isinstance(value, str):
+            continue
+        parts = re.fullmatch(r'\s*(\d{4}-\d{2}-\d{2})(?:[T ](\d{1,2}:\d{2}(?::\d{2})?))?\s*', value)
+        if parts:
+            args[key] = {'date': parts[1], **({'time': parts[2].zfill(len('00:00') if parts[2].count(':') == 1 else len('00:00:00'))} if parts[2] else {})}
+
+
 def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_user_text):
     """Env-gated router decision for spec tool-surface turns. Fail open (None)."""
     try:
@@ -1666,6 +1757,96 @@ def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_us
         logging.getLogger(__name__).warning(
             'spec think router decision failed; using rules only', exc_info=True)
         return None
+
+
+_STEADY_MENUS = OrderedDict()
+_STEADY_MENU_CHATS = 500
+
+
+async def spec_router_narrow_round(
+    round_offered, history, turn_contract, required_artifacts,
+    endpoint_url, model, owner, headers, file_work=False, open_document=False,
+    session_id=None,
+):
+    """ODYSSEUS_SPEC_GRANULARITY=round: the router picks tools before each step.
+
+    It sees the user turn plus the latest tool result and keeps its top picks,
+    the core tools and whatever the turn contract requires. It only ever
+    removes tools from this step's menu, and any error keeps the full menu.
+
+    The tools stand at the start of the prompt, so a changed menu makes the
+    server read everything after the change again. A chat therefore keeps the
+    menu it has: core tools first, and a tool the router misses goes to the end.
+    """
+    try:
+        from src.ajax_model import round_granularity
+        if not round_offered or not round_granularity(model):
+            return round_offered
+        from src import spec_router
+        from src.agent_loop import _COMPACT_AGENT_CORE_TOOLS, _configured_model_tool_surface_raw
+        from src.llm_core import _is_untrusted_context_content
+        if _configured_model_tool_surface_raw(endpoint_url, model, owner, headers=headers) != 'spec':
+            return round_offered
+        user_text = tool_text = ''
+        for message in history or ():
+            if message.get('role') == 'user' and isinstance(message.get('content'), str):
+                if _is_untrusted_context_content(message['content']):
+                    continue
+                user_text = message['content']
+                if not message.get('_harness_control'):
+                    tool_text = ''
+            elif message.get('role') == 'tool':
+                tool_text = str(message.get('content') or '')
+        query = user_text[-3000:]
+        if tool_text:
+            query += '\n\nLatest tool result:\n' + tool_text[-1500:]
+        picks, decided = await spec_router.spec_route_tools_async(
+            query, round_offered, set(), None, return_decision=True)
+        ranked = (spec_router.latest_decision() or {}).get('ranked') or ()
+        # The many file tools split the router's vote; its ranking still beats the full menu.
+        chat = (str(owner or ''), str(session_id)) if session_id else None
+        shown = _STEADY_MENUS.get(chat, ())
+        if not decided and not ((file_work or shown) and ranked):
+            return round_offered
+        names = [schema['function']['name'] for schema in round_offered]
+        keep = set(picks) & set(names)
+        top_k = int(os.getenv('ODYSSEUS_SPEC_TOPK', '8'))
+        for name, _probability in ranked:
+            if len(keep) >= top_k:
+                break
+            if name in names:
+                keep.add(name)
+        required = set(getattr(turn_contract, 'required', ()) or ())
+        read = getattr(turn_contract, 'required_read_operation', None)
+        if read is not None:
+            required.add(getattr(read, 'tool', None))
+        if required_artifacts:
+            required |= {'write_file', 'edit_file', 'apply_patch', 'create_document', 'update_document'}
+        if file_work:
+            required |= NATIVE_WORKSPACE_TOOLS
+        if open_document:
+            # The router only reads the message, so it cannot know a document is open.
+            required |= {'edit_document', 'update_document', 'suggest_document'}
+        keep |= (set(_COMPACT_AGENT_CORE_TOOLS) | required) & set(names)
+        if chat and shown:
+            keep = set(shown) | set(picks) | required | {name for name, p in ranked[:3] if p >= 0.15}
+        if {'list_emails', 'search_emails'} & {canonical(name) for name in keep & set(names)}:
+            # Lists show subjects only; the message is behind these two.
+            keep |= {name for name in names if canonical(name) in {'read_email', 'download_attachment'}}
+        if chat:
+            core = [name for name in names if name in _COMPACT_AGENT_CORE_TOOLS]
+            menu = list(dict.fromkeys([*core, *shown, *(name for name in names if name in keep)]))
+            _STEADY_MENUS[chat] = tuple(menu)
+            _STEADY_MENUS.move_to_end(chat)
+            while len(_STEADY_MENUS) > _STEADY_MENU_CHATS:
+                _STEADY_MENUS.popitem(last=False)
+            offered = {schema['function']['name']: schema for schema in round_offered}
+            return [offered[name] for name in menu if name in offered] or round_offered
+        return [schema for schema in round_offered if schema['function']['name'] in keep] or round_offered
+    except Exception:
+        logging.getLogger(__name__).warning(
+            'per-step tool routing failed; keeping the full menu', exc_info=True)
+        return round_offered
 
 
 async def spec_router_thinking_decision_async(endpoint_url, model, owner, headers, direct_user_text):
@@ -2355,6 +2536,20 @@ def standalone_social_turn(text):
         r"\s*(?:hi|hey|hello|helo|hiya|thanks|thank you|good morning|good evening)"
         r"[\s!.?]*", str(text or ''), re.I,
     ))
+
+
+def full_research_enabled(model=None):
+    """Whether the per-turn web search caps are lifted.
+
+    The caps keep everyday turns short (two searches, three attempts). Ajax was
+    measured without them, so they are off there. ODYSSEUS_FULL_RESEARCH=1 or 0
+    decides for every model. The step limit still ends the turn.
+    """
+    value = os.getenv('ODYSSEUS_FULL_RESEARCH', '').strip().lower()
+    if value:
+        return value in ('1', 'true', 'yes', 'on')
+    from src.ajax_model import is_ajax_model
+    return is_ajax_model(model)
 
 
 def interactive_execution_limit(max_rounds):
@@ -4299,6 +4494,37 @@ def preview_admin_full_access_enabled(owner):
         return False
 
 
+def ajax_workspace_files(model, workspace, turn_contract):
+    """True when Ajax may use the workspace file tools: the user's shell toggle is on for this turn."""
+    return bool(
+        workspace and is_ajax_model(model)
+        and 'bash' in {canonical(name) for name in getattr(turn_contract, 'offered', ()) or ()}
+    )
+
+
+def with_ajax_workspace_files(turn_contract, model, workspace, disabled_tools, tool_policy=None, owner=None):
+    """Offer Ajax the workspace file tools it was benchmarked with."""
+    if not ajax_workspace_files(model, workspace, turn_contract):
+        return turn_contract
+    from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+    from src.tool_security import blocked_tools_for_owner
+    disabled = set(disabled_tools or ()) | set(blocked_tools_for_owner(owner))
+    add = {
+        schema['function']['name']: json.dumps(schema, ensure_ascii=False, sort_keys=True)
+        for schema in FUNCTION_TOOL_SCHEMAS
+        if schema['function']['name'] in NATIVE_WORKSPACE_TOOLS
+        and schema['function']['name'] not in disabled | set(turn_contract.offered)
+        and not (tool_policy is not None and tool_policy.blocks(schema['function']['name']))
+    }
+    if not add:
+        return turn_contract
+    return replace(
+        turn_contract, offered=frozenset(set(turn_contract.offered) | set(add)),
+        executable=frozenset(set(turn_contract.executable) | set(add)),
+        schema_json=(*turn_contract.schema_json, *(add[name] for name in sorted(add))),
+    )
+
+
 def readonly_call(name, args):
     """Compatibility helper used by the original read-only experiment tests."""
     capability = capabilities_for_action(name, json.dumps(args))
@@ -4307,7 +4533,8 @@ def readonly_call(name, args):
 
 def _rehydrate_recent_image(message, metadata, owner, *, max_images=3, max_bytes=12 * 1024 * 1024):
     """Restore recent owner-checked image refs for a multimodal follow-up."""
-    if not owner:
+    from src.owner_identity import auth_disabled
+    if not owner and not auth_disabled():
         return 'no_owner'
     if isinstance(message.get('content'), list):
         return 'already_multimodal' if multimodal_image_count([message]) else 'list_without_image'
@@ -4353,6 +4580,23 @@ def _rehydrate_recent_image(message, metadata, owner, *, max_images=3, max_bytes
         message['content'] = blocks
         return 'rehydrated'
     return 'unresolved_reference'
+
+
+def add_uploaded_file_paths(history, uploaded_files):
+    """Tell the model where this turn's owner-checked attachments can be read."""
+    lines = [
+        '- ' + ' '.join(str(item.get('name') or 'file').split()) + ': ' + str(item['path'])
+        for item in (uploaded_files or [])[:20] if isinstance(item, dict) and item.get('path')
+    ]
+    message = next((m for m in reversed(history) if m.get('role') == 'user'), None)
+    if not lines or message is None:
+        return
+    note = '[The complete attached files are in the workspace for this turn:\n' + '\n'.join(lines) + ']'
+    content = message.get('content')
+    message['content'] = (
+        [*content, {'type': 'text', 'text': note}] if isinstance(content, list)
+        else f"{content or ''}\n\n{note}"
+    )
 
 
 def _conversation_user_text(content):
@@ -4939,6 +5183,15 @@ _MUTATION_REQUEST = re.compile(
     r'\bgo\s+deeper\b',
     re.I,
 )
+# "Write it out again" asks to see the text, not to change it.
+_REVISE_REQUEST = re.compile(
+    r'\b(?:clean(?:\s+up)?|tidy|fix|rewrite|reword|shorten|format|organi[sz]e|proofread|polish|sort)\b', re.I)
+_OTHER_DOCUMENTS = re.compile(r'\b(?:documents?|docs|files?|library|folder|workspace)\b|\.\w{2,4}\b', re.I)
+_RUN_REQUEST = re.compile(
+    r"^\s*(?:please\s+|(?:can|could)\s+you\s+)?(?:run|execute)\s*"
+    r"(?:(?:this|the|following|command|script|code|in|with|using|bash|shell|terminal|python)\s*)*[:`'\"]", re.I)
+_SHOW_AGAIN_REQUEST = re.compile(
+    r'\b(?:write|type|print)\s+(?:(?:it|this|that|them|(?:the|my)\s+\w+)\s+)?(?:all\s+)?out\b', re.I)
 _COMPLETION_CLAIM = re.compile(
     r'(?:^|\b)(?:done|completed|finished|created|added|saved|updated|edited|changed|set|'
     r'scheduled|rescheduled|paused|resumed|toggled|marked|pinned|archived|deleted|removed|'
@@ -4976,6 +5229,13 @@ def mutation_action_requested(user_text):
         '', text, flags=re.I,
     )
     return bool(_MUTATION_REQUEST.search(actionable))
+
+
+def latest_user_request(history):
+    """Return what the user last wrote, never an open document or other added context."""
+    from src.llm_core import _is_untrusted_context_content
+    return next((m.get('content', '') for m in reversed(history)
+                 if m.get('role') == 'user' and not _is_untrusted_context_content(m.get('content'))), '')
 
 
 def requests_mutation(user_text):
@@ -5107,7 +5367,7 @@ def normalized_search_intent(query):
     return ' '.join(token for token in tokens if token not in cosmetic)
 
 
-def repeated_search_refinement(query, prior_intents):
+def repeated_search_refinement(query, prior_intents, full_research=False):
     """Whether a follow-up only changes cosmetic freshness wording."""
     temporal = {
         'latest', 'recent', 'current', 'currently', 'today', 'week', 'month',
@@ -5120,6 +5380,8 @@ def repeated_search_refinement(query, prior_intents):
         previous = set(str(prior or '').split()) - temporal
         if current == previous:
             return True
+        if full_research:
+            continue
         union = current | previous
         if union and len(current & previous) / len(union) >= 0.8:
             return True
@@ -5980,7 +6242,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                          client_runtime_context=None, max_tokens=768, max_rounds=8,
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
-                         context_resolution=None,
+                         context_resolution=None, uploaded_files=None,
                          request_authority=MISSING_AUTHORITY, **ignored):
     if spec_driver_active(endpoint_url, model, owner, headers):
         yield event({'delta': 'Spec driver mode is unavailable because its authority and completion checks are not supported. No action was performed.'})
@@ -5993,7 +6255,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     # were trained, selected, and benchmarked deterministically at temperature
     # zero; honoring a generic UI preset here materially changes both refusal
     # behavior and tool-call accuracy.
-    if is_odysseus_merged_tools_model(model):
+    if is_ajax_model(model):
+        temperature = AJAX_TEMPERATURE
+    elif is_odysseus_merged_tools_model(model):
         temperature = 0.0
     started = time.monotonic()
     tool_execution_timings = []
@@ -6084,6 +6348,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     native_workspace_enabled = native_workspace_runtime(
         client_runtime_context, workspace,
     )
+    # Shell access already covers these; they stay confined to the workspace.
+    workspace_files_enabled = native_workspace_enabled or ajax_workspace_files(model, workspace, turn_contract)
     artifact_research_seconds, artifact_completion_reserve_seconds = (
         native_artifact_completion_timing(client_runtime_context)
         if native_workspace_enabled else (None, None)
@@ -6181,6 +6447,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     history = [{'role': 'system', 'content': system}] + conversation(
         history_session, messages, owner=owner, diagnostics=conversation_diagnostics,
     )
+    if is_ajax_model(model):
+        add_uploaded_file_paths(history, uploaded_files)
     from src.turn_contract import corrected_browser_target
     browser_correction = corrected_browser_target(direct_user_text, history)
     if browser_correction:
@@ -6230,7 +6498,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             'conversation or supplied context, ask a concise clarification question before '
             'using tools. Never invent the missing subject.'
         )
-    latest_user = next((m.get('content', '') for m in reversed(history) if m.get('role') == 'user'), '')
+    latest_user = latest_user_request(history)
     contextual_write_families = set(recent_successful_write_families(history_session))
     if active_document is not None:
         # The authenticated, owner-checked active editor authorizes revisions.
@@ -6344,6 +6612,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     action_promise_recovery_attempts = 0
     citation_recovery_attempted = False
     force_no_tools_next_round = False
+    tool_markup_retry_used = False
+    lost_call_retries = 0
+    refused_calls = 0
+    unbacked_claim_retried = False
+    ajax_file_work = False
     # Research can support an editor operation without owning its deliverable.
     web_briefing_target = (
         not active_editor_target and broad_current_web_request(direct_user_text)
@@ -6405,6 +6678,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             'Open the document you want reviewed, then ask for inline suggestions again.'
         )
     round_limit = interactive_execution_limit(max_rounds)
+    full_research = full_research_enabled(model)
     tool_call_limit = interactive_tool_call_limit(
         max_tool_calls,
         browser_offered=any(
@@ -6803,13 +7077,35 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             canonical(schema['function']['name']), 0
                         ) < round_number
                     ]
+                ajax_file_work = is_ajax_model(model) and bool(uploaded_files or any(
+                    canonical(str(e.get('tool') or '')) in AJAX_WORK_TOOLS for e in executions))
+                round_offered = await spec_router_narrow_round(
+                    round_offered, history, turn_contract, required_artifacts,
+                    endpoint_url, model, owner, headers,
+                    file_work=ajax_file_work,
+                    open_document=bool(active_document),
+                    session_id=session_id,
+                )
+                if is_ajax_model(model) and active_document is not None and not _OTHER_DOCUMENTS.search(str(direct_user_text or '')) and not uploaded_files and any(
+                    schema['function']['name'] == 'edit_document' for schema in round_offered
+                ):
+                    # The open document is not a workspace file.
+                    round_offered = [schema for schema in round_offered
+                                     if schema['function']['name'] not in {'edit_file', 'write_file', 'manage_documents'}]
+                    if _REVISE_REQUEST.search(str(direct_user_text or '')):
+                        round_offered = [schema for schema in round_offered
+                                         if schema['function']['name'] != 'manage_notes']
+                panel_args = open_panel_request_args(direct_user_text) if round_number == 1 and is_ajax_model(model) else None
+                panel_tool = next((schema for schema in offered if canonical(schema['function']['name']) == 'ui_control'), None)
+                if panel_args and panel_tool:
+                    round_offered = [panel_tool]
                 if artifact_write_phase and not successful_artifact_write:
                     round_offered = artifact_completion_tool_schemas(
                         round_offered, required_artifacts,
                     )
                 round_offered = [schema for schema in round_offered if permitted_schema(schema)]
                 research_choice = None
-                if not required_artifacts:
+                if not required_artifacts and not full_research:
                     round_offered, research_choice, _ = bounded_research_tool_policy(
                         round_offered,
                         searches=successful_web_searches,
@@ -6839,7 +7135,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     deliberate=bool(deliberate),
                     spec_harness=_spec_tool_surface,
                     router_think=_spec_route_think,
-                    web_evidence=web_tool_ran,
+                    web_evidence=web_tool_ran or ajax_file_work,
                 )
                 if thinking_runaway_seen:
                     progressive_thinking = False
@@ -6876,11 +7172,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     round_max_tokens = max(round_max_tokens, 4096)
                     reasoning_only_recovery_pending = False
                 recovery_thinking_pending = False
-                omit_max_tokens_this_round = unbounded_output
+                omit_max_tokens_this_round = unbounded_output and not is_ajax_model(model)
                 request = {'model': model, 'messages': request_messages, 'temperature': temperature,
                            'max_tokens': round_max_tokens, 'stream': True,
                            'stream_options': {'include_usage': True},
                            'chat_template_kwargs': {'enable_thinking': progressive_thinking}}
+                if is_ajax_model(model):
+                    request['top_p'] = AJAX_TOP_P
                 if progressive_thinking and is_odysseus_tool_profile_model(model):
                     request['temperature'] = thinking_round_temperature(temperature)
                     if request['temperature'] != temperature:
@@ -7162,6 +7460,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     _only = [(sch.get('function') or {}).get('name') for sch in request.get('tools') or []]
                     if len(_only) == 1 and canonical(_only[0] or '') == 'web_search':
                         forced_search_tool_name = _only[0]
+                        if await is_llama_server(endpoint_url):
+                            # llama.cpp lets the model write text before a 'required' call; a named one starts at once.
+                            request['tool_choice'] = {'type': 'function', 'function': {'name': _only[0]}}
                 # Log the tool surface actually sent to the provider: the
                 # metrics `tool_schema_names` reports the pre-narrowing
                 # `offered` set, which hid the fact that a forced choice had
@@ -7254,10 +7555,17 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 round_reasoning_seen = False
                 think_answer_streamed = False
                 round_last_delta = None
-                async with preview_model_response(
+                opens_panel = panel_args and any(schema is panel_tool for schema in round_offered)
+                async with (_ReadyToolCall('ui_control', panel_args) if opens_panel else preview_model_response(
                     client, endpoint_url, headers, request, context_recovery,
                     omit_max_tokens=omit_max_tokens_this_round,
-                ) as response:
+                )) as response:
+                    # vLLM without a reasoning parser sends Ajax's thinking as text, tagged only at its end.
+                    untagged_thinking = (
+                        progressive_thinking and is_ajax_model(model)
+                        and (request.get('chat_template_kwargs') or {}).get('enable_thinking') is True
+                        and 'llama.cpp' not in str(getattr(response, 'headers', {}).get('server', ''))
+                    )
                     response.raise_for_status()
                     finish_event = (
                         agent_runs.get_finish_event(session_id)
@@ -7317,7 +7625,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             content += text
                             if (
                                 progressive_thinking
-                                and re.search(r'</?think\b', content, re.I)
+                                and (re.search(r'</?think\b', content, re.I)
+                                     or (untagged_thinking and not round_reasoning))
                                 and not prior_summary_answer
                                 and not source_lookup_pending
                                 and not delta.get('tool_calls')
@@ -7419,6 +7728,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     yield event({'type': 'final_response', 'content': answer})
                     break
                 if progressive_thinking:
+                    if is_ajax_model(model) and not round_reasoning and '</think>' in content:
+                        round_reasoning = content.split('</think>')[0].replace('<think>', '').strip()
                     content = visible_content_after_qwen_thinking(content)
                     if think_answer_streamed or streamed_round_text:
                         # The answer already went out as live deltas during the
@@ -7492,6 +7803,19 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             })
                         else:
                             unexecutable_dsml_completion = True
+                if not proposed and not round_offered and is_ajax_model(model) and '<tool_call' in content:
+                    # Ajax wanted another tool in a step without tools. The markup is not an answer.
+                    replace_streamed_draft_on_finish = True
+                    content = re.sub(r'<tool_call\b.*?(?:</tool_call>|$)', '', content, flags=re.DOTALL | re.IGNORECASE).strip()
+                    if not content and not tool_markup_retry_used and round_number < round_limit:
+                        tool_markup_retry_used = True
+                        force_no_tools_next_round = True
+                        history.append({'role': 'user', '_harness_control': True, 'content': (
+                            'No tools are available in this step. Answer now in plain words from the results '
+                            'you already have, and say what you could not check. Do not write a tool call.'
+                        )})
+                        continue
+                    content = content or 'I could not finish this with the tools available. Please try again.'
                 if _spec_direct_empty_menu and content:
                     # Option B: show the answer text without any tool-call
                     # markup the model may still have written (nothing offered).
@@ -7597,7 +7921,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         yield event({'type': 'model_tool_proposal', 'round': round_number,
                                      'function': proposal.get('function', {})})
                 message = {'role': 'assistant', 'content': content or None}
-                if round_reasoning and 'deepseek' in str(model or '').casefold():
+                # Ajax was benchmarked with its earlier reasoning kept between steps.
+                if round_reasoning and (is_ajax_model(model) or 'deepseek' in str(model or '').casefold()):
                     # DeepSeek requires each tool-round reasoning payload to
                     # be echoed verbatim on subsequent requests. Unlike local
                     # Qwen/Nemotron templates, its API owns this structured
@@ -7667,6 +7992,16 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'type': 'completion_recovery',
                             'reason': 'tool_markup_during_final_synthesis',
                         })
+                        continue
+                    if (
+                        not content and round_offered and is_ajax_model(model)
+                        and lost_call_retries < 3 and round_number < round_limit
+                    ):
+                        # The server drops a tool call it cannot parse and returns nothing. Sample the step again.
+                        lost_call_retries += 1
+                        replace_streamed_draft_on_finish = True
+                        history.pop()
+                        yield event({'type': 'completion_recovery', 'reason': 'lost_tool_call'})
                         continue
                     if (
                         not content
@@ -7807,6 +8142,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         continue
                     if (
                         successful_web_searches and web_briefing_target
+                        and not full_research
                         and incomplete_broad_web_answer(
                             content, direct_user_text, recovery_attempts=answer_recovery_attempts,
                         )
@@ -7850,7 +8186,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 contextual_write_families=contextual_write_families,
                                 turn_authorized_families=turn_authorized_families,
                                 contract_required_tools=contract_required_tools,
-                                allow_native_workspace=native_workspace_enabled,
+                                allow_native_workspace=workspace_files_enabled,
                                 external_runtime_tools=external_runtime_tools,
                                 admin_full_access=admin_full_access,
                             )
@@ -7940,7 +8276,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     else:
                         missing_artifacts = (
                             missing_workspace_artifacts(direct_user_text, workspace)
-                            if native_workspace_enabled and not required_artifacts else tuple()
+                            if workspace_files_enabled and not required_artifacts else tuple()
                         )
                     if (
                         missing_artifacts
@@ -8023,12 +8359,30 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         yield event({'type': 'final_response', 'content': pending_notice})
                         break
                     if (
+                        is_ajax_model(model) and not unbacked_claim_retried and not executions
+                        and round_number < round_limit
+                        and _RUN_REQUEST.search(str(direct_user_text or ''))
+                        and any(canonical(s['function']['name']) in {'bash', 'python'} for s in round_offered)
+                    ):
+                        unbacked_claim_retried = True
+                        replace_streamed_draft_on_finish = True
+                        history.append({'role': 'user', '_harness_control': True, 'content': (
+                            'Nothing has been run in this turn, so that output is a guess. '
+                            'Run it now with the bash or python tool and give the real output.'
+                        )})
+                        yield event({'type': 'completion_recovery', 'reason': 'output_without_running',
+                                     'attempt': 1})
+                        continue
+                    if (
                         requests_mutation(latest_user)
+                        and not _SHOW_AGAIN_REQUEST.search(str(direct_user_text or ''))
                         # Source reports can contain "updated" or "review" without
                         # claiming that this turn performed a write.
                         and intent_accounting.get('operation') != 'read'
                         and claims_completion(content)
                         and not successful_write
+                        # File and shell work is not a write to the user's records.
+                        and not ajax_file_work
                         and not (
                             native_workspace_enabled
                             and verified_declared_workspace_artifacts(
@@ -8037,6 +8391,18 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             )
                         )
                     ):
+                        if is_ajax_model(model) and not unbacked_claim_retried and round_number < round_limit:
+                            unbacked_claim_retried = True
+                            replace_streamed_draft_on_finish = True
+                            history.append({'role': 'user', '_harness_control': True, 'content': (
+                                'Nothing has been changed in this turn. If the user asked for a change, make it now '
+                                'with the right tool. If the user only wants to see or discuss something, write that '
+                                'answer again in full, because your last message was not shown, and do not say that '
+                                'anything was changed.'
+                            )})
+                            yield event({'type': 'completion_recovery', 'reason': 'claimed_change_without_tool',
+                                         'attempt': 1})
+                            continue
                         # The renderer may already have a streamed draft. Replace both
                         # that draft and persisted history with the evidence-backed result.
                         history.pop()
@@ -8146,7 +8512,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             contextual_write_families=contextual_write_families,
                             turn_authorized_families=turn_authorized_families,
                             contract_required_tools=contract_required_tools,
-                            allow_native_workspace=native_workspace_enabled,
+                            allow_native_workspace=workspace_files_enabled,
                             external_runtime_tools=external_runtime_tools,
                             admin_full_access=admin_full_access,
                         )
@@ -8271,7 +8637,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 raise ValueError(validator_error)
                         if tool_type == 'web_search':
                             web_search_attempts += 1
-                            if not native_workspace_enabled and web_search_attempts > 3:
+                            if (not native_workspace_enabled and not full_research
+                                    and web_search_attempts > 3):
                                 suppressed_tool_until_round['web_search'] = round_limit + 1
                                 force_no_tools_next_round = True
                                 terminal_search_budget_violation = True
@@ -8283,7 +8650,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 )
                             search_intent = normalized_search_intent(args.get('query'))
                             if repeated_search_refinement(
-                                args.get('query'), successful_search_intents,
+                                args.get('query'), successful_search_intents, full_research,
                             ):
                                 calls += 1
                                 repeated_search_rejection_count += 1
@@ -8616,6 +8983,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             str(args.get('url') or '').strip() or args.get('urls')
                         ):
                             raise ValueError('web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.')
+                        split_local_times(name, args)
                         jsonschema.validate(args, schema['function']['parameters'])
                         if (
                             artifact_write_phase
@@ -8638,7 +9006,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             contextual_write_families=contextual_write_families,
                             turn_authorized_families=turn_authorized_families,
                             contract_required_tools=contract_required_tools,
-                            allow_native_workspace=native_workspace_enabled,
+                            allow_native_workspace=workspace_files_enabled,
                             external_runtime_tools=external_runtime_tools,
                             admin_full_access=admin_full_access,
                         )
@@ -8835,7 +9203,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             artifact_body_handoff_attempts += 1
                             artifact_body_handoff_target = handoff_target
                         logging.getLogger(__name__).warning(
-                            'Clean v3 tool call failed: %s', exc, exc_info=True,
+                            'Clean v3 tool call failed: %s (%s got %s)', exc, name,
+                            sorted(args) if isinstance(args, dict) else type(args).__name__, exc_info=True,
                         )
                         if not validator_error and isinstance(exc, jsonschema.ValidationError) and schema:
                             validator_error = _schema_argument_hint(args, schema['function']['parameters'])
@@ -9509,7 +9878,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         if shell_terminal_response and not artifact_pending:
                             structured_terminal_response = shell_terminal_response
-                        elif not artifact_pending:
+                        elif not artifact_pending and not is_ajax_model(model):
                             # Successful mutating shell commands commonly have
                             # no stdout.  The executor's ``(no output)`` sentinel
                             # is evidence, not a useful user-facing answer.  Give
@@ -9588,7 +9957,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             "currently unavailable. No reliable empty-inbox result was returned."
                         )
                     if policy_denied:
-                        terminal_denial = True
+                        refused_calls += 1
+                        # The refused call never ran. Ajax sees the error and may try another way, as in its benchmark.
+                        terminal_denial = terminal_denial or (
+                            not is_ajax_model(model) or terminal_guard_block
+                            or refused_calls > 3 or round_number >= round_limit
+                        )
                 if round_visual_blocks:
                     visual_message = untrusted_context_message(
                         'tool visual evidence',

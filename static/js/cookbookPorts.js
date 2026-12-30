@@ -11,6 +11,12 @@ export function portOf(cmd) {
 
 // Lowest free port >= start that isn't in usedPorts (array or Set of
 // numbers/strings). Returns a string to match the serve command format.
+/** Listening ports in the output of `ss -tln` (Linux) or `netstat -an -p tcp` (macOS). */
+export function listeningPorts(output) {
+  return String(output || '').split('\n').filter(line => line.includes('LISTEN'))
+    .map(line => line.match(/[:.](\d{2,5})\s/)?.[1]).filter(Boolean);
+}
+
 export function nextFreePort(usedPorts, start = 8000) {
   const used = new Set([...usedPorts].map(p => parseInt(p, 10)));
   let port = start;

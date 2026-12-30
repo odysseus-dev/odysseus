@@ -10,7 +10,7 @@ import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20261221notedraft1';
+import chatModule from './js/chat.js?v=20261231ajax1';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
 import documentModule from './js/document.js?v=20261202recipientdraft2';
 import searchChatModule from './js/search-chat.js';
@@ -22,7 +22,7 @@ import {
   settleSessionHydration
 } from './js/startupShell.js';
 import markdownModule from './js/markdown.js?v=20261205eventsmorecalendar1';
-import chatRenderer from './js/chatRenderer.js?v=20261221notedraft1';
+import chatRenderer from './js/chatRenderer.js?v=20261231ajax1';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate
 // current-session state, so the picker can display one model while chat sends
@@ -34,11 +34,11 @@ import memoryModule from './js/memory.js';
 import voiceRecorderModule from './js/voiceRecorder.js';
 import censorModule from './js/censor.js';
 import galleryModule from './js/gallery.js?v=20261220gallerycascade1';
-import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20261221notedraft1';
+import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20261231ajax1';
 import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20261211emailsource1';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
-import adminModule from './js/admin.js?v=20261205quicksearchlabel1';
+import adminModule from './js/admin.js?v=20261231ajax1';
 import settingsModule from './js/settings.js?v=20261206gallerydefaults1';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
@@ -59,7 +59,7 @@ import groupModule from './js/group.js';
 import * as researchPanelModule from './js/research/panel.js?v=20261206researchsearch1';
 import ttsModule from './js/tts-ai.js?v=20261105ttsscroll1';
 import spinnerModule from './js/spinner.js';
-import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js?v=20261221notedraft1';
+import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js?v=20261231ajax1';
 import { getSettings } from './js/appConfig.js';
 import { loadAuthStatus, settingsAccessFromStatus } from './js/authStatus.js';
 import { initSidebarLayout, syncRailSide } from './js/sidebar-layout.js?v=20260910sidebarbounce1';
@@ -71,6 +71,11 @@ window.sessionModule = sessionModule;
 window.uiModule = uiModule;
 window.adminModule = adminModule;
 window.cookbookModule = cookbookModule;
+document.addEventListener('click', (event) => {
+  if (!event.target.closest?.('[data-open-cookbook]')) return;
+  if (event.target.closest('#settings-modal')) settingsModule.close();
+  cookbookModule.open({ tab: 'Search' });
+});
 
 function _isMobileChatInput() {
   return window.innerWidth <= 768;
@@ -1414,6 +1419,7 @@ function initializeEventListeners() {
       // is_admin, this is true for the operator of an AUTH_ENABLED=false
       // install, whom the server treats as an administrator.
       window._canManageSettings = settingsAccessFromStatus(d).canManage;
+      modelsModule.updateStartHint();
       if (typeof settingsModule.syncAdminVisibility === 'function') settingsModule.syncAdminVisibility();
       if (window._canManageSettings && userBarAdmin) userBarAdmin.style.display = '';
       const userBarName = el('user-bar-name');

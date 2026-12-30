@@ -1372,7 +1372,8 @@ def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> No
     if _is_odysseus_qwen_tool_router_model(model) and is_local_endpoint(url):
         payload["temperature"] = 0.0
         payload["top_p"] = 1.0
-        payload.setdefault("stop", ["|end", "|end|", "<|end|>", "<|im_end|>", "<|endoftext|>", "</s>"])
+        # vLLM accepts at most 4; "|end" also covers "|end|", "<|end|>" and "<|endoftext|>".
+        payload.setdefault("stop", ["|end", "<|im_end|>", "</s>"])
         # Preserve the caller's explicit output budget. File-writing calls put
         # the complete body inside function arguments, so silently clamping an
         # 8K agent budget to 1K truncates otherwise valid JSON after ``path``.

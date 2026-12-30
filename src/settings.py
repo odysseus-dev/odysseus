@@ -44,6 +44,8 @@ DEFAULT_SETTINGS = {
     # have been observed inventing signatures and sending to real
     # recipients without confirmation.
     "agent_email_confirm": True,
+    # Address of the Ajax Router (tool picker) that Cookbook started; "" = none.
+    "ajax_router_url": "",
     "image_gen_enabled": False,
     "image_model": "",
     "image_edit_model": "",

@@ -802,9 +802,9 @@ FUNCTION_TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Name for the new chat"},
-                    "model": {"type": "string", "description": "Model name or model@endpoint_name"}
+                    "model": {"type": "string", "description": "Model name or model@endpoint_name. Omit to use the current chat's model."}
                 },
-                "required": ["name", "model"]
+                "required": ["name"]
             }
         }
     },

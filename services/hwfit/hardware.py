@@ -4,6 +4,7 @@ import platform
 import re
 import shutil
 import subprocess
+import threading
 import time
 import shlex
 
@@ -18,6 +19,9 @@ CACHE_TTL = 24 * 3600  # 24 h — hardware probes are user-initiated via the Res
                        # half-hour during a long session.
 
 
+# The probes below read the target from these module globals, so only one
+# machine may be probed at a time.
+_detect_lock = threading.Lock()
 _remote_host = None  # set by detect_system(host=...)
 _remote_port = None  # set by detect_system(ssh_port=...)
 _remote_platform = None  # set by detect_system(platform=...): "windows", "linux", "termux"
@@ -40,6 +44,7 @@ def _run(cmd):
                 connect_timeout=5,
                 strict_host_key_checking=False,
                 text=True,
+                reuse_connection=True,
             )
         else:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
@@ -798,6 +803,11 @@ def detect_system(host="", ssh_port="", platform="", fresh=False):
     If host is set (e.g. 'user@server'), runs detection commands over SSH.
     platform: "windows", "linux", "termux", or "" (auto-detect).
     """
+    with _detect_lock:
+        return _detect_system(host, ssh_port, platform, fresh)
+
+
+def _detect_system(host, ssh_port, platform, fresh):
     global _remote_host, _remote_port, _remote_platform
 
     if host and not platform:

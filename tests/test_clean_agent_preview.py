@@ -4784,7 +4784,11 @@ async def test_ajax_c375_clean_runtime_uses_progressive_thinking_without_leaking
         disabled_tools=set(), tool_policy=ToolPolicy(), temperature=1.0,
     )]
 
-    assert requests[0]['temperature'] == 0.0
+    assert requests[0]['temperature'] == 1.0
+
+    assert requests[0]['top_p'] == 0.95
+
+    assert requests[0]['max_tokens'] <= 8192
     assert requests[0]['chat_template_kwargs'] == {'enable_thinking': True}
     events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
     thinking = ''.join(
@@ -7723,7 +7727,7 @@ async def test_direct_feedback_advice_is_not_replaced_with_preview_denial(monkey
         disabled_tools=set(), tool_policy=ToolPolicy(),
     )]
     events = [json.loads(chunk[6:]) for chunk in chunks if '[DONE]' not in chunk]
-    assert ''.join(event.get('delta', '') for event in events) == answer
+    assert ''.join(event.get('delta', '') for event in events if not event.get('thinking')) == answer
     assert not any(event.get('type') == 'final_response' and event.get('content') == denied_response()
                    for event in events)
 

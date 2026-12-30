@@ -61,10 +61,14 @@ await module.link(async specifier => {
       : specifier.includes('escMenuStack')
         ? { registerMenuDismiss() {} }
         : specifier.includes('ProgressSignal')
-          ? { computeProgressSignal: () => '' }
+          ? { computeProgressSignal: () => '', barPercent: () => null }
           : specifier.includes('Ports')
             ? { portOf: () => null, nextFreePort: () => 8000 }
-            : { topPortalZ: () => 1 };
+            : specifier.includes('cookbookAjax')
+              ? { isAjaxRouterTask: () => false }
+              : specifier.includes('cookbookFound')
+                ? { foundServers: () => [], renderFoundModels: () => '', scanRunningModels() {}, wireFoundModels() {} }
+                : { topPortalZ: () => 1 };
   return new vm.SyntheticModule(Object.keys(ports), function () {
     for (const [name, value] of Object.entries(ports)) this.setExport(name, value);
   }, { context });

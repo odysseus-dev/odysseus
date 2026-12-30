@@ -23,7 +23,7 @@ _MANUAL_BACKENDS = {"cuda", "rocm", "metal", "cpu_x86", "cpu_arm"}
 _OFFICIAL_NAMESPACES = {
     "apple", "allenai", "black-forest-labs", "cohere", "deepseek-ai",
     "google", "ibm", "lightricks", "meta-llama", "microsoft", "mistralai",
-    "nvidia", "openai", "qwen", "stabilityai", "tencent", "tiiuae",
+    "nvidia", "openai", "pewdsiepie", "qwen", "stabilityai", "tencent", "tiiuae",
     "upstage", "zai-org", "runwayml",
 }
 

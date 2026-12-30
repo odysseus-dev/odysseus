@@ -226,8 +226,10 @@ def host_shell_bridge_endpoint_url(url: str, path: str) -> str:
 
 def _replace_workspace_alias(content: str, cwd: str) -> str:
     """Map virtual /workspace paths without corrupting absolute host paths."""
+    inside = cwd.removeprefix(WORKSPACE_MOUNT) if cwd.startswith(WORKSPACE_MOUNT + "/") else ""
+    real_path = rf"(?!{re.escape(inside)}(?:$|[/\s'\"`),;\]]))" if inside else ""
     return re.sub(
-        r"(^|[\s'\"=:(\[,])/workspace(?=$|[/\s'\"`),;\]])",
+        rf"(^|[\s'\"=:(\[,])/workspace{real_path}(?=$|[/\s'\"`),;\]])",
         lambda match: match.group(1) + cwd,
         str(content or ""),
     )
@@ -539,11 +541,14 @@ async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, arg
         )
         containment._update_record(grant.id, launch_generation=launch.generation)
         publish_launch(launch, authority, grant.id)
-        if containment.FILESYSTEM not in grant.enforced:
+        if not containment.mounts_workspace(grant):
             if argv:
                 command = [*command[:-1], _replace_workspace_alias(command[-1], grant.workspace)]
             else:
                 command = _replace_workspace_alias(command, grant.workspace)
+        if tool == "bash" and containment.FILESYSTEM in grant.enforced:
+            # The python tool's packages are already mounted read-only here; let the shell find them too.
+            command = f'PATH={shlex.quote(os.path.join(sys.prefix, "bin"))}:"$PATH"\n{command}'
         result = await containment.run(grant, command, argv=argv, progress_cb=ctx.get("progress_cb"))
         from src.agent_runtime.process_resources import attach_containment_processes
         attach_containment_processes(launch, grant.id)

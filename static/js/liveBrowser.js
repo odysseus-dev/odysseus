@@ -189,7 +189,7 @@ function ensureStyles() {
   .lb-bm-del:hover{color:var(--text,#e6e6e6);background:rgba(255,255,255,.08);}
   .lb-bm-empty{padding:14px 10px;color:var(--muted,#8a8a8f);font-size:11.5px;text-align:center;}
   @media (max-width:720px),(pointer:coarse){
-    #live-browser-modal#live-browser-modal > .modal-content.lb-shell{width:100vw!important;max-width:100vw!important;height:95dvh!important;max-height:95dvh!important;border-radius:14px 14px 0 0!important;border:0!important;margin-bottom:0!important;align-self:flex-end!important;}
+    #live-browser-modal#live-browser-modal > .modal-content.lb-shell{width:100vw!important;max-width:100vw!important;height:var(--sheet-height)!important;max-height:var(--sheet-height)!important;border-radius:14px 14px 0 0!important;border:0!important;margin-bottom:0!important;align-self:flex-end!important;}
     .lb-head{padding:5px 8px 0 10px;}
     .lb-priv{margin-right:5px;padding-bottom:6px;}
     .lb-bar{padding:6px;gap:4px;}

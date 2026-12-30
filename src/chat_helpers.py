@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from fastapi import UploadFile
 from typing import List, Optional
 
+from src.ajax_model import is_ajax_model
 from src.upload_limits import format_byte_limit, get_chat_upload_max_bytes
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,7 @@ def is_vision_model(model_name: str) -> bool:
             token = token.strip().lower()
             if token and token in m:
                 return True
-    if any(kw in m for kw in _VISION_MODEL_KEYWORDS):
+    if is_ajax_model(m) or any(kw in m for kw in _VISION_MODEL_KEYWORDS):
         return True
     return bool(_VISION_VL_RE.search(m))
 
