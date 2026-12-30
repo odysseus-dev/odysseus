@@ -974,7 +974,7 @@ export function _showDiagnosis(panel, diagnosis, sourceText) {
     // Use the shared helper which falls back to execCommand('copy') on
     // non-HTTPS origins (Tailscale IPs, LAN IPs, etc.) — navigator.clipboard
     // is silently a no-op on those, which is why the button appeared dead
-    // for users on http://100.113.161.2:7011 over Tailscale/mobile.
+    // for users on http://<tailscale-ip>:7011 over Tailscale/mobile.
     const ok = await _copyText(bundle);
     if (ok) {
       copyBtn.classList.add('copied');
