@@ -3652,7 +3652,7 @@ async function _reconnectTask(el, task) {
               // A gated/auth failure can NEVER be fixed by retrying (the HF token
               // is sent, but its account isn't approved for this repo) — skip the
               // auto-retries and surface the gated diagnosis straight away.
-              const _accessDenied = /Access to model.*is restricted|gated repo|GatedRepoError|401 Unauthorized|403 Forbidden|not in the authorized list|awaiting a review|must (?:be authenticated|have access)/i.test(snapshot);
+              const _accessDenied = /Hugging Face refused access|Access to model.*is restricted|gated repo|GatedRepoError|401 Unauthorized|403 Forbidden|not in the authorized list|awaiting a review|must (?:be authenticated|have access)/i.test(snapshot);
               const _dlKey = task.payload?.repo_id || task.name;
               const _dlN = _dlRetryCount.get(_dlKey) || 0;
               if (!controller.signal.aborted && !_accessDenied && task.type === 'download' && task.payload && _dlN < _DL_MAX_AUTO_RETRY) {

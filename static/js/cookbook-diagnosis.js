@@ -432,6 +432,22 @@ export const ERROR_PATTERNS = [
     ],
   },
   {
+    pattern: /Hugging Face refused access/i,
+    message: 'Hugging Face did not allow this download. The model is private or needs approval, or its name is wrong.',
+    suggestion: 'Suggested action: add a Hugging Face token from an account that has access, then retry.',
+    fixes: [
+      { label: 'Add token', action: () => {
+        document.querySelector('#cookbook-modal .cookbook-tab[data-backend="Settings"]')?.click();
+        requestAnimationFrame(() => {
+          const field = document.getElementById('hwfit-hftoken');
+          field?.scrollIntoView({ block: 'center' });
+          field?.focus({ preventScroll: true });
+        });
+      }},
+      { label: 'Open Hugging Face tokens', action: () => window.open('https://huggingface.co/settings/tokens', '_blank', 'noopener') },
+    ],
+  },
+  {
     pattern: /403 Forbidden|401 Unauthorized|Access to model.*is restricted|gated repo|not in the authorized list|awaiting a review/i,
     message: 'Gated model. Your HF token IS being sent — but its account must be granted access first: open the model page, accept the license, and wait for approval (Meta models can take a while).',
     // Extract repo name from error text to build HF link

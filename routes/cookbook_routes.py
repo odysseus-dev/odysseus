@@ -72,6 +72,27 @@ from routes.cookbook_helpers import (
     ModelDownloadRequest, ServeRequest,
 )
 
+# Exits 0 when Hugging Face itself says no (private, gated or missing repo), which
+# no retry can fix. A network problem exits 1, so the download is tried again.
+_HF_REFUSED_PROBE = (
+    "import os,sys,urllib.request as u,urllib.error as e\n"
+    "h=os.environ.get('HF_HOME') or os.path.expanduser('~/.cache/huggingface')\n"
+    "t=os.environ.get('HF_TOKEN') or ''\n"
+    "try: t=t or open(os.path.join(h,'token')).read().strip()\n"
+    "except OSError: pass\n"
+    "q=u.Request('https://huggingface.co/api/models/'+sys.argv[1],headers={'Authorization':'Bearer '+t} if t else {})\n"
+    "try: u.urlopen(q,timeout=15)\n"
+    "except e.HTTPError as x: sys.exit(0 if x.code in (401,403,404) else 1)\n"
+    "except Exception: pass\n"
+    "sys.exit(1)"
+)
+
+
+def _hf_refused_line(repo_id: str, python: str) -> str:
+    probe = f"{python} -c {shlex.quote(_HF_REFUSED_PROBE)} {shlex.quote(repo_id)}"
+    return f'  if {probe}; then echo ""; echo "Hugging Face refused access to {repo_id}."; break; fi'
+
+
 _HF_TOKEN_STATUS_SNIPPET = (
     'if [ -n "$HF_TOKEN" ]; then '
     'echo "[odysseus] HF token: applied"; '
@@ -492,6 +513,9 @@ def setup_cookbook_routes() -> APIRouter:
                 if not claimed:
                     _require_admin(request)
     router = APIRouter(tags=["cookbook"], dependencies=[Depends(protect_native_control)])
+    # When this process started each session, so the orphan sweep leaves new ones alone.
+    _launched_at: dict[str, float] = {}
+    _LAUNCH_GRACE_S = 60.0
 
     def protect_local_model_producer(request, remote_host):
         # Scoped wrappers can call endpoint functions directly, without FastAPI
@@ -1079,6 +1103,7 @@ def setup_cookbook_routes() -> APIRouter:
             req.env_prefix = _server_env_prefix_for_download(req.remote_host)
         TMUX_LOG_DIR.mkdir(parents=True, exist_ok=True)
         session_id = f"cookbook-{uuid.uuid4().hex[:8]}"
+        _launched_at[session_id] = time.monotonic()
         wrapper_script = TMUX_LOG_DIR / f"{session_id}.sh"
 
         # Custom download dir: point the HF cache at <dir>/hub via env vars
@@ -1256,8 +1281,13 @@ def setup_cookbook_routes() -> APIRouter:
                 )
             # Ensure pip-user scripts (e.g. hf CLI installed via --user) are on PATH
             runner_lines.append('export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
-            runner_lines.append('ODYSSEUS_PY="$(command -v python3 || command -v python || true)"')
-            runner_lines.append('if [ -z "$ODYSSEUS_PY" ]; then echo "ERROR: python3/python not found on this server."; exit 127; fi')
+            # Exported: the pip fallbacks below run in their own bash.
+            runner_lines.append('export ODYSSEUS_PY="$(command -v python3 || command -v python || true)"')
+            # Leave a failure marker and the shell open, so the card can show why it stopped.
+            give_up = 'echo "DOWNLOAD_FAILED"; exec "${SHELL:-/bin/bash}"'
+            runner_lines.append(f'if [ -z "$ODYSSEUS_PY" ]; then echo "ERROR: python3/python not found on this server."; {give_up}; fi')
+            # On macOS, pip --user scripts land outside every directory above.
+            runner_lines.append('export PATH="$PATH:$("$ODYSSEUS_PY" -m site --user-base 2>/dev/null)/bin"')
             # Install hf CLI + optional hf_transfer best-effort. Retries disable
             # hf_transfer because the Rust parallel path is fast but has been
             # flaky near the end of very large multi-file downloads.
@@ -1271,7 +1301,7 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f'    ODYSSEUS_OLLAMA_PULL_CMD={shlex.quote("docker exec ${ODYSSEUS_OLLAMA_CONTAINER} " + ollama_cmd)}')
                 runner_lines.append('  fi')
                 runner_lines.append('fi')
-                runner_lines.append('if [ -z "$ODYSSEUS_OLLAMA_PULL_CMD" ]; then echo "ERROR: Ollama not found on this server. Install Ollama or start an ollama-rocm/ollama-test container."; exit 127; fi')
+                runner_lines.append('if [ -z "$ODYSSEUS_OLLAMA_PULL_CMD" ]; then echo "ERROR: Ollama not found on this server. Install Ollama or start an ollama-rocm/ollama-test container."; ' + give_up + '; fi')
             else:
                 hf_hub_install = _pip_install_fallback_chain(
                     "huggingface_hub",
@@ -1281,7 +1311,7 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f"command -v hf >/dev/null 2>&1 || command -v huggingface-cli >/dev/null 2>&1 || {hf_hub_install}")
                 runner_lines.append('hash -r 2>/dev/null || true')
                 runner_lines.append('ODYSSEUS_HF_CLI="$(command -v hf || command -v huggingface-cli || true)"')
-                runner_lines.append('if [ -z "$ODYSSEUS_HF_CLI" ]; then echo "ERROR: HF CLI not found after installing huggingface_hub."; exit 127; fi')
+                runner_lines.append('if [ -z "$ODYSSEUS_HF_CLI" ]; then echo "ERROR: HF CLI not found after installing huggingface_hub."; ' + give_up + '; fi')
                 if req.disable_hf_transfer:
                     runner_lines.append("export HF_HUB_ENABLE_HF_TRANSFER=0")
                     runner_lines.append("export HF_HUB_DOWNLOAD_MAX_WORKERS=4")
@@ -1309,6 +1339,8 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f'  "$ODYSSEUS_HF_CLI" {hf_download_args} < /dev/null')
             runner_lines.append('  _ec=$?')
             runner_lines.append('  if [ $_ec -eq 0 ]; then break; fi')
+            if not is_ollama_download:
+                runner_lines.append(_hf_refused_line(req.repo_id, '"$ODYSSEUS_PY"'))
             runner_lines.append('  if [ $_attempt -lt $_max_retries ]; then')
             runner_lines.append('    echo ""; echo "Download attempt $_attempt failed (exit $_ec) — retrying in 30s..."')
             runner_lines.append('    sleep 30')
@@ -1348,6 +1380,8 @@ def setup_cookbook_routes() -> APIRouter:
             lines.append(f'  {_hf_invoke}')
             lines.append('  _ec=$?')
             lines.append('  if [ $_ec -eq 0 ]; then break; fi')
+            if not is_ollama_download and not IS_WINDOWS:
+                lines.append(_hf_refused_line(req.repo_id, "python3"))
             lines.append('  if [ $_attempt -lt $_max_retries ]; then')
             lines.append('    echo ""; echo "Download attempt $_attempt failed (exit $_ec) — retrying in 30s..."')
             lines.append('    sleep 30')
@@ -1871,6 +1905,7 @@ def setup_cookbook_routes() -> APIRouter:
             _validate_serve_model_id(req.repo_id)
         TMUX_LOG_DIR.mkdir(parents=True, exist_ok=True)
         session_id = f"serve-{uuid.uuid4().hex[:8]}"
+        _launched_at[session_id] = time.monotonic()
         remote = req.remote_host
         is_windows = req.platform == "windows"
 
@@ -3632,6 +3667,9 @@ def setup_cookbook_routes() -> APIRouter:
                     continue
                 if sid in known_sids:
                     continue
+                # Just started from this app: the page is about to save it itself.
+                if time.monotonic() - _launched_at.get(sid, float("-inf")) < _LAUNCH_GRACE_S:
+                    continue
                 try:
                     cap = subprocess.run(
                         ssh_base + [host, _remote_tmux_command("capture-pane", "-t", sid, "-p", "-S", "-300")],
@@ -3651,7 +3689,9 @@ def setup_cookbook_routes() -> APIRouter:
                         script_text = script.stdout or ""
                     except Exception:
                         script_text = ""
-                    m_repo = re.search(r"repo_id\s*=\s*['\"]([^'\"]+/[^'\"]+)['\"]", script_text)
+                    m_repo = re.search(r"\bdownload\s+['\"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", script_text)
+                    if not m_repo:
+                        m_repo = re.search(r"repo_id\s*=\s*['\"]([^'\"]+/[^'\"]+)['\"]", script_text)
                     if not m_repo:
                         m_repo = re.search(r"snapshot_download\(\s*repo_id\s*=\s*['\"]([^'\"]+/[^'\"]+)['\"]", script_text)
                     if not m_repo:
