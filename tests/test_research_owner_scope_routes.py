@@ -130,3 +130,26 @@ def test_delete_rejects_cross_owner_without_unlinking_report(tmp_path, monkeypat
     assert exc.value.status_code == 404
     assert path.exists()
     assert json.loads(path.read_text(encoding="utf-8"))["result"] == "bob secret"
+
+
+def test_library_lists_partial_report_with_null_stats(tmp_path, monkeypatch):
+    """#7556: timed-out/failed partial reports are saved with stats: null and
+    must still appear in the Library instead of being silently skipped."""
+    monkeypatch.chdir(tmp_path)
+    data_dir = tmp_path / "data" / "deep_research"
+    _write_research(
+        data_dir, "alice-partial", owner="alice", query="Partial",
+        status="done", stats=None, sources=None, raw_report="",
+        completed_at=10,
+    )
+
+    router = setup_research_routes(_research_handler())
+    target = _route(router, "/api/research/library", "GET")
+    out = asyncio.run(target(
+        request=_request("alice"), search=None, sort="recent",
+        limit=50, archived=False,
+    ))
+
+    assert [item["id"] for item in out["research"]] == ["alice-partial"]
+    assert out["research"][0]["duration"] == ""
+    assert out["research"][0]["source_count"] == 0
