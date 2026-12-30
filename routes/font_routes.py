@@ -37,9 +37,10 @@ def setup_font_routes():
     @router.get("/custom")
     async def list_custom_fonts():
         """Return available custom fonts grouped by derived family name."""
-        os.makedirs(CUSTOM_FONTS_DIR, exist_ok=True)
+        # The Docker image keeps static/ read-only, so a missing folder just means no fonts.
+        files = sorted(os.listdir(CUSTOM_FONTS_DIR)) if os.path.isdir(CUSTOM_FONTS_DIR) else []
         families = {}
-        for f in sorted(os.listdir(CUSTOM_FONTS_DIR)):
+        for f in files:
             ext = os.path.splitext(f)[1].lower()
             if ext not in FONT_EXTENSIONS:
                 continue
