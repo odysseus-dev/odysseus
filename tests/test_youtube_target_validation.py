@@ -61,7 +61,7 @@ async def test_a_channel_on_another_host_is_refused_before_any_request(monkeypat
     monkeypatch.setattr(YouTubeTool, "_ytdlp_json", unexpected)
     result = await YouTubeTool().execute(json.dumps({"action": action, field: address}), {})
     assert result["exit_code"] == 1
-    assert "youtube.com" in result["error"]
+    assert result["error"] == "youtube_tool latest_channel_video: channel_url has to be on youtube.com"
 
 
 @pytest.mark.parametrize("channel, opened", [
