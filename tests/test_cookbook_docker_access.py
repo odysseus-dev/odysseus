@@ -408,3 +408,20 @@ def test_container_id_comes_from_the_mount_table(tmp_path):
     table.write_text(f"1 2 8:1 /var/lib/docker/containers/{'ab12' * 16}/hostname /etc/hostname rw\n", encoding="utf-8")
     assert container_id(str(table)) == "ab12ab12ab12"
     assert container_id(str(tmp_path / "missing")) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [0, 127, 255])
+async def test_failed_ssh_login_is_not_reported_as_a_missing_binary(monkeypatch, code):
+    proc = AsyncMock(returncode=code)
+    proc.communicate.return_value = (b"", b"user@gpu-server: Permission denied (publickey).\n")
+    monkeypatch.setattr(cookbook_routes.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+
+    check = cookbook_routes._remote_binary_available("user@gpu-server", None, "tmux")
+    if code != 255:
+        assert await check is (code == 0)
+        return
+    with pytest.raises(cookbook_routes.HTTPException) as failure:
+        await check
+    assert "Couldn't connect to user@gpu-server over SSH" in failure.value.detail
+    assert "Permission denied" in failure.value.detail

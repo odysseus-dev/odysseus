@@ -322,10 +322,15 @@ async def _remote_binary_available(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        await asyncio.wait_for(proc.communicate(), timeout=10)
-        return proc.returncode == 0
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
     except Exception:
         return False
+    # ssh exits 255 when it could not connect or log in, so nothing was checked.
+    if proc.returncode == 255:
+        lines = (stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        reason = lines[-1] if lines else "no response"
+        raise HTTPException(502, f"Couldn't connect to {remote} over SSH: {reason}")
+    return proc.returncode == 0
 
 
 def _remote_posix_path_prefix() -> str:
