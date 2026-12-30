@@ -67,7 +67,10 @@ await module.link(async specifier => {
         : specifier.includes('ProgressSignal')
           ? { computeProgressSignal: () => '' }
           : specifier.includes('Ports')
-            ? { portOf: () => null, nextFreePort: () => 8000 }
+            ? {
+              portOf: () => null, nextFreePort: () => 8000,
+              taskServePort: () => '', withEffectiveServeMetadata: payload => payload,
+            }
             : { topPortalZ: () => 1 };
   return new vm.SyntheticModule(Object.keys(ports), function () {
     for (const [name, value] of Object.entries(ports)) this.setExport(name, value);

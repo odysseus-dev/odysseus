@@ -165,8 +165,64 @@ def _append_venv_nvidia_library_path_lines(lines: list[str], *, cmd: str = "") -
 
 
 def _serve_port_from_cmd(cmd: str) -> str:
-    m = re.search(r"--port(?:=|\s+)(\d+)", cmd or "")
-    return m.group(1) if m else ""
+    command = cmd or ""
+    # Host length is capped at the longest DNS name; unbounded, repeated
+    # assignments make the OLLAMA_HOST scan quadratic and stall the event loop.
+    for pattern in (
+        r"--port(?:=|\s+)(\d+)",
+        r"(?:^|\s)-p(?:=|\s+)(\d+)",
+        r"OLLAMA_HOST\s*=\s*(?:['\"])?(?:\[[^\]]{1,253}\]|[^:\s'\"]{1,253}):(\d+)(?:['\"])?",
+    ):
+        match = re.search(pattern, command, re.IGNORECASE)
+        if match:
+            return match.group(1)
+    if re.search(r"\bollama\s+serve\b", command, re.IGNORECASE):
+        return "11434"
+    if re.search(r"\bdocker\s+exec\s+(?:ollama-rocm|ollama-test)\b", command, re.IGNORECASE):
+        return "11434"
+    return ""
+
+
+def _serve_launch_result(
+    *, session_id: str, remote: str | None, endpoint_id: str | None, cmd: str
+) -> dict:
+    """Return the exact launch metadata the browser must persist for Stop."""
+    runtime_port = _serve_port_from_cmd(cmd)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "remote": remote or "local",
+        "endpoint_id": endpoint_id,
+        "effective_cmd": cmd,
+        "runtime_port": int(runtime_port) if runtime_port else None,
+    }
+
+
+def _remote_ollama_port_probe_command(
+    start_port: int,
+    max_offset: int,
+    *,
+    is_windows: bool,
+) -> str:
+    """Build the target-shell command used to choose an unused Ollama port."""
+    probe_values = [start_port + i for i in range(max_offset + 1)]
+    if is_windows:
+        import base64
+        ps = (
+            "$used = @([System.Net.NetworkInformation.IPGlobalProperties]::"
+            "GetIPGlobalProperties().GetActiveTcpListeners() | "
+            "ForEach-Object { $_.Port }); "
+            f"foreach ($p in @({','.join(str(p) for p in probe_values)})) {{ "
+            "if ($used -notcontains $p) { Write-Output $p; exit 0 } }; exit 1"
+        )
+        encoded = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
+        return f"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}"
+    probe_ports = " ".join(str(p) for p in probe_values)
+    return (
+        f"for p in {probe_ports}; do "
+        "if ! (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null; then "
+        "echo $p; exit 0; fi; exec 3<&-; exec 3>&-; done; exit 1"
+    )
 
 
 def _append_openai_port_preflight_lines(lines: list[str], *, cmd: str, expected_model: str) -> None:
@@ -1434,7 +1490,12 @@ def setup_cookbook_routes() -> APIRouter:
         return {"models": models, "host": host or "local"}
 
     def _pick_free_port_for_ollama(
-        remote: str | None, ssh_port: str | None, start_port: int, max_offset: int
+        remote: str | None,
+        ssh_port: str | None,
+        start_port: int,
+        max_offset: int,
+        *,
+        is_windows: bool = False,
     ) -> int | None:
         """Return the first free port in [start_port, start_port+max_offset] on
         the target host. Used to pick a real bind for `ollama serve` so we
@@ -1442,8 +1503,9 @@ def setup_cookbook_routes() -> APIRouter:
         Cookbook Stop button can't kill."""
         import socket
         if remote:
-            # Probe over SSH. Bash's /dev/tcp gives a portable "is anything
-            # listening" check without requiring ss/netstat/nmap.
+            # Probe over SSH. Remote Windows uses a PowerShell/.NET listener
+            # query; POSIX targets use Bash's /dev/tcp without requiring
+            # ss/netstat/nmap.
             ssh_base = ["ssh", "-o", "ConnectTimeout=4", "-o", "StrictHostKeyChecking=no"]
             if ssh_port and str(ssh_port) != "22":
                 try:
@@ -1457,11 +1519,10 @@ def setup_cookbook_routes() -> APIRouter:
                 return None
             if not host_arg:
                 return None
-            probe_ports = " ".join(str(start_port + i) for i in range(max_offset + 1))
-            script = (
-                f"for p in {probe_ports}; do "
-                "if ! (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null; then "
-                "echo $p; exit 0; fi; exec 3<&-; exec 3>&-; done; exit 1"
+            script = _remote_ollama_port_probe_command(
+                start_port,
+                max_offset,
+                is_windows=is_windows,
             )
             try:
                 import subprocess
@@ -1767,9 +1828,15 @@ def setup_cookbook_routes() -> APIRouter:
             _ollama_bind_host = "0.0.0.0" if remote else "127.0.0.1"
             _ollama_chosen_port = _pick_free_port_for_ollama(
                 remote, req.ssh_port, start_port=11434, max_offset=10,
+                is_windows=is_windows,
             )
-            if _ollama_chosen_port:
-                req.cmd = f"OLLAMA_HOST={_ollama_bind_host}:{_ollama_chosen_port} {req.cmd}"
+            if not _ollama_chosen_port:
+                return {
+                    "ok": False,
+                    "error": "No free Ollama serve port was found in 11434-11444.",
+                    "session_id": session_id,
+                }
+            req.cmd = f"OLLAMA_HOST={_ollama_bind_host}:{_ollama_chosen_port} {req.cmd}"
         # LOCAL execution on a native-Windows host never uses tmux (detached
         # process path below), regardless of the UI-supplied platform.
         local_windows = IS_WINDOWS and not remote
@@ -1977,22 +2044,12 @@ def setup_cookbook_routes() -> APIRouter:
                     req.cmd,
                     default_host=_ollama_default_host,
                 )
-                # Always launch a fresh ollama under tmux so Stop reliably
-                # kills it. If the requested port is busy (e.g. a systemd
-                # ollama on 11434), scan upward for a free one rather than
-                # silently reattaching to an external service that Stop
-                # can't reach.
+                # The backend selected this exact free port before building the
+                # runner and returns it to the browser. Do not scan again here:
+                # a second choice would make the persisted stop metadata stale.
+                # A bind race should fail the launch instead of moving silently.
                 runner_lines.append(f'ODYSSEUS_OLLAMA_HOST={_bash_squote(_ollama_host)}')
                 runner_lines.append(f'ODYSSEUS_OLLAMA_PORT="{_ollama_port}"')
-                runner_lines.append('for _ody_off in 0 1 2 3 4 5 6 7 8 9; do')
-                runner_lines.append('  _ody_try_port=$((ODYSSEUS_OLLAMA_PORT + _ody_off))')
-                runner_lines.append('  if ! (exec 3<>/dev/tcp/127.0.0.1/$_ody_try_port) 2>/dev/null; then')
-                runner_lines.append('    exec 3<&-; exec 3>&-')
-                runner_lines.append('    ODYSSEUS_OLLAMA_PORT="$_ody_try_port"')
-                runner_lines.append('    break')
-                runner_lines.append('  fi')
-                runner_lines.append('  exec 3<&-; exec 3>&-')
-                runner_lines.append('done')
                 runner_lines.append('if ! command -v ollama &>/dev/null; then')
                 # Single-quoted on purpose: backticks inside a double-quoted
                 # echo are command substitution, and this line used to run the
@@ -2538,8 +2595,12 @@ def setup_cookbook_routes() -> APIRouter:
         except Exception:
             pass
 
-        return {"ok": True, "session_id": session_id, "remote": remote or "local",
-                "endpoint_id": endpoint_id}
+        return _serve_launch_result(
+            session_id=session_id,
+            remote=remote,
+            endpoint_id=endpoint_id,
+            cmd=req.cmd,
+        )
 
     # ── Server setup (install deps on remote) ──
 
