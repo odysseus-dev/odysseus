@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="Odysseus — a self-hosted AI workspace: chat, agents, tools, model serving, email, research, and more. Your models, your hardware, your data.">
+<meta name="description" content="Odysseus — a self-hosted AI workspace: chat, agents, a built-in browser, model serving, photo editing, email, research, and more. Your models, your hardware, your data.">
 <title>Odysseus — A Self-Hosted AI Workspace</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 4L16 22L6 22Z' fill='%23e06c75'/%3E%3Cpath d='M16 8L16 22L24 22Z' fill='%23e06c75' opacity='0.6'/%3E%3Cpath d='M4 24Q10 20 16 24Q22 28 28 24' stroke='%23e06c75' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Cpath d='M16 4v18' stroke='%23e06c75' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z' fill='%23e06c75'/%3E%3Cpath d='M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z' fill='%23fff' opacity='.18'/%3E%3Cpath d='M4 24Q10 20 16 24' stroke='%23e06c75' stroke-width='2.5' stroke-linecap='round'/%3E%3Cpath d='M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z' fill='%23e06c75'/%3E%3C/svg%3E">
 <style>
   :root {
     /* Odysseus default theme — exact app tokens */
@@ -104,6 +104,10 @@
   }
   nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; letter-spacing: 0.2px; color: var(--heading); }
+  /* The app's lettering, tinted through a mask. */
+  .site-wordmark { display: inline-block; aspect-ratio: 475 / 126; background: var(--heading); --mark: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0NzUgMTI2IiByb2xlPSJpbWciIGFyaWEtbGFiZWxsZWRieT0idGl0bGUgZGVzYyI+PHRpdGxlIGlkPSJ0aXRsZSI+T2R5c3NldXM8L3RpdGxlPjxkZXNjIGlkPSJkZXNjIj5UaGUgc3BsYXNoIHNjcmVlbidzIGJvbGQgbW9ub3NwYWNlIGxldHRlcmluZyB3aXRoIGEgY3VzdG9tIGNhbGxpZ3JhcGhpYyBPLjwvZGVzYz48ZyBmaWxsPSIjZjRlZmU0Ij48cGF0aCBkPSJNMjUwIC0xMFExNzAgLTEwIDEyMC41IDQ3LjBRNzEgMTA0IDcxIDIwMFYzNDlRNzEgNDQ2IDEyMC4wIDUwMy4wUTE2OSA1NjAgMjUwIDU2MFEzMDcgNTYwIDM0Ni41IDUzMS4wUTM4NiA1MDIgNDAyIDQ1MEwzOTggNTc2VjczMEg1MjNWMEg0MDFWMTAwUTM4NiA0OCAzNDcuMCAxOS4wUTMwOCAtMTAgMjUwIC0xMFpNMjk3IDk4UTM0NSA5OCAzNzEuNSAxMjcuMFEzOTggMTU2IDM5OCAyMDlWMzQxUTM5OCAzOTQgMzcxLjUgNDIzLjBRMzQ1IDQ1MiAyOTcgNDUyUTI0OSA0NTIgMjIyLjUgNDI2LjBRMTk2IDQwMCAxOTYgMzQ2VjIwNFExOTYgMTUwIDIyMi41IDEyNC4wUTI0OSA5OCAyOTcgOThaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg4Ni4wMCA5NCkgc2NhbGUoLjA5NSAtLjA5NSkiLz48cGF0aCBkPSJNMTY1IC0xODAgMjQzIDMwIDM2IDU1MEgxNjhMMjc0IDI2OVEyODMgMjQ0IDI5Mi4wIDIxNC41UTMwMSAxODUgMzA1IDE2MFEzMDggMTg1IDMxNi41IDIxNC41UTMyNSAyNDQgMzM0IDI2OUw0MzIgNTUwSDU2NEwyOTYgLTE4MFoiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE0MC4wMCA5NCkgc2NhbGUoLjA5NSAtLjA5NSkiLz48cGF0aCBkPSJNMjc3IC05UTE3OSAtOSAxMjIuMCAzNS41UTY1IDgwIDY1IDE1NkgxODhRMTg4IDEyNCAyMTEuNSAxMDcuMFEyMzUgOTAgMjc3IDkwSDMyMVEzNjYgOTAgMzkwLjUgMTA3LjBRNDE1IDEyNCA0MTUgMTU2UTQxNSAxODYgMzk4LjAgMjAwLjVRMzgxIDIxNSAzNDYgMjIwTDIwOSAyMzhRMTQzIDI0NyAxMDcuNSAyODkuMFE3MiAzMzEgNzIgMzk4UTcyIDQ3NiAxMjQuMCA1MTcuNVExNzYgNTU5IDI3NCA1NTlIMzIwUTQxMiA1NTkgNDY4LjAgNTE3LjBRNTI0IDQ3NSA1MjYgNDA1SDQwMlE0MDEgNDMxIDM3OS4wIDQ0Ni41UTM1NyA0NjIgMzIwIDQ2MkgyNzRRMjM0IDQ2MiAyMTMuMCA0NDUuNVExOTIgNDI5IDE5MiA0MDFRMTkyIDM3NiAyMDcuNSAzNjQuMFEyMjMgMzUyIDI1MyAzNDlMMzgyIDMzMVE0NTggMzIyIDQ5Ni41IDI3Ny41UTUzNSAyMzMgNTM1IDE1OFE1MzUgNzggNDgwLjUgMzQuNVE0MjYgLTkgMzIxIC05WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTk0LjAwIDk0KSBzY2FsZSguMDk1IC0uMDk1KSIvPjxwYXRoIGQ9Ik0yNzcgLTlRMTc5IC05IDEyMi4wIDM1LjVRNjUgODAgNjUgMTU2SDE4OFExODggMTI0IDIxMS41IDEwNy4wUTIzNSA5MCAyNzcgOTBIMzIxUTM2NiA5MCAzOTAuNSAxMDcuMFE0MTUgMTI0IDQxNSAxNTZRNDE1IDE4NiAzOTguMCAyMDAuNVEzODEgMjE1IDM0NiAyMjBMMjA5IDIzOFExNDMgMjQ3IDEwNy41IDI4OS4wUTcyIDMzMSA3MiAzOThRNzIgNDc2IDEyNC4wIDUxNy41UTE3NiA1NTkgMjc0IDU1OUgzMjBRNDEyIDU1OSA0NjguMCA1MTcuMFE1MjQgNDc1IDUyNiA0MDVINDAyUTQwMSA0MzEgMzc5LjAgNDQ2LjVRMzU3IDQ2MiAzMjAgNDYySDI3NFEyMzQgNDYyIDIxMy4wIDQ0NS41UTE5MiA0MjkgMTkyIDQwMVExOTIgMzc2IDIwNy41IDM2NC4wUTIyMyAzNTIgMjUzIDM0OUwzODIgMzMxUTQ1OCAzMjIgNDk2LjUgMjc3LjVRNTM1IDIzMyA1MzUgMTU4UTUzNSA3OCA0ODAuNSAzNC41UTQyNiAtOSAzMjEgLTlaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNDguMDAgOTQpIHNjYWxlKC4wOTUgLS4wOTUpIi8+PHBhdGggZD0iTTMwMSAtMTBRMjMxIC0xMCAxNzkuMCAxNy4wUTEyNyA0NCA5OC41IDkzLjVRNzAgMTQzIDcwIDIxMFYzNDBRNzAgNDA3IDk4LjUgNDU2LjVRMTI3IDUwNiAxNzkuMCA1MzMuMFEyMzEgNTYwIDMwMSA1NjBRMzcwIDU2MCA0MjEuNSA1MzMuMFE0NzMgNTA2IDUwMS41IDQ1Ny41UTUzMCA0MDkgNTMwIDM0NFYyNDRIMTkwVjIwNlExOTAgMTUwIDIxOS4wIDEyMS41UTI0OCA5MyAzMDEgOTNRMzQwIDkzIDM2Ny41IDEwNi41UTM5NSAxMjAgNDAwIDE0Nkg1MjRRNTExIDc1IDQ1MC4wIDMyLjVRMzg5IC0xMCAzMDEgLTEwWk0xOTAgMzQ0VjMyNUw0MTAgMzI2VjM0NVE0MTAgNDAyIDM4Mi4wIDQzMy4wUTM1NCA0NjQgMzAxIDQ2NFEyNDYgNDY0IDIxOC4wIDQzMi41UTE5MCA0MDEgMTkwIDM0NFoiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMwMi4wMCA5NCkgc2NhbGUoLjA5NSAtLjA5NSkiLz48cGF0aCBkPSJNMzAwIC0xMFExOTUgLTEwIDEzNS4wIDQ4LjVRNzUgMTA3IDc1IDIwOFY1NTBIMjAwVjIwOVEyMDAgMTU3IDIyNi4wIDEyOC4wUTI1MiA5OSAzMDAgOTlRMzQ3IDk5IDM3My41IDEyOC4wUTQwMCAxNTcgNDAwIDIwOVY1NTBINTI1VjIwOFE1MjUgMTA3IDQ2NC4wIDQ4LjVRNDAzIC0xMCAzMDAgLTEwWiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzU2LjAwIDk0KSBzY2FsZSguMDk1IC0uMDk1KSIvPjxwYXRoIGQ9Ik0yNzcgLTlRMTc5IC05IDEyMi4wIDM1LjVRNjUgODAgNjUgMTU2SDE4OFExODggMTI0IDIxMS41IDEwNy4wUTIzNSA5MCAyNzcgOTBIMzIxUTM2NiA5MCAzOTAuNSAxMDcuMFE0MTUgMTI0IDQxNSAxNTZRNDE1IDE4NiAzOTguMCAyMDAuNVEzODEgMjE1IDM0NiAyMjBMMjA5IDIzOFExNDMgMjQ3IDEwNy41IDI4OS4wUTcyIDMzMSA3MiAzOThRNzIgNDc2IDEyNC4wIDUxNy41UTE3NiA1NTkgMjc0IDU1OUgzMjBRNDEyIDU1OSA0NjguMCA1MTcuMFE1MjQgNDc1IDUyNiA0MDVINDAyUTQwMSA0MzEgMzc5LjAgNDQ2LjVRMzU3IDQ2MiAzMjAgNDYySDI3NFEyMzQgNDYyIDIxMy4wIDQ0NS41UTE5MiA0MjkgMTkyIDQwMVExOTIgMzc2IDIwNy41IDM2NC4wUTIyMyAzNTIgMjUzIDM0OUwzODIgMzMxUTQ1OCAzMjIgNDk2LjUgMjc3LjVRNTM1IDIzMyA1MzUgMTU4UTUzNSA3OCA0ODAuNSAzNC41UTQyNiAtOSAzMjEgLTlaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg0MTAuMDAgOTQpIHNjYWxlKC4wOTUgLS4wOTUpIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0zIDApIj48ZWxsaXBzZSBjeD0iNTYiIGN5PSI1Ny4yNSIgcng9IjI1IiByeT0iMzIiIHRyYW5zZm9ybT0icm90YXRlKDEyIDU2IDU3LjI1KSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZjRlZmU0IiBzdHJva2Utd2lkdGg9IjEyLjUiLz48L2c+PC9zdmc+"); -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat; }
+  .brand .site-wordmark { height: 25px; }
+  .hero-logo .site-wordmark { height: 66px; }
   .brand .boat { color: var(--accent); flex-shrink: 0; }
   .nav-links { display: flex; align-items: center; gap: 22px; }
   .nav-links a { color: var(--muted); font-size: 14px; font-weight: 500; }
@@ -401,8 +405,8 @@
   <nav>
     <div class="wrap">
       <div class="brand">
-        <svg class="boat" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true"><path d="M16 4L16 22L6 22Z" fill="currentColor"/><path d="M16 8L16 22L24 22Z" fill="currentColor" opacity="0.6"/><path d="M4 24Q10 20 16 24Q22 28 28 24" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>
-        Odysseus
+        <svg class="boat" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true"><g fill="none"><path d="M16 4v18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="currentColor"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="currentColor"/></g></svg>
+        <span class="site-wordmark" role="img" aria-label="Odysseus"></span>
       </div>
       <div class="nav-links">
         <a href="#features">Features</a>
@@ -422,8 +426,8 @@
     <canvas id="hero-flow" aria-hidden="true"></canvas>
     <div class="wrap">
       <div class="hero-logo">
-        <svg viewBox="0 0 32 32" width="48" height="48" aria-hidden="true"><path d="M16 4L16 22L6 22Z" fill="currentColor"/><path d="M16 8L16 22L24 22Z" fill="currentColor" opacity="0.6"/><path d="M4 24Q10 20 16 24Q22 28 28 24" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>
-        <span class="wordmark">Odysseus</span>
+        <svg viewBox="0 0 32 32" width="48" height="48" aria-hidden="true"><g fill="none"><path d="M16 4v18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="currentColor"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="currentColor"/></g></svg>
+        <span class="site-wordmark" role="img" aria-label="Odysseus"></span>
       </div>
       <p class="slogan">Yours for the voyage.</p>
       <h1>Your own <span class="grad">AI workspace</span>,<br>running on your hardware.</h1>
@@ -459,6 +463,11 @@
           <p>Multi-turn chat plus autonomous agents that plan, call tools, and work through tasks.</p>
         </div>
         <div class="feature">
+          <span class="ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20M6 6.5h.01M9 6.5h.01"/></svg></span>
+          <h3>Browser</h3>
+          <p>A real browser running on your server, live inside Odysseus. Browse yourself or let the agent drive, with saved logins and ad blocking.</p>
+        </div>
+        <div class="feature">
           <span class="ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/></svg></span>
           <h3>Tools &amp; MCP</h3>
           <p>Built-in tools (bash, files, web, memory) plus any MCP server you connect. Toggle per tool.</p>
@@ -477,6 +486,16 @@
           <span class="ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span>
           <h3>Deep Research</h3>
           <p>Multi-step research runs that gather, read, and synthesize sources into a written report.</p>
+        </div>
+        <div class="feature">
+          <span class="ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.6-3.6a2 2 0 0 0-2.8 0L6 21"/></svg></span>
+          <h3>Photo Editor</h3>
+          <p>Layers, masks, text, and retouching, plus AI inpainting and background removal.</p>
+        </div>
+        <div class="feature">
+          <span class="ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 2 2 4-4"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8M13 18h8"/></svg></span>
+          <h3>Notes, Tasks &amp; Calendar</h3>
+          <p>Shared notes with version history, reminders, scheduled agent tasks, and CalDAV sync.</p>
         </div>
         <div class="feature">
           <span class="ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="8" height="18" rx="1"/><rect x="14" y="3" width="8" height="18" rx="1"/></svg></span>

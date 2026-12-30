@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="assets/branding/odysseus-wordmark.png" alt="Odysseus" width="238">
+  <img src="assets/branding/odysseus-lockup.svg" alt="Odysseus" width="280">
 </p>
 
 <p align="center">
-  A self-hosted AI workspace for chat, agents, research, documents, email, notes, calendar, and local model workflows.
+  A self-hosted AI workspace for chat, agents, web browsing, research, documents, photo editing, email, notes, calendar, and local model workflows.
 </p>
 
 <p align="center">
@@ -50,13 +50,15 @@ Native installs, GPU notes, Windows/macOS instructions, HTTPS, and configuration
 ## Features
 
 - **Chat + Agents** — local/API models, tools, MCP, files, shell, skills, and memory.
+- **Browser** — a real browser that runs on your server and streams into Odysseus. Use it yourself or let the agent drive, with saved logins, tabs, ad blocking, and custom blocklists.
 - **Cookbook** — hardware-aware model recommendations, downloads, and serving.
 - **Deep Research** — multi-step web research with source reading and report generation.
 - **Compare** — blind side-by-side model testing and synthesis.
-- **Documents** — writing-first editor with AI edits, suggestions, Markdown, HTML, CSV, and syntax highlighting.
+- **Documents** — writing-first editor with visual Markdown editing, AI edits, suggestions, HTML, CSV, and syntax highlighting.
 - **Email** — IMAP/SMTP inbox with triage, tags, summaries, reminders, and reply drafts.
-- **Notes, Tasks + Calendar** — reminders, todos, scheduled agent tasks, and CalDAV sync.
-- **Extras** — gallery/image editor, themes, uploads, web search, presets, sessions, and 2FA.
+- **Photo Editor** — layers, masks, text, adjustments, and retouching, with AI inpainting and background removal.
+- **Notes, Tasks + Calendar** — shared notes with version history, reminders, todos, scheduled agent tasks, and CalDAV sync.
+- **Extras** — image gallery, themes, uploads, web search, presets, sessions, and 2FA.
 
 ## Demo
 
