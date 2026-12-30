@@ -40,7 +40,9 @@ from src.tool_capabilities import (
     capabilities_for_action,
     gate_sources,
     messages_contain_external_untrusted_context,
+    result_source,
     stored_result_is_self_derived,
+    stored_result_source,
     tool_result_should_arm_gate,
     without_middle_mentions,
 )
@@ -273,7 +275,7 @@ def _compact_trace_gate_sources(message: Mapping[str, Any]) -> list[str]:
             call_id = part.get("tool_call_id")
             name = calls.get(call_id) if isinstance(call_id, str) else None
             if name:
-                sources.append(f"tool result: {name}")
+                sources.append(f"tool result: {stored_result_source(name, part_meta)}")
             else:
                 has_unnamed = True
         elif role == "assistant":
@@ -454,8 +456,10 @@ def flatten_tool_history(messages: Sequence[Mapping[str, Any]]) -> list[dict[str
                 str(function.get("arguments") or ""),
                 str(result.get("content") or ""),
             ))
-            if (result.get("metadata") or {}).get("tool_gate_untrusted") is True:
-                armed.append(str(function.get("name") or "tool result"))
+            metadata = result.get("metadata") or {}
+            if metadata.get("tool_gate_untrusted") is True:
+                source = str(metadata.get("source") or function.get("name") or "tool result")
+                armed.append(source.removeprefix("tool result: "))
     flush()
     return flattened
 
@@ -577,7 +581,7 @@ def _expand_turn(
                 event for event, _ in members
                 if _event_arms_gate(event, str(event["tool"]), str(event.get("command") or ""))
             ]
-            record = _record_message(items, [str(event["tool"]) for event in armed])
+            record = _record_message(items, [str(result_source(event["tool"], event)) for event in armed])
             _attach_claims(record, armed)
             messages.append(record)
     return messages
@@ -629,7 +633,7 @@ def _native_batch(members, limit: int) -> list[dict[str, Any]]:
         if arms or _is_non_system(name, call["arguments"]):
             message["metadata"] = {
                 "trusted": False,
-                "source": f"tool result: {name}",
+                "source": f"tool result: {result_source(name, event)}",
                 "tool_gate_untrusted": arms,
             }
             if arms:

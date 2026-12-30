@@ -218,7 +218,7 @@ def append_tool_results(
             ):
                 result_message["metadata"] = {
                     "trusted": False,
-                    "source": f"tool result: {tool_name}",
+                    "source": f"tool result: {tool_capabilities.result_source(tool_name, result)}",
                     "tool_gate_untrusted": should_arm_gate,
                 }
             messages.append(result_message)

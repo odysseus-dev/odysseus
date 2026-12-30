@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.stopped_answers import DRAFT_KEY, NOTICE  # noqa: E402
 from src.text_helpers import THINKING_END  # noqa: E402
-from src.tool_capabilities import without_middle_mentions  # noqa: E402
+from src.tool_capabilities import result_source, without_middle_mentions  # noqa: E402
 from src.tool_history import context_record  # noqa: E402
 
 
@@ -22,7 +22,8 @@ path = Path(__file__).resolve().parents[1] / "routes/chat_routes.py"
 tree = ast.parse(path.read_text(encoding="utf-8"))
 node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_AgentRenderState")
 namespace = {"THINKING_END": THINKING_END, "DRAFT_KEY": DRAFT_KEY, "NOTICE": NOTICE,
-             "context_record": context_record, "without_middle_mentions": without_middle_mentions}
+             "context_record": context_record, "result_source": result_source,
+             "without_middle_mentions": without_middle_mentions}
 exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
 State = namespace["_AgentRenderState"]
 

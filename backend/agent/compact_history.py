@@ -12,6 +12,7 @@ from src.tool_capabilities import (
     ResultIntegrity,
     capabilities_for_action,
     stored_result_is_self_derived,
+    stored_result_source,
 )
 from src.tool_history import context_carriers, replayed_gate_sources
 
@@ -240,7 +241,8 @@ def replayed_history_gate_messages(replayed):
                 or not stored_result_is_self_derived(arguments, message.get('content') or '')
                 if known else True)
             if armed:
-                carry(f'tool result: {name}' if isinstance(name, str) and name else 'tool result')
+                source = stored_result_source(name, message.get('metadata'))
+                carry(f'tool result: {source}' if isinstance(name, str) and name else 'tool result')
             continue
         metadata = message.get('metadata')
         if (

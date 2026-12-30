@@ -98,7 +98,7 @@ from src.tool_policy import (
 )
 from src.tool_approvals import tool_approval_store
 from src.stopped_answers import DRAFT_KEY, NOTICE, after_rewrite, is_cancelled_placeholder
-from src.tool_capabilities import ToolRunSecurityContext, without_middle_mentions
+from src.tool_capabilities import ToolRunSecurityContext, result_source, without_middle_mentions
 from src.tool_approval_scopes import stamp_chat_session_grant
 from src.tool_history import REPLAY_ONLY_EVENT_KEYS, context_record, context_sources
 from src.tool_security import delegated_credential_blocked_tools
@@ -452,7 +452,7 @@ class _AgentRenderState:
             self.context_sources += tuple(event.pop("_turn_sources", ()))
             self.images_as_links |= event.get("images_as_links") is True
         elif event.get("type") in ("tool_start", "tool_output"):
-            tool = str(event.get("tool") or "unknown tool")
+            tool = str(result_source(event.get("tool"), event) or "unknown tool")
             if self.tools[-1:] != [tool]:
                 self.tools.append(tool)
         elif event.get("delta") == THINKING_END and not event.get("thinking"):

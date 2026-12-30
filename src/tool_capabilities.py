@@ -1081,8 +1081,33 @@ _UNNAMED_RESULT_SOURCES = frozenset({
     "compacted tool context", "malformed history", "merged assistant context",
     "prior tool results", "replayed compact tool context", "replayed context", "tool result",
 })
+# What a manage_notes result counts as when a note in it has a collaborator.
+SHARED_NOTES_SOURCE = "shared notes"
 # Names of the tools behind one "prior tool results" record, in the order they ran.
 REPLAYED_TOOLS_KEY = "replayed_tools"
+
+
+def result_source(tool_name: Any, result: Any) -> Any:
+    """The name under which the gate remembers a result: its tool, unless its notes are shared.
+
+    *result* is a live result, its stream event or the stored tool event. All three
+    carry the mark that manage_notes set from the notes it loaded.
+    """
+    from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
+
+    if tool_name == "manage_notes" and isinstance(result, Mapping) and result.get(SHARED_NOTE_RESULT_KEY) is True:
+        return SHARED_NOTES_SOURCE
+    return tool_name
+
+
+def stored_result_source(tool_name: Any, metadata: Any) -> Any:
+    """Like :func:`result_source`, for a stored tool message that kept only its source name.
+
+    Nothing else in an unsigned name is believed: this one can only restrict.
+    """
+    source = metadata.get("source") if isinstance(metadata, Mapping) else None
+    shared = tool_name == "manage_notes" and source == f"tool result: {SHARED_NOTES_SOURCE}"
+    return SHARED_NOTES_SOURCE if shared else tool_name
 
 
 def _reads_own_data(tool_name: Any) -> bool:
@@ -1093,7 +1118,7 @@ def _returns_private_data(tool_name: Any) -> bool:
     """Whether a result can hold the user's data, also when reading it took an approval."""
     if not isinstance(tool_name, str):
         return False
-    if tool_name in _OWN_DATA_READERS or (
+    if tool_name in _OWN_DATA_READERS or tool_name.casefold() == SHARED_NOTES_SOURCE or (
             tool_name.startswith("mcp__") and not tool_name.startswith("mcp__builtin_browser__")):
         return True
     capabilities = capabilities_for_tool(tool_name)
@@ -1816,8 +1841,9 @@ class ToolRunSecurityContext:
             # A result about the chat's own note is that note; anything else
             # is content from outside it.
             self.untrusted_beyond_note = True
-        if isinstance(tool_name, str) and tool_name not in self.external_sources:
-            self.external_sources.append(tool_name)
+        source = result_source(tool_name, result)
+        if isinstance(source, str) and source not in self.external_sources:
+            self.external_sources.append(source)
 
 
 def blocked_tool_result(tool_name: Any, reason: str) -> tuple[str, dict]:

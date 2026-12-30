@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, Iterator, Optional, Tuple
 
 
-
+from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
 from src.tool_security import (
     BUILTIN_EMAIL_TOOLS,
     email_tool_policy_names,
@@ -2889,7 +2889,7 @@ _FORMATTER_HANDLED_KEYS = {
     "stdout", "stderr", "exit_code", "content", "size",
     "response", "results", "session_id", "name", "model", "session_name",
     "success", "path", "action", "title", "doc_id", "version", "applied",
-    "error", "output", "images",
+    "error", "output", "images", SHARED_NOTE_RESULT_KEY,
 }
 
 

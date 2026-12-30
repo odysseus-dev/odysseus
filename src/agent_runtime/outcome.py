@@ -9,6 +9,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
 from src.agent_evidence import CompletionStatus
 
 
@@ -344,6 +345,8 @@ class OutcomeReader:
         if kind == 'tool_output':
             card = {key: data.get(key) for key in ('tool', 'command', 'output', 'exit_code')}
             card['round'] = self._round
+            if data.get(SHARED_NOTE_RESULT_KEY) is True:
+                card[SHARED_NOTE_RESULT_KEY] = True
             self._record_refusal(
                 data.get('action_receipt'), tool=data.get('tool'), round_number=self._round,
             )

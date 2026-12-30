@@ -52,6 +52,7 @@ from .tool_transport import (TextCallError, read_text_calls, remember_native_too
                              text_tools_prompt, tries_a_text_call, without_text_calls)
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
+from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
 from src.owner_identity import acting_owner, record_owner_for
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
 from src.tool_history import flatten_tool_history, supports_native_history
@@ -532,7 +533,7 @@ def _build_tool_event(block, description, output, text, *, round_num,
     }
     if output.get('blocked'):
         item['blocked'] = True
-    for key in ('operation_settlement', 'effect_uncertain', 'backend_reported_exit_code'):
+    for key in ('operation_settlement', 'effect_uncertain', 'backend_reported_exit_code', SHARED_NOTE_RESULT_KEY):
         if key in output:
             item[key] = output[key]
     if execution_path is not None:
