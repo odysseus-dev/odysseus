@@ -1,3 +1,5 @@
+import os
+import subprocess
 import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -425,3 +427,23 @@ async def test_failed_ssh_login_is_not_reported_as_a_missing_binary(monkeypatch,
         await check
     assert "Couldn't connect to user@gpu-server over SSH" in failure.value.detail
     assert "Permission denied" in failure.value.detail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs a POSIX shell command")
+@pytest.mark.parametrize("running_in, expected", [("rootless", "connected odysseus abc123 in rootless"), ("nowhere", "Could not find Odysseus")])
+def test_connect_command_finds_the_docker_context_running_odysseus(tmp_path, running_in, expected):
+    for name, body in {
+        "docker": 'if [ "$1" = context ]; then echo default; echo rootless; exit; fi\n'
+                  f'[ "$DOCKER_CONTEXT" = {running_in} ] || {{ echo "Cannot connect to the Docker daemon" >&2; exit 1; }}\n'
+                  "echo 'echo connected $0 $1 in $DOCKER_CONTEXT'\n",
+        "sudo": "exit 1\n",
+    }.items():
+        tool = tmp_path / name
+        tool.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        tool.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "-c", cookbook_routes.connect_this_computer_command("abc123")],
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"}, capture_output=True, text=True, timeout=20,
+    )
+    assert expected in result.stdout

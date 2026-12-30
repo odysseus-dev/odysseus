@@ -3214,15 +3214,18 @@ function _wireDockerNote(body) {
       box.querySelector('code').textContent = data.command;
       box.hidden = false;
       add.hidden = true;
-      msg.textContent = 'Paste this in a terminal on this computer (Mac or Linux). It lets Odysseus start models here over SSH, and asks before it turns anything on.';
+      msg.textContent = 'Open a terminal on the computer where Odysseus is installed (Mac or Linux) and paste this. It lets Odysseus start models there over SSH, and asks before it turns anything on.';
       waitForComputer();
     } catch (error) {
       msg.textContent = `Could not prepare the command: ${error.message}`;
     } finally { add.disabled = false; }
   });
-  box.querySelector('button').addEventListener('click', async () => {
+  const copy = box.querySelector('button');
+  copy.addEventListener('click', async () => {
     await _copyText(box.querySelector('code').textContent);
-    msg.textContent = 'Copied. Paste it in a terminal on this computer. Waiting for it to connect...';
+    copy.textContent = 'Copied';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+    msg.textContent = 'Copied. Now paste it in a terminal on the computer where Odysseus is installed. Waiting for it to connect...';
   });
   note.querySelector('#cookbook-docker-close').addEventListener('click', () => {
     try { localStorage.setItem(DOCKER_NOTE_KEY, '1'); } catch {}

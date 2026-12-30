@@ -275,6 +275,22 @@ def _is_generated_ollama_docker_exec_cmd(cmd: str | None) -> bool:
     )
 
 
+def connect_this_computer_command(container: str) -> str:
+    """Shell command that fetches and runs the connect script from the container.
+
+    Docker Desktop, Colima and rootless Docker each add their own context, and
+    the active one may not be the one running Odysseus, so every context is tried.
+    """
+    script = f"docker exec {container} cat /app/docker/connect-this-computer.sh"
+    run = f'exec sh -c "$s" odysseus {container}'
+    return (
+        "sh -c 'for c in $(docker context ls -q); do export DOCKER_CONTEXT=$c; "
+        f"s=$({script} 2>/dev/null) && {run}; done; unset DOCKER_CONTEXT; "
+        f'[ "$(uname)" = Linux ] && s=$(sudo {script}) && {run}; '
+        'echo "Could not find Odysseus in Docker here. Run this on the computer where Odysseus is installed, with Docker running."\''
+    )
+
+
 def _missing_binary_message(
     binary: str,
     target: str,
@@ -917,9 +933,7 @@ def setup_cookbook_routes() -> APIRouter:
         if not key.get("ok"):
             return key
         this_computer_path.unlink(missing_ok=True)
-        return {"ok": True, "command": (
-            f'sh -c "$(docker exec {container} cat /app/docker/connect-this-computer.sh)" odysseus {container}'
-        )}
+        return {"ok": True, "command": connect_this_computer_command(container)}
 
     @router.get("/api/cookbook/this-computer")
     async def check_this_computer(request: Request):
