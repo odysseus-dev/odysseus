@@ -402,7 +402,7 @@ def test_quick_edit_has_an_agent_model_picker():
     assert "export function resolveQuickEditAgentModel()" in models
     assert "export const QUICK_EDIT_AGENT_OPTIONS" in models
     assert "Server default (hosted planner)" in models
-    assert "100.69.120.65" not in models
+    assert "100.64.0.10" not in models
     assert "/api/editor/agent-models" in models
     assert "localStorage.setItem('ge-ai-command-agent-model', aiCommandAgentSelect.value)" in models
     assert "localStorage.getItem('ge-ai-command-agent-model')" in models

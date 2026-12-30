@@ -564,11 +564,11 @@ def test_qwen_transport_markers_do_not_leak_into_tui_answer():
 
 def test_network_summary_distinguishes_tailscale_from_lan_address():
     assert _tui_network_summary(
-        "100.67.207.85 ajax.tail.example\n"
+        "100.64.0.11 ajax.tail.example\n"
         "5: wlan0 inet 192.168.1.8/24 scope global\n",
         "ajax",
     ) == (
-        "ajax resolves to `100.67.207.85`.\n"
+        "ajax resolves to `100.64.0.11`.\n"
         "That is a Tailscale address, not a LAN address.\n"
         "This host's LAN address is `192.168.1.8`."
     )

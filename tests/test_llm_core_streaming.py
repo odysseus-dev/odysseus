@@ -251,7 +251,7 @@ def test_private_gpu_endpoint_gets_first_event_watchdog_even_if_api_classified(m
     monkeypatch.setattr(llm_core, "is_local_endpoint", lambda u: False)
     monkeypatch.delenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", raising=False)
 
-    assert llm_core._first_token_timeout("http://100.118.44.115:18403/v1", 300) == 60
+    assert llm_core._first_token_timeout("http://100.64.0.12:18403/v1", 300) == 60
     assert llm_core._first_token_timeout("https://api.openai.com/v1", 300) == 0
 
 

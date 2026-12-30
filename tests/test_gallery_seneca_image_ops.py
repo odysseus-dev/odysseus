@@ -48,7 +48,7 @@ def _fake_db():
 
 
 def _setup(monkeypatch, respond):
-    endpoint = SimpleNamespace(base_url="http://100.69.120.65:8188/v1", api_key="k")
+    endpoint = SimpleNamespace(base_url="http://100.64.0.10:8188/v1", api_key="k")
     monkeypatch.setattr(gallery, "SessionLocal", lambda: _fake_db())
     monkeypatch.setattr(gallery, "require_privilege", lambda *a: "alice")
     monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *a: endpoint)
@@ -107,7 +107,7 @@ def test_outpaint_extend_alias_uses_the_same_provider_route(monkeypatch):
 
 def test_outpaint_reads_openai_style_url_result(monkeypatch):
     def _respond(_req):
-        return httpx.Response(200, json={"data": [{"url": "http://100.69.120.65:8188/v1/images/x.png"}]})
+        return httpx.Response(200, json={"data": [{"url": "http://100.64.0.10:8188/v1/images/x.png"}]})
 
     _setup(monkeypatch, _respond)
     monkeypatch.setattr(gallery, "_fetch_result_image_b64", lambda url: _async_return("ZZZZ"))
@@ -167,7 +167,7 @@ def _capture_forward(monkeypatch):
     monkeypatch.setattr(gallery, "require_privilege", lambda *a: "alice")
     monkeypatch.setattr(
         gallery, "_first_visible_image_endpoint",
-        lambda *a: SimpleNamespace(base_url="http://100.69.120.65:8188/v1", api_key="k"),
+        lambda *a: SimpleNamespace(base_url="http://100.64.0.10:8188/v1", api_key="k"),
     )
     return captured
 

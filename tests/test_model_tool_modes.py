@@ -90,7 +90,7 @@ def test_ajax_c375_defaults_to_compact_and_forces_thinking_off(monkeypatch):
 
     monkeypatch.setattr(core.database, "SessionLocal", BrokenSession)
     assert agent_loop._configured_model_tool_surface(
-        "http://100.67.207.85:19187/v1", "ajax_c375"
+        "http://100.64.0.11:19187/v1", "ajax_c375"
     ) == "compact"
     assert agent_loop._thinking_mode_for_route(
         model="ajax_c375",

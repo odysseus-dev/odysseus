@@ -214,7 +214,7 @@ def _form_fields(content, content_type):
 
 
 def _self_hosted_inpaint(monkeypatch, image, mask, body_extra, respond, include_mask=True):
-    base_url = 'http://100.69.120.65:8188/v1'
+    base_url = 'http://100.64.0.10:8188/v1'
     endpoint = SimpleNamespace(base_url=base_url, api_key='local', owner='alice')
     monkeypatch.setattr(gallery, 'SessionLocal', lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(gallery, 'require_privilege', lambda *a: 'alice')
@@ -238,7 +238,7 @@ def test_self_hosted_inpaint_caps_oversize_and_restores_dimensions(monkeypatch):
     seen = {}
 
     def respond(request):
-        assert str(request.url) == 'http://100.69.120.65:8188/v1/images/edits'
+        assert str(request.url) == 'http://100.64.0.10:8188/v1/images/edits'
         seen.update(_form_fields(request.content, request.headers['content-type']))
         return httpx.Response(200, json={'data': [{'b64_json': png(Image.new('RGB', (768, 576), 'blue'))}]})
 
