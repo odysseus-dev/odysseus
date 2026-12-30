@@ -184,6 +184,9 @@ class _ChatSession:
     def add_message(self, message):
         self.history.append(message)
 
+    def get_context_messages(self):
+        return [{"role": m.role, "content": m.content} for m in self.history]
+
 
 class _SessionManager:
     def __init__(self):

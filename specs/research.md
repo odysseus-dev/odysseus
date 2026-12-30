@@ -74,7 +74,7 @@ Chat-stream runtime behavior:
 - progress, sources, raw findings, and `research_done` are emitted as SSE events;
 - `/api/research/result/{id}` is destructive for chat consumption and marks/clears consumed in-memory results.
 
-Spinoff/Discuss creates a new chat session from a saved report. It seeds the report text as a system primer with `research_spinoff_from` metadata, uses the source session owner/endpoint context where available, disables RAG by default for the new session, and keeps source details out of the chat context to avoid fabricated citations.
+Spinoff/Discuss creates a new chat session from a saved report. It stores the report text as a system primer with `research_spinoff_from` metadata, which the transcript renders as Research Context. `Session.get_context_messages()` never sends that text in the system role: it projects the primer into static system framing plus a guarded, untrusted user-role message holding the query and report. Spinoff also uses the source session owner/endpoint context where available, disables RAG by default for the new session, and keeps source details out of the chat context to avoid fabricated citations.
 
 ## Reports And Persistence
 
