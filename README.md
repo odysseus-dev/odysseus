@@ -62,6 +62,17 @@
 - **Calendar and tasks:** CalDAV sync, reminders and scheduled agents.
 - **And more:** image gallery, themes, web search, presets and 2FA.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/ajax-logo.png">
+  <img src="assets/branding/ajax-logo-dark.png" alt="Ajax" width="170">
+</picture>
+
+### Your own model, built for Odysseus
+
+A 9B model we fine-tuned for agent work in Odysseus: searching, reading files and using tools. It runs on your own hardware, with versions for NVIDIA GPUs, Apple Silicon and llama.cpp.
+
+Download and start Ajax directly in Odysseus! It can also use the Ajax Router, a small helper model that picks the right tool at each step.
+
 ## Quick Start
 
 You need Docker.
