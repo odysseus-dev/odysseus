@@ -1332,7 +1332,8 @@ function _btn(label, onClick) {
 function _esc(s) {
   const d = document.createElement('div');
   d.textContent = s;
-  return d.innerHTML;
+  // innerHTML leaves quotes alone, and callers use this inside attributes.
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 // Long-press a task card (mobile) to open its ⋮ actions menu. Hold 500ms;

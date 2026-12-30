@@ -26,7 +26,8 @@ export const _QUOTE_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill
 function _esc(text) {
   const div = document.createElement('div');
   div.textContent = text || '';
-  return div.innerHTML;
+  // innerHTML leaves quotes alone, and callers use this inside attributes.
+  return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 // Looks like a signature / corporate disclaimer rather than a quoted email.

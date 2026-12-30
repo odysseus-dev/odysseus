@@ -1953,7 +1953,8 @@ async function _chatAboutResearch(researchId, btn) {
 function _esc(s) {
   const d = document.createElement('div');
   d.textContent = s || '';
-  return d.innerHTML;
+  // innerHTML leaves quotes alone, and callers use this inside attributes.
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function _safeSourceHref(raw) {

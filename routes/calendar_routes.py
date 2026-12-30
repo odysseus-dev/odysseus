@@ -863,6 +863,22 @@ def _occurrence_exdate_key(uid: str, ev: CalendarEvent) -> str:
     return suffix[:16]
 
 
+def _rrule_too_expensive(rrule_str: str, dtstart: datetime, start: datetime) -> bool:
+    """True for rules an invite could use to stall expansion.
+
+    dateutil steps through every candidate from dtstart, in the event loop, so
+    a per-second rule (or an hourly one that never matches) may not return.
+    """
+    text = (rrule_str or "").upper()
+    if re.search(r"FREQ=(?:SECONDLY|MINUTELY)", text):
+        return True
+    if "FREQ=HOURLY" not in text:
+        return False
+    if re.search(r"BY(?:MONTH|MONTHDAY|YEARDAY|WEEKNO|EASTER|SETPOS)=", text):
+        return True
+    return start.year - dtstart.year > 20
+
+
 def _source_zone(ev: CalendarEvent):
     """Zone to expand a UTC-stored recurring event in, when its source TZID is known."""
     tzid = getattr(ev, "tzid", None)
@@ -921,6 +937,8 @@ def _expand_rrule(
             r"(UNTIL=\d{8}(?:T\d{6})?)Z", r"\1", rrule_str, flags=_re.IGNORECASE
         )
     try:
+        if _rrule_too_expensive(rrule_str, dtstart, start):
+            raise ValueError("recurrence is too frequent to expand")
         rule = rrulestr(rrule_str, dtstart=dtstart)
     except Exception as ex:
         logger.warning(
