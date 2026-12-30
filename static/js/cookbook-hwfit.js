@@ -1779,25 +1779,25 @@ export function _expandModelRow(row, modelData) {
       // the Running tab while nothing is actually served (and llama.cpp just
       // errors "No GGUF found"). The Configure button and the Serve tab already
       // gate on the cached-model list — mirror that here. When the model isn't
-      // present, honor the button's "Download" half by kicking off the download
-      // instead, then the user can Run again to serve once it finishes.
+      // present, download it first; it launches by itself once that finishes.
       const _short = modelData.name.split('/').pop();
       const _downloaded = _cachedModelIds && (
         _cachedModelIds.has(modelData.name)
         || [..._cachedModelIds].some(id => id === modelData.name || id.endsWith('/' + _short))
       );
       if (_cachedModelIds && !_downloaded) {
-        uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
         if (backend === 'ollama') {
+          uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
           _runPanelCmd(panel, _buildDownloadCmd(modelData, backend), { timeout: 0 });
         } else {
-          _runModelDownload(panel, modelData, backend, _qrHost);
+          await _runModelDownload(panel, modelData, backend, _qrHost, { runAfter: true });
         }
         return;
       }
       // Ajax needs its adapter and tested settings, which the Launch panel fills in.
       if (isAjaxModel(modelData.name)) {
-        panel.querySelector('.hwfit-serve-expand-btn')?.click();
+        const { launchDownloadedRepo } = await import('./cookbookServe.js');
+        await launchDownloadedRepo(modelData.name);
         return;
       }
       // Detect backend and port now — the pre-launch guard below needs them.

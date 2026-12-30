@@ -230,3 +230,24 @@ def test_reachable_or_preseeded_container_still_creates_the_admin(tmp_path, monk
     assert setup_mod.setup_container() == 0
     assert auth_path.is_file()
     assert (data_dir / ".initial_admin_password").exists() is (not password)
+
+
+@pytest.mark.parametrize("bind, in_browser", [("127.0.0.1", True), ("0.0.0.0", False)])
+def test_native_setup_leaves_the_first_account_to_the_browser_on_loopback(tmp_path, monkeypatch, capsys, bind, in_browser):
+    setup_mod = _load_module("setup_native_browser_first", Path("setup.py"))
+    _prepare_setup_env(tmp_path, monkeypatch, setup_mod)
+    monkeypatch.setenv("APP_BIND", bind)
+    for step in ("check_arch", "create_dirs", "create_env", "check_deps", "init_database"):
+        monkeypatch.setattr(setup_mod, step, lambda: None)
+    calls = []
+    monkeypatch.setattr(setup_mod, "create_default_admin", lambda: calls.append(1) or "created")
+
+    setup_mod.main()
+
+    assert calls == ([] if in_browser else [1])
+    assert ("open Odysseus in your browser" in capsys.readouterr().out) is in_browser
+
+
+def test_native_launchers_tell_setup_which_address_they_use():
+    assert "$env:APP_BIND = $BindHost" in Path("launch-windows.ps1").read_text(encoding="utf-8")
+    assert 'APP_BIND="$HOST"' in Path("start-macos.sh").read_text(encoding="utf-8")

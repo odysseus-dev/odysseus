@@ -3,7 +3,7 @@
   Odysseus - native Windows launcher (no Docker).
 
   One command to: create a virtualenv, install dependencies, run first-time
-  setup (prints an admin password on first run), and start the server.
+  setup, and start the server. You create your account in the browser.
   Safe to re-run - it skips whatever already exists.
 
   Usage:
@@ -156,6 +156,8 @@ if ($LASTEXITCODE -ne 0) { Fail "Dependency install failed. Scroll up for the pi
 
 # 4. First-time setup (creates data dirs, DB, .env, admin user)
 Write-Step "Running first-time setup"
+# On loopback the browser creates the first account; setup.py reads the address here.
+$env:APP_BIND = $BindHost
 & $venvPy setup.py
 if ($LASTEXITCODE -ne 0) { Fail "setup.py failed." }
 

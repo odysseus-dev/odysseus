@@ -6,6 +6,7 @@
 
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import { ajaxDownloadFilter } from './cookbookAjax.js';
+import { _setRunAfterDownload } from './cookbookRunning.js';
 import { _diagnose, _showDiagnosis, _clearDiagnosis } from './cookbook-diagnosis.js';
 
 // Shared state/functions injected by init()
@@ -474,7 +475,7 @@ export async function _runPanelCmd(panel, cmd, opts = {}) {
 
 // ── Model download (dedicated endpoint, tmux-backed) ──
 
-export async function _runModelDownload(panel, model, backend, hostOverride) {
+export async function _runModelDownload(panel, model, backend, hostOverride, { runAfter = false } = {}) {
   const ggufSource = _ggufDownloadSource(model, backend);
   if (backend === 'llamacpp' && !ggufSource) {
     uiModule.showToast(_missingGgufMessage(model));
@@ -572,6 +573,7 @@ export async function _runModelDownload(panel, model, backend, hostOverride) {
     return String(tRepo) === String(payload.repo_id) && String(tHost || 'local') === String(targetHost);
   };
   const duplicate = tasks.find(t => sameDownload(t) && (t.status === 'running' || t.status === 'queued'));
+  if (runAfter || !duplicate) _setRunAfterDownload(repo, host, runAfter);
   if (duplicate) {
     _renderRunningTab();
     uiModule.showToast(`${shortName} is already ${duplicate.status === 'queued' ? 'queued' : 'downloading'}`);

@@ -1001,6 +1001,47 @@ export function _addTask(sessionId, name, type, payload) {
   return task;
 }
 
+// Models whose Run button started the download, so they launch when it finishes.
+// Kept per browser tab: another open tab must not launch the same model again.
+const _RUN_AFTER_DOWNLOAD_KEY = 'cookbook-run-after-download';
+
+function _loadRunAfterDownload() {
+  try {
+    const list = JSON.parse(sessionStorage.getItem(_RUN_AFTER_DOWNLOAD_KEY));
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+
+export function _setRunAfterDownload(repo, host, on) {
+  const key = `${host || 'local'}\n${repo}`;
+  const list = _loadRunAfterDownload();
+  const had = list.includes(key);
+  if (had !== on) {
+    try {
+      sessionStorage.setItem(_RUN_AFTER_DOWNLOAD_KEY, JSON.stringify(on ? [...list, key] : list.filter(k => k !== key)));
+    } catch {}
+  }
+  return had;
+}
+
+async function _runFinishedDownload(task) {
+  const repo = task?.payload?.repo_id;
+  if (!repo || !_canLaunchDownloadedTask(task)) return;
+  if (!_setRunAfterDownload(repo, _taskRemoteHost(task), false)) return;
+  const name = repo.split('/').pop();
+  if (!document.querySelector('.cookbook-tab[data-backend="Serve"]')) {
+    uiModule.showToast(`${name} is downloaded. Open Cookbook to launch it.`, 8000);
+    return;
+  }
+  _selectTaskServer(task);
+  try {
+    const { launchDownloadedRepo } = await import('./cookbookServe.js');
+    await launchDownloadedRepo(repo, _downloadServeFields(task));
+  } catch (err) {
+    uiModule.showToast('Could not launch: ' + err.message);
+  }
+}
+
 function _updateTask(sessionId, updates) {
   const tasks = _loadTasks();
   const task = tasks.find(t => t.sessionId === sessionId);
@@ -1011,6 +1052,8 @@ function _updateTask(sessionId, updates) {
   if ('status' in updates || '_unreachable' in updates) {
     _refreshServerDots();
   }
+  if (updates._userStopped && task?.payload?.repo_id) _setRunAfterDownload(task.payload.repo_id, _taskRemoteHost(task), false);
+  if (updates.status === 'done') _runFinishedDownload(task);
   if (updates.status && updates.status !== 'running') {
     const el = document.querySelector(`.cookbook-task[data-task-id="${sessionId}"]`);
     if (el) {
@@ -4427,6 +4470,7 @@ async function _pollBackgroundStatus() {
           _showDiagnosis(el, task._backendDiagnosis, task.output || '');
         }
         completedDeps.forEach(t => _refreshDepsAfterInstall(t));
+        localTasks.filter(t => t.status === 'done').forEach(t => _runFinishedDownload(t));
       }
     } catch (_) { /* non-fatal: background status should never break polling */ }
 

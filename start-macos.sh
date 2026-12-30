@@ -174,11 +174,11 @@ if "$VENV_PY" -m pip show chromadb-client >/dev/null 2>&1; then
     "$VENV_PY" -m pip install --force-reinstall chromadb
 fi
 
-# 4. First-run setup: creates data dirs and prints an initial admin password
-#    the first time (idempotent — does nothing if already set up). Suppress its
+# 4. First-run setup: creates data dirs (idempotent — does nothing if already
+#    set up). On loopback the browser creates the first account. Suppress its
 #    manual run hint — we launch the server ourselves just below.
 echo "▶ Preparing Odysseus…"
-ODYSSEUS_SKIP_RUN_HINT=1 ./venv/bin/python setup.py
+APP_BIND="$HOST" ODYSSEUS_SKIP_RUN_HINT=1 ./venv/bin/python setup.py
 
 # Local provider bootstrap.
 #     On Apple Silicon macOS, Apfel is treated as a sibling local model server

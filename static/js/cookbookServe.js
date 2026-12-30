@@ -4361,6 +4361,22 @@ function _retryCachedModel(repo, m) {
 // field values into the per-repo serve state so the panel's existing
 // restore logic fills the form exactly, switches to the Serve tab, then
 // finds the model's cached card and expands it.
+// Open the Launch panel for a downloaded model and press Launch, so it starts
+// with the same tested defaults as a launch by hand.
+export async function launchDownloadedRepo(repo, fields) {
+  if (!await openServePanelForRepo(repo, fields)) return false;
+  for (let i = 0; i < 200; i++) {
+    const button = document.querySelector('.memory-item.doclib-card-expanded .hwfit-serve-launch');
+    if (button && !button.disabled) {
+      await new Promise(r => setTimeout(r, 300));
+      button.click();
+      return true;
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return false;
+}
+
 export async function openServePanelForRepo(repo, fields) {
   if (!repo) return false;
   // Seed the per-repo serve state with the exact launch fields so the
