@@ -9,6 +9,7 @@ from src.auth_helpers import get_current_user, is_delegated_credential
 from src.owner_identity import auth_disabled, owner_key, is_request_sentinel_owner, is_default_local_owner
 from src.document_writing_style import DOCUMENT_STYLE_KEY, MAX_PERSONAL_STYLE_CHARS
 from src.constants import USER_PREFS_FILE
+from core.guard_deco import content_type
 
 PREFS_FILE = USER_PREFS_FILE
 _MAX_PATCH_KEYS = 32
@@ -315,6 +316,7 @@ def setup_prefs_routes():
         return {"key": key, "value": prefs.get(key)}
 
     @router.put("/{key}")
+    @content_type(["application/json"])
     async def set_pref(request: Request, key: str, body: dict):
         user = get_current_user(request)
         _reject_reserved_updates((key,))

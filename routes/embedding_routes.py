@@ -11,6 +11,7 @@ from core.constants import EMBEDDING_ENDPOINT_FILE, FASTEMBED_CACHE_DIR
 from core.middleware import require_admin
 from src.agent_runtime.authority import require_user_approval_request
 from src.runtime_paths import get_app_root
+from core.guard_deco import usage_monitor
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +250,7 @@ def setup_embedding_routes():
         }
 
     @router.post("/endpoint")
+    @usage_monitor(5, 3600, "log")
     def set_endpoint(request: Request, url: str = Form(...), model: str = Form(""), api_key: str = Form("")):
         """Save a custom embedding endpoint URL."""
         from src.embeddings import embedding_model
