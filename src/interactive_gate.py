@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import os
+import re
 import time
 
 
@@ -94,6 +95,10 @@ def should_track_interactive_request(path: str, method: str = "GET") -> bool:
     if not _enabled():
         return False
     if (method or "").upper() == "OPTIONS":
+        return False
+    # Let the task's Stop handler cancel it explicitly. A foreground
+    # interruption here would instead requeue the task for another attempt.
+    if method == "POST" and re.fullmatch(r"/api/tasks/[^/]+/stop/?", path):
         return False
     if path in _PASSIVE_EXACT_PATHS:
         return False

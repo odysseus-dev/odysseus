@@ -164,9 +164,12 @@ function initForegroundActivityHeartbeat() {
     if (document.visibilityState !== 'hidden') send(true);
   });
   ['pointerdown', 'keydown', 'touchstart', 'scroll'].forEach(type => {
-    window.addEventListener(type, () => send(false), { passive: true, capture: true });
+    window.addEventListener(type, (event) => {
+      // A heartbeat before the Stop click would pause the task for retry.
+      if (event.target?.closest?.('.task-log-stop')) return;
+      send(false);
+    }, { passive: true, capture: true });
   });
-  setInterval(() => send(false), 15000);
 }
 initForegroundActivityHeartbeat();
 

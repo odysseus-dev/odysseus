@@ -1045,12 +1045,17 @@ function _renderList() {
     }
     if (task.last_run_status) {
       const isErr = task.last_run_status === 'error' || task.last_run_status === 'failed';
-      const color = isErr ? 'var(--red,#e06c75)' : 'var(--green,#50fa7b)';
+      const isAborted = task.last_run_status === 'aborted';
+      const color = isAborted ? 'var(--border)' : isErr ? 'var(--red,#e06c75)' : 'var(--green,#50fa7b)';
+      const indicator = isAborted
+        ? '<span class="task-log-status task-log-status-aborted" style="display:inline-block;" title="Aborted"></span>'
+        : `<span style="font-weight:600;color:${color};">${isErr ? '✗' : '✓'}</span>`;
+      const fallback = isAborted ? 'Aborted (no detail)' : isErr ? 'Failed (no detail)' : 'Success (no output)';
       const result = (task.last_run_result || '').trim();
       const prev = result.length > 200 ? result.slice(0, 200) + '…' : result;
       const lr = document.createElement('div');
       lr.style.cssText = `font-size:11px;margin-bottom:6px;padding:4px 8px;border-left:2px solid ${color};background:color-mix(in srgb, ${color} 8%, transparent);border-radius:2px;line-height:1.4;cursor:pointer;`;
-      lr.innerHTML = `<span style="font-weight:600;color:${color};">${isErr ? '✗' : '✓'}</span> <span style="opacity:0.9;">${_esc(prev) || (isErr ? 'Failed (no detail)' : 'Success (no output)')}</span>`;
+      lr.innerHTML = `${indicator} <span style="opacity:0.9;">${_esc(prev || fallback)}</span>`;
       lr.title = 'Open full history';
       lr.addEventListener('click', (e) => { e.stopPropagation(); _showRunHistory(task.id, task.name); });
       detail.appendChild(lr);
