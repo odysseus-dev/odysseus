@@ -1795,26 +1795,31 @@ class DeepResearcher:
             if len(result.split()) < 400:
                 logger.info(f"Final report too short ({len(result.split())} words), requesting expansion")
                 self._emit(phase="writing", message="Expanding report...")
-                expanded = await self._llm(
-                    [
-                        {"role": "user", "content": prompt},
-                        {"role": "assistant", "content": result},
-                        {"role": "user", "content":
-                            "This report is too brief. Please expand it significantly:\n"
-                            "- Add detailed paragraphs for each section (not just bullet points)\n"
-                            "- Include specific data, numbers, and comparisons from the evidence\n"
-                            "- Explain context and significance — don't just list facts\n"
-                            "- Use ## headings and ### subheadings\n"
-                            "- Target at least 1000 words\n"
-                            "Write the full expanded report now."
-                        },
-                    ],
-                    temperature=0.4,
-                    max_tokens=self.max_report_tokens,
-                    timeout=180,
-                )
-                if len(expanded.split()) > len(result.split()):
-                    return expanded
+                try:
+                    expanded = await self._llm(
+                        [
+                            {"role": "user", "content": prompt},
+                            {"role": "assistant", "content": result},
+                            {"role": "user", "content":
+                                "This report is too brief. Please expand it significantly:\n"
+                                "- Add detailed paragraphs for each section (not just bullet points)\n"
+                                "- Include specific data, numbers, and comparisons from the evidence\n"
+                                "- Explain context and significance — don't just list facts\n"
+                                "- Use ## headings and ### subheadings\n"
+                                "- Target at least 1000 words\n"
+                                "Write the full expanded report now."
+                            },
+                        ],
+                        temperature=0.4,
+                        max_tokens=self.max_report_tokens,
+                        timeout=180,
+                    )
+                    if len(expanded.split()) > len(result.split()):
+                        return expanded
+                except Exception as e:
+                    logger.warning(f"Final report expansion failed: {e}")
+                    if not result.strip():
+                        return report
 
             return result
         except Exception as e:
