@@ -396,7 +396,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
       search                  — line 2: query
     """
     if not _memory_manager:
-        return {"error": "Memory manager not available"}
+        return {"error": "Memory manager not available", "exit_code": 1}
 
     from src.agent_runtime.owned_resources import active_owned_operation
     bound = active_owned_operation()
@@ -408,7 +408,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
 
     lines = _manage_memory_lines(content)
     if not lines:
-        return {"error": "Need at least 1 line: action"}
+        return {"error": "Need at least 1 line: action", "exit_code": 1}
 
     action = lines[0].strip().lower()
 
@@ -418,7 +418,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         if category_filter:
             memories = [m for m in memories if m.get("category", "").lower() == category_filter]
         if not memories:
-            return {"results": "No memories found" + (f" in category '{category_filter}'" if category_filter else "") + "."}
+            return {"exit_code": 0, "results": "No memories found" + (f" in category '{category_filter}'" if category_filter else "") + "."}
 
         result_lines = [f"Found {len(memories)} memory entries:\n"]
         for m in memories:
@@ -428,15 +428,15 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
             if len(text) > 150:
                 text = text[:150] + "..."
             result_lines.append(f"- [{cat}] `{mid}` — {text}")
-        return {"results": "\n".join(result_lines)}
+        return {"exit_code": 0, "results": "\n".join(result_lines)}
 
     elif action == "add":
         if len(lines) < 2:
-            return {"error": "Add needs line 2: memory text"}
+            return {"error": "Add needs line 2: memory text", "exit_code": 1}
         text = lines[1].strip()
         category = lines[2].strip().lower() if len(lines) > 2 and lines[2].strip() else "fact"
         if not text:
-            return {"error": "Memory text cannot be empty"}
+            return {"error": "Memory text cannot be empty", "exit_code": 1}
 
         entry = _memory_manager.add_entry(text, source="ai_agent", category=category, owner=owner)
         # Strict load: this is a read-modify-write, and it is the path an
@@ -447,7 +447,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
             memories = _memory_manager.load_all_for_update()
         except MemoryStoreUnreadable as e:
             logger.error("Refusing to add memory, store unreadable: %s", e)
-            return {"error": "Memory store is temporarily unreadable — nothing was saved."}
+            return {"error": "Memory store is temporarily unreadable — nothing was saved.", "exit_code": 1}
         memories.append(entry)
         _memory_manager.save(memories)
         record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
@@ -465,18 +465,18 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         except Exception:
             logger.debug("memory_added event dispatch failed", exc_info=True)
 
-        return {"action": "add", "memory_id": entry["id"],
+        return {"action": "add", "memory_id": entry["id"], "exit_code": 0,
                 "results": f"Memory added: [{category}] {text}"}
 
     elif action == "edit":
         if len(lines) < 3:
-            return {"error": "Edit needs line 2: memory_id, line 3: new text"}
+            return {"error": "Edit needs line 2: memory_id, line 3: new text", "exit_code": 1}
         memory_id = lines[1].strip()
         new_text = lines[2].strip()
         if not memory_id:
-            return {"error": "Edit needs line 2: memory_id"}
+            return {"error": "Edit needs line 2: memory_id", "exit_code": 1}
         if not new_text:
-            return {"error": "New text cannot be empty"}
+            return {"error": "New text cannot be empty", "exit_code": 1}
 
         memories = _memory_manager.load_all()
         found = False
@@ -484,14 +484,14 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
             if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
                 # Verify ownership
                 if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
+                    return {"error": f"Memory '{memory_id}' not found", "exit_code": 1}
                 m["text"] = new_text
                 m["timestamp"] = int(time.time())
                 found = True
                 full_id = m["id"]
                 break
         if not found:
-            return {"error": f"Memory '{memory_id}' not found"}
+            return {"error": f"Memory '{memory_id}' not found", "exit_code": 1}
         _memory_manager.save(memories)
         record_resource_commit(ResourceCommit("memory", m.get("owner"), full_id,
                                               digest(m), new_text, "update"))
@@ -503,15 +503,15 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
             except Exception:
                 pass
 
-        return {"action": "edit", "memory_id": memory_id,
+        return {"action": "edit", "memory_id": memory_id, "exit_code": 0,
                 "results": f"Memory updated: {new_text}"}
 
     elif action == "delete":
         if len(lines) < 2:
-            return {"error": "Delete needs line 2: memory_id"}
+            return {"error": "Delete needs line 2: memory_id", "exit_code": 1}
         memory_id = lines[1].strip()
         if not memory_id:
-            return {"error": "Delete needs line 2: memory_id"}
+            return {"error": "Delete needs line 2: memory_id", "exit_code": 1}
 
         memories = _memory_manager.load_all()
         original_len = len(memories)
@@ -521,13 +521,13 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
             if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
                 # Verify ownership
                 if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
+                    return {"error": f"Memory '{memory_id}' not found", "exit_code": 1}
                 full_id = m["id"]
                 delete_id = m["id"]
                 break
         memories = [m for m in memories if m.get("id") != delete_id]
         if len(memories) == original_len:
-            return {"error": f"Memory '{memory_id}' not found"}
+            return {"error": f"Memory '{memory_id}' not found", "exit_code": 1}
         _memory_manager.save(memories)
 
         # Remove from vector index
@@ -537,12 +537,12 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
             except Exception:
                 pass
 
-        return {"action": "delete", "memory_id": memory_id,
+        return {"action": "delete", "memory_id": memory_id, "exit_code": 0,
                 "results": f"Memory '{memory_id}' deleted"}
 
     elif action == "search":
         if len(lines) < 2:
-            return {"error": "Search needs line 2: query"}
+            return {"error": "Search needs line 2: query", "exit_code": 1}
         query = lines[1].strip()
         memories = _memory_manager.load(owner=owner)
         query_lower = query.lower()
@@ -596,17 +596,17 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
                     break
 
         if not results:
-            return {"results": f"No memories found matching '{query}'."}
+            return {"exit_code": 0, "results": f"No memories found matching '{query}'."}
         result_lines = [f"Found {len(results)} matching memories:\n"]
         for m in results:
             cat = m.get("category", "fact")
             mid = m.get("id", "?")[:8]
             text = m.get("text", "")
             result_lines.append(f"- [{cat}] `{mid}` — {text}")
-        return {"results": "\n".join(result_lines)}
+        return {"exit_code": 0, "results": "\n".join(result_lines)}
 
     else:
-        return {"error": f"Unknown action '{action}'. Use: list, add, edit, delete, search"}
+        return {"error": f"Unknown action '{action}'. Use: list, add, edit, delete, search", "exit_code": 1}
 
 
 # ---------------------------------------------------------------------------

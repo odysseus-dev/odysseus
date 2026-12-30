@@ -438,10 +438,14 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                 # Archived view shows ONLY archived reports; default hides them.
                 if bool(d.get("archived")) != archived:
                     continue
-                query = d.get("query", "")
+                query = d.get("query") or ""
                 if search and search.lower() not in query.lower():
                     continue
-                sources = d.get("sources", [])
+                sources = d.get("sources") or []
+                # Partial (timed-out/failed) reports are saved with
+                # "stats": null; .get("stats", {}) would return None and
+                # the AttributeError below silently hid them (#7556).
+                stats = d.get("stats") or {}
                 items.append({
                     "id": p.stem,
                     "query": query,
@@ -450,8 +454,8 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                     "mode": d.get("mode") or "research",
                     "source_count": len(sources),
                     "status": d.get("status", "done"),
-                    "duration": d.get("stats", {}).get("Duration", ""),
-                    "rounds": d.get("stats", {}).get("Rounds", ""),
+                    "duration": stats.get("Duration", ""),
+                    "rounds": stats.get("Rounds", ""),
                     "started_at": d.get("started_at", 0),
                     "completed_at": d.get("completed_at", 0),
                     "archived": bool(d.get("archived")),

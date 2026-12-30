@@ -56,3 +56,29 @@ def test_manage_memory_edit_blank_id_rejected(tmp_path, monkeypatch):
     remaining = manager.load_all()
     assert len(remaining) == 2
     assert remaining[0]["text"] == "First memory original content"
+
+
+def test_manage_memory_results_carry_exit_code(tmp_path, monkeypatch):
+    """#7530: success/error results carry exit_code like manage_notes/calendar,
+    so the evidence ledger can record a completed operation."""
+    manager = MemoryManager(str(tmp_path))
+    monkeypatch.setattr(ai_interaction, "_memory_manager", manager)
+    monkeypatch.setattr(ai_interaction, "_memory_vector", None)
+
+    added = asyncio.run(ai_interaction.do_manage_memory(
+        json.dumps({"action": "add", "text": "dog pill at 8am", "category": "fact"}),
+        owner="alice",
+    ))
+    assert added["exit_code"] == 0
+
+    listed = asyncio.run(ai_interaction.do_manage_memory(
+        json.dumps({"action": "list"}), owner="alice"))
+    assert listed["exit_code"] == 0
+
+    bogus = asyncio.run(ai_interaction.do_manage_memory(
+        json.dumps({"action": "bogus"}), owner="alice"))
+    assert bogus["exit_code"] == 1
+
+    missing = asyncio.run(ai_interaction.do_manage_memory(
+        json.dumps({"action": "delete", "memory_id": "nope-nope"}), owner="alice"))
+    assert missing["exit_code"] == 1
