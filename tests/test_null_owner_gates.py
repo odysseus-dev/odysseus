@@ -38,17 +38,18 @@ def _null_owner_stubs(monkeypatch):
         ("core.auth", ("AuthManager",)),
         ("src.endpoint_resolver", ()),
     ):
+        # Register through monkeypatch only: a bare sys.modules write first
+        # would make monkeypatch record the stub itself as the value to restore.
         if _stub not in sys.modules:
             m = types.ModuleType(_stub)
             for _name in _attrs:
                 setattr(m, _name, MagicMock())
-            sys.modules[_stub] = m
+            monkeypatch.setitem(sys.modules, _stub, m)
         else:
             m = sys.modules[_stub]
             for _name in _attrs:
                 if not hasattr(m, _name):
-                    setattr(m, _name, MagicMock())
-        monkeypatch.setitem(sys.modules, _stub, m)
+                    monkeypatch.setattr(m, _name, MagicMock(), raising=False)
 
     # src.webhook_manager is only dragged in by _import_webhook_helper().
     if "src.webhook_manager" not in sys.modules:
@@ -56,7 +57,6 @@ def _null_owner_stubs(monkeypatch):
         wm.WebhookManager = MagicMock()
         wm.validate_webhook_url = MagicMock()
         wm.validate_events = MagicMock()
-        sys.modules["src.webhook_manager"] = wm
         monkeypatch.setitem(sys.modules, "src.webhook_manager", wm)
 
 from fastapi import HTTPException
