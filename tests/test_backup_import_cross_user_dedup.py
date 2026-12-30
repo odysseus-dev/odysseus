@@ -61,3 +61,23 @@ def test_users_own_duplicate_is_still_skipped(monkeypatch):
     alice_milk = [e for e in saved["entries"]
                   if e.get("owner") == "alice" and e.get("text", "").lower() == "buy milk"]
     assert len(alice_milk) == 1  # the real duplicate is still deduped
+
+
+def test_restored_memory_gets_new_id_when_its_id_is_already_live(monkeypatch):
+    # The user edited "Paris" to "Berlin" after exporting, so the backup row
+    # carries the live id with old text. Reusing that id made a later delete
+    # of the stale row remove the current memory too.
+    endpoint, saved = _setup(
+        monkeypatch, [{"id": "m1", "text": "I live in Berlin", "owner": "alice"}]
+    )
+    body = {"memories": [
+        {"id": "m1", "text": "I live in Paris", "owner": "alice"},
+        {"id": "m2", "text": "likes tea", "owner": "alice"},
+    ]}
+    asyncio.run(endpoint(_Req(body)))
+    ids = [e["id"] for e in saved["entries"]]
+    assert len(ids) == len(set(ids)) == 3
+    by_text = {e["text"]: e["id"] for e in saved["entries"]}
+    assert by_text["I live in Berlin"] == "m1"  # live row keeps its id
+    assert by_text["I live in Paris"] != "m1"
+    assert by_text["likes tea"] == "m2"  # non-colliding ids are kept
