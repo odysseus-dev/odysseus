@@ -89,7 +89,7 @@ from datetime import datetime, timezone
 from typing import Dict
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import Depends, FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -118,6 +118,7 @@ from core.exceptions import (
 import bcrypt as _bcrypt
 
 from src.app_helpers import abs_join, serve_html_with_nonce
+from src.api_token_capabilities import authorize_api_token_request, check_selected_token_route
 from src.generated_images import GENERATED_IMAGE_HEADERS, resolve_generated_image_path
 from src.owner_identity import auth_disabled
 from starlette.responses import RedirectResponse
@@ -162,6 +163,7 @@ logger = logging.getLogger(__name__)
 # and passed to FastAPI so we can use the modern context-manager lifecycle
 # instead of the deprecated @app.on_event("startup"/"shutdown") decorators.
 app = FastAPI(
+    dependencies=[Depends(check_selected_token_route)],
     title="AI Chat Application",
     description="Comprehensive AI chat with memory, research, and multi-modal capabilities",
     version="1.0.0",
@@ -497,9 +499,23 @@ if AUTH_ENABLED:
             # Allow DIRECT localhost requests (internal service calls from
             # heartbeats etc.). Tunnel/proxy-forwarded requests are excluded by
             # _is_trusted_loopback so LOCALHOST_BYPASS can't be abused over a
-            # Cloudflare tunnel / reverse proxy. Keep LOCALHOST_BYPASS=false for
-            # network-exposed deployments regardless.
-            if LOCALHOST_BYPASS and _is_trusted_loopback(request):
+            # Cloudflare tunnel / reverse proxy. An explicitly presented ody_
+            # bearer token still follows its token capability boundary; local
+            # requests without one keep the documented bypass behavior.
+            auth_header = request.headers.get("authorization", "")
+            auth_scheme, auth_separator, auth_credentials = auth_header.partition(" ")
+            raw_api_token = (
+                auth_credentials.lstrip(" ")
+                if auth_separator and auth_scheme.casefold() == "bearer"
+                else ""
+            )
+            if not raw_api_token.startswith("ody_"):
+                raw_api_token = ""
+            if (
+                LOCALHOST_BYPASS
+                and _is_trusted_loopback(request)
+                and not raw_api_token
+            ):
                 return await call_next(request)
             if not auth_manager.is_configured:
                 # No users yet — redirect to login for first-time setup
@@ -511,9 +527,8 @@ if AUTH_ENABLED:
                 return JSONResponse(status_code=401, content={"error": "Setup required"})
 
             # --- Bearer token auth (API tokens for external integrations) ---
-            auth_header = request.headers.get("authorization", "")
-            if auth_header.startswith("Bearer ody_"):
-                raw_token = auth_header[7:]
+            if raw_api_token:
+                raw_token = raw_api_token
                 # Sanity check: tokens are "ody_" + 43 chars of base64
                 if len(raw_token) < 12 or len(raw_token) > 100:
                     return JSONResponse(status_code=401, content={"error": "Invalid API token"})
@@ -553,6 +568,17 @@ if AUTH_ENABLED:
                         if auth_mgr.get_user_created_stamp(matched_owner) != generation:
                             app.state._token_cache_dirty = True
                             return JSONResponse(status_code=401, content={"error": "API token owner account is inactive or pending deletion"})
+                        route_decision = authorize_api_token_request(
+                            request.method,
+                            request.scope,
+                            matched_scopes,
+                        )
+                        if not route_decision.allowed:
+                            return JSONResponse(
+                                status_code=403,
+                                content={"error": route_decision.error},
+                            )
+
                         # Update last_used_at off the hot path. Doing it
                         # inline used to keep the request open across an
                         # extra commit; do it fire-and-forget instead.

@@ -11,12 +11,18 @@ import logging
 import zipfile
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import AbstractSet, Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.middleware import require_admin
+from src.api_token_capabilities import (
+    CALENDAR_READ_SCOPES, CALENDAR_WRITE_SCOPES, CHAT_SCOPES as CHAT_READ_SCOPES,
+    COOKBOOK_LAUNCH_SCOPES, COOKBOOK_READ_SCOPES, DOCS_READ_SCOPES, DOCS_WRITE_SCOPES,
+    EMAIL_DRAFT_SCOPES, EMAIL_READ_SCOPES, EMAIL_SEND_SCOPES,
+    MEMORY_READ_SCOPES, MEMORY_WRITE_SCOPES, TODO_READ_SCOPES, TODO_WRITE_SCOPES,
+)
 from src.auth_helpers import require_authenticated_request, require_user
 from src.tool_implementations import do_manage_notes
 from core.notes_markdown import null_folded_field_error
@@ -27,20 +33,6 @@ from routes._validators import validate_remote_host, validate_ssh_port
 logger = logging.getLogger(__name__)
 
 
-COOKBOOK_READ_SCOPES = {"cookbook:read", "cookbook:launch"}
-COOKBOOK_LAUNCH_SCOPES = {"cookbook:launch"}
-TODO_READ_SCOPES = {"todos:read", "todos:write"}
-TODO_WRITE_SCOPES = {"todos:write"}
-EMAIL_READ_SCOPES = {"email:read", "email:draft", "email:send"}
-EMAIL_DRAFT_SCOPES = {"email:draft", "email:send"}
-EMAIL_SEND_SCOPES = {"email:send"}
-MEMORY_READ_SCOPES = {"memory:read", "memory:write"}
-MEMORY_WRITE_SCOPES = {"memory:write"}
-CALENDAR_READ_SCOPES = {"calendar:read", "calendar:write"}
-CALENDAR_WRITE_SCOPES = {"calendar:write"}
-DOCS_READ_SCOPES = {"documents:read", "documents:write"}
-DOCS_WRITE_SCOPES = {"documents:write"}
-CHAT_READ_SCOPES = {"chat"}
 WRITE_ACTIONS = {"add", "create", "new", "save", "remind", "update", "delete", "toggle_item", "remove", "remove_item"}
 
 
@@ -87,7 +79,7 @@ async def _as_owner(request: Request, owner: str, fn, *args, **kwargs):
             request.state.api_token = orig_api_token
 
 
-def _scope_owner(request: Request, allowed: set[str]) -> str:
+def _scope_owner(request: Request, allowed: AbstractSet[str]) -> str:
     """Return the data owner if the caller is allowed for this Codex action."""
     if getattr(request.state, "api_token", False):
         scopes = set(getattr(request.state, "api_token_scopes", []) or [])
@@ -101,7 +93,7 @@ def _scope_owner(request: Request, allowed: set[str]) -> str:
     return require_user(request)
 
 
-def _scope_owner_all(request: Request, required: set[str]) -> str:
+def _scope_owner_all(request: Request, required: AbstractSet[str]) -> str:
     """Return owner only when an API token has every required scope."""
     if getattr(request.state, "api_token", False):
         scopes = set(getattr(request.state, "api_token_scopes", []) or [])
@@ -115,7 +107,7 @@ def _scope_owner_all(request: Request, required: set[str]) -> str:
     return require_user(request)
 
 
-def _require_cookbook_scope(request: Request, allowed: set[str]) -> str:
+def _require_cookbook_scope(request: Request, allowed: AbstractSet[str]) -> str:
     """Authorize a Codex cookbook route.
 
     Cookbook surfaces expose host topology, task logs, tmux commands, and
