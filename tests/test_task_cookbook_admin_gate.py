@@ -68,7 +68,12 @@ def configured_auth(monkeypatch):
         def is_admin(self, user):
             return user == "admin"
 
+        def get_user_created_stamp(self, user):
+            return 1.0
+
     monkeypatch.setattr(core_auth, "AuthManager", FakeAuthManager)
+    # The scheduler also checks that the owner's account is still the same one.
+    monkeypatch.setattr(core_auth, "_DEFAULT_AUTH_MANAGER", FakeAuthManager())
 
 
 @pytest.fixture()
@@ -267,6 +272,12 @@ async def test_scheduler_pauses_stale_non_admin_cookbook_serve_task(
     )
     db = task_db()
     try:
+        # Sealed for the live account, so the admin check is what stops it.
+        from src.agent_runtime.authority import seal_task_authority
+
+        task = db.query(ScheduledTask).filter(ScheduledTask.id == "alice-task").one()
+        task.request_authority_json = seal_task_authority(
+            task.prompt, task.task_type, task.action, owner="alice")
         db.add(TaskRun(id="run-1", task_id="alice-task", status="queued"))
         db.commit()
     finally:

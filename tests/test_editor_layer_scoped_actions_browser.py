@@ -177,8 +177,11 @@ def test_drop_shadow_dialog_inside_and_direction_apply(page):
     page.add_style_tag(content=':root{--panel:#242426;--bg:#171719;--fg:#eee;--border:#454549;--red:#d47965;}body{background:var(--bg);color:var(--fg);font-family:Arial,sans-serif;}')
     page.evaluate("""async () => {
       document.body.innerHTML='<div id="toast"></div><div id="gallery-editor-container" style="height:680px"></div>';
-      const editor=await import('/static/js/galleryEditor.js');
-      editor.openEditor(null,null,{w:64,h:64},'Shadow test');
+      window.__editor=await import('/static/js/galleryEditor.js');
+    }""")
+    # Synchronous for the reason given in the cut test above.
+    page.evaluate("""() => {
+      window.__editor.openEditor(null,null,{w:64,h:64},'Shadow test');
       document.querySelector('[data-filter-action="effect-drop-shadow"]').click();
     }""")
     page.locator('.ge-filter-overlay select[data-key="inside"]').select_option('1')
