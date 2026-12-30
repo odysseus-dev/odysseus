@@ -3,7 +3,9 @@
 ``/api/v1/chat`` takes a public address from the request and keeps it in the chat, where
 compacting, rewriting and others use it later. By then its name can lead somewhere else.
 """
+import http.server
 import socket
+import threading
 
 import httpcore
 import httpx
@@ -173,6 +175,35 @@ def test_sync_model_helpers_allow_registered_private_host(servers, monkeypatch):
         llm_core.httpx_post_kimi_aware(url, {}, json={})
     assert attempted == [PRIVATE]
     assert real_socket is not _NoNetSocket
+
+
+@pytest.mark.parametrize("address, models", [(LOOPBACK, ["m1"]), ("169.254.169.254", [])], ids=["private", "metadata"])
+def test_an_administrator_can_probe_a_private_name_before_it_is_saved(servers, monkeypatch, address, models):
+    """Test and Add ask a server that is in no setting yet. Only that request may reach it."""
+    from routes import model_routes
+
+    class ModelServer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"data": [{"id": "m1"}]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    monkeypatch.delenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", raising=False)
+    with http.server.ThreadingHTTPServer((LOOPBACK, 0), ModelServer) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            servers.lead_to(address)
+            base = f"http://gpubox:{server.server_port}/v1"
+            assert model_routes._probe_endpoint(base, timeout=2) == models
+            with pytest.raises(url_safety.OutboundAddressBlocked):
+                llm_core.httpx_get_kimi_aware(f"{base}/models", {}, timeout=2)
+        finally:
+            server.shutdown()
 
 
 @pytest.mark.parametrize("target", [

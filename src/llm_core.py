@@ -1669,10 +1669,16 @@ async def apply_kimi_code_headers_async(client, headers: Optional[Dict], url: st
     return h
 
 
-def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
+def httpx_get_kimi_aware(url: str, headers: Optional[Dict], *, host_named_by_admin: bool = False, **kwargs):
+    """GET from a model server. A private address needs a host that the operator named.
+
+    An administrator who tests or adds a server names it with that request, before it
+    is stored: ``host_named_by_admin``. Link-local and metadata addresses stay blocked.
+    """
     from src.endpoint_resolver import is_known_model_host
     from src.tls_overrides import llm_verify
     from src.url_safety import safe_httpx_request
+    private_hosts = None if host_named_by_admin else is_known_model_host
     h = apply_kimi_code_headers(headers, url)
     verify = kwargs.pop("verify", llm_verify())
     follow_redirects = kwargs.pop("follow_redirects", False)
@@ -1681,7 +1687,7 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
             "GET",
             url,
             block_private=_model_endpoint_block_private(),
-            private_hosts=is_known_model_host,
+            private_hosts=private_hosts,
             verify=verify,
             follow_redirects=follow_redirects,
             httpx_module=httpx,
@@ -1696,7 +1702,7 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
             "GET",
             url,
             block_private=_model_endpoint_block_private(),
-            private_hosts=is_known_model_host,
+            private_hosts=private_hosts,
             verify=verify,
             follow_redirects=follow_redirects,
             httpx_module=httpx,
