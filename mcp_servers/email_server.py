@@ -48,7 +48,7 @@ def _b(value) -> bytes:
 
 
 def _q(name: str) -> str:
-    """Quote an IMAP mailbox name for commands that take mailbox args."""
+    """Quote one IMAP string, escaping embedded backslashes and quotes."""
     return '"' + (name or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
@@ -2434,6 +2434,9 @@ def _extract_attachment_to_disk(msg, index, target_dir):
 
 def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
     """Read full email content by UID or message-ID. account = mailbox selector."""
+    if not uid and message_id is not None:
+        if not isinstance(message_id, str) or not message_id.strip() or not message_id.isprintable():
+            return {"error": "Invalid Message-ID"}
     fixture = _fixture_read_email(uid=uid, message_id=message_id, folder=folder, account=account)
     if fixture is not None:
         return fixture
@@ -2444,7 +2447,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
         conn.select(_q(folder), readonly=True)
 
         if message_id and not uid:
-            status, data = conn.uid("SEARCH", None, f'(HEADER Message-ID "{message_id}")')
+            status, data = conn.uid("SEARCH", None, f'(HEADER Message-ID {_q(message_id)})')
             if status != "OK" or not data[0]:
                 return {"error": f"Email not found with Message-ID: {message_id}"}
             uid = data[0].split()[-1]
