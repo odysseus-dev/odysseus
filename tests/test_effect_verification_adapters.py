@@ -446,11 +446,14 @@ DISCLOSURE = ("External operation mcp__server__send_email reported success; any 
 
 
 @pytest.mark.parametrize("answer", ["Here is the draft.   \n\n", " \n\n"])
-@pytest.mark.parametrize("final", [False, True])
-async def test_streaming_external_disclosure_survives_trailing_whitespace(store, monkeypatch, answer, final):
+@pytest.mark.parametrize("mode", ["streamed", "final", "resumed"])
+async def test_streaming_external_disclosure_survives_trailing_whitespace(store, monkeypatch, answer, mode):
+    from routes.chat_routes import _AgentRenderState
     from src.agent_runtime.completion import completion_answer, with_completion_gate
     from src.agent_runtime.journal import current_journal
+    from src.agent_runtime.outcome import read_outcome
 
+    final = mode == "final"
     expected = []
 
     @with_completion_gate
@@ -460,14 +463,24 @@ async def test_streaming_external_disclosure_survives_trailing_whitespace(store,
         remote_act(journal, monkeypatch, result={"stdout": "ok", "stderr": "", "exit_code": 0})
         ledger = _ledger(journal, CompletionRequirements())
         expected.append(completion_answer(answer, ledger, ledger.evaluate())[0])
+        if mode == "resumed":
+            yield 'data: {"type":"final_response","content":"Intermediate draft."}\n\n'
         yield "data: " + json.dumps({"type": "final_response", "content": answer} if final else {"delta": answer}) + "\n\n"
+        if final:
+            yield 'data: {"delta":"Reasoning","thinking":true}\n\n'
         yield "data: " + json.dumps({"type": "metrics", "data": {"round_texts": [answer]}}) + "\n\n"
 
-    events = [json.loads(chunk[6:]) async for chunk in stream([])]
-    disclosure = next(event["delta"] for event in events if event.get("delta") != answer and "delta" in event)
-    assert disclosure == ("\n\n" if answer.strip() else "") + DISCLOSURE
-    visible = "".join(event.get("delta", event.get("content", "")) for event in events)
-    assert visible.count(DISCLOSURE) == 1
+    chunks = [chunk async for chunk in stream([])]
+    events = [json.loads(chunk[6:]) for chunk in chunks]
+    # A delta after a structured response starts a new answer in both consumers.
+    state = _AgentRenderState()
+    for event in events:
+        state.consume(event)
+    suffix = ("\n\n" if answer.strip() else "") + DISCLOSURE
+    assert state.content == (answer.rstrip() if final else answer) + suffix
+    assert state.owner == ("structured" if final else "streamed")
+    assert read_outcome(chunks).answer == state.content
+    assert state.content.count(DISCLOSURE) == 1
     metrics = next(event["data"] for event in events if event.get("type") == "metrics")
     assert metrics["round_texts"] == expected
     assert expected[0].count(DISCLOSURE) == 1
