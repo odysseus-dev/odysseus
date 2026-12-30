@@ -503,7 +503,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "    hf_home = os.environ.get('HF_HOME')",
         "    if hf_home: add(os.path.join(hf_home, 'hub'))",
         "    add('~/.cache/huggingface/hub')",
-        "    # Docker images mount ./data/huggingface at /app/.cache/huggingface.",
+        "    # Docker Compose mounts the model cache at /app/.cache/huggingface.",
         "    # When HOME is /root, expanduser() misses that persisted cache.",
         "    add('/app/.cache/huggingface/hub')",
         f"    add({add_hf_cache!r})" if add_hf_cache else "",

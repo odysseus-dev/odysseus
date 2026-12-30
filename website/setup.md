@@ -122,9 +122,13 @@ ntfy. Odysseus and the bundled service ports bind to `127.0.0.1` by default, so
 they are reachable from the host but not exposed to your LAN/public internet
 unless you opt in.
 
-**Cookbook storage in Docker.** Downloads live in `./data/huggingface`
+**Cookbook storage in Docker.** Before upgrading an existing Compose stack,
+stop it, back up your data and move the `ssh`, `huggingface` and `local`
+directories from the old data directory to `APP_COOKBOOK_DIR` (default
+`./cookbook-data`). See `docs/container-startup.md` for the migration checks.
+Downloads live in `./cookbook-data/huggingface`
 (`~/.cache/huggingface` in the container). Cookbook-installed Python CLIs and
-serve engines live in `./data/local` (`~/.local` in the container), so they
+serve engines live in `./cookbook-data/local` (`~/.local` in the container), so they
 survive container recreation.
 
 **Remote servers.** In **Cookbook -> Settings -> Servers**, generate the
@@ -132,7 +136,7 @@ Odysseus SSH key and add the public key to the remote server's
 `~/.ssh/authorized_keys`. From the host you can also run:
 
 ```bash
-ssh-copy-id -i data/ssh/id_ed25519.pub user@server
+ssh-copy-id -i cookbook-data/ssh/id_ed25519.pub user@server
 ```
 
 **Who can reach a model server.** A model that Cookbook starts on this computer
@@ -747,6 +751,7 @@ Key settings:
 | `APP_BIND` | `127.0.0.1` | Docker Compose host bind address for the web UI. Use `0.0.0.0` only for intentional LAN/reverse-proxy access. |
 | `APP_PORT` | `7000` | Docker Compose host port for the web UI. |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |
+| `APP_COOKBOOK_DIR` | `./cookbook-data` | Host parent for the SSH, model cache and tool directories. Keep outside all writable mounts. |
 | `APP_LOGS_DIR` | `./logs` | Docker Compose host directory for application logs. |
 | `AUTH_ENABLED` | `true` | Enable/disable login |
 | `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. |

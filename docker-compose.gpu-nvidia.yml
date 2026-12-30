@@ -26,21 +26,18 @@ services:
     volumes:
       - ${APP_DATA_DIR:-./data}:/app/data:z
       - ${APP_LOGS_DIR:-./logs}:/app/logs:z
-      # Cookbook remote-server SSH identity. Odysseus can generate a key here;
-      # add the shown public key to each remote server's authorized_keys.
-      - ${APP_DATA_DIR:-./data}/ssh:/app/.ssh:z
-      # Cookbook local model cache. Inside Docker, "Local" means the Odysseus
-      # container, so persist its HuggingFace cache under ./data/huggingface.
-      - ${APP_DATA_DIR:-./data}/huggingface:/app/.cache/huggingface:z
-      # Cookbook-installed Python CLIs/packages (vLLM, llama-cpp-python, etc.)
-      # land under /app/.local for the odysseus user. Persist them so a
-      # container recreate does not silently remove installed serve engines.
-      - ${APP_DATA_DIR:-./data}/local:/app/.local:z
+      # Keep the host parent outside all writable mounts. For existing
+      # SSH keys, models and serving tools, see docs/container-startup.md.
+      - ${APP_COOKBOOK_DIR:-./cookbook-data}/ssh:/app/.ssh:z
+      - ${APP_COOKBOOK_DIR:-./cookbook-data}/huggingface:/app/.cache/huggingface:z
+      - ${APP_COOKBOOK_DIR:-./cookbook-data}/local:/app/.local:z
     extra_hosts:
       # Lets the container reach local services on the Docker host, including
       # Ollama at http://host.docker.internal:11434.
       - "host.docker.internal:host-gateway"
     environment:
+      - ODYSSEUS_COMPOSE_SPLIT_STORAGE=1
+      - ODYSSEUS_BROWSER_MCP_CACHE=/app/.local/playwright-mcp-cache
       - LLM_HOST=${LLM_HOST:-localhost}
       - LLM_HOSTS=${LLM_HOSTS:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}

@@ -91,6 +91,57 @@ def test_compose_forwards_background_task_settings(path):
         assert values == [f"{key}=${{{key}:-{default}}}"]
 
 
+@pytest.mark.parametrize("path", COMPOSE_FILES, ids=lambda path: path.name)
+def test_compose_uses_independent_storage_roots(path):
+    service = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["odysseus"]
+    mounts = {target: source for source, target, _ in
+              (entry.rsplit(":", 2) for entry in service["volumes"])}
+    assert mounts["/app/data"] == "${APP_DATA_DIR:-./data}"
+    for child, target in (("ssh", "/app/.ssh"), ("local", "/app/.local"),
+                          ("huggingface", "/app/.cache/huggingface")):
+        assert mounts[target] == "${APP_COOKBOOK_DIR:-./cookbook-data}/" + child
+    assert all(not source.startswith(mounts["/app/data"] + "/") for source in mounts.values())
+    assert "ODYSSEUS_COMPOSE_SPLIT_STORAGE=1" in service["environment"]
+    assert "ODYSSEUS_BROWSER_MCP_CACHE=/app/.local/playwright-mcp-cache" in service["environment"]
+    for ignore in (".gitignore", ".dockerignore"):
+        assert "/cookbook-data/" in (ROOT / ignore).read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("legacy", ["ssh", "huggingface", "local"])
+def test_compose_upgrade_never_silently_replaces_existing_storage(monkeypatch, tmp_path, legacy):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("container_setup", ROOT / "docker/container_setup.py")
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    monkeypatch.setattr(setup, "APP", tmp_path)
+    monkeypatch.setenv("ODYSSEUS_SKIP_ADMIN_PROMPT", "1")
+    monkeypatch.setenv("ODYSSEUS_COMPOSE_SPLIT_STORAGE", "1")
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 1000, raising=False)
+    monkeypatch.setattr(setup, "check_writable_directory", lambda path: None)
+
+    class ReachedInitialization(Exception):
+        pass
+
+    def begin():
+        raise ReachedInitialization
+
+    monkeypatch.setattr(setup, "initialize_gpu_caches", begin)
+    root = tmp_path / "data" / legacy
+    root.mkdir(parents=True)
+    with pytest.raises(ReachedInitialization):
+        setup.main()
+    marker = root / "existing"
+    marker.write_text("keep", encoding="utf-8")
+    with pytest.raises(setup.StartupError, match="APP_COOKBOOK_DIR"):
+        setup.main()
+    assert marker.read_text(encoding="utf-8") == "keep"
+    monkeypatch.delenv("ODYSSEUS_COMPOSE_SPLIT_STORAGE")
+    with pytest.raises(ReachedInitialization):
+        setup.main()
+
+
 def test_default_compose_files_do_not_mount_host_docker_socket():
     for path in COMPOSE_FILES:
         text = path.read_text(encoding="utf-8")
