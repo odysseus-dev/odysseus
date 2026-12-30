@@ -182,6 +182,9 @@ ENV HOME=/app \
     TRITON_HOME=/app/.cache \
     TRITON_CACHE_DIR=/app/.cache/triton
 
+ARG ODYSSEUS_SOURCE_COMMIT=""
+ENV ODYSSEUS_SOURCE_COMMIT=${ODYSSEUS_SOURCE_COMMIT}
+
 # Root initialization maps PUID/PGID and aligns dedicated directory roots.
 # Persisted descendants need compatible ownership before startup.
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh

@@ -764,7 +764,10 @@ _APP_API_BLOCKLIST_PREFIXES = (
     "/api/tokens",         # api token mgmt (bare /api/tokens list+create must also block)
     "/api/admin",          # admin one-shots (wipe etc.)
     "/api/shell",          # host shell execution must stay behind named command tooling
-    "/api/backup/restore", # destructive restore
+    "/api/vault",          # Bitwarden/vault credential and session management
+    "/api/export",         # full settings/credential backup export
+    "/api/import",         # bulk backup restore/import
+    "/api/backup/restore", # legacy destructive restore path
 )
 
 # (method, prefix) pairs to refuse specifically. Used for endpoints
@@ -774,7 +777,14 @@ _APP_API_BLOCKLIST_PREFIXES = (
 # Use dedicated tools or UI flows instead.
 _APP_API_BLOCKLIST_METHOD_PATH = (
     ("POST",   "/api/tools"),  # global tool policy is changed by a human in Settings
-    ("PATCH",  "/api/mcp/servers"),  # per-server MCP tool policy and server toggles, same reason
+    # MCP server registration, reconnect, toggles, tool policy, deletion, and OAuth
+    # exchange are host-control / credential-authority mutations (GET read-only stays allowed).
+    ("POST",   "/api/mcp/servers"),
+    ("PUT",    "/api/mcp/servers"),
+    ("PATCH",  "/api/mcp/servers"),
+    ("DELETE", "/api/mcp/servers"),
+    ("POST",   "/api/mcp/oauth"),
+    ("GET",    "/api/mcp/oauth"),  # the callback GET runs the same code exchange
     ("GET",    "/api/email/accounts"),  # owner-filtered in tool context; use list_email_accounts MCP tool
     ("POST",   "/api/cookbook/state"),   # whole-file overwrite — agent must use serve_preset/serve_model instead
     ("DELETE", "/api/cookbook/state"),
@@ -809,6 +819,13 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     ("PUT",    "/api/calendar/events"),
     ("DELETE", "/api/calendar/events"),
 )
+
+
+def _matches_app_api_prefix(candidate: str, prefix: str) -> bool:
+    """Segment-boundary case-insensitive prefix check for app_api blocklists."""
+    c = (candidate or "").rstrip("/").lower() or "/"
+    p = prefix.rstrip("/").lower()
+    return c == p or c.startswith(p + "/")
 
 
 async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
@@ -860,12 +877,16 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         for path, methods in (data.get("paths") or {}).items():
             if not isinstance(methods, dict):
                 continue
-            if any(path.startswith(p) for p in _APP_API_BLOCKLIST_PREFIXES):
+            path_lower = path.lower()
+            if any(_matches_app_api_prefix(path_lower, p) for p in _APP_API_BLOCKLIST_PREFIXES):
                 continue
             for method, op in methods.items():
                 if method.lower() not in ("get", "post", "put", "patch", "delete"):
                     continue
-                if any(method.upper() == m and path.startswith(p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
+                if any(
+                    method.upper() == m and _matches_app_api_prefix(path_lower, p)
+                    for m, p in _APP_API_BLOCKLIST_METHOD_PATH
+                ):
                     continue
                 summary = (op or {}).get("summary") or (op or {}).get("description") or ""
                 if isinstance(summary, str):
@@ -906,6 +927,11 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         decoded = nxt
     if any(ch in decoded for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
         return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
+    # The decoded form is what the checks below see and what is sent, and the
+    # server decodes it once more. A path that is still encoded after the loop
+    # would be checked as one route and served as another.
+    if unquote(decoded) != decoded:
+        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
     if not decoded.startswith("/"):
         decoded = "/" + decoded
     # Reject explicit dot-segments (.. or .) before collapsing slashes.
@@ -919,20 +945,16 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         path = "/" + path
     path_lower = path.lower()
 
-    def _matches_prefix(candidate: str, prefix: str) -> bool:
-        p = prefix.rstrip("/").lower()
-        return candidate == p or candidate.startswith(p + "/")
-
-    if any(_matches_prefix(path_lower, p) for p in _APP_API_BLOCKLIST_PREFIXES):
+    if any(_matches_app_api_prefix(path_lower, p) for p in _APP_API_BLOCKLIST_PREFIXES):
         return {"error": f"Path blocked for safety: {path}. Sensitive endpoints are off-limits via app_api.", "exit_code": 1}
 
     method = (args.get("method") or "GET").upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         return {"error": f"Unsupported method: {method}", "exit_code": 1}
-    if any(method == m and _matches_prefix(path_lower, p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
-        if _matches_prefix(path_lower, "/api/tools"):
+    if any(method == m and _matches_app_api_prefix(path_lower, p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
+        if _matches_app_api_prefix(path_lower, "/api/tools"):
             return {"error": "Tool policy cannot be replaced from chat. Re-enable tools in Settings > Agent Tools; use manage_settings to list or disable them.", "exit_code": 1}
-        if _matches_prefix(path_lower, "/api/mcp/servers"):
+        if _matches_app_api_prefix(path_lower, "/api/mcp/servers") or _matches_app_api_prefix(path_lower, "/api/mcp/oauth"):
             return {"error": "MCP server and tool policy cannot be changed from chat. Ask the user to change it in Settings > Integrations.", "exit_code": 1}
         if "/api/email/accounts" in path_lower:
             return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
