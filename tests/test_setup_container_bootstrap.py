@@ -30,6 +30,7 @@ def _prepare_setup_env(tmp_path: Path, monkeypatch, setup_mod):
     monkeypatch.setattr(setup_mod, "AUTH_FILE", str(auth_path))
     monkeypatch.setattr(setup_mod, "DIRS", [str(data_dir), str(tmp_path / "logs")])
     monkeypatch.setattr(setup_mod, "init_database", lambda: None)
+    monkeypatch.delenv("APP_BIND", raising=False)
     monkeypatch.delenv("ODYSSEUS_ADMIN_USER", raising=False)
     monkeypatch.delenv("ODYSSEUS_ADMIN_PASSWORD", raising=False)
     monkeypatch.delenv("ODYSSEUS_SKIP_ADMIN_PROMPT", raising=False)
@@ -197,3 +198,35 @@ def test_container_setup_entrypoint_invokes_setup_container_without_preseeded_pa
 def test_dockerfile_normalizes_app_source_read_permissions_for_non_root():
     dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
     assert "chmod -R a+rX /app" in dockerfile
+
+
+@pytest.mark.parametrize("bind", ["127.0.0.1", "localhost", "[::1]"])
+def test_loopback_container_leaves_the_first_account_to_the_browser(tmp_path, monkeypatch, bind):
+    from core.auth import AuthManager
+
+    setup_mod = _load_module("setup_browser_first", Path("setup.py"))
+    data_dir, auth_path = _prepare_setup_env(tmp_path, monkeypatch, setup_mod)
+    monkeypatch.setenv("APP_BIND", bind)
+
+    assert setup_mod.setup_container() == 0
+    assert not auth_path.exists()
+    assert not (data_dir / ".initial_admin_password").exists()
+
+    mgr = AuthManager(auth_path=str(auth_path))
+    assert not mgr.is_configured
+    assert mgr.setup("captain", "a-long-password")
+    created = auth_path.read_bytes()
+    assert setup_mod.setup_container() == 0
+    assert auth_path.read_bytes() == created
+
+
+@pytest.mark.parametrize("bind, password", [("0.0.0.0", ""), ("192.168.1.20", ""), ("", ""), ("127.0.0.1", "chosen-password")])
+def test_reachable_or_preseeded_container_still_creates_the_admin(tmp_path, monkeypatch, bind, password):
+    setup_mod = _load_module("setup_startup_admin", Path("setup.py"))
+    data_dir, auth_path = _prepare_setup_env(tmp_path, monkeypatch, setup_mod)
+    monkeypatch.setenv("APP_BIND", bind)
+    monkeypatch.setenv("ODYSSEUS_ADMIN_PASSWORD", password)
+
+    assert setup_mod.setup_container() == 0
+    assert auth_path.is_file()
+    assert (data_dir / ".initial_admin_password").exists() is (not password)

@@ -81,11 +81,10 @@ You need Docker.
 git clone https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 cp .env.example .env
-# Set ODYSSEUS_ADMIN_PASSWORD in .env before first boot.
 docker compose up -d --build
 ```
 
-Open `http://localhost:7011` when the containers are healthy.
+Open `http://localhost:7011` when the containers are healthy and create your account.
 
 For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
 

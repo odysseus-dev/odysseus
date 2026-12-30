@@ -339,13 +339,19 @@ def check_arch():
     sys.exit(1)
 
 
+def _published_on_loopback() -> bool:
+    """True when compose says only this computer can reach the web UI."""
+    return os.getenv("APP_BIND", "").strip().lower() in {"127.0.0.1", "::1", "[::1]", "localhost"}
+
+
 def setup_container() -> int:
     """Strict non-interactive container initialization hook for docker/container_setup.py.
 
     Enforces the Python >= 3.11.5 floor and non-root execution (UID/GID != 0 on
     POSIX), runs with stdin closed / non-interactive mode, preserves write-ahead
     mode-0600 bootstrap credential persistence when ODYSSEUS_ADMIN_PASSWORD is
-    not pre-seeded, honors pre-seeded credentials when supplied, and fails
+    not pre-seeded and the web UI is reachable from other machines (on loopback
+    the browser creates the first account instead), honors pre-seeded credentials when supplied, and fails
     closed (non-zero return) on any initialization or permission error.
     """
     check_python_version()
@@ -402,6 +408,14 @@ def setup_container() -> int:
             file=sys.stderr,
         )
         return 1
+
+    if (
+        not os.path.exists(auth_path)
+        and not os.getenv("ODYSSEUS_ADMIN_PASSWORD", "").strip()
+        and _published_on_loopback()
+    ):
+        print("  [ok] No accounts yet: open Odysseus in your browser to create the admin account.")
+        return 0
 
     try:
         admin_status = create_default_admin()
