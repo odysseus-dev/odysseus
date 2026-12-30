@@ -84,7 +84,7 @@ load_dotenv(encoding="utf-8-sig")
 
 import asyncio
 import logging
-import hmac
+import hashlib
 import secrets
 from datetime import datetime, timezone
 from typing import Dict
@@ -417,10 +417,9 @@ if AUTH_ENABLED:
     _token_cache: dict = {}
     _token_cache_lock = _asyncio.Lock()
     _token_cache_dirty = True
-    # Per-process keyed HMAC-SHA256 of a presented token -> its cache entry, once
-    # bcrypt has accepted it. The key and map are replaced together with the token
-    # cache, so any invalidation forgets prior entries and rotates the key.
-    _token_cache_key: bytes = secrets.token_bytes(32)
+    # SHA-256 of a presented token → its cache entry, once bcrypt has accepted it.
+    # Tokens are 256-bit random strings, so a fast digest is safe to look up. The
+    # map is replaced with the token cache, so any invalidation forgets it.
     _verified_tokens: dict = {}
     # bcrypt releases the GIL; bound it so bad tokens cannot occupy every core.
     _token_check_slots = _asyncio.Semaphore(2)
@@ -437,7 +436,7 @@ if AUTH_ENABLED:
 
     def _refresh_token_cache():
         """Rebuild the prefix→[(id,hash)] map from the DB."""
-        global _token_cache, _verified_tokens, _token_cache_key
+        global _token_cache, _verified_tokens
         from collections import defaultdict
         new_map = defaultdict(list)
         db = SessionLocal()
@@ -462,7 +461,6 @@ if AUTH_ENABLED:
         finally:
             db.close()
         _token_cache = dict(new_map)
-        _token_cache_key = secrets.token_bytes(32)
         _verified_tokens = {}
         app.state._token_cache = _token_cache
         app.state._token_cache_dirty = False
@@ -493,10 +491,10 @@ if AUTH_ENABLED:
         token is first accepted. Tokens can be revoked meanwhile, so a match
         counts only if the cache it came from is still current afterwards.
         """
+        digest = hashlib.sha256(raw_token.encode()).digest()
         for _ in range(3):
             await _refresh_token_cache_if_stale()
-            cache, verified, cache_key = _token_cache, _verified_tokens, _token_cache_key
-            digest = hmac.digest(cache_key, raw_token.encode(), "sha256")
+            cache, verified = _token_cache, _verified_tokens
             if digest in verified:
                 return verified[digest]
             match = None
