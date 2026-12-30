@@ -416,7 +416,10 @@ def _resolve_vl_model(configured: str, owner: str | None = None) -> tuple:
     """Resolve the vision model to (url, model_id, headers).
 
     Uses admin-configured model if set, otherwise tries auto-detection
-    of known vision-capable models across configured endpoints.
+    of known vision-capable models across configured endpoints. When
+    auto-detection finds none, the first resolvable entry of the Vision
+    fallback chain (Settings → Vision → Fallbacks) is used, so
+    "Auto-detect" plus a fallback row works for models the list lacks.
     """
     from src.ai_interaction import _resolve_model
 
@@ -435,6 +438,12 @@ def _resolve_vl_model(configured: str, owner: str | None = None) -> tuple:
             return _resolve_model(candidate, owner=owner)
         except (ValueError, Exception):
             continue
+
+    from src.endpoint_resolver import resolve_vision_fallback_candidates
+
+    fallbacks = resolve_vision_fallback_candidates(owner=owner)
+    if fallbacks:
+        return fallbacks[0]
 
     raise ValueError("No vision model available")
 
@@ -474,7 +483,12 @@ def analyze_image_with_vl_result(image_path: str, owner: str | None = None) -> d
         # — same shape as task/chat but its own list (`vision_model_fallbacks`).
         try:
             from src.endpoint_resolver import resolve_vision_fallback_candidates
-            _vl_candidates = [(url, model_id, headers)] + resolve_vision_fallback_candidates(owner=owner)
+            primary = (url, model_id, headers)
+            # The primary may itself be the first fallback (Auto-detect found
+            # nothing), so skip it in the chain rather than call it twice.
+            _vl_candidates = [primary] + [
+                c for c in resolve_vision_fallback_candidates(owner=owner) if c != primary
+            ]
         except Exception:
             _vl_candidates = [(url, model_id, headers)]
 
