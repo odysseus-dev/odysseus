@@ -437,8 +437,12 @@ outside loopback only for a trusted LAN/VPN such as Tailscale: keep
 
 **Requirements:** Python 3.11.5+. The core app (chat, agent, memory, documents,
 email, calendar, deep research) runs fully native. For full **Cookbook** background
-model downloads and the agent shell tool, also install
+model downloads, also install
 [Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
+The agent's Bash and Python tools need the Linux sandbox, so they are refused on a
+native Windows install. Use the Docker install if you want them.
+The launcher also starts a local ChromaDB for memory and document search and opens
+your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
 Local GPU *serving* of vLLM/SGLang needs Linux/WSL2; for a local model on Windows,
 [Ollama](https://ollama.com/download) is the easiest path — point Odysseus at
 `http://localhost:11434/v1` in Settings.

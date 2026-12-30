@@ -147,12 +147,25 @@ if (-not (Test-Path $venvPy)) {
     Write-Host ("venv already exists (Python {0}) - skipping creation." -f $venvVer)
 }
 
-# 3. Install / update dependencies
-Write-Step "Installing dependencies (first run can take a few minutes)"
-& $venvPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
-if ($LASTEXITCODE -ne 0) { Fail "TLS dependency bootstrap failed." }
-& $venvPy -m pip install -r requirements.txt
-if ($LASTEXITCODE -ne 0) { Fail "Dependency install failed. Scroll up for the pip error." }
+# 3. Install / update dependencies (skipped while the requirements are unchanged)
+$reqHashFile = Join-Path $PSScriptRoot "venv\.requirements_hash"
+$reqHash = ((Get-FileHash requirements.txt).Hash + (Get-FileHash requirements-bootstrap.txt).Hash)
+$oldHash = if (Test-Path $reqHashFile) { (Get-Content $reqHashFile -Raw).Trim() } else { "" }
+if ($reqHash -ne $oldHash) {
+    Write-Step "Installing dependencies (first run can take a few minutes)"
+    & $venvPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
+    if ($LASTEXITCODE -ne 0) { Fail "TLS dependency bootstrap failed." }
+    & $venvPy -m pip install -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { Fail "Dependency install failed. Scroll up for the pip error." }
+    # requirements.txt has the HTTP-only client; the local server needs the full
+    # package, and the two cannot be installed together.
+    & $venvPy -m pip uninstall -y chromadb-client
+    & $venvPy -m pip install --force-reinstall chromadb
+    if ($LASTEXITCODE -ne 0) { Fail "ChromaDB install failed. Scroll up for the pip error." }
+    Set-Content -Path $reqHashFile -Value $reqHash
+} else {
+    Write-Step "Dependencies are up to date"
+}
 
 # 4. First-time setup (creates data dirs, DB, .env, admin user)
 Write-Step "Running first-time setup"
@@ -183,7 +196,25 @@ if (Test-Path $cudaBase) {
     }
 }
 
-# 7. Start the server (use `python -m uvicorn` - bare `uvicorn` may not be on PATH)
+# 7. Start ChromaDB, which backs memory and document search. Skip when one is
+# already reachable or CHROMADB_HOST points at another machine.
+function Test-LocalPort($p) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try { $client.Connect("127.0.0.1", $p); return $true } catch { return $false } finally { $client.Close() }
+}
+$chroma = $null
+$chromaHost = if ($env:CHROMADB_HOST) { $env:CHROMADB_HOST } else { "localhost" }
+$chromaPort = if ($env:CHROMADB_PORT) { [int]$env:CHROMADB_PORT } else { 8100 }
+$chromaExe = Join-Path $PSScriptRoot "venv\Scripts\chroma.exe"
+if (@("localhost", "127.0.0.1") -contains $chromaHost -and (Test-Path $chromaExe) -and -not (Test-LocalPort $chromaPort)) {
+    Write-Step "Starting ChromaDB in the background"
+    $chromaData = Join-Path $PSScriptRoot "data\chroma"
+    $chroma = Start-Process -FilePath $chromaExe -WindowStyle Hidden -PassThru -ArgumentList @(
+        "run", "--host", "127.0.0.1", "--port", $chromaPort, "--path", ('"{0}"' -f $chromaData))
+    for ($i = 0; $i -lt 30 -and -not (Test-LocalPort $chromaPort) -and -not $chroma.HasExited; $i++) { Start-Sleep -Seconds 1 }
+}
+
+# 8. Start the server (use `python -m uvicorn` - bare `uvicorn` may not be on PATH)
 # -Port only reaches uvicorn as a flag. Everything that builds a URL for this
 # instance - internal_api_base(), companion pairing, the MCP OAuth callback -
 # reads APP_PORT, so set it too or they all assume 7000.
@@ -191,4 +222,21 @@ $env:APP_PORT = $Port
 Write-Step ("Starting Odysseus at http://{0}:{1}" -f $BindHost, $Port)
 Write-Host "Press Ctrl+C to stop."
 Write-Host ""
-& $venvPy -m uvicorn app:app --host $BindHost --port $Port
+# Open the browser once the server answers. Skip with ODYSSEUS_NO_OPEN=1.
+$opener = $null
+if (-not $env:ODYSSEUS_NO_OPEN) {
+    $urlHost = if ($BindHost -eq "0.0.0.0") { "127.0.0.1" } else { $BindHost }
+    $opener = Start-Job -ArgumentList $urlHost, $Port -ScriptBlock {
+        param($h, $p)
+        for ($i = 0; $i -lt 120; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing "http://${h}:$p/login" -TimeoutSec 3 | Out-Null; Start-Process "http://${h}:$p"; return } catch { Start-Sleep -Seconds 1 }
+        }
+    }
+}
+try {
+    & $venvPy -m uvicorn app:app --host $BindHost --port $Port
+} finally {
+    if ($opener) { Remove-Job $opener -Force }
+    # chroma.exe is a wrapper; /T also stops the server it started.
+    if ($chroma -and -not $chroma.HasExited) { & taskkill /PID $chroma.Id /T /F | Out-Null }
+}
