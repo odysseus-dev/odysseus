@@ -345,11 +345,29 @@ def _prune_sft_retry_rows_before_append(path: str, record: dict[str, Any]) -> No
         logger.warning("Failed to prune prior SFT retry rows for %s: %s", current_session, exc)
 
 
+_LOCAL_CONTEXT_OPEN = re.compile(r"<local_context\b", re.IGNORECASE)
+_LOCAL_CONTEXT_CLOSE = re.compile(r"</local_context>", re.IGNORECASE)
+
+
 def strip_tui_local_context(content: Any) -> Any:
     """Remove client-only workspace metadata before persistence/display."""
     if not isinstance(content, str):
         return content
-    return re.sub(r"\s*<local_context\b[^>]*>.*?</local_context>\s*", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
+    # Scan forward once. Trim the visible spans, not every possible prefix
+    # of whitespace, and leave an incomplete final block in the message.
+    visible = []
+    start = 0
+    while opening := _LOCAL_CONTEXT_OPEN.search(content, start):
+        tag_end = content.find(">", opening.end())
+        if tag_end < 0:
+            break
+        closing = _LOCAL_CONTEXT_CLOSE.search(content, tag_end + 1)
+        if closing is None:
+            break
+        visible.append(content[start:opening.start()].strip())
+        start = closing.end()
+    visible.append(content[start:].strip())
+    return "".join(visible)
 
 
 def _spawn_bg(coro, *, name):
