@@ -219,6 +219,7 @@ const PRECACHE = [
   '/static/js/settings/integrations/forms/carddav.js',
   '/static/js/settings/integrations/forms/email.js',
   '/static/js/settings/integrations/forms/mcp.js',
+  '/static/js/mcpPresets.js',
   '/static/js/settings/integrations/forms/vault.js',
   '/static/js/settings/integrations/legacy.js',
   '/static/js/settings/integrations/unified.js',
