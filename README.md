@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/odysseus-lockup.svg" alt="Odysseus" width="280">
+  <img src="assets/branding/odysseus-wordmark.png" alt="Odysseus" width="280">
 </p>
 
 <p align="center">
