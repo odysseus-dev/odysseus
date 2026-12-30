@@ -19,7 +19,7 @@ from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, S
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
-from src import tool_capabilities
+from src import containment, tool_capabilities
 from src.settings import (
     load_settings as _load_settings,
     save_settings as _save_settings,
@@ -1384,6 +1384,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # run regardless of the stored tool_approval_mode, so surface it to
             # admins instead of letting the row mislead them the other way.
             settings["tool_approval_gate_env_disabled"] = not tool_capabilities.TOOL_APPROVAL_GATE_ENABLED
+            settings["agent_sandbox_available"] = containment._platform_has_sandbox()
             return settings
         return project_user_settings(settings)
 
@@ -1463,6 +1464,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{key} must be an integer")
                 val = max(lo, min(val, hi))
+
+            if key == "agent_unsandboxed_commands" and not isinstance(val, bool):
+                raise HTTPException(400, f"{key} must be true or false")
 
             if key in _VALID_VALUES:
                 allowed = _VALID_VALUES[key]

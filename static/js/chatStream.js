@@ -5,7 +5,7 @@
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import Storage from './storage.js';
 import themeModule from './theme.js?v=20261119appicon1';
-import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
+import markdownModule from './markdown.js?v=20261231settingslink1';
 import sessionModule from './sessions.js';
 import documentModule from './document.js?v=20261202recipientdraft2';
 

@@ -43,6 +43,11 @@ The shipped default is enforcing. Linux hosts without functional namespaces,
 such as a Docker container, use Landlock instead (``landlock_launcher``). Hosts
 with neither refuse native agent execution requiring filesystem and process-tree
 containment.
+
+Windows and macOS have no such mechanism at all. There the admin setting
+``agent_unsandboxed_commands`` decides: on, commands run report-only and every
+grant says so; off, they are refused like anywhere else. It never applies to
+Linux, and the agent cannot change it.
 Report-only remains an explicit internal diagnostic posture, never a tool or
 deployment setting. Networking is inherited unless the spec requests isolation.
 """
@@ -85,6 +90,30 @@ MODE_REPORT_ONLY = "report_only"
 
 #: Required containment must be established before model-controlled code runs.
 CONTAINMENT_MODE = MODE_ENFORCING
+
+
+def _platform_has_sandbox() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def _effective_mode() -> str:
+    if CONTAINMENT_MODE != MODE_ENFORCING or _platform_has_sandbox():
+        return CONTAINMENT_MODE
+    from src.settings import get_setting
+    return MODE_REPORT_ONLY if get_setting("agent_unsandboxed_commands", True) is True else MODE_ENFORCING
+
+
+#: What a refused call tells the model, so the user learns how to change it.
+COMMANDS_OFF_HELP = (
+    'Bash and Python are turned off on this computer, so nothing was run. Do not guess the output. '
+    'Tell the user to turn on "Run commands without a sandbox" here, and include this link exactly: '
+    '[Open Agent settings](#settings-tools--agent-limits)'
+)
+
+
+def commands_turned_off() -> bool:
+    """True on a platform without a sandbox whose admin refuses unsandboxed commands."""
+    return not _platform_has_sandbox() and _effective_mode() == MODE_ENFORCING
 
 
 # ── Dimensions ──────────────────────────────────────────────────────────────
@@ -741,7 +770,7 @@ def probe(spec: ContainmentSpec) -> ContainmentProbe:
         enforced=enforced,
         degraded=tuple(sorted(spec.requested - enforced - spec.required)),
         unenforced_required=tuple(sorted(missing_required)),
-        mode=CONTAINMENT_MODE,
+        mode=_effective_mode(),
     )
 
 
@@ -772,7 +801,8 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
     missing_required = frozenset(spec.required) - enforced
     name = mechanism.name if mechanism else "none"
 
-    if missing_required and CONTAINMENT_MODE == MODE_ENFORCING:
+    mode = _effective_mode()
+    if missing_required and mode == MODE_ENFORCING:
         # The command does not run. This is the whole point: "not executed" is
         # the one outcome a model cannot mistake for success.
         raise ContainmentUnavailable(missing_required, name)
@@ -786,7 +816,7 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
         degraded=degraded,
         unenforced_required=tuple(sorted(missing_required)),
         owner=owner_id,
-        mode=CONTAINMENT_MODE,
+        mode=mode,
         spec=spec,
     )
     if missing_required:
@@ -847,8 +877,11 @@ def unavailable_tool_result(exc: ContainmentUnavailable, *, tool: str) -> dict[s
     contained run that failed.
     """
     listed = ", ".join(sorted(exc.missing))
+    hint = (
+        ". How to fix it: install bubblewrap (for example `sudo apt install bubblewrap`) and restart "
+        "Odysseus, or use the Docker install" if _platform_has_sandbox() else ". " + COMMANDS_OFF_HELP)
     return {
-        "error": f"{tool}: containment unavailable ({listed}); command not executed",
+        "error": f"{tool}: containment unavailable ({listed}); command not executed{hint}",
         "exit_code": 1,
         "containment": {
             "mechanism": exc.mechanism_tried,
@@ -979,7 +1012,9 @@ def _launch_argv(grant: ContainmentGrant, command: Any, *, argv: bool,
             shell = find_bash()
             if not shell:
                 if IS_WINDOWS:
-                    raise RuntimeError("Git Bash is required for the Bash tool on Windows; install Git for Windows.")
+                    raise RuntimeError(
+                        "Git Bash is required for the Bash tool on Windows. How to fix it: install "
+                        "[Git for Windows](https://git-scm.com/download/win) and restart Odysseus.")
                 raise RuntimeError(
                     "containment: no POSIX shell available to run a shell command"
                 )

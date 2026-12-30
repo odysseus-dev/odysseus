@@ -12,7 +12,7 @@ INDEX = (ROOT / "static/index.html").read_text(encoding="utf-8")
 SW = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 STYLE = app_css()
 CHAT_VERSION = "20261231ajax1"
-RENDERER_VERSION = "20261231ajax1"
+RENDERER_VERSION = "20261231settingslink1"
 SHARED_VERSION = "20261221smoothscroll1"
 TTS_VERSION = "20261105ttsscroll1"
 CSS_VERSION = "20261231ajax1"

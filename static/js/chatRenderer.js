@@ -2,9 +2,9 @@
 // Extracted from chat.js — message rendering, sources, images, metrics
 
 import uiModule from './ui.js?v=20261221smoothscroll1';
-import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
+import markdownModule from './markdown.js?v=20261231settingslink1';
 import { generatedImageResult } from './generatedImageResult.js';
-import { svgifyEmoji } from './markdown.js?v=20261205eventsmorecalendar1';
+import { svgifyEmoji } from './markdown.js?v=20261231settingslink1';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
 import { providerLogo, providerLabel } from './providers.js';
 import settingsModule from './settings.js?v=20261206gallerydefaults1';
@@ -2089,7 +2089,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     }
     return;
   }
-  let m = href.match(/^#(session|document|note|memory|image|email|event|task|skill|research|cookbook)-(.+)$/);
+  let m = href.match(/^#(session|document|note|memory|image|email|event|task|skill|research|cookbook|settings)-(.+)$/);
   if (!m) {
     const noteOpen = href.match(/^#open=notes&note=([^&]+)/);
     if (noteOpen) m = ['note', 'note', decodeURIComponent(noteOpen[1])];
@@ -2218,6 +2218,9 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       else if (id.startsWith('model-')) open({ tab: 'Serve', focusRepo: id.slice(6).replace('~', '/') });
       else open();
     }).catch(() => {});
+  } else if (kind === 'settings') {
+    const [tab, section] = id.split('--');
+    settingsModule.open(tab, { section });
   }
 }
 
@@ -2228,7 +2231,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
 // duplicate click that browsers emit immediately afterward.
 let _streamEntityPointer = null;
 let _streamEntitySuppressClick = null;
-const _isEntityHref = (href) => /^#(?:(?:calendar|memory|notes|tasks|documents|skills|research)$|(?:session|document|note|memory|image|email|event|task|skill|research|cookbook)-)/.test(String(href || ''));
+const _isEntityHref = (href) => /^#(?:(?:calendar|memory|notes|tasks|documents|skills|research)$|(?:session|document|note|memory|image|email|event|task|skill|research|cookbook|settings)-)/.test(String(href || ''));
 if (!window.__odysseusEntityLinkDelegation) {
   window.__odysseusEntityLinkDelegation = true;
   document.addEventListener('pointerdown', function(e) {

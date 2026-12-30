@@ -14,6 +14,7 @@ export async function initAgentSettings() {
   var externalGateInput = el('set-externalContextGate');
   var followupInput = el('set-followupSuggestions');
   var fullAccessInput = el('set-previewFullAccess');
+  var unsandboxedInput = el('set-unsandboxedCommands');
   var msg = el('set-agentMsg');
   if (!toolsInput) return;
 
@@ -35,6 +36,10 @@ export async function initAgentSettings() {
     }
     if (fullAccessInput) {
       fullAccessInput.checked = settings.preview_full_access === true;
+    }
+    if (unsandboxedInput) {
+      unsandboxedInput.checked = settings.agent_unsandboxed_commands !== false;
+      el('set-unsandboxedRow').style.display = settings.agent_sandbox_available === false ? '' : 'none';
     }
     var approvalEnvNote = el('set-toolApprovalEnvNote');
     if (approvalEnvNote) {
@@ -78,6 +83,9 @@ export async function initAgentSettings() {
     if (fullAccessInput) {
       payload.preview_full_access = !!fullAccessInput.checked;
     }
+    if (unsandboxedInput && el('set-unsandboxedRow').style.display !== 'none') {
+      payload.agent_unsandboxed_commands = !!unsandboxedInput.checked;
+    }
     try {
       await _postSettings(payload);
       msg.textContent = (tools > 0 ? 'Limit: ' + tools + ' tool calls' : 'Unlimited tool calls') +
@@ -95,6 +103,7 @@ export async function initAgentSettings() {
   if (approvalModeInput) approvalModeInput.addEventListener('change', save);
   if (followupInput) followupInput.addEventListener('change', save);
   if (fullAccessInput) fullAccessInput.addEventListener('change', save);
+  if (unsandboxedInput) unsandboxedInput.addEventListener('change', save);
   var cur = parseInt(toolsInput.value, 10) || 0;
   var curR = roundsInput ? (parseInt(roundsInput.value, 10) || 20) : null;
   msg.textContent = (cur > 0 ? 'Limit: ' + cur + ' tool calls' : 'Unlimited tool calls') +

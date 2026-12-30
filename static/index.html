@@ -281,7 +281,7 @@
 <link rel="modulepreload" href="/static/js/chat.js?v=20261231ajax1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20261221smoothscroll1">
   <link rel="modulepreload" href="/static/js/sessions.js">
-  <link rel="modulepreload" href="/static/js/markdown.js?v=20261205eventsmorecalendar1">
+  <link rel="modulepreload" href="/static/js/markdown.js?v=20261231settingslink1">
 </head>
 <body>
   <!-- Loading overlay — hides all flashing until app is ready -->
@@ -2823,6 +2823,14 @@
                 <label class="admin-switch"><input type="checkbox" id="set-previewFullAccess"><span class="admin-slider"></span></label>
               </div>
 
+              <div id="set-unsandboxedRow" class="admin-toggle-row" style="margin-top:12px;display:none;">
+                <div>
+                  <div class="admin-toggle-label">Run commands without a sandbox</div>
+                  <div class="admin-toggle-sub">Windows and macOS have no sandbox for the agent, so its Bash and Python run as your own user and can reach all your files. Turn this off to refuse them.</div>
+                </div>
+                <label class="admin-switch"><input type="checkbox" id="set-unsandboxedCommands"><span class="admin-slider"></span></label>
+              </div>
+
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
@@ -3033,7 +3041,7 @@
 <!-- Load modules in this order -->
 <script type="module" src="/static/js/storage.js"></script>
 <script type="module" src="/static/js/ui.js?v=20261221smoothscroll1"></script>
-<script type="module" src="/static/js/markdown.js?v=20261205eventsmorecalendar1"></script>
+<script type="module" src="/static/js/markdown.js?v=20261231settingslink1"></script>
 <script type="module" src="/static/js/dragSort.js"></script>
 <script type="module" src="/static/js/sessions.js"></script>
 <script type="module" src="/static/js/memory.js"></script>
@@ -3050,7 +3058,7 @@
 <script type="module" src="/static/js/tts-ai.js?v=20261105ttsscroll1"></script>
 <script type="module" src="/static/js/document.js?v=20261202recipientdraft2"></script>
 <script type="module" src="/static/js/gallery.js?v=20261220gallerycascade1"></script>
-<script type="module" src="/static/js/chatRenderer.js?v=20261231ajax1"></script>
+<script type="module" src="/static/js/chatRenderer.js?v=20261231settingslink1"></script>
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20261103imagefix1"></script>
 <script type="module" src="/static/js/chat.js?v=20261231ajax1"></script>

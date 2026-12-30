@@ -112,7 +112,7 @@ def launch(command: str, session_id: str, cwd: Optional[str] = None,
     grant = containment.acquire(spec, owner=f"bg:{session_id}")
     bounded_command = command
     if not containment.mounts_workspace(grant):
-        bounded_command = _replace_workspace_alias(command, grant.workspace)
+        bounded_command = _replace_workspace_alias(command, grant.workspace, shell=True)
     result_path = _JOBS_DIR / f"{job_id}.result.json"
     payload = {
         "store_path": str(containment._store_path().resolve()),

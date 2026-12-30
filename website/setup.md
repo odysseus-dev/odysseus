@@ -439,8 +439,13 @@ outside loopback only for a trusted LAN/VPN such as Tailscale: keep
 email, calendar, deep research) runs fully native. For full **Cookbook** background
 model downloads, also install
 [Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
-The agent's Bash and Python tools need the Linux sandbox, so they are refused on a
-native Windows install. Use the Docker install if you want them.
+It also provides the agent's Bash tool.
+
+**No sandbox on native Windows and macOS:** the agent's Bash and Python run as your
+own user there and can reach all your files. Turn off **Settings > Agent Tools >
+Agent > Run commands without a sandbox** to refuse them, or use the Docker install, where they
+run in a sandbox.
+
 The launcher also starts a local ChromaDB for memory and document search and opens
 your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
 Local GPU *serving* of vLLM/SGLang needs Linux/WSL2; for a local model on Windows,

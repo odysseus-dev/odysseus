@@ -338,8 +338,27 @@ def trusted_full_access(owner: Optional[str]) -> bool:
 def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:
     """Tools to hide/disable for this owner under public-user policy."""
     if owner_is_admin_or_single_user(owner):
-        return set()
+        from src.containment import commands_turned_off
+        return {"bash", "python"} if commands_turned_off() else set()
     return set(NON_ADMIN_BLOCKED_TOOLS)
+
+
+TOOL_OFF_HELP = (
+    'This tool is turned off in Settings, so nothing was run. Do not guess its result. If the user needs it, '
+    'tell them to turn it on here, and include this link exactly: '
+    '[Open Built-in Tools](#settings-tools--builtin-tools)'
+)
+
+
+def turned_off_tool_help(tool_name: str, owner: Optional[str]) -> str:
+    """How an admin can turn a refused tool back on, or '' when a setting is not the reason."""
+    if not owner_is_admin_or_single_user(owner):
+        return ""
+    from src.containment import COMMANDS_OFF_HELP, commands_turned_off
+    from src.settings import get_setting
+    if tool_name in (get_setting("disabled_tools", []) or []):
+        return TOOL_OFF_HELP
+    return COMMANDS_OFF_HELP if tool_name in {"bash", "python"} and commands_turned_off() else ""
 
 
 def delegated_credential_blocked_tools() -> Set[str]:

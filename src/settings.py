@@ -134,6 +134,9 @@ DEFAULT_SETTINGS = {
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",
+    # Native Windows and macOS have no sandbox for the agent's Bash and Python.
+    # Off refuses them there; Linux always uses its sandbox and ignores this.
+    "agent_unsandboxed_commands": True,
     # Prompt-injection guard: when on, tools that read private data are
     # blocked after the run has seen untrusted external content.
     "external_untrusted_context_gate": False,

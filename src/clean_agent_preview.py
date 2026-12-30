@@ -63,6 +63,8 @@ from src.model_profiles import (
     supports_user_thinking_toggle,
     uses_odysseus_progressive_thinking,
 )
+from src.containment import COMMANDS_OFF_HELP
+from src.tool_security import TOOL_OFF_HELP, turned_off_tool_help
 
 ENDPOINT_ID = 'cleanv3'
 MODE = COMPACT_PREVIEW_MODE
@@ -105,6 +107,8 @@ _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
     'Unresolved video target: this ID was not supplied by the user or observed in a successful tool result. Do not guess it from the title. Open/read the referenced browser link or call youtube_tool latest_channel_video for the observed channel, then use its returned ID.',
     'inspect_media exports only extract video stills and require an explicit timestamp plus output_path for every item. First inspect the video to find the timestamp; use write_file or python to author a diagram or other new artifact.',
     'web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.',
+    COMMANDS_OFF_HELP,
+    TOOL_OFF_HELP,
 )}
 
 
@@ -8978,7 +8982,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     except Exception:
                                         pass
                         if schema is None or not turn_contract.permits(name):
-                            raise ValueError('Tool is not offered or permitted.')
+                            raise ValueError(
+                                turned_off_tool_help(canonical(name), owner)
+                                or 'Tool is not offered or permitted.')
                         if canonical(name) == 'web_fetch' and not (
                             str(args.get('url') or '').strip() or args.get('urls')
                         ):
