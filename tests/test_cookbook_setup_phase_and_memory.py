@@ -75,6 +75,27 @@ console.log(JSON.stringify(cases.map(([repo, free]) => _estimateLlamaContextFit(
 
 
 @needs_node
+def test_launch_check_accepts_the_context_the_panel_chose():
+    source = (JS / "cookbookServe.js").read_text(encoding="utf-8")
+    start = source.index("function _contextGb")
+    check = source.index("const _modelGb = _llamaLoadedGb(m, _fileGb);")
+    script = """
+const _hwfitCache = null;
+const _modelContextMaxForServe = () => 262144;
+const _modelSizeGb = () => 5.5;
+const isAjaxModel = repo => /Ajax/.test(repo);
+""" + source[start:source.index("\n}\n", source.index("function _estimateLlamaContextFit")) + 2] + """
+const m = { repo_id: 'Ajax' }, serveState = {}, _fileGb = 5.5;
+const _ctx = _estimateLlamaContextFit(m, { backend: 'llamacpp', llama_mode: 'gpu' }, 262144, 0, { gpu_vram_gb: 16 }).ctx;
+""" + source[check:source.index("const _selStr", check)] + """
+console.log(JSON.stringify([_ctx, _needGb]));
+"""
+    context, needed = _node(script, None)
+    assert context > 131072
+    assert needed <= 16
+
+
+@needs_node
 def test_ajax_without_its_router_always_gets_room_for_the_tools():
     source = (JS / "cookbookServe.js").read_text(encoding="utf-8")
     start = source.index("const AJAX_MIN_CTX")
