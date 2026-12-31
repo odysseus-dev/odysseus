@@ -62,8 +62,9 @@ def with_teacher_takeover(func):
                         done = True
                         continue
                     failed |= chunk.startswith('event: error')
-                    if request and '"completion_decision"' in chunk:
-                        request['student_decision'] = _completion_decision(chunk)
+                    # The metrics event names the decision too, without being one.
+                    if request and '"completion_decision"' in chunk and (decision := _completion_decision(chunk)):
+                        request['student_decision'] = decision
                     yield chunk
             # The parent generator and gate have both unwound. Child control
             # events now belong only to the child, never to the parent gate.

@@ -282,3 +282,25 @@ async def test_primary_503_plus_malformed_trailer_retains_both_diagnostics(monke
     terminal = [e["data"] for e in events if e.get("type") == "agent_terminal"]
     assert len(terminal) == 1
     assert terminal[0]["provider_cleanup_failures"] == ["provider_framing_error"]
+
+
+@pytest.mark.parametrize("reasoning, shown", [
+    ("I could write <tool_call> here", ["I could write ", "</think>", "The answer."]),
+    ("Is 1 <", ["Is 1 ", "<", "</think>", "The answer."]),
+    ("Plain reasoning", ["Plain reasoning", "</think>", "The answer."]),
+])
+def test_a_call_begun_in_the_reasoning_does_not_hide_the_answer(reasoning, shown):
+    round_state = CandidateRound()
+    forwarded = [chunk for delta in (reasoning, "</think>", "The answer.")
+                 for chunk in round_state.observe(_sse({"delta": delta}), hide_text_calls=True)]
+    forwarded += round_state.observe("data: [DONE]\n\n", hide_text_calls=True)
+
+    assert [json.loads(chunk[6:])["delta"] for chunk in forwarded] == shown
+    assert (round_state.text, round_state.reasoning) == ("The answer.", reasoning)
+
+
+def test_a_call_after_the_reasoning_stays_hidden():
+    round_state = CandidateRound()
+    deltas = ("Use <tool_call>", "</think>", "Wait. <tool_call>{}</tool_call> Done.")
+    forwarded = [chunk for delta in deltas for chunk in round_state.observe(_sse({"delta": delta}), hide_text_calls=True)]
+    assert "".join(json.loads(chunk[6:])["delta"] for chunk in forwarded) == "Use </think>Wait.  Done."

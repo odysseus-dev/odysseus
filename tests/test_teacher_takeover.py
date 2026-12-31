@@ -211,3 +211,26 @@ async def test_takeover_without_saved_student_text_keeps_student_sources(monkeyp
     assert len(saved) == 1
     assert saved[0].content == "Teacher answer."
     assert "tool result: web_fetch" in (saved[0].metadata.get("context_sources") or [])
+
+
+async def test_metrics_after_the_decision_do_not_clear_the_reason(monkeypatch):
+    """The metrics event repeats the decision inside its data. The takeover has to keep the first one."""
+    decision = {"status": "blocked", "can_complete": False, "reason": "no file was written"}
+    seen = {}
+
+    async def takeover(**request):
+        seen.update(request)
+        yield DONE
+
+    @teacher.with_teacher_takeover
+    async def turn():
+        teacher.request_teacher_takeover(student_reply="Done.")
+        yield _event({"type": "completion_decision", "data": decision})
+        yield _event({"type": "metrics", "data": {"model": "small", "completion_decision": decision}})
+        yield DONE
+
+    monkeypatch.setattr(teacher, "run_teacher_inline", takeover)
+    chunks = [chunk async for chunk in turn()]
+    assert chunks[-1] == DONE
+    assert seen["student_decision"] == decision
+    assert teacher.failure_reason([], "Done.", seen["student_decision"]) == "no file was written"

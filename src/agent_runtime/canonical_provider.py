@@ -186,6 +186,11 @@ class CandidateRound:
             elif data.get('delta') == THINKING_END:
                 # The text so far was reasoning without an opening tag.
                 self.reasoning, self.text, unmarked = self.reasoning + self.text, '', self.text
+                # A call that the reasoning began and never closed must not hide the answer.
+                held, self.text_calls = self.text_calls.finish(), TextCallFilter()
+                if held and hide_text_calls and not hold_answer:
+                    return ['data: ' + json.dumps({'delta': part}, ensure_ascii=False) + '\n\n'
+                            for part in (held, THINKING_END)]
                 if hold_answer:
                     return ['data: ' + json.dumps({'delta': unmarked, 'thinking': True}, ensure_ascii=False) + '\n\n']
             else:
