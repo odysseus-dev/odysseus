@@ -30,6 +30,22 @@ function hostOf(url) {
   }
 }
 
+function isLikelyLocalOrPrivateHost(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (!host) return true;
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+    if (host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '0.0.0.0') return true;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
+    if (/^(fc|fd|fe[89ab])/i.test(host) && host.includes(':')) return true;
+    return false;
+  } catch (_) {
+    return true;
+  }
+}
+
 function isPreviewable(link) {
   if (!link || !link.closest) return false;
   if (!link.closest('.msg .body')) return false;
@@ -157,7 +173,10 @@ function showPopover(link, keyboard) {
     })
     .catch(() => {
       if (activeLink !== link) return;
-      renderPreview({ url: href, title: host, description: '', image: null, site_name: host }, link);
+      renderPreview(
+        { url: href, title: host, description: '', image: null, site_name: host, unavailable: true },
+        link,
+      );
     });
 }
 
@@ -216,19 +235,24 @@ function renderPreview(data, link) {
     favicon.hidden = true;
     favicon.onload = favicon.onerror = null;
     letter.hidden = false;
-    try {
-      const iconUrl = new URL('/favicon.ico', data.url || link.href).href;
-      favicon.onload = () => {
-        if (activeLink !== link || popover.hidden) return;
-        favicon.hidden = false;
-        letter.hidden = true;
-      };
-      favicon.onerror = () => {
-        favicon.hidden = true;
-        letter.hidden = false;
-      };
-      favicon.src = iconUrl;
-    } catch (_) {
+    const targetUrl = data.url || link.href;
+    if (!data.unavailable && !isLikelyLocalOrPrivateHost(targetUrl)) {
+      try {
+        const iconUrl = new URL('/favicon.ico', targetUrl).href;
+        favicon.onload = () => {
+          if (activeLink !== link || popover.hidden) return;
+          favicon.hidden = false;
+          letter.hidden = true;
+        };
+        favicon.onerror = () => {
+          favicon.hidden = true;
+          letter.hidden = false;
+        };
+        favicon.src = iconUrl;
+      } catch (_) {
+        favicon.removeAttribute('src');
+      }
+    } else {
       favicon.removeAttribute('src');
     }
     positionPopover(link);
@@ -379,7 +403,9 @@ function runPreloadQueue() {
         const image = data && typeof data.image === 'string' ? data.image : '';
         if (image) preloadPreviewImage(image);
         try {
-          if (data && data.url) preloadPreviewImage(new URL('/favicon.ico', data.url).href);
+          if (data && data.url && !data.unavailable && !isLikelyLocalOrPrivateHost(data.url)) {
+            preloadPreviewImage(new URL('/favicon.ico', data.url).href);
+          }
         } catch (_) {}
       })
       .catch(() => {})
@@ -401,7 +427,8 @@ function schedulePreloadQueue() {
 }
 
 function queuePreviewHref(href) {
-  if (!href || previewCache.has(href) || previewPromises.has(href) || preloadSeen.has(href)) return;
+  if (!href || isLikelyLocalOrPrivateHost(href)) return;
+  if (previewCache.has(href) || previewPromises.has(href) || preloadSeen.has(href)) return;
   preloadSeen.add(href);
   preloadQueue.push(href);
   schedulePreloadQueue();

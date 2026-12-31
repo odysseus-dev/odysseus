@@ -8,6 +8,7 @@ returned to the client.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -18,7 +19,12 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from src.auth_helpers import require_user
-from src.url_safety import check_outbound_url
+from src.url_safety import (
+    OutboundAddressBlocked,
+    SafeAsyncTransport,
+    check_outbound_url,
+    validate_outbound_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +44,15 @@ class PreviewError(Exception):
     """A preview could not be fetched; the message is safe for the client."""
 
 
+class PreviewAddressBlocked(PreviewError):
+    """The target or redirect destination resolves to a disallowed address."""
+
+
 def _normalize_url(raw: str) -> str:
     value = str(raw or "").strip()
     if not value or len(value) > _MAX_URL:
+        raise PreviewError("Invalid link")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
         raise PreviewError("Invalid link")
     parsed = urlparse(value)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
@@ -150,12 +162,10 @@ def _extract_preview(markup: str, base_url: str) -> dict:
 
     if image:
         try:
-            image_url = urljoin(base_url, image.strip())
-            if urlparse(image_url).scheme.lower() in {"http", "https"}:
-                ok, _ = check_outbound_url(image_url, block_private=True)
-                image = image_url if ok else ""
-            else:
-                image = ""
+            image_url = _normalize_url(urljoin(base_url, image.strip()))
+            validate_outbound_url(image_url, block_private=True)
+            ok, _ = check_outbound_url(image_url, block_private=True)
+            image = image_url if ok else ""
         except Exception:
             image = ""
 
@@ -168,6 +178,19 @@ def _extract_preview(markup: str, base_url: str) -> dict:
     }
 
 
+_LOCALHOST_NAMES = frozenset(
+    {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+)
+
+
+def _validate_target_url(url: str) -> str:
+    cleaned = validate_outbound_url(url, block_private=True)
+    host = (urlparse(cleaned).hostname or "").lower().rstrip(".")
+    if host in _LOCALHOST_NAMES or host.endswith(".localhost"):
+        raise OutboundAddressBlocked(f"private/shared/loopback address blocked: {host}")
+    return cleaned
+
+
 async def _fetch_preview(url: str) -> dict:
     headers = {
         "User-Agent": _USER_AGENT,
@@ -175,46 +198,58 @@ async def _fetch_preview(url: str) -> dict:
         "Accept-Language": "en-US,en;q=0.7",
     }
     timeout = httpx.Timeout(6.0, connect=4.0)
-    current = url
+    current = _normalize_url(url)
+    transport = SafeAsyncTransport(block_private=True)
     async with httpx.AsyncClient(
         timeout=timeout,
+        transport=transport,
         follow_redirects=False,
+        trust_env=False,
         headers=headers,
     ) as client:
         for _hop in range(_MAX_REDIRECTS + 1):
-            ok, reason = check_outbound_url(current, block_private=True)
-            if not ok:
-                raise PreviewError(f"Link cannot be previewed: {reason}")
+            try:
+                current = _validate_target_url(current)
+            except OutboundAddressBlocked as exc:
+                raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
+            except ValueError as exc:
+                raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
 
-            async with client.stream("GET", current) as response:
-                if response.status_code in {301, 302, 303, 307, 308}:
-                    location = response.headers.get("location")
-                    if not location:
-                        raise PreviewError("Link redirects without a destination")
-                    current = urljoin(current, location)
-                    continue
-                if response.status_code >= 400:
-                    raise PreviewError(f"Link returned HTTP {response.status_code}")
+            try:
+                async with client.stream("GET", current) as response:
+                    if response.status_code in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("location")
+                        if not location:
+                            raise PreviewError("Link redirects without a destination")
+                        try:
+                            current = _normalize_url(urljoin(current, location))
+                        except PreviewError as exc:
+                            raise PreviewAddressBlocked(str(exc)) from exc
+                        continue
+                    if response.status_code >= 400:
+                        raise PreviewError(f"Link returned HTTP {response.status_code}")
 
-                content_type = (response.headers.get("content-type") or "").lower()
-                if "html" not in content_type:
-                    raise PreviewError("Link does not point to a web page")
+                    content_type = (response.headers.get("content-type") or "").lower()
+                    if "html" not in content_type:
+                        raise PreviewError("Link does not point to a web page")
 
-                chunks = []
-                total = 0
-                async for chunk in response.aiter_bytes():
-                    chunks.append(chunk)
-                    total += len(chunk)
-                    if total >= _MAX_HTML_BYTES:
-                        break
-                body = b"".join(chunks)[:_MAX_HTML_BYTES]
-                charset_match = re.search(r"charset=([\w.-]+)", content_type)
-                charset = charset_match.group(1) if charset_match else "utf-8"
-                try:
-                    markup = body.decode(charset, errors="replace")
-                except LookupError:
-                    markup = body.decode("utf-8", errors="replace")
-                return _extract_preview(markup, current)
+                    chunks = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        chunks.append(chunk)
+                        total += len(chunk)
+                        if total >= _MAX_HTML_BYTES:
+                            break
+                    body = b"".join(chunks)[:_MAX_HTML_BYTES]
+                    charset_match = re.search(r"charset=([\w.-]+)", content_type)
+                    charset = charset_match.group(1) if charset_match else "utf-8"
+                    try:
+                        markup = body.decode(charset, errors="replace")
+                    except LookupError:
+                        markup = body.decode("utf-8", errors="replace")
+                    return await asyncio.to_thread(_extract_preview, markup, current)
+            except OutboundAddressBlocked as exc:
+                raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
 
     raise PreviewError("Too many redirects")
 
@@ -230,7 +265,8 @@ def setup_link_preview_routes() -> APIRouter:
         require_user(request)
         try:
             target = _normalize_url(url)
-        except PreviewError as exc:
+            target = _validate_target_url(target)
+        except (PreviewError, OutboundAddressBlocked, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         cached = _cache_get(target)
@@ -239,6 +275,10 @@ def setup_link_preview_routes() -> APIRouter:
 
         try:
             data = await _fetch_preview(target)
+        except PreviewAddressBlocked as exc:
+            host = urlparse(target).hostname or target
+            logger.info("link preview blocked for %s: %s", host, exc)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except PreviewError as exc:
             host = urlparse(target).hostname or target
             logger.info("link preview unavailable for %s: %s", host, exc)
