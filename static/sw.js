@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1602-first-prompt';
+const CACHE_NAME = 'odysseus-v1603-workspace-help';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -163,7 +163,7 @@ const PRECACHE = [
   '/static/js/model/matchKey.js',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20261103imagefix1',
-  '/static/js/chat.js?v=20261231ajax1',
+  '/static/js/chat.js?v=20261231ajax2',
   '/static/js/cookbook.js',
   '/static/js/cookbookAjax.js',
   '/static/js/cookbookFound.js',
@@ -233,7 +233,7 @@ const PRECACHE = [
   '/static/js/admin.js?v=20261231ajax1',
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20261231ajax1',
-  '/static/js/slashCommands.js?v=20261212quickgreet1',
+  '/static/js/slashCommands.js?v=20261231workspacehelp',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
   '/static/js/emailInbox.js?v=20261214replydraft1',
   '/static/js/emailLibrary.js?v=20261205bubbleactions2',

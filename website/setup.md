@@ -143,6 +143,21 @@ scheduled launches require explicit literal model paths and activation paths;
 resolve them first and approve the concrete command. Exact tool approvals do
 not authorize path values discovered later in a target shell.
 
+**Letting Odysseus work on your own files in Docker.** In Docker, Odysseus sees
+only its own folders. To share one of yours, add this to `.env` with your
+folder's full path, then run `docker compose up -d` again:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker/host-workspace.yml
+ODYSSEUS_HOST_WORKSPACE_DIR=/Users/you/Projects
+```
+
+On Windows, put `;` instead of `:` between the two files. New chats then start in
+that folder, and the agent can read, change and delete everything in it. If
+`COMPOSE_FILE` is already set, add `docker/host-workspace.yml` to the end of it.
+Commands still run inside the container: for an agent that uses your computer's
+own programs, install Odysseus without Docker instead.
+
 **Host Docker access (explicit opt-in).** Default Docker Compose intentionally
 does not mount `/var/run/docker.sock`. You can still connect Odysseus to
 existing Ollama, vLLM, and other OpenAI-compatible endpoints without Docker

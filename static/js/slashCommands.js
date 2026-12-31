@@ -1340,7 +1340,7 @@ async function _cmdWorkspace(args, ctx) {
     // folder, sensitive dir, filesystem root).
     workspaceModule.vetAndSetWorkspace(path).then(({ ok, path: resolvedPath }) => {
       if (ok) slashReply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
-      else slashReply(`Not a usable workspace folder on the Odysseus backend: <code>${uiModule.esc(path)}</code>. If Odysseus is running in Docker, use the container path, usually <code>/app</code>, or use <code>/workspace pick</code>.`);
+      else slashReply(`Can't use <code>${uiModule.esc(path)}</code> as the workspace. Choose a folder with <code>/workspace pick</code>, or type its full path, like <code>/workspace /app/data/workspace</code>. In Docker, Odysseus only sees its own folders until you share one: set <code>ODYSSEUS_HOST_WORKSPACE_DIR</code> in <code>.env</code> as the setup guide shows.`);
     });
     return true;
   };
