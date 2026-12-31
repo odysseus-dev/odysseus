@@ -427,6 +427,65 @@ for (const [panel, button, field] of [
   });
 }
 
+test('Cookbook does not fold Direct Download while its field is still on screen', async ({ page }, testInfo) => {
+  test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+  await openApp(page);
+  await page.waitForLoadState('load');
+  await expect(page.locator('#app-loader')).toHaveCount(0);
+  await page.locator('#tool-cookbook-btn').dispatchEvent('click');
+
+  const input = page.locator('#cookbook-dl-repo').first();
+  await expect(input).toBeVisible();
+  await expect(page.locator('#cookbook-modal .modal-content')).not.toHaveClass(/cookbook-modal-entering/);
+
+  // Wait until Cookbook content is tall enough to scroll past Direct Download.
+  await expect.poll(() => page.evaluate(() => {
+    const host = document.querySelector('#cookbook-modal .modal-content');
+    const field = document.getElementById('cookbook-dl-repo');
+    if (!host || !field) return false;
+    const hr = host.getBoundingClientRect();
+    const fr = field.getBoundingClientRect();
+    return host.scrollHeight > host.clientHeight + (fr.bottom - hr.top) + 120;
+  }), { message: 'Cookbook list loads enough content to scroll', timeout: 15_000 }).toBe(true);
+
+  const geom = await page.evaluate(() => {
+    const host = document.querySelector('#cookbook-modal .modal-content');
+    const card = document.getElementById('cookbook-dl-tab-fold').closest('.admin-card');
+    const field = document.getElementById('cookbook-dl-repo');
+    const hr = host.getBoundingClientRect();
+    const cr = card.getBoundingClientRect();
+    const fr = field.getBoundingClientRect();
+    return {
+      cardOffset: cr.top - hr.top,
+      fieldTopOffset: fr.top - hr.top,
+      fieldBottomOffset: fr.bottom - hr.top,
+    };
+  });
+
+  // Scroll until the card's top edge is out of view above the scroller, while
+  // #cookbook-dl-repo itself is still completely on screen.
+  const partialScroll = Math.ceil(geom.cardOffset + 20);
+  expect(partialScroll, 'field stays below the top edge at partialScroll').toBeLessThan(geom.fieldTopOffset);
+  await page.evaluate((y) => {
+    const host = document.querySelector('#cookbook-modal .modal-content');
+    host.scrollTop = y;
+  }, partialScroll);
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+  await expect(page.locator('#cookbook-dl-tab-fold')).not.toHaveClass(/is-folded/);
+  await input.click({ timeout: 5_000 });
+  await expect(input).toBeFocused();
+
+  // Scrolling completely past the field (after blurring it) still auto-folds.
+  await input.evaluate(el => el.blur());
+  const pastFieldScroll = Math.ceil(geom.fieldBottomOffset + 40);
+  await page.evaluate((y) => {
+    const host = document.querySelector('#cookbook-modal .modal-content');
+    host.scrollTop = y;
+  }, pastFieldScroll);
+  await expect(page.locator('#cookbook-dl-tab-fold')).toHaveClass(/is-folded/);
+});
+
 test('rotating while zoomed in does not keep the old shell height', async ({ page }, testInfo) => {
   test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
   await fakeVisualViewport(page, { hiddenHeight: 0 });

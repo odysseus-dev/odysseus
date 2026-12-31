@@ -2660,9 +2660,10 @@ function _wireTabEvents(body) {
       const prev = _lastY.get(tgt) || 0;
       const isPrimaryScroller = _isPrimaryScroller(tgt);
       // Never auto-fold while the sheet is still entering, while focus is
-      // inside Direct Download, or before the user has actually scrolled past
-      // the Direct Download card itself (banners above it such as Ajax news or
-      // the Docker note must be scrollable without collapsing Direct Download).
+      // inside Direct Download, or while the Direct Download input field is
+      // still on screen (banners above it such as Ajax news or the Docker note,
+      // and the card header itself, must be scrollable without folding the
+      // input away before it leaves the viewport).
       const entering = Boolean(_content?.classList?.contains('cookbook-modal-entering'));
       const focusedInside = Boolean(document.activeElement && dlFoldBody.contains(document.activeElement));
       const pastCard = (() => {
@@ -2670,8 +2671,10 @@ function _wireTabEvents(body) {
         const card = dlFold.closest('.admin-card') || dlFoldBody;
         const hostRect = tgt.getBoundingClientRect?.();
         const cardRect = card?.getBoundingClientRect?.();
-        if (!hostRect || !cardRect || !cardRect.height) return y > 120;
-        return cardRect.top < hostRect.top - 12;
+        const fieldRect = document.getElementById('cookbook-dl-repo')?.getBoundingClientRect?.();
+        const anchorRect = (fieldRect && fieldRect.height) ? fieldRect : cardRect;
+        if (!hostRect || !anchorRect || !anchorRect.height) return y > 120;
+        return anchorRect.bottom < hostRect.top;
       })();
       if (y > prev + 12 && isPrimaryScroller && !entering && !focusedInside && pastCard) _maybeFold();
       _lastY.set(tgt, y);
