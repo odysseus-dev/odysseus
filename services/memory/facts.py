@@ -38,11 +38,11 @@ _NEGATION = frozenset(
 )
 # "No" negates in English, Spanish and Italian. In Portuguese it means "in the",
 # and these words show that a statement is Portuguese. Words that also occur in
-# other languages, place names or abbreviations (such as "o", "OS", "na", "nas",
-# "está", "são" and "num") are excluded, and English/Spanish/Italian function
-# words override a stray Portuguese match.
+# other languages (such as "o", "os", "na", "nas" and "está") are excluded,
+# capitalised words after the first word are ignored as names, and
+# English/Spanish/Italian function words override a stray Portuguese match.
 _PORTUGUESE = frozenset(
-    "um uma aos não é estão tenho têm estou gosto gosta prefiro também "
+    "um uma em com ao num numa são tem sou uns umas aos não é estão tenho têm estou gosto gosta prefiro também "
     "seu sua seus suas meu minha meus minhas "
     "utilizador utilizadora usuário usuária "
     "moro mora trabalho trabalha estudo estuda nasci nasceu".split()
@@ -119,7 +119,11 @@ def shared_words(first: object, second: object) -> int:
 def _negations(text: object) -> set[str]:
     """The words that turn a statement into its opposite. ``content_words`` leaves "no" out."""
     found = set(words(text))
-    is_portuguese = len(found & _PORTUGUESE) > len(found & _OTHER_NO_LANG)
+    # A capital inside the sentence marks a name ("Seu Jorge", "El Corte Inglés"), not the language.
+    plain = _WORD.findall(unicodedata.normalize("NFKC", str(text or "")))
+    context = {word.casefold().replace("’", "'").rstrip("'")
+               for at, word in enumerate(plain) if at == 0 or word[0].islower()}
+    is_portuguese = len(context & _PORTUGUESE) > len(context & _OTHER_NO_LANG)
     return found & (_NEGATION - {"no"} if is_portuguese else _NEGATION)
 
 

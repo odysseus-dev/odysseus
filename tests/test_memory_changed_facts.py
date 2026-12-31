@@ -36,6 +36,11 @@ def _add(manager, text, owner="alex", **kwargs):
     ("User has a Num Lock key", "User has no Num Lock key"),
     ("User has a NUMA server", "User has no NUMA server"),
     ("User has a Seu Jorge album", "User has no Seu Jorge album"),
+    ("I own a Seu Jorge album", "I own no Seu Jorge album"),
+    ("Conozco a Sergio Moro", "No conozco a Sergio Moro"),
+    ("Me gusta Seu Jorge", "No me gusta Seu Jorge"),
+    ("L'utente mangia carne", "L'utente non mangia carne"),
+    ("Mangio carne con Sergio Moro", "No mangio carne con Sergio Moro"),
     ("El usuario come carne o pescado", "El usuario no come carne o pescado"),
     ("El usuario está en casa", "El usuario no está en casa"),
     ("User can eat nuts", "User can't eat nuts"),
@@ -45,6 +50,10 @@ def _add(manager, text, owner="alex", **kwargs):
     # Portuguese "no" means "in the", so adding a location refines the earlier fact.
     ("Tenho um apartamento grande", "Tenho um apartamento grande no Porto"),
     ("Tem uma casa grande", "Tem uma casa grande no Porto"),
+    ("Vive com três gatos pretos", "Vive com três gatos pretos no Porto"),
+    ("Os pais vivem numa quinta grande", "Os pais vivem numa quinta grande no Alentejo"),
+    ("O João tem casa grande amarela", "O João tem casa grande amarela no Porto"),
+    ("Trabalho em contabilidade fiscal", "Trabalho em contabilidade fiscal no El Corte Inglés"),
 ])
 def test_the_new_value_replaces_the_old_one_and_keeps_it(manager, older, newer):
     first = _add(manager, older).entry
