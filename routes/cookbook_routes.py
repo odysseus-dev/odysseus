@@ -1680,12 +1680,20 @@ def setup_cookbook_routes() -> APIRouter:
         """
         saved = [{"sessionId": session_id, "type": "serve", "remoteHost": remote, "sshPort": ssh_port,
                   "platform": "windows" if is_windows else ""}]
-        # Large models need minutes to load: look after 25 s, 60 s, 2 min and 5 min.
-        for wait_s in (25, 35, 60, 180):
+        patient = False
+        # Large models need minutes to load: look after 25 s, 60 s, 2 min and 5 min. An engine
+        # installed first can take much longer: then look every minute, for up to two hours.
+        for wait_s in (25, 35, 60, 180, *[60] * 115):
             await asyncio.sleep(wait_s)
             log = await asyncio.to_thread(task_log, saved, session_id)
             exits = re.findall(r"=== Process exited with code (-?\d+) ===", log["output"]) if log else []
             if not exits:
+                if wait_s == 180:
+                    patient = True
+                # A log that cannot be read now may be a lost connection: keep looking.
+                if patient and log and (log.get("state") == "gone"
+                                        or _parse_serve_phase(log["output"]).get("status") == "ready"):
+                    break
                 continue
             exit_code = int(exits[-1])
             if exit_code == 0:
