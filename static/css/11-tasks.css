@@ -2463,3 +2463,19 @@ details.hwfit-serve-advanced > .hwfit-serve-checks:last-of-type {
   color: var(--fg);
   opacity: 1;
 }
+
+/* Contacts manager header: keep the actions inside the card on phones. */
+.contacts-manager .contacts-manager-actions { min-width: 0; }
+@media (max-width: 768px) {
+  .contacts-manager .contacts-manager-head { gap: 6px !important; }
+  .contacts-manager .contacts-manager-head > h2 { flex: 1 1 100%; }
+  .contacts-manager .contacts-manager-actions {
+    flex: 1 1 100%;
+    margin-left: 0 !important;
+  }
+  .contacts-manager .contacts-manager-actions .admin-btn-sm {
+    flex: 1 1 calc(50% - 3px);
+    min-width: 0;
+    white-space: nowrap;
+  }
+}
