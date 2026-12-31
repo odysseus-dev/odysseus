@@ -381,6 +381,13 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
         root.style.removeProperty('--keyboard-viewport-height');
         root.style.removeProperty('--keyboard-viewport-top');
       }
+      // Track Safari's dynamic toolbar too. Without this the full-height shell
+      // keeps its pre-toolbar-collapse height until the user scrolls, leaving
+      // the splash/composer mispositioned on first load.
+      const standalone = window.matchMedia?.('(display-mode: standalone)')?.matches;
+      if (!standalone && vv.height) {
+        root.style.setProperty('--app-height', vv.height + 'px');
+      }
     };
     // iOS fires visualViewport resize only once, mid-animation, and no focusin when
     // the tapped field already had focus (e.g. the composer after a new chat)
@@ -393,6 +400,8 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
     window.visualViewport.addEventListener('scroll', _syncKeyboardViewport);
     document.addEventListener('focusin', _syncThroughKeyboardAnimation);
     document.addEventListener('focusout', _syncThroughKeyboardAnimation);
+    window.addEventListener('pageshow', _syncThroughKeyboardAnimation);
+    window.addEventListener('orientationchange', _syncThroughKeyboardAnimation);
 
     let _lastVVHeight = window.visualViewport.height;
     window.visualViewport.addEventListener('resize', function() {

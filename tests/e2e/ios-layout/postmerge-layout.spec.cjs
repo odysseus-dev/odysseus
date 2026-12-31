@@ -312,3 +312,83 @@ test('restored floating windows clamp away from a left safe area', async ({ page
   expect(value.width).toBe(480);
   expect(value.left).toBeGreaterThanOrEqual(value.paddingLeft);
 });
+
+/**
+ * Replace window.visualViewport with one the test can resize. Playwright cannot
+ * show Safari's toolbar or an on-screen keyboard, so both are reported as a
+ * visible area shorter than the layout viewport.
+ */
+async function fakeVisualViewport(page, { hiddenHeight, standalone = false }) {
+  await page.addInitScript(({ initialHidden, isStandalone }) => {
+    let hidden = initialHidden;
+    const viewport = new EventTarget();
+    Object.defineProperties(viewport, {
+      height: { get: () => window.innerHeight - hidden },
+      width: { get: () => window.innerWidth },
+      offsetTop: { value: 0 },
+      offsetLeft: { value: 0 },
+      scale: { value: 1 },
+    });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    window.__setHiddenHeight = (next) => { hidden = next; };
+    if (isStandalone) {
+      const realMatchMedia = window.matchMedia.bind(window);
+      window.matchMedia = (query) => {
+        const result = realMatchMedia(query);
+        if (query !== '(display-mode: standalone)') return result;
+        Object.defineProperty(result, 'matches', { value: true });
+        return result;
+      };
+    }
+  }, { initialHidden: hiddenHeight, isStandalone: standalone });
+}
+
+const bodyHeight = page => page.evaluate(() => document.body.getBoundingClientRect().height);
+
+test('shell height matches the visible screen on load, rotation and page restore', async ({ page }, testInfo) => {
+  test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+  await fakeVisualViewport(page, { hiddenHeight: 80 });
+  await openApp(page);
+  const full = await page.evaluate(() => window.innerHeight);
+  await expect.poll(() => bodyHeight(page), 'first load, before any scroll').toBe(full - 80);
+
+  for (const [eventName, hidden] of [['orientationchange', 50], ['pageshow', 20]]) {
+    await page.evaluate(([name, next]) => {
+      window.__setHiddenHeight(next);
+      window.dispatchEvent(new Event(name));
+    }, [eventName, hidden]);
+    await expect.poll(() => bodyHeight(page), eventName).toBe(full - hidden);
+  }
+});
+
+test('shell height follows the keyboard opening and closing', async ({ page }, testInfo) => {
+  test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+  await fakeVisualViewport(page, { hiddenHeight: 0 });
+  await openApp(page);
+  const full = await page.evaluate(() => window.innerHeight);
+  const setKeyboard = height => page.evaluate((next) => {
+    window.__setHiddenHeight(next);
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  }, height);
+
+  await setKeyboard(300);
+  await expect(page.locator('html')).toHaveClass(/keyboard-open/);
+  await expect.poll(() => bodyHeight(page), 'keyboard open').toBe(full - 300);
+  const composer = await page.locator('.chat-input-bar').boundingBox();
+  expect(composer.y + composer.height, 'composer stays above the keyboard').toBeLessThanOrEqual(full - 300);
+
+  await setKeyboard(0);
+  await expect(page.locator('html')).not.toHaveClass(/keyboard-open/);
+  await expect.poll(() => bodyHeight(page), 'keyboard closed').toBe(full);
+});
+
+test('installed app keeps the stylesheet shell height', async ({ page }, testInfo) => {
+  test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+  await fakeVisualViewport(page, { hiddenHeight: 80, standalone: true });
+  await openApp(page);
+  // init.js has run once it reports the composer clearance.
+  await expect.poll(() => page.evaluate(() =>
+    document.documentElement.style.getPropertyValue('--composer-clearance'))).not.toBe('');
+  expect(await page.evaluate(() =>
+    document.documentElement.style.getPropertyValue('--app-height'))).toBe('');
+});
