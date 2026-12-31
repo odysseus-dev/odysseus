@@ -17,7 +17,7 @@ from src.auth_helpers import owner_filter
 from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
 from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
-from src.interactive_gate import wait_for_interactive_quiet
+from src.interactive_gate import foreground_gate_bypassed, wait_for_interactive_quiet
 
 logger = logging.getLogger(__name__)
 
@@ -1974,7 +1974,8 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
             ],
             "started": _time.time(), "cancel": False,
         }
-        await _run_audit_all_job(key, sm, names, url, model, headers, teacher, owner, workload="background")
+        audit_workload = "manual" if foreground_gate_bypassed() else "background"
+        await _run_audit_all_job(key, sm, names, url, model, headers, teacher, owner, workload=audit_workload)
         job = _skill_audit_jobs.get(key, {})
         if job.get("unavailable"):
             raise TaskDeferred("Skill audit model unavailable; retrying later", delay_seconds=20 * 60)

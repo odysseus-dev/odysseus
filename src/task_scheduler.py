@@ -827,12 +827,16 @@ class TaskScheduler:
         logger.info("Task scheduler stopped")
         return len(pending)
 
-    def _dispatch(self, task_id: str, *, chained=False, force=False) -> bool:
+    def _dispatch(self, task_id: str, *, chained=False, force=False, manual=False) -> bool:
         """Retain each execution from dispatch through cancellation cleanup."""
         if getattr(self, '_stopping', False):
             return False
         coroutine = (self._run_chained(task_id) if chained else self._execute_task(
-            task_id, bypass_model_slot=force, release_executing=not force))
+            task_id,
+            bypass_model_slot=force,
+            release_executing=not force,
+            gate_foreground=not (force or manual),
+        ))
         task = asyncio.create_task(coroutine)
         if not hasattr(self, '_owned_tasks'):
             self._owned_tasks = set()
@@ -972,7 +976,16 @@ class TaskScheduler:
         finally:
             db.close()
 
-    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True):
+    async def _execute_task(
+        self,
+        task_id: str,
+        *,
+        bypass_model_slot: bool = False,
+        release_executing: bool = True,
+        gate_foreground: bool | None = None,
+    ):
+        if gate_foreground is None:
+            gate_foreground = not bypass_model_slot
         if getattr(self, '_stopping', False):
             if release_executing:
                 self._executing.discard(task_id)
@@ -1008,7 +1021,7 @@ class TaskScheduler:
                     task_id,
                     run_id,
                     release_executing=release_executing,
-                    gate_foreground=not bypass_model_slot,
+                    gate_foreground=gate_foreground,
                 )
                 return
 
@@ -1017,7 +1030,7 @@ class TaskScheduler:
                     task_id,
                     run_id,
                     release_executing=release_executing,
-                    gate_foreground=True,
+                    gate_foreground=gate_foreground,
                 )
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
@@ -1163,6 +1176,9 @@ class TaskScheduler:
             self._last_run_model = None
             if gate_foreground:
                 self._interruptible[asyncio.current_task()] = task.owner
+            else:
+                from src.interactive_gate import bypass_foreground_gate
+                admission.enter_context(bypass_foreground_gate())
             try:
                 admission.enter_context(admitted_account_operation(task.owner))
                 if not authority.owner_is_current():
@@ -2260,12 +2276,14 @@ class TaskScheduler:
         # Honor per-task max_steps (defense against runaway agent loops).
         # Falls back to 20 if not set — the historical default.
         _task_max_rounds = task.max_steps if task.max_steps and task.max_steps > 0 else 20
-        # Tasks are background workloads: use the shared task fallback chain
-        # behind the primary endpoint so a downed primary won't silently yield
-        # `(no output)`.
+        from src.interactive_gate import foreground_gate_bypassed, wait_for_interactive_quiet
+        bypass_gate = foreground_gate_bypassed()
+        # Tasks are background workloads unless explicitly started by the user:
+        # use the shared task fallback chain behind the primary endpoint so a
+        # downed primary won't silently yield `(no output)`.
         try:
-            from src.interactive_gate import wait_for_interactive_quiet
-            await wait_for_interactive_quiet(f"agent task {task.name}")
+            if not bypass_gate:
+                await wait_for_interactive_quiet(f"agent task {task.name}")
             from src.task_endpoint import resolve_task_candidates
             candidates = resolve_task_candidates(
                 fallback_url=endpoint_url,
@@ -2314,7 +2332,7 @@ class TaskScheduler:
                 fallbacks=_task_fallbacks,
                 fallback_statuses=FOREGROUND_AVAILABILITY_STATUSES,
                 fallback_on_empty=False,
-                workload="background",
+                workload="manual" if bypass_gate else "background",
                 request_authority=request_authority,
         )) as agent_stream:
             async for event_str in agent_stream:
@@ -2623,17 +2641,22 @@ class TaskScheduler:
             logger.error(f"Task {task.id} MCP delivery failed: {e}")
             raise
 
-    async def run_task_now(self, task_id: str, *, force: bool = False):
-        """Manually trigger a task execution."""
+    async def run_task_now(self, task_id: str, *, force: bool = False, manual: bool = False):
+        """Trigger a task execution immediately.
+
+        Pass ``manual=True`` for explicit user-initiated runs (Run now / Run anyway)
+        so they bypass foreground idle gating and are not interrupted by browser
+        activity or opening a chat.
+        """
         if getattr(self, '_stopping', False):
             return False
         if force:
-            return self._dispatch(task_id, force=True)
+            return self._dispatch(task_id, force=True, manual=manual)
         async with self._executing_guard():
             if task_id in self._executing:
                 return False
             self._executing.add(task_id)
-        return self._dispatch(task_id)
+        return self._dispatch(task_id, manual=manual)
 
     async def stop_task(self, task_id: str) -> bool:
         """Request cancellation of a running/queued task and mark its run aborted."""

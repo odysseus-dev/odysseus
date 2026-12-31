@@ -7,7 +7,7 @@ from src.endpoint_resolver import (
 )
 from src.llm_core import llm_call_async_with_fallback
 from src.model_policy import allowed_models_for_owner, is_model_allowed
-from src.interactive_gate import wait_for_interactive_quiet
+from src.interactive_gate import foreground_gate_bypassed, wait_for_interactive_quiet
 
 
 def resolve_task_endpoint(fallback_url=None, fallback_model=None, fallback_headers=None, owner=None):
@@ -105,8 +105,11 @@ async def task_llm_call_async(
     )
     if not candidates:
         raise RuntimeError("No LLM endpoint available for background task")
-    await wait_for_interactive_quiet("background task LLM")
-    kwargs.setdefault("workload", "background")
+    if foreground_gate_bypassed():
+        kwargs.setdefault("workload", "manual")
+    else:
+        await wait_for_interactive_quiet("background task LLM")
+        kwargs.setdefault("workload", "background")
     if kwargs.get("reasoning_effort") is None:
         kwargs.pop("reasoning_effort", None)
         from src.utility_effort import candidate_effort_factory

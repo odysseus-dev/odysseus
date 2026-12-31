@@ -8,7 +8,8 @@ user opening Odysseus, Cookbook, email, documents, notes, or other panels.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+import contextvars
 import os
 import time
 
@@ -18,6 +19,24 @@ _LAST_ACTIVITY = 0.0
 _LAST_BROWSER_ACTIVITY = 0.0
 _COND: asyncio.Condition | None = None
 _COND_LOOP: asyncio.AbstractEventLoop | None = None
+_FOREGROUND_GATE_BYPASS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "interactive_gate_bypass", default=False,
+)
+
+
+def foreground_gate_bypassed() -> bool:
+    """Return True inside a task that explicitly bypassed foreground idle gating."""
+    return _FOREGROUND_GATE_BYPASS.get()
+
+
+@contextmanager
+def bypass_foreground_gate():
+    """Bypass foreground idle waits strictly for the current task context."""
+    token = _FOREGROUND_GATE_BYPASS.set(True)
+    try:
+        yield
+    finally:
+        _FOREGROUND_GATE_BYPASS.reset(token)
 
 
 def _enabled() -> bool:
@@ -178,7 +197,7 @@ async def wait_for_interactive_quiet(label: str = "") -> bool:
     Returns True if the caller had to wait at all. The label is intentionally
     only for future logging/debugging so callers can keep their code simple.
     """
-    if not _enabled():
+    if not _enabled() or _FOREGROUND_GATE_BYPASS.get():
         return False
 
     quiet = _quiet_seconds()
