@@ -97,7 +97,7 @@ async def run_test_job(
             exact_approval=exact_approval,
             request_authority=(request_authority or (
                 exact_approval.pending.request_authority if exact_approval is not None else None
-            ) or RequestAuthority.empty(owner=owner).continuation(owner=owner)),
+            ) or RequestAuthority.admitted_empty(owner=owner).continuation(owner=owner)),
         )) as stream:
             async for chunk in stream:
                 if job.get("status") == "cancelled" or asyncio.current_task().cancelling():
@@ -286,7 +286,7 @@ async def run_audit_arm(messages: list[dict], url, model, headers, owner,
             max_tool_calls=0, context_length=0,
             owner=owner, workload=workload, suppress_skills=True,
             request_authority=(active_request_authority()
-                               or RequestAuthority.empty(owner=owner).continuation(owner=owner)),
+                               or RequestAuthority.admitted_empty(owner=owner).continuation(owner=owner)),
         )) as stream:
             async for chunk in stream:
                 for d in reader.feed(chunk):

@@ -540,3 +540,40 @@ def test_message_caches_follow_rename_and_are_purged_on_deletion(env):
     resp = client.request("DELETE", "/api/auth/users", json={"username": "bob"})
     assert resp.status_code == 200, resp.text
     assert owners() == [[], []]
+
+
+@pytest.mark.parametrize("run", ["test", "audit"])
+async def test_a_skill_run_without_a_parent_reaches_the_model(tmp_path, monkeypatch, run):
+    """The scheduled test and the audit have no request that brings an authority."""
+    from types import SimpleNamespace
+
+    from services.skills import agent_runner
+    from src.agent_runtime import canonical_adapter
+
+    manager = install_account_lifecycle(tmp_path, monkeypatch).manager
+    seen = []
+
+    class Reached(BaseException):
+        """Ends the run where the model would start."""
+
+    def turn(**kwargs):
+        seen.append(kwargs["request_authority"])
+        raise Reached
+
+    monkeypatch.setattr(canonical_adapter, "stream_application_turn", turn)
+    messages = [{"role": "user", "content": "Try the skill"}]
+    model = ("http://127.0.0.1:9/v1", "m", {}, "alice")
+    with pytest.raises(Reached):
+        if run == "audit":
+            await agent_runner.run_audit_arm(messages, *model)
+        else:
+            deps = SimpleNamespace(test_jobs={"job": {"status": "running", "log": []}})
+            await agent_runner.run_test_job(
+                "job", "skill", "# Skill", "Try the skill", *model, messages=messages, deps=deps)
+
+    (authority,) = seen
+    assert authority.owner_is_current()
+    assert authority.grants == ()
+    assert authority.inherited
+    assert manager.delete_user("alice", "admin")
+    assert not authority.owner_is_current()
