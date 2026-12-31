@@ -37,27 +37,22 @@ _NEGATION = frozenset(
     "não nunca já jamais ya nunca pas plus jamais nicht kein keine nie mehr non più".split()
 )
 # "No" negates in English, Spanish and Italian. In Portuguese it means "in the",
-# and these words show that a statement is Portuguese. Words that also occur in
-# other languages (such as "o", "os", "na", "nas" and "está") stay out of this
-# set; acronyms ("NUMA", "OS"), capitalised words after the first word, and a
-# capitalised first word before another capitalised word ("São Paulo", "Num Lock")
-# are ignored as names unless the first word is in _PORTUGUESE_START.
+# and these words show that a statement is Portuguese. "São", "num" and "numa" are
+# left out because names start with them ("São Paulo", "Num Lock"), and "está"
+# because it is Spanish too.
 _PORTUGUESE = frozenset(
-    "um uma em com ao num numa são tem sou uns umas aos não é estão tenho têm estou gosto gosta prefiro também "
+    "um uma uns umas em na nas com ao aos não é tem têm tenho sou estou estão gosto gosta prefiro também "
     "seu sua seus suas meu minha meus minhas "
     "utilizador utilizadora usuário usuária "
     "moro mora trabalho trabalha estudo estuda nasci nasceu".split()
 )
-# These count as the first word even before a capitalised word ("O João", "Estudo Direito");
-# "o" and "os" count only as the first word so Spanish "carne o pescado" keeps working.
-_PORTUGUESE_START = frozenset(
-    "o os tenho têm estou estão gosto gosta prefiro trabalho trabalha estudo estuda nasci nasceu "
-    "utilizador utilizadora usuário usuária".split()
-)
+# "O" is also "or" in Spanish and Italian, and "os" is part of "Mac OS". They count
+# only before the "no": "O João vive no Porto", but "No come carne o pescado".
+_PORTUGUESE_BEFORE_NO = frozenset(("o", "os"))
 _OTHER_NO_LANG = frozenset(
-    "the user users user's has have had is are was were an and in on at of to for with from "
-    "el la los las un una y en con su sus tiene tienen usuario usuaria "
-    "il lo gli del della utente".split()
+    "the has have had is are was were an and in on at of to for with from "
+    "el la los las un una y en con su sus tiene tienen "
+    "il lo gli del della".split()
 )
 
 _CHANGE = re.compile(
@@ -123,26 +118,26 @@ def shared_words(first: object, second: object) -> int:
     return len(left) - len(_only_in(left, content_words(second)))
 
 
-def _language_of_first_word(plain: list[str]) -> set[str]:
-    """The first word, unless it starts a name ("São Paulo", "Num Lock") or is an acronym ("NUMA", "OS")."""
-    if not plain or len(plain[0]) > 1 and plain[0].isupper():
-        return set()
-    first = set(words(plain[0]))
-    if first & _PORTUGUESE_START or plain[0][0].islower() or len(plain) == 1 or not plain[1][0].isupper():
-        return first
-    return set()
+def _language_words(text: object) -> list[str]:
+    """The words that can show the language. Acronyms and capitals inside a sentence are names."""
+    shown = []
+    for sentence in re.split(r"[.!?]\s+", unicodedata.normalize("NFKC", str(text or ""))):
+        shown += [word for at, word in enumerate(_WORD.findall(sentence))
+                  if word[0].islower() or at == 0 and not (len(word) > 1 and word.isupper())]
+    return words(" ".join(shown))
+
+
+def _is_portuguese(text: object) -> bool:
+    shown = _language_words(text)
+    before_no = shown[:shown.index("no")] if "no" in shown else shown
+    portuguese = _PORTUGUESE.intersection(shown) | _PORTUGUESE_BEFORE_NO.intersection(before_no)
+    return len(portuguese) > len(_OTHER_NO_LANG.intersection(shown))
 
 
 def _negations(text: object) -> set[str]:
     """The words that turn a statement into its opposite. ``content_words`` leaves "no" out."""
-    found = set(words(text))
-    # A capital inside the sentence marks a name ("Seu Jorge", "El Corte Inglés"), not the language.
-    plain = _WORD.findall(unicodedata.normalize("NFKC", str(text or "")))
-    context = set(words(" ".join(word for word in plain[1:] if word[0].islower())))
-    first = _language_of_first_word(plain)
-    context |= first
-    is_portuguese = len(context & _PORTUGUESE | first & _PORTUGUESE_START) > len(context & _OTHER_NO_LANG)
-    return found & (_NEGATION - {"no"} if is_portuguese else _NEGATION)
+    found = _NEGATION.intersection(words(text))
+    return found - {"no"} if "no" in found and _is_portuguese(text) else found
 
 
 def same_fact(first: str, second: str) -> bool:
