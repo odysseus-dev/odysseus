@@ -370,7 +370,11 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
     // the page to reveal the field, leaving it shifted after the keyboard closes.
     const _syncKeyboardViewport = function() {
       const vv = window.visualViewport;
-      if (vv.scale > 1.01) return;
+      if (vv.scale > 1.01) {
+        // A zoomed viewport says nothing about the shell; leave it to the stylesheet
+        root.style.removeProperty('--app-height');
+        return;
+      }
       const keyboardOpen = window.innerHeight - vv.height > 120;
       root.classList.toggle('keyboard-open', keyboardOpen);
       // offsetTop: how far iOS has panned the visible area down the page to show the caret
@@ -380,6 +384,17 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
       } else {
         root.style.removeProperty('--keyboard-viewport-height');
         root.style.removeProperty('--keyboard-viewport-top');
+      }
+      // Track Safari's dynamic toolbar too. Without this the full-height shell
+      // keeps its pre-toolbar-collapse height until the user scrolls, leaving
+      // the splash/composer mispositioned on first load.
+      // Not while the keyboard is open: bottom sheets keep their dvh height, so a
+      // shorter overlay would push their top off the screen.
+      const standalone = window.matchMedia?.('(display-mode: standalone)')?.matches;
+      if (keyboardOpen) {
+        root.style.removeProperty('--app-height');
+      } else if (!standalone && vv.height) {
+        root.style.setProperty('--app-height', vv.height + 'px');
       }
     };
     // iOS fires visualViewport resize only once, mid-animation, and no focusin when
@@ -393,6 +408,8 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
     window.visualViewport.addEventListener('scroll', _syncKeyboardViewport);
     document.addEventListener('focusin', _syncThroughKeyboardAnimation);
     document.addEventListener('focusout', _syncThroughKeyboardAnimation);
+    window.addEventListener('pageshow', _syncThroughKeyboardAnimation);
+    window.addEventListener('orientationchange', _syncThroughKeyboardAnimation);
 
     let _lastVVHeight = window.visualViewport.height;
     window.visualViewport.addEventListener('resize', function() {

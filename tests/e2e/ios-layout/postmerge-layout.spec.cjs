@@ -312,3 +312,127 @@ test('restored floating windows clamp away from a left safe area', async ({ page
   expect(value.width).toBe(480);
   expect(value.left).toBeGreaterThanOrEqual(value.paddingLeft);
 });
+
+/**
+ * Replace window.visualViewport with one the test can resize. Playwright cannot
+ * show Safari's toolbar or an on-screen keyboard, so both are reported as a
+ * visible area shorter than the layout viewport.
+ */
+async function fakeVisualViewport(page, { hiddenHeight, standalone = false }) {
+  await page.addInitScript(({ initialHidden, isStandalone }) => {
+    let hidden = initialHidden;
+    let scale = 1;
+    const viewport = new EventTarget();
+    Object.defineProperties(viewport, {
+      height: { get: () => window.innerHeight / scale - hidden },
+      width: { get: () => window.innerWidth / scale },
+      offsetTop: { value: 0 },
+      offsetLeft: { value: 0 },
+      scale: { get: () => scale },
+    });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    window.__setHiddenHeight = (next) => { hidden = next; };
+    window.__setPinchZoom = (next) => { scale = next; };
+    if (isStandalone) {
+      const realMatchMedia = window.matchMedia.bind(window);
+      window.matchMedia = (query) => {
+        const result = realMatchMedia(query);
+        if (query !== '(display-mode: standalone)') return result;
+        Object.defineProperty(result, 'matches', { value: true });
+        return result;
+      };
+    }
+  }, { initialHidden: hiddenHeight, isStandalone: standalone });
+}
+
+const setKeyboard = (page, height) => page.evaluate((next) => {
+  window.__setHiddenHeight(next);
+  window.visualViewport.dispatchEvent(new Event('resize'));
+}, height);
+
+const bodyHeight = page => page.evaluate(() => document.body.getBoundingClientRect().height);
+
+test('shell height matches the visible screen on load, rotation and page restore', async ({ page }, testInfo) => {
+  test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+  await fakeVisualViewport(page, { hiddenHeight: 80 });
+  await openApp(page);
+  const full = await page.evaluate(() => window.innerHeight);
+  await expect.poll(() => bodyHeight(page), 'first load, before any scroll').toBe(full - 80);
+
+  for (const [eventName, hidden] of [['orientationchange', 50], ['pageshow', 20]]) {
+    await page.evaluate(([name, next]) => {
+      window.__setHiddenHeight(next);
+      window.dispatchEvent(new Event(name));
+    }, [eventName, hidden]);
+    await expect.poll(() => bodyHeight(page), eventName).toBe(full - hidden);
+  }
+});
+
+test('shell height follows the keyboard opening and closing', async ({ page }, testInfo) => {
+  test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+  await fakeVisualViewport(page, { hiddenHeight: 0 });
+  await openApp(page);
+  const full = await page.evaluate(() => window.innerHeight);
+
+  await setKeyboard(page, 300);
+  await expect(page.locator('html')).toHaveClass(/keyboard-open/);
+  await expect.poll(() => bodyHeight(page), 'keyboard open').toBe(full - 300);
+  const composer = await page.locator('.chat-input-bar').boundingBox();
+  expect(composer.y + composer.height, 'composer stays above the keyboard').toBeLessThanOrEqual(full - 300);
+
+  await setKeyboard(page, 0);
+  await expect(page.locator('html')).not.toHaveClass(/keyboard-open/);
+  await expect.poll(() => bodyHeight(page), 'keyboard closed').toBe(full);
+});
+
+test('installed app keeps the stylesheet shell height', async ({ page }, testInfo) => {
+  test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+  await fakeVisualViewport(page, { hiddenHeight: 80, standalone: true });
+  await openApp(page);
+  // init.js has run once it reports the composer clearance.
+  await expect.poll(() => page.evaluate(() =>
+    document.documentElement.style.getPropertyValue('--composer-clearance'))).not.toBe('');
+  expect(await page.evaluate(() =>
+    document.documentElement.style.getPropertyValue('--app-height'))).toBe('');
+});
+
+for (const [panel, button, field] of [
+  ['Library', '#tool-library-btn', '#doclib-search'],
+  ['Cookbook', '#tool-cookbook-btn', '#cookbook-dl-repo'],
+  ['Tasks', '#tool-tasks-btn', '#tasks-search'],
+  ['Compare', '#tool-compare-btn', '#compare-model-overlay input[type="number"]'],
+]) {
+  test(`${panel} keeps its field on screen when the keyboard opens`, async ({ page }, testInfo) => {
+    test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+    await fakeVisualViewport(page, { hiddenHeight: 0 });
+    await openApp(page);
+    await page.waitForLoadState('load');
+    await expect(page.locator('#app-loader')).toHaveCount(0);
+    // The sheet is under test, not the sidebar, which can close itself during a slow startup
+    await page.locator(button).dispatchEvent('click');
+    const input = page.locator(field).first();
+    await input.click(); // waits for the sheet to stop moving
+    const before = await input.boundingBox();
+
+    await setKeyboard(page, 300);
+    await expect(page.locator('html')).toHaveClass(/keyboard-open/);
+    const after = await input.boundingBox();
+    const visible = await page.evaluate(() => window.visualViewport.height);
+    expect(after.y, 'field is not pushed off the top').toBeGreaterThanOrEqual(0);
+    expect(after.y + after.height, 'field is not behind the keyboard').toBeLessThanOrEqual(visible);
+    expect(after.y, 'field does not move').toBeCloseTo(before.y, 0);
+  });
+}
+
+test('rotating while zoomed in does not keep the old shell height', async ({ page }, testInfo) => {
+  test.skip(!isMobileViewport(testInfo), 'Only mobile viewports <=768px');
+  await fakeVisualViewport(page, { hiddenHeight: 0 });
+  await openApp(page);
+  const { width, height } = page.viewportSize();
+  await expect.poll(() => bodyHeight(page)).toBe(height);
+
+  await page.evaluate(() => window.__setPinchZoom(2));
+  await page.setViewportSize({ width: height, height: width });
+  await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
+  await expect.poll(() => bodyHeight(page)).toBeCloseTo(width, 0);
+});
