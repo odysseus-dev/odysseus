@@ -731,7 +731,7 @@ def test_search_engine_urls_redirect_to_configured_searxng(monkeypatch):
     ) == "https://www.google.com/maps/place/x"
 
 
-def test_search_action_routes_to_searxng_and_is_policy_allowed(monkeypatch):
+def test_search_action_routes_to_searxng_and_legacy_actions_are_refused(monkeypatch):
     from src.agent_runtime.resources import ResourceIdentityError
     from src.agent_tools.web_tools_prewave3 import searxng_search_url
     from src.browser_identity import SESSION_ACTIONS, parse_operation
