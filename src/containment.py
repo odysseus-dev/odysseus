@@ -84,6 +84,7 @@ from src.constants import (
     MAX_OUTPUT_CHARS,
     WORKSPACE_MOUNT,
 )
+from src.owner_identity import auth_disabled
 from src.tool_utils import left_out_note
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,7 @@ def _effective_mode() -> str:
 
 
 #: What a refused call tells the model, so the user learns how to change it.
+NO_LOGIN_HELP = "Only a signed-in administrator can use Full Access or run commands without a sandbox."
 COMMANDS_OFF_HELP = (
     'Bash and Python are turned off on this computer, so nothing was run. Do not guess the output. '
     'Tell the user to turn on "Run commands without a sandbox" here, and include this link exactly: '
@@ -948,9 +950,13 @@ def unavailable_tool_result(exc: ContainmentUnavailable, *, tool: str) -> dict[s
     contained run that failed.
     """
     listed = ", ".join(sorted(exc.missing))
-    hint = (
-        ". How to fix it: install bubblewrap (for example `sudo apt install bubblewrap`) and restart "
-        "Odysseus, or use the Docker install" if _platform_has_sandbox() else ". " + COMMANDS_OFF_HELP)
+    if _platform_has_sandbox():
+        hint = (
+            ". How to fix it: install bubblewrap (for example `sudo apt install bubblewrap`) and restart "
+            "Odysseus, or use the Docker install"
+        )
+    else:
+        hint = ". " + (NO_LOGIN_HELP if auth_disabled() else COMMANDS_OFF_HELP)
     return {
         "error": f"{tool}: containment unavailable ({listed}); command not executed{hint}",
         "exit_code": 1,

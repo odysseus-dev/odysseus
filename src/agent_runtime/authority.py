@@ -457,7 +457,6 @@ class RequestAuthority:
             request_id=self.request_id,
             owner=self.owner,
             session_id=self.session_id,
-            workspace=self.workspace,
             grants=grants,
             backend_resources=backends,
             denied=base.denied | self.denied,
@@ -832,7 +831,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                              autonomy_enables_execution=False, canonical_catalog=False,
                              observations=frozenset(),
                              allow_manager_proposals=False,
-                             allow_full_access=False,
+                             allow_full_access=False, full_access_default_workspace=False,
                              live_owner_chat=False):
     """Deterministic server policy over semantic facts, never schema inventory.
 
@@ -1031,12 +1030,14 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         except Exception:
             live_chat = False
     effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
+    # Seal the narrower grants and filesystem roots before the chat's
+    # automatic workspace can become part of a background job.
     narrowed = (
         create_request_authority(
             request_text,
             owner=owner,
             session_id=session_id,
-            workspace=workspace,
+            workspace=None if full_access_default_workspace else workspace,
             history=history,
             policy=effective_policy,
             active_document=active_document,

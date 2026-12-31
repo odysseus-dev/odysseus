@@ -3749,6 +3749,7 @@ def setup_chat_routes(
         # it off. With Full Access off, API tokens, internal tool loopback, or
         # native/TUI callers, a turn only binds a workspace when chosen.
         from src.tool_security import trusted_full_access as _trusted_full_access_ws
+        _full_access_default_workspace = False
         if (
             not workspace
             and not workspace_rejected
@@ -3760,6 +3761,7 @@ def setup_chat_routes(
             and _trusted_full_access_ws(effective_user(request))
         ):
             workspace = _default_request_workspace(request)
+            _full_access_default_workspace = bool(workspace)
 
         # ------------------------------------------------------------------ #
         # Privilege gates that must fire BEFORE any LLM work / token spend.
@@ -4373,6 +4375,7 @@ def setup_chat_routes(
             from src.tool_security import owner_is_admin_or_single_user
             _request_authority = request_authority_for_http(
                 request, message, owner=_user, session_id=session, workspace=workspace,
+                full_access_default_workspace=_full_access_default_workspace,
                 project_id=_session_project_id,
                 execution_allowed=(chat_mode == 'agent' and not plan_mode
                                    and owner_is_admin_or_single_user(_user)),
