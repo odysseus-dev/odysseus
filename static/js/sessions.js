@@ -2441,7 +2441,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
         }
       }).catch(() => {});
     } else if (!isOC) {
-      _purgeInlineComparesForSession(id);
+      notifySessionDeleted(id);
     }
 
     // Fade in and re-enable message animations
@@ -2831,33 +2831,65 @@ async function _confirmSessionDeletion(ids, message = 'Delete this chat?') {
   return true;
 }
 
-function _purgeInlineComparesForSession(id) {
+export function notifySessionDeleted(id) {
   if (!id) return;
   const sid = String(id);
   try {
     const raw = localStorage.getItem('odysseus-inline-compares-v1');
     if (raw) {
-      const all = JSON.parse(raw) || {};
-      let changed = false;
-      for (const [key, entry] of Object.entries(all)) {
-        if ((entry && String(entry.sessionId) === sid) || key.startsWith(`${sid}::`)) {
-          delete all[key];
-          changed = true;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        let changed = false;
+        for (const [key, entry] of Object.entries(parsed)) {
+          if ((entry && String(entry.sessionId) === sid) || key.startsWith(`${sid}::`)) {
+            delete parsed[key];
+            changed = true;
+          }
         }
-      }
-      if (changed) {
-        if (Object.keys(all).length === 0) localStorage.removeItem('odysseus-inline-compares-v1');
-        else localStorage.setItem('odysseus-inline-compares-v1', JSON.stringify(all));
+        if (changed) {
+          if (Object.keys(parsed).length === 0) localStorage.removeItem('odysseus-inline-compares-v1');
+          else localStorage.setItem('odysseus-inline-compares-v1', JSON.stringify(parsed));
+        }
       }
     }
   } catch (_) {}
-  if (typeof document !== 'undefined' && document.querySelector('.inline-compare-reply')) {
-    import('./inlineCompare.js').then(m => m.clearInlineComparesForSession?.(sid)).catch(() => {});
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('odysseus:session-deleted', { detail: { sessionId: sid } }));
+  }
+}
+
+export function notifyMessagesDeleted(sessionId, msgIds) {
+  if (!sessionId || !Array.isArray(msgIds) || !msgIds.length) return;
+  const sid = String(sessionId);
+  const ids = msgIds.filter(Boolean).map(String);
+  if (!ids.length) return;
+  try {
+    const raw = localStorage.getItem('odysseus-inline-compares-v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        let changed = false;
+        for (const mid of ids) {
+          const key = `${sid}::${mid}`;
+          if (key in parsed) {
+            delete parsed[key];
+            changed = true;
+          }
+        }
+        if (changed) {
+          if (Object.keys(parsed).length === 0) localStorage.removeItem('odysseus-inline-compares-v1');
+          else localStorage.setItem('odysseus-inline-compares-v1', JSON.stringify(parsed));
+        }
+      }
+    }
+  } catch (_) {}
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('odysseus:messages-deleted', { detail: { sessionId: sid, msgIds: ids } }));
   }
 }
 
 function _sessionDeletionUrl(id) {
-  _purgeInlineComparesForSession(id);
+  notifySessionDeleted(id);
   const deleteImages = _sessionImageDeletionChoices.get(String(id)) === true;
   _sessionImageDeletionChoices.delete(String(id));
   return `${API_BASE}/api/session/${encodeURIComponent(id)}?delete_images=${deleteImages}`;
@@ -3805,7 +3837,9 @@ const sessionModule = {
   setSessionHasDocs,
   getSortMode,
   setSortMode,
-  deleteCurrentSessionFromTopMenu
+  deleteCurrentSessionFromTopMenu,
+  notifySessionDeleted,
+  notifyMessagesDeleted
 };
 
 export { updateModelPicker };

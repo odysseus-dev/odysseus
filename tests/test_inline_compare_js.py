@@ -230,6 +230,7 @@ def _run_inline_compare_node(body_js: str) -> dict:
         const stateLog = {
           sanitizedCalls: [],
           stripCalls: [],
+          copied: [],
           toasts: [],
           errors: [],
           spinnersDestroyed: 0,
@@ -239,12 +240,16 @@ def _run_inline_compare_node(body_js: str) -> dict:
           sessionModule: { getCurrentSessionId: () => globalThis.__CURRENT_SESSION_ID__ || 'sess-1' },
           uiModule: {
             esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-            copyToClipboard: () => {},
+            copyToClipboard: (t) => stateLog.copied.push(t),
             showToast: (m) => stateLog.toasts.push(m),
             showError: (m) => stateLog.errors.push(m),
           },
           markdownModule: {
             squashOutsideCode: (s) => String(s ?? '').replace(/\n{3,}/g, '\n\n'),
+            extractThinkingBlocks: (s) => {
+              const cleaned = String(s ?? '').replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
+              return { thinkingBlocks: [], content: cleaned, thinkingTime: null };
+            },
             replaceWithProcessedMarkdown: (el, raw) => {
               stateLog.sanitizedCalls.push(raw);
               el.dataset.sanitized = 'true';
@@ -386,13 +391,8 @@ def test_pure_helpers_chat_models_provider_matching_and_sse(node_available):
     ]
     assert out["exactId"] == "deepseek-r1"
     assert out["looseId"] == "anthropic/claude-3.7-sonnet"
-    assert out["fallback"] == {
-        "id": "custom-v2",
-        "name": "custom-v2",
-        "url": "http://other/v1/chat/completions",
-        "endpointId": "ep-2",
-        "endpointName": "Secondary",
-    }
+    # Must NOT synthesize unlisted models from requested_endpoint_id (Finding 4)
+    assert out["fallback"] is None
     assert out["missing"] is None
     assert out["providers"] == [
         "openai", "anthropic", "google", "deepseek", "xai",
@@ -725,22 +725,330 @@ def test_compare_message_cleans_up_temp_session_when_seed_fails_and_handles_miss
         """
     )
     assert out["deletedSessions"] == ["tmp-seed-1", "tmp-seed-2"]
-    assert out["seedErr"] == "Could not copy the conversation context"
+    assert out["seedErr"] == "Could not copy the conversation context (HTTP 500)"
     assert out["stillStreamingAfterErr"] is False
     assert out["spinnersDestroyed"] >= 2
     assert out["fallbackStoredText"] == "Fallback compare ok"
     assert out["fallbackOriginalName"] == "removed-model"
 
 
+def test_second_compare_preserves_first_completed_bubble_and_storage(node_available):
+    """Finding 1: comparing a second message must not delete an earlier completed comparison."""
+    out = _run_inline_compare_node(
+        """
+        localStorage.setItem('odysseus-auth-user', 'alice');
+        globalThis.__CURRENT_SESSION_ID__ = 'chat-1';
+        const m1 = makeAiMsg('ai-1');
+        const m2 = makeAiMsg('ai-2');
+
+        let seq = 0;
+        globalThis.fetch = async (url, opts = {}) => {
+          const u = String(url);
+          if (u.startsWith('/api/models')) {
+            return { ok: true, status: 200, async json() { return { items: [{ endpoint_id: 'ep-1', url: 'http://llm/v1/chat/completions', models: ['model-a', 'model-b'] }] }; } };
+          }
+          if (u === '/api/history/chat-1') {
+            return {
+              ok: true, status: 200,
+              async json() {
+                return {
+                  history: [
+                    { role: 'user', content: 'Q1' },
+                    { role: 'assistant', content: 'A1', metadata: { _db_id: 'ai-1', model: 'model-a', response_time: 1.0 } },
+                    { role: 'user', content: 'Q2' },
+                    { role: 'assistant', content: 'A2', metadata: { _db_id: 'ai-2', model: 'model-a', response_time: 1.0 } },
+                  ],
+                };
+              },
+            };
+          }
+          if (u === '/api/session' && opts.method === 'POST') {
+            seq++;
+            return { ok: true, status: 200, async json() { return { id: `tmp-${seq}` }; } };
+          }
+          if (u.endsWith('/inject_messages')) return { ok: true, status: 200, async json() { return { ok: true }; } };
+          if (u === '/api/chat_stream') {
+            return sseResponse([{ delta: `Reply ${seq}` }, { type: 'metrics', data: { response_time: 0.5, output_tokens: 10 } }, '[DONE]']);
+          }
+          if (opts.method === 'DELETE') return { ok: true, status: 200, async json() { return { ok: true }; } };
+          throw new Error('Unexpected fetch: ' + u);
+        };
+
+        const p1 = mod.compareMessage(m1);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item').find(el => el.textContent.includes('model-b')).click();
+        await p1;
+
+        const keysAfter1 = Object.keys(JSON.parse(localStorage.getItem(mod.STORE_KEY) || '{}')).sort();
+        const m1BubbleAfter1 = !!(m1.nextElementSibling && m1.nextElementSibling.classList.contains('inline-compare-reply'));
+
+        const p2 = mod.compareMessage(m2);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item').find(el => el.textContent.includes('model-b')).click();
+        await p2;
+
+        const keysAfter2 = Object.keys(JSON.parse(localStorage.getItem(mod.STORE_KEY) || '{}')).sort();
+        const m1BubbleAfter2 = !!(m1.nextElementSibling && m1.nextElementSibling.classList.contains('inline-compare-reply'));
+        const m2BubbleAfter2 = !!(m2.nextElementSibling && m2.nextElementSibling.classList.contains('inline-compare-reply'));
+
+        console.log(JSON.stringify({ keysAfter1, m1BubbleAfter1, keysAfter2, m1BubbleAfter2, m2BubbleAfter2 }));
+        """
+    )
+    assert out == {
+        "keysAfter1": ["chat-1::ai-1"],
+        "m1BubbleAfter1": True,
+        "keysAfter2": ["chat-1::ai-1", "chat-1::ai-2"],
+        "m1BubbleAfter2": True,
+        "m2BubbleAfter2": True,
+    }
+
+
+def test_inflight_cancellation_on_session_delete_message_delete_logout_and_pagehide(node_available):
+    """Findings 2 & 6: deleting a chat/message, logging out, or pagehide cancels in-flight compares and prevents late writes."""
+    out = _run_inline_compare_node(
+        """
+        localStorage.setItem('odysseus-auth-user', 'alice');
+        globalThis.__CURRENT_SESSION_ID__ = 'chat-cancel';
+        const m1 = makeAiMsg('ai-cancel');
+
+        let releaseSeed = null;
+        let streamCalled = 0;
+        let seedSignalAborted = false;
+        const deletedCalls = [];
+
+        globalThis.fetch = async (url, opts = {}) => {
+          const u = String(url);
+          if (u.startsWith('/api/models')) {
+            return { ok: true, status: 200, async json() { return { items: [{ endpoint_id: 'ep-1', url: 'http://llm/v1/chat/completions', models: ['model-b'] }] }; } };
+          }
+          if (u === '/api/history/chat-cancel') {
+            return {
+              ok: true, status: 200,
+              async json() {
+                return {
+                  history: [
+                    { role: 'user', content: 'Context' },
+                    { role: 'assistant', content: 'Context reply' },
+                    { role: 'user', content: 'Prompt' },
+                    { role: 'assistant', content: 'Old', metadata: { _db_id: 'ai-cancel', model: 'missing-orig' } },
+                  ],
+                };
+              },
+            };
+          }
+          if (u === '/api/session' && opts.method === 'POST') {
+            return { ok: true, status: 200, async json() { return { id: 'tmp-cancel-1' }; } };
+          }
+          if (u.endsWith('/inject_messages')) {
+            await new Promise((resolve) => {
+              releaseSeed = () => {
+                seedSignalAborted = Boolean(opts.signal && opts.signal.aborted);
+                resolve();
+              };
+            });
+            return { ok: true, status: 200, async json() { return { ok: true }; } };
+          }
+          if (u === '/api/chat_stream') {
+            streamCalled++;
+            return sseResponse([{ delta: 'Should never stream' }, '[DONE]']);
+          }
+          if (opts.method === 'DELETE' && u.startsWith('/api/session/')) {
+            deletedCalls.push({ id: u.split('/').pop(), keepalive: Boolean(opts.keepalive) });
+            return { ok: true, status: 200, async json() { return { ok: true }; } };
+          }
+          throw new Error('Unexpected fetch: ' + u);
+        };
+
+        // Start compare and hold inside inject_messages
+        const runP = mod.compareMessage(m1);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item')[0].click();
+        await new Promise(r => setTimeout(r, 25));
+
+        // Simulate session deletion event (even if DOM was already cleared!)
+        window.dispatchEvent({ type: 'odysseus:session-deleted', detail: { sessionId: 'chat-cancel' } });
+        const storeRightAfterDelete = localStorage.getItem(mod.STORE_KEY);
+
+        // Now let the pending inject_messages resolve
+        releaseSeed();
+        await runP;
+
+        const storeAfterResolved = localStorage.getItem(mod.STORE_KEY);
+        const bubbleStillConnected = !!(m1.nextElementSibling && m1.nextElementSibling.classList.contains('inline-compare-reply'));
+
+        // Also verify logout during in-flight _history blocks temp session creation
+        let historyRelease = null;
+        let sessionCreatedAfterLogout = 0;
+        globalThis.fetch = async (url, opts = {}) => {
+          const u = String(url);
+          if (u.startsWith('/api/models')) {
+            return { ok: true, status: 200, async json() { return { items: [{ endpoint_id: 'ep-1', url: 'http://llm/v1/chat/completions', models: ['model-b'] }] }; } };
+          }
+          if (u === '/api/history/chat-cancel') {
+            await new Promise((r) => { historyRelease = r; });
+            return { ok: true, status: 200, async json() { return { history: [{ role: 'user', content: 'Q' }, { role: 'assistant', content: 'A', metadata: { _db_id: 'ai-cancel' } }] }; } };
+          }
+          if (u === '/api/session' && opts.method === 'POST') {
+            sessionCreatedAfterLogout++;
+            return { ok: true, status: 200, async json() { return { id: 'tmp-never' }; } };
+          }
+          return { ok: true, status: 200, async json() { return {}; } };
+        };
+
+        const runLogout = mod.compareMessage(m1);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item')[0].click();
+        await new Promise(r => setTimeout(r, 20));
+        window.dispatchEvent({ type: 'odysseus:session-ended' });
+        historyRelease();
+        await runLogout;
+
+        console.log(JSON.stringify({
+          seedSignalAborted,
+          streamCalled,
+          storeRightAfterDelete,
+          storeAfterResolved,
+          bubbleStillConnected,
+          deletedCalls,
+          sessionCreatedAfterLogout,
+        }));
+        """
+    )
+    assert out["seedSignalAborted"] is True
+    assert out["streamCalled"] == 0
+    assert out["storeRightAfterDelete"] is None
+    assert out["storeAfterResolved"] is None
+    assert out["bubbleStillConnected"] is False
+    assert out["deletedCalls"] == [{"id": "tmp-cancel-1", "keepalive": True}]
+    assert out["sessionCreatedAfterLogout"] == 0
+
+
+def test_disallowed_original_model_falls_back_to_stored_meta_copy_strips_thinking_and_edge_cases(node_available):
+    """Findings 4, 5, 6: baseline 403 falls back cleanly, copy strips <think>/<tool_call>, and edge cases stay safe."""
+    out = _run_inline_compare_node(
+        """
+        // Finding 6: non-plain-object localStorage JSON returns {}
+        localStorage.setItem(mod.STORE_KEY, '["not","an","object"]');
+        const arrayStore = mod._storeAll();
+        localStorage.setItem(mod.STORE_KEY, '123');
+        const numberStore = mod._storeAll();
+
+        // Finding 6: ownerless entries are pruned once an authenticated user is active
+        localStorage.setItem('odysseus-auth-user', 'bob');
+        localStorage.setItem(mod.STORE_KEY, JSON.stringify({
+          'chat-bob::ai-old': { sessionId: 'chat-bob', targetDbId: 'ai-old', owner: '', model: { id: 'm', name: 'm' }, text: 'Old anon' },
+        }));
+        const oldEl = makeAiMsg('ai-old');
+        const ownerlessRestored = mod.restoreInlineCompares('chat-bob');
+        const storeAfterOwnerlessPrune = localStorage.getItem(mod.STORE_KEY);
+
+        // Finding 4 + 5 + 6: original model returns 403 on baseline -> fall back to stored meta,
+        // run allowed chosen model, handle response_time: 0 without Infinity, and strip <think>/<tool_call> on Copy
+        globalThis.__CURRENT_SESSION_ID__ = 'chat-bob';
+        const mBob = makeAiMsg('ai-bob');
+        let seq = 0;
+        globalThis.fetch = async (url, opts = {}) => {
+          const u = String(url);
+          if (u.startsWith('/api/models')) {
+            return {
+              ok: true, status: 200,
+              async json() {
+                return {
+                  items: [{
+                    endpoint_id: 'shared-ep',
+                    url: 'http://llm/v1/chat/completions',
+                    models: ['forbidden-opus', 'cheap-mini'],
+                  }],
+                };
+              },
+            };
+          }
+          if (u === '/api/history/chat-bob') {
+            return {
+              ok: true, status: 200,
+              async json() {
+                return {
+                  history: [
+                    { role: 'user', content: 'Question' },
+                    { role: 'assistant', content: 'Old reply', metadata: { _db_id: 'ai-bob', model: 'forbidden-opus', requested_endpoint_id: 'shared-ep', response_time: 1.5 } },
+                  ],
+                };
+              },
+            };
+          }
+          if (u === '/api/session' && opts.method === 'POST') {
+            seq++;
+            return { ok: true, status: 200, async json() { return { id: `tmp-bob-${seq}` }; } };
+          }
+          if (u === '/api/chat_stream') {
+            const sid = opts.body.get('session');
+            if (sid === 'tmp-bob-1') {
+              return { ok: false, status: 403, async json() { return { detail: "Your account is not allowed to use model 'forbidden-opus'." }; } };
+            }
+            return sseResponse([
+              { delta: '<think>secret chain</think><tool_call>x</tool_call>Final answer' },
+              { type: 'metrics', data: { response_time: 0, output_tokens: 5 } },
+              '[DONE]',
+            ]);
+          }
+          if (opts.method === 'DELETE') return { ok: true, status: 200, async json() { return { ok: true }; } };
+          throw new Error('Unexpected fetch: ' + u);
+        };
+
+        const p = mod.compareMessage(mBob);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item').find(el => el.textContent.includes('cheap-mini')).click();
+        await p;
+
+        const reply = mBob.nextElementSibling;
+        const statsHtml = reply?.querySelector('.inline-compare-stats')?.innerHTML || '';
+        reply?.querySelector('.footer-copy-btn')?.click();
+
+        const thinkOnlyFallback = mod._copyableText('<think>only thought</think>');
+        const stored = JSON.parse(localStorage.getItem(mod.STORE_KEY) || '{}');
+
+        console.log(JSON.stringify({
+          arrayStore,
+          numberStore,
+          ownerlessRestored,
+          storeAfterOwnerlessPrune,
+          hasInfinity: statsHtml.includes('Infinity'),
+          copied: stateLog.copied,
+          thinkOnlyFallback,
+          storedKeys: Object.keys(stored),
+          storedModel: stored['chat-bob::ai-bob']?.model?.id,
+        }));
+        """
+    )
+    assert out["arrayStore"] == {}
+    assert out["numberStore"] == {}
+    assert out["ownerlessRestored"] == 0
+    assert out["storeAfterOwnerlessPrune"] is None
+    assert out["hasInfinity"] is False
+    assert out["copied"] == ["Final answer"]
+    assert out["thinkOnlyFallback"] == "<think>only thought</think>"
+    assert out["storedKeys"] == ["chat-bob::ai-bob"]
+    assert out["storedModel"] == "cheap-mini"
+
+
 def test_source_wiring_and_no_version_query_or_unsanitized_markdown():
     inline_src = (_REPO / "static/js/inlineCompare.js").read_text(encoding="utf-8")
     renderer_src = (_REPO / "static/js/chatRenderer.js").read_text(encoding="utf-8")
     sessions_src = (_REPO / "static/js/sessions.js").read_text(encoding="utf-8")
+    chat_src = (_REPO / "static/js/chat.js").read_text(encoding="utf-8")
+    kb_src = (_REPO / "static/js/keyboard-shortcuts.js").read_text(encoding="utf-8")
+    slash_src = (_REPO / "static/js/slashCommands.js").read_text(encoding="utf-8")
+    chats_view_static = (_REPO / "static/js/document/ui/library/chatsView.js").read_text(encoding="utf-8")
+    chats_view_src = (_REPO / "frontend/src/features/documents/ui/library/chatsView.js").read_text(encoding="utf-8")
+    archive_view_static = (_REPO / "static/js/document/ui/library/archiveView.js").read_text(encoding="utf-8")
+    archive_view_src = (_REPO / "frontend/src/features/documents/ui/library/archiveView.js").read_text(encoding="utf-8")
 
     # Never assign raw processWithThinking HTML directly to innerHTML
     assert "processWithThinking" not in inline_src
     assert "replaceWithProcessedMarkdown" in inline_src
     assert "stripToolBlocks" in inline_src
+    assert "extractThinkingBlocks" in inline_src
+    assert "keepalive: true" in inline_src
 
     # Keep dev's exact existing module specifiers and no ?v= on inlineCompare.js
     assert "import uiModule from './ui.js?v=20260916largetoolscroll1';" in inline_src
@@ -755,6 +1063,14 @@ def test_source_wiring_and_no_version_query_or_unsanitized_markdown():
     assert "id: 'compare'" in renderer_src
     assert "const defaults = ['copy', 'compare', 'delete', 'fork'];" in renderer_src
 
-    # Restore and delete cleanup wired into sessions.js
+    # Restore and delete cleanup wired across every session and message delete path
     assert "restoreInlineCompares" in sessions_src
-    assert "_purgeInlineComparesForSession" in sessions_src
+    assert "notifySessionDeleted" in sessions_src
+    assert "notifyMessagesDeleted" in sessions_src
+    assert "notifyMessagesDeleted" in chat_src
+    assert "notifySessionDeleted" in kb_src
+    assert "notifySessionDeleted" in slash_src
+    assert "_notifySessionDeleted" in chats_view_static
+    assert "_notifySessionDeleted" in archive_view_static
+    assert chats_view_static == chats_view_src
+    assert archive_view_static == archive_view_src

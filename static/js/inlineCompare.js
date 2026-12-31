@@ -9,6 +9,8 @@ import { SESSION_ENDED_EVENT } from './authStatus.js';
 
 const STYLE_ID = 'inline-compare-styles';
 export const STORE_KEY = 'odysseus-inline-compares-v1';
+export const SESSION_DELETED_EVENT = 'odysseus:session-deleted';
+export const MESSAGES_DELETED_EVENT = 'odysseus:messages-deleted';
 const AUTH_USER_KEY = 'odysseus-auth-user';
 let _openPicker = null;
 let _openPickerAnchor = null;
@@ -19,8 +21,13 @@ let _sessionEnded = false;
 function _currentAuthUser() {
   try { return localStorage.getItem(AUTH_USER_KEY) || ''; } catch (_) { return ''; }
 }
-function _storeAll() {
-  try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (_) { return {}; }
+export function _storeAll() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
 }
 function _writeStore(all) {
   try {
@@ -32,15 +39,28 @@ function _writeStore(all) {
   } catch (err) { console.warn('[inline-compare] could not persist comparison:', err); }
 }
 function _storeKey(sessionId, dbId) { return `${sessionId}::${dbId}`; }
+function _isStale(state) {
+  return !state || state.cancelled || Boolean(state.abort?.signal?.aborted) || _sessionEnded || _active !== state;
+}
+function _deleteTempSession(sid) {
+  if (!sid) return;
+  try {
+    fetch(`/api/session/${encodeURIComponent(sid)}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      keepalive: true,
+    }).catch(() => {});
+  } catch (_) {}
+}
 function _persist(state) {
-  if (_sessionEnded) return;
+  if (_isStale(state)) return;
   const sid = state?.chatSessionId;
-  const dbId = state?.reply?.dataset?.compareFor;
+  const dbId = state?.reply?.dataset?.compareFor || state?.targetDbId;
   if (!sid || !dbId || !state.text) return;
   const all = _storeAll();
   all[_storeKey(sid, dbId)] = {
-    sessionId: sid,
-    targetDbId: dbId,
+    sessionId: String(sid),
+    targetDbId: String(dbId),
     owner: _currentAuthUser(),
     model: state.model,
     text: state.text,
@@ -64,16 +84,29 @@ function _forgetKey(sessionId, dbId) {
   } catch (_) {}
 }
 function _forget(state) {
-  _forgetKey(state?.chatSessionId, state?.reply?.dataset?.compareFor);
+  _forgetKey(state?.chatSessionId, state?.reply?.dataset?.compareFor || state?.targetDbId);
+}
+
+function _cancelActive() {
+  const cur = _active;
+  if (!cur) return;
+  _active = null;
+  cur.cancelled = true;
+  if (cur.abort) { try { cur.abort.abort(); } catch (_) {} }
+  if (cur.tempSessionId) {
+    const sid = cur.tempSessionId;
+    cur.tempSessionId = '';
+    _deleteTempSession(sid);
+  }
+  _stopSpinner(cur);
+  if (cur.reply?.isConnected) cur.reply.remove();
 }
 
 export function clearInlineComparesForSession(sessionId) {
   if (!sessionId) return 0;
   const sid = String(sessionId);
   if (_active && String(_active.chatSessionId) === sid) {
-    if (_active.abort) { try { _active.abort.abort(); } catch (_) {} }
-    if (_active.reply?.isConnected) _active.reply.remove();
-    _active = null;
+    _cancelActive();
   }
   let removed = 0;
   try {
@@ -92,16 +125,19 @@ export function clearInlineComparesForSession(sessionId) {
 }
 
 export function clearInlineCompare(sessionId, dbId) {
-  _forgetKey(sessionId, dbId);
+  if (!sessionId || !dbId) return;
+  const sid = String(sessionId);
+  const mid = String(dbId);
+  if (_active && String(_active.chatSessionId) === sid && String(_active.targetDbId) === mid) {
+    _cancelActive();
+  }
+  _forgetKey(sid, mid);
 }
 
 function _handleSessionEnded() {
   _sessionEnded = true;
   _closePicker();
-  if (_active?.abort) { try { _active.abort.abort(); } catch (_) {} }
-  _stopSpinner(_active);
-  if (_active?.reply?.isConnected) _active.reply.remove();
-  _active = null;
+  _cancelActive();
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -110,6 +146,20 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     if (event && event.key === SESSION_ENDED_EVENT && event.newValue !== null) {
       _handleSessionEnded();
     }
+  });
+  window.addEventListener(SESSION_DELETED_EVENT, (event) => {
+    const sid = event?.detail?.sessionId;
+    if (sid) clearInlineComparesForSession(sid);
+  });
+  window.addEventListener(MESSAGES_DELETED_EVENT, (event) => {
+    const sid = event?.detail?.sessionId;
+    const ids = event?.detail?.msgIds;
+    if (sid && Array.isArray(ids)) {
+      ids.forEach((id) => clearInlineCompare(sid, id));
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (_active) _cancelActive();
   });
 }
 
@@ -168,8 +218,8 @@ export function _chatModels(items) {
   return out;
 }
 
-async function _fetchModels() {
-  const res = await fetch('/api/models?background=false', { credentials: 'same-origin' });
+async function _fetchModels(signal) {
+  const res = await fetch('/api/models?background=false', { credentials: 'same-origin', signal });
   if (!res.ok) throw new Error('Could not load models');
   const data = await res.json();
   return _chatModels(data.items);
@@ -189,17 +239,6 @@ export function _matchOriginalModel(models, meta) {
   for (const k of keys) {
     const loose = models.find(m => _modelKey(m.id) === k || _modelKey(m.name) === k);
     if (loose) return loose;
-  }
-  const ep = meta?.requested_endpoint_id;
-  const host = ep ? models.find(m => m.endpointId === ep) : null;
-  if (host && wanted[0]) {
-    return {
-      id: wanted[0],
-      name: _modelKey(wanted[0]),
-      url: host.url,
-      endpointId: host.endpointId,
-      endpointName: host.endpointName,
-    };
   }
   return null;
 }
@@ -444,60 +483,50 @@ async function _responseError(res, fallback) {
       detail = j.detail.trim();
     }
   } catch (_) {}
-  return new Error(detail);
+  const err = new Error(detail);
+  err.status = res.status;
+  return err;
 }
 
-async function _history(sessionId) {
-  const res = await fetch(`/api/history/${encodeURIComponent(sessionId)}`, { credentials: 'same-origin' });
-  if (!res.ok) throw new Error('Could not load conversation');
+async function _history(sessionId, signal) {
+  const res = await fetch(`/api/history/${encodeURIComponent(sessionId)}`, { credentials: 'same-origin', signal });
+  if (!res.ok) throw await _responseError(res, 'Could not load conversation');
   const data = await res.json();
   return data.history || [];
 }
 
-async function _createTempSession(model) {
+async function _createTempSession(model, signal) {
   const fd = new FormData();
   fd.append('name', '[CMP] Inline compare');
   fd.append('endpoint_url', model.url || '');
   fd.append('model', model.id);
   if (model.endpointId) fd.append('endpoint_id', model.endpointId);
   fd.append('skip_validation', 'true');
-  const res = await fetch('/api/session', { method: 'POST', body: fd, credentials: 'same-origin' });
-  if (!res.ok) {
-    let detail = 'Could not start compare';
-    try { const j = await res.json(); detail = j.detail || detail; } catch (_) {}
-    throw new Error(detail);
-  }
+  const res = await fetch('/api/session', { method: 'POST', body: fd, credentials: 'same-origin', signal });
+  if (!res.ok) throw await _responseError(res, 'Could not start compare');
   const data = await res.json();
   if (!data.id) throw new Error('Could not start compare');
   return data.id;
 }
 
-async function _seed(sessionId, messages) {
+async function _seed(sessionId, messages, signal) {
   if (!messages.length) return;
   const res = await fetch(`/api/session/${encodeURIComponent(sessionId)}/inject_messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
+    signal,
     body: JSON.stringify({ messages }),
   });
-  if (!res.ok) throw new Error('Could not copy the conversation context');
+  if (!res.ok) throw await _responseError(res, 'Could not copy the conversation context');
 }
 
-function _removeActive() {
-  if (_active?.abort) { try { _active.abort.abort(); } catch (_) {} }
-  _stopSpinner(_active);
-  _forget(_active);
-  if (_active?.reply?.isConnected) _active.reply.remove();
-  _active = null;
-}
-
-function _replyAfter(msgElement, model, originalMeta, chatSessionId) {
-  _removeActive();
+function _attachReplyBubble(state, msgElement) {
   _ensureStyles();
-  const dbId = msgElement.dataset.dbId || '';
+  const dbId = String(msgElement.dataset.dbId || state.targetDbId || '');
   const existing = msgElement.nextElementSibling;
   if (existing?.classList?.contains('inline-compare-reply') && existing.dataset.compareFor === dbId) {
-    _forgetKey(chatSessionId, dbId);
+    _forgetKey(state.chatSessionId, dbId);
     existing.remove();
   }
   const reply = document.createElement('div');
@@ -506,9 +535,9 @@ function _replyAfter(msgElement, model, originalMeta, chatSessionId) {
 
   const role = document.createElement('div');
   role.className = 'role';
-  role.title = `Comparison reply from ${model.name}`;
-  role.textContent = model.name;
-  try { chatRenderer.applyModelColor(role, model.name); } catch (_) {}
+  role.title = `Comparison reply from ${state.model.name}`;
+  role.textContent = state.model.name;
+  try { chatRenderer.applyModelColor(role, state.model.name); } catch (_) {}
   role.appendChild(chatRenderer.roleTimestamp());
   reply.appendChild(role);
 
@@ -520,13 +549,26 @@ function _replyAfter(msgElement, model, originalMeta, chatSessionId) {
   reply.appendChild(body);
 
   msgElement.insertAdjacentElement('afterend', reply);
-  const state = { reply, role, body, model, originalMeta, baseline: null, spinner, originalModelName: '', text: '', metrics: null, sessionId: '', chatSessionId: chatSessionId || '', abort: null, startedAt: 0, ttft: null };
-  _active = state;
-  return state;
+  state.reply = reply;
+  state.role = role;
+  state.body = body;
+  state.spinner = spinner;
 }
 
 function _stopSpinner(state) {
   if (state?.spinner) { try { state.spinner.destroy(); } catch (_) {} state.spinner = null; }
+}
+
+export function _copyableText(rawText) {
+  const raw = String(rawText || '');
+  const stripped = typeof chatRenderer.stripToolBlocks === 'function'
+    ? chatRenderer.stripToolBlocks(raw)
+    : raw;
+  if (typeof markdownModule.extractThinkingBlocks === 'function') {
+    const { content } = markdownModule.extractThinkingBlocks(stripped);
+    return content || stripped || raw;
+  }
+  return stripped || raw;
 }
 
 export function _renderModelBody(body, rawText) {
@@ -549,6 +591,7 @@ export function _renderModelBody(body, rawText) {
 }
 
 function _showError(state, message) {
+  if (!state?.reply || state.cancelled || _sessionEnded) return;
   state.text = '';
   _stopSpinner(state);
   const errEl = document.createElement('div');
@@ -587,7 +630,7 @@ function _actionButtons(state) {
   copyBtn.innerHTML = COPY_ICON;
   copyBtn.addEventListener('click', () => {
     if (!state.text) return;
-    uiModule.copyToClipboard(state.text);
+    uiModule.copyToClipboard(_copyableText(state.text));
     copyBtn.innerHTML = '✓';
     setTimeout(() => { copyBtn.innerHTML = COPY_ICON; }, 1400);
   });
@@ -612,7 +655,11 @@ function _actionButtons(state) {
   closeBtn.setAttribute('aria-label', 'Remove comparison');
   closeBtn.textContent = '×';
   closeBtn.addEventListener('click', () => {
-    if (_active === state) { _removeActive(); return; }
+    if (_active === state) {
+      _cancelActive();
+      _forget(state);
+      return;
+    }
     _forget(state);
     state.reply.remove();
   });
@@ -650,7 +697,7 @@ function _appendStats(state) {
     : _fmtSeconds(newTime);
   if (timeText) parts.push(`<span class="ic-stat">${timeText}</span>`);
 
-  if (Number.isFinite(newTime) && Number.isFinite(oldTime) && oldTime > 0) {
+  if (Number.isFinite(newTime) && newTime > 0 && Number.isFinite(oldTime) && oldTime > 0) {
     const faster = newTime < oldTime;
     const ratio = faster ? oldTime / newTime : newTime / oldTime;
     const delta = Math.abs(oldTime - newTime);
@@ -702,17 +749,19 @@ export function _parseSSE(buffer, onEvent) {
 }
 
 async function _measure(state, model, userText, seed) {
-  const sid = await _createTempSession(model);
-  state.sessionId = sid;
-  const abort = new AbortController();
-  state.abort = abort;
+  const signal = state.abort.signal;
+  let sid = '';
   const startedAt = performance.now();
   let text = '';
   let failed = '';
   let ttft = null;
   let metrics = null;
   try {
-    await _seed(sid, seed);
+    sid = await _createTempSession(model, signal);
+    state.tempSessionId = sid;
+    if (_isStale(state)) return null;
+    await _seed(sid, seed, signal);
+    if (_isStale(state)) return null;
     const fd = new FormData();
     fd.append('session', sid);
     fd.append('message', userText);
@@ -721,14 +770,16 @@ async function _measure(state, model, userText, seed) {
     fd.append('use_rag', 'false');
     fd.append('no_memory', 'true');
     const res = await fetch('/api/chat_stream', {
-      method: 'POST', body: fd, credentials: 'same-origin', signal: abort.signal,
+      method: 'POST', body: fd, credentials: 'same-origin', signal,
     });
+    if (_isStale(state)) return null;
     if (!res.ok) throw await _responseError(res, 'Original model failed');
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     while (true) {
       const { done, value } = await reader.read();
+      if (_isStale(state)) return null;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       buffer = _parseSSE(buffer, (d) => {
@@ -741,25 +792,30 @@ async function _measure(state, model, userText, seed) {
         }
       });
     }
+    if (_isStale(state)) return null;
     if (failed) throw new Error(failed);
     if (!text.trim()) throw new Error('No response from the original model');
   } finally {
-    state.abort = null;
-    fetch(`/api/session/${encodeURIComponent(sid)}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+    if (sid && state.tempSessionId === sid) {
+      state.tempSessionId = '';
+      _deleteTempSession(sid);
+    }
   }
   return { metrics, ttft, wall: (performance.now() - startedAt) / 1000 };
 }
 
 async function _run(state, userText, seed) {
   const { body } = state;
+  const signal = state.abort.signal;
   let sid = '';
   try {
-    sid = await _createTempSession(state.model);
-    state.sessionId = sid;
-    await _seed(sid, seed);
+    if (_isStale(state)) return;
+    sid = await _createTempSession(state.model, signal);
+    state.tempSessionId = sid;
+    if (_isStale(state)) return;
+    await _seed(sid, seed, signal);
+    if (_isStale(state)) return;
 
-    const abort = new AbortController();
-    state.abort = abort;
     const fd = new FormData();
     fd.append('session', sid);
     fd.append('message', userText);
@@ -772,14 +828,16 @@ async function _run(state, userText, seed) {
     let text = '';
     let failed = '';
     const res = await fetch('/api/chat_stream', {
-      method: 'POST', body: fd, credentials: 'same-origin', signal: abort.signal,
+      method: 'POST', body: fd, credentials: 'same-origin', signal,
     });
+    if (_isStale(state)) return;
     if (!res.ok) throw await _responseError(res, 'Compare failed');
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     while (true) {
       const { done, value } = await reader.read();
+      if (_isStale(state)) return;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       buffer = _parseSSE(buffer, (d) => {
@@ -795,6 +853,7 @@ async function _run(state, userText, seed) {
         }
       });
     }
+    if (_isStale(state)) return;
     if (failed) throw new Error(failed);
     if (!text.trim()) throw new Error('No response from that model');
     try {
@@ -803,12 +862,12 @@ async function _run(state, userText, seed) {
     _appendStats(state);
     _persist(state);
   } catch (err) {
-    if (err && err.name === 'AbortError') return;
+    if ((err && err.name === 'AbortError') || _isStale(state)) return;
     _showError(state, err?.message || 'Compare failed');
   } finally {
-    state.abort = null;
-    if (sid) {
-      fetch(`/api/session/${encodeURIComponent(sid)}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+    if (sid && state.tempSessionId === sid) {
+      state.tempSessionId = '';
+      _deleteTempSession(sid);
     }
   }
 }
@@ -842,7 +901,8 @@ function _buildStoredReply(target, entry) {
   const state = {
     reply, role, body, model, originalMeta: {}, baseline: entry.baseline || null,
     spinner: null, originalModelName: entry.originalModelName || '', text: entry.text || '',
-    metrics: entry.metrics || null, sessionId: '', chatSessionId: entry.sessionId, abort: null,
+    metrics: entry.metrics || null, tempSessionId: '', chatSessionId: entry.sessionId,
+    targetDbId: entry.targetDbId, abort: null, cancelled: false,
     startedAt: 0, ttft: entry.ttft ?? null, restored: true,
   };
   _appendStats(state);
@@ -863,7 +923,8 @@ export function restoreInlineCompares(sessionId, { allLoaded = false } = {}) {
   let dirty = false;
   for (const [key, entry] of Object.entries(all)) {
     if (!entry || !entry.targetDbId) continue;
-    if (entry.owner && currentUser && entry.owner !== currentUser) {
+    const entryOwner = typeof entry.owner === 'string' ? entry.owner : '';
+    if ((currentUser && entryOwner !== currentUser) || (!currentUser && entryOwner)) {
       delete all[key];
       dirty = true;
       continue;
@@ -888,6 +949,7 @@ export function restoreInlineCompares(sessionId, { allLoaded = false } = {}) {
 export async function compareMessage(msgElement) {
   let state = null;
   try {
+    if (_sessionEnded) return;
     _ensureStyles();
     const dbId = msgElement?.dataset?.dbId;
     const sessionId = sessionModule?.getCurrentSessionId?.();
@@ -898,9 +960,33 @@ export async function compareMessage(msgElement) {
       || msgElement;
     if (_openPicker && _openPickerAnchor === anchor) { _closePicker(); return; }
     const model = await _pickModel(anchor);
-    if (!model) return;
+    if (!model || _sessionEnded) return;
 
-    const history = await _history(sessionId);
+    // Cancel any prior in-flight compare without touching completed bubbles.
+    _cancelActive();
+    state = {
+      reply: null,
+      role: null,
+      body: null,
+      model,
+      originalMeta: {},
+      baseline: null,
+      spinner: null,
+      originalModelName: '',
+      text: '',
+      metrics: null,
+      tempSessionId: '',
+      chatSessionId: String(sessionId),
+      targetDbId: String(dbId),
+      abort: new AbortController(),
+      cancelled: false,
+      startedAt: 0,
+      ttft: null,
+    };
+    _active = state;
+
+    const history = await _history(sessionId, state.abort.signal);
+    if (_isStale(state)) return;
     const idx = history.findIndex(m => m?.metadata?._db_id === dbId);
     if (idx < 0) throw new Error('Could not locate this message');
     let userIdx = idx - 1;
@@ -913,29 +999,46 @@ export async function compareMessage(msgElement) {
       .map(m => ({ role: m.role, content: m.content }));
 
     const meta = history[idx].metadata || {};
-    state = _replyAfter(msgElement, model, meta, sessionId);
+    state.originalMeta = meta;
+    _attachReplyBubble(state, msgElement);
     state.spinner?.updateMessage('Running original model for a fair baseline…');
-    const origModel = _matchOriginalModel(await _fetchModels(), meta);
+
+    const models = await _fetchModels(state.abort.signal);
+    if (_isStale(state)) return;
+    const origModel = _matchOriginalModel(models, meta);
     if (origModel) {
       state.originalModelName = origModel.name || origModel.id || '';
       try {
         state.baseline = await _measure(state, origModel, userText, seed);
+        if (_isStale(state)) return;
       } catch (err) {
-        if (err && err.name === 'AbortError') return;
-        _showError(state, err?.message || 'Could not run the original model');
-        return;
+        if ((err && err.name === 'AbortError') || _isStale(state)) return;
+        if (err && (err.status === 403 || err.status === 400 || err.status === 404)) {
+          // Original model is disallowed or unavailable for this account;
+          // fall back to stored original metrics and still run the chosen model.
+          state.baseline = null;
+        } else {
+          _showError(state, err?.message || 'Could not run the original model');
+          return;
+        }
       }
     } else {
       state.originalModelName = _modelKey(meta?.model || meta?.requested_model || meta?.answered_by || '');
     }
+    if (_isStale(state)) return;
     state.spinner?.updateMessage('Thinking…');
     await _run(state, userText, seed);
   } catch (err) {
+    if ((err && err.name === 'AbortError') || (state && _isStale(state))) return;
     console.error('[inline-compare]', err);
-    if (state) {
+    if (state?.reply) {
       _showError(state, err?.message || 'Compare failed');
     } else {
       uiModule.showError?.(err?.message || 'Compare failed');
+    }
+  } finally {
+    if (state && _active === state) {
+      _active = null;
     }
   }
 }

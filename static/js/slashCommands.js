@@ -1049,7 +1049,7 @@ async function _cmdSessionDelete(args, ctx) {
     let deleted = 0, failed = 0;
     for (const s of targets) {
       const res = await fetch(`${API_BASE}/api/session/${s.id}`, { method: 'DELETE', credentials: 'same-origin' });
-      if (res.ok) deleted++; else failed++;
+      if (res.ok) { sessionModule.notifySessionDeleted?.(s.id); deleted++; } else failed++;
     }
     await sessionModule.loadSessions();
     let msg = `Deleted ${deleted} session${deleted !== 1 ? 's' : ''}`;
@@ -1067,6 +1067,7 @@ async function _cmdSessionDelete(args, ctx) {
   const label = sess ? `"${ctx.esc(sess.name || target.slice(0,8))}"` : target.slice(0,8);
   const res = await fetch(`${API_BASE}/api/session/${target}`, { method: 'DELETE', credentials: 'same-origin' });
   if (res.ok) {
+    sessionModule.notifySessionDeleted?.(target);
     await typewriterReply(`Deleted ${label}`);
     await sessionModule.loadSessions();
   } else if (res.status === 403) {
