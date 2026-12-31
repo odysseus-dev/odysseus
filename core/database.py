@@ -19,7 +19,7 @@ from sqlalchemy.sql.expression import FunctionElement
 from src.owner_identity import is_local_operator
 from src.runtime_paths import get_app_root
 from core import database_stats as _database_stats
-from core.platform_compat import safe_chmod, IS_WINDOWS
+from core.platform_compat import IS_WINDOWS, lock_private_folder, safe_chmod
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,10 @@ if _hv2_native_http not in {"", "0", "false", "1", "true"} or (
         _hv2_native_http in {"1", "true"} and not _hv2_activation):
     raise ValueError("Native HTTP serving requires explicit Harness V2 activation")
 if not _hv2_activation:
+    from src.host_docker_access import running_in_container
     Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+    if not running_in_container():
+        lock_private_folder(DATA_DIR)
 
 
 def _default_database_url() -> str:

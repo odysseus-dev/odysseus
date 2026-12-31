@@ -300,12 +300,50 @@ function Test-LocalPort($p) {
     $client = New-Object System.Net.Sockets.TcpClient
     try { $client.Connect("127.0.0.1", $p); return $true } catch { return $false } finally { $client.Close() }
 }
+# --- BEGIN_CHROMA_HELPERS ---
+# The standalone server program, the same release start-macos.sh uses. The
+# Python package would bring back orjson, which the launcher refuses.
+function Get-Sha256($path) {
+    # Not Get-FileHash: Windows PowerShell cannot load it when started from PowerShell 7.
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace("-", "") }
+    finally { $stream.Dispose(); $algorithm.Dispose() }
+}
+function Get-StandaloneChroma($targetDir) {
+    if ($env:ODYSSEUS_CHROMA_BIN -and (Test-Path $env:ODYSSEUS_CHROMA_BIN)) { return $env:ODYSSEUS_CHROMA_BIN }
+    $tag = "cli-1.4.4"
+    $sha = "8697D3F5F55C4F982C6E114AC01CF006DAA0C68D87E791D9B5558B8670F89D05"
+    $target = Join-Path $targetDir "chroma.exe"
+    if ((Test-Path $target) -and (Get-Sha256 $target) -eq $sha) { return $target }
+    $part = Join-Path $targetDir ("chroma.tmp." + [guid]::NewGuid().ToString("N"))
+    try {
+        New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        # Windows PowerShell 5.1 downloads many times slower with its progress bar.
+        $ProgressPreference = "SilentlyContinue"
+        Invoke-WebRequest -UseBasicParsing "https://github.com/chroma-core/chroma/releases/download/$tag/chroma-windows.exe" -OutFile $part
+        if ((Get-Sha256 $part) -ne $sha) { throw "the download does not match its checksum" }
+        Move-Item -Force $part $target
+        return $target
+    } catch {
+        Write-Host ("ChromaDB is not available: " + $_.Exception.Message) -ForegroundColor Yellow
+        Write-Host "Odysseus works without it, but memory and document search only match words. Run this script again to retry." -ForegroundColor Yellow
+        return $null
+    } finally {
+        if (Test-Path $part) { Remove-Item -Force $part }
+    }
+}
+# --- END_CHROMA_HELPERS ---
 $chroma = $null
 $chromaHost = if ($env:CHROMADB_HOST) { $env:CHROMADB_HOST } else { "localhost" }
 $chromaPort = if ($env:CHROMADB_PORT) { [int]$env:CHROMADB_PORT } else { 8100 }
-$chromaExe = Join-Path $PSScriptRoot "venv\Scripts\chroma.exe"
-if (@("localhost", "127.0.0.1") -contains $chromaHost -and (Test-Path $chromaExe) -and -not (Test-LocalPort $chromaPort)) {
-    Write-Step "Starting ChromaDB in the background"
+$chromaExe = $null
+if (@("localhost", "127.0.0.1") -contains $chromaHost -and -not (Test-LocalPort $chromaPort)) {
+    Write-Step "Starting ChromaDB in the background (the first run downloads it, about 55 MB)"
+    $chromaExe = Get-StandaloneChroma (Join-Path $PSScriptRoot "data\bin")
+}
+if ($chromaExe) {
     $chromaData = Join-Path $PSScriptRoot "data\chroma"
     $chroma = Start-Process -FilePath $chromaExe -WindowStyle Hidden -PassThru -ArgumentList @(
         "run", "--host", "127.0.0.1", "--port", $chromaPort, "--path", ('"{0}"' -f $chromaData))
@@ -340,7 +378,6 @@ try {
     & $venvPy -m uvicorn app:app --host $BindHost --port $Port
 } finally {
     if ($opener) { Remove-Job $opener -Force }
-    # chroma.exe is a wrapper; /T also stops the server it started.
     if ($chroma -and -not $chroma.HasExited) { & taskkill /PID $chroma.Id /T /F | Out-Null }
     if (-not $searxng.HasExited) { & taskkill /PID $searxng.Id /T /F | Out-Null }
 }

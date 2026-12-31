@@ -38,7 +38,7 @@ def _require_aiohttp():
             "Live browser streaming requires the 'aiohttp' package. Reinstall requirements.txt to enable it."
         ) from exc
 
-from src import local_server
+from src import browser_lifecycle, local_server
 from src.adult_sites import (
     ADULT_BLOCK_MESSAGE,
     CUSTOM_BLOCK_MESSAGE,
@@ -49,8 +49,10 @@ from src.adult_sites import (
 from src.adblock import route_patterns as ad_route_patterns
 from src.constants import DATA_DIR
 from src.host_docker_access import running_in_container
+from src.live_browser_proxy import CLOSED_PROXY, LiveBrowserProxy, origin_of
 from src.remote_blocklist import fetch_blocklist, normalize_blocklist_url
 from src.settings import get_setting
+from src.url_safety import check_outbound_url
 
 SESSION_NAME = "odysseus-live"
 PROFILE_DIR = Path(DATA_DIR) / "live_browser" / "profile"
@@ -66,6 +68,8 @@ _STEALTH_UA = (
     "(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
 )
 _AUTOMATION_FLAG = "--disable-blink-features=AutomationControlled"
+# WebRTC would otherwise send UDP past the proxy.
+_WEBRTC_FLAG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 logger = logging.getLogger(__name__)
 
 
@@ -120,6 +124,16 @@ def _stealth_env(env: dict[str, str]) -> None:
         env["AGENT_BROWSER_ARGS"] = (extra + "," if extra else "") + _AUTOMATION_FLAG
 
 
+def _proxy_env(env: dict[str, str], proxy_url: str) -> None:
+    """Send every request of the browser through the address check."""
+    env["AGENT_BROWSER_PROXY"] = proxy_url
+    # Chrome skips a proxy for localhost unless told not to.
+    env["AGENT_BROWSER_PROXY_BYPASS"] = "<-loopback>"
+    extra = str(env.get("AGENT_BROWSER_ARGS") or "").strip()
+    kept = [arg for arg in extra.split(",") if arg and not arg.strip().startswith(("--proxy-", "--no-proxy-server"))]
+    env["AGENT_BROWSER_ARGS"] = ",".join([*kept, _WEBRTC_FLAG])
+
+
 class LiveBrowserError(RuntimeError):
     pass
 
@@ -138,12 +152,34 @@ def _binary() -> str:
     raise LiveBrowserError("agent-browser is not installed")
 
 
-def _search_base() -> str:
-    """Configured search instance root, used for the start page and queries."""
+def _search_instance() -> str:
     base = str(os.getenv("SEARXNG_INSTANCE") or "http://127.0.0.1:8080").strip()
     if not base.lower().startswith(("http://", "https://")):
         base = "http://127.0.0.1:8080"
-    base = base.rstrip("/")
+    return base.rstrip("/")
+
+
+def _search_origin() -> tuple[str, int] | None:
+    """The one private address the browser may open: the configured search server."""
+    return origin_of(_search_instance())
+
+
+def check_address(value: str | None) -> None:
+    """Refuse a typed address on a private network with a readable reason.
+
+    The proxy enforces the same rule for redirects and page resources.
+    """
+    url = _clean_url(value)
+    if url == "about:blank" or origin_of(url) == _search_origin():
+        return
+    ok, reason = check_outbound_url(url, block_private=True)
+    if not ok:
+        raise LiveBrowserError(f"The browser panel cannot open this address: {reason}")
+
+
+def _search_base() -> str:
+    """Configured search instance root, used for the start page and queries."""
+    base = _search_instance()
     # Only the Docker install brings its own search server.
     return base if local_server.answers(base) else "https://duckduckgo.com"
 
@@ -285,6 +321,18 @@ class LiveBrowser:
         self._custom_blocklist_error = ""
         self._home_url = ""
         self._clear_on_close = False
+        self._proxy: LiveBrowserProxy | None = None
+
+    async def _ensure_proxy(self) -> None:
+        if self._proxy is not None:
+            return
+        proxy = LiveBrowserProxy(_search_origin)
+        await proxy.start()
+        self._proxy = proxy
+        # A browser left over from a crash still uses the old proxy address.
+        if list(browser_lifecycle.runtime_root(self.command_env()).glob(f"{SESSION_NAME}.*")):
+            with contextlib.suppress(LiveBrowserError):
+                await self._run("close", timeout=_STREAM_TIMEOUT)
 
     def command_env(self) -> dict[str, str]:
         """Environment used for every command against the live browser session."""
@@ -299,6 +347,7 @@ class LiveBrowser:
         env.setdefault("AGENT_BROWSER_STREAM_MAX_HEIGHT", "1000")
         _stealth_env(env)
         _audio_env(env)
+        _proxy_env(env, self._proxy.url if self._proxy is not None else CLOSED_PROXY)
         return env
 
     @property
@@ -544,6 +593,7 @@ class LiveBrowser:
 
     async def _open_task(self, target: str) -> None:
         await asyncio.to_thread(_release_stale_profile_lock)
+        await self._ensure_proxy()
         try:
             await self.ensure_custom_blocklist()
         except Exception as exc:
@@ -965,8 +1015,13 @@ class LiveBrowser:
 
     async def shutdown(self) -> None:
         """Close the browser when Odysseus stops; one this copy did not open stays."""
-        if self._port or self._task is not None:
-            await self.stop()
+        try:
+            if self._port or self._task is not None:
+                await self.stop()
+        finally:
+            proxy, self._proxy = self._proxy, None
+            if proxy is not None:
+                await proxy.close()
 
     async def clear_data(self) -> dict[str, Any]:
         """Stop the browser and delete its cookies, history, and cache."""

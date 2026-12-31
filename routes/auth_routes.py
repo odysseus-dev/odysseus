@@ -711,6 +711,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         except Exception as e:
             logger.warning("Failed to rename personal RAG upload owner references %s -> %s: %s", old_username, new_username, e)
 
+        try:
+            domain_store = getattr(request.app.state, "domain_vector_store", None)
+            if domain_store is None:
+                from src.domain_vector import get_domain_vector_store
+                domain_store = get_domain_vector_store()
+            if domain_store is not None and callable(getattr(domain_store, "rename_owner", None)):
+                domain_store.rename_owner(old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename domain vector owner references %s -> %s: %s", old_username, new_username, e)
+
         # skills: SKILL.md frontmatter carries owner: <username>; the usage
         # sidecar (_usage.json) keys entries as owner::skill-name. Both must
         # be updated or the renamed user's Skills panel goes empty.
@@ -1204,6 +1214,18 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 logger.error("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
                 failed_stages.append("uploads")
 
+            try:
+                app_state = getattr(getattr(request, "app", None), "state", None)
+                domain_store = getattr(app_state, "domain_vector_store", None) if app_state is not None else None
+                if domain_store is None:
+                    from src.domain_vector import get_domain_vector_store
+                    domain_store = get_domain_vector_store()
+                if domain_store is not None:
+                    domain_store.delete_owner(target_owner)
+            except Exception as exc:
+                logger.error("Failed to purge domain vector entries for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("domain_vector")
+
             return failed_stages
 
         deletion_guard = auth_manager.account_deletion_guard(norm_name) if hasattr(auth_manager, "account_deletion_guard") else contextlib.nullcontext()
@@ -1395,6 +1417,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Same for an instance that had the retired "Off" approval mode
             # stored: it used to skip the cards, and no longer does.
             settings["tool_approval_mode_off_retired"] = _load_settings().get("tool_approval_mode") == "off"
+            settings["agent_sandbox_available"] = containment._platform_has_sandbox()
             return settings
         return project_user_settings(settings)
 
