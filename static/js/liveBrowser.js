@@ -844,24 +844,27 @@ function build() {
   const agentLastPop = overlay.querySelector('.lb-agent-last-pop');
   let agentReplySeen = null;
   let agentWorking = false;
+  // `nodes` are copies of what the chat already shows. Writing their HTML back
+  // would parse the reply a second time.
   const readLastAgentReply = () => {
-    if (agentWorking) return 'Agent is still working…';
+    if (agentWorking) return { key: '', nodes: ['Agent is still working…'] };
     const msgs = [...document.querySelectorAll('#chat-history .msg-ai')];
     for (let i = msgs.length - 1; i >= 0; i--) {
       const body = msgs[i].querySelector('.body') || msgs[i];
       const clone = body.cloneNode(true);
       clone.querySelectorAll('.thinking-section,.msg-footer,.msg-actions,.followup-suggestions,.msg-sources,button,script,style,.typing-indicator').forEach(n => n.remove());
       const text = String(clone.innerText || clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
-      if (text && !/^Generating response\b/i.test(text)) return (clone.innerHTML || '').trim() || text;
+      if (text && !/^Generating response\b/i.test(text)) return { key: clone.innerHTML, nodes: [...clone.childNodes] };
     }
-    return 'No agent reply yet.';
+    return { key: '', nodes: ['No agent reply yet.'] };
   };
+  const showLastAgentReply = () => agentLastPop.replaceChildren(...readLastAgentReply().nodes);
   const refreshAgentLastPop = () => {
     if (!agentLastPop || agentLastPop.hidden) return;
-    agentLastPop.innerHTML = readLastAgentReply();
+    showLastAgentReply();
   };
   const markAgentReplySeen = () => {
-    agentReplySeen = readLastAgentReply();
+    agentReplySeen = readLastAgentReply().key;
     agentLastBtn?.classList.remove('has-new');
   };
   markAgentReplySeen();
@@ -873,7 +876,7 @@ function build() {
     agentLastPop.hidden = !nextOpen;
     agentLastBtn?.setAttribute('aria-expanded', String(nextOpen));
     if (nextOpen) {
-      agentLastPop.innerHTML = readLastAgentReply();
+      showLastAgentReply();
       markAgentReplySeen();
     }
   };
@@ -925,8 +928,8 @@ function build() {
     if (!e.detail?.active) {
       setAgentWorking(false);
       if (agentLastPop?.hidden) {
-        const latest = readLastAgentReply();
-        if (latest && latest !== 'No agent reply yet.' && latest !== agentReplySeen) agentLastBtn?.classList.add('has-new');
+        const latest = readLastAgentReply().key;
+        if (latest && latest !== agentReplySeen) agentLastBtn?.classList.add('has-new');
       } else {
         refreshAgentLastPop();
         markAgentReplySeen();
