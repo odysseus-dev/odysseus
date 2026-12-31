@@ -1463,15 +1463,61 @@ def tasks_terminal_response(raw, *, user_text='', max_items=20):
     return heading + '\n' + '\n'.join(shown)
 
 
-def task_list_requires_synthesis(user_text):
-    """Keep task evidence in-model when the user asks for a derived answer."""
-    text = str(user_text or '')
-    return bool(re.search(
-        r'\b(?:which|what)\b[^?!.]{0,60}\b(?:most|least|often|frequent(?:ly)?)\b'
-        r'|\bnext\s+(?:run|execution)(?:\s+times?)?\b'
-        r'|\b(?:when|how\s+often)\b[^?!.]{0,50}\b(?:run|runs|execute[sd]?)\b',
-        text, re.I,
-    ))
+_LIST_ACTIONS = {
+    'manage_calendar': {'list', 'list_events'},
+    'manage_notes': {'list', 'search', 'find'},
+    'manage_documents': {'list'},
+    'manage_memory': {'list'},
+    'manage_tasks': {'list'},
+    'manage_skills': {'list', 'index', 'search', 'find'},
+}
+_LISTED_ITEMS = (
+    r'(?:(?:calendar\s+)?(?:events|appointments|meetings)|calendar|agenda|schedule|notes|checklists|'
+    r'to-?dos|reminders|documents|docs|memories|memory|skills|'
+    r'(?:(?:scheduled|active|enabled|paused|inactive|disabled|morning|afternoon|evening)\s+)?tasks)'
+)
+_LIST_COUNT = r'(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)'
+_LIST_WHICH = (
+    r'(?:(?:all|of|my|our|the|saved|stored|current|recent|latest|newest|last|first|upcoming|'
+    + _LIST_COUNT + r')\s+)*'
+)
+_LIST_WHEN = (
+    r'(?:\s+(?:(?:for|on|in|over)\s+)?(?:(?:the\s+)?(?:this|next|coming)\s+)?'
+    r'(?:today|tonight|tomorrow|week|weekend|month|' + _LIST_COUNT + r'\s+(?:days|weeks)|'
+    r'(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{4}-\d{2}-\d{2}|'
+    r'(?:january|february|march|april|may|june|july|august|september|october|november|december)'
+    r'\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)'
+    r'(?:\s+(?:morning|afternoon|evening))?)?'
+)
+_PLAIN_LIST_REQUEST = re.compile(
+    r'(?:(?:please|ok(?:ay)?|now|then|hey|hi)[\s,]+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:'
+    r'(?:(?:show|list|display|view|see|check|give|get|(?:pull|bring)\s+up|(?:look|glance|peek)\s+at)\s+(?:me\s+)?)?'
+    + _LIST_WHICH + _LISTED_ITEMS + r'(?:\s+(?:that\s+)?i\s+have)?' + _LIST_WHEN
+    + r'|(?:what|which)\s+' + _LIST_WHICH + _LISTED_ITEMS
+    + r'\s+(?:do\s+(?:i|we|you)\s+have|have\s+i\s+got|are\s+there)(?:\s+(?:saved|set\s+up|scheduled|coming\s+up))?'
+    + _LIST_WHEN
+    + r'|(?:what|which)\s+(?:of\s+my\s+)?tasks\s+are\s+(?:active|enabled|paused|inactive|disabled)'
+    r"|what(?:['’]?s|\s+is)\s+(?:(?:on|in)\s+(?:my|our|the)\s+(?:calendar|agenda|schedule)|scheduled|coming\s+up)"
+    + _LIST_WHEN
+    + r'|what\s+do\s+you\s+(?:remember|know)(?:\s+about\s+me)?'
+    r')(?:[\s,]+(?:please|pls|thanks|again|for\s+me|right\s+now|now))*[\s?.!]*', re.I)
+
+
+def plain_list_request(user_text):
+    """True only when the whole message asks for a list and nothing else.
+
+    Anything not recognized goes back to the model: a needless extra round is
+    cheaper than a list in place of the answer.
+    """
+    from src.turn_contract import _read_request_and_limit
+    text = re.sub(r'\s+', ' ', _read_request_and_limit(str(user_text or ''))[0]).strip()
+    return bool(_PLAIN_LIST_REQUEST.fullmatch(text))
+
+
+def list_leaves_request_open(tool, args, user_text):
+    """True when a list was only the way to find what the user asked about."""
+    action = str((args or {}).get('action') or '').replace('-', '_').casefold()
+    return action in _LIST_ACTIONS.get(canonical(tool), ()) and not plain_list_request(user_text)
 
 
 def skills_terminal_response(raw, *, user_text='', max_items=20):
@@ -9863,14 +9909,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             max_items=contract_item_limit(turn_contract, 20),
                         )
                         followup = note_locator_followup(output, user_text=latest_user)
-                        if followup:
-                            if round_number < round_limit:
-                                structured_terminal_response = ''
-                                round_recovery_messages.append(followup)
-                            else:
-                                structured_terminal_response = (
-                                    'I found a note, but could not read its content in this turn.'
-                                )
+                        if followup and round_number < round_limit:
+                            structured_terminal_response = ''
+                            round_recovery_messages.append(followup)
                         action = str(args.get('action') or '').replace('-', '_').casefold()
                         if (
                             action in {'search', 'find'}
@@ -9952,14 +9993,6 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             result if 'task_rows' in result else output, user_text=latest_user,
                             max_items=contract_item_limit(turn_contract, 20),
                         )
-                        if task_list_requires_synthesis(latest_user):
-                            # The canonical list renderer cannot answer a
-                            # comparison or question about schedule fields.
-                            # Give the model one no-tools synthesis round over
-                            # the successful task evidence instead of replacing
-                            # the requested answer with a generic inventory.
-                            structured_terminal_response = ''
-                            force_no_tools_next_round = True
                     if (
                         len(proposed) == 1
                         and block is not None
@@ -9972,6 +10005,19 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             output, user_text=latest_user,
                             max_items=contract_item_limit(turn_contract, 20),
                         )
+                    if (
+                        structured_terminal_response
+                        and block is not None
+                        and list_leaves_request_open(block.tool_type, args, latest_user)
+                    ):
+                        # A question needs the model, and often the item itself.
+                        if round_number < round_limit:
+                            structured_terminal_response = ''
+                        elif '](#' in structured_terminal_response:
+                            structured_terminal_response = (
+                                'I found this, but could not read it in this turn:\n\n'
+                                + structured_terminal_response
+                            )
                     if (
                         len(proposed) == 1
                         and block is not None
