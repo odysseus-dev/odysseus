@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1614-email-signatures';
+const CACHE_NAME = 'odysseus-v1615-picker-gone';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -75,7 +75,7 @@ const PRECACHE = [
   '/static/js/emojiShortcodes.js',
   '/static/js/dragSort.js',
   '/static/js/sessions.js',
-  '/static/js/modelPicker.js?v=20261230autopick1',
+  '/static/js/modelPicker.js?v=20261231pickergone',
   '/static/js/chatDebugInfo.js',
   '/static/js/memory.js',
   '/static/js/skills.js?v=20260909kebabconsistency1',

@@ -99,6 +99,34 @@ function _modelExists(modelId, url) {
   });
 }
 
+// True once the loaded list no longer has the server behind a selection. A
+// server that is only offline is still listed, so its model stays selected.
+function _endpointRemoved(url, endpointId) {
+  if ((!url && !endpointId) || !window.modelsModule?.hasLoadedItems?.()) return false;
+  const host = value => { try { return new URL(value, window.location.origin).host; } catch (_) { return ''; } };
+  const target = host(url || '');
+  return !(window.modelsModule.getCachedItems() || []).some(item =>
+    (endpointId && String(item.endpoint_id) === String(endpointId))
+    || (url && target && host(item.url || '') === target));
+}
+
+// After a page load the label is drawn before the model list arrives. Load the
+// list once, after the first paint, so a removed model does not stay selected.
+let _selectionCheckQueued = false;
+function _checkSelectionOnceLoaded() {
+  if (_selectionCheckQueued || window.modelsModule?.hasLoadedItems?.() !== false) return;
+  _selectionCheckQueued = true;
+  setTimeout(async () => {
+    try { await window.modelsModule.refreshModels(false); } catch (_) {}
+    if (window.modelsModule.hasLoadedItems()) updateModelPicker();
+  }, 1200);
+}
+
+function _forgetRemovedDefault() {
+  try { window.__odysseusDefaultChat = null; } catch (_) {}
+  try { localStorage.removeItem('odysseus-default-chat-cache'); } catch (_) {}
+}
+
 function _firstAvailableModel() {
   if (!window.modelsModule || !window.modelsModule.getCachedItems) return null;
   const items = window.modelsModule.getCachedItems() || [];
@@ -136,13 +164,17 @@ async function _ensureDefaultPendingChat() {
     try {
       dc = window.__odysseusDefaultChat || null;
     } catch (_) {}
+    if (dc && _endpointRemoved(dc.endpoint_url, dc.endpoint_id)) {
+      _forgetRemovedDefault();
+      dc = null;
+    }
     if (!dc || !dc.endpoint_url || !dc.model) {
       try {
         const res = await fetch(`${API_BASE}/api/default-chat`, { credentials: 'same-origin' });
         if (res.ok) dc = await res.json();
       } catch (_) {}
     }
-    if (dc && dc.endpoint_url && dc.model) {
+    if (dc && dc.endpoint_url && dc.model && !_endpointRemoved(dc.endpoint_url, dc.endpoint_id)) {
       if (seq !== _defaultPendingSeq) return;
       const latest = _deps.getPendingChat && _deps.getPendingChat();
       if (latest && latest.modelId && latest.source !== 'default' && latest.source !== 'fallback') return;
@@ -890,11 +922,15 @@ export function updateModelPicker() {
   }
   const currentSessionId = _deps.getCurrentSessionId();
   const sessions = _deps.getSessions();
-  const _pendingChat = _deps.getPendingChat();
+  let _pendingChat = _deps.getPendingChat();
+  if (_pendingChat && _endpointRemoved(_pendingChat.url, _pendingChat.endpointId)) {
+    _deps.setPendingChat(null);
+    _pendingChat = null;
+  }
   const s = sessions.find(x => x.id === currentSessionId);
   let modelId = null;
   if (s && s.model) {
-    modelId = s.model;
+    modelId = _endpointRemoved(s.endpoint_url, s.endpoint_id) ? null : s.model;
   } else if (_pendingChat && _pendingChat.modelId) {
     modelId = _pendingChat.modelId;
     if (_pendingChat.source === 'fallback' && !_modelExists(modelId, _pendingChat.url || '')) {
@@ -911,6 +947,10 @@ export function updateModelPicker() {
       try {
         cachedDefault = JSON.parse(localStorage.getItem('odysseus-default-chat-cache') || 'null');
       } catch (_) {}
+    }
+    if (cachedDefault && _endpointRemoved(cachedDefault.endpoint_url, cachedDefault.endpoint_id)) {
+      _forgetRemovedDefault();
+      cachedDefault = null;
     }
     if (cachedDefault && cachedDefault.endpoint_url && cachedDefault.model) {
       modelId = cachedDefault.model;
@@ -978,6 +1018,7 @@ export function updateModelPicker() {
     label.textContent = displayName;
   }
   _updateReasoningEffortUI(modelId, s, latestPending, selectedEndpoint);
+  if (modelId) _checkSelectionOnceLoaded();
   // A cached default can resolve synchronously and re-render the picker.
   if (
     !currentSessionId &&

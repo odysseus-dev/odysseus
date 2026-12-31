@@ -853,7 +853,7 @@ def test_compact_native_route_keeps_native_pdf_extractor_for_local_pdf():
     assert "web_fetch" not in selected
 
 
-def test_pdf_extract_accepts_task_local_pdf_path(tmp_path):
+def test_pdf_extract_accepts_task_local_pdf_path(tmp_path, monkeypatch):
     import asyncio
     from unittest.mock import patch
 
@@ -863,6 +863,7 @@ def test_pdf_extract_accepts_task_local_pdf_path(tmp_path):
     local_pdf = tmp_path / "fixtures" / "paper.pdf"
     local_pdf.parent.mkdir()
     local_pdf.write_bytes(b"%PDF-local-test")
+    monkeypatch.setattr("src.tool_execution._owner_is_admin", lambda _owner: True)
     token = _active_workspace.set(str(tmp_path))
     try:
         with patch.object(
@@ -882,7 +883,7 @@ def test_pdf_extract_accepts_task_local_pdf_path(tmp_path):
     }
 
 
-def test_pdf_extract_accepts_confined_physical_file_uri(tmp_path):
+def test_pdf_extract_accepts_confined_physical_file_uri(tmp_path, monkeypatch):
     import asyncio
     import json
     from unittest.mock import patch
@@ -893,6 +894,7 @@ def test_pdf_extract_accepts_confined_physical_file_uri(tmp_path):
     local_pdf = tmp_path / "fixtures" / "report with spaces.pdf"
     local_pdf.parent.mkdir()
     local_pdf.write_bytes(b"%PDF-local-test")
+    monkeypatch.setattr("src.tool_execution._owner_is_admin", lambda _owner: True)
     token = _active_workspace.set(str(tmp_path))
     try:
         with patch.object(

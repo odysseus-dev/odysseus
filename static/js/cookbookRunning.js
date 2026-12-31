@@ -616,10 +616,9 @@ function _refreshModelsAfterEndpointChange() {
     pickerLabel.dataset.prevHtml = pickerLabel.innerHTML;
     pickerLabel.innerHTML = '<span style="opacity:0.4;">refreshing…</span>';
   }
-  if (window.modelsModule && window.modelsModule.refreshModels) {
-    window.modelsModule.refreshModels(false);
-  }
-  setTimeout(() => {
+  const refreshed = Promise.resolve(window.modelsModule?.refreshModels?.(true)).catch(() => {});
+  setTimeout(async () => {
+    await refreshed;
     if (!window.sessionModule) return;
     const currentModel = window.sessionModule.getCurrentModel ? window.sessionModule.getCurrentModel() : null;
     if (currentModel) {

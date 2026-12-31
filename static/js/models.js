@@ -648,6 +648,7 @@ export async function refreshProviders() {
 }
 
 export function getCachedItems() { return _cachedItems; }
+export function hasLoadedItems() { return _lastFetchTime > 0; }
 
 const modelsModule = {
   updateStartHint,
@@ -655,6 +656,7 @@ const modelsModule = {
   refreshModels,
   refreshProviders,
   getCachedItems,
+  hasLoadedItems,
 };
 
 export default modelsModule;
