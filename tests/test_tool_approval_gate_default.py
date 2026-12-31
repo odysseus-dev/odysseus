@@ -51,7 +51,12 @@ def _probe(gate_value, *, setting_enabled=None):
         env["ODYSSEUS_TOOL_APPROVAL_GATE"] = gate_value
     out = subprocess.run(
         [sys.executable, "-c", _PROBE % (setting_enabled,)], cwd=REPO, env=env,
-        capture_output=True, text=True, timeout=60, check=True,
+        capture_output=True, text=True, timeout=60,
+    )
+    assert out.returncode == 0, (
+        f"approval gate probe exited with {out.returncode}\n"
+        f"stdout:\n{out.stdout}\n"
+        f"stderr:\n{out.stderr}"
     )
     return json.loads(out.stdout.strip().splitlines()[-1])
 

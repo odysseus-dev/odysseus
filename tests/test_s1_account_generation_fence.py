@@ -217,7 +217,7 @@ def test_scheduled_mail_checks_generation_after_resolving_delivery_config(tmp_pa
         )
 
     def config_after_account_change(*args, **kwargs):
-        subprocess.run(
+        proc = subprocess.run(
             [sys.executable, "-c", """
 import sys
 from sqlalchemy import create_engine
@@ -229,8 +229,14 @@ with Session(create_engine(sys.argv[2])) as db:
 assert manager.finish_delete_user("alice")
 assert manager.create_user("alice", "replacement-password-2")
 """, lifecycle.manager.auth_path, str(lifecycle.engine.url)],
-            check=True, capture_output=True, timeout=10,
+            capture_output=True, text=True, timeout=10,
         )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"account replacement child exited with {proc.returncode}\n"
+                f"stdout:\n{proc.stdout}\n"
+                f"stderr:\n{proc.stderr}"
+            )
         return {"from_address": "fixture@example.test"}
 
     smtp = Mock()
