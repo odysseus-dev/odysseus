@@ -1,7 +1,6 @@
 """A llama-server launch counts as ready without any HTTP access log."""
 
 import json
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,11 +32,9 @@ def test_backend_phase(name):
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
 def test_browser_phase_matches_backend():
-    source = (ROOT / "static/js/cookbookRunning.js").read_text(encoding="utf-8")
-    pattern = "\n".join(re.search(rf"^const {name} = .+$", source, re.M).group(0) for name in ("_LLAMA_SERVER_UP", "_MODEL_LOADING"))
-    start = source.index("export function _parseServePhase")
-    parser = source[start:source.index("\n}\n", start) + 2].removeprefix("export ")
     logs = {name: log for name, (log, _) in CASES.items()}
-    script = f"{pattern}\n{parser}\nconst logs = {json.dumps(logs)};\nconsole.log(JSON.stringify(Object.fromEntries(Object.entries(logs).map(([k, v]) => [k, _parseServePhase(v).status || '']))));"
-    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=15, check=True)
+    script = f"""import {{ _parseServePhase }} from './static/js/cookbook/domain/running/servePhase.js';
+const logs = {json.dumps(logs)};
+console.log(JSON.stringify(Object.fromEntries(Object.entries(logs).map(([k, v]) => [k, _parseServePhase(v).status || '']))));"""
+    result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=15, check=True)
     assert json.loads(result.stdout) == {name: status for name, (_, status) in CASES.items()}

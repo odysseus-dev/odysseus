@@ -2099,7 +2099,7 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     if re.search(r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*\d{3}', flat):
         return {"phase": "idle", "status": "ready"}
     # llama.cpp logs "slot" lines for each request, and its speed while it writes.
-    if " slot " in flat:
+    if " slot " in flat or "all slots are idle" in flat:
         speeds = list(re.finditer(r'\btg = ([\d.]+) t/s', flat))
         if speeds and speeds[-1].start() > flat.rfind(" slot release:"):
             speed = speeds[-1].group(1)

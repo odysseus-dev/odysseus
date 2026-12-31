@@ -45,7 +45,7 @@ export function _parseServePhase(snapshot) {
     return { phase: 'idle', status: 'ready' };
   }
   // llama.cpp logs "slot" lines for each request, and its speed while it writes.
-  if (flat.includes(' slot ')) {
+  if (flat.includes(' slot ') || flat.includes('all slots are idle')) {
     const speeds = [...flat.matchAll(/\btg = ([\d.]+) t\/s/g)];
     const speed = speeds[speeds.length - 1];
     if (speed && speed.index > flat.lastIndexOf(' slot release:')) {
