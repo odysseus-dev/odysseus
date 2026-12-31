@@ -19,8 +19,26 @@ from core.notes_markdown import items_to_markdown
 logger = logging.getLogger(__name__)
 
 
+def split_local_time_text(args: dict) -> None:
+    """Accept a start or end written as one text, such as 2027-01-14T15:00+09:00."""
+    for field in ('local_start', 'local_end'):
+        value = args.get(field)
+        if not isinstance(value, str):
+            continue
+        parts = re.fullmatch(
+            r'\s*(\d{4}-\d{2}-\d{2})(?:[T ]+(\d{1,2}:\d{2}(?::\d{2})?)(?:\.\d+)?\s*(Z|[+-]\d{2}:\d{2})?)?\s*',
+            value, re.I)
+        if not parts:
+            continue
+        day, clock, zone = parts.groups()
+        args[field] = {'date': day, **({'time': clock if clock[2] == ':' else '0' + clock} if clock else {})}
+        if zone and not args.get('timezone'):
+            args['timezone'] = 'UTC' if zone.upper() == 'Z' else zone
+
+
 def _normalize_local_event_times(args: dict) -> dict:
     args = dict(args)
+    split_local_time_text(args)
     for field, target in (('local_start', 'dtstart'), ('local_end', 'dtend')):
         if field not in args:
             continue

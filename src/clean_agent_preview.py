@@ -1760,15 +1760,9 @@ def today_line(now=None):
 
 def split_local_times(name, args):
     """Accept a calendar start or end written as one text, "2027-01-14T15:00"."""
-    if canonical(name) != 'manage_calendar':
-        return
-    for key in ('local_start', 'local_end'):
-        value = args.get(key)
-        if not isinstance(value, str):
-            continue
-        parts = re.fullmatch(r'\s*(\d{4}-\d{2}-\d{2})(?:[T ](\d{1,2}:\d{2}(?::\d{2})?))?\s*', value)
-        if parts:
-            args[key] = {'date': parts[1], **({'time': parts[2].zfill(len('00:00') if parts[2].count(':') == 1 else len('00:00:00'))} if parts[2] else {})}
+    if canonical(name) == 'manage_calendar':
+        from src.tools.calendar import split_local_time_text
+        split_local_time_text(args)
 
 
 def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_user_text):

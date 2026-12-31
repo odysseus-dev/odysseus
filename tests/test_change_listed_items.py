@@ -39,3 +39,22 @@ def test_several_matches_are_named_so_the_next_call_can_choose():
 def test_a_list_does_not_finish_a_change(text, change):
     assert preview.listing_leaves_change_open("manage_notes", text) is change
     assert not preview.listing_leaves_change_open("bash", text)
+
+
+@pytest.mark.parametrize("text, fields, zone", [
+    ("2027-01-02T15:00", {"date": "2027-01-02", "time": "15:00"}, None),
+    ("2027-01-02 1:00", {"date": "2027-01-02", "time": "01:00"}, None),
+    ("2027-01-02T15:00:00+09:00", {"date": "2027-01-02", "time": "15:00:00"}, "+09:00"),
+    ("2027-01-02T15:00:00.000Z", {"date": "2027-01-02", "time": "15:00:00"}, "UTC"),
+    ("2027-01-02", {"date": "2027-01-02"}, None),
+])
+def test_an_event_time_written_as_one_text(text, fields, zone):
+    args = {"action": "create_event", "local_start": text}
+    preview.split_local_times("manage_calendar", args)
+    assert args["local_start"] == fields and args.get("timezone") == zone
+
+
+def test_a_stated_zone_and_other_text_are_left_alone():
+    args = {"local_start": "2027-01-02T15:00+09:00", "local_end": "tomorrow", "timezone": "Asia/Tokyo"}
+    preview.split_local_times("manage_calendar", args)
+    assert args["timezone"] == "Asia/Tokyo" and args["local_end"] == "tomorrow"
