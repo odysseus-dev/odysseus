@@ -1238,6 +1238,8 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
     if parent_authority is None:
         parent = RequestAuthority.admitted_empty(owner=owner)
     if parent is not None:
+        # A scheduled task cannot inherit the live chat's expanded grants or default workspace.
+        parent = parent.without_full_access()
         authority = parent.without_autonomy().intersect(replace(authority, session_id=parent.session_id,
                                             workspace=parent.workspace,
                                             resource_roots=parent.resource_roots,

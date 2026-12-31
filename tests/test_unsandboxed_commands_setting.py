@@ -57,6 +57,7 @@ def test_an_allowed_command_really_runs(host, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_non_live_scheduled_and_untrusted_stay_enforcing_by_default(host, monkeypatch, tmp_path, platform):
+    from src import tool_security
     from src.agent_runtime.authority import (
         bind_request_authority,
         create_request_authority,
@@ -65,6 +66,7 @@ def test_non_live_scheduled_and_untrusted_stay_enforcing_by_default(host, monkey
     )
 
     host(platform, allowed=True)
+    monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: owner == "admin")
 
     # 1. Unclear caller (no active authority) fails closed.
@@ -77,8 +79,13 @@ def test_non_live_scheduled_and_untrusted_stay_enforcing_by_default(host, monkey
     task_auth = restore_task_authority(snap, "Run nightly check", "llm", None, owner="admin", session_id="task-1")
     with bind_request_authority(task_auth):
         assert containment.probe(_spec(tmp_path)).refuses
-        with pytest.raises(containment.ContainmentUnavailable):
+        with pytest.raises(containment.ContainmentUnavailable) as refused:
             containment.acquire(_spec(tmp_path), owner="admin")
+        for tool in ("bash", "python"):
+            error = containment.unavailable_tool_result(refused.value, tool=tool)["error"]
+            assert "signed-in administrator's live chat" in error
+            assert "not executed" in error and "#settings-tools--agent-limits" not in error
+            assert "signed-in administrator's live chat" in tool_security.turned_off_tool_help(tool, "admin")
 
     # 3. API-token / non-live run and background continuation fail closed.
     non_live = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=False)

@@ -130,8 +130,21 @@ COMMANDS_OFF_HELP = (
 )
 
 
+def unsandboxed_command_help() -> str:
+    """Explain a refusal without recommending an already enabled setting."""
+    if auth_disabled():
+        return NO_LOGIN_HELP
+    try:
+        from src.settings import get_setting
+        if get_setting("agent_unsandboxed_commands", True) is False:
+            return COMMANDS_OFF_HELP
+    except Exception:
+        logger.warning("Could not read the unsandboxed command setting for refusal help")
+    return "Commands without a sandbox can only run in a signed-in administrator's live chat."
+
+
 def commands_turned_off() -> bool:
-    """True on a platform without a sandbox whose admin refuses unsandboxed commands."""
+    """True when this caller cannot run commands on a platform without a sandbox."""
     return not _platform_has_sandbox() and _effective_mode() == MODE_ENFORCING
 
 
@@ -956,7 +969,7 @@ def unavailable_tool_result(exc: ContainmentUnavailable, *, tool: str) -> dict[s
             "Odysseus, or use the Docker install"
         )
     else:
-        hint = ". " + (NO_LOGIN_HELP if auth_disabled() else COMMANDS_OFF_HELP)
+        hint = ". " + unsandboxed_command_help()
     return {
         "error": f"{tool}: containment unavailable ({listed}); command not executed{hint}",
         "exit_code": 1,
