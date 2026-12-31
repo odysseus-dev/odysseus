@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime
 from itertools import count
 from pathlib import Path
-from typing import Any
+from typing import AsyncGenerator, Any
 from typing import Dict
 from typing import List
 from typing import Mapping
