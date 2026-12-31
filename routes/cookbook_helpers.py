@@ -2091,6 +2091,7 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     if task_type != "serve" or not snapshot:
         return {}
     # Strip newlines so tmux line-wrapping doesn't break regex matching
+    snapshot = re.split(_LLAMA_CPP_IN_PLACE_RE, snapshot)[-1]
     flat = re.sub(r'\s+', ' ', snapshot)
     # Cookbook only checked this model: the Ollama container keeps serving it.
     if re.search(r'Ollama sidecar model is available', flat, re.I):
@@ -2182,6 +2183,8 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
 
 # First lines llama-server writes while it reads the model.
 _MODEL_LOADING_RE = r"load_model:|llama_model_loader|llama_adapter_lora|build_info:"
+# Once llama.cpp is in place, the lines about getting it no longer describe the server.
+_LLAMA_CPP_IN_PLACE_RE = r"Installed\s+the\s+official\s+llama\.cpp\s+build|Using\s+the\s+llama\.cpp\s+build"
 
 
 def powershell_command(script: str) -> str:

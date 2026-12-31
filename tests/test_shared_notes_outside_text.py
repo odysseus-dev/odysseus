@@ -26,6 +26,18 @@ VIEW_OTHER = ("manage_notes", {"action": "view", "id": OTHER})
 VIEW_MINE = ("manage_notes", {"action": "view", "id": MINE})
 
 
+@pytest.fixture(autouse=True)
+def _external_context_gate_enabled(monkeypatch):
+    """Keep dev's prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 def _share(factory, note_id=OTHER):
     with factory() as session:
         session.add(NoteShare(id="share", note_id=note_id, shared_with="bob", permission="edit"))

@@ -14,6 +14,7 @@
   ["generation throughput: 0.0 tokens/s, Running: 0 reqs", {"phase": "idle", "status": "ready", "tps": 0, "reqs": 0}],
   ["Native llama-server not found. Installing it (one-time)...\n", {"phase": "installing llama.cpp", "status": "running"}],
   ["Native llama-server not found. Installing it (one-time)...\n[odysseus] Downloading llama-b13665-bin-ubuntu-cuda-12.8-x64.tar.gz (255 MB)\n[odysseus]   12%\n[odysseus]   41%", {"phase": "installing llama.cpp 41%", "status": "running", "pct": 41}],
+  ["Native llama-server not found. Installing it (one-time)...\n[odysseus] Downloading llama-b9-bin-ubuntu-x64.tar.gz (1 MB)\n[odysseus]  100%\n[odysseus] Installed the official llama.cpp build: /x", {}],
   ["Native llama-server not found. Installing it (one-time)...\n[odysseus]   98%\n[odysseus] Installed the official llama.cpp build: /home/u/x/llama-server", {}],
   ["Native llama-server not found. Installing it (one-time)...\n[odysseus] Installed the official llama.cpp build: /x\n0.00.034.717 I srv    load_model: loading model '/m.gguf'", {"phase": "loading model", "status": "running"}],
   ["Native llama-server not found. Installing it (one-time)...\n[odysseus] Compiling llama-server from source (one-time, may take a few minutes)...", {"phase": "building llama.cpp", "status": "running"}],

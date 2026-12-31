@@ -5901,6 +5901,7 @@ def setup_chat_routes(
                         elif chunk == "data: [DONE]\n\n":
                             _metrics_to_save = _render_state.metadata(last_metrics)
                             _response_to_save = _answer_to_save(_metrics_to_save, full_response)
+                            _empty_answer = not bool(_response_to_save)
                             if not _terminal_saved and (
                                     full_response or _response_to_save or _metrics_to_save.get("tool_events")):
                                 if not _response_to_save:
@@ -5920,7 +5921,7 @@ def setup_chat_routes(
                                 if _saved_id:
                                     yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
                                 _require_stream_session()
-                                if not incognito and not warm_up:
+                                if not _empty_answer and not incognito and not warm_up:
                                     _followups = []
                                     _images = []
                                     try:
