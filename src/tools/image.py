@@ -162,7 +162,7 @@ async def do_edit_image(
         if action != 'prompt':
             return {'error': 'Uploaded images support action=prompt here', 'exit_code': 1}
         if not load_settings().get('image_gen_enabled', True):
-            return {'error': 'Image generation is disabled by the administrator.', 'exit_code': 1}
+            return {'error': 'Image generation is switched off. To turn it on: [Open Image Generation settings](#settings-ai--image-generation)', 'exit_code': 1}
         from src.ai_interaction import do_edit_image as edit_with_model
         return await edit_with_model(str(args.get('prompt') or '').strip(), info['path'], owner=owner, size='auto', reference_paths=reference_paths, incognito=incognito)
 
@@ -194,7 +194,7 @@ async def do_edit_image(
         if action == "prompt":
             from src.settings import load_settings
             if not load_settings().get('image_gen_enabled', True):
-                return {"error": "Image generation is disabled by the administrator.", "exit_code": 1}
+                return {"error": "Image generation is switched off. To turn it on: [Open Image Generation settings](#settings-ai--image-generation)", "exit_code": 1}
             prompt = str(args.get('prompt') or '').strip()
             if not prompt:
                 return {"error": "prompt is required for instruction-based editing", "exit_code": 1}
@@ -358,7 +358,7 @@ async def do_generate_video(
     from src.settings import load_settings
 
     if not load_settings().get("image_gen_enabled", True):
-        return {"error": "Image generation is disabled by the administrator.", "exit_code": 1}
+        return {"error": "Image generation is switched off. To turn it on: [Open Image Generation settings](#settings-ai--image-generation)", "exit_code": 1}
 
     from src.ai_interaction import do_generate_video as generate_video
 

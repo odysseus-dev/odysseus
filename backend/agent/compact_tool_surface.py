@@ -497,7 +497,9 @@ SAFE_UI_TOOLS = frozenset({'ui_control'})
 BROKERED_JOB_TOOLS = frozenset({'trigger_research'})
 
 CONTRACT_REQUIRED_TOOLS = frozenset({
-    'send_email', 'reply_to_email',
+    'send_email', 'reply_to_email', 'ai_draft_email_reply',
+    'delete_email', 'archive_email', 'mark_email_read', 'bulk_email',
+    'unsubscribe_email', 'block_sender',
     'create_session', 'send_to_session', 'manage_session',
     'chat_with_model', 'pipeline',
     'serve_preset', 'stop_served_model',

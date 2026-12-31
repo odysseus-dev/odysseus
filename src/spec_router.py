@@ -69,8 +69,8 @@ def tool_line(schema: Dict[str, Any]) -> str:
     fn = _fn(schema)
     name = str(fn.get("name") or "")
     props = ((fn.get("parameters") or {}).get("properties") or {})
-    if os.getenv("ODYSSEUS_SPEC_TOOL_FORMAT", "").strip().lower() == "names":
-        return name + "(" + ", ".join(props) + ")"  # names + parameters only (spec_v1n adapters are trained on this)
+    if os.getenv("ODYSSEUS_SPEC_TOOL_FORMAT", "names").strip().lower() == "names":
+        return name + "(" + ", ".join(props) + ")"  # the Ajax Router is trained on names and parameters only
     desc = " ".join(str(fn.get("description") or "").split())
     if len(desc) > 220:
         desc = desc[:217] + "..."

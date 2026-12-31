@@ -303,7 +303,10 @@ def compute_next_run(schedule: str, scheduled_time: str,
 
 
 def _resolve_task_timezone(db, task) -> str | None:
-    """Look up the IANA timezone name for a task via its linked CrewMember, if any."""
+    """The IANA zone of a task's schedule: its own, or that of its linked CrewMember. None means UTC."""
+    own = getattr(task, "timezone", None)
+    if isinstance(own, str) and own:
+        return own
     if not getattr(task, "crew_member_id", None):
         return None
     try:

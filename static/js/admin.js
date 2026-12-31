@@ -1102,6 +1102,7 @@ function ensureEndpointGallery() {
 }
 
 const _endpointGallerySearchIndex = new Map();
+const _endpointGalleryHtml = new WeakMap();
 
 function endpointTileHtml(ep) {
   const title = endpointDisplayTitle(ep);
@@ -1155,7 +1156,11 @@ function renderEndpointGallery(data) {
     }
     if (section) section.style.display = '';
     entries.sort((a, b) => Number(!!b.is_enabled) - Number(!!a.is_enabled));
-    list.innerHTML = entries.map(endpointTileHtml).join('');
+    const html = entries.map(endpointTileHtml).join('');
+    // Redrawing unchanged tiles would drop a click that is under way.
+    if (list.childElementCount && _endpointGalleryHtml.get(list) === html) return;
+    _endpointGalleryHtml.set(list, html);
+    list.innerHTML = html;
   };
   render(localList, local, 'local');
   render(apiList, api, 'api');
