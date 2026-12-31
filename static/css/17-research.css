@@ -317,108 +317,6 @@ button.cal-btn.cal-btn-primary:hover { opacity:0.9; background:var(--accent, var
 .research-controls-row {
   display:flex; align-items:center; gap:8px; margin-top:10px;
 }
-.research-demos {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-.research-demos-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin-bottom: 8px;
-}
-.research-demos-head > div { min-width: 0; }
-.research-demos-head h3 {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.01em;
-}
-.research-demos-note {
-  font-size: 9px;
-  line-height: 1.2;
-  opacity: 0.42;
-  white-space: nowrap;
-}
-.research-demos-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-.research-demo-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--fg) 3%, transparent);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: inherit;
-  text-decoration: none;
-  transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
-}
-.research-demo-card:hover,
-.research-demo-card:focus-visible {
-  background: color-mix(in srgb, var(--fg) 6%, transparent);
-  border-color: color-mix(in srgb, var(--accent, var(--red)) 48%, var(--border));
-  transform: translateY(-1px);
-  outline: none;
-}
-.research-demo-shot {
-  display: block;
-  aspect-ratio: 16 / 9;
-  overflow: hidden;
-  background: var(--bg);
-}
-.research-demo-shot img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top center;
-  transition: transform 0.35s ease;
-}
-.research-demo-card:hover .research-demo-shot img,
-.research-demo-card:focus-visible .research-demo-shot img {
-  transform: scale(1.03);
-}
-.research-demo-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 6px 7px 7px;
-}
-.research-demo-style {
-  font-size: 8px;
-  line-height: 1.2;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  opacity: 0.55;
-}
-.research-demo-title {
-  display: -webkit-box;
-  overflow: hidden;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.25;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.research-demos-foot {
-  margin: 7px 0 0;
-  font-size: 9px;
-  line-height: 1.4;
-  opacity: 0.4;
-}
-@media (max-width: 600px) {
-  .research-demos-grid { gap: 5px; }
-  .research-demo-title { font-size: 9.5px; }
-}
 .research-start-btn {
   margin-left:auto;
   display:flex; align-items:center; gap:5px;
@@ -1799,8 +1697,6 @@ body.theme-frosted .modal {
      can't beat. Each is matched at equal-or-higher specificity and, being
      later in the file, wins the tie. */
   #message { font-size: 16px !important; }                                  /* chat composer (was 13px !important) */
-  #chat-history .msg,
-  #chat-history .msg .body { font-size: 16px !important; }                  /* match composer text on iOS touch */
   .cookbook-dl-repo,
   .hwfit-search { font-size: 16px !important; }                             /* cookbook repo path + hardware search */
   .ge-topbar input { font-size: 16px !important; }                          /* image-editor topbar input */
@@ -2389,12 +2285,6 @@ body.theme-frosted .modal {
 .workspace-footer > .confirm-btn > svg { position: relative; left: -2px; top: 2px; }
 .workspace-footer > #workspace-use > svg { top: 3px; color: inherit; }
 .workspace-note { margin: 0 0 8px; font-size: 11px; line-height: 1.4; }
-.workspace-share { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; line-height: 1.4; }
-.workspace-share[hidden], .workspace-share [hidden] { display: none; }
-.workspace-share > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
-.workspace-share-command { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.workspace-share-command select { flex: 0 0 auto; width: auto; height: 32px; min-height: 0; padding: 0 24px 0 10px; margin: 0; font-size: 13px; }
-.workspace-share-command code { flex: 1 1 100%; order: 3; padding: 8px 10px; border-radius: 6px; background: var(--bg); font-size: 11px; overflow-wrap: anywhere; user-select: all; }
 
 .settings-system-logs-tabs {
   display: flex;
@@ -2778,22 +2668,19 @@ body.theme-frosted .modal {
 
 
 
-/* Mobile tool drawers: tall sheets all reach the same height as Notes.
-   Content-sized windows remain shorter; only tall content is capped. */
+/* Mobile tool drawers: leave a visible strip of the workspace above tall
+   sheets so they read as draggable drawers rather than full-screen routes.
+   Content-sized windows remain shorter; only tall content is capped at 95dvh.
+   Keep the theme popup's intentionally shorter 65vh treatment unchanged. */
 @media (max-width: 768px) {
   .modal:not(#theme-modal):not(#styled-confirm-overlay) > .modal-content,
   .modal:not(#theme-modal):not(#styled-confirm-overlay) > .memory-modal-content,
   .modal:not(#theme-modal):not(#styled-confirm-overlay) > .settings-modal-content {
     height: auto !important;
-    max-height: var(--sheet-height) !important;
+    max-height: 95dvh !important;
     align-self: flex-end;
-    margin-bottom: 0 !important;
+    margin-bottom: calc(-1 * env(safe-area-inset-bottom, 0px)) !important;
   }
-  .settings-modal-content .modal-header { padding-top: 0; }
-  #settings-modal .settings-modal-content { display: flex; flex-direction: column; }
-  #settings-modal .settings-layout { flex: 1 1 0; min-height: 0; max-height: none; }
-  /* The sheet itself reaches the screen edge and pads its own content */
-  .modal:not(#theme-modal):not(#styled-confirm-overlay) { padding-bottom: 0 !important; }
 
   /* Tabbed tools need a definite flex height when their active panel changes;
      otherwise the content-sized drawer can collapse and hide the tab strip. */
@@ -2809,9 +2696,9 @@ body.theme-frosted .modal {
   #research-overlay .research-pane,
   #compare-model-overlay .modal-content,
   #custom-preset-modal .preset-modal-content {
-    height: var(--sheet-height) !important;
-    min-height: var(--sheet-height) !important;
-    max-height: var(--sheet-height) !important;
+    height: 95dvh !important;
+    min-height: 95dvh !important;
+    max-height: 95dvh !important;
   }
 
   /* Explicit fullscreen states still behave as bottom drawers on phones. */
@@ -2819,14 +2706,14 @@ body.theme-frosted .modal {
   #doclib-modal.doclib-fullscreen:not(.modal-right-docked) .doclib-modal-content {
     top: auto !important;
     bottom: 0 !important;
-    height: var(--sheet-height) !important;
-    max-height: var(--sheet-height) !important;
+    height: 95dvh !important;
+    max-height: 95dvh !important;
     border-radius: 14px 14px 0 0 !important;
   }
 
   .cal-modal-container {
     height: auto !important;
-    max-height: var(--sheet-height) !important;
+    max-height: 95dvh !important;
   }
 
   /* Notes and Documents must respect the same viewport and safe-area

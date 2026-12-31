@@ -29,8 +29,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -185,6 +186,79 @@ def _extract_image_bytes(cfg: Dict[str, Any], response: httpx.Response) -> Dict[
     return {"image_url": url}
 
 
+_MAX_REDIRECTS = 3
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+def _block_private_for(*, model_endpoint: bool) -> bool:
+    block = os.getenv("IMAGE_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+    if model_endpoint:
+        block |= os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+    return block
+
+
+def _strip_sensitive_headers(headers: Dict[str, str]) -> Dict[str, str]:
+    sensitive = {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie"}
+    return {k: v for k, v in headers.items() if k.lower() not in sensitive}
+
+
+async def _send_checked(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    headers: Optional[Dict[str, str]] = None,
+    params: Optional[Dict[str, Any]] = None,
+    json_body: Optional[Dict[str, Any]] = None,
+    form_data: Optional[Dict[str, Any]] = None,
+    model_endpoint: bool = False,
+) -> httpx.Response:
+    """Issue an HTTP request with explicit per-hop URL validation on redirects."""
+    from src.url_safety import check_outbound_url
+
+    block_private = _block_private_for(model_endpoint=model_endpoint)
+    current_url = url
+    current_method = method.upper()
+    current_headers = dict(headers or {})
+    current_params = params
+    current_json = json_body
+    current_form = form_data
+
+    for hop in range(_MAX_REDIRECTS + 1):
+        ok, reason = check_outbound_url(current_url, block_private=block_private)
+        if not ok:
+            raise PermissionError(f"Unsafe image URL blocked: {reason}")
+        kwargs: Dict[str, Any] = {"headers": current_headers}
+        if current_method == "GET":
+            if current_params is not None:
+                kwargs["params"] = current_params
+        else:
+            if current_form is not None:
+                kwargs["data"] = current_form
+            elif current_json is not None:
+                kwargs["json"] = current_json
+        resp = await client.request(current_method, current_url, **kwargs)
+        if resp.status_code not in _REDIRECT_STATUSES:
+            return resp
+        location = resp.headers.get("location")
+        if not location:
+            return resp
+        if hop >= _MAX_REDIRECTS:
+            raise PermissionError("Image server exceeded maximum redirect limit")
+        next_url = urljoin(current_url, location)
+        prev_origin = urlparse(current_url)
+        next_origin = urlparse(next_url)
+        if (prev_origin.scheme, prev_origin.netloc) != (next_origin.scheme, next_origin.netloc):
+            current_headers = _strip_sensitive_headers(current_headers)
+        if resp.status_code in (301, 302, 303):
+            current_method = "GET"
+            current_params = None
+            current_json = None
+            current_form = None
+        current_url = next_url
+    raise PermissionError("Image server exceeded maximum redirect limit")
+
+
 async def generate_image(
     cfg: Dict[str, Any],
     *,
@@ -195,6 +269,8 @@ async def generate_image(
     headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Call a custom image endpoint. Returns image_bytes/image_url or error."""
+    from src.url_safety import image_http_client
+
     parsed = urlparse(base_url)
     if not parsed.scheme or not parsed.netloc:
         return {"error": "Invalid image endpoint URL"}
@@ -205,31 +281,40 @@ async def generate_image(
     kind = cfg.get("request", "json")
     timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            if method == "GET":
-                resp = await client.get(request_url, params=payload, headers=request_headers)
-            elif kind == "form":
-                resp = await client.post(request_url, data=payload, headers=request_headers)
-            else:
-                resp = await client.post(request_url, json=payload, headers=request_headers)
+        async with image_http_client(timeout=timeout, model_endpoint=True) as client:
+            resp = await _send_checked(
+                client,
+                method,
+                request_url,
+                headers=request_headers,
+                params=payload if method == "GET" else None,
+                form_data=payload if (method != "GET" and kind == "form") else None,
+                json_body=payload if (method != "GET" and kind != "form") else None,
+                model_endpoint=True,
+            )
             if resp.status_code != 200:
                 detail = resp.text[:300]
                 return {"error": f"Image server failed ({resp.status_code}): {detail}"}
             result = _extract_image_bytes(cfg, resp)
-            if result.get("image_url"):
-                from src.url_safety import check_outbound_url
-
-                ok, reason = check_outbound_url(result["image_url"])
-                if not ok:
-                    return {"error": f"Image server returned unsafe image URL: {reason}"}
+        if result.get("image_url"):
+            async with image_http_client(timeout=timeout, model_endpoint=False) as dl_client:
                 try:
-                    dl = await client.get(result["image_url"])
+                    dl = await _send_checked(
+                        dl_client,
+                        "GET",
+                        result["image_url"],
+                        model_endpoint=False,
+                    )
                     if dl.status_code == 200 and dl.content:
                         return {"image_bytes": dl.content}
+                except PermissionError as exc:
+                    return {"error": f"Image server returned unsafe image URL: {exc}"}
                 except Exception:
                     pass
                 return result
-            return result
+        return result
+    except PermissionError as exc:
+        return {"error": str(exc)}
     except httpx.TimeoutException:
         return {"error": "Image server timed out"}
     except Exception as exc:

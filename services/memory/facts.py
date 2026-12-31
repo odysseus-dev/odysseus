@@ -70,9 +70,20 @@ _ADDITION = re.compile(
 _ONE_VALUE = (
     re.compile(r"^(?:(?:the )?user['’]s|my) (?P<key>(?:(?:full|first|last|e-?mail|phone|home|work|postal) )?"
                r"(?:name|e-?mail|phone(?: number)?|address|birthday|date of birth|age|employer|job(?: title)?|"
-               r"city|country|time ?zone)|(?:favou?rite|preferred|current|main|primary) [\w -]{2,40}?) (?:is|are) ", re.I),
-    re.compile(r"^(?:(?:the )?user|i) (?:currently |now )?(?P<key>lives?|resides?|(?:is|am) based) (?:in|at) ", re.I),
-    re.compile(r"^(?:(?:the )?user|i) (?P<key>is|am) \d{1,3} years old", re.I),
+               r"city|country|time ?zone)|(?:favou?rite|preferred|current|main|primary) [\w -]{2,40}?) (?:is|are) (?P<val>.+)", re.I),
+    re.compile(r"^(?:(?:the )?user['’]s|my) (?P<key>home) is (?:in|at) (?P<val>.+)", re.I),
+    re.compile(r"^(?:(?:the )?user|i) (?:currently |now )?(?P<key>lives?|resides?|(?:is|am) based) (?:in|at) (?P<val>.+)", re.I),
+    re.compile(r"^(?:(?:the )?user|i) (?P<key>is|am) (?P<val>\d{1,3} years old.*)", re.I),
+)
+
+# Opposite sentiment / stance verbs on the same subject replace each other.
+_OPPOSITES = (
+    ("like", "dislike"),
+    ("love", "hate"),
+    ("enjoy", "dislike"),
+    ("enjoy", "hate"),
+    ("prefer", "avoid"),
+    ("want", "avoid"),
 )
 
 
@@ -140,11 +151,41 @@ def _negations(text: object) -> set[str]:
     return found - {"no"} if "no" in found and _is_portuguese(text) else found
 
 
+def _are_opposites(left: str, right: str) -> bool:
+    for a, b in _OPPOSITES:
+        if (alike(left, a) and alike(right, b)) or (alike(left, b) and alike(right, a)):
+            return True
+    return False
+
+
+def _one_value_fact(text: str) -> tuple[str, set[str]] | None:
+    text = " ".join(str(text or "").split())
+    for pattern in _ONE_VALUE:
+        match = pattern.match(text)
+        if match:
+            key = match.group("key").casefold().replace("favourite", "favorite").replace("e-mail", "email")
+            canonical = {
+                "home": "lives", "live": "lives", "reside": "lives", "resides": "lives",
+                "is based": "lives", "am based": "lives", "am": "is",
+            }.get(key, key)
+            return canonical, content_words(match.group("val"))
+    return None
+
+
 def same_fact(first: str, second: str) -> bool:
     """Whether two statements say the same thing in slightly different words."""
+    if bool(_negations(first)) != bool(_negations(second)):
+        return False
     left, right = content_words(first), content_words(second)
-    return (bool(left and right) and not _only_in(left, right) and not _only_in(right, left)
-            and bool(_negations(first)) == bool(_negations(second)))
+    if bool(left and right) and not _only_in(left, right) and not _only_in(right, left):
+        return True
+    one_left, one_right = _one_value_fact(first), _one_value_fact(second)
+    return bool(
+        one_left and one_right and one_left[0] == one_right[0]
+        and one_left[1] and one_right[1]
+        and not _only_in(one_left[1], one_right[1])
+        and not _only_in(one_right[1], one_left[1])
+    )
 
 
 def covers(text: object, other: object) -> bool:
@@ -164,14 +205,8 @@ def adds_detail(newer: str, older: str) -> bool:
 
 
 def _one_value_key(text: str) -> str | None:
-    text = " ".join(str(text or "").split())
-    for pattern in _ONE_VALUE:
-        match = pattern.match(text)
-        if match:
-            key = match.group("key").casefold().replace("favourite", "favorite").replace("e-mail", "email")
-            return {"live": "lives", "reside": "lives", "resides": "lives", "is based": "lives", "am based": "lives",
-                    "am": "is"}.get(key, key)
-    return None
+    fact = _one_value_fact(text)
+    return fact[0] if fact else None
 
 
 def is_addition(said: str) -> bool:
@@ -199,6 +234,9 @@ def updates(newer: str, older: str, said: str = "") -> bool:
     if is_addition(said):
         return False
     shared = len(new) - len(only_new)
+    if shared >= 1 and len(only_new) == 1 and len(only_old) == 1:
+        if _are_opposites(next(iter(only_new)), next(iter(only_old))):
+            return True  # "I like coffee" and "I dislike coffee"
     if shared >= 2 and only_new and only_old and all(word.isdigit() for word in only_new | only_old):
         return True  # the same statement with another number, such as an age
     return bool(_CHANGE.search(said)) and shared > 0 and shared / max(len(new), len(old)) >= 0.5

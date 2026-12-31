@@ -387,6 +387,33 @@ const quickAdd = createQuickAdd({
   openPanel,
   state,
   uiModule,
+  canEditNote: note => noteRules.canEditNote(note),
+  createSession: ({ note, collect, meta, readOnly, effects }) => createNoteSession({
+    api: rawApi,
+    persistence,
+    scheduler: {
+      // Inline form saves explicitly on Save / Ctrl+Enter; only draft backup timers run.
+      setTimeout: (fn, ms) => (ms >= 60000 ? null : scheduler.setTimeout(fn, ms)),
+      clearTimeout: id => { if (id != null) scheduler.clearTimeout(id); },
+    },
+    clock,
+    note,
+    collect,
+    meta,
+    readOnly,
+    delay: 24 * 60 * 60 * 1000,
+    firstWrite: () => (note?.pinned || !noteRules.isOwnNote(note) ? {} : { sort_order: noteRules.topSortOrder(state.notes, note?.id) }),
+    effects,
+  }),
+  onNoteSaved: (savedNote, isExisting) => {
+    if (!savedNote) return;
+    app.setEditingId(null);
+    const idx = state.notes.findIndex(n => n.id === savedNote.id);
+    if (isExisting && idx >= 0) app.replaceNoteAt(idx, savedNote);
+    else if (idx >= 0) app.replaceNoteAt(idx, savedNote);
+    else app.prependNote(savedNote);
+    _renderNotes();
+  },
   getDrawing: () => drawing,
   getColors: () => colors,
   archiveNote: id => _archiveNoteById(id),
@@ -476,15 +503,20 @@ async function _duplicateNote(id) {
 }
 
 async function openNoteInline(id, note = null) {
-  let target = note || state.notes.find(n => n.id === id);
-  if (!target) {
+  let target = null;
+  if (id) {
     try {
-      target = await api.getNote(id);
-      app.prependNote(target);
-    } catch (_) {
-      return false;
-    }
+      const fresh = await rawApi.getNote(id);
+      if (fresh?.id) {
+        target = fresh;
+        const idx = state.notes.findIndex(n => n.id === fresh.id);
+        if (idx >= 0) app.replaceNoteAt(idx, fresh);
+        else app.prependNote(fresh);
+      }
+    } catch (_) {}
   }
+  if (!target) target = note || state.notes.find(n => n.id === id);
+  if (!target) return false;
   if (!state.open) panel.openPanel();
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   quickAdd._openInlineForm('note', '', target);

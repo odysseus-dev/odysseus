@@ -70,7 +70,7 @@ export function wireKeyboardShortcuts(deps) {
     toolbar, toolKeyMap,
     composite, saveState, undo, redo,
     toggleShortcuts, confirmTransform, startTransform, nudgeTransform,
-    resizeCustomPrompt, addEmptyLayer, brushSizeSync, openLayerAdjustment,
+    resizeCustomPrompt, openLiquify, addEmptyLayer, brushSizeSync, openLayerAdjustment,
     invertSelection,
     invertLayer,
     wandDeleteSelection, wandCopyToNewLayer, copyPixelsToClipboard,
