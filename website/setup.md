@@ -132,10 +132,10 @@ ntfy. Odysseus and the bundled service ports bind to `127.0.0.1` by default, so
 they are reachable from the host but not exposed to your LAN/public internet
 unless you opt in.
 
-**Cookbook storage in Docker.** Before upgrading an existing Compose stack,
-stop it, back up your data and move the `ssh`, `huggingface` and `local`
-directories from the old data directory to `APP_COOKBOOK_DIR` (default
-`./cookbook-data`). See `docs/container-startup.md` for the migration checks.
+**Cookbook storage in Docker.** Back up your data before upgrading an existing
+Compose stack. Odysseus then moves the old SSH keys and tools to
+`APP_COOKBOOK_DIR` (default `./cookbook-data`) at the first start and keeps using
+the models where they are. See `docs/container-startup.md`.
 Downloads live in `./cookbook-data/huggingface`
 (`~/.cache/huggingface` in the container). Cookbook-installed Python CLIs and
 serve engines live in `./cookbook-data/local` (`~/.local` in the container), so they

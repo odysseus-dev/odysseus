@@ -107,39 +107,79 @@ def test_compose_uses_independent_storage_roots(path):
         assert "/cookbook-data/" in (ROOT / ignore).read_text(encoding="utf-8").splitlines()
 
 
-@pytest.mark.parametrize("legacy", ["ssh", "huggingface", "local"])
-def test_compose_upgrade_never_silently_replaces_existing_storage(monkeypatch, tmp_path, legacy):
+@pytest.fixture
+def old_install(monkeypatch, tmp_path):
+    """An app folder as an older Compose install leaves it, on the new mounts."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("container_setup", ROOT / "docker/container_setup.py")
     setup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(setup)
     monkeypatch.setattr(setup, "APP", tmp_path)
-    monkeypatch.setenv("ODYSSEUS_SKIP_ADMIN_PROMPT", "1")
     monkeypatch.setenv("ODYSSEUS_COMPOSE_SPLIT_STORAGE", "1")
-    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
-    monkeypatch.setattr(os, "getgid", lambda: 1000, raising=False)
-    monkeypatch.setattr(setup, "check_writable_directory", lambda path: None)
+    for path in (".ssh", ".local", ".cache/huggingface", "data/ssh", "data/local/bin", "data/huggingface/hub"):
+        (tmp_path / path).mkdir(parents=True)
+    key = tmp_path / "data/ssh/id_ed25519"
+    key.write_text("key", encoding="utf-8")
+    key.chmod(0o600)
+    (tmp_path / "data/local/bin/tool").write_text("tool", encoding="utf-8")
+    (tmp_path / "data/huggingface/hub/model").write_text("model", encoding="utf-8")
+    return setup, tmp_path
 
-    class ReachedInitialization(Exception):
-        pass
 
-    def begin():
-        raise ReachedInitialization
+def test_compose_upgrade_takes_over_the_old_cookbook_folders(old_install):
+    setup, app = old_install
+    setup.move_cookbook_storage()
+    assert (app / ".ssh/id_ed25519").read_text(encoding="utf-8") == "key"
+    assert (app / ".ssh/id_ed25519").stat().st_mode & 0o777 == 0o600
+    assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
+    assert not list((app / "data/ssh").iterdir()) and not list((app / "data/local").iterdir())
+    # Models can be hundreds of GB, so they are linked, not copied.
+    assert (app / ".cache/huggingface/hub").is_symlink()
+    assert (app / ".cache/huggingface/hub/model").read_text(encoding="utf-8") == "model"
 
-    monkeypatch.setattr(setup, "initialize_gpu_caches", begin)
-    root = tmp_path / "data" / legacy
-    root.mkdir(parents=True)
-    with pytest.raises(ReachedInitialization):
-        setup.main()
-    marker = root / "existing"
-    marker.write_text("keep", encoding="utf-8")
-    with pytest.raises(setup.StartupError, match="APP_COOKBOOK_DIR"):
-        setup.main()
-    assert marker.read_text(encoding="utf-8") == "keep"
+
+def test_compose_upgrade_goes_on_after_an_interruption(old_install, monkeypatch):
+    setup, app = old_install
+    copy = setup.shutil.copytree
+
+    def full_disk(source, target, **options):
+        copy(source, target, **options)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(setup.shutil, "copytree", full_disk)
+    with pytest.raises(setup.StartupError, match="No space left"):
+        setup.move_cookbook_storage()
+    assert (app / "data/local/bin/tool").read_text(encoding="utf-8") == "tool"
+    monkeypatch.setattr(setup.shutil, "copytree", copy)
+    setup.move_cookbook_storage()
+    assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
+    assert not list(app.glob(".*/.moving-*"))
+
+
+def test_files_put_in_the_data_folder_later_are_not_taken_over(old_install):
+    setup, app = old_install
+    setup.move_cookbook_storage()
+    (app / "data/ssh/config").write_text("ProxyCommand anything", encoding="utf-8")
+    setup.move_cookbook_storage()
+    assert not (app / ".ssh/config").exists()
+
+
+@pytest.mark.parametrize("name, place", [("ssh", ".ssh"), ("local", ".local"), ("huggingface", ".cache/huggingface")])
+def test_compose_upgrade_never_overwrites_files(old_install, name, place):
+    setup, app = old_install
+    (app / place / "existing").write_text("keep", encoding="utf-8")
+    with pytest.raises(setup.StartupError, match="both hold files"):
+        setup.move_cookbook_storage()
+    assert (app / place / "existing").read_text(encoding="utf-8") == "keep"
+    assert (app / "data/ssh/id_ed25519").is_file()
+
+
+def test_direct_docker_launches_are_left_alone(old_install, monkeypatch):
+    setup, app = old_install
     monkeypatch.delenv("ODYSSEUS_COMPOSE_SPLIT_STORAGE")
-    with pytest.raises(ReachedInitialization):
-        setup.main()
+    setup.move_cookbook_storage()
+    assert (app / "data/ssh/id_ed25519").is_file()
 
 
 def test_default_compose_files_do_not_mount_host_docker_socket():
