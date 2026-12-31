@@ -1935,6 +1935,26 @@ async def generate_followups(sess, user_message: str, web_sources, *, limit: int
     return await _generate_followup_lines(sess, system_prompt, user_prompt, limit)
 
 
+EMPTY_VISIBLE_ANSWER_FALLBACK = "The model ended without a visible answer."
+EMPTY_VISIBLE_ANSWER_REASON = "The model ended without a visible answer"
+
+
+def is_empty_visible_answer(answer_text: str, completion_decision: Optional[dict] = None) -> bool:
+    """Return True when a turn ended without a visible model-authored answer."""
+    text = str(answer_text or "").strip()
+    if not text or text == EMPTY_VISIBLE_ANSWER_FALLBACK:
+        return True
+    if isinstance(completion_decision, dict):
+        if completion_decision.get("reason") == EMPTY_VISIBLE_ANSWER_REASON:
+            return True
+        if (
+            completion_decision.get("can_complete") is False
+            and text.endswith(f"\n\n{EMPTY_VISIBLE_ANSWER_FALLBACK}")
+        ):
+            return True
+    return False
+
+
 async def generate_answer_followups(sess, user_message: str, answer_text: str, *, limit: int = 3):
     """Ask the chat model for follow-up questions about an answer that did not search.
 
@@ -1945,7 +1965,12 @@ async def generate_answer_followups(sess, user_message: str, answer_text: str, *
         return []
     text = str(user_message or "").strip()
     answer = str(answer_text or "").strip()
-    if not text or len(answer) < 40 or answer == "The model ended without a visible answer.":
+    if (
+        not text
+        or len(answer) < 40
+        or answer == EMPTY_VISIBLE_ANSWER_FALLBACK
+        or answer.endswith(f"\n\n{EMPTY_VISIBLE_ANSWER_FALLBACK}")
+    ):
         return []
     system_prompt = (
         f"Return ONLY {limit} short follow-up questions the user might ask next, based on "
