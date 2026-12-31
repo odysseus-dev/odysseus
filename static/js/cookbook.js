@@ -16,7 +16,7 @@ import {
 // Sub-modules
 import {
   initRunning, _loadTasks, _saveTasks, _addTask, _removeTask, _tmuxCmd, _renderRunningTab,
-  _clearCookbookNotif, _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace,
+  _scanForRunningModels, _clearCookbookNotif, _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace,
   _serveAutoRetryRemove, _startBackgroundMonitor, _syncFromServer, _retryDownload,
   _nextAvailablePort, _refreshTaskStatus, _selfHealStaleTasks,
 } from './cookbookRunning.js';
@@ -899,17 +899,10 @@ export function _buildServeCmd(f, modelName, backend) {
     if (f.vision && f._mmproj_path) {
       _lcExtra += ` --mmproj "${f._mmproj_path}" --image-max-tokens 1024`;
     }
+    // llama-server names a model after its file, which for Ajax is the base weights.
+    if (isAjaxModel(modelName)) _lcExtra += ' --alias Ajax';
     const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host ${bindHost} --port ${f.port || '8080'}${_layers ? ` -ngl ${_layers}` : ''} -c ${f.ctx || '8192'}${_lcExtra}`;
-    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host ${bindHost} --port ${f.port || '8080'} --n_gpu_layers ${_ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
-    if (_localWindows) {
-      // Local Windows serve is launched through Git Bash, so use the native
-      // llama-server shape and let PATH resolve the CUDA Release wrapper.
-      cmd += _lcServer;
-    } else if (_isWin) {
-      cmd += _lcpServer;
-    } else {
-      cmd += _lcServer;
-    }
+    cmd += _lcServer;
     if (needsGgufPrelude) {
       cmd = `MODEL_FILE=${ggufPath} && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: No GGUF found on this host"; exit 1; } && ${cmd}`;
     }
@@ -982,6 +975,15 @@ export function _buildServeCmd(f, modelName, backend) {
     if (_mlxLoraScales.length) cmd += ` --lora-scales ${_mlxLoraScales.map(_shellQuote).join(' ')}`;
   } else if (backend === 'mlx') {
     const mlxPy = _isWindows() ? 'python' : _py3Bin;
+    if (isAjaxModel(modelName)) {
+      // Ajax needs mlx-vlm: it loads the adapter and reads pictures.
+      cmd += `${mlxPy} scripts/mlx_vlm_server.py --model ${_shellQuote(modelName)}`;
+      if (f._adapter_dir) cmd += ` --adapter-path ${_shellQuote(f._adapter_dir)}`;
+      const mtpTokens = parseInt(f.mlx_mtp_tokens, 10) || 0;
+      // mlx-vlm counts the token the model itself writes as part of the block.
+      if (mtpTokens > 0) cmd += ` --draft-model ${_shellQuote(modelName)} --draft-kind mtp --draft-block-size ${mtpTokens + 1}`;
+      return `${cmd} --host ${bindHost} --port ${f.port || '8080'}`;
+    }
     cmd += `${mlxPy} -m mlx_lm.server --model ${_shellQuote(modelName)} --host ${bindHost} --port ${f.port || '8080'}`;
     const mlxMaxTokens = String(f.ctx || '').trim();
     if (/minimax|mini-max/i.test(modelName)) {
@@ -2582,13 +2584,8 @@ function _wireTabEvents(body) {
           payload.env_prefix = 'eval "$(conda shell.bash hook)" && conda activate ' + _shellQuote(envPath);
         }
       }
-      const shortName = repo.split('/').pop();
-      const displayName = payload.include
-        ? `${shortName} · ${_ggufQuantFromPath(String(payload.include).replace(/\*/g, '')) || String(payload.include).replace(/\*/g, '').replace(/\.gguf$/i, '')}`
-        : shortName;
-      _retryDownload(displayName, payload);
-      dlInput.value = '';
       _hideGgufPicker();
+      return _retryDownload(displayName, payload);
     };
     _wireDockerNote(body);
     _wireAjaxNews(body, _queueRepoDownload);
