@@ -567,9 +567,9 @@ def test_service_worker_offline_mjs_import_succeeds_under_vary_origin():
         def do_GET(self):
             req_path = self.path.split("?", 1)[0]
             headers = [("Vary", "Origin")]
-            origin = self.headers.get("Origin")
-            if origin:
-                headers.append(("Access-Control-Allow-Origin", origin))
+            expected_origin = f"http://127.0.0.1:{int(self.server.server_port)}"
+            if self.headers.get("Origin") == expected_origin:
+                headers.append(("Access-Control-Allow-Origin", expected_origin))
                 headers.append(("Access-Control-Allow-Credentials", "true"))
 
             if req_path == "/static/sw-offline-test.html":
