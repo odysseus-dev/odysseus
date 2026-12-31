@@ -1618,6 +1618,67 @@ def _append_serve_exit_code_lines(
         runner_lines.append('exit "$ODYSSEUS_CMD_EXIT"')
 
 
+# Installs llama.cpp's own build. It goes under ~/.local, which the Docker setup keeps across updates.
+_LLAMA_CPP_PREBUILT = r"""
+    _odysseus_have_prebuilt=""
+    _odysseus_release_files() { curl -fsSL --max-time 20 "https://api.github.com/repos/ggml-org/llama.cpp/releases/$1" 2>/dev/null | grep '"browser_download_url"' | cut -d'"' -f4; }
+    _odysseus_unpack() {
+      curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 60 "$1" -o archive && [ -s archive ] || return 1
+      case "$1" in
+        *.zip) python3 -c 'import zipfile; zipfile.ZipFile("archive").extractall(".")' ;;
+        *) tar -xzf archive ;;
+      esac && rm -f archive
+    }
+    _odysseus_install_prebuilt() {
+      [ "$(uname -m)" = "x86_64" ] && command -v curl >/dev/null 2>&1 || return 1
+      _odysseus_kind=""
+      if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L 2>/dev/null | grep -q "GPU "; then
+        _odysseus_kind="cuda-12[0-9.]*-"
+      elif { ls /dev/dri/renderD* || lspci | grep -Ei 'VGA|3D|Display' | grep -Ei 'AMD|ATI|Radeon'; } >/dev/null 2>&1 \
+        && { ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so' || [ -e /usr/lib/x86_64-linux-gnu/libvulkan.so.1 ]; }; then
+        _odysseus_kind="vulkan-"
+      fi
+      _odysseus_files="$(_odysseus_release_files latest)"
+      # A versioned release only names the build that has the files.
+      _odysseus_tag_url="$(printf '%s\n' "$_odysseus_files" | grep '/nightly-tag\.txt$' | head -1)"
+      if [ -n "$_odysseus_tag_url" ]; then
+        _odysseus_tag="$(curl -fsSL --max-time 20 "$_odysseus_tag_url" 2>/dev/null | tr -cd 'a-z0-9')"
+        [ -n "$_odysseus_tag" ] && _odysseus_files="$(_odysseus_release_files "tags/$_odysseus_tag")"
+      fi
+      _odysseus_url="$(printf '%s\n' "$_odysseus_files" | grep -E "/llama-[^/]*-ubuntu-${_odysseus_kind}x64\.(tar\.gz|zip)$" | head -1)"
+      if [ -z "$_odysseus_url" ]; then
+        echo "[odysseus] No ready-made llama.cpp for this computer; building it instead."
+        return 1
+      fi
+      echo "[odysseus] Found prebuilt llama-server: $_odysseus_url"
+      _odysseus_dir="$HOME/.local/share/odysseus/llama-cpp"
+      rm -rf "$_odysseus_dir.new" && mkdir -p "$_odysseus_dir.new" "$HOME/.local/bin" || return 1
+      (
+        cd "$_odysseus_dir.new" && _odysseus_unpack "$_odysseus_url" || exit 1
+        _odysseus_bin="$(find . -type f -name llama-server | head -1)"
+        [ -n "$_odysseus_bin" ] && chmod +x "$_odysseus_bin" && cd "$(dirname "$_odysseus_bin")" || exit 1
+        # Checked before the much larger NVIDIA files: the build can need a newer Linux than this one.
+        ./llama-server --version >/dev/null 2>&1 || exit 1
+        case "$_odysseus_kind" in cuda*)
+          _odysseus_runtime="$(printf '%s\n' "$_odysseus_files" | grep -E "/cudart-[^/]*-ubuntu-${_odysseus_kind}x64\.(tar\.gz|zip)$" | head -1)"
+          mkdir -p runtime && cd runtime && _odysseus_unpack "$_odysseus_runtime" && cd .. && find runtime -name '*.so*' -exec mv -f {} . \; || exit 1
+          ./llama-server --list-devices 2>&1 | grep -q CUDA || exit 1 ;;
+        esac
+      )
+      if [ $? -ne 0 ]; then
+        rm -rf "$_odysseus_dir.new"
+        echo "[odysseus] The ready-made llama.cpp does not run here; building it instead."
+        return 1
+      fi
+      rm -rf "$_odysseus_dir" && mv "$_odysseus_dir.new" "$_odysseus_dir" || return 1
+      ln -sf "$(find "$_odysseus_dir" -type f -name llama-server | head -1)" "$HOME/.local/bin/llama-server"
+      hash -r
+      echo "[odysseus] llama.cpp is ready."
+    }
+    _odysseus_install_prebuilt && _odysseus_have_prebuilt=1
+"""
+
+
 def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     """Append Linux llama.cpp build lines that prefer ROCm/HIP when available.
 
@@ -1632,47 +1693,7 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     # every OS-package dep from the launch path. Sets _odysseus_have_prebuilt=1
     # on success; the existing build-tier if/elif chain below is gated on
     # that variable so we never compile twice or shadow the prebuilt symlink.
-    runner_lines.append('    _odysseus_have_prebuilt=""')
-    runner_lines.append('    _odysseus_arch="$(uname -m)"')
-    runner_lines.append('    _odysseus_prebuilt_url=""')
-    runner_lines.append('    if command -v curl >/dev/null 2>&1 && [ "$_odysseus_arch" = "x86_64" ]; then')
-    runner_lines.append('      _odysseus_pat=""')
-    runner_lines.append('      _odysseus_has_nv_inline() { command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L 2>/dev/null | grep -q "GPU "; }')
-    runner_lines.append('      _odysseus_has_vk_inline() { ldconfig -p 2>/dev/null | grep -q "libvulkan\\.so" || command -v vulkaninfo >/dev/null 2>&1 || [ -e /usr/lib/x86_64-linux-gnu/libvulkan.so.1 ]; }')
-    runner_lines.append('      _odysseus_has_vkdev_inline() { ls /dev/dri/renderD* >/dev/null 2>&1 || (lspci 2>/dev/null | grep -Ei \'VGA|3D|Display\' | grep -Eiq \'AMD|ATI|Radeon\'); }')
-    runner_lines.append('      if _odysseus_has_nv_inline; then')
-    runner_lines.append('        _odysseus_pat="ubuntu.*cuda"')
-    runner_lines.append('      elif _odysseus_has_vkdev_inline && _odysseus_has_vk_inline; then')
-    runner_lines.append('        _odysseus_pat="ubuntu.*vulkan"')
-    runner_lines.append('      else')
-    runner_lines.append('        _odysseus_pat="ubuntu-x64\\\\.zip"')
-    runner_lines.append('      fi')
-    runner_lines.append('      _odysseus_prebuilt_url="$(curl -fsSL --max-time 15 https://api.github.com/repos/ggml-org/llama.cpp/releases/latest 2>/dev/null | grep \'"browser_download_url"\' | cut -d\'"\' -f4 | grep -iE "$_odysseus_pat" | grep -iv "arm\\|aarch64" | head -1)"')
-    runner_lines.append('    fi')
-    # Accept any of unzip / bsdtar / python3 -m zipfile as the extractor.
-    # python3 is essentially always present on modern Linux, so this lets
-    # the prebuilt path work on minimal Ubuntu installs that lack `unzip`.
-    runner_lines.append('    if [ -n "$_odysseus_prebuilt_url" ] && (command -v unzip >/dev/null 2>&1 || command -v bsdtar >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1); then')
-    runner_lines.append('      echo "[odysseus] Found prebuilt llama-server: $_odysseus_prebuilt_url"')
-    runner_lines.append('      mkdir -p ~/bin "$HOME/.cache/odysseus/llama-cpp-prebuilt" && cd "$HOME/.cache/odysseus/llama-cpp-prebuilt"')
-    runner_lines.append('      rm -f llama-cpp.zip')
-    runner_lines.append('      if curl -fsSL --max-time 120 "$_odysseus_prebuilt_url" -o llama-cpp.zip && [ -s llama-cpp.zip ]; then')
-    runner_lines.append('        rm -rf build && mkdir -p build')
-    runner_lines.append('        if command -v unzip >/dev/null 2>&1; then unzip -qq -o llama-cpp.zip -d build; elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf llama-cpp.zip -C build; else python3 -c "import zipfile; zipfile.ZipFile(\\"llama-cpp.zip\\").extractall(\\"build\\")"; fi')
-    runner_lines.append('        _odysseus_extracted="$(find build -type f -name llama-server 2>/dev/null | head -1)"')
-    runner_lines.append('        if [ -n "$_odysseus_extracted" ]; then')
-    runner_lines.append('          chmod +x "$_odysseus_extracted"')
-    runner_lines.append('          ln -sf "$_odysseus_extracted" ~/bin/llama-server')
-    runner_lines.append('          _odysseus_libdir="$(dirname "$_odysseus_extracted")"')
-    runner_lines.append('          mkdir -p ~/.config && echo "export LD_LIBRARY_PATH=\\"$_odysseus_libdir:\\${LD_LIBRARY_PATH:-}\\"" > ~/.config/odysseus-llama-cpp-env')
-    runner_lines.append('          _odysseus_have_prebuilt=1')
-    runner_lines.append('          echo "[odysseus] Prebuilt llama-server installed at $_odysseus_extracted"')
-    runner_lines.append('        fi')
-    runner_lines.append('      fi')
-    runner_lines.append('      [ -z "$_odysseus_have_prebuilt" ] && echo "[odysseus] Prebuilt download/extract failed — falling back to from-source build."')
-    runner_lines.append('    elif [ -z "$_odysseus_prebuilt_url" ]; then')
-    runner_lines.append('      echo "[odysseus] No matching prebuilt llama-server for this host (arch=$_odysseus_arch) — will build from source."')
-    runner_lines.append('    fi')
+    runner_lines.extend(_LLAMA_CPP_PREBUILT.strip('\n').split('\n'))
     runner_lines.append('  if [ -z "$_odysseus_have_prebuilt" ]; then')
     # Detect pip-installed nvcc (from vLLM/nvidia CUDA wheels) and put it on PATH
     # so cmake's CUDA configure can find it — BUT only when actual NVIDIA
