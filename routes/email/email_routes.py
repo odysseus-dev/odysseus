@@ -6235,6 +6235,7 @@ def setup_email_routes():
                         "smtp_user": _smtp_user,
                         "smtp_password": _smtp_pw,
                         "account_id": _account_id,
+                        "owner": owner,
                         "oauth_provider": _oauth_provider,
                         "oauth_access_token": _oauth_access_token,
                         "oauth_refresh_token": _oauth_refresh_token,
