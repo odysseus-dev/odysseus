@@ -205,13 +205,6 @@ const _editIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" s
 const _chatIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 const _moreIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
 
-const _RESEARCH_DEMOS = [
-  { style: 'Editorial', slug: 'demo-editorial-1', cover: 'editorial-cover.png', title: 'The Quiet Return of the Airship' },
-  { style: 'Cinematic', slug: 'demo-cinematic-2', cover: 'cinematic-cover.png', title: 'The New Economics of Nuclear Power' },
-  { style: 'Blueprint', slug: 'demo-blueprint-4', cover: 'blueprint-cover.png', title: 'Why Cities Are Rebuilding the Parking Lot' },
-  { style: 'Paper', slug: 'demo-paper-1', cover: 'paper-cover.png', title: 'What Actually Fixes Sleep' },
-];
-
 export function init(apiBase, markdownMod, sessionMod) {
   _apiBase = apiBase;
   _markdownModule = markdownMod;
@@ -444,25 +437,6 @@ function _buildPanelHTML() {
           <button id="research-start-btn" class="research-start-btn">${_playIcon} Start</button>
         </div>
       </div>
-      <section class="research-demos" aria-labelledby="research-demos-title">
-        <div class="research-demos-head">
-          <div>
-            <h3 id="research-demos-title">Examples</h3>
-          </div>
-          <span class="research-demos-note">Synthetic preview</span>
-        </div>
-        <div class="research-demos-grid">
-          ${_RESEARCH_DEMOS.map(demo => `
-            <a class="research-demo-card" href="/static/research-demos/${demo.slug}.html?present=1" target="_blank" rel="noopener" title="Open the ${demo.style} demo">
-              <span class="research-demo-shot"><img src="/static/research-demos/${demo.cover}" alt="" loading="lazy"></span>
-              <span class="research-demo-copy">
-                <span class="research-demo-style">${demo.style}</span>
-                <span class="research-demo-title">${demo.title}</span>
-              </span>
-            </a>`).join('')}
-        </div>
-        <p class="research-demos-foot">Synthetic content — a preview of the story view.</p>
-      </section>
       </div>
       <div class="memory-tab-panel research-tab-panel hidden" data-research-panel="active" role="tabpanel" hidden>
         <div class="research-tab-heading"><h2>Active</h2><span class="memory-count">Queued and running research</span></div>
