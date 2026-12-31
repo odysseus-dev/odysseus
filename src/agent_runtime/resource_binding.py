@@ -8,9 +8,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import errno
 import json
 import os
 from pathlib import Path, PureWindowsPath
+import secrets
 import stat
 from urllib.parse import unquote, urlsplit
 
@@ -23,6 +25,26 @@ NATIVE_FILESYSTEM_TOOLS = frozenset({
     "read_file", "write_file", "edit_file", "apply_patch", "ls", "glob", "grep",
 })
 _DIRFD_LINK_SUPPORTED = os.link in os.supports_dir_fd and os.unlink in os.supports_dir_fd
+
+
+def _create_stage(parent_fd, mode):
+    """Prefer unnamed Linux staging. Only unsupported features allow a retry."""
+    if hasattr(os, "O_TMPFILE") and os.path.isdir("/proc/self/fd"):
+        try:
+            return os.open(".", os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC, mode, dir_fd=parent_fd), None
+        except OSError as error:
+            if error.errno not in {errno.EOPNOTSUPP, errno.EINVAL, errno.EISDIR, errno.ENOSYS}:
+                raise
+    name = ".odysseus-write-" + secrets.token_hex(16)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+    return os.open(name, flags, mode & 0o600, dir_fd=parent_fd), name
+
+
+def _remove_stage(parent_fd, name, stage_fd):
+    staged = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if not os.path.samestat(os.fstat(stage_fd), staged):
+        raise ResourceIdentityError("Staged file identity changed")
+    os.unlink(name, dir_fd=parent_fd)
 
 
 def local_pdf_selector(content):
@@ -222,13 +244,12 @@ class BoundFilesystemOperation:
         """Publish complete bytes for a sealed missing target without replacement."""
         if not isinstance(content, bytes):
             raise TypeError("Published file content must be bytes")
-        if not _DIRFD_LINK_SUPPORTED or not hasattr(os, "O_TMPFILE"):
+        if not _DIRFD_LINK_SUPPORTED:
             raise ResourceIdentityError("Descriptor-bound atomic publication is unavailable")
         with self._open_parent(selector, create_parents=create_parents) as (parent_fd, name, resource):
             if resource.identity is not None:
                 raise ResourceIdentityError("Atomic publication requires a sealed missing target")
-            flags = os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC
-            stage_fd = os.open(".", flags, mode, dir_fd=parent_fd)
+            stage_fd, stage = _create_stage(parent_fd, mode)
             try:
                 remaining = memoryview(content)
                 while remaining:
@@ -237,17 +258,29 @@ class BoundFilesystemOperation:
                         raise OSError("Staged file write made no progress")
                     remaining = remaining[written:]
                 os.fsync(stage_fd)
-                os.link(f"/proc/self/fd/{stage_fd}", name,
-                        dst_dir_fd=parent_fd, follow_symlinks=True)
+                info = os.fstat(stage_fd)
+                if stage is None:
+                    os.link(f"/proc/self/fd/{stage_fd}", name,
+                            dst_dir_fd=parent_fd, follow_symlinks=True)
+                else:
+                    staged = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
+                    if not os.path.samestat(info, staged) or staged.st_nlink != 1:
+                        raise ResourceIdentityError("Staged file identity changed")
+                    os.link(stage, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+                    _remove_stage(parent_fd, stage, stage_fd)
+                    stage = None
                 os.fsync(parent_fd)
                 published = FilesystemResource.resolve(resource.root, resource.path)
-                info = os.fstat(stage_fd)
                 if (published.path != resource.path or published.identity !=
                         FileObjectIdentity(info.st_dev, info.st_ino, "file")):
                     raise ResourceIdentityError("Published file is not visible at the sealed target")
                 return published.identity
             finally:
-                os.close(stage_fd)
+                try:
+                    if stage is not None:
+                        _remove_stage(parent_fd, stage, stage_fd)
+                finally:
+                    os.close(stage_fd)
 
     @staticmethod
     def _require_identity(fd, expected):
