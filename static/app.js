@@ -53,7 +53,8 @@ import themeModule from './js/theme.js?v=20261119appicon1';
 // unversioned so this can't recur.
 import cookbookModule from './js/cookbook.js';
 import groupModule from './js/group.js';
-import * as researchPanelModule from './js/research/panel.js?v=20260913researchrailerrors1';
+import * as researchPanelModule from './js/research/panel.js?v=20261206researchsearch1';
+import './js/tts-ai.js?v=20261105ttsscroll1';
 import spinnerModule from './js/spinner.js';
 import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js?v=20261231ajax1';
 import { getSettings } from './js/appConfig.js';

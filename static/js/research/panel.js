@@ -10,7 +10,7 @@ import { sortModelIds } from '../modelSort.js';
 import { searchProviderLogo } from '../searchProviderIcons.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from '../actionMenuOrder.js';
 import { bindMenuDismiss } from '../escMenuStack.js';
-import { showError } from '../ui.js?v=20260916largetoolscroll1';
+import { showError } from '../ui.js?v=20261221smoothscroll1';
 
 // jobId -> { synapse, status } — survives across _renderJobs() rebuilds so
 // the SVG keeps its accumulated nodes/edges between progress events.

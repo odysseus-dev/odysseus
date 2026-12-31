@@ -38,7 +38,7 @@ import { showScoreboard } from './scoreboard.js?v=20260909voteconfirmalign1';
 import Storage from '../storage.js';
 import uiModule from '../ui.js?v=20261221smoothscroll1';
 import spinnerModule from '../spinner.js';
-import themeModule from '../theme.js?v=20260911organsrain1';
+import themeModule from '../theme.js?v=20261119appicon1';
 import { bindMenuDismiss } from '../escMenuStack.js';
 
 var escapeHtml = uiModule.esc;

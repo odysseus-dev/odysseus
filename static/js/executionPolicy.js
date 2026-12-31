@@ -5,8 +5,8 @@
 // always shown from the server's answer, never from local state.
 
 import { getCurrentSessionId } from './sessions.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
-import { getWorkspace } from './workspace.js';
+import uiModule from './ui.js?v=20261221smoothscroll1';
+import { getWorkspace } from './workspace.js?v=20261231safehtml';
 import { loadAuthStatus } from './authStatus.js';
 
 const el = (id) => document.getElementById(id);
