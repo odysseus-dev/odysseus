@@ -151,6 +151,19 @@ function Invoke-NoOrjsonGuard($targetPy) {
     return @{ ExitCode = $rc; Output = (($out | Out-String).Trim()) }
 }
 
+function Get-Sha256($path) {
+    # Not Get-FileHash: Windows PowerShell cannot load it when started from PowerShell 7.
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace("-", "") }
+    finally { $stream.Dispose(); $algorithm.Dispose() }
+}
+
+# Identifies the requirements a venv was installed from, as start-macos.sh does.
+function Get-RequirementsHash {
+    return (@("requirements.txt", "requirements-bootstrap.txt") | ForEach-Object { Get-Sha256 (Resolve-Path $_).ProviderPath }) -join ""
+}
+
 function Install-AppRequirements($targetPy) {
     $global:LASTEXITCODE = 0
     & $targetPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt | Out-Host
@@ -169,6 +182,8 @@ function Install-AppRequirements($targetPy) {
 
 function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
     $venvRebuilt = $false
+    $reqHashFile = Join-Path $venvDir ".requirements_hash"
+    $reqHash = Get-RequirementsHash
     if (Test-Path $venvPy) {
         $venvVer = Get-PythonVersionText $venvPy @()
         if (-not (Test-SupportedPythonVersion $venvVer)) {
@@ -224,6 +239,7 @@ function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
                 Fail ("{0} Previous venv was restored and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError)
             }
             Remove-Item -Recurse -Force $venvBackup
+            Set-Content -Path $reqHashFile -Value $reqHash
             $venvRebuilt = $true
         } else {
             Fail ("Dependency guard failed unexpectedly (exit {0}); leaving venv untouched. Output: {1}" -f $guard.ExitCode, $guard.Output)
@@ -239,10 +255,18 @@ function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
             if ($venvExit -ne 0 -or -not (Test-Path $venvPy)) { Fail "Failed to create the virtual environment." }
         }
 
-        # 3. Install / update dependencies
-        Write-Step "Installing dependencies (first run can take a few minutes)"
-        $installResult = Install-AppRequirements $venvPy
-        if (-not $installResult.Ok) { Fail $installResult.Error }
+        # 3. Install / update dependencies (skipped while the requirements are unchanged)
+        $installedHash = if (Test-Path $reqHashFile) { "$(Get-Content $reqHashFile -Raw)".Trim() } else { "" }
+        if ($installedHash -eq $reqHash) {
+            Write-Host "Dependencies are up to date - skipping install."
+        } else {
+            Write-Step "Installing dependencies (first run can take a few minutes)"
+            # Removed first, so an interrupted install is never taken for a complete one.
+            if (Test-Path $reqHashFile) { Remove-Item -Force $reqHashFile }
+            $installResult = Install-AppRequirements $venvPy
+            if (-not $installResult.Ok) { Fail $installResult.Error }
+            Set-Content -Path $reqHashFile -Value $reqHash
+        }
         $final = Invoke-NoOrjsonGuard $venvPy
         if ($final.ExitCode -ne 0) {
             Fail ("Dependency verification failed (exit {0}): {1}" -f $final.ExitCode, $final.Output)
@@ -303,13 +327,6 @@ function Test-LocalPort($p) {
 # --- BEGIN_CHROMA_HELPERS ---
 # The standalone server program, the same release start-macos.sh uses. The
 # Python package would bring back orjson, which the launcher refuses.
-function Get-Sha256($path) {
-    # Not Get-FileHash: Windows PowerShell cannot load it when started from PowerShell 7.
-    $algorithm = [Security.Cryptography.SHA256]::Create()
-    $stream = [IO.File]::OpenRead($path)
-    try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace("-", "") }
-    finally { $stream.Dispose(); $algorithm.Dispose() }
-}
 function Get-StandaloneChroma($targetDir) {
     if ($env:ODYSSEUS_CHROMA_BIN -and (Test-Path $env:ODYSSEUS_CHROMA_BIN)) { return $env:ODYSSEUS_CHROMA_BIN }
     $tag = "cli-1.4.4"

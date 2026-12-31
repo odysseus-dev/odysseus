@@ -310,8 +310,28 @@ export function createCardRendering({
   function _renderCardsInPlace(ids) {
     const body = document.querySelector('#notes-pane .notes-pane-body');
     if (!body || state.activeFilter === 'today' || !ids.length) return false;
+    const inlineForm = body.querySelector('.note-form.note-form-new');
     const sorted = _sortedVisibleNotes();
     const cards = Array.from(body.querySelectorAll('.note-card[data-note-id]'));
+    if (inlineForm) {
+      // Never trigger a full grid redraw while an inline form is open in the body.
+      const byId = new Map(sorted.map(note => [String(note.id), note]));
+      const highlights = _loadActiveHighlights();
+      _updateRailBadge();
+      for (const id of ids) {
+        const note = byId.get(String(id));
+        const old = cards.find(card => card.dataset.noteId === String(id));
+        if (!note || !old) continue;
+        const holder = document.createElement('div');
+        holder.innerHTML = _cardHtml(note, highlights);
+        const card = holder.firstElementChild;
+        _bindCardEvents(body, holder);
+        _wireCards(holder);
+        old.replaceWith(card);
+        _layoutCard?.(old, card);
+      }
+      return true;
+    }
     if (cards.length !== sorted.length) return false;
     for (let i = 0; i < sorted.length; i++) {
       if (cards[i].dataset.noteId !== String(sorted[i].id)) return false;

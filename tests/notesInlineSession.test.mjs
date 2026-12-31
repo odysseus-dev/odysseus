@@ -414,3 +414,55 @@ test('inline note editor: 409 conflict on save shows conflict banner and Reload 
     globalThis.localStorage = origStorage;
   }
 });
+
+test('background refresh guard and in-place card render preserve open inline form', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const indexSrc = await readFile(new URL('../frontend/src/features/notes/index.js', import.meta.url), 'utf8');
+  assert.ok(indexSrc.includes('.note-form.note-form-new'), 'background refresh must skip when inline form is open');
+  assert.ok(indexSrc.includes('textarea:focus'), 'background refresh must skip while textarea is focused');
+
+  const { createCardRendering } = await import('../frontend/src/features/notes/ui/cardRendering.js');
+  const origDoc = globalThis.document;
+  try {
+    const inlineForm = { className: 'note-form note-form-new' };
+    const card2 = {
+      dataset: { noteId: 'n2' },
+      classList: { contains: () => false },
+      replacedWith: null,
+      replaceWith(next) { this.replacedWith = next; },
+    };
+    const body = {
+      querySelector: (sel) => (sel === '.note-form.note-form-new' ? inlineForm : null),
+      querySelectorAll: (sel) => (sel === '.note-card[data-note-id]' ? [card2] : []),
+    };
+    globalThis.document = {
+      querySelector: (sel) => (sel === '#notes-pane .notes-pane-body' ? body : null),
+      createElement: () => ({
+        _html: '',
+        set innerHTML(v) { this._html = v; this.firstElementChild = { html: v }; },
+        get innerHTML() { return this._html; },
+      }),
+    };
+    const cr = createCardRendering({
+      COLORS: [], COLOR_HEX: {}, _agentTagHtml: () => '', _animateReflow() {}, _applyMasonry() {},
+      _bindCardEvents() {}, _captureCardPositions: () => new Map(), _customColorStyle: () => '',
+      _dotBg: () => '', _dotIsActive: () => false, _esc: s => String(s || ''),
+      _formatDueDate: () => '', _formatReminderTag: () => '', _hasActiveReminder: () => false,
+      _isBgImage: () => false, _isDueOverdue: () => false, _isNotesMobileMode: () => false,
+      _layoutCard() {}, _linkify: s => s, _loadActiveHighlights: () => new Set(),
+      _renderLabelsInto() {}, _renderNoteMarkdown: s => s, _renderQuickAdd() {},
+      _sortedVisibleNotes: () => [
+        { id: 'n1', title: 'Editing', content: 'Draft', note_type: 'note', is_owner: true },
+        { id: 'n2', title: 'Other', content: 'Updated elsewhere', note_type: 'note', is_owner: true },
+      ],
+      _updateRailBadge() {}, _wireTodayView() {}, _wireCards() {},
+      state: { activeFilter: 'all', notes: [], selectedIds: new Set() },
+      uiModule: { emptyStateIcon: () => '' },
+    });
+    const keptInPlace = cr._renderCardsInPlace(['n1', 'n2']);
+    assert.equal(keptInPlace, true, 'must not fall back to full grid redraw while inline form is open');
+    assert.ok(card2.replacedWith, 'other changed cards still update in place');
+  } finally {
+    globalThis.document = origDoc;
+  }
+});

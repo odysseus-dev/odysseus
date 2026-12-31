@@ -249,7 +249,7 @@ let _refreshTag = { archived: null, etag: null };
 async function _refreshNotes() {
   if (!state.open || state.loading || state.selectMode || document.hidden) return;
   if (noteWindow.hasUnsaved() || sharePopover.isOpen() || noteAgentUi.isAskOpen()) return;
-  if (document.querySelector('#notes-pane .note-card [contenteditable="true"], #notes-pane input:focus')) return;
+  if (document.querySelector('.note-form.note-form-new, #notes-pane .note-card [contenteditable="true"], #notes-pane input:focus, #notes-pane textarea:focus')) return;
   try {
     const archived = state.showingArchived;
     const res = await rawApi.listNotes(archived, { etag: _refreshTag.archived === archived ? _refreshTag.etag : null });
@@ -257,6 +257,7 @@ async function _refreshNotes() {
     const data = await res.json();
     const notes = data.notes || [];
     if (!state.open || state.showingArchived !== archived) return;
+    if (document.querySelector('.note-form.note-form-new')) return;
     app.setMe(data.me);
     _refreshTag = { archived, etag: res.headers?.get?.('ETag') || null };
     if (_noteSignature(notes) === _noteSignature(state.notes)) return;
