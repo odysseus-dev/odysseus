@@ -2,6 +2,7 @@ import asyncio
 import base64
 import os
 import socket
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -427,6 +428,73 @@ async def test_fetch_preview_follows_public_redirect_and_enforces_limits(monkeyp
 
     with pytest.raises(preview.PreviewError, match="Too many redirects"):
         await preview._fetch_preview("https://1.1.1.1/loop")
+
+
+@pytest.mark.asyncio
+async def test_fetch_preview_and_image_enforce_overall_timeout_on_slow_page(monkeypatch):
+    """A trickle server sending small chunks faster than the per-read timeout must
+    still be cut off by the overall fetch deadline and close its upstream stream."""
+    events = []
+
+    class _SlowStream:
+        def __init__(self, content_type: str, chunk: bytes):
+            self.status_code = 200
+            self.headers = {"content-type": content_type}
+            self._chunk = chunk
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            events.append("stream_closed")
+            return False
+
+        async def aiter_bytes(self):
+            for _ in range(50):
+                yield self._chunk
+                await asyncio.sleep(0.06)
+
+    class _SlowAsyncClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            events.append("client_closed")
+            return False
+
+        def stream(self, method, url):
+            if url.endswith(".png"):
+                return _SlowStream("image/png", b"\x89PNG\r\n\x1a\n")
+            return _SlowStream("text/html; charset=utf-8", b"<html> ")
+
+    monkeypatch.setattr(preview, "_FETCH_TOTAL_TIMEOUT", 0.2)
+    monkeypatch.setattr(preview.httpx, "AsyncClient", _SlowAsyncClient)
+
+    started = time.monotonic()
+    with pytest.raises(preview.PreviewError, match="timed out"):
+        await preview._fetch_preview("https://93.184.216.34/slow")
+    assert time.monotonic() - started < 1.0
+    assert events == ["stream_closed", "client_closed"]
+
+    events.clear()
+    started = time.monotonic()
+    with pytest.raises(preview.PreviewError, match="timed out"):
+        await preview._fetch_preview_image("https://93.184.216.34/slow.png")
+    assert time.monotonic() - started < 1.0
+    assert events == ["stream_closed", "client_closed"]
+
+    client = _make_client(monkeypatch)
+    resp = client.get("/api/link-preview", params={"url": "https://93.184.216.34/slow"})
+    assert resp.status_code == 200
+    assert resp.json()["unavailable"] is True
+
+    img_resp = client.get(
+        "/api/link-preview/image", params={"url": "https://93.184.216.34/slow.png"}
+    )
+    assert img_resp.status_code == 400
 
 
 def test_preview_endpoint_requires_user_and_denies_api_tokens_by_default(monkeypatch):

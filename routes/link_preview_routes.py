@@ -33,6 +33,7 @@ _MAX_URL = 2048
 _MAX_HTML_BYTES = 384 * 1024
 _MAX_IMAGE_BYTES = 2 * 1024 * 1024
 _MAX_REDIRECTS = 3
+_FETCH_TOTAL_TIMEOUT = 8.0
 _CACHE_TTL = 15 * 60
 _CACHE_MAX = 128
 _ALLOWED_IMAGE_TYPES = frozenset(
@@ -217,56 +218,60 @@ async def _fetch_preview(url: str) -> dict:
     timeout = httpx.Timeout(6.0, connect=4.0)
     current = _normalize_url(url)
     transport = SafeAsyncTransport(block_private=True)
-    async with httpx.AsyncClient(
-        timeout=timeout,
-        transport=transport,
-        follow_redirects=False,
-        trust_env=False,
-        headers=headers,
-    ) as client:
-        for _hop in range(_MAX_REDIRECTS + 1):
-            try:
-                current = _validate_target_url(current)
-            except OutboundAddressBlocked as exc:
-                raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
-            except ValueError as exc:
-                raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
-
-            try:
-                async with client.stream("GET", current) as response:
-                    if response.status_code in {301, 302, 303, 307, 308}:
-                        location = response.headers.get("location")
-                        if not location:
-                            raise PreviewError("Link redirects without a destination")
-                        try:
-                            current = _normalize_url(urljoin(current, location))
-                        except PreviewError as exc:
-                            raise PreviewAddressBlocked(str(exc)) from exc
-                        continue
-                    if response.status_code >= 400:
-                        raise PreviewError(f"Link returned HTTP {response.status_code}")
-
-                    content_type = (response.headers.get("content-type") or "").lower()
-                    if "html" not in content_type:
-                        raise PreviewError("Link does not point to a web page")
-
-                    chunks = []
-                    total = 0
-                    async for chunk in response.aiter_bytes():
-                        chunks.append(chunk)
-                        total += len(chunk)
-                        if total >= _MAX_HTML_BYTES:
-                            break
-                    body = b"".join(chunks)[:_MAX_HTML_BYTES]
-                    charset_match = re.search(r"charset=([\w.-]+)", content_type)
-                    charset = charset_match.group(1) if charset_match else "utf-8"
+    try:
+        async with asyncio.timeout(_FETCH_TOTAL_TIMEOUT):
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                transport=transport,
+                follow_redirects=False,
+                trust_env=False,
+                headers=headers,
+            ) as client:
+                for _hop in range(_MAX_REDIRECTS + 1):
                     try:
-                        markup = body.decode(charset, errors="replace")
-                    except LookupError:
-                        markup = body.decode("utf-8", errors="replace")
-                    return await asyncio.to_thread(_extract_preview, markup, current)
-            except OutboundAddressBlocked as exc:
-                raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
+                        current = _validate_target_url(current)
+                    except OutboundAddressBlocked as exc:
+                        raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
+                    except ValueError as exc:
+                        raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
+
+                    try:
+                        async with client.stream("GET", current) as response:
+                            if response.status_code in {301, 302, 303, 307, 308}:
+                                location = response.headers.get("location")
+                                if not location:
+                                    raise PreviewError("Link redirects without a destination")
+                                try:
+                                    current = _normalize_url(urljoin(current, location))
+                                except PreviewError as exc:
+                                    raise PreviewAddressBlocked(str(exc)) from exc
+                                continue
+                            if response.status_code >= 400:
+                                raise PreviewError(f"Link returned HTTP {response.status_code}")
+
+                            content_type = (response.headers.get("content-type") or "").lower()
+                            if "html" not in content_type:
+                                raise PreviewError("Link does not point to a web page")
+
+                            chunks = []
+                            total = 0
+                            async for chunk in response.aiter_bytes():
+                                chunks.append(chunk)
+                                total += len(chunk)
+                                if total >= _MAX_HTML_BYTES:
+                                    break
+                            body = b"".join(chunks)[:_MAX_HTML_BYTES]
+                            charset_match = re.search(r"charset=([\w.-]+)", content_type)
+                            charset = charset_match.group(1) if charset_match else "utf-8"
+                            try:
+                                markup = body.decode(charset, errors="replace")
+                            except LookupError:
+                                markup = body.decode("utf-8", errors="replace")
+                            return await asyncio.to_thread(_extract_preview, markup, current)
+                    except OutboundAddressBlocked as exc:
+                        raise PreviewAddressBlocked(f"Link cannot be previewed: {exc}") from exc
+    except TimeoutError as exc:
+        raise PreviewError("Link preview timed out") from exc
 
     raise PreviewError("Too many redirects")
 
@@ -301,53 +306,57 @@ async def _fetch_preview_image(url: str) -> Tuple[bytes, str]:
     timeout = httpx.Timeout(6.0, connect=4.0)
     current = _normalize_url(url)
     transport = SafeAsyncTransport(block_private=True)
-    async with httpx.AsyncClient(
-        timeout=timeout,
-        transport=transport,
-        follow_redirects=False,
-        trust_env=False,
-        headers=headers,
-    ) as client:
-        for _hop in range(_MAX_REDIRECTS + 1):
-            try:
-                current = _validate_target_url(current)
-            except OutboundAddressBlocked as exc:
-                raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
-            except ValueError as exc:
-                raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
+    try:
+        async with asyncio.timeout(_FETCH_TOTAL_TIMEOUT):
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                transport=transport,
+                follow_redirects=False,
+                trust_env=False,
+                headers=headers,
+            ) as client:
+                for _hop in range(_MAX_REDIRECTS + 1):
+                    try:
+                        current = _validate_target_url(current)
+                    except OutboundAddressBlocked as exc:
+                        raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
+                    except ValueError as exc:
+                        raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
 
-            try:
-                async with client.stream("GET", current) as response:
-                    if response.status_code in {301, 302, 303, 307, 308}:
-                        location = response.headers.get("location")
-                        if not location:
-                            raise PreviewError("Preview image redirects without a destination")
-                        try:
-                            current = _normalize_url(urljoin(current, location))
-                        except PreviewError as exc:
-                            raise PreviewAddressBlocked(str(exc)) from exc
-                        continue
-                    if response.status_code >= 400:
-                        raise PreviewError(f"Preview image returned HTTP {response.status_code}")
+                    try:
+                        async with client.stream("GET", current) as response:
+                            if response.status_code in {301, 302, 303, 307, 308}:
+                                location = response.headers.get("location")
+                                if not location:
+                                    raise PreviewError("Preview image redirects without a destination")
+                                try:
+                                    current = _normalize_url(urljoin(current, location))
+                                except PreviewError as exc:
+                                    raise PreviewAddressBlocked(str(exc)) from exc
+                                continue
+                            if response.status_code >= 400:
+                                raise PreviewError(f"Preview image returned HTTP {response.status_code}")
 
-                    content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-                    if content_type not in _ALLOWED_IMAGE_TYPES:
-                        raise PreviewError("Preview image has an unsupported content type")
+                            content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                            if content_type not in _ALLOWED_IMAGE_TYPES:
+                                raise PreviewError("Preview image has an unsupported content type")
 
-                    chunks = []
-                    total = 0
-                    async for chunk in response.aiter_bytes():
-                        total += len(chunk)
-                        if total > _MAX_IMAGE_BYTES:
-                            raise PreviewError("Preview image exceeds maximum size")
-                        chunks.append(chunk)
-                    body = b"".join(chunks)
-                    mime = _detect_safe_image_mime(body)
-                    if not mime:
-                        raise PreviewError("Preview image data is not a supported raster image")
-                    return body, mime
-            except OutboundAddressBlocked as exc:
-                raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
+                            chunks = []
+                            total = 0
+                            async for chunk in response.aiter_bytes():
+                                total += len(chunk)
+                                if total > _MAX_IMAGE_BYTES:
+                                    raise PreviewError("Preview image exceeds maximum size")
+                                chunks.append(chunk)
+                            body = b"".join(chunks)
+                            mime = _detect_safe_image_mime(body)
+                            if not mime:
+                                raise PreviewError("Preview image data is not a supported raster image")
+                            return body, mime
+                    except OutboundAddressBlocked as exc:
+                        raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
+    except TimeoutError as exc:
+        raise PreviewError("Preview image timed out") from exc
 
     raise PreviewError("Too many redirects")
 
