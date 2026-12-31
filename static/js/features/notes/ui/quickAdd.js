@@ -174,7 +174,7 @@ export function createQuickAdd({
         const loaded = loadTodoRowsFromNote(note);
         todoRows = loaded.rows;
         baseTodoContent = loaded.baseContent;
-      } else if (currentType === 'note') {
+      } else {
         noteText = String(note.content || '');
       }
     }
@@ -953,8 +953,7 @@ export function createQuickAdd({
           const drawing = getDrawing?.();
           const upload = await drawing?._uploadCanvasAsPng(bodyEl.querySelector('.note-form-canvas'));
           if (!upload?.url) throw new Error('Failed to save drawing');
-          const existingContent = currentNote ? String(currentNote.content || '') : '';
-          const payload = { title, note_type: 'draw', content: existingContent, image_url: upload.url };
+          const payload = { title, note_type: 'draw', content: noteText, image_url: upload.url };
           if (upload.galleryId) payload.gallery_id = upload.galleryId;
           payload.color = color || null;
           if (pinned) payload.pinned = true;

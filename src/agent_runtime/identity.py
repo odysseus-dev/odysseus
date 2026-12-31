@@ -139,8 +139,6 @@ def artifact_version(value: str, workspace: str) -> str:
     if not workspace or not identity.startswith('workspace:'):
         return 'unobserved'
     root = Path(workspace).resolve()
-    if _raw_path_has_link(value, workspace, root):
-        return 'unobserved'
     candidate = (root / identity.removeprefix('workspace:')).resolve()
     if not candidate.is_relative_to(root) or _is_sensitive_path(str(candidate)):
         return 'unobserved'
@@ -153,6 +151,8 @@ def artifact_version(value: str, workspace: str) -> str:
             # Windows lacks O_NOFOLLOW/dir_fd: refuse symlinks and reparse
             # points at every path component, verify the opened descriptor
             # matches the lstat regular file, and cap streamed bytes.
+            if _raw_path_has_link(value, workspace, root):
+                return 'unobserved'
             status, leaf_info = _lstat_confined_regular_file(root, parts)
             if status != 'ok' or leaf_info is None:
                 return status
@@ -204,8 +204,6 @@ def artifact_write_stamp(value: str, workspace: str) -> tuple[int, int, int] | N
     if not workspace or not identity.startswith('workspace:'):
         return None
     root = Path(workspace).resolve()
-    if _raw_path_has_link(value, workspace, root):
-        return None
     directory = None
     try:
         candidate = (root / identity.removeprefix('workspace:')).resolve()
@@ -215,6 +213,8 @@ def artifact_write_stamp(value: str, workspace: str) -> tuple[int, int, int] | N
         if not parts:
             return None
         if not hasattr(os, 'O_NOFOLLOW') or not os.supports_dir_fd:
+            if _raw_path_has_link(value, workspace, root):
+                return None
             status, info = _lstat_confined_regular_file(root, parts)
             if status != 'ok' or info is None:
                 return None

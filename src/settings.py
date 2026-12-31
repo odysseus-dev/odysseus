@@ -80,10 +80,6 @@ DEFAULT_SETTINGS = {
     "tts_endpoint_url": "",
     "tts_api_key": "",
     "tts_api_key_endpoint": "",
-    "stt_enabled": False,
-    "stt_provider": "disabled",
-    "stt_model": "base",
-    "stt_language": "",
     "search_provider": "searxng",
     # Default fallback chain — when the primary provider fails or
     # rate-limits, we try DuckDuckGo next. Free, no API key required, so

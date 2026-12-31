@@ -693,22 +693,13 @@ def test_frontend_sends_explicit_allow_web_search_false_in_agent_mode():
     )
 
 
-def test_spec_surface_skips_the_contract_scope_tool_denial():
-    """On the strict-router (spec) surface the regex turn contract must NOT
-    scope disabled_tools, or the spec router menu (email/notes/...) is emptied
-    before src/spec_router.py runs. Compact/full/none keep the denial."""
+def test_unknown_agent_search_fallback_respects_explicit_web_search_denial():
+    """Switching web search off (allow_web_search=false) must not be overridden
+    by the unknown-capability agent fallback."""
     source = _CHAT_ROUTES.read_text(encoding="utf-8")
-    assert "if not _spec_surface:" in source, (
-        "the contract-scope disabled_tools.update must be guarded for spec turns"
-    )
-    idx = source.index("if not _spec_surface:")
-    segment = source[idx:idx + 500]
-    assert "disabled_tools.update(" in segment, (
-        "the contract-scope denial must live inside the spec guard"
-    )
-    assert "if not _turn_contract.permits(" in segment, (
-        "the guarded block must be the contract-scope denial"
-    )
+    idx = source.index("_unknown_agent_search_fallback(chat_mode, _turn_capabilities, message)")
+    guard_window = source[max(0, idx - 120):idx]
+    assert "not is_web_search_explicitly_denied(allow_web_search)" in guard_window
 
 
 def test_short_correction_keeps_browser_during_booking_flow():

@@ -2229,7 +2229,7 @@ class YouTubeTool:
             return str(value or "") or "??:??"
         hours, rem = divmod(total, 3600)
         minutes, seconds = divmod(rem, 60)
-        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
     @staticmethod
     def _fmt_upload_date(value) -> str:
