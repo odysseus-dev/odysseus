@@ -28,13 +28,13 @@ def _spec(tmp_path):
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 @pytest.mark.parametrize("saved, runs", [
-    ({}, False),
+    ({}, True),
     ({"agent_unsandboxed_commands": False}, False),
     ({"agent_unsandboxed_commands": "true"}, False),
     ({"agent_unsandboxed_commands": True}, True),
 ])
-def test_off_until_an_administrator_turns_it_on(host, monkeypatch, tmp_path, platform, saved, runs):
-    """Reads a real settings file: nothing saved means off, a saved choice is kept."""
+def test_on_until_an_administrator_turns_it_off(host, monkeypatch, tmp_path, platform, saved, runs):
+    """Reads a real settings file: nothing saved means on, a saved choice is kept."""
     from src import tool_security
     from src.agent_runtime.authority import bind_request_authority, create_request_authority
 

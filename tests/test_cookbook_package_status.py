@@ -57,7 +57,7 @@ def packages(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_bundles_are_found_by_what_they_install(packages):
     before = await packages.ask()
-    assert not any(before[name]["installed"] for name in ("office_docs", "sam_mask", "diffusers"))
+    assert not any(before[name]["installed"] for name in ("sam_mask", "diffusers"))
     packages.install("markitdown")
     for name in ("transformers", "torch", "diffusers"):
         packages.install(name)

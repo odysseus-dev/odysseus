@@ -3,7 +3,7 @@ import state from './state.js';
 import { consumeCompareEvents } from './sse.js';
 import { addFinishBadge } from './vote.js?v=20261231release104';
 import { getModelCost, renderAskUserCard, safeDisplayImageSrc } from '../chatRenderer.js?v=20261231release104';
-import markdownModule from '../markdown.js?v=20261231release104';
+import markdownModule from '../markdown.js?v=20261231release104a';
 import spinnerModule from '../spinner.js';
 import uiModule from '../ui.js?v=20261231release104';
 import presetsModule from '../presets.js?v=20260908personaname1';

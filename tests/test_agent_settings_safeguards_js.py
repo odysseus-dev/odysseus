@@ -141,10 +141,10 @@ def test_unsandboxed_commands_switch_shows_on_only_when_saved_on():
     assert out == {"shown": [False, False, True], "row": ""}
 
 
-def test_unsandboxed_commands_copy_matches_off_by_default():
+def test_unsandboxed_commands_copy_matches_on_by_default():
     html = (_REPO / "static/index.html").read_text(encoding="utf-8")
     idx = html.index('id="set-unsandboxedCommands"')
-    assert "Off by default" in html[max(0, idx - 500):idx]
+    assert "On by default" in html[max(0, idx - 500):idx]
 
 
 def test_full_access_copy_matches_on_by_default():

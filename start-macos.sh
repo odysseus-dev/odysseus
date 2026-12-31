@@ -128,6 +128,7 @@ else
     PY="$(command -v /opt/homebrew/bin/python3.11 || command -v python3.11 || true)"
 fi
 brew_ensure tmux tmux
+brew_ensure ffmpeg ffmpeg
 brew_ensure llama-server llama.cpp
 brew_ensure apfel apfel
 

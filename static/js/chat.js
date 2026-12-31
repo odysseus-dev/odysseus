@@ -15,7 +15,7 @@ import chatRenderer, {
 import { generatedImageResult } from './generatedImageResult.js';
 import chatStream from './chatStream.js?v=20261231release104';
 import { addAITTSButton } from './tts-ai.js?v=20261231release104';
-import markdownModule from './markdown.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
