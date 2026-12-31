@@ -7869,6 +7869,7 @@ import { invalidateSettings } from './appConfig.js';
       });
       if (!res.ok) throw new Error('Server error ' + res.status);
       domToRemove.forEach(el => el.remove());
+      sessionModule.notifyMessagesDeleted?.(sessionId, msgIds);
       if (uiModule) uiModule.showToast('Message deleted');
     } catch (err) {
       console.error('Delete failed:', err);
