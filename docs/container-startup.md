@@ -17,10 +17,27 @@ version takes them over, once:
 - `huggingface` stays where it is and is linked, because models can be hundreds
   of GB. Do not delete it from the data directory.
 
-Back up the data directory before you upgrade. If the move is interrupted, it
-goes on at the next start. The entrypoint stops without changing anything when
-an old folder is a link, or when both the old and the new folder hold files:
-stop the stack, keep the one you need and empty the other.
+Back up the data directory before you upgrade. The move needs free space for a
+second copy of `local`. If it is interrupted, it goes on at the next start. If
+the start stops with a message, fix the cause and start this version again. Do
+not start the older version in between: it no longer finds what has already moved.
+
+The entrypoint stops without changing anything when an old folder is a link, or
+when both the old and the new folder hold files before the move has begun: stop
+the stack, keep the one you need and empty the other.
+
+When the move goes on after an interruption, it deletes an old file or folder
+only if the new one holds the same content. Otherwise it stops, names the path
+and leaves both copies as they are. In that message, `/app/data` is
+`APP_DATA_DIR`, and `/app/.ssh` and `/app/.local` are `ssh` and `local` in
+`APP_COOKBOOK_DIR`. Stop the stack, keep a copy of both, then:
+
+- to keep the version in the data directory, copy it over the one in
+  `APP_COOKBOOK_DIR` with `cp -a`;
+- to keep the version in `APP_COOKBOOK_DIR`, delete the one in the data directory.
+
+Start again. An SSH key is a pair: make the same choice for `id_ed25519` and
+`id_ed25519.pub`.
 
 To move the models too, stop the stack, delete the links in
 `APP_COOKBOOK_DIR/huggingface` and move the contents of
