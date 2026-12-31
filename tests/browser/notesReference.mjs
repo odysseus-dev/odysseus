@@ -70,10 +70,12 @@ try {
     await page.locator('#notes-search').fill('');
     await page.locator('#notes-select-btn').click();
     await page.locator('.note-card-cb').first().check({ force: mobile });
-    assert.equal(await page.locator('.note-card-selectmode').count(), 3);
-    assert.equal(await page.locator('#notes-send-agent').count(), 0);
-    await page.evaluate(() => document.querySelector('#notes-select-btn').click());
+    await page.locator('#notes-send-agent').click();
+    assert.equal(await page.locator('.note-card-selectmode').count(), 3, 'rejected selection stays selected');
+    await page.evaluate(() => window.addEventListener('odysseus:notes-context-selected', e => { window.referenceSelected = e.detail.noteIds; e.detail.accepted = true; }, { once: true }));
+    await page.locator('#notes-send-agent').click();
     assert.equal(await page.locator('.note-card-selectmode').count(), 0);
+    assert.equal((await page.evaluate(() => window.referenceSelected)).length, 1);
     await page.locator('#notes-search').fill('checklist');
     await page.evaluate(() => window.referenceNotes.closePanel());
     await page.locator('#notes-pane').waitFor({ state: 'detached' });

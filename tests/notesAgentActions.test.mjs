@@ -263,15 +263,28 @@ function withDom(root) {
   return root;
 }
 
-test('decorateTaskRows: rows carry no agent button', () => {
+test('decorateTaskRows: one button per task row, done rows included, and none left when disabled', () => {
   const md = '- [ ] Pack\n  - [x] Charger\n- [x] Passport\n\nNot a task';
   const root = withDom(parseHtml(rendered(md)));
+  const buttons = () => root.querySelectorAll(`.${TASK_AGENT_CLASS}`);
   const rows = root.querySelectorAll('li.md-task');
   assert.equal(rows.length, 3);
   decorateTaskRows(root, true);
-  assert.equal(root.querySelectorAll(`.${TASK_AGENT_CLASS}`).length, 0);
+  decorateTaskRows(root, true);
+  // Every row, done ones too: a tick flips a row in place, so done rows hide
+  // their button in CSS rather than losing it.
+  assert.deepEqual(rows.map(li => li.childNodes.filter(n => n.matches?.(`.${TASK_AGENT_CLASS}`)).length), [1, 1, 1]);
+  assert.equal(buttons().length, 3);
   assert.deepEqual(rows.map(taskRowText), ['Pack', 'Charger', 'Passport']);
-  assert.equal(serializeNodes(root.childNodes).lines.join('\n'), serialize(rendered(md)));
+  assert.equal(serializeNodes(root.childNodes).lines.join('\n'), serialize(rendered(md)), 'decorated rows serialize like undecorated ones');
+  // A button the editor carried out of its row is dropped.
+  const paragraph = root.childNodes.find(n => n.nodeName === 'P');
+  paragraph.insertAdjacentHTML('beforeend', TASK_AGENT_BUTTON);
+  decorateTaskRows(root, true);
+  assert.equal(buttons().length, 3);
+  assert.equal(paragraph.querySelectorAll(`.${TASK_AGENT_CLASS}`).length, 0);
+  decorateTaskRows(root, false);
+  assert.equal(buttons().length, 0);
   decorateTaskRows(null, true);
 });
 

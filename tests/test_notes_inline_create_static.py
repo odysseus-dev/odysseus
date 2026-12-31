@@ -40,7 +40,7 @@ def test_inline_form_has_note_todo_and_draw_types():
     assert ".notes-pane.notes-view-grid .note-form.note-form-new:has(.note-form-type-seg.is-draw)" in css
 
 
-def test_existing_note_edits_inline_and_agent_solve_is_removed():
+def test_existing_note_edits_inline_and_exposes_open_full_note_and_agent_actions():
     quick = (ROOT / "static/js/features/notes/ui/quickAdd.js").read_text(encoding="utf-8")
     index = (ROOT / "static/js/features/notes/index.js").read_text(encoding="utf-8")
     clipboard = (ROOT / "static/js/features/notes/ui/clipboard.js").read_text(encoding="utf-8")
@@ -48,26 +48,28 @@ def test_existing_note_edits_inline_and_agent_solve_is_removed():
 
     assert "function _openInlineForm(initialType = 'note', initialText = '', editNote = null)" in quick
     assert "originalCard.replaceWith(form);" in quick
+    assert 'data-act="open-window"' in quick
+    assert "Open full note" in quick
     assert "payload.id = note.id;" in quick
     assert "payload.body_revision = note.body_revision;" in quick
     assert "note_type: 'checklist'" in quick
     assert "function _openNoteWindow(id) { return openNoteInline(id); }" in index
     assert "async function openNoteInline(id, note = null)" in index
     assert "openNote: (id, note) => openNoteInline(id, note)," in index
-    assert "data-act=\"agent\"" not in clipboard
-    assert "Agent: solve this" not in clipboard
-    assert "data-act=\"solve\"" not in agent
-    assert "Agent: solve this" not in agent
+    assert "openFullNote: id => noteWindow.open(id)," in index
+    assert 'data-act="open-window"' in clipboard
+    assert 'data-act="agent"' in clipboard
+    assert 'data-act="solve"' in agent
 
 
-def test_all_agent_solve_buttons_are_gone():
+def test_send_to_agent_and_checklist_preview_padding():
     panel = (ROOT / "static/js/features/notes/ui/panel.js").read_text(encoding="utf-8")
     selection = (ROOT / "static/js/features/notes/ui/selection.js").read_text(encoding="utf-8")
     agent = (ROOT / "static/js/features/notes/ui/noteAgent.js").read_text(encoding="utf-8")
-    assert 'id="notes-send-agent"' not in panel
-    assert "notes-send-agent" not in selection
-    assert "TASK_AGENT_BUTTON" not in agent.split("export function decorateTaskRows")[1]
-    assert "note-card-agent-tag" not in agent
+    assert 'id="notes-send-agent"' in panel
+    assert "notes-send-agent" in selection
+    assert "TASK_AGENT_BUTTON" in agent.split("export function decorateTaskRows")[1]
+    assert "note-card-agent-tag" in agent
     css = (ROOT / "static/css/15-notes.css").read_text(encoding="utf-8")
     assert ".note-checklist-preview ul,\n.note-checklist-preview .md-tasklist {" in css
     assert "padding-left: 0;" in css[css.index(".note-checklist-preview ul,"):][:180]
