@@ -583,7 +583,10 @@ function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0
   }
 
   const sys = fitSystem || _hwfitCache?.system || {};
-  const modelGb = _modelSizeGb(model, modelWeightsGb);
+  const isAjax = isAjaxModel(model?.repo_id);
+  const sizeGb = _modelSizeGb(model, modelWeightsGb);
+  // Ajax also loads its adapter and picture file, 1.2 GB together, and needs working memory.
+  const modelGb = sizeGb && isAjax ? sizeGb + 2 : sizeGb;
   const backend = String(fields.backend || '').toLowerCase();
   const llamaMode = String(fields.llama_mode || '').toLowerCase();
   const isCpuMode = backend === 'llamacpp' && llamaMode === 'cpu';
@@ -635,7 +638,8 @@ function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0
   const freeForKv = usableGb - modelGb;
   const kv = String(fields.cache_type || '').toLowerCase();
   const kvFactor = kv === 'q4_0' ? 0.55 : (kv === 'q8_0' ? 1 : (kv === 'f16' ? 1.9 : 1));
-  const kvGbPerToken = Math.max(0.00008, (modelGb / 7.5) * 0.0007 * kvFactor);
+  // Ajax keeps far less per token than other models: 262144 tokens measured at 11 GB.
+  const kvGbPerToken = isAjax ? 0.000045 * kvFactor : Math.max(0.00008, (modelGb / 7.5) * 0.0007 * kvFactor);
   if (freeForKv <= 0) {
     return {
       ctx: Math.min(modelMax, 8192),

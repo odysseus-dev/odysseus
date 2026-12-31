@@ -1,6 +1,7 @@
 """Ajax (model GGUF + LoRA adapter GGUF + picture file) must launch correctly without manual setup."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -913,3 +914,25 @@ def test_mlx_server_installs_into_its_own_folder_once(monkeypatch, tmp_path):
     assert any(server["MLX_VLM"] in cmd for cmd in ran)
     count = len(ran)
     assert server["private_python"](tmp_path) == python and len(ran) == count
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_gguf_context_uses_what_ajax_really_needs(tmp_path):
+    _hub_repo(tmp_path, "org/Ajax-9B-GGUF", ("ajax-base-Q8_0.gguf", *FILES[2:]))
+    models = list(_scan(tmp_path).values())
+    for model in models:
+        model.update(status="ready", size="11 GB")
+        for file in model["gguf_files"]:
+            file["size_bytes"] = 9_786_000_000 if file["role"] == "model" else file["size_bytes"]
+    found = []
+    for vram in (13, 34):
+        system = {"backend": "vulkan", "has_gpu": True, "gpu_vram_gb": vram, "gpu_count": 1, "total_ram_gb": 60, "available_ram_gb": 45}
+        proc = subprocess.run(
+            ["node", "--input-type=module", "--eval", PANEL], cwd=ROOT, capture_output=True, text=True, timeout=40,
+            env={**os.environ, "TEST_MODELS": json.dumps(models), "TEST_SYSTEM": json.dumps(system)},
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        ajax = json.loads(proc.stdout)["org/Ajax-9B-GGUF"]
+        assert " -ngl 99 " in ajax["cmd"]
+        found.append(int(re.search(r" -c (\d+) ", ajax["cmd"]).group(1)))
+    assert 8192 <= found[0] < 65536 < found[1] <= 262144, found
