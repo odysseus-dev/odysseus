@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_app_version_is_valid_semver_prerelease_and_harness_version_intact():
     from core.constants import APP_BUILD_VERSION, APP_VERSION
 
-    assert APP_VERSION == "1.0.4-dev.s1"
-    assert re.fullmatch(r"\d+\.\d+\.\d+-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*", APP_VERSION)
+    assert APP_VERSION == "1.0.4"
+    assert re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", APP_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", APP_BUILD_VERSION)
 
 

@@ -79,14 +79,14 @@ def test_a_workspace_with_a_space_stays_one_shell_word():
     assert alias("open('/workspace/a.txt')", "/tmp/my work") == "open('/tmp/my work/a.txt')"
 
 
-@pytest.mark.parametrize("platform, allowed, hidden", [
-    ("win32", False, {"bash", "python"}), ("darwin", True, set()), ("linux", False, set()),
+@pytest.mark.parametrize("platform, allowed", [
+    ("win32", False), ("darwin", True), ("linux", False),
 ])
-def test_turned_off_commands_are_not_offered(host, monkeypatch, platform, allowed, hidden):
+def test_turned_off_commands_keep_admin_tools_available(host, monkeypatch, platform, allowed):
     from src import tool_security
     monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: True)
     host(platform, allowed=allowed)
-    assert tool_security.blocked_tools_for_owner("admin") == hidden
+    assert tool_security.blocked_tools_for_owner("admin") == set()
 
 
 def test_a_refusal_links_the_setting_that_turns_the_tool_on(host, monkeypatch):

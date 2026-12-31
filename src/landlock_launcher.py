@@ -35,14 +35,16 @@ FACTS = ("/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/loadavg", "/proc
 
 NEW_NAMESPACE = 0x7E020000
 COMMON = {"io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427, "pidfd_open": 434,
-          "clone3": 435, "fchmodat2": 452}
+          "clone3": 435, "pidfd_getfd": 438, "fchmodat2": 452}
 ARCHES = {
     "x86_64": (0xC000003E, {**COMMON, "socket": 41, "clone": 56, "kill": 62, "truncate": 76, "chmod": 90,
-                            "rt_sigqueueinfo": 129, "tkill": 200, "tgkill": 234, "fchmodat": 268, "unshare": 272,
-                            "rt_tgsigqueueinfo": 297, "prlimit64": 302, "setns": 308}),
-    "aarch64": (0xC00000B7, {**COMMON, "truncate": 45, "fchmodat": 53, "unshare": 97, "kill": 129, "tkill": 130,
-                             "tgkill": 131, "rt_sigqueueinfo": 138, "socket": 198, "clone": 220,
-                             "rt_tgsigqueueinfo": 240, "prlimit64": 261, "setns": 268}),
+                            "ptrace": 101, "rt_sigqueueinfo": 129, "tkill": 200, "tgkill": 234,
+                            "fchmodat": 268, "unshare": 272, "rt_tgsigqueueinfo": 297, "prlimit64": 302,
+                            "setns": 308, "process_vm_readv": 310, "process_vm_writev": 311}),
+    "aarch64": (0xC00000B7, {**COMMON, "truncate": 45, "fchmodat": 53, "unshare": 97, "ptrace": 117,
+                             "kill": 129, "tkill": 130, "tgkill": 131, "rt_sigqueueinfo": 138,
+                             "socket": 198, "clone": 220, "rt_tgsigqueueinfo": 240, "prlimit64": 261,
+                             "setns": 268, "process_vm_readv": 270, "process_vm_writev": 271}),
 }
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -123,7 +125,9 @@ def seccomp_filter(machine, abi, supervisor):
         code += [(at_least, 0, 1, 0x40000000), refuse(errno.EPERM)]
     for name in ("io_uring_setup", "io_uring_enter", "io_uring_register", "clone3"):
         rule(name, None, refuse(errno.ENOSYS))  # callers fall back to the ordinary calls
-    for name in ("unshare", "setns") + (("truncate",) if abi < 3 else ()):
+    for name in ("unshare", "setns", "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd") + (
+        ("truncate",) if abi < 3 else ()
+    ):
         rule(name, None, refuse(errno.EPERM))
     rule("socket", 0, (equal, 0, 1, socket.AF_UNIX), refuse(errno.EACCES))
     rule("clone", 0, (masked, 0, 0, NEW_NAMESPACE), (equal, 1, 0, 0), refuse(errno.EPERM))
@@ -132,9 +136,9 @@ def seccomp_filter(machine, abi, supervisor):
     for name in ("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_open", "prlimit64"):
         rule(name, 0, (equal, 3, 0, 0), (at_least, 1, 0, 2 ** 32 - supervisor), (at_least, 1, 0, supervisor + 1),
              refuse(errno.EPERM))
-    # Landlock leaves chmod alone. Never let it take the app's own access to a file away.
+    # Landlock leaves chmod alone. Keep owner rw and forbid granting group/other access.
     for name, argument in (("chmod", 1), ("fchmodat", 2), ("fchmodat2", 2)):
-        rule(name, argument, (masked, 0, 0, 0o600), (equal, 1, 0, 0o600), refuse(errno.EPERM))
+        rule(name, argument, (masked, 0, 0, 0o677), (equal, 1, 0, 0o600), refuse(errno.EPERM))
     code.append((give, 0, 0, allow))
     return b"".join(struct.pack("HBBI", *step) for step in code)
 
@@ -159,6 +163,7 @@ def refused(attempt):
 
 def become_command(boundary, command, scratch, supervisor):
     os.setsid()  # a command signalling its own group must not reach the supervisor
+    os.umask(0o077)
     for name in (signal.SIGPIPE, signal.SIGXFSZ):
         signal.signal(name, signal.SIG_DFL)
     os.closerange(3, 4096)

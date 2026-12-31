@@ -1018,6 +1018,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             task.prompt = None
             task.model = None
             task.endpoint_url = None
+            task.request_authority_json = _reseal_task_authority_for_resume(request, task, user)
             task.status = "paused" if defs.get("ship_paused") else "active"
             task.next_run = None
             if task.trigger_type == "schedule":
@@ -1042,6 +1043,13 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
             _require_admin_for_task_action(user, task.task_type, task.action, task.output_target)
+            from src.agent_runtime.authority import restore_task_authority
+            _cur_auth = restore_task_authority(
+                task.request_authority_json, task.prompt, task.task_type, task.action, owner=task.owner,
+            )
+            if not _cur_auth.owner_is_current():
+                task.request_authority_json = _reseal_task_authority_for_resume(request, task, user)
+                db.commit()
         finally:
             db.close()
         started = await task_scheduler.run_task_now(task_id, force=force)

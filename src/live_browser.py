@@ -22,10 +22,21 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
 
-import aiohttp
+if TYPE_CHECKING:
+    import aiohttp
+
+
+def _require_aiohttp():
+    try:
+        import aiohttp as _aiohttp
+        return _aiohttp
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "Live browser streaming requires the 'aiohttp' package. Reinstall requirements.txt to enable it."
+        ) from exc
 
 from src import local_server
 from src.adult_sites import (
@@ -361,13 +372,14 @@ class LiveBrowser:
         return int(port) if port else None
 
     async def _read_frames(self) -> None:
+        aiohttp_mod = _require_aiohttp()
         ws = self._ws
         if ws is None:
             return
         try:
             async for message in ws:
-                if message.type != aiohttp.WSMsgType.TEXT:
-                    if message.type in {aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR}:
+                if message.type != aiohttp_mod.WSMsgType.TEXT:
+                    if message.type in {aiohttp_mod.WSMsgType.CLOSED, aiohttp_mod.WSMsgType.ERROR}:
                         break
                     continue
                 try:
@@ -392,7 +404,7 @@ class LiveBrowser:
                     self._frame_seq += 1
                 elif data.get("type") == "url" and data.get("url"):
                     self._url = str(data["url"])
-        except (aiohttp.ClientError, asyncio.CancelledError):
+        except (aiohttp_mod.ClientError, asyncio.CancelledError):
             pass
         except Exception as exc:
             logger.debug(f"Live browser frame reader stopped: {exc}")
@@ -421,7 +433,7 @@ class LiveBrowser:
 
     async def _connect_stream(self, port: int) -> None:
         await self._close_stream()
-        http = aiohttp.ClientSession()
+        http = _require_aiohttp().ClientSession()
         try:
             ws = await http.ws_connect(
                 f"http://127.0.0.1:{int(port)}/",
