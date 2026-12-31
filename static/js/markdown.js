@@ -1643,7 +1643,7 @@ export function mdToHtml(src, opts) {
     const langClass = lang ? ` class="language-${lang}"` : '';
     const runnableLangs = ['python','py','javascript','js','html','bash','sh','shell','zsh'];
     const runBtn = (lang && runnableLangs.includes(lang.toLowerCase()))
-      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" data-run-key="${RUN_KEY}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
+      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" data-run-key="${RUN_KEY}" data-code-runner-token="${_CODE_RUN_PROVENANCE}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
       : '';
     const editBtn = `<button type="button" class="edit-code" title="Edit"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>`;
     const fenceStamp = sourceMap && fence
@@ -2425,7 +2425,7 @@ function _endpointNameFromUrl(url) {
   }
 }
 
-const _ownEndpointAddButtons = new WeakSet();
+const _trustedEndpointAddButtons = new WeakSet();
 let _modelEndpointLinkWatcherWired = false;
 const _UNTRUSTED_ENDPOINT_CONTAINERS =
   'label, .email-bubbles, .email-bubble-body, .email-body, .email-reader-body, #email-reader-body, .doc-rich-preview, #doc-preview, #doc-email-richbody, .doc-preview-content, [contenteditable="true"]';
@@ -2450,7 +2450,7 @@ function _appendEndpointAddButtons(root) {
     btn.dataset.endpointUrl = new URL(href, window.location.origin).href.replace(/\/+$/, '');
     btn.title = 'Add this OpenAI-compatible endpoint to the model picker';
     btn.innerHTML = '<span aria-hidden="true">+</span><span>Add to model picker</span>';
-    _ownEndpointAddButtons.add(btn);
+    _trustedEndpointAddButtons.add(btn);
     anchor.insertAdjacentElement('afterend', btn);
   }
 }
@@ -2523,7 +2523,8 @@ async function _registerEndpointFromButton(btn) {
   document.addEventListener('click', (e) => {
     const btn = e.target.closest?.('.model-endpoint-add-btn');
     // Only a button that this page added itself, not HTML from a document.
-    if (!btn || !_ownEndpointAddButtons.has(btn)) return;
+    if (!btn || !_trustedEndpointAddButtons.has(btn)) return;
+    if (btn.closest?.(_UNTRUSTED_ENDPOINT_CONTAINERS)) return;
     e.preventDefault();
     e.stopPropagation();
     _registerEndpointFromButton(btn);
