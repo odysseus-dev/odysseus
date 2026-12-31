@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import ntpath
 import os
 import posixpath
 import re
@@ -880,11 +881,21 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
         else:
             from src.agent_runtime.resource_binding import local_pdf_selector
 
-            # Malformed local selectors fail closed at Gate08.
+            # Malformed local selectors fail closed at Gate08; also classify
+            # POSIX/Windows absolute and file:// backslash paths as local.
             try:
-                local = [local_pdf_selector(content) is not None]
+                gate_local = local_pdf_selector(content) is not None
             except (TypeError, ValueError):
-                local = [True]
+                gate_local = True
+            local = [
+                gate_local
+                or os.path.isabs(source)
+                or posixpath.isabs(source)
+                or ntpath.isabs(source)
+                or posixpath.isabs(source.replace("\\", "/"))
+                or source.replace("\\", "/").lower().startswith("file://")
+                for source in sources
+            ]
         if any(local):
             effects = {ToolEffect.READ_WORKSPACE}
             if not all(local):
@@ -1283,6 +1294,10 @@ def tool_needs_admin(tool_name: Any, content: Any = None) -> bool:
         content is not None
         and ToolEffect.READ_WORKSPACE in capabilities_for_action(tool_name, content).effects
     )
+
+
+# Compatibility alias for security tests referencing the pre-Harness-V2 helper name.
+delegated_tool_is_blocked = tool_needs_admin
 
 
 _SERVER_OWNED_CONTROL_PLANE_SOURCES = frozenset(

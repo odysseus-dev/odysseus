@@ -6572,7 +6572,7 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
     """
     from backend.agent.capabilities import (
         WORKSPACE_TOOLS, workspace_presentation, email_service_intent, workspace_email_tools)
-    families = frozenset(capabilities)
+    families = frozenset(f for f in capabilities if f != "unknown")
     workspace_turn = bool(request_authority and request_authority.workspace and message
                           and workspace_presentation(message))
     if workspace_turn:
@@ -6589,7 +6589,10 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
         selected_tools = None
         required_tools = ()
         required_capabilities = families - {'email'}
-    required_families = families if required_capabilities is None else frozenset(required_capabilities)
+    required_families = (
+        families if required_capabilities is None
+        else frozenset(f for f in required_capabilities if f != "unknown")
+    )
     operation = required_read_operation
     if operation is None and message is not None:
         operation = required_read_operation_for_request(message, history)

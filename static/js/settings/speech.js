@@ -60,8 +60,15 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     if (!text) return '';
     try {
       var parsed = new URL(text);
+      var proto = parsed.protocol.toLowerCase();
       var path = (parsed.pathname || '').replace(/\/+$/, '');
-      return parsed.origin.toLowerCase() + path + parsed.search;
+      if (proto === 'http:' || proto === 'https:') {
+        var auth = (parsed.username || parsed.password)
+          ? (parsed.username + ':' + parsed.password + '@')
+          : '';
+        return proto + '//' + auth + parsed.host.toLowerCase() + path + parsed.search + parsed.hash;
+      }
+      return parsed.href.replace(/\/+(?=[?#]|$)/, '');
     } catch (_) {
       return text.replace(/\/+$/, '');
     }
@@ -448,6 +455,9 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   voiceInput.addEventListener('change', function() { saveTTS(); });
   speedSelect.addEventListener('change', function() { saveAndClearCache(); });
   if (endpointUrlInput) {
+    endpointUrlInput.addEventListener('input', function() {
+      clearStaleKeyForUrlChange(canonicalUrl(currentEndpointUrl()));
+    });
     endpointUrlInput.addEventListener('change', function() {
       clearStaleKeyForUrlChange(canonicalUrl(currentEndpointUrl()));
       updateVoicePicker();

@@ -917,7 +917,15 @@ def test_key_for_a_then_url_b_never_sends_key_to_b(wait_ms):
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node binary not on PATH")
-def test_failed_key_save_for_a_then_url_b_drops_stale_key():
+@pytest.mark.parametrize(
+    ("url_a", "url_b"),
+    [
+        ("http://127.0.0.1:9001/v1", "http://127.0.0.1:9002/v1"),
+        ("https://user1:pass1@tts.example.com/v1", "https://user2:pass2@tts.example.com/v1"),
+        ("htp://host-a.local/v1", "htp://host-b.local/v1"),
+    ],
+)
+def test_failed_key_save_for_a_then_url_b_drops_stale_key(url_a, url_b):
     out = _run_speech_scenario({
         "restricted": False,
         "endpointsStatus": 200,
@@ -926,7 +934,7 @@ def test_failed_key_save_for_a_then_url_b_drops_stale_key():
         "settings": {
             "tts_enabled": True,
             "tts_provider": "custom",
-            "tts_endpoint_url": "http://127.0.0.1:9001/v1",
+            "tts_endpoint_url": url_a,
             "tts_api_key": "",
             "tts_model": "tts-1",
             "tts_voice": "alloy",
@@ -934,15 +942,15 @@ def test_failed_key_save_for_a_then_url_b_drops_stale_key():
         },
         "steps": [
             {"action": "setApiKey", "value": "sk-failed-a", "snapshot": "afterFailedA"},
-            {"action": "setEndpointUrl", "value": "http://127.0.0.1:9002/v1", "snapshot": "afterUrlB"},
+            {"action": "setEndpointUrl", "value": url_b, "snapshot": "afterUrlB"},
         ],
     })
     assert out["snapshots"]["afterFailedA"]["apiKeyValue"] == "sk-failed-a"
     posts = [r["body"] for r in out["requests"] if r["method"] == "POST" and r["url"] == "/api/auth/settings"]
     assert len(posts) == 2, posts
-    assert posts[0]["tts_endpoint_url"] == "http://127.0.0.1:9001/v1"
+    assert posts[0]["tts_endpoint_url"] == url_a
     assert posts[0].get("tts_api_key") == "sk-failed-a"
-    assert posts[1]["tts_endpoint_url"] == "http://127.0.0.1:9002/v1"
+    assert posts[1]["tts_endpoint_url"] == url_b
     assert "tts_api_key" not in posts[1]
     assert out["currentSettings"]["tts_api_key"] == ""
     assert out["snapshots"]["afterUrlB"]["apiKeyValue"] == ""

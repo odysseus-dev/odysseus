@@ -2220,8 +2220,8 @@ def _scrub_openai_chat_tool_reasoning(payload: Dict, target_url: str, model: str
     if not _is_openai_hosted_chat_url(target_url):
         return
     version = _openai_gpt_version(model)
-    if version == (5, 0):
-        # The first GPT-5 models take tools at any effort, but not "none".
+    if version == (5, 0) or version[0] >= 6:
+        # GPT-5.0 and GPT-6.x reject literal "none" alongside tools; drop the field.
         payload.pop("reasoning_effort", None)
     elif version[0] >= 5:
         payload["reasoning_effort"] = "none"

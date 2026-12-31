@@ -53,7 +53,7 @@ def test_local_media_browser_render_intent_is_narrow():
     )
 
 
-def test_pdf_extract_accepts_task_local_pdf_path(tmp_path):
+def test_pdf_extract_accepts_task_local_pdf_path(tmp_path, monkeypatch):
     import asyncio
     from unittest.mock import patch
 

@@ -340,6 +340,7 @@ def setup_search_routes(config, domain_store=None) -> APIRouter:
         limit = max(1, min(limit, 10))
         skip_domain = _parse_bool(values.get("skip_domain"))
         require_domain = _parse_bool(values.get("require_domain"))
+        no_save = _parse_bool(values.get("no_save")) or _parse_bool(values.get("incognito"))
         owner = _request_owner(request)
         if not query:
             return {"query": "", "results": [], "top": None, "error": "query is required"}
@@ -405,7 +406,7 @@ def setup_search_routes(config, domain_store=None) -> APIRouter:
         if not skip_domain:
             if domain and results:
                 results[0]["domain"] = domain
-            elif results and owner:
+            elif results and owner and not no_save:
                 try:
                     await run_in_threadpool(_remember_domain, query, results[0], owner=owner)
                 except Exception as e:
