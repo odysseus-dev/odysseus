@@ -559,9 +559,10 @@ async def test_p1_7_multiple_system_preface_messages_preserve_stored_prefix(monk
     monkeypatch.setattr(cc, "resolve_endpoint", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(cc, "effort_for_call", lambda *a, **k: None)
     monkeypatch.setattr(cc, "llm_call_async", capture_llm)
+    monkeypatch.setattr(cc, "auto_compact_threshold_percent", lambda: 0)
 
     compacted, _, was_compacted = await cc.maybe_compact(
-        session, "http://test", "m", prompt_msgs, context_length=1, persist=True
+        session, "http://test", "m", prompt_msgs, context_length=100_000, persist=True
     )
 
     assert was_compacted is True

@@ -2,8 +2,6 @@ const { expect } = require('@playwright/test');
 
 async function openBlankEditor(page, size = { width: 640, height: 480 }, name = 'Photo editor E2E') {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  // Workflow tests exercise the canvas, not the optional setup overlay.
-  await page.evaluate(() => localStorage.setItem('ge-preflight-dismissed', '1'));
   await page.locator('#tool-gallery-btn').waitFor({ state: 'attached', timeout: 20_000 });
   // Import in one evaluate, call in a second, synchronous one. Opening the editor
   // or gallery queues heavy microtasks. After an async evaluate settles, a GC

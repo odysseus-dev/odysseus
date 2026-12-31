@@ -23,7 +23,7 @@ import { _persistEmailLocalDraftSoon } from './localDraft.js';
 
 import { _wireRecipientAutocomplete } from './recipients.js';
 
-import { _discardEmail, _markUnreadAndClose, _saveDraft, _scheduleSend, _sendEmail } from './sendWorkflow.js';
+import { _discardEmail, _markUnreadAndClose, _saveDraft, _scheduleSend, _sendEmail, _shouldAutoSaveEmailOnClose } from './sendWorkflow.js';
 
 import { _showRichImageSourceMenu } from '../richEditor/imageMenus.js';
 
@@ -35,7 +35,12 @@ import { emojiPicker } from '../host.js';
 
 const pageBindings = new Set();
 
-export function bindComposerWiring({ pane, paneLifetime }) {
+export function bindComposerWiring({ paneLifetime }) {
+  window.addEventListener('odysseus:email-compose-closing', (event) => {
+    if (!_shouldAutoSaveEmailOnClose()) return;
+    if (event?.detail?.docId && event.detail.docId !== activeDocId) return;
+    _saveDraft();
+  }, { signal: paneLifetime.signal });
 const emojiSlot = document.getElementById('md-toolbar-emoji-slot');
 if (emojiSlot && !emojiSlot.querySelector('.emoji-picker-btn')) {
       // Resolve the live target on click: the WYSIWYG email contenteditable
@@ -61,7 +66,6 @@ const handleSendIntent = (e) => {
       document.getElementById('doc-email-send-caret')?.setAttribute('aria-expanded', 'false');
       _sendEmail();
     };
-window.odysseusEmailSendIntent = handleSendIntent;
 if (!pageBindings.has('_emailSendDelegatedBoundV3')) {
       pageBindings.add('_emailSendDelegatedBoundV3');
       ['pointerdown', 'mousedown', 'pointerup', 'click'].forEach((type) => {
@@ -99,7 +103,6 @@ const handleCaretIntent = (e) => {
       lastCaretToggleAt = now;
       toggleSendMenu(caret);
     };
-window.odysseusEmailCaretIntent = handleCaretIntent;
 if (!pageBindings.has('_emailCaretDelegatedBoundV1')) {
       pageBindings.add('_emailCaretDelegatedBoundV1');
       ['pointerdown', 'mousedown', 'click'].forEach((type) => {
@@ -243,9 +246,6 @@ document.addEventListener('keydown', (e) => {
       menu.style.display = 'none';
       document.getElementById('doc-email-send-caret')?.setAttribute('aria-expanded', 'false');
     }, { capture: true, signal: paneLifetime.signal });
-document.getElementById('doc-email-attach-btn')?.addEventListener('click', (e) => {
-      _showComposeAttachMenu(e.currentTarget);
-    });
 document.getElementById('md-toolbar-attach-btn')?.addEventListener('click', (e) => {
       if (_activeDocLanguage() === 'email') {
         _showComposeAttachMenu(e.currentTarget);

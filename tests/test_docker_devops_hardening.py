@@ -91,6 +91,198 @@ def test_compose_forwards_background_task_settings(path):
         assert values == [f"{key}=${{{key}:-{default}}}"]
 
 
+@pytest.mark.parametrize("path", COMPOSE_FILES, ids=lambda path: path.name)
+def test_compose_uses_independent_storage_roots(path):
+    service = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["odysseus"]
+    mounts = {target: source for source, target, _ in
+              (entry.rsplit(":", 2) for entry in service["volumes"])}
+    assert mounts["/app/data"] == "${APP_DATA_DIR:-./data}"
+    for child, target in (("ssh", "/app/.ssh"), ("local", "/app/.local"),
+                          ("huggingface", "/app/.cache/huggingface")):
+        assert mounts[target] == "${APP_COOKBOOK_DIR:-./cookbook-data}/" + child
+    assert all(not source.startswith(mounts["/app/data"] + "/") for source in mounts.values())
+    assert "ODYSSEUS_COMPOSE_SPLIT_STORAGE=1" in service["environment"]
+    assert "ODYSSEUS_BROWSER_MCP_CACHE=/app/.local/playwright-mcp-cache" in service["environment"]
+    for ignore in (".gitignore", ".dockerignore"):
+        assert "/cookbook-data/" in (ROOT / ignore).read_text(encoding="utf-8").splitlines()
+
+
+@pytest.fixture
+def old_install(monkeypatch, tmp_path):
+    """An app folder as an older Compose install leaves it, on the new mounts."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("container_setup", ROOT / "docker/container_setup.py")
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    monkeypatch.setattr(setup, "APP", tmp_path)
+    monkeypatch.setenv("ODYSSEUS_COMPOSE_SPLIT_STORAGE", "1")
+    for path in (".ssh", ".local", ".cache/huggingface", "data/ssh", "data/local/bin", "data/huggingface/hub"):
+        (tmp_path / path).mkdir(parents=True)
+    key = tmp_path / "data/ssh/id_ed25519"
+    key.write_text("key", encoding="utf-8")
+    key.chmod(0o600)
+    (tmp_path / "data/local/bin/tool").write_text("tool", encoding="utf-8")
+    (tmp_path / "data/huggingface/hub/model").write_text("model", encoding="utf-8")
+    return setup, tmp_path
+
+
+def test_compose_upgrade_takes_over_the_old_cookbook_folders(old_install):
+    setup, app = old_install
+    setup.move_cookbook_storage()
+    assert (app / ".ssh/id_ed25519").read_text(encoding="utf-8") == "key"
+    assert (app / ".ssh/id_ed25519").stat().st_mode & 0o777 == 0o600
+    assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
+    assert not list((app / "data/ssh").iterdir()) and not list((app / "data/local").iterdir())
+    # Models can be hundreds of GB, so they are linked, not copied.
+    assert (app / ".cache/huggingface/hub").is_symlink()
+    assert (app / ".cache/huggingface/hub/model").read_text(encoding="utf-8") == "model"
+
+
+def test_compose_upgrade_goes_on_after_an_interruption(old_install, monkeypatch):
+    setup, app = old_install
+    copy = setup.shutil.copytree
+
+    def full_disk(source, target, **options):
+        copy(source, target, **options)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(setup.shutil, "copytree", full_disk)
+    with pytest.raises(setup.StartupError, match="No space left"):
+        setup.move_cookbook_storage()
+    assert (app / "data/local/bin/tool").read_text(encoding="utf-8") == "tool"
+    monkeypatch.setattr(setup.shutil, "copytree", copy)
+    setup.move_cookbook_storage()
+    assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
+    assert not list(app.glob(".*/.moving-*"))
+
+
+def _stop_the_move_in_local(setup, monkeypatch):
+    """Stop the first start after ssh has moved, as a full disk does."""
+    with monkeypatch.context() as patch:
+        def full_disk(source, target, **options):
+            raise OSError(28, "No space left on device", str(source))
+
+        patch.setattr(setup.shutil, "copytree", full_disk)
+        with pytest.raises(setup.StartupError, match="No space left"):
+            setup.move_cookbook_storage()
+
+
+@pytest.mark.parametrize("name", ["id_ed25519", "config"])
+def test_compose_upgrade_retry_keeps_a_file_changed_in_the_old_folder(old_install, monkeypatch, name):
+    setup, app = old_install
+    (app / "data/ssh" / name).write_text("first", encoding="utf-8")
+    _stop_the_move_in_local(setup, monkeypatch)
+    assert not (app / "data/ssh" / name).exists()
+    # Back on the old version, the user makes a new one.
+    (app / "data/ssh" / name).write_text("newer", encoding="utf-8")
+    with pytest.raises(setup.StartupError, match=f"data.ssh.{name} is not the same"):
+        setup.move_cookbook_storage()
+    assert (app / "data/ssh" / name).read_text(encoding="utf-8") == "newer"
+    assert (app / ".ssh" / name).read_text(encoding="utf-8") == "first"
+
+
+@pytest.mark.parametrize("change", ["edited", "added", "link"])
+def test_compose_upgrade_retry_changes_nothing_when_a_folder_differs(old_install, change):
+    setup, app = old_install
+    old, new = app / "data/local/bin", app / ".local/bin"
+    shutil.copytree(old, new)
+    (old / "a-same").write_text("same", encoding="utf-8")
+    (new / "a-same").write_text("same", encoding="utf-8")
+    (app / ".local/.odysseus-storage").write_text("moving", encoding="utf-8")
+    path = old / {"edited": "tool", "added": "tool2", "link": "tool-link"}[change]
+    if change == "link":
+        # Both links lead to the same content, but they are not the same link.
+        path.symlink_to("tool")
+        (new / path.name).symlink_to("a-same")
+        (new / "a-same").write_text("tool", encoding="utf-8")
+        (old / "a-same").write_text("tool", encoding="utf-8")
+    else:
+        path.write_text("newer", encoding="utf-8")
+
+    def contents(folder):
+        return {item.name: os.readlink(item) if item.is_symlink() else item.read_text(encoding="utf-8")
+                for item in folder.iterdir()}
+
+    before = contents(old), contents(new)
+    with pytest.raises(setup.StartupError, match=re.escape(str(path))):
+        setup.move_cookbook_storage()
+    assert (contents(old), contents(new)) == before
+
+
+def test_compose_upgrade_goes_on_after_a_partly_deleted_folder(old_install, monkeypatch):
+    setup, app = old_install
+    old = app / "data/local/bin"
+    (old / "other").write_text("other", encoding="utf-8")
+    (old / "link").symlink_to("missing")
+    remove = setup.shutil.rmtree
+
+    def interrupted(path, *args, **options):
+        if Path(path) != old:
+            return remove(path, *args, **options)
+        (old / "other").unlink()
+        raise OSError(5, "Input/output error", str(old / "tool"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup.shutil, "rmtree", interrupted)
+        with pytest.raises(setup.StartupError, match="Input/output error"):
+            setup.move_cookbook_storage()
+    assert (old / "tool").is_file() and not (old / "other").exists()
+    setup.move_cookbook_storage()
+    assert not old.exists()
+    assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
+    assert (app / ".local/bin/other").read_text(encoding="utf-8") == "other"
+    assert os.readlink(app / ".local/bin/link") == "missing"
+
+
+def test_compose_upgrade_after_a_rollback_ignores_the_copied_marker(old_install):
+    setup, app = old_install
+    (app / "data/local/.odysseus-storage").write_text("done", encoding="utf-8")
+    setup.move_cookbook_storage()
+    assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
+    assert not list((app / "data/local").iterdir())
+
+
+@pytest.mark.parametrize("collected", [False, True])
+def test_compose_upgrade_names_the_file_that_failed(old_install, monkeypatch, collected):
+    setup, app = old_install
+    tool = str(app / "data/local/bin/tool")
+
+    def failed(source, target, **options):
+        if collected:
+            raise shutil.Error([(tool, str(target), "[Errno 28] No space left on device")])
+        raise OSError(28, "No space left on device", tool)
+
+    monkeypatch.setattr(setup.shutil, "copytree", failed)
+    with pytest.raises(setup.StartupError, match=re.escape(tool) + ".*No space left"):
+        setup.move_cookbook_storage()
+
+
+def test_files_put_in_the_data_folder_later_are_not_taken_over(old_install):
+    setup, app = old_install
+    setup.move_cookbook_storage()
+    (app / "data/ssh/config").write_text("ProxyCommand anything", encoding="utf-8")
+    setup.move_cookbook_storage()
+    assert not (app / ".ssh/config").exists()
+
+
+@pytest.mark.parametrize("name, place", [("ssh", ".ssh"), ("local", ".local"), ("huggingface", ".cache/huggingface")])
+def test_compose_upgrade_never_overwrites_files(old_install, name, place):
+    setup, app = old_install
+    (app / place / "existing").write_text("keep", encoding="utf-8")
+    with pytest.raises(setup.StartupError, match="both hold files"):
+        setup.move_cookbook_storage()
+    assert (app / place / "existing").read_text(encoding="utf-8") == "keep"
+    assert (app / "data/ssh/id_ed25519").is_file()
+
+
+def test_direct_docker_launches_are_left_alone(old_install, monkeypatch):
+    setup, app = old_install
+    monkeypatch.delenv("ODYSSEUS_COMPOSE_SPLIT_STORAGE")
+    setup.move_cookbook_storage()
+    assert (app / "data/ssh/id_ed25519").is_file()
+
+
 def test_default_compose_files_do_not_mount_host_docker_socket():
     for path in COMPOSE_FILES:
         text = path.read_text(encoding="utf-8")
@@ -215,7 +407,7 @@ def test_docker_entrypoint_gates_socket_group_plumbing_on_explicit_opt_in():
 
 def test_docker_entrypoint_does_not_resolve_root_commands_from_app_local_path():
     script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
-    path_export = script.index('export PATH="/app/.local/bin:$PATH"')
+    path_export = script.index('export PATH="$USER_PATH"')
     gosu_capture = script.index('GOSU_BIN="$(command -v gosu)"')
     python_capture = script.index('PYTHON_BIN="$(command -v python)"')
     repair_call = script.index('"$PYTHON_BIN" -I /usr/local/bin/repair-ownership.py')
@@ -225,6 +417,36 @@ def test_docker_entrypoint_does_not_resolve_root_commands_from_app_local_path():
     assert gosu_capture < repair_call < path_export < setup_call
     assert python_capture < repair_call < path_export < setup_call
     assert final_exec > path_export
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="needs a POSIX host")
+@pytest.mark.parametrize("uid", ["0", "1000"])
+def test_docker_entrypoint_runs_no_command_of_the_service_user_as_root(tmp_path, uid):
+    """The service user can write /app/.local/bin and could leave a command there."""
+    system, personal, log = tmp_path / "system", tmp_path / "personal", tmp_path / "log"
+    script = tmp_path / "entrypoint.sh"
+    script.write_text((ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+                      .replace("/app/.local/bin", str(personal)), encoding="utf-8")
+
+    def command(folder, name, body):
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(f"#!{shutil.which('sh')}\n{body}\n", encoding="utf-8")
+        (folder / name).chmod(0o755)
+
+    command(system, "id", f'[ "$1" = -u ] && echo {uid} || echo 1000')
+    command(system, "getent", 'echo "odysseus:x:1000:1000::/app:/bin/sh"')
+    command(system, "cut", f'exec {shutil.which("cut")} "$@"')
+    command(system, "python", "exit 0")
+    command(system, "install", "exit 0")
+    command(system, "gosu", 'shift; SERVICE_USER=yes exec "$@"')
+    started_by = "${SERVICE_USER:-root}" if uid == "0" else "yes"
+    for name in ("id", "getent", "cut", "python", "install", "gosu", "usermod", "stat", "uvicorn"):
+        command(personal, name, f'echo "{name} {started_by}" >> "{log}"')
+
+    done = subprocess.run([shutil.which("sh"), str(script), "uvicorn"], env={"PATH": str(system)},
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == ["uvicorn yes"]
 
 
 def _load_repair_ownership_module():
@@ -565,3 +787,10 @@ def test_image_precreates_every_home_root_written_by_cookbook_runners():
 
     assert sorted(written - service_owned) == []
     assert sorted(written - aligned) == []
+
+
+def test_a_shared_folder_opens_by_its_own_path_and_is_where_chats_start():
+    env = yaml.safe_load(HOST_WORKSPACE_OVERLAY.read_text(encoding="utf-8"))["services"]["odysseus"]["environment"]
+    values = dict(entry.split("=", 1) for entry in env)
+    assert values["ODYSSEUS_WORKSPACE_HOST_ROOT"] == "${ODYSSEUS_HOST_WORKSPACE_DIR:?set ODYSSEUS_HOST_WORKSPACE_DIR}"
+    assert values["ODYSSEUS_WORKSPACE_CONTAINER_ROOT"] in values["ODYSSEUS_WORKSPACE_DEFAULT"]

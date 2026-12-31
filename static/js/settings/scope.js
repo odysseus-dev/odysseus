@@ -58,6 +58,14 @@ export function describeSectionScope(scope, access) {
 }
 
 const CONTROL_SELECTOR = 'input, select, textarea, button, label.admin-switch, [contenteditable="true"]';
+const BACK_BUTTON_SELECTOR = 'button.gallery-back-btn';
+
+function isScopeExemptControl(node) {
+  return Boolean(
+    node.closest(`.${BADGE_CLASS}`)
+    || node.matches(BACK_BUTTON_SELECTOR)
+  );
+}
 
 function headingOf(card) {
   return card.querySelector('h2');
@@ -122,16 +130,17 @@ function applyToCard(card, scope, presentation) {
   if (heading) heading.after(note);
   else card.prepend(note);
 
-  // Keep the heading, note, labels and descriptions readable; make every control
-  // unreachable so nobody starts an edit the server would reject.
+  // Keep the heading, note, labels, descriptions and card back buttons usable;
+  // make every editing or saving control unreachable so nobody starts an edit
+  // the server would reject.
   const lockControls = root => {
     if (!root || root.nodeType !== 1) return;
     if (root.matches && root.matches(CONTROL_SELECTOR)) {
-      if (!root.closest(`.${BADGE_CLASS}`)) markControlInert(root);
+      if (!isScopeExemptControl(root)) markControlInert(root);
     }
     if (root.querySelectorAll) {
       root.querySelectorAll(CONTROL_SELECTOR).forEach(control => {
-        if (!control.closest(`.${BADGE_CLASS}`)) markControlInert(control);
+        if (!isScopeExemptControl(control)) markControlInert(control);
       });
     }
   };

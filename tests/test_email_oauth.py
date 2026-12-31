@@ -190,17 +190,24 @@ def _make_account(session, account_id="acct-1", owner="alice", **kwargs):
 
 # ── Token encryption at rest ─────────────────────────────────────
 
+def _stored(db, account_id):
+    """The token columns as they are in the database file."""
+    from sqlalchemy import text
+
+    return dict(db.execute(text("SELECT oauth_access_token, oauth_refresh_token FROM email_accounts WHERE id = :id"),
+                           {"id": account_id}).mappings().one())
+
+
 def test_refresh_token_stored_encrypted_not_raw():
     """_refresh_google_token must encrypt the new access token before writing it
     to the DB — storing the raw token string would expose credentials at rest."""
-    from src.secret_storage import encrypt as _enc, decrypt as _dec
     from core.database import EmailAccount
 
     raw_token = "ya29.test_access_token_raw"
 
     db, Factory = _make_db()
     _make_account(db, account_id="acct-r", owner="bob",
-                  oauth_refresh_token=_enc("refresh-tok-xyz"))
+                  oauth_refresh_token="refresh-tok-xyz")
     db.close()
 
     fake_resp = mock.MagicMock()
@@ -217,12 +224,13 @@ def test_refresh_token_stored_encrypted_not_raw():
 
     verify_db = Factory()
     row = verify_db.query(EmailAccount).filter(EmailAccount.id == "acct-r").first()
-    stored = row.oauth_access_token
+    read = row.oauth_access_token
+    stored = _stored(verify_db, "acct-r")
     verify_db.close()
 
     assert result == raw_token, "function should return the plain access token to callers"
-    assert stored != raw_token, "raw token must not be stored directly in the DB"
-    assert _dec(stored) == raw_token, "stored value must decrypt back to the raw token"
+    assert stored["oauth_access_token"].startswith("enc:"), "raw token must not be stored directly in the DB"
+    assert read == raw_token, "the model must read the raw token back"
 
 
 def test_refresh_stores_encrypted_expiry_not_token():
@@ -375,7 +383,6 @@ async def test_callback_valid_owner_writes_encrypted_tokens_to_intended_account(
     """A signed state whose owner matches the target account writes the tokens —
     and only to that account, stored encrypted (raw token never persisted)."""
     from routes.email_helpers import make_oauth_state
-    from src.secret_storage import decrypt as _dec
     from core.database import EmailAccount
 
     db, Factory = _make_db()
@@ -413,12 +420,13 @@ async def test_callback_valid_owner_writes_encrypted_tokens_to_intended_account(
     verify_db = Factory()
     target = verify_db.query(EmailAccount).filter(EmailAccount.id == "acct-v").first()
     other = verify_db.query(EmailAccount).filter(EmailAccount.id == "acct-other").first()
+    stored = _stored(verify_db, "acct-v")
     verify_db.close()
 
     assert target.oauth_provider == "google"
-    assert target.oauth_access_token != raw_access, "access token must be stored encrypted"
-    assert _dec(target.oauth_access_token) == raw_access
-    assert _dec(target.oauth_refresh_token) == raw_refresh
+    assert all(value.startswith("enc:") for value in stored.values()), "tokens must be stored encrypted"
+    assert target.oauth_access_token == raw_access
+    assert target.oauth_refresh_token == raw_refresh
     assert other.oauth_access_token is None, "tokens must only touch the intended account"
 
 
@@ -702,13 +710,12 @@ def test_get_valid_google_token_uses_cached_when_fresh():
     """_get_valid_google_token must NOT call refresh when the stored token is
     still valid (expiry - 60s buffer > now). Refresh is an outbound HTTP call
     that should only happen when genuinely needed."""
-    from src.secret_storage import encrypt as _enc
     from routes.email_helpers import _get_valid_google_token
 
     future_expiry = str(int(time.time()) + 7200)  # 2 hours from now
     cfg = {
         "account_id": "acct-fresh",
-        "oauth_access_token": _enc("ya29.fresh_token"),
+        "oauth_access_token": "ya29.fresh_token",
         "oauth_token_expiry": future_expiry,
     }
 
@@ -721,13 +728,12 @@ def test_get_valid_google_token_uses_cached_when_fresh():
 
 def test_get_valid_google_token_refreshes_when_expired():
     """_get_valid_google_token must call refresh when the token is expired."""
-    from src.secret_storage import encrypt as _enc
     from routes.email_helpers import _get_valid_google_token
 
     past_expiry = str(int(time.time()) - 10)  # already expired
     cfg = {
         "account_id": "acct-exp",
-        "oauth_access_token": _enc("ya29.old_token"),
+        "oauth_access_token": "ya29.old_token",
         "oauth_token_expiry": past_expiry,
     }
 

@@ -1,5 +1,6 @@
 """Service and HTTP integration contracts without live model or skill state."""
 import asyncio
+import json
 from dataclasses import replace
 
 import pytest
@@ -211,6 +212,22 @@ async def test_audit_stream_failure_closes_and_restores_inherited_authority(monk
         with pytest.raises(agent_runner.SkillAuditUnavailable, match='offline'):
             await agent_runner.run_audit_arm([], 'url', 'm', {}, 'alice')
     assert closed == [asyncio.current_task()]
+
+
+async def test_the_judge_reads_the_checked_answer_and_not_the_draft_it_replaced(monkeypatch):
+    async def stream(*args, **kwargs):
+        for event in ({'type': 'agent_step', 'round': 1}, {'delta': 'I saved the file.'},
+                      {'type': 'tool_start', 'tool': 'bash', 'command': 'ls'}, {'delta': 'All tests '},
+                      {'delta': 'passed.'}, {'type': 'final_response', 'content': 'No test ran.'},
+                      {'type': 'completion_decision', 'data': {'status': 'unverified', 'can_complete': True}},
+                      {'type': 'metrics', 'data': {}}):
+            yield 'data: ' + json.dumps(event) + '\n\n'
+        yield 'data: [DONE]\n\n'
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', stream)
+    with bind_request_authority(RequestAuthority.empty(owner='alice')):
+        transcript, _, _ = await agent_runner.run_audit_arm([], 'url', 'm', {}, 'alice')
+    assert transcript.endswith('No test ran.') and '[tool bash] ls' in transcript
+    assert 'All tests passed.' not in transcript and 'I saved the file.' not in transcript
 
 
 async def test_manual_exception_closes_stream_and_finishes_without_publishing(monkeypatch):

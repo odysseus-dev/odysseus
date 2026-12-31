@@ -187,14 +187,6 @@ def resource_ref(resource: Any, role: str) -> ResourceRef:
     raise TypeError("Effect scope requires an exact Wave 3 resource identity")
 
 
-def bound_filesystem_refs(bound: Any) -> tuple[ResourceRef, ...]:
-    """References for an admitted ``BoundFilesystemOperation``'s exact bindings."""
-    from src.agent_runtime.resource_binding import BoundFilesystemOperation
-    if not isinstance(bound, BoundFilesystemOperation):
-        raise TypeError("Filesystem effect scope requires a server-owned bound operation")
-    return tuple(resource_ref(binding.resource, binding.role) for binding in bound.bindings)
-
-
 # ---------------------------------------------------------------------------
 # Claims
 # ---------------------------------------------------------------------------
@@ -370,10 +362,6 @@ class CleanupState(str, Enum):
     VERIFIED = "verified"
     FAILED = "failed"
     UNKNOWN = "unknown"
-
-
-_SETTLED = {ExecutionOutcome.NOT_EXECUTED, ExecutionOutcome.REPORTED_SUCCESS, ExecutionOutcome.FAILED,
-            ExecutionOutcome.TIMED_OUT, ExecutionOutcome.CANCELLED, ExecutionOutcome.INTERRUPTED}
 
 
 @dataclass(frozen=True)

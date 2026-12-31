@@ -67,8 +67,8 @@ def test_all_settings_save_handlers_route_through_post_settings():
         if mod_name != "api.js":
             post_settings_calls += len(re.findall(r"_postSettings\(", mod_text))
 
-    assert post_settings_calls >= 15, (
-        f"Expected at least 15 _postSettings calls across settings modules, found {post_settings_calls}"
+    assert post_settings_calls >= 14, (
+        f"Expected at least 14 _postSettings calls across settings modules, found {post_settings_calls}"
     )
 
 

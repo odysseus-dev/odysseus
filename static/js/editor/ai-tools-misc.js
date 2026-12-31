@@ -23,7 +23,6 @@
  *   composite:           () => void,
  *   createLayer:         (name, w, h) => object,
  *   renderLayerPanel:    () => void,
- *   spinnerModule:       object,
  *   uiModule:            object,
  *   openAdjustmentLayer: (type: string, anchor: HTMLElement) => void,
  * }} deps
@@ -36,7 +35,7 @@ import { beginAIOperation, decodeAIImage } from './ai-operation.js';
 export function wireAIToolsMisc({
   apiBase, buildLayerBodyMask, buildSeamMask, applyImageTool,
   flatten, saveState, fitZoom, composite, createLayer, renderLayerPanel,
-  spinnerModule, uiModule, openAdjustmentLayer,
+  uiModule, openAdjustmentLayer,
 }) {
   // ── Harmonize sliders — Color match + Seam fix ──
   const harmColorPrev = document.getElementById('ge-harmonize-color-preview');
@@ -98,68 +97,7 @@ export function wireAIToolsMisc({
     composite();
     uiModule.showToast(`Upscaled ${factor}× to ${newW}×${newH}`);
   }
-  document.getElementById('ge-upscale-2x')?.addEventListener('click', () => canvasUpscale(2));
-  document.getElementById('ge-upscale-4x')?.addEventListener('click', () => canvasUpscale(4));
 
-  // ── AI upscale (Real-ESRGAN, no diffusion server required) ──
-  document.getElementById('ge-upscale-ai')?.addEventListener('click', async () => {
-    const btn = document.getElementById('ge-upscale-ai');
-    const origHTML = btn.innerHTML;
-    const operation = beginAIOperation(btn, () => uiModule?.showToast('Upscale cancelled'));
-    let upWp = null;
-    try {
-      upWp = spinnerModule.createWhirlpool(14);
-      upWp.element.style.cssText = 'display:inline-block;vertical-align:middle;position:relative;top:1px;margin-right:6px;width:14px;height:14px;';
-      btn.innerHTML = '';
-      btn.appendChild(upWp.element);
-      const lbl = document.createElement('span');
-      lbl.textContent = 'Upscaling…';
-      btn.appendChild(lbl);
-    } catch (_) { btn.textContent = 'Upscaling…'; }
-    try {
-      const flat = flatten();
-      const imageB64 = flat.toDataURL('image/png').split(',')[1];
-      const res = await fetch('/api/image/upscale-local', {
-        signal: operation.signal,
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: imageB64, scale: 2 }),
-      });
-      if (!res.ok) throw new Error('Server returned ' + res.status);
-      const data = await res.json();
-      if (data.image) {
-        const img = await decodeAIImage(data.image, operation.signal);
-        operation.signal.throwIfAborted();
-        {
-          if (!state.editorOpen) return;
-          saveState();
-          const newW = img.width, newH = img.height;
-          const layer = createLayer('AI Upscaled', newW, newH);
-          layer.ctx.drawImage(img, 0, 0);
-          state.layers.push(layer);
-          state.activeLayerId = layer.id;
-          state.imgWidth = newW; state.imgHeight = newH;
-          state.mainCanvas.width = newW; state.mainCanvas.height = newH;
-          if (state.maskCanvas) { state.maskCanvas.width = newW; state.maskCanvas.height = newH; }
-          const sizeLabel = document.getElementById('ge-canvas-size');
-          if (sizeLabel) sizeLabel.textContent = `${newW}×${newH}`;
-          fitZoom();
-          composite();
-          renderLayerPanel();
-          uiModule.showToast(`AI upscaled to ${newW}×${newH}`);
-        }
-      } else {
-        throw new Error(data.error || 'No image returned');
-      }
-    } catch (e) {
-      if (!operation.signal.aborted) uiModule.showToast('AI upscale failed: ' + e.message);
-    } finally {
-      operation.finish();
-      try { upWp?.destroy(); } catch (_) {}
-      btn.disabled = false;
-      btn.innerHTML = origHTML;
-    }
-  });
 
   // ── Style transfer ──
   document.getElementById('ge-style-strength')?.addEventListener('input', (e) => {

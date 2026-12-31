@@ -10,10 +10,14 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
+
+from backend.agent.application_claims import ApplicationWrite, application_write, supports_application_claim
 from src.agent_runtime.identity import artifact_identity, artifact_version, executable_words, is_test_command, is_validation_command
 from src.agent_runtime.verification_requests import (
     VerificationRequests, command_matches, requested_verification_commands, user_request_text,
 )
+from src.tool_capabilities import SIDE_EFFECTS, _action_from_content, capabilities_for_action, line_action
+from src.turn_contract import canonical_tool
 
 
 def workspace_artifact_is_usable(path: Path) -> bool:
@@ -63,7 +67,6 @@ class EvidenceKind(str, Enum):
     RESOURCE_MUTATION = "resource_mutation"
     ARTIFACT_VALIDATION = "artifact_validation"
     VERIFIER_RESULT = "verifier_result"
-    MEDIA_INGRESS = "media_ingress"
 
 
 class CompletionStatus(str, Enum):
@@ -510,14 +513,6 @@ def requirements_from_runtime_context(
         path = _clean_path(str(value or ""))
         if path:
             known_inputs.append(path)
-    media_ingress = runtime_context.get("media_ingress")
-    if isinstance(media_ingress, Mapping):
-        for artifact in media_ingress.get("artifacts") or ():
-            if not isinstance(artifact, Mapping):
-                continue
-            path = _clean_path(str(artifact.get("source_path") or ""))
-            if path:
-                known_inputs.append(path)
 
     raw = runtime_context.get("completion_requirements")
     if not isinstance(raw, Mapping):
@@ -746,6 +741,10 @@ class EvidenceLedger:
         # Receipt operation identity (tool, action, succeeded, action id), kept
         # privately so prose naming an operation can be matched to its receipt.
         self._operations: list[tuple[str, str, bool, str, dict]] = []
+        # Attempted changes of the app's own records, and whether anything
+        # else was changed too.
+        self._application_writes: list[ApplicationWrite] = []
+        self._other_effects = False
         self.uncertain_patch_effect = False
         self.resource_commits = ()
         # Whether every attempted side-effecting operation of the logical turn
@@ -852,11 +851,14 @@ class EvidenceLedger:
     def effect_disclosures(self) -> tuple[str, ...]:
         """Server-authored facts for unverified mutations."""
         from src.agent_runtime.effects import ExecutionOutcome
+        from src.agent_runtime.user_mcp import describe
         facts = []
         if self.uncertain_patch_effect:
             facts.append("Patch effect is unverified; the mutation may have occurred.")
         for entry in self.unverified_external_effects():
-            tool = str(entry.get("tool") or "external operation")
+            source = describe(entry.get("tool"))
+            tool = (f"{source['tool']} (MCP server: {source['server']})" if source
+                    else str(entry.get("tool") or "external operation"))
             execution = entry["assessment"].execution
             if execution is ExecutionOutcome.REPORTED_SUCCESS:
                 facts.append(f"External operation {tool} reported success; any external change it made was "
@@ -971,6 +973,9 @@ class EvidenceLedger:
         except (TypeError, json.JSONDecodeError):
             arguments = {}
         action = arguments.get("action") if isinstance(arguments, Mapping) else ""
+        if not action and not arguments:
+            action = line_action(tool, command)
+        self._record_application_write(event, tool, command, arguments, bool(authoritative and success))
         self._operations.append((tool, action if isinstance(action, str) else "",
                                  bool(authoritative and success), str(event.get("action_id") or ""),
                                  arguments if isinstance(arguments, dict) else {}))
@@ -1098,10 +1103,10 @@ class EvidenceLedger:
         of the request that judges it, so evidence from another chat or project
         cannot support this turn's claims.
         """
-        from backend.agent.compact_tool_guards import _BATCH_SIDE_EFFECTS
         from src.agent_runtime.journal import ResourceCommit
-        from src.tool_capabilities import capabilities_for_action
+        from src.owner_identity import is_local_operator, owns_record, record_owner_for
 
+        everything, absent = is_local_operator(owner), object()
         events = list(events)
         commits = [(event, commit) for event in events
                    if event.get('operation_authoritative') is True
@@ -1116,7 +1121,7 @@ class EvidenceLedger:
         attempted_effects = [event for event in events if event.get('execution_attempted') is True
                              and capabilities_for_action(str(event.get('tool') or ''),
                                                          str(event.get('command') or '')).effects
-                             & _BATCH_SIDE_EFFECTS]
+                             & SIDE_EFFECTS]
         if not commits:
             return
 
@@ -1124,30 +1129,30 @@ class EvidenceLedger:
         from src.database import Document, DocumentVersion, Note, SessionLocal
 
         documents = [commit.record_id for _, commit in commits if commit.resource == 'document']
-        note_owners = {}
         notes = [commit.record_id for _, commit in commits if commit.resource == 'note']
-        current = set()
+        # What is stored now, with the owner it is stored under.
+        current = {}
         if documents or notes:
             try:
                 with SessionLocal() as db:
                     if documents:
-                        rows = db.query(Document.id, DocumentVersion.id, Document.title).join(
+                        rows = db.query(Document.id, DocumentVersion.id, Document.title, Document.owner).join(
                             DocumentVersion, DocumentVersion.document_id == Document.id,
                         ).filter(
-                            Document.owner == owner, Document.is_active.is_(True),
+                            *(() if everything else (Document.owner == owner,)), Document.is_active.is_(True),
                             Document.id.in_(documents), DocumentVersion.version_number == Document.version_count,
                         )
-                        current.update(('document', identifier, revision, title) for identifier, revision, title in rows)
+                        current.update((('document', identifier, revision, title), row_owner)
+                                       for identifier, revision, title, row_owner in rows)
                     if notes:
                         from core.notes_sharing import normalize_user, readable_notes_query
                         from src.tools.notes import note_revision
 
                         # The requester's own notes, plus those shared with them now.
-                        readable = (readable_notes_query(db, owner) if normalize_user(owner)
+                        readable = (readable_notes_query(db, record_owner_for(owner)) if normalize_user(owner)
                                     else db.query(Note).filter(Note.owner == owner))
                         rows = readable.filter(Note.id.in_(notes)).all()
-                        current.update(('note', row.id, note_revision(row), row.title) for row in rows)
-                        note_owners.update((row.id, row.owner) for row in rows)
+                        current.update((('note', row.id, note_revision(row), row.title), row.owner) for row in rows)
             except SQLAlchemyError:
                 logger.warning("Could not verify committed document or note revisions", exc_info=True)
                 current.clear()
@@ -1156,13 +1161,13 @@ class EvidenceLedger:
             from src.agent_runtime.identity import digest
 
             if _memory_manager is not None:
-                current.update(('memory', row.get('id'), digest(row), row.get('text'))
-                               for row in _memory_manager.load(owner=owner) if row.get('owner') == owner)
+                current.update((('memory', row.get('id'), digest(row), row.get('text')), row.get('owner'))
+                               for row in _memory_manager.load(owner=record_owner_for(owner))
+                               if owns_record(owner, row.get('owner')))
 
         confirmed, confirmed_events = [], []
         for event, commit in commits:
-            if ((commit.resource, commit.record_id, commit.revision, commit.label) in current
-                    and (note_owners.get(commit.record_id) if commit.resource == 'note' else owner) == commit.owner):
+            if current.get((commit.resource, commit.record_id, commit.revision, commit.label), absent) == commit.owner:
                 confirmed.append(commit)
                 confirmed_events.append(event)
                 self._append(
@@ -1227,6 +1232,29 @@ class EvidenceLedger:
                     and (action is None or item.action == action)
                     and (target == item.record_id or target.casefold() == (item.label or '').casefold())}
         return len(matching) == 1
+
+    def _record_application_write(self, event, tool, command, arguments, succeeded) -> None:
+        if event.get("execution_attempted") is False or not (
+                capabilities_for_action(tool, command).effects & SIDE_EFFECTS):
+            return
+        write = application_write(
+            canonical_tool(tool), _action_from_content(tool, command) or "",
+            arguments if isinstance(arguments, dict) else {}, command=command,
+            reported=str(event.get("reported") or ""), succeeded=succeeded,
+            action_id=str(event.get("action_id") or ""),
+        )
+        if write is None:
+            self._other_effects = True
+        else:
+            self._application_writes.append(write)
+
+    def supports_application_claim(self, scope: str, original: str) -> bool:
+        """A claim about the app's own records that this turn's operations show."""
+        external = {str(getattr(entry["assessment"], "action_id", "") or "")
+                    for entry in self.unverified_external_effects()}
+        return supports_application_claim(
+            self._application_writes, scope, original, external=external,
+            only_application_writes=not (self._other_effects or external or self.uncertain_patch_effect))
 
     def _supports_operation_claim(self, statement: str) -> bool:
         """A run claim that names operations this turn's receipts show succeeded.
@@ -1351,27 +1379,6 @@ class EvidenceLedger:
             if self.effects and (self._effect_unsettled(path) or self._effect_contradicted(path)):
                 return False
         return True
-
-    def record_media_ingress(self, metadata: Mapping[str, Any]) -> None:
-        for artifact in metadata.get("artifacts") or []:
-            if not isinstance(artifact, Mapping):
-                continue
-            source = str(artifact.get("source_path") or "")
-            payload = {
-                "round": 0,
-                "tool": "media_ingress",
-                "command": source,
-                "output": str(artifact.get("source_sha256") or ""),
-                "exit_code": 0,
-            }
-            self._append(
-                kind=EvidenceKind.MEDIA_INGRESS,
-                success=True,
-                authoritative=True,
-                source=payload,
-                artifact_path=source,
-                detail=str(artifact.get("modality") or "media"),
-            )
 
     def evaluate(
         self,

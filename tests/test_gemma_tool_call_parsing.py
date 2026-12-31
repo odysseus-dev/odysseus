@@ -57,3 +57,8 @@ def test_strip_raw_openai_function_json_array_leak():
     )
 
     assert strip_tool_blocks(raw) == "Before\nAfter"
+
+
+def test_a_direct_xml_call_is_removed_from_the_reply():
+    raw = 'I will look.\n<web_search>{"query": "a"}</web_search>\nOne moment.\n<web_search>{"query": "b"}</web_search>'
+    assert strip_tool_blocks(raw, additional_tool_names=["web_search"]) == "I will look.\n\nOne moment."

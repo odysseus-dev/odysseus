@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run container initialization under the service identity."""
 
+import filecmp
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -32,6 +34,111 @@ def check_writable_directory(directory):
         raise StartupError(f"{directory} failed the service UID/GID access probe") from error
 
 
+def _names(directory):
+    try:
+        return sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
+
+
+def move_cookbook_storage():
+    """Take over the Cookbook folders that older versions kept inside the data folder.
+
+    SSH keys and installed tools move out of it. Models can be hundreds of GB on
+    another mount, where moving means copying, so they stay and are linked.
+    """
+    if os.environ.get("ODYSSEUS_COMPOSE_SPLIT_STORAGE") != "1":
+        return
+    places = {
+        "ssh": APP / ".ssh", "local": APP / ".local", "huggingface": APP / ".cache/huggingface",
+    }
+    # Once only: later, anything in the data folder was put there by someone else.
+    marker = places["local"] / ".odysseus-storage"
+    state = marker.read_text(encoding="utf-8") if marker.is_file() else ""
+    if state == "done":
+        return
+    try:
+        old = {}
+        for name in places:
+            legacy = APP / "data" / name
+            if legacy.is_symlink():
+                raise StartupError(f"{legacy} must be a non-symlink directory. See docs/container-startup.md.")
+            if _names(legacy):
+                old[name] = legacy
+        if not state:
+            for name in old:
+                if _names(places[name]):
+                    raise StartupError(
+                        f"{APP / 'data' / name} and {places[name]} both hold files. Keep one of them. "
+                        "See docs/container-startup.md.")
+            marker.write_text("moving", encoding="utf-8")
+        for name, legacy in old.items():
+            for entry in _names(legacy):
+                source, target = legacy / entry, places[name] / entry
+                if name == "huggingface":
+                    if not os.path.lexists(target):
+                        target.symlink_to(source)
+                    continue
+                if not os.path.lexists(target):
+                    part = places[name] / f".moving-{entry}"
+                    _remove(part)
+                    if source.is_dir() and not source.is_symlink():
+                        shutil.copytree(source, part, symlinks=True)
+                    else:
+                        shutil.copy2(source, part, follow_symlinks=False)
+                    part.rename(target)
+                elif target != marker:  # A rollback copies the marker back; it holds no user data.
+                    kept = _not_in(source, target)
+                    if kept:
+                        raise StartupError(
+                            f"{kept} is not the same as {places[name] / kept.relative_to(legacy)}, or is missing "
+                            "there. Both were left as they are. Choose which one to keep. "
+                            "See docs/container-startup.md.")
+                _remove(source)
+            print(f"Cookbook storage: {name} {'linked' if name == 'huggingface' else 'moved'} from the data folder.")
+        marker.write_text("done", encoding="utf-8")
+    except (OSError, shutil.Error) as error:
+        reason = _reason(error)
+        raise StartupError(
+            f"The old Cookbook folders could not be moved out of the data folder ({reason}). "
+            "Nothing was lost; it goes on at the next start. See docs/container-startup.md.") from error
+
+
+def _not_in(old, new):
+    """Return the first path in old that new does not hold with the same content.
+
+    An interrupted removal leaves only part of old, so new may hold more.
+    """
+    if old.is_symlink():
+        same = new.is_symlink() and os.readlink(old) == os.readlink(new)
+    elif new.is_symlink():
+        same = False
+    elif old.is_dir():
+        if new.is_dir():
+            return next(filter(None, (_not_in(old / name, new / name) for name in _names(old))), None)
+        same = False
+    else:
+        same = old.is_file() and new.is_file() and filecmp.cmp(old, new, shallow=False)
+    return None if same else old
+
+
+def _reason(error):
+    """Say what failed, and on which file when the error names one."""
+    if isinstance(error, shutil.Error) and error.args and isinstance(error.args[0], list):
+        # copytree collects (source, target, message) for each file it could not copy.
+        source, _, message = error.args[0][0]
+        return message if str(source) in message else f"{source}: {message}"
+    reason = error.strerror or type(error).__name__
+    return f"{error.filename}: {reason}" if error.filename else reason
+
+
+def _remove(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        path.unlink()
+
+
 def initialize_gpu_caches():
     """Initialize only image-provided cache defaults, after dropping root."""
     for name, relative in (
@@ -56,6 +163,7 @@ def main():
         ".config", "llama.cpp", "services/cache/search",
     ):
         check_writable_directory(APP / path)
+    move_cookbook_storage()
     models = APP / ".cache/huggingface"
     if models.is_symlink():
         raise StartupError(f"{models} must be a non-symlink directory")

@@ -48,8 +48,8 @@ try {
       window.setInterval = (fn, ms, ...args) => { const id = interval(fn, ms, ...args); window.referenceIntervals.push({ id, ms }); return id; };
     });
     const publicAPI = await page.evaluate(async () => {
-      const mod = await import('/static/js/notes.js?v=20260911notesselectioncancel1');
-      const again = await import('/static/js/notes.js?v=20260911notesselectioncancel1');
+      const mod = await import('/static/js/notes.js?v=20261216inlinenotes37');
+      const again = await import('/static/js/notes.js?v=20261216inlinenotes37');
       window.referenceNotes = mod;
       mod.openPanel();
       return { names: Object.keys(mod).sort(), defaults: Object.keys(mod.default).sort(), arities: Object.fromEntries(Object.keys(mod).filter(k => k !== 'default').map(k => [k, mod[k].length])), asyncMethods: Object.keys(mod).filter(k => mod[k]?.constructor?.name === 'AsyncFunction').sort(), singleton: again === mod, bridge: window.notesModule === mod.default, aliases: mod.openNotes === mod.openPanel && mod.closeNotes === mod.closePanel && mod.isNotesOpen === mod.isPanelOpen && mod.default.openNotes === mod.openPanel };
@@ -109,9 +109,9 @@ try {
       await page.locator('.note-card').first().waitFor();
       assert.equal(await page.locator('.note-card-selectmode').count(), 0);
     }
-    if (mobile) await page.locator('[data-note-id="plain"] .note-card-title').tap();
-    else await page.locator('[data-note-id="plain"] .note-card-title').click();
-    // The note window is the editor on every device. Opening it writes nothing.
+    // Cards edit inline in the grid; the note window opens from chat and note
+    // links. Opening it writes nothing.
+    await page.evaluate(() => window.notesModule.openNoteWindow('plain'));
     const body = page.locator('#note-window-modal .note-window-body');
     await body.waitFor();
     assert.equal(await body.textContent(), 'Visit https://example.org and keep this draft.');

@@ -49,7 +49,7 @@ The local integration skill/helper files require `ODYSSEUS_URL` and `ODYSSEUS_AP
 
 ## Bundle Distribution
 
-`/api/codex/plugin.zip` ships the Codex plugin tree from `integrations/codex/`. `/api/claude/plugin.zip` ships only the Claude `skills/` subtree from `integrations/claude/skills/`. These routes require an authenticated browser/user request and do not embed an API token.
+`/api/codex/plugin.zip` ships the Codex plugin tree from `integrations/codex/`. `/api/claude/plugin.zip` ships only the Claude `skills/` subtree from `integrations/claude/skills/`. These routes need a signed-in user or an API token with any scope, and do not embed a token.
 
 Setup instructions are duplicated in integration READMEs and `static/js/settings.js`; they need to stay aligned with live route surfaces and `/api/codex/capabilities`.
 
@@ -66,7 +66,7 @@ Setup instructions are duplicated in integration READMEs and `static/js/settings
 
 The raw token is returned only on creation. Stored state is hash, prefix, owner, scopes, active flag, and timestamps. Token create/update/delete invalidates the auth middleware cache. Companion pairing also mints chat-scoped `ApiToken` rows and invalidates that cache.
 
-Current API-token consumers include:
+`src.api_token_capabilities` is the complete list of routes that accept a token. The consumers are:
 
 - `/api/codex/*` scoped agent routes;
 - `/api/v1/chat` synchronous external chat;
@@ -74,7 +74,7 @@ Current API-token consumers include:
 - companion read endpoints;
 - selected session and owner-attribution helpers described in `auth-security.md`.
 
-The Cookbook scoped-agent surface currently exposes `cookbook:read` and `cookbook:launch` in Settings and checks them in Codex routes; those scope names must stay reconciled with `routes.api_token_routes.ALLOWED_SCOPES`.
+The Cookbook scoped-agent surface currently exposes `cookbook:read` and `cookbook:launch` in Settings and checks them in Codex routes; all scope names come from `src.api_token_capabilities`.
 
 ## Generic API Integrations
 
@@ -108,7 +108,7 @@ Allowed outgoing events are:
 
 Current webhook event emitters include session creation, chat message/completion paths, and `/api/v1/chat` completion.
 
-`/api/v1/chat` is an inbound external chat endpoint. It requires a `chat` API token, checks session ownership before resume, can create a session from a direct API key, and otherwise falls back to the first owner-visible enabled model endpoint. Token-supplied direct `base_url` values use public-URL validation; configured endpoints remain admin-trusted. Logs and delivery/error text that include endpoint URLs should pass through URL redaction helpers before persistence or diagnostics.
+`/api/v1/chat` is an inbound external chat endpoint. It requires a `chat` API token, checks session ownership before resume, applies the allowed models and the daily message limit of the token's account before it creates a session or calls a provider (`_enforce_chat_privileges`), can create a session from a direct API key, and otherwise falls back to the first owner-visible enabled model endpoint. Token-supplied direct `base_url` values use public-URL validation when they arrive and at every connection of that chat (`is_known_model_host`); configured endpoints remain admin-trusted. Logs and delivery/error text that include endpoint URLs should pass through URL redaction helpers before persistence or diagnostics.
 
 ## Task Webhooks And Event Triggers
 
@@ -127,7 +127,7 @@ Event-triggered tasks use `src.event_bus`; task execution and scheduling ownersh
 - `/api/companion/models`;
 - `/api/companion/pair`.
 
-Read endpoints accept session or bearer-token callers and resolve the effective owner for visible rows. Model responses omit API keys. Pairing `GET` renders the admin form; pairing `POST` is admin-cookie only, mints a normal chat-scoped API token, invalidates the auth token cache, and returns a host/port/token payload as HTML or JSON.
+Read endpoints accept a session or a chat-scoped token and resolve the effective owner for visible rows. Model responses omit API keys. Pairing `GET` renders the admin form; pairing `POST` is admin-cookie only, mints a normal chat-scoped API token, invalidates the auth token cache, and returns a host/port/token payload as HTML or JSON.
 
 `companion.pairing` owns LAN host detection, pairing payload shape, token minting, and optional QR generation. QR rendering depends on optional `qrcode`; if unavailable or failing, pairing still returns the text payload.
 

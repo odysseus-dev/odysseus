@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-import ssl
 import zlib
 from typing import Callable, Iterable, cast
 from urllib.parse import urljoin, urlparse
@@ -19,6 +18,7 @@ import httpcore
 import httpx
 
 from src.constants import WEB_FETCH_HARD_MAX_BYTES, WEB_FETCH_SOFT_MAX_BYTES
+from src.tls_overrides import ssl_context_with_bundled_roots
 
 
 _PRIVATE_NETWORKS = (
@@ -223,7 +223,7 @@ class _PinnedTransport(httpx.BaseTransport):
 
     def __init__(self, ip: ipaddress._BaseAddress, *, http2: bool = False):
         self._pool = httpcore.ConnectionPool(
-            ssl_context=ssl.create_default_context(),
+            ssl_context=ssl_context_with_bundled_roots(),
             http1=True,
             http2=http2,
             network_backend=_PinnedBackend(ip),

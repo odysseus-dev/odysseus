@@ -21,3 +21,11 @@ def test_notes_complete_graph_imports_first_time_offline():
         capture_output=True, text=True, timeout=90,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_notes_inline_editor_checks_newer_version_after_escape():
+    result = subprocess.run(
+        ["node", "tests/browser/notesInlineVersion.mjs"], cwd=ROOT,
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

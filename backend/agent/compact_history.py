@@ -12,8 +12,9 @@ from src.tool_capabilities import (
     ResultIntegrity,
     capabilities_for_action,
     stored_result_is_self_derived,
+    stored_result_source,
 )
-from src.tool_history import replayed_gate_sources
+from src.tool_history import context_carriers, replayed_gate_sources
 
 
 def multimodal_image_count(messages):
@@ -188,12 +189,24 @@ def replayed_history_gate_messages(replayed):
     built here. Nothing is copied from stored metadata, so a stored record can
     neither carry an approval marker nor any other authority into the run.
     """
+    from src.observation_provenance import bind_projection
+    from src.tool_capabilities import gate_sources
+
     calls = {}
-    sources = []
-    bound, bound_claims = [], []
+    carriers = []
+
+    def carry(*sources, claims=None):
+        # In the order of the history: whether private data was read after
+        # outside text decides what may still run without a question.
+        for source in sources:
+            metadata = {'trusted': False, 'source': source, 'tool_gate_untrusted': True}
+            if claims is not None:
+                metadata['gate_provenance'] = bind_projection('', claims)
+            carriers.append({'role': 'user', 'content': '', 'metadata': metadata})
+
     for message in replayed:
         if not isinstance(message, dict):
-            sources.append('malformed history')
+            carry('malformed history')
             continue
         role = message.get('role')
         if role == 'assistant':
@@ -201,7 +214,7 @@ def replayed_history_gate_messages(replayed):
             if isinstance(carried, list):
                 # Set by conversation() for a retained primary-engine turn. A stored
                 # row could only add to the gate with it, never lift it.
-                sources.extend(s for s in carried[:8] if isinstance(s, str) and s.strip())
+                carry(*(s for s in carried if isinstance(s, str) and s.strip()))
             proposed = message.get('tool_calls')
             for call in proposed if isinstance(proposed, list) else ():
                 function = call.get('function') if isinstance(call, dict) else None
@@ -213,8 +226,7 @@ def replayed_history_gate_messages(replayed):
             # The server's own projection of signed workspace observations. Keep
             # arming, and keep the claims (re-bound to the carrier) so the copy
             # does not turn a workspace observation into an external one.
-            bound.append(str((message.get('metadata') or {}).get('source') or 'tool result'))
-            bound_claims.append(claims)
+            carry(*(gate_sources(message['metadata']) or ['tool result']), claims=claims)
             continue
         if role == 'tool':
             call_id = message.get('tool_call_id')
@@ -229,7 +241,8 @@ def replayed_history_gate_messages(replayed):
                 or not stored_result_is_self_derived(arguments, message.get('content') or '')
                 if known else True)
             if armed:
-                sources.append(f'tool result: {name}' if isinstance(name, str) and name else 'tool result')
+                source = stored_result_source(name, message.get('metadata'))
+                carry(f'tool result: {source}' if isinstance(name, str) and name else 'tool result')
             continue
         metadata = message.get('metadata')
         if (
@@ -239,19 +252,8 @@ def replayed_history_gate_messages(replayed):
         ):
             # Untrusted context wrapped by this module for a later turn (source
             # references, background research, tool visual evidence).
-            sources.append(str(metadata.get('source') or 'replayed context'))
-    from src.observation_provenance import bind_projection
-
-    return [
-        {'role': 'user', 'content': '', 'metadata': {
-            'trusted': False, 'source': source, 'tool_gate_untrusted': True}}
-        for source in sources
-    ] + [
-        {'role': 'user', 'content': '', 'metadata': {
-            'trusted': False, 'source': source, 'tool_gate_untrusted': True,
-            'gate_provenance': bind_projection('', claims)}}
-        for source, claims in zip(bound, bound_claims)
-    ]
+            carry(*(gate_sources(metadata) or ['replayed context']))
+    return carriers
 
 
 def _untrusted_user_metadata(metadata):
@@ -293,23 +295,23 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                     'trusted': False, 'source': 'merged assistant context',
                     'tool_gate_untrusted': True,
                 }})
+            stored = {'role': 'assistant', 'content': content, 'metadata': metadata}
             saved = (metadata or {}).get('clean_v3_turn')
             if isinstance(saved, list):
-                saved_trace = text_only_clean_trace(saved)
+                saved_trace = [*context_carriers(stored), *text_only_clean_trace(saved)]
                 groups[-1].extend(saved_trace)
                 # A stored compact trace can omit results still present in the
                 # primary record. Its presence is not evidence that it carries
-                # all provenance. Preserve only missing positive sources and
-                # keep them inside this same trimmable conversation group.
+                # all provenance. When it misses a positive source, add those of
+                # the primary record in their order, and keep them inside this
+                # same trimmable conversation group.
                 represented = {m['metadata']['source']
                                for m in replayed_history_gate_messages(saved_trace)}
-                for source in replayed_gate_sources(
-                    {'role': 'assistant', 'content': content, 'metadata': metadata}
-                ):
-                    if source not in represented:
-                        groups[-1].append({'role': 'user', 'content': '', 'metadata': {
-                            'trusted': False, 'source': source, 'tool_gate_untrusted': True,
-                        }})
+                recorded = replayed_gate_sources(stored)
+                if not represented.issuperset(recorded):
+                    groups[-1].extend({'role': 'user', 'content': '', 'metadata': {
+                        'trusted': False, 'source': source, 'tool_gate_untrusted': True,
+                    }} for source in recorded)
                 # Native trace metadata owns tool protocol continuity, while
                 # the persisted assistant row owns what the user actually saw.
                 # Structured renderers can finish after the trace was captured,
@@ -327,8 +329,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                 # not replay: the model sees only the prose built from them. The
                 # untrusted observations behind it still arm the gate while the turn
                 # stays in the window, so a switch of engine does not drop them.
-                gate_sources = replayed_gate_sources(
-                    {'role': 'assistant', 'content': content, 'metadata': metadata})
+                gate_sources = replayed_gate_sources(stored)
                 if gate_sources:
                     prose_gate_sources[id(prose)] = gate_sources
                 groups[-1].append(prose)
@@ -371,15 +372,13 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
         # whole turn (a stored does-not-arm record counts for nothing there), never a
         # stored claim, and they are attached after trimming like any other carry,
         # so the turn stops arming when the window drops it.
-        carried = []
-        for message in replayed_history_gate_messages(group):
-            source = message['metadata']['source']
-            if source not in carried:
-                carried.append(source)
-        for message in group:
-            carried.extend(s for s in prose_gate_sources.get(id(message), ()) if s not in carried)
+        from src.tool_capabilities import without_middle_mentions
+        trace = [{**message, 'metadata': {'replayed_gate_sources': prose_gate_sources[id(message)]}}
+                 if id(message) in prose_gate_sources else message for message in group]
+        carried = without_middle_mentions(
+            message['metadata']['source'] for message in replayed_history_gate_messages(trace))
         if carried:
-            prose_gate_sources[id(shortened)] = carried[:8]
+            prose_gate_sources[id(shortened)] = carried if len(carried) <= 8 else ['compacted tool context']
         # Registered messages are keyed by id(), so none may be freed and reused.
         replaced.append(group)
         groups[index] = [group[0], shortened]

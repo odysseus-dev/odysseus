@@ -274,7 +274,7 @@
       "deployment": "js/features/notes/index.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/ui.js?v=20260916largetoolscroll1",
+          "specifier": "/static/js/ui.js?v=20261231release104",
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
@@ -282,7 +282,7 @@
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
-          "specifier": "/static/js/colorPicker.js?v=20260910eyedropper1",
+          "specifier": "/static/js/colorPicker.js?v=20261231release104",
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
@@ -290,7 +290,7 @@
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
-          "specifier": "/static/js/markdown.js",
+          "specifier": "/static/js/markdown.js?v=20261231release104a",
           "reason": "Shared markdown renderer, injected at Notes composition so note cards use the same renderer as the rest of the app. Remove when markdown rendering migrates to maintained source."
         }
       ]
@@ -496,6 +496,14 @@
       "deployment": "js/document/domain/emailMessage.js"
     },
     {
+      "source": "features/documents/domain/signedReplyDraft.js",
+      "deployment": "js/document/domain/signedReplyDraft.js"
+    },
+    {
+      "source": "features/documents/domain/replyRecipients.js",
+      "deployment": "js/document/domain/replyRecipients.js"
+    },
+    {
       "source": "features/documents/domain/richTextRules.js",
       "deployment": "js/document/domain/richTextRules.js"
     },
@@ -532,7 +540,7 @@
       "deployment": "js/document/ui/host.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/ui.js?v=20260916largetoolscroll1",
+          "specifier": "/static/js/ui.js?v=20261231release104",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
@@ -548,11 +556,11 @@
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/markdown.js",
+          "specifier": "/static/js/markdown.js?v=20261231release104a",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/codeRunner.js?v=20260831richtexttools91",
+          "specifier": "/static/js/codeRunner.js?v=20261231release104",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
@@ -560,7 +568,7 @@
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/documentLibrary.js?v=20260911librarybulkdelete1",
+          "specifier": "/static/js/documentLibrary.js?v=20261231release104",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
@@ -580,11 +588,11 @@
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/colorPicker.js?v=20260910eyedropper1",
+          "specifier": "/static/js/colorPicker.js?v=20261231release104",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/emailLibrary.js?v=20260915trashmove2",
+          "specifier": "/static/js/emailLibrary.js?v=20261205bubbleactions2",
           "reason": "Legacy host bridge dynamically loading emailLibrary with exact query string identity."
         }
       ]
@@ -592,10 +600,6 @@
     {
       "source": "features/documents/ui/documentActions.js",
       "deployment": "js/document/ui/documentActions.js"
-    },
-    {
-      "source": "features/documents/ui/header/overflow.js",
-      "deployment": "js/document/ui/header/overflow.js"
     },
     {
       "source": "features/documents/ui/editor/markdownImages.js",
@@ -666,6 +670,10 @@
       "deployment": "js/document/ui/moduleWiring.js"
     },
     {
+      "source": "features/cookbook/domain/running/barPercent.js",
+      "deployment": "js/cookbook/domain/running/barPercent.js"
+    },
+    {
       "source": "features/cookbook/domain/running/taskPresentation.js",
       "deployment": "js/cookbook/domain/running/taskPresentation.js"
     },
@@ -674,11 +682,15 @@
       "deployment": "js/cookbook/domain/running/servePhase.js"
     },
     {
+      "source": "features/cookbook/domain/running/stoppedServer.js",
+      "deployment": "js/cookbook/domain/running/stoppedServer.js"
+    },
+    {
       "source": "features/documents/ui/panel/panelLifecycle.js",
       "deployment": "js/document/ui/panel/panelLifecycle.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/notes.js?v=20260911notesselectioncancel1",
+          "specifier": "/static/js/notes.js?v=20261216inlinenotes37",
           "reason": "Preserve the existing notes-panel module URL identity while invoking the legacy notes panel from document lifecycle."
         }
       ]
@@ -690,6 +702,18 @@
     {
       "source": "features/cookbook/domain/serve/ggufFiles.js",
       "deployment": "js/cookbook/domain/serve/ggufFiles.js"
+    },
+    {
+      "source": "features/cookbook/domain/serve/contextMemory.js",
+      "deployment": "js/cookbook/domain/serve/contextMemory.js"
+    },
+    {
+      "source": "features/cookbook/domain/serve/commandText.js",
+      "deployment": "js/cookbook/domain/serve/commandText.js"
+    },
+    {
+      "source": "features/cookbook/domain/server/remoteCommand.js",
+      "deployment": "js/cookbook/domain/server/remoteCommand.js"
     },
     {
       "source": "features/tours/domain/tourDefinitions.js",

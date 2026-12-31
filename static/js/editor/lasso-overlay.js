@@ -4,9 +4,7 @@
  */
 import { state } from './state.js';
 import {
-  lassoOffsetPoints as _lassoOffsetPointsImpl,
-  getLassoPath as _getLassoPathImpl,
-  buildLassoMask as _buildLassoMaskImpl,
+  lassoOffsetPoints as _lassoOffsetPointsImpl, buildLassoMask as _buildLassoMaskImpl,
 } from './tools/lasso-mask.js';
 
 // Compute the outward-normal offset of the lasso polygon by `grow`
@@ -57,10 +55,6 @@ function _drawLassoOverlay() {
   state.mainCtx.fill();
 }
 
-function _getLassoPath(ctx) {
-  _getLassoPathImpl(ctx, state.lassoPoints);
-}
-
 /**
  * Build a feathered selection mask from the current lasso polygon.
  * Implementation lives in editor/tools/lasso-mask.js — this wrapper
@@ -74,6 +68,5 @@ function _buildLassoMask(w, h, offX, offY, feather, grow) {
 export {
   _lassoOffsetPoints as lassoOffsetPoints,
   _drawLassoOverlay as drawLassoOverlay,
-  _getLassoPath as getLassoPath,
   _buildLassoMask as buildLassoMask,
 };

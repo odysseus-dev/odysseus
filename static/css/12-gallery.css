@@ -357,6 +357,43 @@
   cursor: pointer;
 }
 .ge-vision-link:hover { opacity: 0.8; }
+.gallery-image-model-current {
+  margin-top: 8px;
+  padding: 7px 9px;
+  font-size: 11px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gallery-image-model-link {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  background: none;
+  border: 0;
+}
+.gallery-detail-tags-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gallery-detail-tags-head > label { margin: 0; }
+.gallery-detail-ocr-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.gallery-detail-ocr-actions .gallery-detail-mini-btn {
+  padding: 1px 6px;
+  font-size: 9px;
+}
 .ge-alpha-tag {
   font-size: 9px;
   font-weight: 700;

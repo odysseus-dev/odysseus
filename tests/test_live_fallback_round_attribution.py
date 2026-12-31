@@ -51,8 +51,8 @@ def test_provider_alias_uses_the_same_round_aware_holder_selection():
 
 
 def test_new_round_and_final_metrics_target_the_active_round():
-    agent_step_block = CHAT_JS.split("} else if (json.type === 'agent_step')", 1)[1].split(
-        "json.type === 'budget_exceeded'", 1
+    next_round_block = CHAT_JS.split("function _startNextRound()", 1)[1].split(
+        "Remove thinking spinner helper", 1
     )[0]
     metrics_block = CHAT_JS.split("json.type === 'metrics'", 1)[1].split(
         "json.type === 'message_saved'", 1
@@ -61,7 +61,7 @@ def test_new_round_and_final_metrics_target_the_active_round():
         "holder.dataset.raw", 1
     )[0]
 
-    assert "inheritModelRouteState(holder, roundHolder, newWrap" in agent_step_block
+    assert "inheritModelRouteState(holder, roundHolder, newWrap" in next_round_block
     assert "applyModelMetricsState(metrics, holder, roundHolder, modelName)" in metrics_block
     assert "_finalModelHolder.querySelector('.role')" in final_block
     assert "holder.querySelector('.role')" not in final_block
@@ -81,7 +81,7 @@ def test_terminal_sse_error_bypasses_eof_auto_recovery():
     assert "createTerminalStreamError(json)" in parser_block
     assert "throw _streamTerminalError" in completion_gate
     assert "if (err.terminalStreamError)" in recovery_block
-    assert "await sessionModule.selectSession(streamSessionId, { showLoading: false })" in recovery_block
+    assert "_showSavedChatAfterStream(streamSessionId)" in recovery_block
 
 
 def test_connection_recovery_resumes_detached_run_without_resubmitting_selected_model():
@@ -186,4 +186,4 @@ def test_foreground_terminal_error_reloads_saved_partial_without_typewriter_race
     assert "typewriterInto" not in parser
     assert "json.type === 'agent_terminal'" in CHAT_JS
     assert "_canonicalTerminalSaved = true" in CHAT_JS
-    assert "await sessionModule.selectSession(streamSessionId, { showLoading: false })" in terminal_catch
+    assert "_showSavedChatAfterStream(streamSessionId)" in terminal_catch
