@@ -6,20 +6,20 @@ window.cancelActiveTour = function cancelActiveTour(reason) {
 };
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import sessionModule from './sessions.js';
 import modelsModule from './models.js';
-import chatRenderer from './chatRenderer.js?v=20261231safehtml';
+import chatRenderer from './chatRenderer.js?v=20261231release104';
 import spinnerModule from './spinner.js';
-import themeModule from './theme.js?v=20261119appicon1';
-import documentModule from './document.js?v=20261202recipientdraft2';
-import workspaceModule from './workspace.js?v=20261231safehtml';
-import settingsModule from './settings.js?v=20261231safehtml';
+import themeModule from './theme.js?v=20261231release104';
+import documentModule from './document.js?v=20261231release104';
+import workspaceModule from './workspace.js?v=20261231release104';
+import settingsModule from './settings.js?v=20261231release104';
 import cookbookModule from './cookbook.js';
-import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
+import { EVAL_PROMPTS } from './compare/index.js?v=20261231release104';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
 import { getSettings } from './appConfig.js';
-import markdownModule from './markdown.js?v=20261231safehtml';
+import markdownModule from './markdown.js?v=20261231release104';
 import { _htmlToPlainText } from './document/domain/documentKinds.js';
 import {
   COOKBOOK_TOUR,

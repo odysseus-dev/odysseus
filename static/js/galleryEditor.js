@@ -2,10 +2,10 @@
  * Gallery Editor — canvas-based image editor with layers, brush, eraser, text, crop, inpaint mask.
  */
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';
-import { attachColorPicker } from './colorPicker.js?v=20261118swatchremove1';
+import { attachColorPicker } from './colorPicker.js?v=20261231release104';
 import modalManager from './modalManager.js';
 import { canvasCoords as _canvasCoords } from './editor/canvas-coords.js';
 import { isLayerEmpty as _isLayerEmpty } from './editor/layer-helpers.js';
@@ -16,12 +16,12 @@ import {
 import { createFilterCommands } from './editor/filters/filter-commands.js';
 import { createFilterPrompt } from './editor/filters/filter-prompt.js';
 import { TOOLS as _TOOLS } from './editor/build/toolbar.js?v=20261010brushpresets';
-import { renderOptionsBar as _renderOptionsBar } from './editor/build/options-bar.js?v=20261104autoselectsave';
+import { renderOptionsBar as _renderOptionsBar } from './editor/build/options-bar.js?v=20261231release104';
 import { buildZoomFooter as _buildZoomFooter } from './editor/build/topbar.js';
 import {
   controlsHTML as _controlsHTML,
   layerPanelHTML as _layerPanelHTML,
-} from './editor/build/controls.js?v=20261118brushorder1';
+} from './editor/build/controls.js?v=20261231release104';
 import { createCanvasSizePrompt } from './editor/canvas-size-prompt.js';
 import { createCookbookPrompts } from './editor/cookbook-prompts.js';
 import { createExportCommands } from './editor/export-commands.js';
@@ -64,7 +64,7 @@ import { createDraftRestore } from './editor/draft-restore.js';
 // (the editor mounts one document at a time; this lets the agent list,
 //  duplicate, create and switch between them).
 const _openDocuments = [];
-import { createTextEditOverlay } from './editor/text-edit-overlay.js?v=20261130textpreview1';
+import { createTextEditOverlay } from './editor/text-edit-overlay.js?v=20261231release104';
 import { createShapeControls, syncShapeControls as _syncShapeControls } from './editor/shape-controls.js';
 import {
   createTextControls,
@@ -149,7 +149,7 @@ import { createStrokePipeline } from './editor/stroke-pipeline.js';
 import { createAdjustmentLayers } from './editor/adjustment-layers.js';
 import { createHistory } from './editor/history.js';
 import { createTransformSession } from './editor/tools/transform-session.js';
-import { wireCanvasEvents } from './editor/canvas-events.js?v=20261130transformzoom2';
+import { wireCanvasEvents } from './editor/canvas-events.js?v=20261231release104';
 import { buildRightPanel } from './editor/build/right-panel.js';
 import * as panelVisibility from './editor/panel-visibility.js';
 import { createColorPanels } from './editor/panels/panels.js';
@@ -160,8 +160,8 @@ import { createShortcutsPopover } from './editor/shortcuts-popover.js';
 import { wireKeyboardShortcuts } from './editor/keyboard-shortcuts.js';
 import { installControlKit as _installControlKit, initControlKit as _initControlKit } from './editor/control-kit.js';
 import { wireClipboardAndDrop } from './editor/clipboard-and-drop.js';
-import { wireAIModelSelectors } from './editor/ai-models.js?v=20261119customapi2';
-import { createAiSettings } from './editor/ai-settings.js?v=20261125adultblock2';
+import { wireAIModelSelectors } from './editor/ai-models.js?v=20261231release104';
+import { createAiSettings } from './editor/ai-settings.js?v=20261231release104';
 import { wireInpaintButtons } from './editor/ai-inpaint.js?v=20260708match1';
 import { wireAIToolsMisc } from './editor/ai-tools-misc.js';
 import { wireRembgAndSharpen } from './editor/ai-rembg.js';

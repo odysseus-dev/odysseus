@@ -4,7 +4,7 @@
 // stop/restart, diagnosis, auto-fix, background monitor
 // ============================================
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import { _diagnose, _showDiagnosis, _clearDiagnosis } from './cookbook-diagnosis.js';
 import { registerMenuDismiss } from './escMenuStack.js';
 import { computeProgressSignal } from './cookbookProgressSignal.js';

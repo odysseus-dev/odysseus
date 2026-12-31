@@ -23,7 +23,7 @@ import { TOOLS as _TOOLS } from '../build/toolbar.js?v=20261010brushpresets';
 import { state } from '../state.js';
 import { createApplyImageTool } from '../ai-tool-runner.js';
 import { colorForName as _colorForName, formatCropRect as _formatCropRect } from '../nl-edit.js';
-import { isHostedEditEndpoint, resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from '../ai-models.js?v=20261119customapi2';
+import { isHostedEditEndpoint, resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from '../ai-models.js?v=20261231release104';
 import { finishQuickEditJob } from '../quick-edit-job.js';
 import { lookRecipeSteps } from '../look-recipes.js';
 import { combineLayers as _combineLayers } from '../shape-boolean.js';

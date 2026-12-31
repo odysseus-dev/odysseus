@@ -2,12 +2,12 @@
  * Calendar Module — CalDAV-backed month/week/year calendar.
  */
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import * as Modals from './modalManager.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { attachColorPicker } from './colorPicker.js?v=20261118swatchremove1';
+import { attachColorPicker } from './colorPicker.js?v=20261231release104';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { escapeHtml } from './shared/domain/html.js';
 import {
@@ -3436,7 +3436,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     e.preventDefault();
     const taskId = e.currentTarget?.dataset?.taskId || '';
     try {
-      const m = await import('/static/js/tasks.js?v=20261128tasksgallery15');
+      const m = await import('/static/js/tasks.js?v=20261231release104');
       const openTasks = m.openTasks || m.default?.openTasks;
       if (typeof openTasks === 'function') { openTasks(taskId); return; }
     } catch (_) {}

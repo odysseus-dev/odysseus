@@ -2,8 +2,8 @@
  * Gallery Module — photo backup + AI-generated image library.
  */
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
-import { loadPanel } from './panels.js?v=20261130wsdefault1';
+import uiModule from './ui.js?v=20261231release104';
+import { loadPanel } from './panels.js?v=20261231release104';
 import { formatRecentAge } from './shared/domain/relativeTime.js';
 import { debounceTrailing } from './shared/platform/debounce.js';
 import { downloadBlob } from './shared/platform/downloads.js';
@@ -2580,7 +2580,7 @@ export function openGallery() {
   if (visionLink) {
     visionLink.addEventListener('click', (e) => {
       e.preventDefault();
-      import('./settings.js?v=20261231safehtml').then(m => {
+      import('./settings.js?v=20261231release104').then(m => {
         m.open('ai');
         // The gallery modal gets a bumped z-index from modalManager; settings
         // opens with its lower static z-index and lands BEHIND it. Raise it above.
@@ -2618,7 +2618,7 @@ export function openGallery() {
   if (imageModelLink) {
     imageModelLink.addEventListener('click', (e) => {
       e.preventDefault();
-      import('./settings.js?v=20261231safehtml').then(m => {
+      import('./settings.js?v=20261231release104').then(m => {
         m.open('ai', { section: 'image-generation' });
         const sm = document.getElementById('settings-modal');
         const gm = document.getElementById('gallery-modal');

@@ -471,7 +471,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
     if (!isCurrentOpen()) return;
     if (data.error) {
       console.error('Failed to read email:', data.error);
-      import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('Could not load email: ' + data.error)).catch(() => {});
+      import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('Could not load email: ' + data.error)).catch(() => {});
       return;
     }
     // The list row is already populated from the durable email index. Some
@@ -510,7 +510,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
       if (data.cached_ai_reply && !noteHint && !activeReplyAccount) {
         aiSuggestedBody = _cleanAiReplyText(data.cached_ai_reply);
       } else {
-      import('./ui.js?v=20261221smoothscroll1').then(m => m.showToast && m.showToast('Writing AI reply', {
+      import('./ui.js?v=20261231release104').then(m => m.showToast && m.showToast('Writing AI reply', {
         duration: 8000,
         leadingIcon: 'spinner',
         aiReplyProgress: true,
@@ -556,13 +556,13 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
               ? 'AI returned empty response.'
               : _rawMsg;
             console.error('AI reply generation failed:', _msg);
-            import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('AI reply failed: ' + _msg)).catch(() => {});
+            import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('AI reply failed: ' + _msg)).catch(() => {});
             return;
           }
         } catch (e) {
           if (!isCurrentOpen()) return;
           console.error('AI reply generation failed:', e);
-          import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('AI reply failed: ' + (e.message || e))).catch(() => {});
+          import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('AI reply failed: ' + (e.message || e))).catch(() => {});
           return;
         }
       }
@@ -727,7 +727,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
         if (!isCurrentOpen()) return;
         if (!activeSid) {
           console.error('reply: could not obtain a session_id');
-          import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('Could not start a reply chat.')).catch(() => {});
+          import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('Could not start a reply chat.')).catch(() => {});
           return;
         }
 
@@ -761,7 +761,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
           // import pattern the rest of this file uses. (Previously this
           // referenced a bare `uiModule`, throwing a ReferenceError that
           // the outer catch swallowed → reply silently did nothing.)
-          import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('Failed to create reply draft (' + docRes.status + ')')).catch(() => {});
+          import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('Failed to create reply draft (' + docRes.status + ')')).catch(() => {});
           return;
         }
         const doc = await docRes.json();
@@ -796,7 +796,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
     // look like "nothing happened". Dynamic import — uiModule isn't a
     // static import in this file.
     const msg = e && e.message ? e.message : String(e);
-    import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('Reply failed: ' + msg)).catch(() => {});
+    import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('Reply failed: ' + msg)).catch(() => {});
   } finally {
     if (spinner) { spinner.destroy(); spinner.element.remove(); }
     if (itemEl) {
@@ -876,7 +876,7 @@ async function _composeNew() {
     let sid = await _createEmailChat({ subject: 'New Email' });
     if (!sid) {
       console.error('compose: could not obtain a session_id');
-      import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('Could not start a new email (no session).')).catch(() => {});
+      import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('Could not start a new email (no session).')).catch(() => {});
       return;
     }
     const createComposeDoc = (sessionId) => fetch(`${API_BASE}/api/document`, {
@@ -897,7 +897,7 @@ async function _composeNew() {
     }
     if (!res.ok) {
       console.error('compose POST failed', res.status, await res.text().catch(() => ''));
-      import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('Failed to create new email (' + res.status + ')')).catch(() => {});
+      import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('Failed to create new email (' + res.status + ')')).catch(() => {});
       return;
     }
     const doc = await res.json();

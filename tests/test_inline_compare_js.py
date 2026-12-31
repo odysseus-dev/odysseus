@@ -1268,9 +1268,9 @@ def test_source_wiring_and_no_version_query_or_unsanitized_markdown():
     assert "odysseus-inline-compare-signal" in inline_src
 
     # Keep dev's exact existing module specifiers and no ?v= on inlineCompare.js
-    assert "import uiModule from './ui.js?v=20261221smoothscroll1';" in inline_src
-    assert "import chatRenderer from './chatRenderer.js?v=20261231safehtml';" in inline_src
-    assert "import markdownModule from './markdown.js?v=20261231safehtml';" in inline_src
+    assert "import uiModule from './ui.js?v=20261231release104';" in inline_src
+    assert "import chatRenderer from './chatRenderer.js?v=20261231release104';" in inline_src
+    assert "import markdownModule from './markdown.js?v=20261231release104';" in inline_src
     assert "import('./inlineCompare.js')" in renderer_src
     assert "import('./inlineCompare.js')" in sessions_src
     assert not re.search(r"inlineCompare\.js\?v=", renderer_src)

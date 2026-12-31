@@ -1,15 +1,15 @@
 // static/js/chatRenderer.js
 // Extracted from chat.js — message rendering, sources, images, metrics
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
-import markdownModule from './markdown.js?v=20261231safehtml';
+import uiModule from './ui.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104';
 import { generatedImageResult } from './generatedImageResult.js';
-import { svgifyEmoji } from './markdown.js?v=20261231safehtml';
-import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
+import { svgifyEmoji } from './markdown.js?v=20261231release104';
+import { addAITTSButton } from './tts-ai.js?v=20261231release104';
 import { providerLogo, providerLabel } from './providers.js';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
-import { loadPanel } from './panels.js?v=20261130wsdefault1';
+import { loadPanel } from './panels.js?v=20261231release104';
 import { matchModelKey } from './model/matchKey.js';
 import { getTools } from './appConfig.js';
 import { getShowPersonaName } from './presets.js?v=20260908personaname1';
@@ -2092,7 +2092,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     } else if (panel === 'skills') {
       document.getElementById('tool-skills-btn')?.click();
     } else if (panel === 'research') {
-        import('./research/panel.js?v=20261206researchsearch1').then(mod => {
+        import('./research/panel.js?v=20261231release104').then(mod => {
         const open = mod.openPanel || (mod.default && mod.default.openPanel);
         if (open) open();
       }).catch(() => {});
@@ -2140,7 +2140,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       } catch {}
     });
   } else if (kind === 'document') {
-    import('./document.js?v=20261202recipientdraft2').then(mod => {
+    import('./document.js?v=20261231release104').then(mod => {
       const open = mod.loadDocument
         || mod.openDocument
         || (mod.default && (mod.default.loadDocument || mod.default.openDocument));
@@ -2167,7 +2167,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'image') {
-    import('./gallery.js?v=20261220gallerycascade1').then(mod => {
+    import('./gallery.js?v=20261231release104').then(mod => {
       const open = mod.openGalleryImage || (mod.default && mod.default.openGalleryImage);
       if (open) open(id);
     }).catch(() => {});
@@ -2200,22 +2200,22 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       }
     }).catch(() => {});
   } else if (kind === 'event') {
-    import('./calendar.js?v=20261211emailsource1').then(mod => {
+    import('./calendar.js?v=20261231release104').then(mod => {
       const open = mod.openCalendarTo || (mod.default && mod.default.openCalendarTo);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'task') {
-    import('./tasks.js?v=20261128tasksgallery15').then(mod => {
+    import('./tasks.js?v=20261231release104').then(mod => {
       const open = mod.openTasks || (mod.default && mod.default.openTasks);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'skill') {
-    import('./skills.js?v=20260909kebabconsistency1').then(mod => {
+    import('./skills.js?v=20261231release104').then(mod => {
       const open = mod.openSkill || (mod.default && mod.default.openSkill);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'research') {
-    import('./research/panel.js?v=20261206researchsearch1').then(mod => {
+    import('./research/panel.js?v=20261231release104').then(mod => {
       const open = mod.openPanel || (mod.default && mod.default.openPanel);
       if (open) open(id);
     }).catch(() => {});
@@ -2232,7 +2232,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     if (window.settingsModule?.open) {
       window.settingsModule.open(tab, { section });
     } else {
-      import('./settings.js?v=20261231safehtml').then(mod => {
+      import('./settings.js?v=20261231release104').then(mod => {
         const open = mod.open || (mod.default && mod.default.open);
         if (open) open(tab, { section });
       }).catch(() => {});
@@ -2431,7 +2431,7 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     e.stopPropagation();
     try {
       const [galleryMod, editorMod] = await Promise.all([
-        import('./gallery.js?v=20261220gallerycascade1'),
+        import('./gallery.js?v=20261231release104'),
         loadPanel('editor'),
       ]);
       // Ensure the Gallery modal is open so the editor has a container
@@ -2469,7 +2469,7 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     galleryBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       try {
-        const mod = await import('./gallery.js?v=20261220gallerycascade1');
+        const mod = await import('./gallery.js?v=20261231release104');
         const open = mod.openGalleryImage || (mod.default && mod.default.openGalleryImage);
         if (open) open(imageId);
       } catch (err) {
@@ -4095,7 +4095,7 @@ export function addMessage(role, content, modelName, metadata) {
 
       b.querySelectorAll('[data-doc-edit-ref]').forEach(button => {
         button.addEventListener('click', () => {
-          import('./document.js?v=20261202recipientdraft2').then(mod => {
+          import('./document.js?v=20261231release104').then(mod => {
             const restore = mod.restoreSelectionReference
               || mod.default?.restoreSelectionReference;
             return restore?.(button.dataset.docEditRef || '', {

@@ -5,7 +5,7 @@
 
 import { byId as el } from './dom.js';
 import { postSettings as _postSettings } from './api.js';
-import { showWorkspaceSharing } from '../workspace.js?v=20261231safehtml';
+import { showWorkspaceSharing } from '../workspace.js?v=20261231release104';
 
 export async function initAgentSettings() {
   var toolsInput = el('set-agentMaxTools');

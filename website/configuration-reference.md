@@ -220,7 +220,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_CANONICAL_ENGINE_CANDIDATE` | `''` | `core/database.py` (+2 more) | Permit explicit canonical execution enrollment and satisfy the activation preflight for Harness V2 startup ownership. |
 | `ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED` | `''` | `core/database.py` (+1 more) | Enable the SQLite held-native tool policy authority required by Harness V2 startup ownership. |
 | `ODYSSEUS_HV2_NATIVE_HTTP` | `''` | `app.py` (+2 more) | Enable experimental held-native HTTP serving when Harness V2 startup ownership is active. |
-| `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'0'` | `src/tool_execution.py` (+2 more) | Explicit opt-in to the legacy browser compatibility transport; disabled by default. |
+| `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'0'` | `src/tool_execution.py` (+1 more) | Explicit opt-in to the legacy browser compatibility transport; disabled by default. |
 | `ODYSSEUS_SPEC_BROWSER_FALLBACK` | `'0'` | `src/spec_router.py` | Optional browser routing fallback: mcp, web, or 0 to disable. |
 | `ODYSSEUS_SPEC_DIRECT_MIN_P` | `'0.9'` | `backend/agent/route_tools.py` | Minimum confidence probability a spec-router direct-answer decision must reach before the no-tools path is taken. |
 | `ODYSSEUS_SPEC_DIRECT_MODE` | `'tool_choice_none'` | `backend/agent/route_tools.py` | Controls how the spec router answers high-confidence direct-answer turns; either tool_choice_none (default) or empty_menu. |

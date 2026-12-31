@@ -427,7 +427,7 @@ async function _createEmailReplyReminder(em, dueDate, customText = '') {
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error('Failed');
-    const { showToast } = await import('../ui.js?v=20261221smoothscroll1');
+    const { showToast } = await import('../ui.js?v=20261231release104');
     if (dueDate) {
       const fmt = dueDate.toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
       showToast(`Todo reminder set for ${fmt}`);
@@ -438,7 +438,7 @@ async function _createEmailReplyReminder(em, dueDate, customText = '') {
       try { Notification.requestPermission(); } catch {}
     }
   } catch (e) {
-    const { showError } = await import('../ui.js?v=20261221smoothscroll1');
+    const { showError } = await import('../ui.js?v=20261231release104');
     showError('Failed to create reminder');
   }
 }

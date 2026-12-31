@@ -1,8 +1,8 @@
 // static/js/admin.js — Admin panel module (ES6)
 // Admin-only: users, endpoints, MCP, RAG, embeddings, tokens, webhooks, features
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
-import settingsModule from './settings.js?v=20261231safehtml';
+import uiModule from './ui.js?v=20261231release104';
+import settingsModule from './settings.js?v=20261231release104';
 import { providerLogo, providerLogoFromUrl } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';

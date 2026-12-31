@@ -671,7 +671,7 @@ if (typeof document !== 'undefined' && !window.__emailCalendarOpenBound) {
     ev.stopPropagation();
     const uid = btn.dataset.emailCalendarOpen || '';
     if (!uid) return;
-    import('../calendar.js?v=20261211emailsource1').then((mod) => {
+    import('../calendar.js?v=20261231release104').then((mod) => {
       const open = mod.openCalendarTo || (mod.default && mod.default.openCalendarTo);
       if (open) open(uid);
     }).catch(() => {});

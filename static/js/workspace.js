@@ -6,7 +6,7 @@
 // to that folder (see routes/chat_routes.py + src/tool_execution.py).
 
 import Storage, { KEYS } from './storage.js';
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import { showFolderSharing } from './shareFolder.js';
 import { makeWindowDraggable } from './windowDrag.js';
 

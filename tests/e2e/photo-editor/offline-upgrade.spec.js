@@ -18,7 +18,7 @@ test('static editor modules survive a cache upgrade and offline reopen', async (
   const editorMatch = swContent.match(/['"](\/static\/js\/galleryEditor\.js(?:\?[^'"]*)?)['"]/);
   const editorUrl = editorMatch ? editorMatch[1] : '/static/js/galleryEditor.js?v=20260909movepicklayer1';
   const panelsMatch = swContent.match(/['"](\/static\/js\/panels\.js(?:\?[^'"]*)?)['"]/);
-  const panelsUrl = panelsMatch ? panelsMatch[1] : '/static/js/panels.js?v=20261130wsdefault1';
+  const panelsUrl = panelsMatch ? panelsMatch[1] : '/static/js/panels.js?v=20261231release104';
   try {
     // The app's worker intentionally controls /static/, not the SPA root.
     await page.goto(panelsUrl);

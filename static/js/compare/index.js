@@ -18,27 +18,27 @@ import {
 import { fetchModels, _persistSelections, _modelDisplayNames, getExcludedModels, setExcludedModels } from './models.js';
 import {
   showModelSelector, disableToolToggles, _syncToolbarIndicator,
-} from './selector.js?v=20260903compareprobe4';
+} from './selector.js?v=20261231release104';
 import { _checkUnprobed } from './probe.js';
 import {
   streamToPane, _renderSearchResults, _runSynthForPane, registerStreamActions,
-} from './stream.js?v=20260908panestatspopup2';
+} from './stream.js?v=20261231release104';
 import {
   stopAll, stopPane, rerollPane, shufflePanePositions, resetCompare, _addPane, _removePane,
   toggleExpandPane, togglePanePreview, copyPaneResponse, _showModelSwapDropdown,
   _autoPreviewHtml, mountMobilePaneTabs, syncShuffleButtonPlacement, paneSettingsButtonHtml,
   togglePaneSettings, registerPaneActions,
-} from './panes.js?v=20260908compareheader1';
+} from './panes.js?v=20261231release104';
 import {
   handleVote, buildVoteBar, registerCompareActions,
-} from './vote.js?v=20260828resendcaldrag1';
-import { showScoreboard } from './scoreboard.js?v=20260909voteconfirmalign1';
+} from './vote.js?v=20261231release104';
+import { showScoreboard } from './scoreboard.js?v=20261231release104';
 
 // ── External dependency imports ──
 import Storage from '../storage.js';
-import uiModule from '../ui.js?v=20261221smoothscroll1';
+import uiModule from '../ui.js?v=20261231release104';
 import spinnerModule from '../spinner.js';
-import themeModule from '../theme.js?v=20261119appicon1';
+import themeModule from '../theme.js?v=20261231release104';
 import { bindMenuDismiss } from '../escMenuStack.js';
 
 var escapeHtml = uiModule.esc;

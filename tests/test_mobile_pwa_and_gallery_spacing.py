@@ -22,7 +22,7 @@ def test_route_script_does_not_overwrite_the_apple_touch_icon_with_svg():
     assert "apple.href = href" not in INDEX
     assert 'apple.rel = \'apple-touch-icon\'' not in INDEX
     assert "apple.href = href" not in THEME
-    assert "theme.js?v=20261119appicon1" in INDEX
+    assert "theme.js?v=20261231release104" in INDEX
 
 
 def test_mobile_gallery_uses_two_roomy_columns():

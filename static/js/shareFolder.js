@@ -4,7 +4,7 @@
 // shares a folder of the computer it runs on (docker/share-a-folder.sh).
 // Used by the Workspace window and Settings > Agent.
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 
 async function fetchShare() {
   try {

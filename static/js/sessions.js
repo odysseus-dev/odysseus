@@ -4,11 +4,11 @@
 import { formatArchiveAge } from './shared/domain/relativeTime.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 import Storage from './storage.js';
-import uiModule, { autoResize, styledPrompt } from './ui.js?v=20261221smoothscroll1';
-import chatRenderer from './chatRenderer.js?v=20261231safehtml';
+import uiModule, { autoResize, styledPrompt } from './ui.js?v=20261231release104';
+import chatRenderer from './chatRenderer.js?v=20261231release104';
 import { providerLogo } from './providers.js';
-import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20261231pickergone';
-import themeModule from './theme.js?v=20261119appicon1';
+import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20261231release104';
+import themeModule from './theme.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.js';
 import { registerEscapeLayer, bindMenuDismiss } from './escMenuStack.js';

@@ -3,7 +3,7 @@
 // Starts model downloads and queues them per server
 // ============================================
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import { ajaxDownloadFilter } from './cookbookAjax.js';
 import { _setRunAfterDownload } from './cookbookRunning.js';
 

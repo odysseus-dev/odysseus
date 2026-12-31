@@ -9,7 +9,7 @@
 // are, so the chips are rendered late and the card icon repaired afterwards.
 
 import spinnerModule from '../spinner.js';
-import { showError, showToast } from '../ui.js?v=20261221smoothscroll1';
+import { showError, showToast } from '../ui.js?v=20261231release104';
 import * as Modals from '../modalManager.js';
 import { state } from './state.js';
 import { _esc } from './utils.js';
@@ -195,7 +195,7 @@ function _wireAttachmentHandlers(reader, folder) {
               ownerModal.classList.add('hidden');
             }
           }
-          const docMod = await import('../document.js?v=20261202recipientdraft2');
+          const docMod = await import('../document.js?v=20261231release104');
           const load = (docMod && docMod.loadDocument) || (docMod && docMod.default && docMod.default.loadDocument);
           if (typeof load === 'function') {
             await load(json.doc_id);

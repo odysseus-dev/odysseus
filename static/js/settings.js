@@ -5,7 +5,7 @@
 // the shell and initializes the panels once, in a fixed order. It keeps the
 // public API that app.js, admin.js and the other callers depend on.
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import { byId } from './settings/dom.js';
 import { esc } from './settings/html.js';
 import { createSettingsAccess } from './settings/access.js';
@@ -14,8 +14,8 @@ import { createModelDefaultCards } from './settings/modelDefaultCards.js';
 import { createSettingsShell } from './settings/shell.js';
 import { applySettingsSectionScopes } from './settings/scope.js';
 import { postSettings as _postSettings } from './settings/api.js';
-import { initTtsSettings } from './settings/speech.js?v=20261103ttsclean1';
-import { initImageSettings } from './settings/imageModels.js?v=20261103imagefix1';
+import { initTtsSettings } from './settings/speech.js?v=20261231release104';
+import { initImageSettings } from './settings/imageModels.js?v=20261231release104';
 import { getSettingsRegistryIssues } from './settings/registry.js';
 import { bindSettingsSearch } from './settings/search.js';
 import { bindSettingsSidebar } from './settings/sidebar.js';
@@ -33,7 +33,7 @@ import { initUtilityModel } from './settings/utilityModel.js';
 import { initVisionSettings } from './settings/visionModel.js';
 import { initSearchSettings, initResearchSearchSettings } from './settings/searchProviders.js';
 import { initResearchSettings } from './settings/researchModel.js';
-import { initAgentSettings } from './settings/agent.js?v=20261231safehtml';
+import { initAgentSettings } from './settings/agent.js?v=20261231release104';
 import { initDocumentWritingStyle } from './settings/writingStyle.js';
 import { initAppearance, syncAppearanceCheckboxes } from './settings/appearance.js';
 import { initShortcuts } from './settings/shortcuts.js';
@@ -43,7 +43,7 @@ import { initReminderSettings } from './settings/reminders.js';
 import {
   initUnifiedIntegrations as _initUnifiedIntegrations,
   refreshIntegrationsForAccess,
-} from './settings/integrations/unified.js?v=20261202intggallery1';
+} from './settings/integrations/unified.js?v=20261231release104';
 
 let initialized = false;
 let modalEl = null;

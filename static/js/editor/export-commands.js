@@ -26,7 +26,7 @@
  */
 import { state } from './state.js';
 import spinnerModule from '../spinner.js';
-import { attachColorPicker } from '../colorPicker.js?v=20261118swatchremove1';
+import { attachColorPicker } from '../colorPicker.js?v=20261231release104';
 import { encodeExportCanvas as _encodeExportCanvas, openExportDialog as _openExportDialog } from './export-dialog.js';
 import {
   EDITOR_PROJECT_MAX_BYTES as _EDITOR_PROJECT_MAX_BYTES,

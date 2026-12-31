@@ -35,7 +35,7 @@ import { renderPlacedLayer as _renderPlacedLayer } from './placed-layer.js';
 import {
   applyStoredAutoSelectPrefs as _applyStoredAutoSelectPrefs,
   syncOptionsBar as _syncOptionsBar,
-} from './build/options-bar.js?v=20261104autoselectsave';
+} from './build/options-bar.js?v=20261231release104';
 import {
   normalizeLayerLocks as _normalizeLayerLocks,
   normalizeLayerGroups as _normalizeLayerGroups,

@@ -3,14 +3,14 @@
  */
 import { stepWrappedOption } from '../shared/ui/optionNavigation.js';
 import * as jobs from './jobs.js?v=20260910researcherrorpersist1';
-import themeModule from '../theme.js?v=20261119appicon1';
+import themeModule from '../theme.js?v=20261231release104';
 import createResearchSynapse from '../researchSynapse.js?v=20260910roundlabels2';
 import spinnerModule from '../spinner.js';
 import { sortModelIds } from '../modelSort.js';
 import { searchProviderLogo } from '../searchProviderIcons.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from '../actionMenuOrder.js';
 import { bindMenuDismiss } from '../escMenuStack.js';
-import { showError } from '../ui.js?v=20261221smoothscroll1';
+import { showError } from '../ui.js?v=20261231release104';
 
 // jobId -> { synapse, status } — survives across _renderJobs() rebuilds so
 // the SVG keeps its accumulated nodes/edges between progress events.

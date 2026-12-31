@@ -21,7 +21,7 @@ try {
   assert.deepEqual(cached, []);
   assert.equal(await page.evaluate(async () => {
     const shared = await import('/static/js/shared/ui/confetti.js');
-    const compare = await import('/static/js/compare/vote.js?v=20260828resendcaldrag1');
+    const compare = await import('/static/js/compare/vote.js?v=20261231release104');
     return shared.spawnConfetti === compare.spawnConfetti;
   }), true);
   await context.setOffline(true);

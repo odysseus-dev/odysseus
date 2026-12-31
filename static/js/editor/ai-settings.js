@@ -6,8 +6,8 @@
  * from the editor setup checklist; keeps the Quick Edit box itself uncluttered.
  */
 import { readImagePreferences, saveImagePreferences } from '../settings/imagePreferences.js';
-import { isHostedEditEndpoint, resolveQuickEditModel, updateFooterEditModel } from './ai-models.js?v=20261119customapi2';
-import { enhanceModelSelect } from './modelMenu.js?v=20261231menuontop1';
+import { isHostedEditEndpoint, resolveQuickEditModel, updateFooterEditModel } from './ai-models.js?v=20261231release104';
+import { enhanceModelSelect } from './modelMenu.js?v=20261231release104';
 
 export function createAiSettings({ container }) {
   const el = document.createElement('div');

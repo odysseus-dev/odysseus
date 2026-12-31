@@ -7,26 +7,26 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import sessionModule from './sessions.js';
 import chatRenderer, {
   renderToolIcon, toolDisplayInfo, linkifyEmailReferences, _toolHasEmailResults,
-} from './chatRenderer.js?v=20261231safehtml';
+} from './chatRenderer.js?v=20261231release104';
 import { generatedImageResult } from './generatedImageResult.js';
-import chatStream from './chatStream.js?v=20261103imagefix1';
-import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
-import markdownModule from './markdown.js?v=20261231safehtml';
+import chatStream from './chatStream.js?v=20261231release104';
+import { addAITTSButton } from './tts-ai.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
-import documentModule from './document.js?v=20261202recipientdraft2';
-import * as emailInbox from './emailInbox.js?v=20261231safehtml';
-import codeRunnerModule from './codeRunner.js?v=20261231safehtml';
-import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261231safehtml';
+import documentModule from './document.js?v=20261231release104';
+import * as emailInbox from './emailInbox.js?v=20261231release104';
+import codeRunnerModule from './codeRunner.js?v=20261231release104';
+import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261231release104';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
 import { createStreamRenderer } from './streamingRenderer.js';
-import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20261104searxngkeep1';
+import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20261231release104';
 import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArrowUpRecall.js?v=20260714promptrecall';
 import {
   createIncrementalDisplayProjector,
@@ -42,7 +42,7 @@ import {
 import {
   createTerminalStreamError, httpErrorText, isRecoverableStreamError, reportsMissingToolSupport,
 } from './chatStreamErrors.js';
-import { loadPanel } from './panels.js?v=20261130wsdefault1';
+import { loadPanel } from './panels.js?v=20261231release104';
 import { invalidateSettings } from './appConfig.js';
 
   const RESEARCH_TIMEOUT_MS = 360000;
@@ -296,7 +296,7 @@ import { invalidateSettings } from './appConfig.js';
         }
 
         if (typeof window.gePhotoEditorApply !== 'function') {
-          await import('/static/js/galleryEditor.js?v=20261130qetoolenter1');
+          await import('/static/js/galleryEditor.js?v=20261231release104');
         }
         await window.gePhotoEditorApply({
           imageId: (action && (action.imageId || action.image_id)) || null,
@@ -1778,7 +1778,7 @@ import { invalidateSettings } from './appConfig.js';
     // Wire the slash-command autocomplete popup on the chat composer. The
     // dispatcher already handles the typed command — this just surfaces the
     // registry as a discoverable menu when the user starts a message with /.
-    import('./slashAutocomplete.js?v=20261231safehtml').then(mod => {
+    import('./slashAutocomplete.js?v=20261231release104').then(mod => {
       const ta = document.getElementById('message');
       if (ta && mod.initSlashAutocomplete) mod.initSlashAutocomplete(ta);
     }).catch(() => {});
@@ -4976,7 +4976,7 @@ import { invalidateSettings } from './appConfig.js';
                 // value so the pill stops claiming a confinement that is not in
                 // effect, and tell the user.
                 const _wsPath = (json.data && json.data.path) || '';
-                import('./workspace.js?v=20261231safehtml').then((m) => {
+                import('./workspace.js?v=20261231release104').then((m) => {
                   const ws = m.default || m;
                   if (ws && ws.setWorkspace) ws.setWorkspace('');
                 });
@@ -8732,7 +8732,7 @@ import { invalidateSettings } from './appConfig.js';
       }
     } catch (e) {
       console.error('open attachment as document failed', e);
-      import('./ui.js?v=20261221smoothscroll1').then(m => m.showError && m.showError('Could not open attachment')).catch(() => {});
+      import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('Could not open attachment')).catch(() => {});
       window.open(url, '_blank');  // fallback so the file is still reachable
     }
   }
@@ -8803,7 +8803,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        import('./liveBrowser.js?v=20261220linknewtab1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        import('./liveBrowser.js?v=20261231release104').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
@@ -8812,7 +8812,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (url) import('./liveBrowser.js?v=20261220linknewtab1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        if (url) import('./liveBrowser.js?v=20261231release104').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;

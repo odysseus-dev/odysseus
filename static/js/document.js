@@ -11,13 +11,13 @@ import { streamDocOpen as _streamDocOpenFromLiveStream, streamDocDelta as _strea
  * and theme-aware styling.
  */
 
-import uiModule from './ui.js?v=20261221smoothscroll1';
+import uiModule from './ui.js?v=20261231release104';
 
 import './sessions.js';
 
-import markdownModule from './markdown.js?v=20261231safehtml';
+import markdownModule from './markdown.js?v=20261231release104';
 
-import { openLibrary, closeLibrary, isLibraryOpen, initLibrary } from './documentLibrary.js?v=20260911librarybulkdelete1';
+import { openLibrary, closeLibrary, isLibraryOpen, initLibrary } from './documentLibrary.js?v=20261231release104';
 
 import './modalManager.js';
 
