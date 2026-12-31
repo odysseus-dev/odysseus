@@ -133,14 +133,23 @@ const { extractThemeBootstrap } = require('./helpers/theme_bootstrap.cjs');
         button.addEventListener('click', () => clicks++);
         reader.appendChild(button);
       }
-      // A remote HTML body can preserve action-like CSS classes and escaped
-      // label text, even though the email sanitizer removes its SVG/handlers.
+      // The email sanitizer drops action-like CSS classes. Put them back to
+      // check that the menu still treats a remote label as plain text.
       const remoteLabel = '<img src=x onerror="window.executed++">';
       const remoteBody = document.createElement('div');
       remoteBody.className = 'email-reader-body';
       remoteBody.innerHTML = _safeRenderEmailBody({ body_html:
         '<button class="reader-action-overflowed"><svg onload="window.executed++"></svg><span class="reader-btn-label">&lt;img src=x onerror=&quot;window.executed++&quot;&gt;</span></button>' });
-      if (!remoteBody.querySelector('.reader-action-overflowed')) throw new Error('Remote label fixture was lost');
+      if (remoteBody.querySelector('.reader-action-overflowed, .reader-btn-label')) throw new Error('Email body kept app classes');
+      for (const marker of ['class="gmail_signature run-code"', 'data-smartmail="gmail_signature"', 'id="Signature"']) {
+        const signed = document.createElement('div');
+        signed.innerHTML = _safeRenderEmailBody({ body_html: `<div>See you soon</div><div ${marker} data-code="x"><p>Alex Doe</p><p>Example Ltd</p></div>` });
+        if (!signed.querySelector('details.email-sig-fold')) throw new Error(`Signature was not folded: ${marker}`);
+        if (signed.querySelector('.run-code, [data-code]')) throw new Error(`Email body kept app hooks: ${marker}`);
+      }
+      const remoteButton = remoteBody.querySelector('button');
+      remoteButton.className = 'reader-action-overflowed';
+      remoteButton.querySelector('span').className = 'reader-btn-label';
       if (remoteBody.querySelector('[onload], [onerror]')) throw new Error('Email body sanitizer failed');
       // Legitimate reply-action icons are SVGs; only SVGs inside the rendered
       // remote body must be removed.

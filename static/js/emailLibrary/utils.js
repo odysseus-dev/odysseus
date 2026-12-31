@@ -227,6 +227,14 @@ function _sanitizeHtmlOnce(html) {
     'form', 'formaction', 'formmethod', 'formtarget',
     'popovertarget', 'popovertargetaction', 'command', 'commandfor',
   ]);
+  // Signature folding looks for these exact mail-client markers.
+  const SIGNATURE_IDS = new Set(['Signature', 'signature', 'divRplyFwdMsg']);
+  const signatureMarker = (el, name) => {
+    if (name === 'class' && el.classList.contains('gmail_signature')) return 'gmail_signature';
+    if (name === 'data-smartmail' && el.getAttribute(name) === 'gmail_signature') return 'gmail_signature';
+    if (name === 'id' && SIGNATURE_IDS.has(el.id)) return el.id;
+    return '';
+  };
 
   const STRIP_CSS_PROPS = ['color', 'background', 'background-color',
                            'font-family', 'font', '-webkit-text-fill-color',
@@ -240,7 +248,9 @@ function _sanitizeHtmlOnce(html) {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('on') || name.startsWith('data-') || STRIP_ATTRS.has(name)) {
-        el.removeAttribute(attr.name);
+        const marker = signatureMarker(el, name);
+        if (marker) el.setAttribute(name, marker);
+        else el.removeAttribute(attr.name);
         continue;
       }
       if (URL_ATTRS.includes(name) && (name === 'srcset' ? _isDangerousSrcset(attr.value) : _isDangerousUrl(attr.value))) {
