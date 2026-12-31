@@ -2267,6 +2267,112 @@ class YouTubeTool:
             )
         return output
 
+    @staticmethod
+    def _fmt_count(value) -> str:
+        try:
+            return f"{int(value):,}"
+        except (TypeError, ValueError):
+            return str(value or "")
+
+    @staticmethod
+    def _fmt_duration(value) -> str:
+        if isinstance(value, str) and ":" in value:
+            return value
+        try:
+            total = max(0, int(float(value)))
+        except (TypeError, ValueError):
+            return str(value or "")
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+    @staticmethod
+    def _fmt_timestamp(value) -> str:
+        try:
+            total = max(0, int(float(value)))
+        except (TypeError, ValueError):
+            return str(value or "") or "??:??"
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+    @staticmethod
+    def _fmt_upload_date(value) -> str:
+        text = str(value or "").strip()
+        if re.fullmatch(r"\d{8}", text):
+            return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+        return text
+
+    def _format_metadata(self, data: dict, url: str) -> str:
+        channel = str(data.get("channel") or data.get("uploader") or "").strip()
+        handle = str(data.get("uploader_id") or "").strip()
+        if handle and not handle.startswith("@"):
+            handle = ""
+        lines = [f"Title: {data.get('title') or ''}"]
+        if channel:
+            lines.append(f"Channel: {channel}{f' ({handle})' if handle else ''}")
+        channel_url = str(data.get("channel_url") or data.get("uploader_url") or "").strip()
+        if channel_url:
+            lines.append(f"Channel URL: {channel_url}")
+        if data.get("channel_follower_count") is not None:
+            lines.append(f"Subscribers: {self._fmt_count(data.get('channel_follower_count'))}")
+        lines.append(f"URL: {data.get('webpage_url') or url}")
+        duration = self._fmt_duration(data.get("duration_string") or data.get("duration"))
+        if duration:
+            lines.append(f"Duration: {duration}")
+        published = self._fmt_upload_date(data.get("upload_date"))
+        if published:
+            lines.append(f"Published: {published}")
+        for label, key in (("Views", "view_count"), ("Likes", "like_count"), ("Comments", "comment_count")):
+            if data.get(key) is not None:
+                lines.append(f"{label}: {self._fmt_count(data.get(key))}")
+        categories = [str(c) for c in (data.get("categories") or []) if str(c).strip()]
+        if categories:
+            lines.append(f"Category: {', '.join(categories)}")
+        tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()]
+        if tags:
+            tag_text = ", ".join(tags[:25])
+            if len(tags) > 25:
+                tag_text += f" (+{len(tags) - 25} more)"
+            lines.append(f"Tags: {tag_text}")
+        if data.get("availability"):
+            lines.append(f"Availability: {data.get('availability')}")
+        if data.get("live_status") and data.get("live_status") != "not_live":
+            lines.append(f"Live status: {data.get('live_status')}")
+        if data.get("age_limit"):
+            lines.append(f"Age restricted: yes ({data.get('age_limit')}+)")
+        for label, key in (("Subtitles", "subtitles"), ("Auto captions", "automatic_captions")):
+            languages = data.get(key)
+            if not isinstance(languages, dict) or not languages:
+                continue
+            names = sorted(str(name) for name in languages.keys())
+            if label == "Auto captions" and len(names) > 12:
+                has_english = any(name.lower().startswith("en") for name in names)
+                if has_english:
+                    lines.append(f"{label}: English + {len(names) - 1} more")
+                else:
+                    lines.append(f"{label}: {len(names)} languages")
+                continue
+            shown = ", ".join(names[:8])
+            if len(names) > 8:
+                shown += f" (+{len(names) - 8} more)"
+            lines.append(f"{label}: {shown}")
+        chapters = [c for c in (data.get("chapters") or []) if isinstance(c, dict)]
+        if chapters:
+            lines.append("Chapters:")
+            for chapter in chapters:
+                timestamp = self._fmt_timestamp(chapter.get("start_time"))
+                title = str(chapter.get("title") or "").strip()
+                lines.append(f"  {timestamp} {title}".rstrip())
+        description = str(data.get("description") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if description:
+            cap = 6000
+            if len(description) > cap:
+                description = description[:cap].rstrip() + "\n\n[description truncated]"
+            lines.extend(["", "Description:", description])
+        output = "\n".join(lines)
+        return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
+
     async def _metadata(self, url: str) -> dict:
         result = await self._ytdlp_json(url, timeout=30)
         if not result.get("success"):
