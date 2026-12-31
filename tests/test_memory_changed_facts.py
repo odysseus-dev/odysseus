@@ -30,11 +30,16 @@ def _add(manager, text, owner="alex", **kwargs):
     # "OS" and the Spanish "o" are Portuguese words too, but these statements are not.
     ("User has a Mac OS laptop", "User has no Mac OS laptop"),
     ("User has no Mac OS laptop", "User has a Mac OS laptop"),
+    ("User has a Synology NAS", "User has no Synology NAS"),
     ("El usuario come carne o pescado", "El usuario no come carne o pescado"),
+    ("El usuario está en casa", "El usuario no está en casa"),
     ("User can eat nuts", "User can't eat nuts"),
     ("User can eat nuts", "User can’t eat nuts"),
     ("User cannot eat nuts", "User can eat nuts"),
     ("User eats meat", "User won't eat meat"),
+    # Portuguese "no" means "in the", so adding a location refines the earlier fact.
+    ("Tenho um apartamento grande", "Tenho um apartamento grande no Porto"),
+    ("Tem uma casa grande", "Tem uma casa grande no Porto"),
 ])
 def test_the_new_value_replaces_the_old_one_and_keeps_it(manager, older, newer):
     first = _add(manager, older).entry
@@ -71,6 +76,7 @@ def test_different_facts_are_both_kept(manager, first, second):
     # "No" means "in the" in Portuguese.
     ("O utilizador trabalha no Google", "O utilizador trabalha na Google"),
     ("O utilizador trabalha no Google de Lisboa", "O utilizador trabalha na Google"),
+    ("Tenho um apartamento grande no Porto", "Tenho um apartamento grande"),
 ])
 def test_a_repeated_fact_is_stored_once(manager, stored, again):
     _add(manager, stored)

@@ -295,3 +295,16 @@ def test_conflicting_native_aliases_are_refused(tool, args):
 
     with pytest.raises(ValueError):
         normalize_native_function_args(tool, args)
+
+
+def test_manage_tasks_schedule_fields_document_assistant_timezone_exception() -> None:
+    schema = next(
+        item["function"]
+        for item in FUNCTION_TOOL_SCHEMAS
+        if item["function"]["name"] == "manage_tasks"
+    )
+    props = schema["parameters"]["properties"]
+    for field in ("cron_expression", "weekdays", "scheduled_time"):
+        desc = props[field]["description"]
+        assert "UTC" in desc
+        assert "in <zone> time" in desc

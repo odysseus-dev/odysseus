@@ -278,3 +278,49 @@ async def test_a_task_without_an_assistant_stays_in_utc(tasks):
     answer = await system.do_manage_tasks(
         '{"action": "edit", "task_id": "old", "scheduled_time": "11:00"}', owner="alice")
     assert answer["response"] == "Updated task 'old': scheduled_time"
+
+
+@pytest.mark.parametrize("schedule,extra,expected_utc", [
+    ("weekly", {"scheduled_day": 6}, "2026-11-01T06:30:00Z"),
+    ("daily", {}, "2026-11-01T06:30:00Z"),
+    ("monthly", {"scheduled_day": 1}, "2026-11-01T06:30:00Z"),
+])
+def test_compute_next_run_stays_in_future_during_dst_fallback_hour(schedule, extra, expected_utc):
+    from datetime import datetime
+
+    # 2026-11-01T06:15Z is the second 01:15 (EST, fold=1) in America/New_York.
+    now = datetime(2026, 11, 1, 6, 15)
+    nxt = task_scheduler.compute_next_run(
+        schedule, "01:30", after=now, tz_name="America/New_York", **extra)
+    assert nxt is not None and nxt > now
+    assert nxt.isoformat() + "Z" == expected_utc
+
+
+async def test_editing_weekly_check_in_during_dst_fallback_stays_in_future(tasks, monkeypatch):
+    from datetime import datetime
+    from src.tools import system
+
+    fixed_now = datetime(2026, 11, 1, 6, 15)
+    monkeypatch.setattr(task_scheduler, "_utcnow", lambda: fixed_now)
+    with tasks() as db:
+        db.add(database.CrewMember(id="crew", owner="alice", name="Assistant", timezone="America/New_York"))
+        db.commit()
+    _add(tasks, crew_member_id="crew")
+
+    edited = await _call(
+        "/api/tasks/{task_id}", _request(), "old",
+        task_routes.TaskUpdate(schedule="weekly", scheduled_day=6, scheduled_time="01:30"),
+        method="PUT",
+    )
+    assert edited["timezone"] == "America/New_York"
+    assert edited["next_run"] == "2026-11-01T06:30:00Z"
+
+    answer = await system.do_manage_tasks(
+        '{"action": "edit", "task_id": "old", "schedule": "weekly", "scheduled_day": 6, "scheduled_time": "01:30"}',
+        owner="alice",
+    )
+    assert answer["exit_code"] == 0, answer
+    assert "2026-11-01T06:30:00Z" in answer["response"]
+    with tasks() as db:
+        stored = db.get(ScheduledTask, "old").next_run
+        assert stored > fixed_now and stored == datetime(2026, 11, 1, 6, 30)

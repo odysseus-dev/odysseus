@@ -38,9 +38,11 @@ _NEGATION = frozenset(
 )
 # "No" negates in English, Spanish and Italian. In Portuguese it means "in the",
 # and one of these words shows that a statement is Portuguese. Words that also occur
-# in other languages or as names, such as "o" and "OS", would hide a real "no".
+# in other languages or as names, such as "o", "OS", "na", "nas" and "está", would hide a real "no".
 _PORTUGUESE = frozenset(
-    "aos não é seu sua meu minha utilizador utilizadora usuário usuária "
+    "um uma uns umas em com ao aos num numa não é são estão tenho tem têm sou estou "
+    "gosto gosta prefiro também seu sua seus suas meu minha meus minhas "
+    "utilizador utilizadora usuário usuária "
     "moro mora trabalho trabalha estudo estuda nasci nasceu".split()
 )
 

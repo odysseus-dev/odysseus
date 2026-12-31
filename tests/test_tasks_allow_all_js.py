@@ -76,3 +76,51 @@ def test_the_buttons_stay_on_the_screen_with_many_tasks():
 def test_the_time_is_shown_with_its_zone(fields, shown):
     result = _click([_task(1, schedule="daily", scheduled_time="09:00", **fields)], False)
     assert f"Trigger: {shown}" in result["asked"][0][0]
+
+
+@pytest.mark.parametrize("timezone_name, expected", [
+    ("America/New_York", "Cron: 0 9 * * 1 (America/New_York)"),
+    (None, "Cron: 0 9 * * 1 (UTC)"),
+])
+def test_cron_schedule_label_includes_timezone(timezone_name, expected):
+    source = (ROOT / "static/js/tasks.js").read_text(encoding="utf-8")
+    code = source[source.index("function _scheduleLabel("):source.index("function _utcTimeToLocal(")]
+    script = (
+        "const DAYS_OF_WEEK = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];\n"
+        "const ordinalSuffix = () => 'th';\n"
+        "const _utcTimeToLocal = (t) => t;\n"
+        f"{code}\n"
+        f"console.log(JSON.stringify(_scheduleLabel({json.dumps({'schedule': 'cron', 'cron_expression': '0 9 * * 1', 'timezone': timezone_name})})));\n"
+    )
+    done = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == expected
+
+
+@pytest.mark.parametrize("timezone_name, expected_label", [
+    ("America/New_York", "Cron expression (America/New_York)"),
+    (None, "Cron expression (UTC)"),
+])
+def test_cron_editor_label_includes_timezone(timezone_name, expected_label):
+    source = (ROOT / "static/js/tasks.js").read_text(encoding="utf-8")
+    start = source.index("function updateScheduleOpts()")
+    end = source.index("schedSelect.addEventListener('change', updateScheduleOpts);", start)
+    code = source[start:end]
+    script = (
+        "const DAYS_OF_WEEK = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];\n"
+        "const nodes = [];\n"
+        "const makeEl = (tag) => { const el = { tag, className: '', textContent: '', style: {}, value: '', children: [], "
+        "appendChild(c) { this.children.push(c); nodes.push(c); } }; return el; };\n"
+        "const schedOpts = makeEl('div');\n"
+        "const schedSelect = { value: 'cron' };\n"
+        "const timeSection = { style: {} };\n"
+        "const timeLabel = { textContent: '' };\n"
+        "const document = { createElement: makeEl, getElementById: (id) => id === 'task-form-time-section' ? timeSection : (id === 'task-form-time-label' ? timeLabel : null) };\n"
+        f"const existing = {json.dumps({'schedule': 'cron', 'cron_expression': '0 9 * * 1', 'timezone': timezone_name})};\n"
+        f"{code}\n"
+        "updateScheduleOpts();\n"
+        "console.log(JSON.stringify(nodes.filter(n => n.tag === 'label').map(n => n.textContent)));\n"
+    )
+    done = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [expected_label]

@@ -376,7 +376,7 @@ function _scheduleLabel(task) {
   }
   if (tt === 'webhook') return 'Webhook';
   const t = task.scheduled_time || '00:00';
-  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'}`;
+  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'} (${task.timezone || 'UTC'})`;
   if (task.schedule === 'once') {
     if (task.scheduled_date) {
       const d = new Date(task.scheduled_date);
@@ -1627,7 +1627,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         } else if (sched === 'cron') {
           const label = document.createElement('label');
           label.className = 'task-form-label';
-          label.textContent = 'Cron expression';
+          label.textContent = `Cron expression (${existing?.timezone || 'UTC'})`;
           schedOpts.appendChild(label);
           const inp = document.createElement('input');
           inp.type = 'text';

@@ -246,9 +246,15 @@ def compute_next_run(schedule: str, scheduled_time: str,
         logger.warning(f"Invalid scheduled_time '{scheduled_time}'")
         return None
 
+    def _is_not_after_now(dt: datetime) -> bool:
+        """Compare against now, checking UTC when tz-aware so DST fold cannot put the result in the past."""
+        if tz is not None:
+            return dt <= now or dt.astimezone(timezone.utc) <= now_utc
+        return dt <= now
+
     if schedule == "daily":
         candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if candidate <= now:
+        if _is_not_after_now(candidate):
             candidate += timedelta(days=1)
         return _to_utc_naive(candidate) if tz is not None else candidate
 
@@ -256,9 +262,12 @@ def compute_next_run(schedule: str, scheduled_time: str,
         day = scheduled_day if scheduled_day is not None else 0  # 0=Monday
         candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         days_ahead = day - candidate.weekday()
-        if days_ahead < 0 or (days_ahead == 0 and candidate <= now):
+        if days_ahead < 0 or (days_ahead == 0 and _is_not_after_now(candidate)):
             days_ahead += 7
-        candidate += timedelta(days=days_ahead)
+        # Skip adding zero days: datetime + timedelta(0) resets fold to 0 and can
+        # move a fall-back occurrence behind now_utc.
+        if days_ahead:
+            candidate += timedelta(days=days_ahead)
         return _to_utc_naive(candidate) if tz is not None else candidate
 
     if schedule == "monthly":
@@ -273,11 +282,13 @@ def compute_next_run(schedule: str, scheduled_time: str,
             else:
                 last = now.replace(month=now.month + 1, day=1) - timedelta(days=1)
             candidate = last.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if candidate <= now:
+            if tz is not None and candidate.date() == now.date():
+                candidate = candidate.replace(fold=now.fold)
+        if _is_not_after_now(candidate):
             if now.month == 12:
-                next_month = now.replace(year=now.year + 1, month=1, day=1)
+                next_month = now.replace(year=now.year + 1, month=1, day=1, fold=0)
             else:
-                next_month = now.replace(month=now.month + 1, day=1)
+                next_month = now.replace(month=now.month + 1, day=1, fold=0)
             try:
                 candidate = next_month.replace(day=day, hour=hour, minute=minute, second=0, microsecond=0)
             except ValueError:
