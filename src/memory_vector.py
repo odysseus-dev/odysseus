@@ -30,7 +30,6 @@ class MemoryVectorStore:
     """Vector index over memory entries for semantic retrieval."""
 
     COLLECTION_NAME = "odysseus_memories"
-    supports_metadata = True
 
     def __init__(self, data_dir: str, embedding_model=None):
         self._memory_file = os.path.join(data_dir, "memory.json")
@@ -111,7 +110,6 @@ class MemoryVectorStore:
         """Index a memory, or index it again when its text changed."""
         if not self._healthy:
             return
-        meta = self._clean_metadata(metadata)
         for lane in self._lanes:
             try:
                 existing = lane.collection.get(ids=[memory_id])
@@ -123,7 +121,7 @@ class MemoryVectorStore:
                     ids=[memory_id],
                     embeddings=lane.encode([text]),
                     documents=[text],
-                    metadatas=[meta],
+                    metadatas=[{"source": "memory"}],
                 )
             except Exception as e:
                 logger.warning("memory add failed in %s lane for %s: %s", lane.name, memory_id, e)
@@ -258,70 +256,6 @@ class MemoryVectorStore:
             logger.info("Memory index repaired: %d added, %d removed", len(added), len(gone))
         return len(added) + len(gone)
 
-    def clear(self):
-        """Delete all indexed memories without dropping collection handles.
-
-        Admin wipes and reconciliations can run while the app still holds a
-        MemoryVectorStore, so deleting the Chroma collection would leave that
-        store pointing at a dead handle. Delete rows in place instead.
-        """
-        if not self._healthy:
-            return
-        for collection in self._collections_for_delete():
-            try:
-                ids = collection.get().get("ids", [])
-                for i in range(0, len(ids), 500):
-                    collection.delete(ids=ids[i:i + 500])
-            except Exception as e:
-                logger.warning("memory clear failed for %s: %s", getattr(collection, "name", collection), e)
-
-    @classmethod
-    def _metadata_for_entry(cls, mem: Dict) -> Dict[str, Any]:
-        return cls._clean_metadata({
-            "owner": mem.get("owner"),
-            "kind": mem.get("kind") or mem.get("category"),
-            "status": mem.get("status"),
-            "timestamp": mem.get("timestamp"),
-            "session_id": mem.get("session_id") or mem.get("source_session_id"),
-        })
-
-    def reconcile(self, memories: List[Dict]):
-        """Make the index match ``memories`` without replacing collections.
-
-        In-place clear + re-add keeps handles held by the running app valid,
-        which ``rebuild`` cannot do because it deletes Chroma collections.
-        """
-        if not self._healthy:
-            return
-        self.clear()
-        entries = [
-            mem for mem in memories
-            if isinstance(mem, dict) and mem.get("id") and str(mem.get("text", "")).strip()
-        ]
-        if not entries:
-            logger.info("MemoryVectorStore reconciled with 0 entries")
-            return
-        for i in range(0, len(entries), 100):
-            batch = entries[i:i + 100]
-            ids = [mem["id"] for mem in batch]
-            texts = [str(mem["text"]).strip() for mem in batch]
-            metas = [self._metadata_for_entry(mem) for mem in batch]
-            failed_lanes = set()
-            for lane in self._lanes:
-                if lane.name in failed_lanes:
-                    continue
-                try:
-                    lane.collection.add(
-                        ids=ids,
-                        embeddings=lane.encode(texts),
-                        documents=texts,
-                        metadatas=metas,
-                    )
-                except Exception as e:
-                    failed_lanes.add(lane.name)
-                    logger.warning("memory reconcile failed in %s lane: %s", lane.name, e)
-        logger.info("MemoryVectorStore reconciled with %d entries", len(entries))
-
     def rebuild(self, memories: List[Dict]):
         """Rebuild the entire index from a list of memory entries.
         Each entry must have 'id' and 'text' keys."""
@@ -351,14 +285,12 @@ class MemoryVectorStore:
 
         texts = []
         ids = []
-        metadatas = []
         for mem in memories:
             text = mem.get("text", "").strip()
             mid = mem.get("id", "")
             if text and mid:
                 texts.append(text)
                 ids.append(mid)
-                metadatas.append(self._metadata_for_entry(mem))
 
         if texts:
             # Batch in chunks of 100 to avoid oversized requests
@@ -366,7 +298,6 @@ class MemoryVectorStore:
             for i in range(0, len(texts), 100):
                 batch_texts = texts[i:i + 100]
                 batch_ids = ids[i:i + 100]
-                batch_metadatas = metadatas[i:i + 100]
                 for lane in self._lanes:
                     if lane.name in failed_lanes:
                         continue
@@ -375,7 +306,7 @@ class MemoryVectorStore:
                             ids=batch_ids,
                             embeddings=lane.encode(batch_texts),
                             documents=batch_texts,
-                            metadatas=batch_metadatas,
+                            metadatas=[{"source": "memory"}] * len(batch_ids),
                         )
                     except Exception as e:
                         failed_lanes.add(lane.name)

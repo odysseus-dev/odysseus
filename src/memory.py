@@ -56,35 +56,6 @@ def tokenize(text: str) -> List[str]:
     """Simple tokenizer that splits on whitespace and removes punctuation."""
     return [word.strip('.,!?";') for word in text.split()]
 
-def add_memory_vector(vector, entry: Dict[str, Any], text: Optional[str] = None) -> None:
-    """Add/refresh a memory in the vector index.
-
-    ``MemoryVectorStore`` accepts owner/kind/status metadata; lightweight test
-    doubles and older providers only accept ``(id, text)``. Keep both working
-    and treat vector sync as best-effort: JSON remains the source of truth.
-    """
-    if vector is None or not getattr(vector, "healthy", True):
-        return
-    memory_id = entry.get("id")
-    memory_text = text if text is not None else entry.get("text", "")
-    if not memory_id or not memory_text:
-        return
-    metadata = {
-        "owner": entry.get("owner"),
-        "kind": entry.get("kind") or entry.get("category"),
-        "status": entry.get("status"),
-        "timestamp": entry.get("timestamp"),
-        "session_id": entry.get("session_id") or entry.get("source_session_id"),
-    }
-    try:
-        if getattr(vector, "supports_metadata", False):
-            vector.add(memory_id, memory_text, metadata=metadata)
-        else:
-            vector.add(memory_id, memory_text)
-    except Exception as e:
-        logger.warning("Memory vector sync failed for %s: %s", memory_id, e)
-
-
 def get_text_similarity(text1: str, text2: str) -> float:
     """Calculate Jaccard similarity between two texts."""
     if not text1 or not text2:
@@ -303,8 +274,6 @@ class MemoryManager:
     def load(self, owner: str = None) -> List[Dict]:
         """Load memory entries, optionally filtered by owner."""
         entries = self.load_all()
-        if not include_inactive:
-            entries = [e for e in entries if self.is_active(e)]
         if owner is None:
             return entries
         return [e for e in entries if e.get("owner") == owner]
@@ -327,37 +296,21 @@ class MemoryManager:
             logger.info("Claimed %d ownerless memories for %s", claimed, owner)
     
     def _validate_entries(self, entries: List[Dict]) -> List[Dict]:
-        """Ensure all entries have required fields and provenance defaults."""
+        """Ensure all entries have required fields."""
         validated = []
-        now = int(time.time())
         for entry in entries:
             if not isinstance(entry, dict):
-                continue
-            text = entry.get("text")
-            if not isinstance(text, str) or not text.strip():
-                logger.warning("Skipping memory entry without usable text: %r", entry.get("id"))
                 continue
             if "id" not in entry:
                 entry["id"] = str(uuid.uuid4())
             if "timestamp" not in entry:
-                entry["timestamp"] = now
-            try:
-                entry["timestamp"] = int(entry["timestamp"])
-            except (TypeError, ValueError):
-                entry["timestamp"] = now
+                entry["timestamp"] = int(time.time())
             if "source" not in entry:
                 entry["source"] = "unknown"
             if "category" not in entry:
                 entry["category"] = "fact"
             if "uses" not in entry:
                 entry["uses"] = 0
-            entry.setdefault("kind", entry.get("category") or "fact")
-            entry.setdefault("status", _ACTIVE_STATUS)
-            entry.setdefault("valid_from", entry["timestamp"])
-            entry.setdefault("last_confirmed_at", entry["timestamp"])
-            entry.setdefault("confidence", 1.0)
-            entry.setdefault("sensitivity", "normal")
-            entry.setdefault("scope", "global")
             validated.append(entry)
         return validated
     
@@ -403,55 +356,21 @@ class MemoryManager:
         
         atomic_write_text(self.memory_file, json.dumps(entries, ensure_ascii=False, indent=2))
     
-    def add_entry(
-        self,
-        text: str,
-        source: str = "user",
-        category: str = "fact",
-        owner: str = None,
-        *,
-        session_id: str = None,
-        confidence: float = 1.0,
-        source_quote: str = None,
-        source_message_id: str = None,
-        sensitivity: str = "normal",
-        scope: str = "global",
-        status: str = _ACTIVE_STATUS,
-    ) -> Dict:
-        """Build a new memory entry.
-
-        ``add_entry`` intentionally does not persist. Callers that need the
-        canonical atomic write (dedupe + supersession + vector sync) should
-        use :meth:`remember` instead.
-        """
+    def add_entry(self, text: str, source: str = "user", category: str = "fact", owner: str = None) -> Dict:
+        """Add a new memory entry."""
         if not text.strip():
             raise ValueError("Memory text cannot be empty")
 
-        now = int(time.time())
         entry = {
             "id": str(uuid.uuid4()),
             "text": text.strip(),
-            "timestamp": now,
+            "timestamp": int(time.time()),
             "source": source,
             "category": category,
-            "kind": category,
             "uses": 0,
-            "status": status,
-            "valid_from": now,
-            "last_confirmed_at": now,
-            "confidence": confidence,
-            "sensitivity": sensitivity,
-            "scope": scope,
         }
         if owner:
             entry["owner"] = owner
-        if session_id:
-            entry["session_id"] = session_id
-            entry["source_session_id"] = session_id
-        if source_quote:
-            entry["source_quote"] = source_quote
-        if source_message_id:
-            entry["source_message_id"] = source_message_id
         return entry
 
     def increment_uses(self, ids: List[str], *, records: List[Dict] | None = None) -> None:
