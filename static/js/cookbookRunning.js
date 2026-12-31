@@ -12,6 +12,7 @@ import { portOf, nextFreePort } from './cookbookPorts.js';
 import { isAjaxRouterTask } from './cookbookAjax.js';
 import { foundServers, renderFoundModels, scanRunningModels, wireFoundModels } from './cookbookFound.js';
 import { topPortalZ } from './toolWindowZOrder.js';
+import * as Modals from './modalManager.js';
 
 // Human-friendly badge label for a task's internal status. Avoids surfacing
 // the word "error" in the sidebar — a server the user stopped or one that
@@ -572,6 +573,16 @@ function _pickInModelPicker(endpointId, modelId = '') {
   if (endpointId) document.dispatchEvent(new CustomEvent('odysseus:auto-select-model', { detail: { endpointId, modelId, force: true } }));
 }
 
+/** Back to the chat once the launched model answers, unless Cookbook is still in use. */
+function _minimizeCookbookWhenReady() {
+  const modal = document.getElementById('cookbook-modal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  if (modal.contains(document.activeElement) && document.activeElement.matches('input, textarea, select')) return;
+  const waiting = _launchesToPick();
+  if (_loadTasks().some(t => waiting.includes(t.sessionId) && t.status === 'running' && !isAjaxRouterTask(t) && !_isImageServeTask(t))) return;
+  Modals.minimize('cookbook-modal');
+}
+
 /** Pick a launched model once. Called on every status poll, so a model that is not online yet waits for the next one. */
 async function _pickLaunchedModel(sessionId, endpointId) {
   if (!endpointId || !_launchesToPick().includes(sessionId) || _foregroundChatBusy()) return;
@@ -584,6 +595,7 @@ async function _pickLaunchedModel(sessionId, endpointId) {
   try { sessionStorage.setItem(_PICK_WHEN_READY_KEY, JSON.stringify(_launchesToPick().filter(id => id !== sessionId))); } catch {}
   // A server with an adapter also lists the bare model; the adapter's name is the one that was launched.
   _pickInModelPicker(endpointId, String(task?.payload?._cmd || '').match(/--lora-modules\s+["']?([^\s"'={]+)=/)?.[1]);
+  _minimizeCookbookWhenReady();
 }
 
 function _refreshModelsAfterEndpointChange() {

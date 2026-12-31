@@ -162,5 +162,9 @@ def test_a_launched_model_is_picked_once_and_only_by_the_tab_that_launched_it():
     assert "refreshModels?.(true, { waitForRefresh: true })" in pick
     assert "--lora-modules" in pick
     assert source.count("_pickLaunchedModel(") == 5
+    # Cookbook steps aside only after the pick, and never under someone typing in it.
+    assert pick.index("_pickInModelPicker(") < pick.index("_minimizeCookbookWhenReady()")
+    minimize = source[source.index("function _minimizeCookbookWhenReady("):source.index("async function _pickLaunchedModel(")]
+    assert "document.activeElement" in minimize and "Modals.minimize('cookbook-modal')" in minimize
     picker = (ROOT / "static/js/modelPicker.js").read_text(encoding="utf-8")
     assert "if (!detail.force && ((current && current.model)" in picker
