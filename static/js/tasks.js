@@ -376,7 +376,7 @@ function _scheduleLabel(task) {
   }
   if (tt === 'webhook') return 'Webhook';
   const t = task.scheduled_time || '00:00';
-  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'}`;
+  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'} (${task.timezone || 'UTC'})`;
   if (task.schedule === 'once') {
     if (task.scheduled_date) {
       const d = new Date(task.scheduled_date);
@@ -384,7 +384,8 @@ function _scheduleLabel(task) {
     }
     return 'Once';
   }
-  const localTime = _utcTimeToLocal(t);
+  // A check-in keeps its time in the zone of its assistant, every other task in UTC.
+  const localTime = task.timezone ? `${t} (${task.timezone})` : _utcTimeToLocal(t);
   if (task.schedule === 'daily') return `Daily at ${localTime}`;
   if (task.schedule === 'weekly') {
     const day = DAYS_OF_WEEK[task.scheduled_day ?? 0];
@@ -851,7 +852,8 @@ async function _reviewTasks(tasks, button) {
       ? `event ${task.trigger_event} every ${task.trigger_count ?? 1}`
       : task.trigger_type === 'webhook' ? 'webhook'
       : [task.schedule, task.cron_expression, task.scheduled_date, task.scheduled_time,
-         task.scheduled_day == null ? null : `day ${task.scheduled_day} (weekly starts Monday at 0)`, 'UTC']
+         task.scheduled_day == null ? null : `day ${task.scheduled_day} (weekly starts Monday at 0)`,
+         task.schedule === 'once' ? 'UTC' : task.timezone || 'UTC']
         .filter(Boolean).join(' ');
     return [
       `${task.name || 'Untitled task'} (${task.id})`,
@@ -1552,7 +1554,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         </select>
         <div id="task-form-schedule-opts"></div>
         <div id="task-form-time-section">
-          <label class="task-form-label">Time</label>
+          <label class="task-form-label" id="task-form-time-label">Time</label>
           <div class="task-time-picker" id="task-form-time-wrap"></div>
         </div>
       `;
@@ -1561,10 +1563,15 @@ function _showForm(existing, initTaskType, initTriggerType) {
       let initH = 9, initM = 0;
       if (existing && existing.scheduled_time) {
         const [uh, um] = existing.scheduled_time.split(':').map(Number);
-        const d = new Date();
-        d.setUTCHours(uh, um, 0, 0);
-        initH = d.getHours();
-        initM = d.getMinutes();
+        if (existing.timezone && existing.schedule !== 'once') {
+          initH = uh;
+          initM = um;
+        } else {
+          const d = new Date();
+          d.setUTCHours(uh, um, 0, 0);
+          initH = d.getHours();
+          initM = d.getMinutes();
+        }
       }
       _buildTimePicker('task-form-time-wrap', initH, initM);
 
@@ -1576,6 +1583,9 @@ function _showForm(existing, initTaskType, initTriggerType) {
         const sched = schedSelect.value;
         const timeSection = document.getElementById('task-form-time-section');
         if (timeSection) timeSection.style.display = sched === 'cron' ? 'none' : '';
+        const timeLabel = document.getElementById('task-form-time-label');
+        // A one-off task has a full date, which the browser sends in UTC.
+        if (timeLabel) timeLabel.textContent = existing?.timezone && sched !== 'once' ? `Time (${existing.timezone})` : 'Time';
         if (sched === 'weekly') {
           const label = document.createElement('label');
           label.className = 'task-form-label';
@@ -1617,7 +1627,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         } else if (sched === 'cron') {
           const label = document.createElement('label');
           label.className = 'task-form-label';
-          label.textContent = 'Cron expression';
+          label.textContent = `Cron expression (${existing?.timezone || 'UTC'})`;
           schedOpts.appendChild(label);
           const inp = document.createElement('input');
           inp.type = 'text';
@@ -1921,7 +1931,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         payload.cron_expression = cronVal;
       } else {
         const timeVal = _getTimePickerValue('task-form-time-wrap');
-        payload.scheduled_time = _localTimeToUtc(timeVal);
+        payload.scheduled_time = existing?.timezone && payload.schedule !== 'once' ? timeVal : _localTimeToUtc(timeVal);
 
         const dayInput = document.getElementById('task-form-day');
         if (dayInput) payload.scheduled_day = parseInt(dayInput.value, 10);

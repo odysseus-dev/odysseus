@@ -1901,6 +1901,35 @@ class YouTubeTool:
     """YouTube-specific read tool for videos, transcripts, comments, channels."""
 
     _ACTIONS = {"comments", "transcript", "metadata", "latest_channel_video"}
+    _VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
+    # The agent keeps the first 8000 characters of a tool result. A page has to
+    # fit with its header and continuation note, or the next offset is cut off.
+    _TRANSCRIPT_PAGE_CHARS = 7000
+
+    @classmethod
+    def _extract_video_id(cls, url_or_id: str) -> str:
+        target = str(url_or_id or "").strip()
+        if target.startswith(("http://", "https://")):
+            parsed = urllib.parse.urlparse(target)
+            host = (parsed.hostname or "").lower()
+            if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+                parts = parsed.path.strip("/").split("/")
+                candidate = (
+                    urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+                    if parsed.path == "/watch"
+                    else parts[1] if len(parts) == 2 and parts[0] in {"shorts", "embed", "live"} else ""
+                )
+            elif host in {"youtu.be", "www.youtu.be"}:
+                candidate = parsed.path.strip("/")
+            else:
+                candidate = ""
+        else:
+            candidate = target
+        return candidate if cls._VIDEO_ID_RE.fullmatch(candidate) else ""
+
+    @staticmethod
+    def _canonical_video_url(video_id: str) -> str:
+        return f"https://www.youtube.com/watch?v={video_id}"
 
     async def execute(self, content: str, ctx: dict) -> dict:
         from services.youtube.youtube_handler import (
@@ -1943,28 +1972,16 @@ class YouTubeTool:
         url_or_id = str(args.get("url") or args.get("video_url") or args.get("video_id") or "").strip()
         # The shared extractor accepts ID prefixes inside text. At the tool
         # boundary require the complete target, not a truncated invented ID.
-        if url_or_id.startswith(('http://', 'https://')):
-            parsed = urllib.parse.urlparse(url_or_id)
-            host = (parsed.hostname or '').lower()
-            if host in {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'}:
-                parts = parsed.path.strip('/').split('/')
-                candidate = (urllib.parse.parse_qs(parsed.query).get('v', [''])[0]
-                             if parsed.path == '/watch' else
-                             parts[1] if len(parts) == 2 and parts[0] in {'shorts', 'embed', 'live'} else '')
-            elif host in {'youtu.be', 'www.youtu.be'}:
-                candidate = parsed.path.strip('/')
-            else:
-                candidate = ''
-        else:
-            candidate = url_or_id
-        if (not re.fullmatch(r'[A-Za-z0-9_-]{11}', candidate)
+        candidate = self._extract_video_id(url_or_id)
+        if (not candidate
                 or (args.get('video_id') and str(args['video_id']) != candidate)):
             return {"error": f"youtube_tool {action}: invalid video target. Resolve the actual video URL "
                     "from the user or an observed link. A title or channel page is not a video ID; "
                     "open the referenced video in the browser or use latest_channel_video first.",
                     "exit_code": 1, "failure_kind": "invalid_target"}
         video_id = candidate
-        url = url_or_id if url_or_id.startswith(("http://", "https://")) else f"https://www.youtube.com/watch?v={video_id}"
+        canonical_url = self._canonical_video_url(video_id)
+        url = url_or_id if url_or_id.startswith(("http://", "https://")) else canonical_url
 
         if action == "comments":
             api_result = await self._comments_from_data_api(video_id, max_results)
@@ -1991,7 +2008,15 @@ class YouTubeTool:
                     "exit_code": 1,
                     "untrusted_content": True,
                 }
-            return {"output": self._format_transcript(transcript_data, url), "exit_code": 0, "untrusted_content": True}
+            offset = args.get("offset", args.get("start", 0))
+            max_chars = args.get("max_chars", args.get("limit"))
+            return {
+                "output": self._format_transcript(
+                    transcript_data, canonical_url, offset=offset, max_chars=max_chars
+                ),
+                "exit_code": 0,
+                "untrusted_content": True,
+            }
 
         return await self._metadata(url)
 
@@ -2073,23 +2098,54 @@ class YouTubeTool:
         output = "\n".join(lines)
         return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
 
-    def _format_transcript(self, data: dict, url: str) -> str:
-        lines = [
-            f"YouTube transcript for {url}",
-            f"Video ID: {data.get('video_id') or ''}",
-            f"Language: {data.get('language') or 'unknown'}",
-            "",
-        ]
+    def _format_transcript(self, data: dict, url: str, offset=0, max_chars=None) -> str:
+        body_lines = []
         segments = data.get("segments") or []
         if segments:
             for seg in segments:
                 if not isinstance(seg, dict):
                     continue
-                lines.append(f"[{seg.get('timestamp') or '??:??'}] {seg.get('text') or ''}")
+                body_lines.append(f"[{seg.get('timestamp') or '??:??'}] {seg.get('text') or ''}")
         else:
-            lines.append(str(data.get("transcript") or ""))
-        output = "\n".join(lines)
-        return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
+            body_lines.append(str(data.get("transcript") or ""))
+        body = "\n".join(body_lines)
+        total = len(body)
+        try:
+            start = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            start = 0
+        try:
+            limit = int(max_chars) if max_chars else self._TRANSCRIPT_PAGE_CHARS
+        except (TypeError, ValueError):
+            limit = self._TRANSCRIPT_PAGE_CHARS
+        limit = max(1000, min(limit, self._TRANSCRIPT_PAGE_CHARS))
+        start = min(start, total)
+        end = min(total, start + limit)
+        chunk = body[start:end]
+        raw_video_id = str(data.get("video_id") or "").strip()
+        validated_id = self._extract_video_id(url) or (
+            raw_video_id if self._VIDEO_ID_RE.fullmatch(raw_video_id) else ""
+        )
+        header_url = (
+            self._canonical_video_url(validated_id)
+            if validated_id
+            else str(url or "").strip()
+        )
+        header_video_id = validated_id or raw_video_id
+        header = [
+            f"YouTube transcript for {header_url}",
+            f"Video ID: {header_video_id}",
+            f"Language: {data.get('language') or 'unknown'}",
+            f"Transcript characters: {start}-{end} of {total}",
+            "",
+        ]
+        output = "\n".join(header) + chunk
+        if end < total:
+            output += (
+                "\n\n[...transcript continues; call youtube_tool again with "
+                f"action=\"transcript\", same video, offset={end} to read more]"
+            )
+        return output
 
     async def _metadata(self, url: str) -> dict:
         result = await self._ytdlp_json(url, timeout=30)
