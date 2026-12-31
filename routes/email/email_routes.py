@@ -994,7 +994,7 @@ def _attach_email_metadata(emails: list[dict], owner: str, account_id: str | Non
 
 def _email_followup_rows(owner: str, account_id: str | None, limit: int = 50, offset: int = 0, days: int = 3) -> tuple[list[dict], int]:
     """Sent mail older than ``days`` with no obvious reply in the local index."""
-    now = datetime.utcnow().timestamp()
+    now = datetime.now(timezone.utc).timestamp()
     cutoff = now - max(1, int(days)) * 86400
     limit = max(1, min(int(limit or 50), 200))
     offset = max(0, int(offset or 0))
