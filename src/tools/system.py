@@ -327,7 +327,7 @@ def _task_structured_schedule(args, fallback_time=None):
 
 
 def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], action_name: Optional[str],
-                              output_target: Optional[str]) -> Optional[Dict]:
+                              output_target: Optional[str] = None) -> Optional[Dict]:
     """Apply the shared admin-only task-action policy to a tool call.
 
     ``POST /api/tasks`` and the scheduler both refuse ``run_local``,

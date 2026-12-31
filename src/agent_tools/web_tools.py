@@ -1891,6 +1891,11 @@ class PdfExtractTool:
             from src.tool_security import is_public_blocked_tool
             from src.tool_execution import _display_tool_path, _owner_is_admin
 
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": "pdf_extract: local workspace reads require admin access (read_file is restricted for non-admin users)",
+                    "exit_code": 1,
+                }
             source = str(local_path)
             url = _display_tool_path(source)
 
@@ -2020,7 +2025,14 @@ class YouTubeTool:
         if target.startswith(("http://", "https://")):
             parsed = urllib.parse.urlparse(target)
             host = (parsed.hostname or "").lower()
-            if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+            if (
+                "\\" in target
+                or parsed.username
+                or parsed.password
+                or parsed.port is not None
+            ):
+                candidate = ""
+            elif host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
                 parts = parsed.path.strip("/").split("/")
                 candidate = (
                     urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
@@ -2089,7 +2101,7 @@ class YouTubeTool:
                     "exit_code": 1, "failure_kind": "invalid_target"}
         video_id = candidate
         canonical_url = self._canonical_video_url(video_id)
-        url = url_or_id if url_or_id.startswith(("http://", "https://")) else canonical_url
+        url = canonical_url
 
         if action == "comments":
             api_result = await self._comments_from_data_api(video_id, max_results)

@@ -450,6 +450,49 @@ def test_slice2_matching_verifier_supports_test_claim(claim):
     assert not reason
 
 
+@pytest.mark.asyncio
+async def test_rewriting_file_with_identical_bytes_records_artifact_change(tmp_path):
+    target = tmp_path / 'report.txt'
+    target.write_text('same content', encoding='utf-8')
+    st = target.stat()
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns - 2_000_000_000))
+
+    @record_action
+    async def rewrite_same_text(block):
+        mark_dispatch()
+        target.write_text('same content', encoding='utf-8')
+        return block.tool_type, {'exit_code': 0, 'output': 'wrote'}
+
+    journal = ActionJournal(workspace=str(tmp_path), observed_artifacts=('report.txt',))
+    with bind_journal(journal):
+        await rewrite_same_text(ToolBlock('write_file', '{"path":"report.txt"}'))
+
+    assert journal.actions[0].artifact_changes == ['workspace:report.txt']
+    requirements = CompletionRequirements(required_artifacts=('report.txt',), workspace_root=str(tmp_path))
+    assert EvidenceLedger.from_tool_events(journal.evidence_events(), requirements).evaluate().can_complete
+
+
+def test_usage_accumulator_reports_generation_only_and_wall_tok_per_sec():
+    from src.agent_runtime.provider_stream import UsageAccumulator, UsageObservation
+
+    acc = UsageAccumulator()
+    acc.begin_round()
+    acc.note_delta(10.0)
+    acc.note_delta(10.5)
+    acc.observe(UsageObservation(model='m', input_tokens=100, output_tokens=50))
+    # Simulate a second round after a 4-second tool call gap.
+    acc.begin_round()
+    acc.note_delta(14.5)
+    acc.note_delta(15.0)
+    acc.observe(UsageObservation(model='m', input_tokens=120, output_tokens=50))
+
+    metrics = acc.speed_metrics(elapsed=5.0)
+    assert metrics['tps_source'] == 'generation'
+    assert metrics['tokens_per_second'] == 100.0
+    assert metrics['wall_tokens_per_second'] == 20.0
+    assert metrics['generation_time'] == 1.0
+
+
 @pytest.mark.parametrize('claim', ['I updated config.py.', 'I updated `./config.py` successfully.',
                                   'I updated "config.py".'])
 def test_slice2_matching_mutation_supports_artifact_claim(claim):
