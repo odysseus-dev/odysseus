@@ -69,6 +69,20 @@ def safe_chmod(path, mode: int) -> bool:
         return False
 
 
+def lock_private_folder(path) -> None:
+    """Keep other accounts on this computer out of a folder that holds keys and mail.
+
+    Only the usual creation defaults are tightened, so a folder an operator
+    opened or closed on purpose keeps its mode.
+    """
+    try:
+        info = os.stat(path)
+    except OSError:
+        return
+    if not IS_WINDOWS and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) in (0o755, 0o775):
+        safe_chmod(path, 0o700)
+
+
 # ── Account home ────────────────────────────────────────────────────────────
 def service_home() -> Path:
     """Return the account home even when a task overrides ``HOME``.

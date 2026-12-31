@@ -13,7 +13,7 @@ from sqlalchemy.ext.declarative import declarative_base, declared_attr
 from sqlalchemy.orm import relationship, sessionmaker, backref, deferred
 
 from src.runtime_paths import get_app_root
-from core.platform_compat import safe_chmod, IS_WINDOWS
+from core.platform_compat import IS_WINDOWS, lock_private_folder, safe_chmod
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,10 @@ class TimestampMixin:
 
 # Ensure the writable data directory exists before SQLite connects.
 from src.constants import DATA_DIR, AUTH_FILE, MEMORY_FILE, USER_PREFS_FILE, SETTINGS_FILE
+from src.host_docker_access import running_in_container
 Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+if not running_in_container():
+    lock_private_folder(DATA_DIR)
 
 
 def _default_database_url() -> str:

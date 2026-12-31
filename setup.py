@@ -39,6 +39,7 @@ from src.constants import (
     RAG_DIR, MEMORY_VECTORS_DIR, AGENT_WORKSPACE_DIR, PASSWORD_MIN_LENGTH,
 )
 from core.auth import RESERVED_USERNAMES
+from core.platform_compat import safe_chmod
 
 DIRS = [
     DATA_DIR,
@@ -266,6 +267,7 @@ def create_env():
     if os.path.exists(example_path):
         import shutil
         shutil.copy2(example_path, env_path)
+        safe_chmod(env_path, 0o600)
         print("  [ok] .env created from .env.example")
         print("        ** Edit .env with your LLM host and API keys **")
     else:
