@@ -255,7 +255,7 @@ const PRECACHE = [
   '/static/js/settings/visionModel.js',
   '/static/js/settings/writingStyle.js',
   '/static/js/foregroundFallbackSettings.js',
-  '/static/js/admin.js?v=20261231release104',
+  '/static/js/admin.js?v=20261231release104c',
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20261231release104',
   '/static/js/slashCommands.js?v=20261231release104',
