@@ -111,6 +111,6 @@ def test_admin_blocklist_setting_is_admin_only_and_wired():
     assert "Admin only. Applies to every user's Browser." in index
     assert "initRemoteBlocklistSetting" in settings
     assert "browser_blocklist_url" in settings
-    assert "window._isAdmin" in settings
+    assert "await _access.restricted()" in settings
     assert "/api/auth/settings" in settings
     assert is_secret_key("browser_blocklist_url")

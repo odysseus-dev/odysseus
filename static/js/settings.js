@@ -459,15 +459,9 @@ async function initAdultBlockSetting() {
   var card = chk.closest('.admin-card');
   if (card) card.style.display = 'none';
 
-  var admin = !!window._isAdmin;
-  if (!admin) {
-    try {
-      var status = await fetch('/api/auth/status', { credentials: 'same-origin' });
-      var info = status.ok ? await status.json() : null;
-      window._isAdmin = admin = !!(info && info.is_admin);
-    } catch (_) {}
-  }
-  if (!admin) return;
+  // Also true for the operator of an install with login off. An unknown status
+  // counts as restricted, so the card stays hidden.
+  if (await _access.restricted()) return;
   if (card) card.style.display = '';
 
   if (chk.dataset.adultBound === '1') return;
@@ -753,16 +747,6 @@ function initRemoteBlocklistSetting() {
       : 'color-mix(in srgb, var(--fg) 55%, transparent)';
   }
 
-  async function requireAdmin() {
-    if (window._isAdmin) return true;
-    try {
-      var res = await fetch('/api/auth/status', { credentials: 'same-origin' });
-      var data = res.ok ? await res.json() : null;
-      window._isAdmin = !!(data && data.is_admin);
-    } catch (_) {}
-    return !!window._isAdmin;
-  }
-
   async function save(value) {
     saveBtn.disabled = true;
     setMsg('Saving…', false);
@@ -788,7 +772,7 @@ function initRemoteBlocklistSetting() {
   }
 
   (async function init() {
-    var admin = await requireAdmin();
+    var admin = !(await _access.restricted());
     card.style.display = admin ? '' : 'none';
     if (!admin) return;
     try {
