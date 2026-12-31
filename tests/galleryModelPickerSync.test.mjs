@@ -226,11 +226,16 @@ test('picker reconstruction owns listeners and clears invalid persisted identiti
   try {
     const context = await browser.newContext();
     let imageRequests = 0;
+    let imageModelsFailure = '';
     await context.route('http://picker-lifecycle.local/**', async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="ge-status-model"></div><div id="gallery-settings-container"></div><div id="editor-container"><select id="ge-ai-command-model"></select><select id="ge-ai-inpaint"></select></div>' });
       if (path.startsWith('/api/')) {
-        if (path.endsWith('/image-models')) imageRequests++;
+        if (path.endsWith('/image-models')) {
+          imageRequests++;
+          if (imageModelsFailure === 'dropped') return route.abort();
+          if (imageModelsFailure) return route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+        }
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ models: path.endsWith('/image-models') ? [{ id: 'qwen-image', endpoint_id: 'alice', kind: 'edit', provider: 'A' }] : [], items: [], albums: [] }) });
       }
       try { return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('..' + path, import.meta.url), 'utf8') }); }
@@ -280,6 +285,14 @@ test('picker reconstruction owns listeners and clears invalid persisted identiti
     assert.equal(await page.evaluate(() => window.oldSelect.value), await page.evaluate(() => window.oldValue), 'global events never update detached controls');
     await init(p2);
     assert.equal(await p2.evaluate(() => document.getElementById('gallery-image-model-current')?.title), 'alice::qwen-image');
+    for (const failure of ['dropped', 'http 500']) {
+      imageModelsFailure = failure;
+      await p2.goto('http://picker-lifecycle.local/');
+      await p2.evaluate(async () => (await import('/static/js/gallery.js')).openGallery());
+      await p2.waitForFunction(() => document.getElementById('gallery-image-model-current')?.textContent === 'qwen-image');
+      assert.equal(await p2.evaluate(() => localStorage.getItem('ge-ai-command-model')), 'alice::qwen-image', `${failure} keeps the saved model`);
+    }
+    imageModelsFailure = '';
     for (const invalid of ['deleted::qwen-image', 'disabled::qwen-image', 'https://private.invalid/v1::missing']) {
       await page.evaluate(value => localStorage.setItem('ge-ai-command-model', value), invalid);
       await init(page);

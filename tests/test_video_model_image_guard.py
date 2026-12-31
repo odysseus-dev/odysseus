@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from src.image_model_ids import (
     looks_like_image_generation_model,
     looks_like_video_generation_model,
@@ -15,6 +17,29 @@ def test_video_models_are_not_classified_as_image_models():
     assert not looks_like_video_generation_model("grok-imagine-image-2.0")
     assert not looks_like_image_generation_model("grok-imagine-video-1.5-lite")
     assert looks_like_image_generation_model("grok-imagine-image-2.0")
+
+
+@pytest.mark.parametrize("model", [
+    "hunyuan-a13b-instruct",
+    "tencent/hunyuan-a13b-instruct",
+    "hunyuan-large",
+    "hunyuan-turbos-latest",
+    "Hunyuan-7B-Instruct",
+    "hunyuan-mt-7b",
+    "hunyuan-vision",
+])
+def test_hunyuan_chat_models_stay_chat_models(model):
+    assert not looks_like_image_generation_model(model)
+
+
+@pytest.mark.parametrize("model", [
+    "hunyuan-image-3.0",
+    "tencent/HunyuanImage-2.1",
+    "Tencent-Hunyuan/HunyuanDiT-v1.2",
+    "hunyuan-dit",
+])
+def test_hunyuan_image_models_stay_image_models(model):
+    assert looks_like_image_generation_model(model)
 
 
 def test_edit_model_falls_back_when_a_video_model_is_supplied():

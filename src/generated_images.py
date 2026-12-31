@@ -1,7 +1,10 @@
+import asyncio
+import glob
 import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -14,7 +17,13 @@ from src.path_confinement import confine
 GENERATED_IMAGE_DIR = Path(GENERATED_IMAGES_DIR)
 THUMBNAIL_MIN_WIDTH = 64
 THUMBNAIL_MAX_WIDTH = 1600
-_THUMBNAIL_SLOTS = threading.BoundedSemaphore(2)
+_THUMBNAIL_WORKERS = 2
+_THUMBNAIL_SLOTS = threading.BoundedSemaphore(_THUMBNAIL_WORKERS)
+# A dedicated pool: a page of tiles queues here instead of filling the default
+# executor with threads that only wait for a slot.
+_THUMBNAIL_POOL = ThreadPoolExecutor(
+    max_workers=_THUMBNAIL_WORKERS, thread_name_prefix="thumbnail"
+)
 GENERATED_IMAGE_RE = re.compile(
     r"^[a-f0-9]{8,64}\.(png|jpg|jpeg|webp|gif|mp4|mov|webm|mkv|m4v)$"
 )
@@ -83,7 +92,7 @@ def invalidate_generated_image_thumbnails(source: Path) -> int:
     if not thumb_dir.is_dir():
         return 0
     removed = 0
-    for candidate in thumb_dir.glob(f"{source.stem}_*.webp"):
+    for candidate in thumb_dir.glob(f"{glob.escape(source.stem)}_*.webp"):
         try:
             candidate.unlink()
             removed += 1
@@ -128,6 +137,9 @@ def build_generated_image_thumbnail(source: Path, width: int = 600) -> Path:
     with _THUMBNAIL_SLOTS:
         if _thumbnail_is_fresh(target, source):
             return target
+        # Stamp the preview with the mtime of the bytes it was built from, so a
+        # source replaced during the build makes this preview stale.
+        source_mtime_ns = source.stat().st_mtime_ns
         with Image.open(source) as image:
             if image.format == "JPEG":
                 image.draft("RGB", (width, width))
@@ -140,6 +152,7 @@ def build_generated_image_thumbnail(source: Path, width: int = 600) -> Path:
             tmp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
             try:
                 image.save(tmp, "WEBP", quality=78, method=4)
+                os.utime(tmp, ns=(source_mtime_ns, source_mtime_ns))
                 os.replace(tmp, target)
             finally:
                 if tmp.exists():
@@ -147,5 +160,15 @@ def build_generated_image_thumbnail(source: Path, width: int = 600) -> Path:
                         tmp.unlink()
                     except OSError:
                         pass
+        if not source.exists():
+            # Deleted during the build: leave no preview behind.
+            target.unlink(missing_ok=True)
+            raise FileNotFoundError(source.name)
     return target
 
+
+async def build_generated_image_thumbnail_async(source: Path, width: int = 600) -> Path:
+    """Build or reuse a preview without blocking the event loop."""
+    return await asyncio.get_running_loop().run_in_executor(
+        _THUMBNAIL_POOL, build_generated_image_thumbnail, source, width
+    )

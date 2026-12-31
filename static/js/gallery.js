@@ -2657,8 +2657,13 @@ export function openGallery() {
       try {
         const r = await fetch(`${API_BASE}/api/editor/image-models`, { credentials: 'same-origin' });
         const data = r.ok ? await r.json() : null;
-        _galleryImageModels = (data && Array.isArray(data.models)) ? data.models : [];
-      } catch (_) { _galleryImageModels = []; }
+        if (!Array.isArray(data?.models)) throw new Error('No image model list');
+        _galleryImageModels = data.models;
+      } catch (_) {
+        // Without a list the saved choice cannot be checked, so keep it.
+        _renderImageModel();
+        return;
+      }
       const rawSaved = localStorage.getItem(_GE_MODEL_KEY) || '';
       let saved = rawSaved;
       const toOpaqueKey = (m) => {

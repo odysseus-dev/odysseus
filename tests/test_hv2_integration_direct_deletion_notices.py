@@ -28,6 +28,34 @@ def deletions(tmp_path):
         yield manager, database, events
 
 
+def test_deleting_all_chats_with_images_removes_previews(deletions, monkeypatch, tmp_path):
+    from core import middleware
+    from routes import session_routes
+    from src import session_image_cleanup
+
+    manager, database, _ = deletions
+    monkeypatch.setattr(middleware, "require_admin", lambda _: None)
+    monkeypatch.setattr(session_routes, "SessionLocal", database.SessionLocal)
+    monkeypatch.setattr(session_routes, "GalleryImage", database.GalleryImage)
+    monkeypatch.setattr(session_routes, "router", APIRouter(prefix="/api"))
+    images = tmp_path / "images"
+    preview = images / ".thumbs" / "aaaaaaaaaaaa_600.webp"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"preview")
+    original = images / "aaaaaaaaaaaa.png"
+    original.write_bytes(b"image")
+    monkeypatch.setattr(session_image_cleanup, "GENERATED_IMAGES_DIR", str(images))
+    with database.SessionLocal() as db:
+        db.add(database.GalleryImage(id="image", filename=original.name, owner="alice", session_id="alice", is_active=True))
+        db.commit()
+
+    router = session_routes.setup_session_routes(manager, {})
+    handler = next(route.endpoint for route in router.routes if route.path.endswith("/sessions/all"))
+    assert handler(request=Request({"type": "http"}), delete_images=True)["images_deleted"] == 1
+    assert not original.exists()
+    assert not preview.exists()
+
+
 @pytest.mark.parametrize("endpoint", ["sessions-all", "admin-wipe"])
 @pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
 def test_bulk_delete_notifies_the_exact_stored_owners_after_commit(deletions, monkeypatch, endpoint, commit):
