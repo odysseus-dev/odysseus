@@ -86,6 +86,9 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
 
     "$PYTHON_BIN" -I /usr/local/bin/repair-ownership.py --uid "$PUID" --gid "$PGID"
+
+    # agent-browser keeps its sockets in its HOME, and /app itself belongs to root.
+    install -d -m 700 -o "$PUID" -g "$PGID" /app/.agent-browser
 fi
 
 # Cookbook installs vllm/etc. via `pip install --user`, which pulls

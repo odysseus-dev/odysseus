@@ -174,6 +174,18 @@ $env:APP_BIND = $BindHost
 & $venvPy setup.py
 if ($LASTEXITCODE -ne 0) { Fail "setup.py failed." }
 
+# Opening web pages needs its own small program and a Chrome (about 200 MB, first run only).
+Write-Step "Checking the web browser tool"
+$ErrorActionPreference = "Continue"
+$browserBin = & $venvPy scripts\install_agent_browser.py (Join-Path $PSScriptRoot "venv\agent-browser")
+$browserExit = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($browserExit -eq 0 -and $browserBin) {
+    $env:AGENT_BROWSER_BIN = $browserBin | Select-Object -Last 1
+} else {
+    Write-Host "Odysseus works without it, but cannot open web pages. Run this script again to retry." -ForegroundColor Yellow
+}
+
 # 5. Friendly note about Git Bash (full Cookbook / agent-shell parity)
 if (-not (Find-GitBash)) {
     Write-Host ""

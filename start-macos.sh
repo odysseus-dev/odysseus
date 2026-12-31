@@ -180,6 +180,14 @@ fi
 echo "▶ Preparing Odysseus…"
 APP_BIND="$HOST" ODYSSEUS_SKIP_RUN_HINT=1 ./venv/bin/python setup.py
 
+# Opening web pages needs its own small program and a Chrome (about 200 MB, first run only).
+echo "▶ Checking the web browser tool…"
+if BROWSER_BIN="$("$VENV_PY" scripts/install_agent_browser.py venv/agent-browser)"; then
+    export AGENT_BROWSER_BIN="$PWD/$BROWSER_BIN"
+else
+    echo "  Odysseus works without it, but cannot open web pages. Run ./start-macos.sh again to retry."
+fi
+
 # Local provider bootstrap.
 #     On Apple Silicon macOS, Apfel is treated as a sibling local model server
 #     to Ollama: if Homebrew has it installed, we start its OpenAI-compatible

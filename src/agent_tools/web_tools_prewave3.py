@@ -15,7 +15,6 @@ import tempfile
 import time
 import html
 import hashlib
-import pwd
 import urllib.parse
 import urllib.request
 import uuid
@@ -30,13 +29,21 @@ PDF_EXTRACT_MAX_BYTES = 80_000_000
 _ACTIVE_BROWSER_SESSIONS: set[str] = set()
 
 
+# Windows has no SIGKILL; there every kill is a TerminateProcess.
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _user_runtime_dir() -> Path:
+    configured = os.getenv("XDG_RUNTIME_DIR")
+    if configured:
+        return Path(configured)
+    return Path(f"/run/user/{os.getuid()}") if hasattr(os, "getuid") else Path(tempfile.gettempdir())
+
+
 def _service_home() -> Path:
     """Return the account home even when a task overrides ``HOME``."""
 
-    try:
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except (KeyError, OSError):
-        return Path.home()
+    return platform_compat.service_home()
 
 
 def _host_npm_roots() -> list[Path]:
@@ -2482,7 +2489,7 @@ class PrivateBrowserTool:
             verdict = process_lifecycle.group_ownership_verdict(
                 identity.pid, identity.pid, identity.start_token)
             if verdict == process_lifecycle.OWNED:
-                process_lifecycle.signal_group(identity.pid, identity.pid, signal.SIGKILL)
+                process_lifecycle.signal_group(identity.pid, identity.pid, _SIGKILL)
         with contextlib.suppress(Exception):
             proc.kill()
 
@@ -2526,7 +2533,7 @@ class PrivateBrowserTool:
         if owned:
             process_lifecycle.terminate_identities(
                 sorted(owned, key=lambda identity: identity.pid, reverse=True),
-                steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                steps=((_SIGKILL, 1.0),), poll_s=0.02,
             )
 
     @staticmethod
@@ -2550,7 +2557,7 @@ class PrivateBrowserTool:
                 root, key, pid_alive=lambda pid: _process_is_alive(pid)
             ).as_dict()
             pid_files.append(root / f"{key}.pid")
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         pid_files = [
             path
             for path in _browser_pid_file_candidates(runtime_dir, namespace, session_id)
@@ -2577,7 +2584,7 @@ class PrivateBrowserTool:
                 continue
             if "agent-browser" in command_line:
                 sweep = process_lifecycle.terminate_identities(
-                    [seen.identity], steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                    [seen.identity], steps=((_SIGKILL, 1.0),), poll_s=0.02,
                 )
                 if not sweep.survivors and not sweep.unverified:
                     with contextlib.suppress(FileNotFoundError, PermissionError, OSError):
@@ -2602,7 +2609,7 @@ class PrivateBrowserTool:
             root, key, pid_alive=lambda pid: _process_is_alive(pid)
         ):
             return True
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         for pid_file in _browser_pid_file_candidates(runtime_dir, namespace, session_id):
             if pid_file == root / f"{key}.pid":
                 continue
@@ -2915,7 +2922,7 @@ class PrivateBrowserTool:
                 "exit_code": 1,
             }
 
-        binary = shutil.which("agent-browser")
+        binary = os.getenv("AGENT_BROWSER_BIN") or shutil.which("agent-browser")
         if not binary:
             binary = self._local_agent_browser_binary()
         cmd_prefix = [binary] if binary else ["npx", "-y", "agent-browser"]
@@ -3930,7 +3937,7 @@ async def shutdown_private_browser_sessions() -> None:
     browser. Forced cleanup of the session's own browser tree always follows.
     """
 
-    binary = shutil.which("agent-browser") or PrivateBrowserTool._local_agent_browser_binary()
+    binary = os.getenv("AGENT_BROWSER_BIN") or shutil.which("agent-browser") or PrivateBrowserTool._local_agent_browser_binary()
     command_prefix = [binary] if binary else (
         ["npx", "-y", "agent-browser"] if shutil.which("npx") else []
     )
