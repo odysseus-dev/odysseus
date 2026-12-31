@@ -2584,7 +2584,8 @@ body.bg-pattern-ascii-fireflies {
     .execution-policy :focus-visible { outline: 2px solid var(--accent, var(--red)); outline-offset: 2px; }
     #execution-policy-select { flex: none; }
     #execution-policy-status { white-space: pre-line; }
-    .chat-context-popup:has(#execution-policy-form:not([hidden])) {
+    /* Keep the settings button reachable on short screens, even with an active grant. */
+    .chat-context-popup:has(#execution-policy:not([hidden])) {
       max-height: calc(100dvh - 60px);
       box-sizing: border-box;
       overflow-y: auto;
@@ -3420,8 +3421,12 @@ body.bg-pattern-ascii-fireflies {
       font-weight: inherit;
       line-height: 1;
     }
-    .chat-context-dot {
-      display: none;
+    #chat-context-meter {
+      display: contents;
+    }
+    #chat-context-policy {
+      color: var(--fg);
+      font-weight: 600;
     }
     .chat-context-popup {
       position: fixed;

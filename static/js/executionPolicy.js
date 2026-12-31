@@ -16,6 +16,7 @@ let revision = 0;
 let draft = null;
 let workspaceEligible = false;
 let receivedAt = 0;
+let expiryTimer;
 let busy = false;
 let loadedSession = '';
 
@@ -37,10 +38,7 @@ async function call(method, path, body) {
   return data;
 }
 
-function remaining(grant) {
-  if (!grant) return '';
-  const ms = (grant.expires_at - current.server_time) * 1000 - (performance.now() - receivedAt);
-  if (ms <= 0) return 'expired';
+function remaining(ms) {
   const m = Math.ceil(ms / 60000);
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m}m left`;
 }
@@ -50,17 +48,30 @@ function render() {
   const status = el('execution-policy-status');
   const actions = el('execution-policy-actions');
   const ready = !!loadedSession && sessionId() === loadedSession;
-  const label = ready || !sessionId() ? LABELS[current.mode] : 'Policy';
+  const autonomous = current.mode === 'auto' || current.mode === 'yolo';
+  const ms = ready && autonomous && current.grant?.status === 'active'
+    ? (current.grant.expires_at - current.server_time) * 1000 - (performance.now() - receivedAt)
+    : 0;
+  const grant = ms > 0 ? current.grant : null;
+  // An expired grant returns to Ask, even between polls or while editing a draft.
+  clearTimeout(expiryTimer);
+  if (grant) expiryTimer = setTimeout(render, Math.ceil(ms));
+  const mode = autonomous && !grant ? 'ask' : current.mode;
+  const label = grant ? LABELS[mode] : '';
+  const indicator = el('chat-context-policy');
+  if (indicator && indicator.textContent !== label) {
+    indicator.hidden = !grant;
+    indicator.textContent = label;
+  }
   select.disabled = !ready || busy;
-  select.value = draft?.mode || current.mode;
-  const grant = ready && current.grant?.status === 'active' ? current.grant : null;
-  el('execution-policy').dataset.mode = current.mode;
+  select.value = draft?.mode || mode;
+  el('execution-policy').dataset.mode = mode;
   status.hidden = !!draft;
   actions.hidden = !grant || !!draft;
   for (const button of actions.querySelectorAll('button')) button.disabled = busy;
   if (grant) {
     status.textContent = [
-      `${label} · ${grant.permissions.join(', ')} · ${remaining(grant)}`,
+      `${label} · ${grant.permissions.join(', ')} · ${remaining(ms)}`,
       grant.workspace || 'No workspace', grant.project_id && `Project ${grant.project_id}`,
       grant.objective,
     ].filter(Boolean).join('\n');
