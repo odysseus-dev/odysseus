@@ -71,7 +71,7 @@ _ONE_VALUE = (
     re.compile(r"^(?:(?:the )?user['’]s|my) (?P<key>(?:(?:full|first|last|e-?mail|phone|home|work|postal) )?"
                r"(?:name|e-?mail|phone(?: number)?|address|birthday|date of birth|age|employer|job(?: title)?|"
                r"city|country|time ?zone)|(?:favou?rite|preferred|current|main|primary) [\w -]{2,40}?) (?:is|are) (?P<val>.+)", re.I),
-    re.compile(r"^(?:(?:the )?user['’]s|my) (?P<key>home) is (?:in|at) (?P<val>.+)", re.I),
+    re.compile(r"^(?:(?:the )?user['’]s|my) (?P<key>home) is in (?P<val>.+)", re.I),
     re.compile(r"^(?:(?:the )?user|i) (?:currently |now )?(?P<key>lives?|resides?|(?:is|am) based) (?:in|at) (?P<val>.+)", re.I),
     re.compile(r"^(?:(?:the )?user|i) (?P<key>is|am) (?P<val>\d{1,3} years old.*)", re.I),
 )

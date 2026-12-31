@@ -131,12 +131,25 @@ function makeDom() {
       if (sel === '.note-form-conflict') return form.children.find(c => c.className === 'note-form-conflict') || null;
       return null;
     };
-    form.querySelectorAll = () => [];
+    form.querySelectorAll = (sel) => {
+      if (sel === '.note-todo-row') {
+        const wrap = bodyEl.children.find(c => c.className === 'note-todo-rows');
+        return wrap ? wrap.children.filter(c => c.className === 'note-todo-row') : [];
+      }
+      return [];
+    };
     bodyEl.querySelector = (sel) => {
       if (sel === '.note-form-content') return bodyEl.children.find(c => c.className === 'note-form-content') || null;
+      if (sel === '.note-todo-rows') return bodyEl.children.find(c => c.className === 'note-todo-rows') || null;
       return null;
     };
-    bodyEl.querySelectorAll = () => [];
+    bodyEl.querySelectorAll = (sel) => {
+      if (sel === '.note-todo-row') {
+        const wrap = bodyEl.children.find(c => c.className === 'note-todo-rows');
+        return wrap ? wrap.children.filter(c => c.className === 'note-todo-row') : [];
+      }
+      return [];
+    };
   };
 
   const paneBody = makeEl('div');
@@ -159,7 +172,13 @@ function makeDom() {
         set: (v) => {
           _innerHTML = v;
           if (el.className === 'note-form note-form-new') makeFormParts(el);
-          if (el.className === 'note-todo-row') { const parts={'.note-todo-input':makeEl('input'),'.note-todo-check':makeEl('button'),'.note-todo-remove':makeEl('button')}; el.querySelector=k=>parts[k]||null; }
+          if (el.className === 'note-todo-row') {
+            const check = makeEl('button');
+            const m = /aria-pressed="(true|false)"/.exec(v);
+            if (m) check.setAttribute('aria-pressed', m[1]);
+            const parts={'.note-todo-input':makeEl('input'),'.note-todo-check':check,'.note-todo-remove':makeEl('button')};
+            el.querySelector=k=>parts[k]||null;
+          }
           if (el.className === 'note-form-conflict') {
             const reloadBtn = makeEl('button');
             const keepBtn = makeEl('button');
@@ -245,4 +264,26 @@ test('E renaming a nested checklist keeps its levels', async()=>{
   const {S,qa}=setup(n); const f=qa._openInlineForm('note','',{...S.note});
   f.querySelector('.note-form-title').value='Trip'; f.dispatch('input'); f.querySelector('.note-form-save').click(); await wait();
   console.log('E PUT',JSON.stringify(S.patches[0])); assert.equal(S.note.content,n.content);
+});
+test('F renaming a checklist note preserves surrounding headings and prose', async()=>{
+  const md='## Trip\n\n- [ ] Pack\n  - [ ] Charger\n\nCall the hotel first';
+  const n={...base,note_type:'checklist',content:md,items:[{index:0,text:'Pack',done:false,indent:0},{index:1,text:'Charger',done:false,indent:1}]};
+  const {S,qa}=setup(n); const f=qa._openInlineForm('note','',{...S.note});
+  f.querySelector('.note-form-title').value='T2'; f.dispatch('input'); f.querySelector('.note-form-save').click(); await wait();
+  assert.equal(S.note.title,'T2');
+  assert.equal(S.note.content,md);
+});
+test('G ticking or removing a todo item is backed up across Escape', async()=>{
+  const n={...base,note_type:'checklist',content:'- [ ] Pack\n- [ ] Passport',items:[{index:0,text:'Pack',done:false,indent:0},{index:1,text:'Passport',done:false,indent:0}]};
+  const {S,qa}=setup(n); const f=qa._openInlineForm('note','',{...S.note});
+  const rows1=f.querySelectorAll('.note-todo-row');
+  assert.equal(rows1.length,2);
+  rows1[0].querySelector('.note-todo-check').click();
+  f.querySelectorAll('.note-todo-row')[1].querySelector('.note-todo-remove').click();
+  f.dispatch('keydown',{key:'Escape'});
+  const g=qa._openInlineForm('note','',{...S.note});
+  const rows2=g.querySelectorAll('.note-todo-row');
+  assert.equal(rows2.length,1);
+  assert.equal(rows2[0].querySelector('.note-todo-input').value,'Pack');
+  assert.equal(rows2[0].querySelector('.note-todo-check').getAttribute('aria-pressed'),'true');
 });

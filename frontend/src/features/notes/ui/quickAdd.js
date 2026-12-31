@@ -1,5 +1,5 @@
 /** Quick-add bar and the inline (full-screen on mobile) note editor. */
-import { itemsToMarkdown, parseTaskLines } from '../domain/markdownTasks.js';
+import { applyItemsToContent, itemsToMarkdown, parseTaskLines } from '../domain/markdownTasks.js';
 
 export function createQuickAdd({
   openPanel,
@@ -37,6 +37,7 @@ export function createQuickAdd({
     const isReadOnly = !!(note && canEditNote && !canEditNote(note));
     let noteText = '';
     let todoRows = [];
+    let baseTodoContent = '';
     const loadTodoRowsFromNote = (srcNote) => {
       const items = Array.isArray(srcNote?.items) ? srcNote.items : [];
       if (items.length) {
@@ -54,6 +55,7 @@ export function createQuickAdd({
     if (note) {
       if (currentType === 'todo') {
         todoRows = loadTodoRowsFromNote(note);
+        baseTodoContent = String(note.content || '');
       } else if (currentType === 'note') {
         noteText = String(note.content || '');
       }
@@ -222,7 +224,8 @@ export function createQuickAdd({
         const items = todoRows
           .map(r => ({ id: r.id || _uid(), text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 }))
           .filter(r => r.text);
-        return { title: titleEl.value.trim(), content: itemsToMarkdown(items) };
+        const content = baseTodoContent ? applyItemsToContent(baseTodoContent, items) : itemsToMarkdown(items);
+        return { title: titleEl.value.trim(), content };
       }
       if (currentType === 'draw') {
         return { title: titleEl.value.trim(), content: '' };
@@ -232,7 +235,7 @@ export function createQuickAdd({
     };
 
     const initialSessionContent = currentType === 'todo'
-      ? itemsToMarkdown(todoRows.map(r => ({ text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 })).filter(r => r.text))
+      ? (baseTodoContent || itemsToMarkdown(todoRows.map(r => ({ text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 })).filter(r => r.text)))
       : (currentType === 'draw' ? '' : noteText);
 
     let lastSessionError = null;
@@ -251,8 +254,10 @@ export function createQuickAdd({
       form.dataset.noteType = currentType;
       if (currentType === 'todo') {
         todoRows = loadTodoRowsFromNote(serverNote);
+        baseTodoContent = String(serverNote.content || '');
       } else {
         noteText = String(serverNote.content || '');
+        baseTodoContent = '';
       }
       renderBody();
       onNoteReloaded?.(serverNote);
@@ -343,6 +348,7 @@ export function createQuickAdd({
       if (candidate && typeof candidate.content === 'string') {
         if (typeof candidate.title === 'string') titleEl.value = candidate.title;
         if (currentType === 'todo') {
+          baseTodoContent = candidate.content;
           const parsed = parseTaskLines(candidate.content);
           todoRows = parsed.length
             ? parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done, indent: Number(item.indent) || 0 }))
@@ -353,7 +359,32 @@ export function createQuickAdd({
         session.restoreDraft();
         session.markDirty();
       } else if (stored && stored.stale) {
-        session.discardDraft();
+        // Keep the newer server copy in the editor, but offer the stale local
+        // draft to copy from instead of silently dropping it.
+        const staleText = [stored.title, stored.content].filter(Boolean).join('\n\n') || String(stored.content || '');
+        if (staleText) {
+          const notice = document.createElement('div');
+          notice.className = 'note-form-draft-notice';
+          notice.setAttribute('role', 'status');
+          notice.innerHTML = `
+            <span>Unsaved draft from an earlier version is on this device.</span>
+            <button type="button" class="note-form-draft-copy note-form-text-btn">Copy draft</button>
+            <button type="button" class="note-form-draft-discard note-form-text-btn">Discard</button>
+          `;
+          notice.querySelector?.('.note-form-draft-copy')?.addEventListener('click', async () => {
+            try {
+              if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(staleText);
+              uiModule?.showToast?.('Draft copied');
+            } catch (_) {
+              uiModule?.showError?.('Could not copy draft');
+            }
+          });
+          notice.querySelector?.('.note-form-draft-discard')?.addEventListener('click', () => {
+            session.discardDraft({ includeForeign: true });
+            notice.remove();
+          });
+          form.insertBefore(notice, bodyEl);
+        }
       }
     }
 
@@ -598,13 +629,15 @@ export function createQuickAdd({
           item.done = !item.done;
           row.querySelector('.note-todo-check').setAttribute('aria-pressed', String(item.done));
           row.classList.toggle('done', item.done);
+          scheduleDraftSave();
         });
         row.querySelector('.note-todo-input').addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
             captureTodoRows();
-            todoRows.splice(index + 1, 0, { id: _uid(), text: '', done: false });
+            todoRows.splice(index + 1, 0, { id: _uid(), text: '', done: false, indent: Number(item.indent) || 0 });
             renderBody();
+            scheduleDraftSave();
             const inputs = bodyEl.querySelectorAll('.note-todo-input');
             inputs[Math.min(index + 1, inputs.length - 1)]?.focus();
           }
@@ -613,6 +646,7 @@ export function createQuickAdd({
           captureTodoRows();
           todoRows.splice(index, 1);
           renderBody();
+          scheduleDraftSave();
         });
         row.classList.toggle('done', item.done);
         wrap.appendChild(row);
@@ -623,8 +657,9 @@ export function createQuickAdd({
       add.textContent = '+ Add item';
       add.addEventListener('click', () => {
         captureTodoRows();
-        todoRows.push({ id: _uid(), text: '', done: false });
+        todoRows.push({ id: _uid(), text: '', done: false, indent: 0 });
         renderBody();
+        scheduleDraftSave();
         bodyEl.querySelectorAll('.note-todo-input')[todoRows.length - 1]?.focus();
       });
       wrap.appendChild(add);
@@ -667,13 +702,16 @@ export function createQuickAdd({
     const setType = (type) => {
       const next = typeOf(type);
       if (next === currentType) return;
-      if (currentType === 'todo') { captureTodoRows(); noteText = todoRows.map(r => r.text).join('\n'); }
-      else captureText();
+      if (currentType === 'todo') {
+        captureTodoRows();
+        const items = todoRows.map(r => ({ text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 })).filter(r => r.text);
+        noteText = baseTodoContent ? applyItemsToContent(baseTodoContent, items) : itemsToMarkdown(items);
+      } else captureText();
       if (next === 'todo' && !todoRows.length) {
-        todoRows = noteText.split('\n').map(t => ({ id: _uid(), text: t, done: false }));
-        if (!todoRows.length) todoRows = [{ id: _uid(), text: '', done: false }];
+        todoRows = noteText.split('\n').map(t => ({ id: _uid(), text: t, done: false, indent: 0 }));
+        if (!todoRows.length) todoRows = [{ id: _uid(), text: '', done: false, indent: 0 }];
       }
-      if (next === 'note' && currentType === 'todo') noteText = todoRows.map(r => r.text).join('\n');
+      if (next === 'note' && currentType === 'todo') baseTodoContent = '';
       currentType = next;
       form.dataset.noteType = currentType;
       seg.classList.toggle('is-todo', currentType === 'todo');
@@ -775,7 +813,8 @@ export function createQuickAdd({
           const drawing = getDrawing?.();
           const upload = await drawing?._uploadCanvasAsPng(bodyEl.querySelector('.note-form-canvas'));
           if (!upload?.url) throw new Error('Failed to save drawing');
-          const payload = { title, note_type: 'draw', content: '', image_url: upload.url };
+          const existingContent = currentNote ? String(currentNote.content || '') : '';
+          const payload = { title, note_type: 'draw', content: existingContent, image_url: upload.url };
           if (upload.galleryId) payload.gallery_id = upload.galleryId;
           payload.color = color || null;
           if (pinned) payload.pinned = true;
