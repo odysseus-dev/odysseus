@@ -16,8 +16,6 @@ let revision = 0;
 let draft = null;
 let workspaceEligible = false;
 let receivedAt = 0;
-const panel = () => el('execution-policy-panel');
-const toggle = () => el('execution-policy-toggle');
 let busy = false;
 let loadedSession = '';
 
@@ -47,34 +45,12 @@ function remaining(grant) {
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m}m left`;
 }
 
-// The top layer escapes composer clipping. Keep the panel inside the visible
-// viewport when the on-screen keyboard or zoom changes its size.
-function positionPanel() {
-  const box = panel();
-  if (!box.matches(':popover-open')) return;
-  const anchor = toggle().getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const left = viewport?.offsetLeft || 0;
-  const top = viewport?.offsetTop || 0;
-  const width = viewport?.width || innerWidth;
-  const height = viewport?.height || innerHeight;
-  const above = anchor.top - top - 18;
-  const below = top + height - anchor.bottom - 18;
-  box.style.maxWidth = `${width - 24}px`;
-  box.style.maxHeight = `${Math.max(above, below)}px`;
-  box.style.left = `${Math.max(left + 12, Math.min(anchor.right, left + width - 12) - box.offsetWidth)}px`;
-  box.style.top = `${above >= below ? anchor.top - 6 - box.offsetHeight : anchor.bottom + 6}px`;
-}
-
 function render() {
   const select = el('execution-policy-select');
   const status = el('execution-policy-status');
   const actions = el('execution-policy-actions');
   const ready = !!loadedSession && sessionId() === loadedSession;
   const label = ready || !sessionId() ? LABELS[current.mode] : 'Policy';
-  toggle().disabled = !ready;
-  toggle().setAttribute('aria-label', `Execution policy, ${label}`);
-  el('execution-policy-label').textContent = label;
   select.disabled = !ready || busy;
   select.value = draft?.mode || current.mode;
   const grant = ready && current.grant?.status === 'active' ? current.grant : null;
@@ -93,15 +69,18 @@ function render() {
       : !ready ? (busy ? 'Loading policy' : 'Policy unavailable')
       : current.mode === 'plan' ? 'Investigate and propose only' : 'Approve gated actions';
   }
-  toggle().title = status.textContent;
   window.__odysseusSetPlanMode?.(current.mode === 'plan');
-  positionPanel();
 }
 
 function resetForm() {
   draft = null;
   el('execution-policy-form').hidden = true;
   el('execution-policy-objective').value = '';
+}
+
+function closeForm() {
+  resetForm();
+  render();
 }
 
 async function update(method, path, body) {
@@ -116,14 +95,10 @@ async function update(method, path, body) {
     loadedSession = sid;
     current = policy;
     receivedAt = performance.now();
-    if (method !== 'GET') {
-      panel().hidePopover();
-      toggle().focus({ preventScroll: true });
-    }
   } catch (error) {
     if (request !== revision || sid !== sessionId()) return;
     loadedSession = '';
-    panel().hidePopover();
+    resetForm();
     if (method !== 'GET') {
       uiModule.showToast(`Could not update execution policy: ${error.message}`);
       return update('GET');
@@ -140,7 +115,6 @@ function refresh() {
   revision++;
   loadedSession = '';
   resetForm();
-  panel().hidePopover();
   current = { mode: 'ask', grant: null };
   busy = false;
   if (sessionId()) return update('GET');
@@ -177,11 +151,10 @@ function confirmGrant() {
   if (session !== sessionId() || session !== loadedSession) return refresh();
   if (workspace !== (getWorkspace() || null)) {
     uiModule.showToast('Workspace changed. Open the grant again to confirm its scope.');
-    panel().hidePopover();
-    return;
+    return closeForm();
   }
   const permissions = mode === 'yolo'
-    ? Array.from(panel().querySelectorAll('input[name="ep-perm"]:checked'), input => input.value)
+    ? Array.from(el('execution-policy-form').querySelectorAll('input[name="ep-perm"]:checked'), input => input.value)
     : ['workspace'];
   if (!permissions.length) return uiModule.showToast('Choose at least one permission.');
   const objective = el('execution-policy-objective').value.trim();
@@ -199,23 +172,11 @@ export async function initExecutionPolicy() {
   if (auth?.auth_enabled !== true || auth.authenticated !== true) return;
   workspaceEligible = auth.is_admin === true && auth.privileges?.can_use_bash !== false;
   bar.hidden = false;
-  panel().addEventListener('toggle', () => {
-    const open = panel().matches(':popover-open');
-    toggle().setAttribute('aria-expanded', String(open));
-    if (open) {
-      positionPanel();
-      select.focus();
-    } else {
-      resetForm();
-      render();
-    }
-  });
-  window.addEventListener('resize', positionPanel);
-  window.visualViewport?.addEventListener('resize', positionPanel);
-  window.visualViewport?.addEventListener('scroll', positionPanel);
+  // Closing the chat settings drops a grant that was not confirmed.
+  window.addEventListener('odysseus:chat-settings-closed', closeForm);
   select.addEventListener('change', () => choose(select.value));
   el('execution-policy-change').addEventListener('click', () => choose(current.mode));
-  el('execution-policy-cancel').addEventListener('click', () => panel().hidePopover());
+  el('execution-policy-cancel').addEventListener('click', closeForm);
   el('execution-policy-confirm').addEventListener('click', confirmGrant);
   el('execution-policy-objective').addEventListener('keydown', event => {
     if (event.key === 'Enter') event.preventDefault();

@@ -212,7 +212,7 @@ test('policy requires a session and a fresh scoped grant on every opening', asyn
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
     const bar = html.slice(html.indexOf('<div id="execution-policy"'), html.indexOf('<!-- Model picker (inside chatbox'));
-    await page.setContent(`<style>${css}</style><div class="chat-input-top">${bar}<div class="model-picker-wrap">Model picker</div></div>`);
+    await page.setContent(`<style>${css}</style><div class="chat-context-popup">${bar}</div>`);
     await page.evaluate(async code => {
       window.chat = '';
       window.calls = [];
@@ -237,13 +237,16 @@ test('policy requires a session and a fresh scoped grant on every opening', asyn
       window.chat = sid;
       window.dispatchEvent(new Event('odysseus:session-changed'));
     }, id);
-    const toggle = page.locator('#execution-policy-toggle');
-    assert.ok(await toggle.isDisabled());
+    const close = () => page.evaluate(() => window.dispatchEvent(new Event('odysseus:chat-settings-closed')));
+    const ready = mode => page.waitForFunction(value => {
+      const box = document.getElementById('execution-policy-select');
+      return !box.disabled && box.value === value;
+    }, mode);
+    assert.ok(await select.isDisabled());
     await change('one');
-    await toggle.press('Enter');
-    await page.waitForFunction(() => document.activeElement.id === 'execution-policy-select');
+    await ready('ask');
     await select.selectOption('yolo');
-    const dimensions = await page.locator('#execution-policy-panel').evaluate(bar => ({
+    const dimensions = await page.locator('.chat-context-popup').evaluate(bar => ({
       fits: bar.scrollWidth <= bar.clientWidth && bar.getBoundingClientRect().right <= innerWidth,
       checked: [...bar.querySelectorAll('[name="ep-perm"]:checked')].map(e => e.value),
       lines: new Set([...bar.querySelectorAll('[name="ep-perm"]')].map(el => el.offsetTop)).size,
@@ -254,14 +257,14 @@ test('policy requires a session and a fresh scoped grant on every opening', asyn
     await page.check('[name="ep-perm"][value="external"]');
     await change('two');
     await page.waitForSelector('#execution-policy-form', { state: 'hidden' });
-    await toggle.click();
+    await ready('ask');
     await select.selectOption('yolo');
     assert.equal(await page.inputValue('#execution-policy-objective'), '');
     assert.equal(await page.inputValue('#execution-policy-lifetime'), '60');
     assert.ok(!await page.isChecked('[name="ep-perm"][value="external"]'));
-    await page.keyboard.press('Escape');
-    await page.waitForFunction(() => document.activeElement.id === 'execution-policy-toggle');
-    await toggle.click();
+    await close();
+    assert.ok(await page.isHidden('#execution-policy-form'));
+    assert.equal(await select.inputValue(), 'ask');
     await select.selectOption('auto');
     await page.click('#execution-policy-confirm');
     await page.waitForFunction(() => window.errors.length === 1);
@@ -271,13 +274,12 @@ test('policy requires a session and a fresh scoped grant on every opening', asyn
       ['/api/sessions/two/execution-policy', 'PUT'],
       ['/api/sessions/two/execution-policy', 'GET'],
     ]);
-    assert.equal(await toggle.innerText(), 'Ask');
+    await ready('ask');
     assert.deepEqual((await page.evaluate(() => window.sent)).permissions, ['workspace']);
     await change('slow');
     await change('three');
     await page.evaluate(() => window.release());
-    await toggle.click();
-    assert.equal(await toggle.innerText(), 'Ask');
+    await ready('ask');
     await select.selectOption('yolo');
     await page.evaluate(() => { window.getWorkspace = () => 'different'; });
     await page.click('#execution-policy-confirm');

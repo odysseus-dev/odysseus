@@ -716,6 +716,12 @@ import { invalidateSettings } from './appConfig.js';
       effort.querySelector('#reasoning-effort-btn')?.setAttribute('aria-expanded', 'false');
       effortHome.appendChild(effort);
     }
+    const policy = document.getElementById('execution-policy');
+    const policyHome = document.getElementById('execution-policy-home');
+    if (policy && policyHome && policy.parentElement !== policyHome) {
+      policyHome.appendChild(policy);
+      window.dispatchEvent(new Event('odysseus:chat-settings-closed'));
+    }
     document.querySelectorAll('.chat-context-popup').forEach(el => el.remove());
     const pill = document.getElementById('chat-context-pill');
     if (pill) pill.classList.remove('open');
@@ -895,6 +901,9 @@ import { invalidateSettings } from './appConfig.js';
 
     const effort = document.getElementById('reasoning-effort-wrap');
     if (effort) popup.appendChild(effort);
+
+    const policy = document.getElementById('execution-policy');
+    if (policy) popup.appendChild(policy);
 
     const addGenerationSlider = (label, value, min, max, step, formatter, key) => {
       const row = document.createElement('div');
