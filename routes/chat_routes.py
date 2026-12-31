@@ -2814,17 +2814,8 @@ def setup_chat_routes(
         session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
         if session_mode in {"on", "off"}:
             thinking_mode = session_mode
-        from src.model_profiles import (
-            supports_user_thinking_toggle,
-            uses_odysseus_progressive_thinking,
-        )
-        if uses_odysseus_progressive_thinking(sess.model):
-            # Ajax/Odysseus own reasoning: the compact runtime decides per
-            # round. The UI hides the toggle, so a stored "off" is just the
-            # session default and must not suppress progressive thinking.
-            if thinking_mode == "off":
-                thinking_mode = None
-        elif not supports_user_thinking_toggle(sess.model):
+        from src.model_profiles import supports_user_thinking_toggle
+        if not supports_user_thinking_toggle(sess.model):
             thinking_mode = "off"
         reasoning_effort = None
         req_effort = getattr(chat_request, "reasoning_effort", None)
@@ -3388,14 +3379,8 @@ def setup_chat_routes(
             # contracts.
             if thinking_mode is None and session_mode in {"on", "off"}:
                 thinking_mode = session_mode
-            from src.model_profiles import (
-                supports_user_thinking_toggle,
-                uses_odysseus_progressive_thinking,
-            )
-            if uses_odysseus_progressive_thinking(sess.model):
-                if thinking_mode == "off":
-                    thinking_mode = None
-            elif not supports_user_thinking_toggle(sess.model):
+            from src.model_profiles import supports_user_thinking_toggle
+            if not supports_user_thinking_toggle(sess.model):
                 thinking_mode = "off"
             if reasoning_effort is None and session_mode.startswith("effort:"):
                 reasoning_effort = session_mode[7:].strip()
@@ -3640,14 +3625,8 @@ def setup_chat_routes(
             # toggle from the previously selected model into one that does not
             # expose that control (notably OpenRouter Grok 4.5, where enabling
             # reasoning can put the complete answer in reasoning_content).
-            from src.model_profiles import (
-                supports_user_thinking_toggle,
-                uses_odysseus_progressive_thinking,
-            )
-            if uses_odysseus_progressive_thinking(sess.model):
-                if thinking_mode == "off":
-                    thinking_mode = None
-            elif not supports_user_thinking_toggle(sess.model):
+            from src.model_profiles import supports_user_thinking_toggle
+            if not supports_user_thinking_toggle(sess.model):
                 thinking_mode = "off"
             # Both picker entries point at the same fine-tuned model. Clean
             # harness ownership follows that model, not the endpoint alias;
