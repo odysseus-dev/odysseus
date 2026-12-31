@@ -378,11 +378,12 @@ _INVISIBLE_RESPONSE_CHARS = "\u2063\u200b\u200c\u200d\ufeff"
 _CLEAN_V3_ENDPOINT_ALIASES = frozenset({"cleanv3", "preheret"})
 
 
-def _private_browser_service_available() -> bool:
-    """Whether this build can execute real private-browser page actions."""
+def _private_browser_service_available(owner: str | None = None) -> bool:
+    """Whether this person's chat can execute real private-browser page actions."""
     from src.tool_execution import _legacy_private_browser_enabled
+    from src.tool_security import trusted_full_access
 
-    if not _legacy_private_browser_enabled():
+    if not _legacy_private_browser_enabled() or not trusted_full_access(owner):
         return False
     return bool(os.getenv("AGENT_BROWSER_BIN") or shutil.which("agent-browser") or shutil.which("npx"))
 
@@ -3667,7 +3668,7 @@ def setup_chat_routes(
                 getattr(sess, "model", ""),
                 _effective_tool_schema_mode,
             )
-            _private_browser_available = _private_browser_service_available()
+            _private_browser_available = _private_browser_service_available(owner)
             _private_browser_requested = bool(
                 _explicit_private_browser_intent or _explicit_browser_intent
             )
