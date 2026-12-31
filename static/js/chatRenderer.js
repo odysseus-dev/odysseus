@@ -90,6 +90,17 @@ function _safeHref(url) {
   return '#';
 }
 
+/** Sanitize untrusted external image/page URLs: absolute http(s) only. */
+function _safeAbsoluteHttpUrl(url) {
+  var raw = String(url || '').trim();
+  if (!/^https?:\/\//i.test(raw)) return '';
+  try {
+    var parsed = new URL(raw);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return uiModule.esc(parsed.href);
+  } catch(e) { /* invalid URL */ }
+  return '';
+}
+
 export function safeToolScreenshotSrc(raw) {
   const src = String(raw || '').trim();
   if (/^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src)) {
@@ -1688,11 +1699,10 @@ export function buildImageResults(images) {
   var shown = 0;
   for (var i = 0; i < images.length; i++) {
     var im = images[i] || {};
-    var thumb = _safeHref(im.thumbnail || im.image || '');
-    var page = _safeHref(im.page_url || im.image || im.thumbnail || '');
-    if (!thumb || !page || thumb === '#' || page === '#') continue;
-    var full = _safeHref(im.image || im.thumbnail || '');
-    if (!full || full === '#') full = thumb;
+    var thumb = _safeAbsoluteHttpUrl(im.thumbnail || im.image || '');
+    var page = _safeAbsoluteHttpUrl(im.page_url || im.image || im.thumbnail || '');
+    if (!thumb || !page) continue;
+    var full = _safeAbsoluteHttpUrl(im.image || im.thumbnail || '') || thumb;
     var title = String(im.title || 'Image result').trim() || 'Image result';
     var source = String(im.source || '').trim();
     cards += '<div class="chat-image-card chat-image-real">'

@@ -2657,7 +2657,7 @@ import { invalidateSettings } from './appConfig.js';
         _userMsgEl = addMessage('user', userDisplay, null, _bubbleMeta);
       }
       if (_pendingQuickLookup && _userMsgEl) {
-        _autoQuickLookupReply = slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: true });
+        _autoQuickLookupReply = slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: !isIncognitoForSend, sessionId: streamSessionId });
         _pendingQuickLookup = null;
       }
       _sendPerf.mark('user_bubble_visible');
@@ -4998,7 +4998,7 @@ import { invalidateSettings } from './appConfig.js';
                         _autoQuickLookupReply?.el?.remove();
                         _autoQuickLookupReply = null;
                         _agentSearchPreviewShown = true;
-                        slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: true }).catch(() => {});
+                        slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: !isIncognitoForSend, sessionId: streamSessionId }).catch(() => {});
                       }
                       _autoQuickLookupDone = null;
                       _autoQuickLookupController = null;
