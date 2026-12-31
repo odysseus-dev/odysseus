@@ -1202,8 +1202,9 @@
                    #research-toggle checkbox is kept inert so existing JS refs
                    don't break; without this entry point it can't be enabled. -->
               <!-- Group Chat moved to Characters modal Group tab -->
-              <!-- TTS Mode hidden — read-aloud feature is off in this build. -->
-              <button type="button" class="overflow-menu-item" id="overflow-tts-btn" hidden style="display:none">
+              <!-- TTS Mode toggle. Hidden until settings load, then shown when
+                   a TTS provider is configured. -->
+              <button type="button" class="overflow-menu-item" id="overflow-tts-btn" style="display:none">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
                 <span>TTS Mode</span>
                 <span class="overflow-active-dot"></span>
@@ -1412,16 +1413,74 @@
       bottomBtn.style.right = (window.innerWidth - barRect.right + 8) + 'px';
     }
 
+    const TTS_PAUSE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+    const TTS_PLAY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+    const SCROLL_DOWN_ICON = '<span class="scroll-nav-caret" aria-hidden="true">▾</span>';
+    let _lastBtnMode = 'hidden';
+
+    function spinBottomBtn() {
+      bottomBtn.classList.remove('tts-icon-spin');
+      // Restart the animation even when a previous transition is still playing.
+      void bottomBtn.offsetWidth;
+      bottomBtn.classList.add('tts-icon-spin');
+      clearTimeout(bottomBtn._ttsSpinTimer);
+      bottomBtn._ttsSpinTimer = setTimeout(() => bottomBtn.classList.remove('tts-icon-spin'), 380);
+    }
+
+    function applyButtonMode(mode) {
+      let html = '';
+      let title = 'Scroll to bottom';
+      if (mode === 'pause') {
+        html = TTS_PAUSE_ICON;
+        title = 'Pause reading';
+      } else if (mode === 'play') {
+        html = TTS_PLAY_ICON;
+        title = 'Resume reading';
+      } else if (mode === 'down') {
+        html = SCROLL_DOWN_ICON;
+      }
+      if (!html) {
+        _lastBtnMode = mode;
+        return;
+      }
+      if (mode !== _lastBtnMode) {
+        bottomBtn.innerHTML = html;
+        bottomBtn.title = title;
+        bottomBtn.setAttribute('aria-label', title);
+        spinBottomBtn();
+        _lastBtnMode = mode;
+      }
+    }
+
     function update() {
       reposition();
+      const ttsState = bottomBtn.dataset.ttsPause;
       const scrollable = container.scrollHeight > container.clientHeight + 10;
       const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 300;
-      if (scrollable && !atBottom) {
+      const readingVisible = (ttsState === 'playing' || ttsState === 'paused')
+        && (!window.aiTTSManager || typeof window.aiTTSManager.isReadingPositionVisible !== 'function'
+          || window.aiTTSManager.isReadingPositionVisible());
+      let mode = 'hidden';
+      if (ttsState === 'playing') mode = readingVisible ? 'pause' : 'down';
+      else if (ttsState === 'paused') mode = readingVisible ? 'play' : 'down';
+      else if (scrollable && !atBottom) mode = 'down';
+
+      if (mode === 'down' && (ttsState === 'playing' || ttsState === 'paused')) {
+        bottomBtn.dataset.ttsScrollMode = '1';
+      } else {
+        delete bottomBtn.dataset.ttsScrollMode;
+      }
+
+      applyButtonMode(mode);
+
+      if (mode === 'hidden') {
+        if (bottomBtn.classList.contains('show')) {
+          bottomBtn.classList.add('slide-out');
+          bottomBtn.classList.remove('show');
+        }
+      } else {
         bottomBtn.classList.remove('slide-out');
         bottomBtn.classList.add('show');
-      } else if (bottomBtn.classList.contains('show')) {
-        bottomBtn.classList.add('slide-out');
-        bottomBtn.classList.remove('show');
       }
     }
 
@@ -1439,23 +1498,48 @@
     container.addEventListener('wheel', () => { if (_scrollingToBottom) cancelAutoScroll(); }, {passive:true});
     container.addEventListener('touchstart', () => { if (_scrollingToBottom) cancelAutoScroll(); }, {passive:true});
 
-    bottomBtn.addEventListener('click', () => {
+    function scrollToBottom() {
       cancelAutoScroll();
-      const target = container.scrollHeight - container.clientHeight;
+      const target = Math.max(0, container.scrollHeight - container.clientHeight);
       _scrollingToBottom = true;
+      try { window.uiModule?.setAutoScroll?.(true); } catch (_) {}
       function step() {
         if (!_scrollingToBottom) return;
         const diff = target - container.scrollTop;
-        if (diff <= 8) { container.scrollTop = target; _scrollingToBottom = false; return; }
-        container.scrollTop += diff * 0.2;
+        if (Math.abs(diff) <= 2) {
+          container.scrollTop = target;
+          _scrollingToBottom = false;
+          return;
+        }
+        container.scrollTop += diff * 0.28;
         _scrollRaf = requestAnimationFrame(step);
       }
       step();
-      _scrollTimeout = setTimeout(() => { if (_scrollingToBottom) { container.scrollTop = target; _scrollingToBottom = false; } }, 1500);
+      _scrollTimeout = setTimeout(() => {
+        if (!_scrollingToBottom) return;
+        container.scrollTop = Math.max(container.scrollTop, target);
+        _scrollingToBottom = false;
+      }, 1200);
+    }
+
+    bottomBtn.addEventListener('click', () => {
+      if (bottomBtn.dataset.ttsScrollMode) {
+        scrollToBottom();
+        return;
+      }
+      if (bottomBtn.dataset.ttsPause) {
+        if (window.aiTTSManager && typeof window.aiTTSManager.pause === 'function') {
+          window.aiTTSManager.pause();
+        }
+        return;
+      }
+      scrollToBottom();
     });
-    new ResizeObserver(reposition).observe(chatBar);
-    new MutationObserver(update).observe(container, {childList:true, subtree:true});
-    window.addEventListener('resize', reposition);
+    new ResizeObserver(() => { reposition(); update(); }).observe(chatBar);
+    new MutationObserver(update).observe(container, {childList:true, subtree:true, characterData:true});
+    window.addEventListener('resize', () => { reposition(); update(); });
+    window.addEventListener('odysseus-tts-state-change', update);
+    window.addEventListener('odysseus-agent-working-change', update);
     update();
   })();
   </script>
@@ -1785,12 +1869,12 @@
               <div id="set-imgSettingsMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
-          <!-- TTS panel hidden — user opted out of read-aloud entirely. Kept
-               in DOM so the JS that wires set-ttsProviderSelect etc. doesn't
-               throw on missing nodes; not visible to anyone. -->
-          <div data-settings-section="text-to-speech" class="admin-card" hidden style="display:none">
+          <!-- Text to Speech settings: provider/model/voice/speed for read-aloud. -->
+          <div data-settings-section="text-to-speech" class="admin-card">
             <h2 style="display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>Text to Speech<span style="flex:1"></span><label class="admin-switch"><input type="checkbox" id="set-ttsEnabledToggle" checked><span class="admin-slider"></span></label></h2>
             <div class="admin-toggle-sub" style="margin-bottom:8px">Configure TTS provider for assistant message read-aloud.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:8px;color:color-mix(in srgb, var(--fg) 55%, transparent);">Only TTS-capable providers/models are listed.</div>
+            <div id="set-ttsEmptyState" class="admin-toggle-sub" style="display:none;margin-bottom:8px;color:var(--red, #e55);line-height:1.4;">No TTS-capable endpoints found. Use Browser, Local (Kokoro-82M), or Custom / OpenAI-compatible API, or add an OpenAI, xAI, or OpenRouter GPT Audio endpoint.</div>
             <div style="display:flex;flex-direction:column;gap:0.5rem;">
               <div style="display:flex;align-items:center;gap:0.75rem;">
                 <label class="settings-label">Provider</label>
@@ -1798,7 +1882,20 @@
                   <option value="disabled">Disabled</option>
                   <option value="browser">Browser (built-in)</option>
                   <option value="local">Local (Kokoro-82M)</option>
+                  <option value="custom">Custom / OpenAI-compatible API</option>
                 </select>
+              </div>
+              <div id="set-ttsEndpointUrlRow" style="display:none;align-items:center;gap:0.75rem;">
+                <label class="settings-label">Endpoint URL</label>
+                <input id="set-ttsEndpointUrlInput" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" style="flex:1;padding:5px;">
+              </div>
+              <div id="set-ttsApiKeyRow" style="display:none;align-items:center;gap:0.75rem;">
+                <label class="settings-label">API key</label>
+                <input id="set-ttsApiKeyInput" type="password" placeholder="Optional API key" autocomplete="new-password" style="flex:1;padding:5px;">
+                <button type="button" id="set-ttsApiKeyClearBtn" class="admin-btn-sm" style="display:none;padding:4px 10px;font-size:11px;">Clear</button>
+              </div>
+              <div id="set-ttsEndpointHint" style="display:none;font-size:11px;line-height:1.35;color:color-mix(in srgb, var(--fg) 45%, transparent);">
+                Uses an OpenAI-compatible POST /audio/speech. xAI/Grok endpoints are detected automatically and use their native POST /v1/tts.
               </div>
               <div id="set-ttsModelRow" style="display:flex;align-items:center;gap:0.75rem;">
                 <label class="settings-label">Model</label>
@@ -1822,7 +1919,7 @@
                   <option value="sage">Sage</option>
                   <option value="shimmer">Shimmer</option>
                 </select>
-                <input id="set-ttsVoiceInput" type="text" placeholder="af_heart" style="flex:1;padding:5px;display:none;">
+                <input id="set-ttsVoiceInput" type="text" placeholder="voice id (provider-specific)" style="flex:1;padding:5px;display:none;">
               </div>
               <div id="set-ttsSpeedRow" style="display:flex;align-items:center;gap:0.75rem;">
                 <label class="settings-label">Speed</label>

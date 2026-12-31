@@ -5,6 +5,7 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import markdownModule from './markdown.js';
 import { generatedImageResult } from './generatedImageResult.js';
 import { svgifyEmoji } from './markdown.js';
+import { addAITTSButton } from './tts-ai.js';
 import { providerLogo, providerLabel } from './providers.js';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
@@ -2528,6 +2529,16 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
       closeMenu = bindMenuDismiss(menu, () => menu.remove(), (ev) => !menu.contains(ev.target) && ev.target !== moreBtn);    });
     actions.appendChild(moreBtn);
   }
+
+  // Restore the footer TTS button for saved/replayed messages. The footer is
+  // appended by the caller after this function returns, so defer one tick.
+  setTimeout(() => {
+    try {
+      if (!window.aiTTSManager?.available || window.aiTTSManager?._provider === 'disabled') return;
+      const ttsText = copyMessageText(msgElement);
+      if (ttsText) addAITTSButton(msgElement, ttsText);
+    } catch (_) {}
+  }, 0);
 
   // Memory-used indicator pill
   const mems = msgElement._memoriesUsed;

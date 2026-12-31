@@ -237,8 +237,18 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
 
         # ── Settings ──
         if "settings" in body and isinstance(body["settings"], dict):
+            from src.settings import bind_tts_api_key_to_destination
             current = load_settings()
-            current.update(body["settings"])
+            previous = dict(current)
+            incoming = dict(body["settings"])
+            if "tts_api_key_endpoint" in incoming and not incoming.get("tts_api_key"):
+                incoming.pop("tts_api_key_endpoint", None)
+            current.update(incoming)
+            bind_tts_api_key_to_destination(
+                current,
+                prev=previous,
+                explicit_keys=set(incoming.keys()),
+            )
             save_settings(current)
             imported.append("settings")
 

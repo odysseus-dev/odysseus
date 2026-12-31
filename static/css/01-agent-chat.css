@@ -6779,6 +6779,18 @@ body.bg-pattern-ascii-fireflies {
       transform: translateY(-1px);
       pointer-events: none;
     }
+    #scroll-bottom-btn.tts-icon-spin > svg,
+    #scroll-bottom-btn.tts-icon-spin > .scroll-nav-caret {
+      animation: scrollBottomIconSpin .36s cubic-bezier(0.22, 0.8, 0.24, 1);
+    }
+    @keyframes scrollBottomIconSpin {
+      from { transform: rotate(0deg) scale(.7); opacity: .35; }
+      to { transform: rotate(360deg) scale(1); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #scroll-bottom-btn.tts-icon-spin > svg,
+      #scroll-bottom-btn.tts-icon-spin > .scroll-nav-caret { animation: none; }
+    }
     @media (hover: hover) and (pointer: fine) {
       #scroll-bottom-btn.show:hover {
         border-color: color-mix(in srgb, var(--fg) 25%, transparent);
