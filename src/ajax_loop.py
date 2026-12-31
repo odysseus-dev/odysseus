@@ -958,6 +958,9 @@ async def stream_ajax_turn(
     uploaded_files: Optional[List[Dict]] = None,
     workload: str = "foreground",
     external_untrusted_context_seen: bool = False,
+    external_origin_seen: Optional[bool] = None,
+    inherited_sources: tuple = (),
+    own_data_read: bool = False,
     delegated_credential: bool = False,
     exact_approval: Optional[ExactToolApproval] = None,
     client_runtime_context: Optional[Dict[str, Any]] = None,
@@ -1041,6 +1044,10 @@ async def stream_ajax_turn(
                 active_email=active_email,
                 history_session=history_session,
                 external_untrusted_context_seen=external_untrusted_context_seen,
+                external_origin_seen=external_origin_seen,
+                inherited_sources=inherited_sources,
+                own_data_read=own_data_read,
+                workload=workload,
                 delegated_credential=delegated_credential,
                 workspace=workspace,
                 client_runtime_context=client_runtime_context,
@@ -1053,6 +1060,7 @@ async def stream_ajax_turn(
                 # must not resolve it a second time.
                 context_resolution=context_resolution,
                 uploaded_files=turn_files,
+                files_attached=bool(uploaded_files),
             ):
                 yield chunk
         return
