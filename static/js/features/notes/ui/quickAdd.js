@@ -8,6 +8,7 @@ export function createQuickAdd({
   createSession,
   canEditNote,
   onNoteSaved,
+  onNoteReloaded,
   getDrawing,
   getColors,
   archiveNote,
@@ -222,8 +223,10 @@ export function createQuickAdd({
       conflictBar?.remove();
       conflictBar = null;
     };
+    let currentNote = note;
     const applyServerCopy = (serverNote) => {
       if (!serverNote) return;
+      currentNote = serverNote;
       titleEl.value = String(serverNote.title || '');
       currentType = typeOf(serverNote.note_type || currentType);
       form.dataset.noteType = currentType;
@@ -233,7 +236,7 @@ export function createQuickAdd({
         noteText = String(serverNote.content || '');
       }
       renderBody();
-      onNoteSaved?.(serverNote, true);
+      onNoteReloaded?.(serverNote);
     };
     const showConflictBanner = (conflict) => {
       clearConflictBar();
@@ -778,17 +781,32 @@ export function createQuickAdd({
           if (bodyChanged && imageUrl && !Object.prototype.hasOwnProperty.call(metaPatch, 'image_url')) {
             metaPatch.image_url = imageUrl;
           }
+          let rendered = Boolean(lastSavedNote);
           if (Object.keys(metaPatch).length) {
             if (Object.prototype.hasOwnProperty.call(metaPatch, 'note_type') || Object.prototype.hasOwnProperty.call(metaPatch, 'image_url')) {
               if (session.revision) metaPatch.body_revision = session.revision;
               if (session.base) metaPatch.base_updated_at = session.base;
             }
             const updated = await session.patchMeta(metaPatch);
-            if (updated) onNoteSaved?.(updated, true);
+            if (updated) {
+              onNoteSaved?.(updated, true);
+              rendered = true;
+            }
           }
 
           clearDraft();
-          form.remove();
+          if (!rendered) {
+            if (onNoteSaved) {
+              form.remove();
+              onNoteSaved(currentNote, true);
+            } else if (originalCard && form.isConnected && !originalCard.isConnected) {
+              form.replaceWith(originalCard);
+            } else {
+              form.remove();
+            }
+          } else {
+            form.remove();
+          }
           cleanupForm();
           return;
         }
