@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import aclosing, contextmanager
 from starlette.requests import Request
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import wraps
 from inspect import signature
 import json
@@ -232,6 +232,7 @@ class RequestAuthority:
     # (never persisted, inherited, delegated, or restored from tasks/jobs).
     live_owner_chat: bool = False
     full_access_granted: bool = False
+    narrowed_authority: "RequestAuthority | None" = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         if (not isinstance(self.request_id, str) or not self.request_id
@@ -254,6 +255,7 @@ class RequestAuthority:
                 or (self.project_id is not None and (not self.project_scope_known
                     or not isinstance(self.project_id, str) or not self.project_id.strip()))
                 or (self.autonomy is not None and not isinstance(self.autonomy, AutonomyBinding))
+                or (self.narrowed_authority is not None and not isinstance(self.narrowed_authority, RequestAuthority))
                 or (self.owner_created is not None and type(self.owner_created) is not float)):
             raise ValueError("Malformed request authority")
         if self.resource_roots is None:
@@ -429,12 +431,60 @@ class RequestAuthority:
         return replace(self, autonomy=None,
                        grants=tuple(grant for grant in self.grants if not grant.requires_autonomy))
 
+    def without_full_access(self):
+        """Return the authority this request would hold without Full Access."""
+        if not self.full_access_granted and self.narrowed_authority is None:
+            return self
+        base = self.narrowed_authority
+        if base is None:
+            return replace(self, full_access_granted=False, live_owner_chat=False)
+        base_tools = {grant.tool for grant in base.grants}
+        extra_grants = tuple(
+            grant for grant in self.grants
+            if grant.tool in {"read_file", "read_email"} and grant.inputs is not None
+            and grant.tool not in base_tools
+        )
+        grants = (*base.grants, *extra_grants) if extra_grants else base.grants
+        backends = base.backend_resources
+        if extra_grants:
+            extra_tools = {g.tool for g in extra_grants}
+            backends = tuple(dict.fromkeys((
+                *backends,
+                *(r for r in self.backend_resources if canonical_tool(r.tool_id) in extra_tools),
+            )))
+        return replace(
+            base,
+            request_id=self.request_id,
+            owner=self.owner,
+            session_id=self.session_id,
+            workspace=self.workspace,
+            grants=grants,
+            backend_resources=backends,
+            denied=base.denied | self.denied,
+            block_all=base.block_all or self.block_all,
+            disable_mcp=base.disable_mcp or self.disable_mcp,
+            inherited=self.inherited,
+            project_id=self.project_id,
+            project_scope_known=self.project_scope_known,
+            autonomy=self.autonomy,
+            process_resources=self.process_resources,
+            job_resources=self.job_resources,
+            browser_sessions=self.browser_sessions,
+            browser_pages=self.browser_pages,
+            owner_created=self.owner_created,
+            live_owner_chat=self.live_owner_chat,
+            full_access_granted=False,
+            narrowed_authority=None,
+        )
+
     def restrict(self, policy=None, disabled_tools=()):
         policy = policy or ToolPolicy()
+        narrowed = self.narrowed_authority.restrict(policy, disabled_tools) if self.narrowed_authority is not None else None
         return replace(self, denied=self.denied | frozenset(
             canonical_tool(n) for n in set(disabled_tools or ()) | policy.all_disabled_names()),
             block_all=self.block_all or policy.block_all_tool_calls,
-            disable_mcp=self.disable_mcp or policy.disable_mcp)
+            disable_mcp=self.disable_mcp or policy.disable_mcp,
+            narrowed_authority=narrowed)
 
     def is_policy_restriction_of(self, parent):
         """Same sealed request and provenance, with only sticky policy limits."""
@@ -480,7 +530,7 @@ class RequestAuthority:
                        launch_scopes=launches, process_resources=processes, job_resources=jobs,
                        browser_sessions=browser_sessions, browser_pages=browser_pages,
                        autonomy=autonomy,
-                       live_owner_chat=False, full_access_granted=False)
+                       live_owner_chat=False, full_access_granted=False, narrowed_authority=None)
 
     def continuation(self, *, owner=None, session_id=None):
         """A server continuation may rebind a session, never change owner/grants.
@@ -488,18 +538,19 @@ class RequestAuthority:
         The local operator of an install without sign-in continues in any of its
         chats: the startup sweep stores them under the account that exists.
         """
-        if _owner(self.owner) != _owner(owner) and not is_local_operator(_owner(self.owner)):
+        base = self.without_full_access()
+        if _owner(base.owner) != _owner(owner) and not is_local_operator(_owner(base.owner)):
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         rebound = str(session_id or "")
-        if self.project_id is not None and self.session_id != rebound:
+        if base.project_id is not None and base.session_id != rebound:
             return RequestAuthority.empty(owner=owner, session_id=session_id)
-        return replace(self, session_id=rebound, inherited=True, approval_grants=(),
-                       live_owner_chat=False, full_access_granted=False,
-                       owned_scopes=tuple(replace(s, thread_id=rebound) for s in self.owned_scopes) if rebound else (),
-                       process_resources=tuple(r for r in self.process_resources if r.thread_id == rebound),
-                       job_resources=tuple(r for r in self.job_resources if r.thread_id == rebound),
-                       browser_sessions=tuple(r for r in self.browser_sessions if r.thread_id == rebound),
-                       browser_pages=tuple(r for r in self.browser_pages if r.session.thread_id == rebound))
+        return replace(base, session_id=rebound, inherited=True, approval_grants=(),
+                       live_owner_chat=False, full_access_granted=False, narrowed_authority=None,
+                       owned_scopes=tuple(replace(s, thread_id=rebound) for s in base.owned_scopes) if rebound else (),
+                       process_resources=tuple(r for r in base.process_resources if r.thread_id == rebound),
+                       job_resources=tuple(r for r in base.job_resources if r.thread_id == rebound),
+                       browser_sessions=tuple(r for r in base.browser_sessions if r.thread_id == rebound),
+                       browser_pages=tuple(r for r in base.browser_pages if r.session.thread_id == rebound))
 
     def to_dict(self):
         proposal = {"approval_grants": [{"tool": g.tool, "actions": sorted(g.actions)}
@@ -981,6 +1032,32 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             live_chat = bool(_tool_security.owner_is_admin_or_single_user(owner))
         except Exception:
             live_chat = False
+    effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
+    narrowed = (
+        create_request_authority(
+            request_text,
+            owner=owner,
+            session_id=session_id,
+            workspace=workspace,
+            history=history,
+            policy=effective_policy,
+            active_document=active_document,
+            image_attachment=image_attachment,
+            capabilities=capabilities,
+            client_runtime_context=client_runtime_context,
+            execution_allowed=execution_allowed,
+            project_id=project_id,
+            autonomy=autonomy,
+            autonomy_enables_execution=autonomy_enables_execution,
+            canonical_catalog=canonical_catalog,
+            observations=observations,
+            allow_manager_proposals=allow_manager_proposals,
+            allow_full_access=False,
+            live_owner_chat=live_chat,
+        )
+        if full_access
+        else None
+    )
     authority = RequestAuthority(uuid4().hex, owner, thread_id,
         str(workspace or ""), tuple(grants), backend_resources=tuple(
             r for r in backends if canonical_tool(r.tool_id) in resolution.ceiling),
@@ -992,8 +1069,9 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                               if NativeBackendResource(g.tool) in backends),
         owner_created=_owner_created(owner),
         live_owner_chat=live_chat,
-        full_access_granted=full_access)
-    return authority.restrict(policy or build_effective_tool_policy(last_user_message=request_text))
+        full_access_granted=full_access,
+        narrowed_authority=narrowed)
+    return authority.restrict(effective_policy)
 
 
 _ACTIVE: ContextVar[RequestAuthority | None] = ContextVar("request_authority", default=None)
@@ -1359,7 +1437,8 @@ def save_background_authority(job_id, authority, *, resource=None):
     from core.atomic_io import atomic_write_json
     if resource is None or resource.job_id != job_id:
         raise ValueError("Background authority requires exact job linkage")
-    atomic_write_json(_background_path(job_id), {"authority": authority.to_dict(), "job": resource.to_dict()})
+    saved = authority.without_full_access()
+    atomic_write_json(_background_path(job_id), {"authority": saved.to_dict(), "job": resource.to_dict()})
 
 
 def restore_background_authority(job_id, *, owner=None, session_id=None):

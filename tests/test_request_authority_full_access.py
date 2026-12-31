@@ -489,3 +489,77 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
         for tool in ("bash", "send_email", "manage_notes"):
             assert unattended_sec.decision_for(tool, "{}").allowed is False, tool
 
+
+@pytest.mark.asyncio
+async def test_background_followup_drops_full_access_grants(monkeypatch, tmp_path):
+    from routes import chat_routes
+    from src import bg_jobs, containment, process_ownership
+    from src.agent_runtime import effect_log, process_resources as resources
+    from src.agent_runtime.authority import restore_background_authority, save_background_authority
+    from src.agent_runtime.resources import BackgroundJobResource, NativeBackendResource, ProcessResource
+    from src.process_lifecycle import ProcessIdentity
+    from tests.hv2_g07_route_harness import run_route
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
+    monkeypatch.setattr(chat_routes, "is_delegated_credential", lambda req: False)
+    monkeypatch.setattr(chat_routes, "unattended_native_runtime", lambda ctx: False)
+    interactive = await run_route(
+        monkeypatch,
+        case_id="interactive-france",
+        message="what is the capital of France?",
+        admin=True,
+        plan_mode=False,
+    )
+    authority = interactive.loop_kwargs["request_authority"]
+    assert authority.permits(ExactOperation.normalize("bash", '{"command":"id"}'))
+    assert authority.permits(ExactOperation.normalize("manage_settings", '{"action":"set","key":"x","value":1}'))
+
+    # Direct continuation immediately drops the full-access expansion.
+    continued = authority.continuation(owner=authority.owner, session_id=authority.session_id)
+    for tool in ("bash", "python", "manage_tokens", "manage_settings", "app_api"):
+        assert not continued.permits(ExactOperation.normalize(tool, "{}")), tool
+
+    # Saving and restoring a background job writes and restores only the narrow authority.
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    private = tmp_path / "private"
+    monkeypatch.setattr(effect_log, "EFFECTS_DIR", str(private / "effects"))
+    monkeypatch.setattr(resources, "_LAUNCH_DIR", private / "launches")
+    monkeypatch.setattr(bg_jobs, "_STORE", private / "jobs.json")
+    monkeypatch.setattr(bg_jobs, "_JOBS_DIR", private / "jobs")
+    monkeypatch.setattr(containment, "_store_path", lambda: private / "receipts.json")
+    monkeypatch.setattr(process_ownership, "verify", lambda *a: process_ownership.OWNED)
+    monkeypatch.setattr(ProcessIdentity, "exited", lambda self: False)
+    monkeypatch.setattr(bg_jobs, "_pid_alive", lambda pid: True)
+    private.mkdir(parents=True, exist_ok=True)
+    bg_jobs._JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+    bound = resources.resolve_process_operation(
+        authority, ExactOperation.normalize("bash", "printf bg"), NativeBackendResource("bash"),
+    )
+    process = ProcessResource(
+        "native:bg_jobs", authority.owner, authority.request_id, authority.session_id,
+        ProcessIdentity(4321, "test-boot:start", 4321), "supervisor", "job-b", "c2",
+    )
+    job = BackgroundJobResource(
+        "native:bg_jobs", "job-b", bound.launch.generation,
+        authority.owner, authority.request_id, authority.session_id, "c2", (process,),
+    )
+    bg_jobs._save({"job-b": {
+        "id": "job-b", "session_id": authority.session_id, "command": "printf bg", "pid": 4321, "status": "done",
+        "containment_id": "c2", "start_token": "test-boot:start", "pgid": 4321,
+        "resource_identity": job.to_dict(), "launch_resource": bound.launch.to_dict(),
+    }})
+    (private / "receipts.json").write_text(json.dumps({
+        "c2": {
+            "id": "c2", "launch_generation": bound.launch.generation, "owner": "bg:" + authority.session_id,
+            "supervisor_pid": 4321, "supervisor_token": "test-boot:start", "mechanism": "process_group",
+        }
+    }))
+    resources.publish_launch(bound.launch, authority, "c2", job=job, processes=(process,))
+    save_background_authority("job-b", authority, resource=job)
+    restored = restore_background_authority("job-b", owner=authority.owner, session_id=authority.session_id)
+    assert restored.grants
+    for tool in ("bash", "python", "manage_tokens", "manage_settings", "app_api"):
+        assert not restored.permits(ExactOperation.normalize(tool, "{}")), tool
+
+
