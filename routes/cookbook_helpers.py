@@ -1,6 +1,7 @@
 """cookbook_helpers.py — validators + small helpers shared by the cookbook routes.
 Extracted from cookbook_routes.py; the routes module imports the symbols it needs."""
 
+import base64
 import json
 import logging
 import ntpath
@@ -1302,8 +1303,13 @@ def _powershell_serve_statement(cmd: str) -> str:
     text is never embedded as is. Leading `NAME=value` words become
     `$env:NAME` assignments and the invocation becomes `& 'binary' 'arg' ...`
     with single-quoted literals. `$HOME`/`~` map to PowerShell's `$HOME`, other
-    references to `$env:NAME`. The bash-only path subshells are refused.
+    references to `$env:NAME`. Cookbook writes a downloaded file's path as
+    `"$(printf %s path)"`, which is that path; other subshells are refused.
     """
+    def _printed_path(match: re.Match[str]) -> str:
+        return match.group(2) if _is_safe_serve_subshell(match.group(1)) else match.group(0)
+
+    cmd = re.sub(r'(?<!\S)"(\$\(printf %s ([^()]*)\))"(?!\S)', _printed_path, cmd)
     words, subshells, _ = _checked_serve_words(cmd)
     if subshells:
         raise HTTPException(400, "Shell substitutions in cmd are not supported on Windows hosts")
@@ -2217,8 +2223,27 @@ def _ssh_ps(host, script_path, port=None):
     return f'ssh {pf}{host} "powershell -ExecutionPolicy Bypass -File {script_path}"'
 
 
-# Windows session dir — stored in user's temp on the remote
-WIN_SESSION_DIR = "$env:TEMP\\\\odysseus-sessions"
+def powershell_command(script: str) -> str:
+    """A command line that runs `script` unchanged, whichever shell SSH hands it to."""
+    return "powershell -NoProfile -EncodedCommand " + base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def windows_launch_command(session_id: str, runner: str) -> str:
+    """Start a runner script on a Windows server so that it outlives the SSH connection.
+
+    Windows ends what an SSH connection started once it closes; WMI starts the
+    script outside of it.
+    """
+    return powershell_command(
+        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; "
+        "$sd = Join-Path $env:TEMP 'odysseus-sessions'; New-Item -ItemType Directory -Force -Path $sd | Out-Null; "
+        f"$log = Join-Path $sd '{session_id}'; $runner = Join-Path $HOME '{runner}'; "
+        "$line = 'cmd /d /s /c \"powershell -NoProfile -ExecutionPolicy Bypass -File \"' + $runner + '\" > \"' + $log + '.log\" 2>&1\"'; "
+        "$started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+        "-Arguments @{ CommandLine = $line; CurrentDirectory = $HOME }; "
+        "if ($started.ReturnValue -ne 0) { [Console]::Error.WriteLine('Windows could not start it, error ' + $started.ReturnValue); exit 1 }; "
+        "$started.ProcessId | Out-File -Encoding ascii ($log + '.pid')"
+    )
 
 
 def _diagnose_serve_output(text: str) -> dict | None:

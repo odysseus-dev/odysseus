@@ -189,3 +189,13 @@ def test_each_system_is_asked_with_the_python_it_has(monkeypatch, platform, comm
     monkeypatch.setattr(running_models, "run_ssh_command_async", ssh)
     assert asyncio.run(running_models._scan_server({"host": "me@pc", "platform": platform}))["ok"]
     assert asked == [command]
+
+
+def test_a_launch_on_a_windows_computer_outlives_the_connection():
+    import base64
+    from routes.cookbook_helpers import windows_launch_command
+    command = windows_launch_command("serve-ab12", ".serve-ab12_run.ps1")
+    script = base64.b64decode(command.rsplit(" ", 1)[1]).decode("utf-16-le")
+    assert "Win32_Process" in script and "Start-Process" not in script
+    assert script.index("New-Item -ItemType Directory") < script.index("Invoke-CimMethod")
+    assert "'serve-ab12'" in script and "'.serve-ab12_run.ps1'" in script

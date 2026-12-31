@@ -59,7 +59,7 @@ from routes.cookbook_helpers import (
     _validate_local_dir, _validate_gpus, _shell_path,
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, _parse_serve_phase, OLLAMA_MISSING_HINT,
     _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
-    _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
+    powershell_command, windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, _cached_model_scan_script,
     load_stored_hf_token,
     _append_vllm_linux_preflight_lines, _ollama_bind_from_cmd, _pip_install_fallback_chain,
@@ -1257,17 +1257,10 @@ def setup_cookbook_routes() -> APIRouter:
             runner_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8-sig", newline="\r\n")
 
             # scp the .ps1 script, then launch it as a detached process with log + pid files
-            launch_ps = (
-                '$sd = "$env:TEMP\\odysseus-sessions"; '
-                f"Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','$HOME\\{remote_runner}' "
-                f'-RedirectStandardOutput "$sd\\{session_id}.log" '
-                f'-RedirectStandardError "$sd\\{session_id}.err.log" '
-                f'-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File "$sd\\{session_id}.pid" }}'
-            )
             launch_spec = (
                 "remote",
                 [(runner_path, remote_runner)],
-                f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
+                windows_launch_command(session_id, remote_runner),
             )
 
         elif remote:
@@ -2007,18 +2000,11 @@ def setup_cookbook_routes() -> APIRouter:
             # where UTF-8 bytes can decode to quote characters. The BOM pins UTF-8.
             runner_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8-sig", newline="\r\n")
 
-            launch_ps = (
-                '$sd = "$env:TEMP\\odysseus-sessions"; '
-                f"Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','$HOME\\{remote_runner}' "
-                f'-RedirectStandardOutput "$sd\\{session_id}.log" '
-                f'-RedirectStandardError "$sd\\{session_id}.err.log" '
-                f'-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File "$sd\\{session_id}.pid" }}'
-            )
             serve_launch_spec = (
                 "remote",
                 [(runner_path, remote_runner)]
                 + ([(Path(__file__).resolve().parents[1] / router_script, ".ajax_router_server.py")] if router_script in req.cmd else []),
-                f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
+                windows_launch_command(session_id, remote_runner),
             )
         else:
             # ── Linux/Termux: bash + tmux (existing flow) ──
@@ -4338,23 +4324,15 @@ def setup_cookbook_routes() -> APIRouter:
                     continue
             if task_platform == "windows" and remote:
                 # Windows: check PID file + Get-Process, read log tail
-                sd = "$env:TEMP\\odysseus-sessions"
                 ssh_base = ["ssh"]
                 if _tport and _tport != "22":
                     ssh_base.extend(["-p", str(_tport)])
-                check_cmd = ssh_base + [
-                    remote,
-                    "powershell",
-                    "-Command",
-                    f"$pid = Get-Content \"{sd}\\{session_id}.pid\" -ErrorAction SilentlyContinue; "
-                    "if ($pid) {{ Get-Process -Id $pid -ErrorAction SilentlyContinue | Out-Null; if ($?) {{ exit 0 }} else {{ exit 1 }} }} else {{ exit 1 }}"
-                ]
-                capture_cmd = ssh_base + [
-                    remote,
-                    "powershell",
-                    "-Command",
-                    f"Get-Content \"{sd}\\{session_id}.log\" -Tail 10 -ErrorAction SilentlyContinue",
-                ]
+                in_session = f"(Join-Path $env:TEMP 'odysseus-sessions\\{session_id}.%s') -ErrorAction SilentlyContinue"
+                check_cmd = ssh_base + [remote, powershell_command(
+                    f"$task = Get-Content {in_session % 'pid'}; "
+                    "if ($task -and (Get-Process -Id $task -ErrorAction SilentlyContinue)) { exit 0 }; exit 1"
+                )]
+                capture_cmd = ssh_base + [remote, powershell_command(f"Get-Content {in_session % 'log'} -Tail 500")]
             elif remote:
                 ssh_base = ["ssh"]
                 if _tport and _tport != "22":

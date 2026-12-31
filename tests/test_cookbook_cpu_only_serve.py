@@ -240,3 +240,11 @@ def test_llamacpp_vision_uses_scanned_projector_instead_of_runtime_find():
     assert "!/(?:^|\\s)(?:--mmproj|--clip_model_path)\\b/.test(launchCmd)" in text
     assert "no mmproj projector is in the launch command" in text
     assert "find ${_vsearchdir} -iname 'mmproj*.gguf'" not in text
+
+
+def test_a_downloaded_file_can_be_launched_on_a_windows_computer():
+    cmd = ("llama-server --model \"$(printf %s 'C:\\Users\\My Name/.cache/a.gguf')\" "
+           "--lora \"$(printf %s ${HOME}'/.cache/b.gguf')\" --port 8000")
+    assert _powershell_serve_statement(_validate_serve_cmd(cmd, windows_paths=True)) == (
+        "& 'llama-server' '--model' 'C:\\Users\\My Name/.cache/a.gguf' "
+        "'--lora' ('' + $HOME + '/.cache/b.gguf') '--port' '8000'")
