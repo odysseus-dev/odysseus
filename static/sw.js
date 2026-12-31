@@ -97,6 +97,8 @@ const PRECACHE = [
   '/static/js/document/application/documentSession.js',
   '/static/js/document/domain/documentKinds.js',
   '/static/js/document/domain/emailMessage.js',
+  '/static/js/document/domain/signedReplyDraft.js',
+  '/static/js/document/domain/replyRecipients.js',
   '/static/js/document/domain/richTextRules.js',
   '/static/js/document/domain/markdownVisualCodec.js',
   '/static/js/document/domain/sourceSegmentation.js',
