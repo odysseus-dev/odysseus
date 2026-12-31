@@ -1628,7 +1628,17 @@ export function stripToolBlocks(text) {
  * nothing (e.g. turns interrupted mid-thinking).
  */
 export function copyMessageText(msgElement) {
-  const raw = msgElement.dataset.raw || msgElement.querySelector('.body')?.textContent || '';
+  if (msgElement.dataset.raw) {
+    const raw = msgElement.dataset.raw;
+    const { content } = markdownModule.extractThinkingBlocks(stripToolBlocks(raw));
+    return content || raw;
+  }
+  const body = msgElement.querySelector('.body');
+  if (!body) return '';
+  const clone = body.cloneNode(true);
+  clone.querySelectorAll('.thinking-section, .thinking-content, .thinking-header, .msg-footer, .sources-section, .chat-images')
+    .forEach(node => node.remove());
+  const raw = clone.textContent || '';
   const { content } = markdownModule.extractThinkingBlocks(stripToolBlocks(raw));
   return content || raw;
 }
@@ -1664,6 +1674,42 @@ export function buildSourcesBox(sources, type, expanded) {
     + '<div class="sources-content' + expandedClass + '" id="' + id + '">'
     + '<div class="sources-content-inner">' + lines + '</div>'
     + '</div></div>';
+}
+
+/**
+ * Build a compact image-results gallery. Two cards are visible by default plus
+ * a skeleton "Show N more" tile; the rest expand in place (handled in chat.js).
+ * @param {Array<{title,thumbnail,image,page_url,source}>} images
+ */
+export function buildImageResults(images) {
+  if (!images || !images.length) return '';
+  var esc = uiModule.esc;
+  var cards = '';
+  var shown = 0;
+  for (var i = 0; i < images.length; i++) {
+    var im = images[i] || {};
+    var thumb = _safeHref(im.thumbnail || im.image || '');
+    var page = _safeHref(im.page_url || im.image || im.thumbnail || '');
+    if (!thumb || !page || thumb === '#' || page === '#') continue;
+    var full = _safeHref(im.image || im.thumbnail || '');
+    if (!full || full === '#') full = thumb;
+    var title = String(im.title || 'Image result').trim() || 'Image result';
+    var source = String(im.source || '').trim();
+    cards += '<div class="chat-image-card chat-image-real">'
+      + '<a class="chat-image-open" href="' + full + '" target="_blank" rel="noopener noreferrer" aria-label="Open image: ' + esc(title) + '">'
+      + '<img src="' + thumb + '" alt="' + esc(title) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">'
+      + '</a>'
+      + (source ? '<a class="chat-image-source" href="' + page + '" target="_blank" rel="noopener noreferrer">' + esc(source) + '</a>' : '')
+      + '</div>';
+    shown++;
+  }
+  if (!shown) return '';
+  var more = shown > 2
+    ? '<button type="button" class="chat-image-card chat-image-skeleton chat-images-more" data-images-more>'
+      + '<span class="chat-image-more-label">Show ' + (shown - 2) + ' more</span></button>'
+    : '';
+  return '<div class="chat-images" data-image-count="' + shown + '">'
+    + '<div class="chat-images-grid">' + cards + more + '</div></div>';
 }
 
 /**
@@ -3306,6 +3352,22 @@ export function takeoverNote({ model, student_failure: reason }) {
 /**
  * Add a message to the chat history.
  */
+function _quickLookupFromSavedText(content) {
+  const text = typeof content === 'string' ? content.trim() : '';
+  if (!text) return null;
+  const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+  if (lines.length !== 3) return null;
+  const url = lines[1];
+  if (!/^https?:\/\//i.test(url)) return null;
+  return {
+    query: lines[0],
+    top: { title: lines[0], url, snippet: lines[2] },
+    extras: [],
+    label: 'SearXNG',
+    expanded: false,
+  };
+}
+
 export function addMessage(role, content, modelName, metadata) {
   try {
     hideWelcomeScreen();
@@ -3472,7 +3534,11 @@ export function addMessage(role, content, modelName, metadata) {
           if (isLastTextRound && metadata?.rag_sources?.length) {
             agentFindingsSuffix += buildRagSourcesBox(metadata.rag_sources);
           }
-          body.innerHTML = agentSourcesPrefix + markdownModule.processWithThinking(markdownModule.squashOutsideCode(txt)) + agentFindingsSuffix;
+          var agentImagesSuffix = '';
+          if (isLastTextRound && metadata?.images?.length) {
+            agentImagesSuffix = buildImageResults(metadata.images);
+          }
+          body.innerHTML = agentSourcesPrefix + markdownModule.processWithThinking(markdownModule.squashOutsideCode(txt)) + agentFindingsSuffix + agentImagesSuffix;
           wrap.appendChild(body);
           wrap.dataset.raw = txt;
           if (metadata?._db_id) wrap.dataset.dbId = metadata._db_id;
@@ -3728,6 +3794,9 @@ export function addMessage(role, content, modelName, metadata) {
     if (role === 'assistant' && metadata?.rag_sources?.length) {
       findingsSuffix += buildRagSourcesBox(metadata.rag_sources);
     }
+    if (role === 'assistant' && metadata?.images?.length) {
+      findingsSuffix += buildImageResults(metadata.images);
+    }
     // If thinking is stored in metadata (not in text), reconstruct the full display.
     // Persona/character chats suppress the thinking UI so the persona answer stays
     // in-character; the metadata remains saved for debugging/export.
@@ -3958,8 +4027,11 @@ export function addMessage(role, content, modelName, metadata) {
       // survives a page refresh (live-stream path sets it via SSE, but
       // history reloads need this assignment).
       if (metadata?.memories_used?.length) wrap._memoriesUsed = metadata.memories_used;
-      wrap.appendChild(createMsgFooter(wrap));
-      if (metadata) displayMetrics(wrap, metadata);
+      // Search/slash result cards do not get message action footers (copy /
+      // dismiss); their actions live inside the card itself.
+      const hasSearchChrome = !!metadata?.quick_lookup || metadata?.source === 'slash';
+      if (!hasSearchChrome) wrap.appendChild(createMsgFooter(wrap));
+      if (metadata && !hasSearchChrome) displayMetrics(wrap, metadata);
     } else {
       // Add timestamp to user header (like AI messages)
       r.appendChild(roleTimestamp(metadata?.timestamp));
@@ -3968,6 +4040,28 @@ export function addMessage(role, content, modelName, metadata) {
     }
 
     box.appendChild(wrap);
+
+    if (role === 'assistant' && (metadata?.quick_lookup || metadata?.source === 'slash')) {
+      // Older /go cards were saved as title + URL + snippet text without the
+      // quick_lookup payload. Rebuild that payload so a refresh shows the same
+      // card as the live stream instead of a bare text block.
+      const savedLookup = metadata?.quick_lookup || _quickLookupFromSavedText(content);
+      if (savedLookup) {
+        const runHydrate = () => {
+          if (typeof window.__odysseusHydrateQuickLookup !== 'function') return false;
+          window.__odysseusHydrateQuickLookup(wrap, savedLookup);
+          return true;
+        };
+        try {
+          if (!runHydrate()) {
+            wrap.dataset.quickLookupJson = JSON.stringify(savedLookup);
+            (window.__odysseusPendingQuickLookups ||= []).push(wrap);
+          }
+        } catch (err) {
+          console.warn('Failed to hydrate saved SearXNG preview:', err);
+        }
+      }
+    }
 
     // TTS is now part of the msg-actions system
     if (role === 'assistant' && markdownModule.renderMermaid) {
@@ -4003,6 +4097,7 @@ const chatRenderer = {
   toolPresentation,
   renderAskUserCard,
   buildSourcesBox,
+  buildImageResults,
   buildFindingsBox,
   buildRagSourcesBox,
   appendReportButton,

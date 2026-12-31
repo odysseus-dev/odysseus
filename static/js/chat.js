@@ -333,6 +333,7 @@ import { invalidateSettings } from './appConfig.js';
   // recovery (which fired only on visibilitychange and silently reloaded).
   let _stallWatchdog = null;
   let _stallBannerShown = false;
+  let _agentSearchPreviewShown = false;
     let _sendInFlight = false;   // covers the window from click → streaming start
   let _displayOverride = null; // Override visible user bubble text (hides injected prompts)
   let _hideUserBubble = false; // Skip user bubble entirely (e.g. continue after stop)
@@ -2033,6 +2034,29 @@ import { invalidateSettings } from './appConfig.js';
     return true;
   }
 
+  if (typeof window !== 'undefined') {
+    window.__odysseusQueueComposerText = (text) => {
+      if (!isStreaming && !_sendInFlight) return false;
+      return _queueAgentRequest(text);
+    };
+  }
+
+  if (typeof window !== 'undefined' && !window.__odysseusImagesMoreBound) {
+    window.__odysseusImagesMoreBound = true;
+    document.addEventListener('click', (e) => {
+      const more = e.target.closest?.('[data-images-more]');
+      if (!more) return;
+      const gallery = more.closest('.chat-images');
+      if (!gallery) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const expanded = gallery.classList.toggle('is-expanded');
+      const label = more.querySelector('.chat-image-more-label');
+      const count = Number(gallery.dataset.imageCount || 0);
+      if (label) label.textContent = expanded ? 'Show less' : `Show ${Math.max(0, count - 2)} more`;
+    });
+  }
+
   export function queueStreamingComposerRequest() {
     if (!isStreaming) return false;
     const queuedInput = uiModule.el('message');
@@ -2442,6 +2466,7 @@ import { invalidateSettings } from './appConfig.js';
     _streamRunIds.delete(streamSessionId);
     _streamSessionId = streamSessionId;
     _sendInFlight = false;
+    _agentSearchPreviewShown = false;
 
     try {
       const pendingSwitch = window.__odysseusModelSwitchPromise;
@@ -2488,6 +2513,10 @@ import { invalidateSettings } from './appConfig.js';
     let _cancelThinkingTimer = () => {};
     let _removeThinkingSpinner = () => {};
     let _flushLiveThinking = () => '';
+    let _pendingQuickLookup = null;
+    let _autoQuickLookupReply = null;
+    let _autoQuickLookupDone = null;
+    let _autoQuickLookupController = null;
     let _cancelLiveThinkingWork = () => {};
     // Declared out here, not inside the try: in an ES module a function declared
     // in the try block is scoped to that block, so `catch` (a sibling scope)
@@ -2592,6 +2621,26 @@ import { invalidateSettings } from './appConfig.js';
           }
         }
       }
+      // The instant lookup card is a first-turn shortcut only. Later turns must
+      // be driven by the agent's own web_search decision, never by the composer.
+      // Check after session adoption and against session history because a
+      // freshly opened chat may not have painted its message bubbles yet.
+      const autoLookupText = msg.trim();
+      const _currentSession = sessionModule.getSessions
+        ? sessionModule.getSessions().find(item => item.id === sessionModule.getCurrentSessionId?.())
+        : null;
+      const _hasPriorUserMessage = !!document.querySelector('#chat-history .msg-user')
+        || Number(_currentSession?.message_count || 0) > 0;
+      if (!_hasPriorUserMessage && !approvalForSend && autoLookupText && !isCommand(autoLookupText)
+          && !_pendingAttachInfo
+          && !(_pendingRegenAttachments && _pendingRegenAttachments.length)) {
+        _autoQuickLookupController = new AbortController();
+        _pendingQuickLookup = slashCommands.autoQuickLookup(autoLookupText, {
+          signal: _autoQuickLookupController.signal,
+        });
+        _autoQuickLookupDone = _pendingQuickLookup;
+      }
+
       let _userMsgEl = null;
       if (!skipBubble) {
         const _toggleStateForBubble = Storage.loadToggleState();
@@ -2606,6 +2655,10 @@ import { invalidateSettings } from './appConfig.js';
           _bubbleMeta.document_selections = Array.isArray(docSel) ? docSel : [docSel];
         }
         _userMsgEl = addMessage('user', userDisplay, null, _bubbleMeta);
+      }
+      if (_pendingQuickLookup && _userMsgEl) {
+        _autoQuickLookupReply = slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: true });
+        _pendingQuickLookup = null;
       }
       _sendPerf.mark('user_bubble_visible');
       messageInput.value = approvalForSend ? (approvalForSend.draft || '') : '';
@@ -3190,6 +3243,7 @@ import { invalidateSettings } from './appConfig.js';
       let _sourcesHtml = '';          // Sources box HTML to prepend to body
       let _sourcesExpanded = false;   // Track if user expanded sources during stream
       let _sourcesData = null;        // Raw sources data for rebuilding
+      let _imagesData = null;         // Image results for a web-search turn
       let _sourcesType = '';          // 'web' or 'research'
       let _findingsData = null;      // Raw findings data for collapsible box
       const _generatedImagesForTurn = [];
@@ -3380,6 +3434,17 @@ import { invalidateSettings } from './appConfig.js';
         uiModule.scrollHistory();
       }
       const esc = uiModule.esc;
+      function _webSearchQueryFromCommand(command) {
+        const raw = String(command || '').trim();
+        if (!raw) return '';
+        try {
+          const args = JSON.parse(raw);
+          if (args && typeof args.query === 'string') return args.query.trim();
+          if (args && Array.isArray(args.queries) && args.queries.length) return String(args.queries[0] || '').trim();
+        } catch (_) {}
+        return raw;
+      }
+
       // Remove thinking spinner helper
       let _thinkingSpinnerEl = null;
       _removeThinkingSpinner = () => {
@@ -4578,6 +4643,13 @@ import { invalidateSettings } from './appConfig.js';
                   _sourcesData = json.data; _sourcesType = 'web';
                   _sourcesHtml = _buildSourcesBox(json.data, 'web');
                 }
+              } else if (json.type === 'images') {
+                if (_isBg) {
+                  var bgImgs = _backgroundStreams.get(streamSessionId);
+                  if (bgImgs) bgImgs.images = json.data;
+                  continue;
+                }
+                if (json.data && json.data.length > 0) _imagesData = json.data;
               } else if (json.type === 'workspace_rejected') {
                 // Server refused to bind the posted workspace (deleted folder,
                 // file path, sensitive dir, filesystem root). Clear the stored
@@ -4889,6 +4961,50 @@ import { invalidateSettings } from './appConfig.js';
 
                 // Track tool name for contextual spinner labels
                 _lastToolName = json.tool || '';
+
+                const _toolLower = String(json.tool || '').toLowerCase();
+                const _isSearchTool = _toolLower === 'web_search' || _toolLower.endsWith('__web_search') || _toolLower.endsWith('.web_search');
+                if (_isSearchTool && !_agentSearchPreviewShown) {
+                  const _searchQuery = _webSearchQueryFromCommand(json.full_command || json.command || '');
+                  if (_searchQuery) {
+                    const _autoReady = _autoQuickLookupReply?.el?.isConnected
+                      && _autoQuickLookupReply.el.dataset.quickLookupReady === 'true';
+                    if (_autoReady) {
+                      _agentSearchPreviewShown = true;
+                      _autoQuickLookupReply = null;
+                      _autoQuickLookupDone = null;
+                      _autoQuickLookupController = null;
+                    } else {
+                      let _pendingResult = null;
+                      if (_autoQuickLookupDone && _autoQuickLookupController
+                          && !_autoQuickLookupController.signal.aborted) {
+                        _pendingResult = await Promise.race([
+                          _autoQuickLookupDone,
+                          new Promise(resolve => setTimeout(() => resolve(null), 900)),
+                        ]);
+                      }
+                      const _normSearch = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+                      const _pendingQuery = _normSearch(_pendingResult?.query);
+                      const _agentQuery = _normSearch(_searchQuery);
+                      const _sameQuery = !!_pendingQuery && !!_agentQuery
+                        && (_pendingQuery === _agentQuery || _agentQuery.includes(_pendingQuery) || _pendingQuery.includes(_agentQuery));
+                      const _reusePending = !!_pendingResult && _sameQuery
+                        && _autoQuickLookupReply?.el?.isConnected;
+                      if (_reusePending) {
+                        _agentSearchPreviewShown = true;
+                        _autoQuickLookupReply = null;
+                      } else {
+                        try { _autoQuickLookupController?.abort(); } catch (_) {}
+                        _autoQuickLookupReply?.el?.remove();
+                        _autoQuickLookupReply = null;
+                        _agentSearchPreviewShown = true;
+                        slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: true }).catch(() => {});
+                      }
+                      _autoQuickLookupDone = null;
+                      _autoQuickLookupController = null;
+                    }
+                  }
+                }
 
                 // --- Thread timeline: group tools in a thread container ---
                 const cmd = json.command || '';
@@ -5532,6 +5648,10 @@ import { invalidateSettings } from './appConfig.js';
         const footerTarget = (roundHolder && roundHolder !== holder && roundHolder.style.display !== 'none') ? roundHolder : holder;
         if (!footerTarget.querySelector('.msg-footer')) {
           footerTarget.appendChild(createMsgFooter(footerTarget, { animate: true }));
+        }
+        const _imagesBody = footerTarget.querySelector('.body');
+        if (_imagesData && _imagesData.length && _imagesBody && !_imagesBody.querySelector('.chat-images')) {
+          _imagesBody.insertAdjacentHTML('beforeend', chatRenderer.buildImageResults(_imagesData));
         }
         if (_generatedImagesForTurn.length && !_isBgFinal) {
           _generatedImagesForTurn.forEach(imgData => _appendGeneratedImageBubble(imgData, streamSessionId));

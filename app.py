@@ -940,7 +940,8 @@ app.include_router(history_router)
 
 # Search
 from routes.search.search_routes import setup_search_routes
-app.include_router(setup_search_routes(config))
+from src.domain_vector import get_domain_vector_store
+app.include_router(setup_search_routes(config, domain_store=get_domain_vector_store))
 
 # Presets
 from routes.preset_routes import setup_preset_routes
