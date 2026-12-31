@@ -290,14 +290,19 @@ def _full_access_setting_enabled() -> bool:
         return False
 
 
-def trusted_full_access(owner: Optional[str]) -> bool:
-    """True only for a trusted owner with the Full Access setting enabled.
+def signed_in_admin(owner: Optional[str]) -> bool:
+    """Local operator privileges alone do not establish a signed-in chat."""
+    from src.owner_identity import RESERVED_AUTH_USERNAMES, auth_disabled, owner_key
 
-    This is the single gate for the owner-only Full Access behavior. Keeping
-    the setting and the owner check together prevents a bare admin/single-user
-    check from silently enabling unrestricted behavior while the toggle is off.
-    """
-    return owner_is_admin_or_single_user(owner) and _full_access_setting_enabled()
+    account = owner_key(owner)
+    if auth_disabled() or not account or account in RESERVED_AUTH_USERNAMES:
+        return False
+    return owner_is_admin_or_single_user(owner)
+
+
+def trusted_full_access(owner: Optional[str]) -> bool:
+    """Only a signed-in administrator can use the Full Access switch."""
+    return signed_in_admin(owner) and _full_access_setting_enabled()
 
 
 def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:

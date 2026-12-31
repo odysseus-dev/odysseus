@@ -619,7 +619,10 @@ def record_action(func):
                     if journal is not None and journal.workspace:
                         journal.capture_versions(action)
                         before = dict(action.artifact_versions)
-                        stamps = journal.write_stamps()
+                        # Only a file writer can attest a same-content rewrite.
+                        # A subprocess can update timestamps without writing.
+                        if action.tool in {"write_file", "edit_file"}:
+                            stamps = journal.write_stamps()
                 description, result = await func(*args, **kwargs)
                 if action is not None:
                     journal = current_journal()
@@ -628,7 +631,7 @@ def record_action(func):
                         if result.get('workspace_view') is not None:
                             action.artifact_changes = []
                         elif journal.workspace:
-                            written = journal.write_stamps()
+                            written = journal.write_stamps() if stamps else {}
                             action.artifact_changes = [
                                 key for key, value in action.artifact_versions.items()
                                 if before.get(key) != value or stamps.get(key) != written.get(key)

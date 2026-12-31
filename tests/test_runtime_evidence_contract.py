@@ -451,6 +451,30 @@ def test_slice2_matching_verifier_supports_test_claim(claim):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["bash", "python", "host_shell"])
+async def test_timestamp_only_change_does_not_prove_subprocess_output(tmp_path, tool):
+    target = tmp_path / "report.txt"
+    target.write_text("old report", encoding="utf-8")
+
+    @record_action
+    async def touch_only(block):
+        mark_dispatch()
+        st = target.stat()
+        os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+        record_dispatch_result(succeeded=True, subprocess_exit_code=0)
+        return block.tool_type, {"exit_code": 0}
+
+    journal = ActionJournal(workspace=str(tmp_path), observed_artifacts=("report.txt",))
+    with bind_journal(journal):
+        await touch_only(ToolBlock(tool, "touch report.txt"))
+
+    requirements = CompletionRequirements(required_artifacts=("report.txt",), workspace_root=str(tmp_path))
+    ledger = EvidenceLedger.from_tool_events(journal.evidence_events(), requirements)
+    assert not ledger.evaluate().can_complete
+    assert journal.actions[0].artifact_changes == []
+
+
+@pytest.mark.asyncio
 async def test_rewriting_file_with_identical_bytes_records_artifact_change(tmp_path):
     target = tmp_path / 'report.txt'
     target.write_text('same content', encoding='utf-8')

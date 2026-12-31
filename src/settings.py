@@ -147,8 +147,8 @@ DEFAULT_SETTINGS = {
     # model-generated questions). Env ODYSSEUS_SPEC_FOLLOWUPS can still force
     # them off for a deployment.
     "followup_suggestions": True,
-    # Trusted-owner escape hatch: admin/single-user installs get full tool
-    # access by default. Turn it off in Settings to restore narrow per-request
+    # Signed-in administrators get full tool access in live chats by default.
+    # Turn it off in Settings to restore narrow per-request
     # authority (explicitly disabled tools and policy restrictions still apply).
     "preview_full_access": True,
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)

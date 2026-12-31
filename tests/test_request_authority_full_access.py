@@ -100,6 +100,21 @@ def test_untrusted_owner_never_gets_full_access(monkeypatch):
     assert not _permits_search(monkeypatch, setting=True, trusted=False, allow_full_access=True)
 
 
+def test_no_login_operator_keeps_narrow_turn_authority(monkeypatch):
+    from src.tool_security import trusted_full_access
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
+    authority = create_request_authority(
+        "Hello", owner=None, session_id="s", execution_allowed=True, allow_full_access=True,
+    )
+    assert not authority.permits(ExactOperation.normalize("manage_tokens", "{}"))
+    assert not authority.live_owner_chat
+    assert not trusted_full_access(None)
+    assert not trusted_full_access(authority.owner)
+    assert not trusted_full_access("alice")
+
+
 def test_full_access_still_respects_disabled_tools_policy(monkeypatch):
     monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)

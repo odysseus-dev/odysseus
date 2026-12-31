@@ -864,9 +864,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     families = intent.capabilities
     if capabilities is not None:
         families |= frozenset(capabilities)
-    # Admins and single-user installs receive full tool access only when the
-    # explicit Settings switch (preview_full_access) is enabled AND the caller
-    # is not a scheduled task or non-interactive background seal.
+    # Only interactive requests from signed-in administrators may use Full Access.
     full_access = False
     if allow_full_access:
         try:
@@ -1029,7 +1027,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     if live_owner_chat or allow_full_access:
         try:
             import src.tool_security as _tool_security
-            live_chat = bool(_tool_security.owner_is_admin_or_single_user(owner))
+            live_chat = bool(_tool_security.signed_in_admin(owner))
         except Exception:
             live_chat = False
     effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
@@ -1345,21 +1343,15 @@ def _with_trusted_mcp(authority, prompt):
 
 
 def _same_mcp_backend_scope(sealed, current):
-    return (
-        getattr(sealed, "namespace", None) == getattr(current, "namespace", None)
-        and getattr(sealed, "endpoint_id", None) == getattr(current, "endpoint_id", None)
-        and getattr(sealed, "server_id", None) == getattr(current, "server_id", None)
-        and getattr(sealed, "tool_id", None) == getattr(current, "tool_id", None)
-    )
+    return (isinstance(current, ExternalResource)
+            and replace(sealed, incarnation=current.incarnation) == current)
 
 
 def _refresh_task_mcp_identities(authority):
     """Re-bind sealed MCP resources to the current connection incarnation.
 
-    MCP resource identities include a per-connection UUID. A reconnect after
-    the task was sealed therefore changes only that incarnation. Refresh it
-    when server/endpoint/tool/owner still match, so scheduled tasks survive
-    MCP restarts without broadening their authority.
+    Only the connection may change. The manager's configuration identity is
+    process-local, so legacy snapshots and server restarts require a new seal.
     """
     if not authority.backend_resources:
         return authority
@@ -1380,11 +1372,6 @@ def _refresh_task_mcp_identities(authority):
             except Exception:
                 current = None
             if current is not None and _same_mcp_backend_scope(resource, current):
-                current_owner = str(getattr(current, "owner", "") or "").strip().casefold()
-                task_owner = str(getattr(authority, "owner", "") or "").strip().casefold()
-                if current_owner and task_owner and current_owner != task_owner:
-                    refreshed.append(resource)
-                    continue
                 refreshed.append(current)
                 changed = changed or current != resource
                 continue
@@ -1409,7 +1396,8 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         # direct schedule may pick up newly trusted tools at run time.
         direct_schedule = not authority.inherited
         authority = _task_authority_for(authority, owner, session_id)
-        authority = _refresh_task_mcp_identities(authority)
+        if direct_schedule:
+            authority = _refresh_task_mcp_identities(authority)
         return _with_trusted_mcp(authority, prompt) if task_type == "llm" and direct_schedule else authority
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
