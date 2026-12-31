@@ -849,7 +849,9 @@ class TaskScheduler:
             gate_foreground=not (force or manual),
         ))
         from src.interactive_gate import clear_foreground_gate_bypass
-        with clear_foreground_gate_bypass():
+        from src.tool_execution import outside_active_workspace
+        # A chat can start a task. The task has a workspace of its own.
+        with clear_foreground_gate_bypass(), outside_active_workspace():
             task = asyncio.create_task(coroutine)
         if not hasattr(self, '_owned_tasks'):
             self._owned_tasks = set()

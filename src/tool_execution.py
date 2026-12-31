@@ -1208,6 +1208,16 @@ def get_active_workspace() -> Optional[str]:
     return _active_workspace.get() or None
 
 
+@contextmanager
+def outside_active_workspace():
+    """Start work that must not inherit the running tool's workspace."""
+    token = _active_workspace.set(None)
+    try:
+        yield
+    finally:
+        _active_workspace.reset(token)
+
+
 def _display_tool_path(path: str) -> str:
     """Render a resolved workspace path through the stable `/workspace` alias."""
 
