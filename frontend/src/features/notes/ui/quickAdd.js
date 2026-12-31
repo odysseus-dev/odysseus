@@ -197,6 +197,19 @@ export function createQuickAdd({
       saveBtn.hidden = true;
     }
 
+    const captureText = () => {
+      const ta = bodyEl.querySelector('.note-form-content');
+      if (ta) noteText = ta.value;
+    };
+    const captureTodoRows = () => {
+      if (!bodyEl.querySelector('.note-todo-rows')) return;
+      todoRows = [...bodyEl.querySelectorAll('.note-todo-row')].map(row => ({
+        id: row.dataset.id || _uid(),
+        text: row.querySelector('.note-todo-input')?.value || '',
+        done: row.querySelector('.note-todo-check')?.getAttribute('aria-pressed') === 'true',
+      }));
+    };
+
     const collectSessionDraft = () => {
       if (currentType === 'todo') {
         captureTodoRows();
@@ -284,15 +297,18 @@ export function createQuickAdd({
 
     if (session && !isReadOnly) {
       const stored = session.storedDraft();
-      if (stored && !stored.stale && typeof stored.content === 'string') {
-        if (typeof stored.title === 'string') titleEl.value = stored.title;
+      const candidate = (stored && !stored.stale && typeof stored.content === 'string')
+        ? stored
+        : (!note && stored?.recovered?.length ? stored.recovered[stored.recovered.length - 1] : null);
+      if (candidate && typeof candidate.content === 'string') {
+        if (typeof candidate.title === 'string') titleEl.value = candidate.title;
         if (currentType === 'todo') {
-          const parsed = parseTaskLines(stored.content);
+          const parsed = parseTaskLines(candidate.content);
           todoRows = parsed.length
             ? parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done }))
-            : stored.content.split('\n').map(t => ({ id: _uid(), text: t, done: false }));
+            : candidate.content.split('\n').map(t => ({ id: _uid(), text: t, done: false }));
         } else if (currentType === 'note') {
-          noteText = stored.content;
+          noteText = candidate.content;
         }
         session.restoreDraft();
         session.markDirty();
@@ -453,18 +469,6 @@ export function createQuickAdd({
     });
     form.addEventListener('input', () => { if (!moreMenu.hidden) moreMenu.hidden = true; });
 
-    const captureText = () => {
-      const ta = bodyEl.querySelector('.note-form-content');
-      if (ta) noteText = ta.value;
-    };
-    const captureTodoRows = () => {
-      if (!bodyEl.querySelector('.note-todo-rows')) return;
-      todoRows = [...bodyEl.querySelectorAll('.note-todo-row')].map(row => ({
-        id: row.dataset.id || _uid(),
-        text: row.querySelector('.note-todo-input')?.value || '',
-        done: row.querySelector('.note-todo-check')?.getAttribute('aria-pressed') === 'true',
-      }));
-    };
     let draftTimer = null;
     const writeDraftNow = () => {
       clearTimeout(draftTimer);
@@ -472,6 +476,14 @@ export function createQuickAdd({
       if (isReadOnly) return;
       if (session) {
         session.flushBackup();
+        if (!note && session.dirty) {
+          try {
+            const d = collectSessionDraft();
+            if (d.title || d.content) {
+              localStorage.setItem('odysseus-note-draft-__new__', JSON.stringify({ _ts: Date.now(), title: d.title, content: d.content }));
+            }
+          } catch (_) {}
+        }
       }
     };
     const scheduleDraftSave = () => {
@@ -484,7 +496,10 @@ export function createQuickAdd({
       clearTimeout(draftTimer);
       draftTimer = null;
       if (session) {
-        session.discardDraft();
+        session.discardDraft(!note ? { includeForeign: true } : undefined);
+      }
+      if (!note) {
+        try { localStorage.removeItem('odysseus-note-draft-__new__'); } catch (_) {}
       }
     };
 
