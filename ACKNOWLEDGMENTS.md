@@ -175,7 +175,7 @@ credit:
 - [isync / mbsync](https://isync.sourceforge.io/) — IMAP mailbox sync (GPL-2.0)
 - [tmux](https://github.com/tmux/tmux) — terminal multiplexer; Cookbook shells out to it on Linux/macOS for background model downloads and serves (ISC)
 - [OpenSSH](https://www.openssh.com/) (`ssh`, `ssh-keygen`, `ssh-copy-id`) — Cookbook shells out to it to manage remote model servers and provision keys (BSD-style permissive)
-- [FFmpeg](https://ffmpeg.org/) (`ffmpeg`, `ffprobe`) - video/audio processing tool installed by the Docker image (`Dockerfile`), Windows launcher (`launch-windows.ps1`, via `Gyan.FFmpeg` on winget), and macOS launcher (`start-macos.sh`, via Homebrew), and invoked as a subprocess by `src/agent_tools/media_tools.py` (upstream core is LGPL-2.1-or-later, upgrading to GPL-2.0-or-later or GPL-3.0-or-later when built with optional GPL components; the distributed Debian, `Gyan.FFmpeg`, and Homebrew builds installed here are GPL-2.0-or-later / GPL-3.0-or-later)
+- [FFmpeg](https://ffmpeg.org/) (`ffmpeg`, `ffprobe`) - video/audio processing tool installed by the Docker image (`Dockerfile`), Windows launcher (`launch-windows.ps1`, via `Gyan.FFmpeg` on winget), and macOS launcher (`start-macos.sh`, via Homebrew), and invoked as a subprocess by `src/agent_tools/media_tools.py` and `routes/live_browser/live_browser_routes.py` (upstream core is LGPL-2.1-or-later, upgrading to GPL-2.0-or-later or GPL-3.0-or-later when built with optional GPL components; the distributed Debian, `Gyan.FFmpeg`, and Homebrew builds installed here are GPL-2.0-or-later / GPL-3.0-or-later)
 - Model/API providers: Anthropic, OpenAI, Google (Gemini), DuckDuckGo
 
 ---
@@ -207,7 +207,7 @@ The third-party components credited here keep their own licenses.
   GPL-3.0-or-later). The Docker image (`ffmpeg` Debian package), Windows (`Gyan.FFmpeg` via
   `winget`, GPL-3.0), and macOS (`ffmpeg` via Homebrew, GPL-3.0-or-later) installers provide
   GPL builds. Odysseus invokes `ffmpeg` and `ffprobe` as external CLI subprocesses
-  (`src/agent_tools/media_tools.py`), and all of these licenses are compatible with
+  (`src/agent_tools/media_tools.py` and `routes/live_browser/live_browser_routes.py`), and all of these licenses are compatible with
   Odysseus's AGPL-3.0-or-later license.
 
 ---

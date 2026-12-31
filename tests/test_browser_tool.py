@@ -111,3 +111,44 @@ def test_find_ignores_half_finished_and_unpinned_downloads(missing):
     # Removing the .part file completes the download.
     part.unlink()
     assert browser_tool.find() == str(exe)
+
+
+def test_interrupted_chrome_install_is_retried_and_not_returned_as_found(missing, monkeypatch):
+    from scripts.install_agent_browser import VERSION, binary_name
+
+    name = binary_name()
+    exe = missing / VERSION / name
+    part = exe.with_name(f"{name}.part")
+    # Simulate an installer run where binary extraction succeeded, .part stayed
+    # until Chrome installation, and Chrome download failed.
+    installer(
+        monkeypatch,
+        missing,
+        "import pathlib, sys\n"
+        f"folder = pathlib.Path(sys.argv[1]) / {VERSION!r}\n"
+        "folder.mkdir(parents=True, exist_ok=True)\n"
+        f"exe = folder / {name!r}\n"
+        f"part = folder / {name + '.part'!r}\n"
+        "runs = pathlib.Path(sys.argv[1]) / 'runs'\n"
+        "count = int(runs.read_text()) + 1 if runs.exists() else 1\n"
+        "runs.write_text(str(count))\n"
+        "if count == 1:\n"
+        "    exe.write_bytes(b'binary')\n"
+        "    part.write_bytes(b'')\n"
+        "    sys.exit('chrome download failed')\n"
+        "part.unlink(missing_ok=True)\n"
+        "print(exe)\n",
+    )
+
+    with pytest.raises(RuntimeError, match="chrome download failed"):
+        asyncio.run(browser_tool.ensure())
+
+    # After a failed Chrome download (or restart before retry), find() must return None.
+    assert exe.is_file() and part.exists()
+    assert browser_tool.find() is None
+
+    # Retrying ensure() completes the install; clearing AGENT_BROWSER_BIN simulates restart.
+    assert asyncio.run(browser_tool.ensure()) == str(exe)
+    assert not part.exists()
+    monkeypatch.setenv("AGENT_BROWSER_BIN", "")
+    assert browser_tool.find() == str(exe)
