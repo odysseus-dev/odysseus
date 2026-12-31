@@ -1712,6 +1712,42 @@ def merge_web_sources(known: Optional[list], found: Optional[list]) -> list:
     return list(merged.values())
 
 
+def images_enabled() -> bool:
+    return os.getenv("ODYSSEUS_SPEC_IMAGES", "1").strip().lower() not in ("", "0", "false", "off", "no")
+
+
+async def generate_image_results(user_message: str, *, count: int = None) -> list:
+    """Return SearXNG images for a web-search turn, failing open on errors."""
+    if not images_enabled():
+        return []
+    try:
+        from src.settings import get_setting
+        if not bool(get_setting("search_images", True)):
+            return []
+        if str(get_setting("search_provider", "searxng") or "").strip().lower() != "searxng":
+            return []
+    except Exception:
+        return []
+    text = str(user_message or "").strip()
+    if not text:
+        return []
+    if count is None:
+        try:
+            count = int(os.getenv("ODYSSEUS_SPEC_IMAGE_COUNT", "11"))
+        except ValueError:
+            count = 11
+    count = max(1, min(int(count), 24))
+    try:
+        from services.search.images import image_search
+        results = await asyncio.to_thread(image_search, text, count, None, 8)
+        return list(results or [])[:count]
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("image search failed open: %s", exc)
+        return []
+
+
 def save_assistant_response(
     sess,
     session_manager,
@@ -1728,6 +1764,7 @@ def save_assistant_response(
     tool_events: list = None,
     incognito: bool = False,
     append_message=None,
+    images: list = None,
 ):
     """Add assistant response to session history.
 
@@ -1751,6 +1788,8 @@ def save_assistant_response(
         md["model"] = actual_model
     if character_name:
         md["character_name"] = character_name
+    if images:
+        md["images"] = images
     if web_sources:
         md["web_sources"] = web_sources
     if rag_sources:

@@ -696,6 +696,14 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Forces the search provider, overriding the Settings value. Empty keeps the "
         "UI authoritative, which is what a normal install wants.",
     ),
+    "ODYSSEUS_SPEC_IMAGES": (
+        "Search", USER,
+        "Enables SearXNG image results after web-search chat turns (default 1; set to 0 or false to disable).",
+    ),
+    "ODYSSEUS_SPEC_IMAGE_COUNT": (
+        "Search", USER,
+        "Maximum number of SearXNG image results requested after a web-search chat turn (default 11, clamped to 1-24).",
+    ),
 
     # -- Memory and skills --------------------------------------------------
     "ODYSSEUS_SKILL_SEMANTIC_RETRIEVAL": (

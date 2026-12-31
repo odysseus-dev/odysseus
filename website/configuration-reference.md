@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **144** `ODYSSEUS_*` variables: 92 an operator may want to set, and 52 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **146** `ODYSSEUS_*` variables: 94 an operator may want to set, and 52 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -148,6 +148,8 @@ The source tree reads **144** `ODYSSEUS_*` variables: 92 an operator may want to
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
 | `ODYSSEUS_SEARCH_PROVIDER` | `''` | `services/search/providers.py` | Forces the search provider, overriding the Settings value. Empty keeps the UI authoritative, which is what a normal install wants. |
+| `ODYSSEUS_SPEC_IMAGES` | `'1'` | `routes/chat_helpers.py` | Enables SearXNG image results after web-search chat turns (default 1; set to 0 or false to disable). |
+| `ODYSSEUS_SPEC_IMAGE_COUNT` | `'11'` | `routes/chat_helpers.py` | Maximum number of SearXNG image results requested after a web-search chat turn (default 11, clamped to 1-24). |
 
 ### Memory and skills
 
@@ -296,7 +298,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 118 of the 144 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 120 of the 146 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the
