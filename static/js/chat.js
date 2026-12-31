@@ -11,11 +11,11 @@ import uiModule from './ui.js?v=20261221smoothscroll1';
 import sessionModule from './sessions.js';
 import chatRenderer, {
   renderToolIcon, toolDisplayInfo, linkifyEmailReferences,
-} from './chatRenderer.js?v=20260914metricssummary1';
+} from './chatRenderer.js?v=20261231safehtml';
 import { generatedImageResult } from './generatedImageResult.js';
-import chatStream from './chatStream.js?v=20261026devsync1';
-import { addAITTSButton } from './tts-ai.js';
-import markdownModule from './markdown.js';
+import chatStream from './chatStream.js?v=20261103imagefix1';
+import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
+import markdownModule from './markdown.js?v=20261231safehtml';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
@@ -42,7 +42,7 @@ import {
 import {
   createTerminalStreamError, httpErrorText, isRecoverableStreamError, reportsMissingToolSupport,
 } from './chatStreamErrors.js';
-import { loadPanel } from './panels.js?v=20260909movepicklayer1';
+import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { invalidateSettings } from './appConfig.js';
 
   const RESEARCH_TIMEOUT_MS = 360000;

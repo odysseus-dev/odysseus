@@ -4,7 +4,7 @@
 
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import Storage from './storage.js';
-import themeModule from './theme.js?v=20260911organsrain1';
+import themeModule from './theme.js?v=20261119appicon1';
 import sessionModule from './sessions.js';
 import documentModule from './document.js?v=20261202recipientdraft2';
 

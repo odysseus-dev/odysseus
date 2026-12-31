@@ -8,7 +8,7 @@ import sessionModule from './sessions.js';
 import {
   initEmailLibrary, openEmailLibrary, openEmailFromTool, isOpen as isLibOpen, prewarmEmailLibrary,
   prewarmUnreadEmails,
-} from './emailLibrary.js?v=20260915trashmove2';
+} from './emailLibrary.js?v=20261205bubbleactions2';
 import * as Modals from './modalManager.js';
 import { applyEdgeDock } from './modalSnap.js';
 import { buildReplyAllCc, extractEmail } from './emailLibrary/replyRecipients.js';

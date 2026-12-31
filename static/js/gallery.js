@@ -2618,7 +2618,7 @@ export function openGallery() {
   if (imageModelLink) {
     imageModelLink.addEventListener('click', (e) => {
       e.preventDefault();
-      import('./settings.js?v=20260912writingstyle3').then(m => {
+      import('./settings.js?v=20261231safehtml').then(m => {
         m.open('ai', { section: 'image-generation' });
         const sm = document.getElementById('settings-modal');
         const gm = document.getElementById('gallery-modal');
