@@ -5658,16 +5658,24 @@ def setup_email_routes():
                 if content_id != want:
                     idx += 1
                     continue
-                if not ct.lower().startswith("image/"):
-                    raise HTTPException(status_code=415, detail="Content-ID is not an image")
+                ct_lower = ct.lower()
+                _SAFE_INLINE_IMAGE_TYPES = {
+                    "image/png", "image/jpeg", "image/jpg", "image/gif",
+                    "image/webp", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/avif",
+                }
+                if ct_lower not in _SAFE_INLINE_IMAGE_TYPES:
+                    raise HTTPException(status_code=415, detail="Inline image type is not allowed")
                 target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
                 filepath = _extract_attachment_to_disk(msg, idx, target_dir)
                 if not filepath:
                     raise HTTPException(status_code=404, detail="Inline image not found")
                 return FileResponse(
                     path=str(filepath),
-                    media_type=ct,
-                    headers={"Content-Disposition": f'inline; filename="{filepath.name}"'},
+                    media_type=ct_lower,
+                    headers={
+                        "Content-Disposition": f'inline; filename="{filepath.name}"',
+                        "X-Content-Type-Options": "nosniff",
+                    },
                 )
             raise HTTPException(status_code=404, detail="Inline image not found")
         except HTTPException:
@@ -5737,6 +5745,8 @@ def setup_email_routes():
                             d.source_email_folder = folder
                             d.source_email_account_id = account_id or ""
                             d.source_email_message_id = src_message_id
+                            if _doc_user and not d.owner:
+                                d.owner = _doc_user
                             _db.commit()
                     finally:
                         _db.close()
@@ -5773,9 +5783,12 @@ def setup_email_routes():
                 ver_id = str(uuid.uuid4())
                 _db = _SL()
                 try:
-                    _db.query(_Doc).filter(_Doc.is_active == True).update({"is_active": False})
+                    _deactivate_q = _db.query(_Doc).filter(_Doc.is_active == True)
+                    if _doc_user:
+                        _deactivate_q = _deactivate_q.filter(_Doc.owner == _doc_user)
+                    _deactivate_q.update({"is_active": False})
                     _db.add(_Doc(
-                        id=doc_id, session_id=doc_session_id, title=title,
+                        id=doc_id, session_id=doc_session_id, owner=_doc_user, title=title,
                         language="markdown", current_content=content,
                         version_count=1, is_active=True,
                     ))
@@ -6993,9 +7006,11 @@ def setup_email_routes():
             if owner:
                 if doc.owner and doc.owner != owner:
                     raise HTTPException(status_code=404, detail="Document not found")
-                if not doc.owner and doc.session_id:
+                if not doc.owner:
+                    if not doc.session_id:
+                        raise HTTPException(status_code=404, detail="Document not found")
                     sess = db.query(_Sess).filter(_Sess.id == doc.session_id).first()
-                    if sess and sess.owner and sess.owner != owner:
+                    if not sess or sess.owner != owner:
                         raise HTTPException(status_code=404, detail="Document not found")
             lang = (doc.language or "text").strip().lower()
             ext = {
@@ -7018,7 +7033,7 @@ def setup_email_routes():
             img = db.query(_GI).filter(_GI.id == item_id, _GI.is_active == True).first()
             if not img:
                 raise HTTPException(status_code=404, detail="Image not found")
-            if owner and img.owner and img.owner != owner:
+            if owner and img.owner != owner:
                 raise HTTPException(status_code=404, detail="Image not found")
             from routes.gallery.gallery_routes import _gallery_image_path
             src = _gallery_image_path(img.filename)

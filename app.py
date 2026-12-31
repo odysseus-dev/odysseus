@@ -251,6 +251,10 @@ class _InteractiveActivityMiddleware(_BaseHTTPMiddleware):
         from src.interactive_gate import should_track_interactive_request, track_interactive_request
 
         path = request.url.path or ""
+        _auth_mgr = getattr(request.app.state, "auth_manager", None) or globals().get("auth_manager")
+        if globals().get("AUTH_ENABLED", True) and _auth_mgr is not None and getattr(_auth_mgr, "is_configured", False):
+            if not getattr(request.state, "current_user", None):
+                return await call_next(request)
         if not should_track_interactive_request(path, request.method):
             return await call_next(request)
         # Mark the request as foreground so new scheduled runs wait for quiet,

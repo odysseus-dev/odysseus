@@ -122,12 +122,15 @@ done
 # nvcc" even when the GPU itself is fully visible to the container.
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 
+# Read uid before adding writable /app/.local/bin to PATH (prevents root PATH hijack).
+CURRENT_UID="$(id -u)"
+
 # Make Cookbook-installed Python CLIs visible after `pip install --user`.
 # vLLM and helper scripts land here because /app is the non-root user's HOME.
 export PATH="/app/.local/bin:$PATH"
 
 # Setup must succeed as the service user before starting the server.
-if [ "$(id -u)" -eq 0 ]; then
+if [ "$CURRENT_UID" -eq 0 ]; then
     "$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 
     # Drop root and run the actual app. `gosu` is preferred over `su` /

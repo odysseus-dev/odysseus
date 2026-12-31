@@ -325,7 +325,12 @@ def _task_structured_schedule(args, fallback_time=None):
             'cron_expression': f'{parsed.minute} {parsed.hour} * * {cron_days}'}
 
 
-def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], action_name: Optional[str]) -> Optional[Dict]:
+def _admin_task_action_denied(
+    owner: Optional[str],
+    task_type: Optional[str],
+    action_name: Optional[str],
+    output_target: Optional[str] = None,
+) -> Optional[Dict]:
     """Apply the shared admin-only task-action policy to a tool call.
 
     ``POST /api/tasks`` and the scheduler both refuse ``run_local``,
@@ -334,14 +339,14 @@ def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], ac
     Those actions reach ``subprocess.run(shell=True)`` / SSH with no sandbox,
     so the model-facing tool must apply the same policy at create/edit/
     resume/run time instead of storing a task the scheduler will only pause
-    later. Returns the tool error dict to hand back, or None when allowed.
+    later. The same holds for a result that goes out through an MCP server.
+    Returns the tool error dict to hand back, or None when allowed.
     """
-    from src.task_action_policy import (
-        is_admin_only_task_action,
-        owner_has_admin_task_privileges,
-    )
-    if is_admin_only_task_action(task_type, action_name) and not owner_has_admin_task_privileges(owner):
-        return {"error": f"Action '{action_name}' requires admin privileges", "exit_code": 1}
+    from src.task_action_policy import admin_only_task_reason, owner_has_admin_task_privileges
+
+    reason = admin_only_task_reason(task_type, action_name, output_target)
+    if reason and not owner_has_admin_task_privileges(owner):
+        return {"error": reason, "exit_code": 1}
     return None
 
 
@@ -486,7 +491,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": "Prompt is required for llm/research tasks", "exit_code": 1}
             if task_type == "action" and not args.get("action_name"):
                 return {"error": "action_name is required for action tasks", "exit_code": 1}
-            denied = _admin_task_action_denied(owner, task_type, args.get("action_name"))
+            denied = _admin_task_action_denied(owner, task_type, args.get("action_name"), args.get("output_target"))
             if denied:
                 return denied
 
@@ -556,7 +561,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             # edit, so an llm task can't be flipped into a shell action.
             next_task_type = args["task_type"] if args.get("task_type") is not None else task.task_type
             next_action = args["action_name"] if args.get("action_name") is not None else task.action
-            denied = _admin_task_action_denied(owner, next_task_type, next_action)
+            next_target = args["output_target"] if args.get("output_target") is not None else task.output_target
+            denied = _admin_task_action_denied(owner, next_task_type, next_action, next_target)
             if denied:
                 return denied
 
@@ -659,7 +665,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if action == "pause":
                 task.status = "paused"
             else:
-                denied = _admin_task_action_denied(owner, task.task_type, task.action)
+                denied = _admin_task_action_denied(owner, task.task_type, task.action, task.output_target)
                 if denied:
                     return denied
                 task.status = "active"
@@ -682,7 +688,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return error
             if owner and task.owner != owner:
                 return {"error": "Access denied", "exit_code": 1}
-            denied = _admin_task_action_denied(owner, task.task_type, task.action)
+            denied = _admin_task_action_denied(owner, task.task_type, task.action, task.output_target)
             if denied:
                 return denied
 

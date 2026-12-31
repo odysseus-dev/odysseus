@@ -112,8 +112,17 @@ def setup_preset_routes(preset_manager) -> APIRouter:
             model_spec = data.get("model") or ""
             user = effective_user(request)
             url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=user)
+            from src.model_policy import require_model_allowed_for_owner
+            require_model_allowed_for_owner(
+                user,
+                model,
+                auth_manager=getattr(getattr(request, "app", None), "state", None)
+                and getattr(request.app.state, "auth_manager", None),
+            )
             result = await llm_call_async(url, model, messages, temperature=0.8, max_tokens=500, headers=headers)
             return {"success": True, "prompt": result.strip()}
+        except HTTPException:
+            raise
         except Exception as e:
             from core.log_safety import safe_error_message
             return {"success": False, "message": safe_error_message("Expand prompt failed", e, logger=logger)}

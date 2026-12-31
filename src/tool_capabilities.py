@@ -8,7 +8,9 @@ run-local integrity gates before dispatch.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -689,7 +691,14 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
             local = [source.startswith("/workspace/") or source.lower().startswith("file:///workspace/")
                      for source in sources]
         else:
-            local = [os.path.isabs(source) or source.lower().startswith("file://") for source in sources]
+            local = [
+                os.path.isabs(source)
+                or posixpath.isabs(source)
+                or ntpath.isabs(source)
+                or posixpath.isabs(source.replace("\\", "/"))
+                or source.replace("\\", "/").lower().startswith("file://")
+                for source in sources
+            ]
         if any(local):
             effects = {ToolEffect.READ_WORKSPACE}
             if not all(local):

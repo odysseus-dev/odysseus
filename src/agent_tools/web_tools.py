@@ -788,6 +788,17 @@ class WebFetchTool:
         if local_path.lower().startswith("file:///workspace/"):
             local_path = local_path[7:]
         if local_path.startswith("/workspace/"):
+            from src.tool_execution import _owner_is_admin
+            from src.tool_security import is_public_blocked_tool
+            owner = ctx.get("owner") if isinstance(ctx, dict) else None
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": (
+                        "web_fetch: local workspace reads require admin access "
+                        "(read_file is restricted for non-admin users)"
+                    ),
+                    "exit_code": 1,
+                }
             suffix = Path(local_path.split("?", 1)[0].split("#", 1)[0]).suffix.lower()
             if suffix in {".html", ".htm"}:
                 return {
@@ -1914,8 +1925,15 @@ class PdfExtractTool:
         loop = asyncio.get_running_loop()
         local_path = self._local_pdf_path(url)
         if local_path is not None:
-            from src.tool_execution import _display_tool_path
+            owner = (ctx or {}).get("owner") or (ctx or {}).get("user")
+            from src.tool_security import is_public_blocked_tool
+            from src.tool_execution import _display_tool_path, _owner_is_admin
 
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": "pdf_extract: local workspace reads require admin access (read_file is restricted for non-admin users)",
+                    "exit_code": 1,
+                }
             url = _display_tool_path(str(local_path))
 
         async def _positioned_evidence() -> str:
@@ -2080,7 +2098,14 @@ class YouTubeTool:
         if url_or_id.startswith(('http://', 'https://')):
             parsed = urllib.parse.urlparse(url_or_id)
             host = (parsed.hostname or '').lower()
-            if host in {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'}:
+            if (
+                '\\' in url_or_id
+                or parsed.username
+                or parsed.password
+                or parsed.port is not None
+            ):
+                candidate = ''
+            elif host in {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'}:
                 parts = parsed.path.strip('/').split('/')
                 candidate = (urllib.parse.parse_qs(parsed.query).get('v', [''])[0]
                              if parsed.path == '/watch' else
@@ -2098,7 +2123,7 @@ class YouTubeTool:
                     "open the referenced video in the browser or use latest_channel_video first.",
                     "exit_code": 1, "failure_kind": "invalid_target"}
         video_id = candidate
-        url = url_or_id if url_or_id.startswith(("http://", "https://")) else f"https://www.youtube.com/watch?v={video_id}"
+        url = f"https://www.youtube.com/watch?v={video_id}"
 
         if action == "comments":
             api_result = await self._comments_from_data_api(video_id, max_results)
@@ -2364,18 +2389,80 @@ class YouTubeTool:
             return {"error": f"youtube_tool metadata: {result.get('error')}", "exit_code": 1, "untrusted_content": True}
         return {"output": self._format_metadata(result["data"], url), "exit_code": 0, "untrusted_content": True}
 
+    _ALLOWED_YOUTUBE_HOSTS = frozenset({
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+    })
+    _CHANNEL_PATH_RE = re.compile(r"^/(?:@[^/?#]+|(?:channel|c|user)/[^/?#]+)(?:/videos)?$")
+    _BARE_CHANNEL_RE = re.compile(
+        r"^(?:@[A-Za-z0-9._-]+(?:/videos)?|(?:channel|c|user)/[A-Za-z0-9._-]+(?:/videos)?)$"
+    )
+
+    @classmethod
+    def _canonical_youtube_channel_videos_url(cls, raw_url: str) -> str | None:
+        value = str(raw_url or "").strip()
+        if not value or "\\" in value or any(ord(ch) < 32 or ch.isspace() for ch in value):
+            return None
+        parsed = urllib.parse.urlparse(value)
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme.lower() != "https"
+            or host not in cls._ALLOWED_YOUTUBE_HOSTS
+            or parsed.username
+            or parsed.password
+            or parsed.port is not None
+        ):
+            return None
+        path = parsed.path.rstrip("/")
+        if ".." in path.split("/") or not cls._CHANNEL_PATH_RE.match(path):
+            return None
+        if not path.endswith("/videos"):
+            path = f"{path}/videos"
+        return f"https://{host}{path}"
+
     async def _latest_channel_video(self, channel: str, *, max_results: int = 5) -> dict:
+        channel = str(channel or "").strip()
         original_channel = channel
-        if channel.startswith("@"):
-            channel = f"https://www.youtube.com/{channel}/videos"
-        elif channel.startswith(("http://", "https://")):
-            if "/videos" not in urllib.parse.urlparse(channel).path:
-                channel = channel.rstrip("/") + "/videos"
+        invalid_error = {
+            "error": "youtube_tool latest_channel_video: channel URL must be a valid https://youtube.com channel URL",
+            "exit_code": 1,
+            "failure_kind": "invalid_target",
+        }
+        if not channel:
+            return invalid_error
+        is_url_like = (
+            "://" in channel
+            or channel.startswith("//")
+            or bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", channel))
+        )
+        direct_url: str | None = None
+        if is_url_like:
+            direct_url = self._canonical_youtube_channel_videos_url(channel)
+            if direct_url is None:
+                return invalid_error
         else:
-            channel = f"https://www.youtube.com/{channel.strip('/')}/videos"
-        result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+            if channel.startswith("-") or "\\" in channel or ".." in channel.split("/"):
+                return invalid_error
+            cleaned = channel.strip("/")
+            if self._BARE_CHANNEL_RE.match(cleaned):
+                direct_url = f"https://www.youtube.com/{cleaned}"
+                if not direct_url.endswith("/videos"):
+                    direct_url = f"{direct_url}/videos"
+                direct_url = self._canonical_youtube_channel_videos_url(direct_url)
+                if direct_url is None:
+                    return invalid_error
+
+        if direct_url is not None:
+            channel = direct_url
+            result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+        else:
+            result = {"success": False, "error": "channel lookup required"}
+
         if not result.get("success"):
             resolved_channel = await self._resolve_channel_from_search(original_channel)
+            resolved_channel = self._canonical_youtube_channel_videos_url(resolved_channel) if resolved_channel else None
             if resolved_channel:
                 retry = await self._ytdlp_json(
                     resolved_channel,
@@ -2479,10 +2566,7 @@ class YouTubeTool:
                 resolved = f"https://www.youtube.com/{uploader_id}"
         if not resolved:
             return ""
-        parsed = urllib.parse.urlparse(resolved)
-        if parsed.netloc and "/videos" not in parsed.path:
-            resolved = resolved.rstrip("/") + "/videos"
-        return resolved
+        return self._canonical_youtube_channel_videos_url(resolved) or ""
 
     @staticmethod
     def _channel_search_query(channel: str) -> str:

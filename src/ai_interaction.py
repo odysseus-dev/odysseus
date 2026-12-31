@@ -290,6 +290,8 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
         return {"error": f"Maximum {MAX_PIPELINE_STEPS} steps allowed"}
 
     # Resolve all models first (fail fast)
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+    allowed = allowed_models_for_owner(owner)
     resolved = []
     for i, step in enumerate(steps):
         model_spec = step.get("model", "").strip()
@@ -298,6 +300,11 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
             return {"error": f"Step {i + 1}: both 'model' and 'instruction' are required"}
         try:
             url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+            if allowed is not None and not is_model_allowed(model, allowed):
+                return {
+                    "error": f"Step {i + 1}: Your account is not allowed to use model '{model}'.",
+                    "exit_code": 1,
+                }
             resolved.append((url, model, headers, instruction))
         except ValueError as e:
             return {"error": f"Step {i + 1}: {e}"}
