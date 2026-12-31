@@ -55,7 +55,7 @@ For production, pin the immutable tag by overriding the image in `.env` (or the 
 ODYSSEUS_IMAGE=ghcr.io/odysseus-dev/odysseus:1.0.2-7c8070f
 ```
 
-Browse current tags at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. (Until this package is made public and linked to the repo by an org owner, pulls fall back to the local build automatically — that fallback is intentional.)
+Browse current tags at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. The images are public, so no login is needed to pull them.
 
 Open `http://localhost:7011` when the containers are healthy and create your
 account in the browser. Docker Compose binds the web UI to `127.0.0.1` on host
@@ -365,8 +365,10 @@ docker compose exec odysseus sh -lc 'test -e /dev/kfd && test -d /dev/dri && ls 
 > the CUDA Toolkit at runtime. If Cookbook logs show `Unable to find cudart
 > library`, `Could NOT find CUDAToolkit`, `CUDA Toolkit not found`, or
 > tensors/layers assigned to CPU, that is a Cookbook/llama.cpp build issue —
-> not a Docker passthrough failure. Reinstall the serve engine via
-> **Cookbook → Dependencies** to get a CUDA-enabled build.
+> not a Docker passthrough failure. **Install** next to `llama_cpp` in
+> **Cookbook → Dependencies** does not fix it, because it installs a CPU-only
+> build by default. If no `llama-server` is installed yet, **Launch** first tries
+> to download a prebuilt one that matches your GPU.
 >
 > The same split applies to AMD/ROCm: seeing `/dev/kfd` and `/dev/dri` inside
 > the container confirms device passthrough, not ROCm userspace or a
@@ -473,8 +475,8 @@ The launcher also starts a local ChromaDB for memory and document search and ope
 your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
 Local GPU *serving* of vLLM/SGLang needs Linux/WSL2. On native Windows, Cookbook
 can download and serve local GGUF models (including Ajax) directly with
-llama.cpp (Cookbook installs `llama-server` automatically on first launch; install
-Git for Windows for background downloads). You can also use
+llama.cpp (Cookbook installs `llama-server` automatically on first launch). It
+needs Git for Windows both to download and to launch models. You can also use
 [Ollama](https://ollama.com/download) and point Odysseus at
 `http://localhost:11434/v1` in Settings.
 
@@ -529,8 +531,8 @@ the serving engine, and starting the tool router for you.
   the Metal GPU.
 - **Windows:** Use [Native Windows](#native-windows) (`launch-windows.ps1`, at
   `http://localhost:7000`, with [Git for Windows](https://git-scm.com/download/win)
-  installed for Cookbook background downloads) to run GGUF versions of Ajax with
-  llama.cpp. If you have a 24 GB+ NVIDIA GPU and want vLLM (`GPTQ 4-bit` or
+  installed, which Cookbook needs to download and launch models) to run GGUF
+  versions of Ajax with llama.cpp. If you have a 24 GB+ NVIDIA GPU and want vLLM (`GPTQ 4-bit` or
   `Full size`), use Docker inside WSL2 with the NVIDIA step above instead.
 
 ### 2. Download and launch Ajax in Cookbook
@@ -540,12 +542,14 @@ the serving engine, and starting the tool router for you.
 2. On the **Ajax** card at the top of Cookbook (`Ajax is out, built for Odysseus. Try it out!`),
    pick a version from the dropdown (Cookbook scans your hardware and marks the
    best fit first) and click **Download**.
-3. When the download finishes, click **Launch** on the finished download row (or
-   open the **Launch** tab, expand the Ajax card, and click **Launch**). Cookbook
-   installs the serving engine automatically if it is not installed yet.
+3. When the download finishes, click **Launch** on the finished download row. This
+   opens Ajax in the **Launch** tab but does not start it yet. Click **Launch**
+   there to start it. Cookbook installs the serving engine automatically if it is
+   not installed yet.
 4. Wait for Ajax to finish loading. Cookbook registers the endpoint, selects
-   Ajax in the chat model picker automatically, and minimizes Cookbook so you can
-   send your first message in **Agent** mode.
+   Ajax in the chat model picker automatically, and minimizes Cookbook. If the
+   switch next to the message box is on **Chat**, change it to **Agent**, then
+   send your first message.
 
 On NVIDIA GPUs and Apple Silicon, **Router** defaults to **On** in the Launch
 panel, so clicking **Launch** starts [Ajax Router](https://huggingface.co/pewdsiepie/Ajax-Router)
@@ -685,12 +689,12 @@ Odysseus is a self-hosted workspace with powerful local tools: shell access, fil
 ### Private or proxied deployments
 Odysseus serves plain HTTP on its app port. Docker Compose binds Odysseus and the bundled services to `127.0.0.1` by default, so a typical production/private setup is:
 
-1. Keep Odysseus on localhost, for example `127.0.0.1:7000`.
+1. Keep Odysseus on localhost, for example `127.0.0.1:7011` (Docker Compose default) or `127.0.0.1:7000` (native Linux and Windows).
 2. Terminate HTTPS at a trusted reverse proxy or private access gateway.
 3. Put the authenticated Odysseus web/API entrypoint behind that layer.
 4. Keep raw service and model ports internal-only.
 
-Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7000` and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
+Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7011` for Docker Compose, or `http://127.0.0.1:7000` for a native Linux or Windows install, and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
 `ALLOWED_ORIGINS` lists exact permitted origins for cross-origin browser/API clients; ordinary same-origin reverse-proxy access usually does not need a special CORS entry.
 
 #### Faster over the network: HTTP/2
@@ -714,14 +718,15 @@ HTTPS but not HTTP/2 — uvicorn does not speak it.
 for your platform; on macOS, `brew install caddy`.
 
 **2. Write a `Caddyfile`.** Pick the block that matches how you reach the
-machine. Replace `7000` if Odysseus listens elsewhere — the macOS start script
-uses `7860`.
+machine. The examples use `7011`, the Docker Compose default. Replace it if
+Odysseus listens elsewhere: native Linux and Windows installs use `7000`, and the
+macOS start script uses `7860`.
 
 Public domain, Caddy obtains and renews the certificate itself:
 
 ```
 odysseus.example.com {
-	reverse_proxy 127.0.0.1:7000
+	reverse_proxy 127.0.0.1:7011
 }
 ```
 
@@ -735,7 +740,7 @@ tailscale cert myhost.tailnet-name.ts.net
 ```
 myhost.tailnet-name.ts.net {
 	tls /path/to/myhost.tailnet-name.ts.net.crt /path/to/myhost.tailnet-name.ts.net.key
-	reverse_proxy 127.0.0.1:7000
+	reverse_proxy 127.0.0.1:7011
 }
 ```
 
@@ -744,7 +749,7 @@ LAN with your own certificate — same shape, your own files:
 ```
 odysseus.lan {
 	tls /path/to/cert.pem /path/to/key.pem
-	reverse_proxy 127.0.0.1:7000
+	reverse_proxy 127.0.0.1:7011
 }
 ```
 
