@@ -19,8 +19,3 @@ export function adoptInstall(installId, storage = localStorage) {
   storage.setItem(INSTALL_KEY, installId);
   return true;
 }
-
-/** A stopped server's log still ends with its "ready" line, so the log only counts while it lives. */
-export function serveIsReady(liveStatus, logLooksReady) {
-  return liveStatus === 'ready' || (!['stopped', 'error', 'completed'].includes(liveStatus) && logLooksReady);
-}

@@ -1769,8 +1769,8 @@ export function _expandModelRow(row, modelData) {
         || [..._cachedModelIds].some(id => id === modelData.name || id.endsWith('/' + _short))
       );
       if (_cachedModelIds && !_downloaded) {
-        uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
-        _runModelDownload(modelData, backend, _currentServerValue());
+        if (backend === 'ollama') uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
+        await _runModelDownload(modelData, backend, _currentServerValue(), { runAfter: backend !== 'ollama' });
         return;
       }
       // Ajax needs its adapter and tested settings, which the Launch panel fills in.

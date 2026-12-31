@@ -7,10 +7,10 @@
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import { _diagnose, _showDiagnosis, _clearDiagnosis } from './cookbook-diagnosis.js';
 import { registerMenuDismiss } from './escMenuStack.js';
-import { barPercent, computeProgressSignal } from './cookbookProgressSignal.js';
+import { computeProgressSignal } from './cookbookProgressSignal.js';
 import { portOf, nextFreePort } from './cookbookPorts.js';
 import { isAjaxModel, isAjaxRouterTask } from './cookbookAjax.js';
-import { adoptInstall, knownInstallId, serveIsReady } from './cookbookInstall.js';
+import { adoptInstall, knownInstallId } from './cookbookInstall.js';
 import { warmFirstPrompt } from './firstPromptWarmUp.js';
 import { foundServers, renderFoundModels, scanRunningModels, wireFoundModels } from './cookbookFound.js';
 import { topPortalZ } from './toolWindowZOrder.js';
@@ -894,6 +894,8 @@ function _updateTask(sessionId, updates) {
     Object.assign(task, updates);
     _saveTasks(tasks);
   }
+  if (updates._userStopped && task?.payload?.repo_id) _setRunAfterDownload(task.payload.repo_id, _taskRemoteHost(task), false);
+  if (updates.status === 'done') _runFinishedDownload(task);
   if ('status' in updates || '_unreachable' in updates) {
     _refreshServerDots();
   }
@@ -988,7 +990,7 @@ function _winPowerShellCmd(task, ps) {
 
 function _winSessionStopTreePs(task) {
   const stopTree = `function Stop-Tree([int]$Id) { Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $Id) -ErrorAction SilentlyContinue | ForEach-Object { Stop-Tree ([int]$_.ProcessId) }; Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue }`;
-  return `${stopTree}; $p = Get-Content ${_winSessionFile(task, 'pid')} -ErrorAction SilentlyContinue; if ($p -match '^\\d+$') { Stop-Tree ([int]$p) }; Remove-Item ${_winSessionFile(task, '*')} -Force -ErrorAction SilentlyContinue`;
+  return `${stopTree}; $p = Get-Content ${_winSessionFile(task, 'pid')} -ErrorAction SilentlyContinue; if ($p -match '^\\d+$') { Stop-Tree ([int]$p) }; Remove-Item ${_winSessionFile(task, '*')} -Force -ErrorAction SilentlyContinue; exit 0`;
 }
 
 export function _tmuxGracefulKill(task) {
@@ -1409,6 +1411,8 @@ async function _retryDownload(name, payload, replaceSessionId = '') {
     // A retry fetches fewer files at a time. It resumes from the cached
     // .incomplete files, so no progress is lost.
     const _payload = { ...(payload || {}), disable_hf_transfer: true };
+    // Xet, the default transfer, can stall for good on a weak connection, so a
+    // real retry also goes back to plain HTTP.
     if (replaceSessionId) _payload.disable_xet = true;
     const res = await _fetchWithTimeout('/api/model/download', {
       method: 'POST', credentials: 'same-origin',
@@ -2367,7 +2371,7 @@ export function _renderRunningTab() {
       <div class="cookbook-task-header">
         <span class="cookbook-task-type${_isFinishedDownload(task.status, task.type) ? ' cookbook-task-type-done' : ''}" data-type="${esc(task.type)}">${esc(_isFinishedDownload(task.status, task.type) ? 'finished' : task.type)}</span>
         <span class="cookbook-task-name">${modelLogo(logoName)}${esc(displayName)}</span>
-        <span class="cookbook-task-indicator"><span class="cookbook-task-wave" style="display:${_isLiveTask(task) ? '' : 'none'}"></span>${_canLaunchDownloadedTask(task) ? '<button type="button" class="cookbook-task-serve-btn" title="Open in Launch"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Launch</span></button>' : ''}<span class="cookbook-task-check" title="Clear" style="display:${_canClearTask(task) ? '' : 'none'}"><svg class="cookbook-task-check-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#50fa7b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><svg class="cookbook-task-clear-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span class="cookbook-task-done-label">${esc(_clearPillLabel(task))}</span><span class="cookbook-task-clear-label">clear</span></span></span>
+        <span class="cookbook-task-indicator"><span class="cookbook-task-wave" style="display:${_isLiveTask(task) ? '' : 'none'}"></span><button type="button" class="cookbook-task-serve-btn" title="Open in Launch" style="display:${_canLaunchDownloadedTask(task) ? '' : 'none'}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Launch</span></button><span class="cookbook-task-check" title="Clear" style="display:${_canClearTask(task) ? '' : 'none'}"><svg class="cookbook-task-check-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#50fa7b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><svg class="cookbook-task-clear-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span class="cookbook-task-done-label">${esc(_clearPillLabel(task))}</span><span class="cookbook-task-clear-label">clear</span></span></span>
         <button type="button" class="cookbook-task-start-now" title="Start this queued download now" style="display:${(task.type === 'download' && task.status === 'queued') ? '' : 'none'}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="8 5 19 12 8 19 8 5"/></svg><span>start now</span></button>
         <span class="cookbook-task-status ${_bdg.cls}"${_bdgTitle}>${esc(_bdg.text)}</span>
         <button type="button" class="cookbook-task-menu-btn" title="Actions">&#8942;</button>
