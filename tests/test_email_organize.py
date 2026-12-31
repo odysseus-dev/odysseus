@@ -327,35 +327,141 @@ def test_folder_picker_renders_tree_with_children():
     assert "data-value=\"${esc(node.value)}\"" in source
 
 
-def test_undo_organize_moves_mail_back_and_deletes_empty_folders(monkeypatch, tmp_path):
+class Mailbox:
+    """A server that keeps each folder's mail, so a move really changes folders."""
+
+    def __init__(self, folders):
+        self.folders = {name: dict(mail) for name, mail in folders.items()}
+        self.selected = None
+        self.next_uid = 100
+
+    def _name(self, name):
+        return str(name).strip('"')
+
+    def select(self, name, readonly=False):
+        self.selected = self._name(name)
+        return ("OK", [b"1"]) if self.selected in self.folders else ("NO", [])
+
+    def list(self):
+        return "OK", [b'(\\HasNoChildren) "/" "' + n.encode() + b'"' for n in self.folders]
+
+    def create(self, name):
+        self.folders.setdefault(self._name(name), {})
+        return "OK", []
+
+    def delete(self, name):
+        del self.folders[self._name(name)]
+        return "OK", []
+
+    def uid(self, command, uid, *args):
+        mail = self.folders[self.selected]
+        uids = (uid.decode() if isinstance(uid, bytes) else str(uid)).split(",")
+        if command == "SEARCH":
+            return "OK", [b" ".join(u.encode() for u in mail)]
+        if command == "FETCH":
+            return "OK", [(b"1 (UID %s BODY[HEADER] {1}" % u.encode(), mail[u]) for u in uids if u in mail]
+        if command == "MOVE":
+            for u in uids:
+                self.folders[self._name(args[0])][str(self.next_uid)] = mail.pop(u)
+                self.next_uid += 1
+            return "OK", []
+        return "NO", []
+
+
+def _mailbox_endpoints(monkeypatch, tmp_path, folders):
     email_routes, db_path = _setup_db(monkeypatch, tmp_path)
-    messages = {
-        "5": _message(subject="Weekly sale", message_id="<m5@example.com>"),
+    box = Mailbox(folders)
+
+    @contextmanager
+    def fake_imap(account_id=None, owner=""):
+        yield box
+
+    monkeypatch.setattr(email_routes, "_imap", fake_imap)
+    monkeypatch.setattr(email_routes, "_assert_owns_account", lambda *a, **k: None)
+    found = {
+        route.path: route.endpoint for route in email_routes.setup_email_routes().routes
+        if route.path.startswith("/api/email/organize")
     }
-    _insert_index_row(
-        db_path, uid="5", message_id="<m5@example.com>",
-        subject="Weekly sale", folder="INBOX",
-    )
-    _insert_tag(db_path, uid="", message_id="<m5@example.com>", tags=["newsletter"],
-                folder="Promotions/2026-11")
-    conns = _install_fake_imap(
-        monkeypatch, email_routes, messages,
-        folders=["INBOX", "Promotions", "Promotions/2026-11"],
-    )
-    routes = email_routes.setup_email_routes().routes
-    endpoint = next(
-        route.endpoint for route in routes
-        if route.path == "/api/email/organize/undo" and "POST" in route.methods
-    )
 
-    result = endpoint(account_id="acct-a", owner="alice")
+    def organize():
+        return found["/api/email/organize"](
+            folder="INBOX", account_id="acct-a", limit=10, max_scan=100, dry_run=0, owner="alice")
 
-    assert result["success"] is True
-    assert result["moved"] == 1
-    assert dict(conns[0].moved)["5"].strip('"') == "INBOX"
-    assert "Promotions/2026-11" in conns[0].deleted
-    rows = _tag_rows(db_path)
-    assert rows[0][2] == "INBOX"
+    def undo(owner="alice"):
+        return found["/api/email/organize/undo"](account_id="acct-a", owner=owner)
+
+    return box, db_path, organize, undo
+
+
+def test_undo_leaves_a_folder_alone_that_organize_never_touched(monkeypatch, tmp_path):
+    mine = _message(subject="Rent", message_id="<rent@example.com>")
+    box, _db, _organize, undo = _mailbox_endpoints(
+        monkeypatch, tmp_path, {"INBOX": {}, "Bills": {"1": mine}, "Receipts": {}})
+
+    result = undo()
+
+    assert (result["success"], result["moved"], result["folders_deleted"]) == (True, 0, 0)
+    assert box.folders == {"INBOX": {}, "Bills": {"1": mine}, "Receipts": {}}
+
+
+@pytest.mark.parametrize("opened_since", [False, True])
+def test_undo_restores_what_organize_moved_and_nothing_else(monkeypatch, tmp_path, opened_since):
+    mine = _message(subject="Rent", message_id="<rent@example.com>")
+    bill = _message(subject="Monthly bill", message_id="<m4@example.com>")
+    box, db_path, organize, undo = _mailbox_endpoints(
+        monkeypatch, tmp_path, {"INBOX": {"4": bill}, "Bills": {"1": mine}})
+    _insert_index_row(db_path, uid="4", message_id="<m4@example.com>", subject="Monthly bill")
+    _insert_tag(db_path, uid="4", message_id="<m4@example.com>", tags=["bills"])
+
+    assert organize()["filed"] == 1
+    assert list(box.folders["Bills/2026-11"].values()) == [bill]
+    if opened_since:
+        _insert_index_row(db_path, uid="100", message_id="<m4@example.com>",
+                          subject="Monthly bill", folder="Bills/2026-11")
+
+    assert undo(owner="bob")["moved"] == 0
+    result = undo()
+
+    assert (result["moved"], result["folders_deleted"]) == (1, 1)
+    assert list(box.folders["INBOX"].values()) == [bill]
+    assert box.folders["Bills"] == {"1": mine}
+    assert "Bills/2026-11" not in box.folders
+    assert _tag_rows(db_path)[0][2] == "INBOX"
+    assert undo()["moved"] == 0
+
+
+def test_undo_keeps_a_new_folder_that_holds_other_mail(monkeypatch, tmp_path):
+    bill = _message(subject="Monthly bill", message_id="<m4@example.com>")
+    other = _message(subject="Filed by hand", message_id="<own@example.com>")
+    box, db_path, organize, undo = _mailbox_endpoints(monkeypatch, tmp_path, {"INBOX": {"4": bill}})
+    _insert_index_row(db_path, uid="4", message_id="<m4@example.com>", subject="Monthly bill")
+    organize()
+    box.folders["Bills/2026-11"]["500"] = other
+
+    result = undo()
+
+    assert (result["moved"], result["folders_deleted"]) == (1, 0)
+    assert box.folders["Bills/2026-11"] == {"500": other}
+
+
+@pytest.mark.parametrize("subject, sender, folder", [
+    ("Job offer", "ann@example.com", ""),
+    ("Can I offer you a lift tomorrow?", "ann@example.com", ""),
+    ("Is the car still for sale?", "ann@example.com", ""),
+    ("Notes from our meeting", "ann@example.com", ""),
+    ("Can you deal with this today?", "ann@example.com", ""),
+    ("Dinner invitation", "ann@example.com", ""),
+    ("Your receipt for order 123", "no-reply@example.com", "Receipts"),
+    ("Your monthly bill is ready", "noreply@example.com", "Bills"),
+    ("Your flight itinerary", "noreply@example.com", "Calendar"),
+    ("Meeting invitation", "ann@example.com", "Calendar"),
+    ("Summer sale: 20% off", "shop@example.com", "Promotions"),
+    ("Something new", "newsletter@example.com", "Promotions"),
+])
+def test_untagged_mail_is_sorted_by_what_it_says(subject, sender, folder):
+    import routes.email_routes as email_routes
+
+    assert email_routes._email_organize_destination_parts([], subject, from_address=sender)[0] == folder
 
 
 def test_organize_dialog_exposes_undo():
