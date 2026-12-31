@@ -160,7 +160,7 @@ Core (`requirements.txt`) and optional (`requirements-optional.txt`):
 | kokoro (optional) | Apache-2.0 |
 | soundfile (optional) | BSD-3-Clause |
 | psd-tools | MIT |
-| markitdown (optional — Office/EPUB text extraction) | MIT |
+| markitdown (Office/EPUB text extraction) | MIT |
 | **PyMuPDF** *(optional — form-filling only)* | **AGPL-3.0** — see note below |
 
 ## Companion services (interoperated with, not bundled)
@@ -175,6 +175,7 @@ credit:
 - [isync / mbsync](https://isync.sourceforge.io/) — IMAP mailbox sync (GPL-2.0)
 - [tmux](https://github.com/tmux/tmux) — terminal multiplexer; Cookbook shells out to it on Linux/macOS for background model downloads and serves (ISC)
 - [OpenSSH](https://www.openssh.com/) (`ssh`, `ssh-keygen`, `ssh-copy-id`) — Cookbook shells out to it to manage remote model servers and provision keys (BSD-style permissive)
+- [FFmpeg](https://ffmpeg.org/) (`ffmpeg`, `ffprobe`) - video/audio processing tool installed by the Docker image (`Dockerfile`), Windows launcher (`launch-windows.ps1`, via `Gyan.FFmpeg` on winget), and macOS launcher (`start-macos.sh`, via Homebrew), and invoked as a subprocess by `src/agent_tools/media_tools.py` (upstream core is LGPL-2.1-or-later, upgrading to GPL-2.0-or-later or GPL-3.0-or-later when built with optional GPL components; the distributed Debian, `Gyan.FFmpeg`, and Homebrew builds installed here are GPL-2.0-or-later / GPL-3.0-or-later)
 - Model/API providers: Anthropic, OpenAI, Google (Gemini), DuckDuckGo
 
 ---
@@ -198,9 +199,16 @@ The third-party components credited here keep their own licenses.
   Odysseus uses it under **Apache-2.0**, which is compatible with AGPL-3.0.
 - **`dompurify`** (vendored frontend library) is **dual-licensed MPL-2.0 OR Apache-2.0**.
   Odysseus uses it under **Apache-2.0**, which is compatible with AGPL-3.0.
-- **`markitdown`** (Microsoft) is **MIT** and used only as an *optional* dependency for Office/EPUB text
-  extraction (`src/markitdown_runtime.py`), lazy-imported with graceful fallback — Odysseus runs without
-  it. The cloud `az-doc-intel` extra is deliberately **not** installed, keeping extraction fully local.
+- **`markitdown`** (Microsoft) is **MIT** and is a core dependency for Office/EPUB text
+  extraction (`src/markitdown_runtime.py`), lazy-imported for startup speed. The cloud
+  `az-doc-intel` extra is deliberately **not** installed, keeping extraction fully local.
+- **`FFmpeg`** upstream is **LGPL-2.1-or-later** by default, or **GPL-2.0-or-later** /
+  **GPL-3.0-or-later** when configured with `--enable-gpl` (and `--enable-version3` for
+  GPL-3.0-or-later). The Docker image (`ffmpeg` Debian package), Windows (`Gyan.FFmpeg` via
+  `winget`, GPL-3.0), and macOS (`ffmpeg` via Homebrew, GPL-3.0-or-later) installers provide
+  GPL builds. Odysseus invokes `ffmpeg` and `ffprobe` as external CLI subprocesses
+  (`src/agent_tools/media_tools.py`), and all of these licenses are compatible with
+  Odysseus's AGPL-3.0-or-later license.
 
 ---
 

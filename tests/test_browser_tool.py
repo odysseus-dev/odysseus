@@ -53,3 +53,61 @@ def test_the_reason_reaches_the_browser_window(missing, monkeypatch):
 
     state = asyncio.run(open_page())
     assert state["running"] is False and "no internet" in state["error"]
+
+
+@pytest.mark.parametrize("value", ["0", "false", "FALSE", "False", "no", "NO", "off", "OFF", "", "   ", " off "])
+def test_off_switch_accepts_every_documented_value(missing, monkeypatch, value):
+    monkeypatch.setenv("ODYSSEUS_BROWSER_AUTO_INSTALL", value)
+    assert browser_tool.installs_itself() is False
+    with pytest.raises(RuntimeError, match="automatic download is off"):
+        asyncio.run(browser_tool.ensure())
+
+
+@pytest.mark.parametrize("value", ["1", "true", "yes"])
+def test_auto_install_stays_on_for_truthy_values_outside_container(missing, monkeypatch, value):
+    monkeypatch.setenv("ODYSSEUS_BROWSER_AUTO_INSTALL", value)
+    assert browser_tool.installs_itself() is True
+
+
+def test_find_recovers_pinned_download_after_restart_even_when_off(missing, monkeypatch):
+    from scripts.install_agent_browser import VERSION, binary_name
+
+    exe = missing / VERSION / binary_name()
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"#!/bin/sh\n")
+    monkeypatch.setenv("ODYSSEUS_BROWSER_AUTO_INSTALL", "off")
+
+    assert browser_tool.find() == str(exe)
+    assert asyncio.run(browser_tool.ensure()) == str(exe)
+
+
+def test_find_ignores_half_finished_and_unpinned_downloads(missing):
+    from scripts.install_agent_browser import VERSION, binary_name
+
+    name = binary_name()
+    pinned_dir = missing / VERSION
+    pinned_dir.mkdir(parents=True, exist_ok=True)
+
+    # Other version directories do not satisfy the pinned version.
+    other = missing / "0.0.1" / name
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_bytes(b"old")
+    assert browser_tool.find() is None
+
+    # A .part file alone is not complete.
+    part = pinned_dir / f"{name}.part"
+    part.write_bytes(b"partial")
+    assert browser_tool.find() is None
+
+    # A zero-byte binary is not usable.
+    exe = pinned_dir / name
+    exe.write_bytes(b"")
+    assert browser_tool.find() is None
+
+    # A non-empty binary with a lingering .part file is still treated as incomplete.
+    exe.write_bytes(b"binary")
+    assert browser_tool.find() is None
+
+    # Removing the .part file completes the download.
+    part.unlink()
+    assert browser_tool.find() == str(exe)
