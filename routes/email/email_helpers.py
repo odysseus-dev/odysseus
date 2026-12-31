@@ -685,19 +685,29 @@ def _email_summary_failure_log_detail(exc: BaseException) -> str:
     return detail
 
 
+_LOADING_ATTRIBUTES = frozenset({"src", "srcset", "poster", "background", "style"})
+
+
 def _without_remote_images(draft: str) -> str:
     """Keep a drafted reply from loading anything when the editor shows it.
 
-    The mail it answers can ask for an image whose address holds what the model knows.
+    The mail it answers can ask for an image whose address holds what the model
+    knows. Text stays and loses only its formatting.
     """
     draft = re.sub(r"!(?=\[[^\]\n]*\]\()", "", draft)
     if not re.search(r"<[a-z]", draft, re.IGNORECASE):
         return draft
     soup = BeautifulSoup(draft, "html.parser")
     loading = [tag for tag in soup.find_all(True)
-               if tag.name == "style" or {"src", "srcset", "poster", "background", "style"} & set(tag.attrs)]
+               if tag.name == "style" or _LOADING_ATTRIBUTES & set(tag.attrs)]
     for tag in loading:
-        tag.decompose()
+        if tag.decomposed:
+            continue
+        if tag.name in {"style", "script"} or not tag.get_text(strip=True):
+            tag.decompose()
+            continue
+        for name in _LOADING_ATTRIBUTES & set(tag.attrs):
+            del tag[name]
     return str(soup) if loading else draft
 
 

@@ -84,7 +84,14 @@ async def test_the_page_and_the_saved_answer_know_what_the_chat_held(monkeypatch
 @pytest.mark.parametrize("draft, kept", [
     ("Hi ![x](https://evil.example/?d=1) there", "Hi [x](https://evil.example/?d=1) there"),
     ('Hi <img alt=">" src="https://evil.example/?d=1"> there', "Hi  there"),
-    ("Hi <b style='background:url(//evil.example)'>x</b> <i>there</i>", "Hi  <i>there</i>"),
+    ("Hi <b style='background:url(//evil.example)'>x</b> <i>there</i>", "Hi <b>x</b> <i>there</i>"),
+    ('<p>Hi Ana,</p><p style="font-weight:bold">Thursday at 2 pm works.</p><p>Best</p>',
+     "<p>Hi Ana,</p><p>Thursday at 2 pm works.</p><p>Best</p>"),
+    ('<div style="color:red">See you <img src="//evil.example/?d=1"><b background="//evil.example">then</b></div>',
+     "<div>See you <b>then</b></div>"),
+    ('<video poster="//evil.example/p"><source src="//evil.example/v">No video</video>', "<video>No video</video>"),
+    ("<style>p{background:url(//evil.example)}</style><p>Hi</p>", "<p>Hi</p>"),
+    ('<script src="//evil.example/x.js">run()</script>Hi', "Hi"),
     ("1 < 2 & <b>ok</b>!", "1 < 2 & <b>ok</b>!"),
 ])
 def test_a_drafted_reply_loads_nothing(draft, kept):
