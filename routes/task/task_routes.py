@@ -21,7 +21,9 @@ from src.task_action_policy import (
     admin_only_task_reason,
     owner_has_admin_task_privileges,
 )
-from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS, paused_for_permission
+from src.task_scheduler import (
+    HOUSEKEEPING_DEFAULTS, _resolve_task_timezone, compute_next_run, is_valid_cron, paused_for_permission,
+)
 from routes.prefs_routes import _load_for_user, _update_off_loop
 
 logger = logging.getLogger(__name__)
@@ -935,13 +937,14 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         finally:
             db.close()
 
-    def _activate(task):
+    def _activate(db, task):
         task.status = "active"
         if (task.trigger_type or "schedule") == "schedule":
             task.next_run = compute_next_run(
                 task.schedule, task.scheduled_time,
                 task.scheduled_day, task.scheduled_date,
                 cron_expression=task.cron_expression,
+                tz_name=_resolve_task_timezone(db, task),
             )
 
     @router.post("/{task_id}/resume")
@@ -955,7 +958,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
             _require_admin_for_task_action(user, task.task_type, task.action, task.output_target)
-            _activate(task)
+            _activate(db, task)
             db.commit()
             return {"ok": True, "status": "active", "next_run": task.next_run.isoformat() + "Z" if task.next_run else None}
         finally:
@@ -996,7 +999,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 task.request_authority_json = _seal_request_task_authority(
                     request, task.prompt, task.task_type, task.action, user)
                 if paused_for_permission(db, task):
-                    _activate(task)
+                    _activate(db, task)
                 db.commit()
                 db.refresh(task)
             return {"ok": True, "task": _task_to_dict(task)}

@@ -208,3 +208,27 @@ def test_a_new_task_column_counts_as_a_change_until_someone_decides_otherwise():
     """Leaving a column out is a decision about permissions, so the list is closed."""
     assert task_routes._ROUTINE_TASK_FIELDS == {"trigger_counter", "last_run", "run_count", "updated_at"}
     assert task_routes._ROUTINE_TASK_FIELDS < {column.name for column in ScheduledTask.__table__.columns}
+
+
+@pytest.mark.parametrize("how", ["allow", "resume", "agent"])
+async def test_a_check_in_resumes_at_the_local_time_of_its_assistant(tasks, monkeypatch, how):
+    from src.tools import system
+
+    with tasks() as db:
+        db.add(database.CrewMember(id="crew", owner="alice", name="Assistant", timezone="Asia/Tokyo"))
+        db.commit()
+    _add(tasks, status="paused", error=sorted(task_scheduler.PERMISSION_PAUSE_ERRORS)[0], crew_member_id="crew")
+    with tasks() as db:
+        db.get(ScheduledTask, "old").scheduled_time = "09:00"
+        db.commit()
+
+    if how == "allow":
+        assert (await _allow("old"))["task"]["status"] == "active"
+    elif how == "resume":
+        assert (await _call("/api/tasks/{task_id}/resume", _request(), "old"))["status"] == "active"
+    else:
+        answer = await system.do_manage_tasks('{"action": "resume", "task_id": "old"}', owner="alice")
+        assert answer["exit_code"] == 0, answer
+    with tasks() as db:
+        # 9:00 in Tokyo is midnight UTC, all year.
+        assert db.get(ScheduledTask, "old").next_run.strftime("%H:%M") == "00:00"

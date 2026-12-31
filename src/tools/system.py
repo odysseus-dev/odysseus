@@ -351,7 +351,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_tasks tool calls: CRUD on scheduled tasks."""
     import uuid as _uuid
     from core.database import SessionLocal, ScheduledTask
-    from src.task_scheduler import compute_next_run
+    from src.task_scheduler import _resolve_task_timezone, compute_next_run
 
     try:
         args = _parse_tool_args(content)
@@ -671,6 +671,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                         task.schedule, task.scheduled_time, task.scheduled_day,
                         task.scheduled_date,
                         cron_expression=task.cron_expression,
+                        tz_name=_resolve_task_timezone(db, task),
                     )
                     if task.schedule == "once" and task.next_run is None:
                         raise ValueError("A future scheduled_date is required to resume this one-off task")
