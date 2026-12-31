@@ -1032,21 +1032,25 @@ class TaskScheduler:
                 from src.interactive_gate import (
                     clear_foreground_gate_bypass,
                     has_foreground_activity,
+                    interactive_wait_deadline,
                     wait_for_interactive_quiet,
                 )
                 with clear_foreground_gate_bypass():
+                    deadline = None
                     while True:
                         if has_foreground_activity():
                             if not self._task_still_active(task_id):
                                 break
+                            # Count slot contention only after the first idle wait.
+                            if deadline is None:
+                                deadline = interactive_wait_deadline()
                             self._set_run_progress(run_id, "Queued: waiting for Odysseus to be idle...")
-                            await wait_for_interactive_quiet(f"scheduled task {task_id}")
+                            await wait_for_interactive_quiet(f"scheduled task {task_id}", deadline=deadline)
                             if not self._task_still_active(task_id):
                                 break
                             self._set_run_progress(run_id, "Queued: waiting for a free slot...")
-                        await self._run_semaphore.acquire()
-                        try:
-                            if has_foreground_activity():
+                        async with self._run_semaphore:
+                            if (deadline is None or time.monotonic() < deadline) and has_foreground_activity():
                                 continue
                             await self._execute_task_locked(
                                 task_id,
@@ -1056,8 +1060,6 @@ class TaskScheduler:
                                 wait_for_quiet=False,
                             )
                             return
-                        finally:
-                            self._run_semaphore.release()
                 await self._execute_task_locked(
                     task_id,
                     run_id,
@@ -2330,14 +2332,14 @@ class TaskScheduler:
         # Honor per-task max_steps (defense against runaway agent loops).
         # Falls back to 20 if not set — the historical default.
         _task_max_rounds = task.max_steps if task.max_steps and task.max_steps > 0 else 20
-        from src.interactive_gate import foreground_gate_bypassed, wait_for_interactive_quiet
+        # Admission already waited for idle or reached this run's deadline.
+        # Keep automatic runs interruptible and on the background workload.
+        from src.interactive_gate import foreground_gate_bypassed
         bypass_gate = foreground_gate_bypassed()
         # Tasks are background workloads unless explicitly started by the user:
         # use the shared task fallback chain behind the primary endpoint so a
         # downed primary won't silently yield `(no output)`.
         try:
-            if not bypass_gate:
-                await wait_for_interactive_quiet(f"agent task {task.name}")
             from src.task_endpoint import resolve_task_candidates
             candidates = resolve_task_candidates(
                 fallback_url=endpoint_url,

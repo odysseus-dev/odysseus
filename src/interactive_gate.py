@@ -201,9 +201,16 @@ async def track_interactive_request(path: str = "", method: str = ""):
             cond.notify_all()
 
 
-async def wait_for_interactive_quiet(label: str = "") -> bool:
+def interactive_wait_deadline() -> float:
+    """Monotonic deadline for one idle wait, unlimited when the setting is zero."""
+    max_wait = _max_wait_seconds()
+    return time.monotonic() + max_wait if max_wait > 0 else float("inf")
+
+
+async def wait_for_interactive_quiet(label: str = "", *, deadline: float | None = None) -> bool:
     """Wait until foreground requests have stopped for the configured window.
 
+    Pass the original monotonic deadline when retrying the same wait.
     Returns True if the caller had to wait at all. The label is intentionally
     only for future logging/debugging so callers can keep their code simple.
     """
@@ -211,8 +218,8 @@ async def wait_for_interactive_quiet(label: str = "") -> bool:
         return False
 
     quiet = _quiet_seconds()
-    max_wait = _max_wait_seconds()
-    deadline = time.monotonic() + max_wait if max_wait > 0 else None
+    if deadline is None:
+        deadline = interactive_wait_deadline()
     cond = _condition()
     waited = False
 
@@ -227,11 +234,10 @@ async def wait_for_interactive_quiet(label: str = "") -> bool:
 
             waited = True
             timeout = 0.25 if (_ACTIVE_REQUESTS > 0 or active_stream or browser_active) else min(max(quiet_remaining, 0.05), 0.5)
-            if deadline is not None:
-                remaining = deadline - now
-                if remaining <= 0:
-                    return waited
-                timeout = min(timeout, remaining)
+            remaining = deadline - now
+            if remaining <= 0:
+                return waited
+            timeout = min(timeout, remaining)
             try:
                 await asyncio.wait_for(cond.wait(), timeout=timeout)
             except asyncio.TimeoutError:
