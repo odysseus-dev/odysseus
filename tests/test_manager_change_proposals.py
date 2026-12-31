@@ -9,6 +9,13 @@ from src.agent_runtime.authority import ExactOperation, RequestAuthority, create
 from src.tool_capabilities import ToolRunSecurityContext
 from tests.approval_security_helpers import security_admin  # noqa: F401
 
+
+@pytest.fixture(autouse=True)
+def _strict_authority_safeguard_enabled(monkeypatch):
+    """Keep dev's strict per-request authority assertions under safeguard-on mode."""
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+
 CASES = [
     ("Every morning at 8 send me a summary of my calendar", "manage_tasks",
      {"action": "create", "name": "Summary", "prompt": "Summarize my calendar", "schedule": "daily"}),

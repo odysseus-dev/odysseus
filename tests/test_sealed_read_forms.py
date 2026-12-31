@@ -12,6 +12,13 @@ from tests.approval_security_helpers import security_admin  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("security_admin")
 
+
+@pytest.fixture(autouse=True)
+def _strict_authority_safeguard_enabled(monkeypatch):
+    """Keep dev's strict per-request authority assertions under safeguard-on mode."""
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+
 CASES = {
     "List my chats.": ("list_sessions", {}),
     "List my models.": ("list_models", {}),

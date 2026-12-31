@@ -20,6 +20,15 @@ from tests.test_canonical_execution_candidate import call, candidate, frames, re
 
 @pytest.fixture(autouse=True)
 def policy_store(tmp_path, monkeypatch):
+    import src.settings as settings_mod
+    import src.tool_security as tool_security
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
     data = tmp_path / "data"
     data.mkdir()
     monkeypatch.setattr("src.constants.DATA_DIR", str(data))
@@ -276,8 +285,11 @@ def test_retired_global_gate_switch_no_longer_disables_the_gate():
     import sys
     from pathlib import Path
 
-    probe = ("import json\nfrom src.tool_capabilities import TOOL_APPROVAL_GATE_ENABLED, "
+    probe = ("import json\n"
+             "import src.settings as settings_mod\n"
+             "from src.tool_capabilities import TOOL_APPROVAL_GATE_ENABLED, "
              "TOOL_APPROVAL_GATE_ENV_RETIRED, ToolRunSecurityContext\n"
+             "settings_mod.get_setting = lambda key, default=None: True if key == 'external_untrusted_context_gate' else default\n"
              "c = ToolRunSecurityContext(external_untrusted_context_seen=True, external_sources=['read_email'])\n"
              "print(json.dumps([TOOL_APPROVAL_GATE_ENABLED, TOOL_APPROVAL_GATE_ENV_RETIRED, "
              "c.decision_for('bash', '{}').allowed]))\n")

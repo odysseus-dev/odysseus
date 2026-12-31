@@ -9,6 +9,13 @@ from src.agent_runtime.canonical_catalog import registered_schemas
 from src.tool_policy import build_effective_tool_policy
 
 
+@pytest.fixture(autouse=True)
+def _strict_authority_safeguard_enabled(monkeypatch):
+    """Keep dev's strict per-request authority assertions under safeguard-on mode."""
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+
+
 def operation(tool, action, **data):
     return ExactOperation.normalize(tool, json.dumps({"action": action, **data}))
 

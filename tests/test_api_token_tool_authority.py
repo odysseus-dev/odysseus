@@ -301,7 +301,14 @@ async def test_delegated_denial_precedes_exact_approval_claim_and_bridge(monkeyp
 @pytest.fixture(autouse=True)
 def optional_gate_enabled(monkeypatch):
     # Grant/taint assertions explicitly exercise the optional approval gate.
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
     monkeypatch.setattr("src.tool_capabilities.TOOL_APPROVAL_GATE_ENABLED", True)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
 
 
 def _session(history):
