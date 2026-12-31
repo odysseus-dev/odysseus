@@ -184,8 +184,8 @@ function _emailBodyHasVisibleContent(html) {
   if (!raw.trim()) return false;
   if (/<(?:img|video|audio|iframe|table|hr)\b/i.test(raw)) return true;
   const text = raw
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style[^>]*>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script[^>]*>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;|&#160;/gi, ' ')
     .replace(/&[a-z]+;|&#\d+;/gi, ' ')
@@ -508,7 +508,7 @@ function _bodySignatureMine(html, names) {
     .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;|&#160;/gi, ' ')
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n\s*\n+/g, '\n');
   const quote = text.search(/(?:-{3,}\s*(?:Previous|Original)\s+message|On\s[\s\S]{0,220}?\bwrote:|From\s*:)/i);
@@ -541,8 +541,8 @@ function _bubbleTurnHasContent(turn) {
   if (!html) return false;
   if (/<(?:img|video|audio|table|hr)\b/i.test(html)) return true;
   const text = html
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style[^>]*>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script[^>]*>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;|&#160;/gi, ' ')
     .replace(/&[a-z]+;|&#\d+;/gi, ' ')
