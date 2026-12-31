@@ -1300,9 +1300,7 @@ async def get_debug_info(request: Request):
     env_names = (
         "ODYSSEUS_SEARCH_PROVIDER", "ODYSSEUS_SPEC_ROUTER_MODEL", "ODYSSEUS_SPEC_MODE",
         "ODYSSEUS_SPEC_TOOL_FORMAT", "ODYSSEUS_SPEC_THINK_ROUTER", "ODYSSEUS_SPEC_THINK_MODEL",
-        "ODYSSEUS_SPEC_THINK_MIN_P", "ODYSSEUS_SPEC_FORCE_SEARCH", "ODYSSEUS_SPEC_FORCE_SEARCH_MIN_P",
-        "ODYSSEUS_THINK_AFTER_WEB", "ODYSSEUS_THINK_TOOLS", "ODYSSEUS_THINK_MIN_TEMP",
-        "ODYSSEUS_AJAX_REQUIRED_SEARCH",
+        "ODYSSEUS_SPEC_THINK_MIN_P",
     )
     return {
         "app": app_info,
@@ -1315,7 +1313,7 @@ async def get_debug_info(request: Request):
             "keys": keys,
         },
         "harness": {
-            "updated": _mtime("src/clean_agent_preview.py"),
+            "updated": _mtime("src/agent_runtime/canonical_engine.py"),
             "ui_updated": _mtime("static/js/chat.js"),
             "env": {k: os.environ[k] for k in env_names if k in os.environ},
         },

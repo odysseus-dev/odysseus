@@ -303,12 +303,19 @@ function Test-LocalPort($p) {
 # --- BEGIN_CHROMA_HELPERS ---
 # The standalone server program, the same release start-macos.sh uses. The
 # Python package would bring back orjson, which the launcher refuses.
+function Get-Sha256($path) {
+    # Not Get-FileHash: Windows PowerShell cannot load it when started from PowerShell 7.
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace("-", "") }
+    finally { $stream.Dispose(); $algorithm.Dispose() }
+}
 function Get-StandaloneChroma($targetDir) {
     if ($env:ODYSSEUS_CHROMA_BIN -and (Test-Path $env:ODYSSEUS_CHROMA_BIN)) { return $env:ODYSSEUS_CHROMA_BIN }
     $tag = "cli-1.4.4"
     $sha = "8697D3F5F55C4F982C6E114AC01CF006DAA0C68D87E791D9B5558B8670F89D05"
     $target = Join-Path $targetDir "chroma.exe"
-    if ((Test-Path $target) -and (Get-FileHash $target -Algorithm SHA256).Hash -eq $sha) { return $target }
+    if ((Test-Path $target) -and (Get-Sha256 $target) -eq $sha) { return $target }
     $part = Join-Path $targetDir ("chroma.tmp." + [guid]::NewGuid().ToString("N"))
     try {
         New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
@@ -316,7 +323,7 @@ function Get-StandaloneChroma($targetDir) {
         # Windows PowerShell 5.1 downloads many times slower with its progress bar.
         $ProgressPreference = "SilentlyContinue"
         Invoke-WebRequest -UseBasicParsing "https://github.com/chroma-core/chroma/releases/download/$tag/chroma-windows.exe" -OutFile $part
-        if ((Get-FileHash $part -Algorithm SHA256).Hash -ne $sha) { throw "the download does not match its checksum" }
+        if ((Get-Sha256 $part) -ne $sha) { throw "the download does not match its checksum" }
         Move-Item -Force $part $target
         return $target
     } catch {

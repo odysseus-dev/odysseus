@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **146** `ODYSSEUS_*` variables: 94 an operator may want to set, and 52 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **150** `ODYSSEUS_*` variables: 92 an operator may want to set, and 58 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -147,9 +147,7 @@ The source tree reads **146** `ODYSSEUS_*` variables: 94 an operator may want to
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_SEARCH_PROVIDER` | `''` | `services/search/providers.py` | Forces the search provider, overriding the Settings value. Empty keeps the UI authoritative, which is what a normal install wants. |
-| `ODYSSEUS_SPEC_IMAGES` | `'1'` | `routes/chat_helpers.py` | Enables SearXNG image results after web-search chat turns (default 1; set to 0 or false to disable). |
-| `ODYSSEUS_SPEC_IMAGE_COUNT` | `'11'` | `routes/chat_helpers.py` | Maximum number of SearXNG image results requested after a web-search chat turn (default 11, clamped to 1-24). |
+| `ODYSSEUS_SEARCH_PROVIDER` | `''` | `app.py` (+1 more) | Forces the search provider, overriding the Settings value. Empty keeps the UI authoritative, which is what a normal install wants. |
 
 ### Memory and skills
 
@@ -216,18 +214,20 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
+| `ODYSSEUS_AJAX_JEV_` | *unset* | `src/ajax_jev_decision.py` | Prefix for per-job decision adapter opt-ins; each job is disabled by default. |
+| `ODYSSEUS_AJAX_JEV_TIMEOUT` | `str(default)` | `src/ajax_jev_decision.py` | Timeout in seconds for a decision adapter request. |
+| `ODYSSEUS_AJAX_JEV_URL` | `'http://127.0.0.1:8765'` | `src/ajax_jev_decision.py` | Base URL of the optional decision adapter service. |
 | `ODYSSEUS_CANONICAL_ENGINE_CANDIDATE` | `''` | `core/database.py` (+2 more) | Permit explicit canonical execution enrollment and satisfy the activation preflight for Harness V2 startup ownership. |
 | `ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED` | `''` | `core/database.py` (+1 more) | Enable the SQLite held-native tool policy authority required by Harness V2 startup ownership. |
 | `ODYSSEUS_HV2_NATIVE_HTTP` | `''` | `app.py` (+2 more) | Enable experimental held-native HTTP serving when Harness V2 startup ownership is active. |
-| `ODYSSEUS_JEFF_` | *unset* | `src/jeff_decision.py` | Prefix for per-job decision adapter opt-ins; each job is disabled by default. |
-| `ODYSSEUS_JEFF_TIMEOUT` | `str(default)` | `src/jeff_decision.py` | Timeout in seconds for a decision adapter request. |
-| `ODYSSEUS_JEFF_URL` | `'http://127.0.0.1:8765'` | `src/jeff_decision.py` | Base URL of the optional decision adapter service. |
-| `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'0'` | `src/tool_execution.py` (+1 more) | Explicit opt-in to the legacy browser compatibility transport; disabled by default. |
+| `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'1'` | `routes/chat_routes.py` (+3 more) | Explicit opt-in to the legacy browser compatibility transport; disabled by default. |
 | `ODYSSEUS_SPEC_BROWSER_FALLBACK` | `'0'` | `src/spec_router.py` | Optional browser routing fallback: mcp, web, or 0 to disable. |
 | `ODYSSEUS_SPEC_DIRECT_MIN_P` | `'0.9'` | `backend/agent/route_tools.py` | Minimum confidence probability a spec-router direct-answer decision must reach before the no-tools path is taken. |
 | `ODYSSEUS_SPEC_DIRECT_MODE` | `'tool_choice_none'` | `backend/agent/route_tools.py` | Controls how the spec router answers high-confidence direct-answer turns; either tool_choice_none (default) or empty_menu. |
 | `ODYSSEUS_SPEC_DIRECT_NOTOOLS` | `''` | `backend/agent/route_tools.py` | Set to 1, true, yes or on to enable the spec router's direct-answer no-tools path for high-confidence answer_directly decisions. |
+| `ODYSSEUS_SPEC_GRANULARITY` | `''` | `src/ajax_model.py` | Set to round to let the router pick tools before every step instead of once per turn. |
 | `ODYSSEUS_SPEC_MODE` | `'strict'` | `backend/agent/route_tools.py` (+1 more) | Spec routing mode for explicitly configured models, including strict and driver. |
+| `ODYSSEUS_SPEC_ROUTER_MAX_OPTIONS` | `'93'` | `src/spec_router.py` | Maximum tool options sent to the Spec router; larger menus are shortlisted. |
 | `ODYSSEUS_SPEC_ROUTER_MIN_CONF` | `'0.3'` | `src/spec_router.py` | Minimum tool-selection confidence accepted from the router. |
 | `ODYSSEUS_SPEC_ROUTER_MODEL` | `''` | `src/spec_router.py` | Decision adapter model used for tool routing. |
 | `ODYSSEUS_SPEC_ROUTER_SECOND` | `'0.25'` | `src/spec_router.py` | Minimum confidence for adding a secondary tool candidate. |
@@ -250,9 +250,6 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_FOLLOWUP_MODEL` | *unset* | `routes/chat_helpers.py` | Model override for post-search follow-up generation; defaults to the session model. |
-| `ODYSSEUS_SPEC_FOLLOWUPS` | *unset* | `routes/chat_helpers.py` | Set to 0, false, no or off to disable post-search follow-up question chips. |
-| `ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT` | `'10'` | `routes/chat_helpers.py` | Seconds allowed for follow-up generation before it fails open. |
 | `ODYSSEUS_SPEC_IMAGES` | `'1'` | `routes/chat_helpers.py` | Set to 0, false, no or off to disable image results under web-search answers. |
 | `ODYSSEUS_SPEC_IMAGE_COUNT` | `'11'` | `routes/chat_helpers.py` | How many image results to show under a web-search answer. |
 
@@ -315,7 +312,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 120 of the 146 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 123 of the 150 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the
