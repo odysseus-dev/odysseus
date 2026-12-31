@@ -111,7 +111,7 @@ def setup_admin_wipe_routes(session_manager, memory_vector=None):
                 # but report/count from JSON so the response is truthful.
                 db.query(Memory).delete()
                 db.commit()
-                _wipe_memory_files()
+                count = _wipe_memory_files()
                 # The search index holds the text of the memories too.
                 if memory_vector is not None:
                     memory_vector.rebuild([])
