@@ -20,7 +20,7 @@ Next, stop Odysseus before taking your final pre-upgrade backup so no background
 
 If you have scheduled Cookbook model servers running, stop them and pause recurring launches first (see [Upgrading with scheduled Cookbook servers](setup.md#upgrading-with-scheduled-cookbook-servers)).
 
-From the repository root, take and verify a full backup of `data/` **before** moving any Docker folders out of `data/`:
+From the repository root, take and verify a full backup of `data/` **before** you start 1.0.4:
 
 ```bash
 ./scripts/odysseus-backup snapshot --include-research --include-attachments
@@ -32,7 +32,7 @@ From the repository root, take and verify a full backup of `data/` **before** mo
 
 > **Custom `APP_DATA_DIR` warning.** `./scripts/odysseus-backup` always reads and restores `<repo>/data` and ignores `APP_DATA_DIR`. If you set `APP_DATA_DIR` to a different directory, back up and restore that directory directly (including hidden files such as `.app_key`), and keep the backup outside all container mounts.
 
-> **Disk space warning (Docker).** Because this backup runs before moving `ssh`, `huggingface`, and `local` out of `data/`, any models downloaded under `data/huggingface` are included and can make the archive very large. Check available disk space first, or pass `--out /path/outside/data/odysseus-1.0.3.tar.gz` to write the archive to another volume.
+> **Disk space warning (Docker).** Any models downloaded under `data/huggingface` are included and can make the archive very large. Check available disk space first, or pass `--out /path/outside/data/odysseus-1.0.3.tar.gz` to write the archive to another volume.
 
 > **Backups contain secrets.** The archive includes `data/.app_key`, the vault, sessions, and stored provider or API tokens. Keep it private and never commit it to Git.
 
@@ -42,15 +42,15 @@ If you run ChromaDB in Docker, back up the `chromadb-data` volume separately (se
 
 ### Docker
 
-1. **Move the Cookbook folders out of `data/` (required before starting 1.0.4).**
-   In 1.0.3, Docker Compose mounted `ssh`, `huggingface`, and `local` from inside `APP_DATA_DIR` (default `./data`). In 1.0.4, Compose uses `APP_COOKBOOK_DIR` (default `./cookbook-data`) and the container entrypoint refuses to start while populated or ambiguous legacy `ssh`, `huggingface`, or `local` paths remain under `APP_DATA_DIR`.
-   - Choose `APP_COOKBOOK_DIR` (default `./cookbook-data`) as a dedicated host directory outside `APP_DATA_DIR`, logs, and every other writable container mount. Keep any custom location outside the checkout and Docker build context.
-   - Check the existing `ssh`, `huggingface`, and `local` entries under `APP_DATA_DIR` on the host. Inspect unexpected links or non-directories separately.
-   - Move each existing directory (`ssh`, `huggingface`, `local`) to the same name under `APP_COOKBOOK_DIR`, preserving its contents, ownership, and permissions. **Do not overwrite existing destinations.**
-   - See `docs/container-startup.md` for full volume migration details.
+1. **Check the storage. You no longer have to move the Cookbook folders by hand.**
+   1.0.3 kept `ssh`, `local`, and `huggingface` inside `APP_DATA_DIR` (default `./data`). 1.0.4 uses `APP_COOKBOOK_DIR` (default `./cookbook-data`) and takes the old folders over by itself at the first start.
+   - `ssh` (SSH keys) and `local` (installed tools) move to `APP_COOKBOOK_DIR`. The move needs free disk space for a second copy of `data/local`.
+   - Models stay in `data/huggingface` and are only linked. **Do not delete that folder.**
+   - If you set a custom `APP_COOKBOOK_DIR`, use a dedicated host directory outside `APP_DATA_DIR`, logs, and every other writable container mount, and outside the checkout.
+   - If the start stops with a message, fix the cause and start 1.0.4 again. **Do not go back to 1.0.3 in between:** it no longer finds what has already moved. See `docs/container-startup.md` for the messages and what to do.
 
 2. **Update the checkout, check mounts, and start 1.0.4:**
-   Update your checkout. If `.env` sets `ODYSSEUS_IMAGE`, change it to your chosen 1.0.4 image or remove it (the new image and the new Compose file must be used together). Then check the resolved image and mount sources with `docker compose config`, and start the stack:
+   Update your checkout. If `.env` sets `ODYSSEUS_IMAGE`, change it to your chosen 1.0.4 image or remove it (update the image and the Compose file together). Then check the resolved image and mount sources with `docker compose config`, and start the stack:
 
    ```bash
    git fetch origin
@@ -120,11 +120,30 @@ Do not point 1.0.3 at a `data/` directory that 1.0.4 has already migrated. Alway
    ./scripts/odysseus-backup restore backups/odysseus-backup-<YYYYMMDD-HHMMSS>.tar.gz --yes
    ```
    `odysseus-backup restore` moves the 1.0.4 `data/` directory aside to `data.before-restore-<timestamp>` before extracting the 1.0.3 snapshot, so your 1.0.4 state is preserved if you decide to switch back.
-   - **Docker folder layout on rollback:** 1.0.3 looks for `ssh`, `huggingface`, and `local` inside `data/` again rather than `APP_COOKBOOK_DIR`. Because the backup in Step 1 was taken before the folder move, restoring it brings `ssh`, `huggingface`, and `local` back into `data/` (note that downloaded models under `huggingface` can make that pre-move backup very large).
-   - **Custom `APP_DATA_DIR`:** if you set `APP_DATA_DIR` outside `<repo>/data`, restore your manual pre-move backup to that directory instead of using `./scripts/odysseus-backup`.
-   - If you also backed up the Docker `chromadb-data` volume, restore it now.
-3. **Return to 1.0.3 code or image:**
+   If you set `APP_DATA_DIR` outside `<repo>/data`, move that directory aside and restore your own backup in its place instead of using `./scripts/odysseus-backup`.
+
+   If you also backed up the Docker `chromadb-data` volume, restore it now.
+3. **Docker only: put the SSH keys, tools, and models back into `data/`.**
+   1.0.3 looks for `ssh`, `local`, and `huggingface` inside `data/` again. The backup does not keep file permissions or links, so SSH refuses the restored key, installed tools cannot run, and models are listed without their files. Use the real folders instead, with the stack still stopped (`sudo` may be needed):
+
+   ```bash
+   # Check first that these hold your SSH keys and installed tools.
+   ls -la cookbook-data/ssh cookbook-data/local
+
+   rm -rf data/ssh data/local data/huggingface
+   cp -a cookbook-data/ssh cookbook-data/local data/
+   mv data.before-restore-<timestamp>/huggingface data/huggingface
+   mv cookbook-data cookbook-data.before-rollback
+   ```
+
+   - **Run `rm` only after you have checked that `cookbook-data/ssh` and `cookbook-data/local` hold your files.** If the move to 1.0.4 stopped part-way, the rest is still in `data.before-restore-<timestamp>/ssh` and `data.before-restore-<timestamp>/local`: copy it from there with `cp -a` too.
+   - If `cookbook-data/huggingface` holds real folders and not only links, 1.0.4 downloaded those models. Move them into `data/huggingface` too, before the last command.
+   - The last command lets a later update to 1.0.4 move everything again.
+   - **If you moved the folders by hand before starting 1.0.4,** your models are in `cookbook-data/huggingface`. Replace the first `mv` with `mv cookbook-data/huggingface data/huggingface`.
+   - **Custom `APP_DATA_DIR` or `APP_COOKBOOK_DIR`:** use your own paths for `data` and `cookbook-data`, and the directory you moved aside for `data.before-restore-<timestamp>`.
+   - These commands were tested on Linux. They were not tested on Windows or macOS.
+4. **Return to 1.0.3 code or image:**
    - **Docker:** check out your recorded 1.0.3 commit (`git checkout <1.0.3-commit>`) so `docker-compose.yml` uses the 1.0.3 mounts, set `ODYSSEUS_IMAGE` in `.env` back to your recorded 1.0.3 image pin or `ghcr.io/odysseus-dev/odysseus:1.0.3`, then run `docker compose pull` and `docker compose up -d` (or `docker compose up -d --build` if building locally).
    - **Native:** check out your recorded 1.0.3 commit (`git checkout <1.0.3-commit>`), restore your virtualenv packages if you saved them (`pip install -r requirements-1.0.3.lock`), and start Odysseus again.
-4. **Verify the rollback:**
+5. **Verify the rollback:**
    Check `/api/version` and `/api/health` on port `7011` (Docker, or your `APP_PORT`) or `7000` (native). `/api/version` should report `"version": "1.0.3"`, and your sessions, notes, settings, and scheduled tasks should match your pre-upgrade state.

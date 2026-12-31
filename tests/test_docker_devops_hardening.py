@@ -157,6 +157,107 @@ def test_compose_upgrade_goes_on_after_an_interruption(old_install, monkeypatch)
     assert not list(app.glob(".*/.moving-*"))
 
 
+def _stop_the_move_in_local(setup, monkeypatch):
+    """Stop the first start after ssh has moved, as a full disk does."""
+    with monkeypatch.context() as patch:
+        def full_disk(source, target, **options):
+            raise OSError(28, "No space left on device", str(source))
+
+        patch.setattr(setup.shutil, "copytree", full_disk)
+        with pytest.raises(setup.StartupError, match="No space left"):
+            setup.move_cookbook_storage()
+
+
+@pytest.mark.parametrize("name", ["id_ed25519", "config"])
+def test_compose_upgrade_retry_keeps_a_file_changed_in_the_old_folder(old_install, monkeypatch, name):
+    setup, app = old_install
+    (app / "data/ssh" / name).write_text("first", encoding="utf-8")
+    _stop_the_move_in_local(setup, monkeypatch)
+    assert not (app / "data/ssh" / name).exists()
+    # Back on the old version, the user makes a new one.
+    (app / "data/ssh" / name).write_text("newer", encoding="utf-8")
+    with pytest.raises(setup.StartupError, match=f"data.ssh.{name} is not the same"):
+        setup.move_cookbook_storage()
+    assert (app / "data/ssh" / name).read_text(encoding="utf-8") == "newer"
+    assert (app / ".ssh" / name).read_text(encoding="utf-8") == "first"
+
+
+@pytest.mark.parametrize("change", ["edited", "added", "link"])
+def test_compose_upgrade_retry_changes_nothing_when_a_folder_differs(old_install, change):
+    setup, app = old_install
+    old, new = app / "data/local/bin", app / ".local/bin"
+    shutil.copytree(old, new)
+    (old / "a-same").write_text("same", encoding="utf-8")
+    (new / "a-same").write_text("same", encoding="utf-8")
+    (app / ".local/.odysseus-storage").write_text("moving", encoding="utf-8")
+    path = old / {"edited": "tool", "added": "tool2", "link": "tool-link"}[change]
+    if change == "link":
+        # Both links lead to the same content, but they are not the same link.
+        path.symlink_to("tool")
+        (new / path.name).symlink_to("a-same")
+        (new / "a-same").write_text("tool", encoding="utf-8")
+        (old / "a-same").write_text("tool", encoding="utf-8")
+    else:
+        path.write_text("newer", encoding="utf-8")
+
+    def contents(folder):
+        return {item.name: os.readlink(item) if item.is_symlink() else item.read_text(encoding="utf-8")
+                for item in folder.iterdir()}
+
+    before = contents(old), contents(new)
+    with pytest.raises(setup.StartupError, match=re.escape(str(path))):
+        setup.move_cookbook_storage()
+    assert (contents(old), contents(new)) == before
+
+
+def test_compose_upgrade_goes_on_after_a_partly_deleted_folder(old_install, monkeypatch):
+    setup, app = old_install
+    old = app / "data/local/bin"
+    (old / "other").write_text("other", encoding="utf-8")
+    (old / "link").symlink_to("missing")
+    remove = setup.shutil.rmtree
+
+    def interrupted(path, *args, **options):
+        if Path(path) != old:
+            return remove(path, *args, **options)
+        (old / "other").unlink()
+        raise OSError(5, "Input/output error", str(old / "tool"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup.shutil, "rmtree", interrupted)
+        with pytest.raises(setup.StartupError, match="Input/output error"):
+            setup.move_cookbook_storage()
+    assert (old / "tool").is_file() and not (old / "other").exists()
+    setup.move_cookbook_storage()
+    assert not old.exists()
+    assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
+    assert (app / ".local/bin/other").read_text(encoding="utf-8") == "other"
+    assert os.readlink(app / ".local/bin/link") == "missing"
+
+
+def test_compose_upgrade_after_a_rollback_ignores_the_copied_marker(old_install):
+    setup, app = old_install
+    (app / "data/local/.odysseus-storage").write_text("done", encoding="utf-8")
+    setup.move_cookbook_storage()
+    assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
+    assert not list((app / "data/local").iterdir())
+
+
+@pytest.mark.parametrize("collected", [False, True])
+def test_compose_upgrade_names_the_file_that_failed(old_install, monkeypatch, collected):
+    setup, app = old_install
+    tool = str(app / "data/local/bin/tool")
+
+    def failed(source, target, **options):
+        if collected:
+            raise shutil.Error([(tool, str(target), "[Errno 28] No space left on device")])
+        raise OSError(28, "No space left on device", tool)
+
+    monkeypatch.setattr(setup.shutil, "copytree", failed)
+    with pytest.raises(setup.StartupError, match=re.escape(tool) + ".*No space left"):
+        setup.move_cookbook_storage()
+
+
 def test_files_put_in_the_data_folder_later_are_not_taken_over(old_install):
     setup, app = old_install
     setup.move_cookbook_storage()
