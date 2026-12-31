@@ -72,6 +72,10 @@ window.uiModule = uiModule;
 window.adminModule = adminModule;
 window.cookbookModule = cookbookModule;
 document.addEventListener('click', (event) => {
+  if (event.target.closest?.('[data-open-add-models]')) {
+    settingsModule.open('services');
+    return;
+  }
   if (!event.target.closest?.('[data-open-cookbook]')) return;
   if (event.target.closest('#settings-modal')) settingsModule.close();
   cookbookModule.open({ tab: 'Search' });
