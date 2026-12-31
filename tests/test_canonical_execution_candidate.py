@@ -1237,6 +1237,35 @@ async def test_canonical_offer_independent_of_lexical_family(
     assert not authority.permits(ExactOperation.normalize('app_api', '{"path":"/api/version"}'))
 
 
+@pytest.mark.parametrize('compact', [True, False])
+@pytest.mark.parametrize(('model', 'offered'), [
+    ('Ajax', False), ('provider/ajax_c375', False), ('ajax:latest', False),
+    ('odysseus-qwen3.5-heretic-trial55-base', True), ('qwen3-32b', True), ('ajaxian-model', True),
+])
+async def test_only_ajax_is_not_offered_todowrite(monkeypatch, security_admin, model, offered, compact):
+    from src.agent_runtime.authority import create_request_authority
+    from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+    from src.turn_contract import resolve_full_inventory_contract
+
+    prompt = 'Find the release identifier in the project and document it.'
+    options = request(security_admin, 'wrapped' if compact else 'main')
+    contract = resolve_full_inventory_contract(
+        schemas=[s for s in FUNCTION_TOOL_SCHEMAS if s['function']['name'] in {'read_file', 'todowrite'}],
+        policy=options['tool_policy'])
+    options.update(model=model, messages=[{'role': 'user', 'content': prompt}],
+                   turn_contract=replace(contract, selection_mode=options['turn_contract'].selection_mode),
+                   request_authority=create_request_authority(
+                       prompt, owner='alice', session_id=options['session_id'],
+                       workspace=str(security_admin), execution_allowed=True, canonical_catalog=True))
+    requests = script(monkeypatch, [frames(answer='I checked the available tools.')])
+    chunks, _ = await run(options)
+
+    assert len(requests) == 1, chunks
+    names = {schema['function']['name'] for schema in requests[0][0]['tools']}
+    assert 'read_file' in names
+    assert ('todowrite' in names) is offered
+
+
 async def test_revoked_tool_drops_from_next_provider_round(monkeypatch, security_admin):
     from src import llm_core, settings
 

@@ -146,6 +146,7 @@ def _chat_stream_endpoint(
     capture_context=False,
     endpoint_url="https://selected.example/v1",
     session_model="selected-model",
+    session_thinking_mode="off",
     session_history=(),
     attachment_meta=(),
 ):
@@ -156,6 +157,7 @@ def _chat_stream_endpoint(
         id="session-1", owner="alice",
         endpoint_url=endpoint_url,
         model=session_model,
+        thinking_mode=session_thinking_mode,
         headers={"Authorization": "Bearer selected"},
         name="test",
         history=list(session_history),
@@ -1325,11 +1327,14 @@ def _chat_endpoint(
     *,
     owner="alice",
     endpoint_url="https://selected.example/v1",
+    session_model="selected-model",
+    session_thinking_mode="off",
 ):
     saved = []
     session = SimpleNamespace(
         endpoint_url=endpoint_url,
-        model="selected-model",
+        model=session_model,
+        thinking_mode=session_thinking_mode,
         headers={"Authorization": "Bearer selected"},
         history=[],
         add_message=saved.append,
@@ -1997,6 +2002,63 @@ async def test_model_reconciliation_clears_stale_thinking_toggle(monkeypatch):
 
     assert captured["agent"]["primary"][1] == "x-ai/grok-4.5"
     assert captured["agent"]["thinking_mode"] == "off"
+
+
+# selected before the request, selected by it (None: unchanged), chat setting, mode sent
+_THINKING_ROUTES = [
+    ("Ajax", None, "off", "on"),
+    ("Ajax", None, "on", "on"),
+    ("gpt-4o", "Ajax", "off", "on"),
+    ("Ajax", "gpt-4o", "off", "off"),
+    ("Ajax", "qwen3-32b", "off", "off"),
+    ("gpt-4o", None, "on", "off"),
+    ("qwen3-32b", None, "on", "on"),
+    ("qwen3-32b", None, "off", "off"),
+]
+
+
+def _select_model(monkeypatch, model):
+    """Let the request switch the chat to another model, as the picker does."""
+    def reconcile(request, session, session_id, form_data, owner=None):
+        if model:
+            session.model = model
+
+    monkeypatch.setattr(chat_routes, "_reconcile_selected_route_from_request", reconcile)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after", "setting", "sent"), _THINKING_ROUTES)
+async def test_stream_thinking_follows_the_model_that_answers(monkeypatch, before, after, setting, sent):
+    captured = {}
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, "agent", captured, session_model=before, session_thinking_mode=setting)
+    _select_model(monkeypatch, after)
+
+    response = await endpoint(_RouteRequest("agent"))
+    async for _chunk in response.body_iterator:
+        pass
+
+    assert captured["agent"]["primary"][1] == (after or before)
+    assert captured["agent"]["thinking_mode"] == sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after", "setting", "sent"), _THINKING_ROUTES)
+async def test_nonstream_thinking_follows_the_model_that_answers(monkeypatch, before, after, setting, sent):
+    calls = []
+
+    async def fake_call(url, model, messages, **kwargs):
+        calls.append((model, kwargs.get("thinking_mode")))
+        return "answer"
+
+    monkeypatch.setattr(foreground_model_routing, "_load_policy_preferences", lambda owner: {})
+    monkeypatch.setattr(llm_core, "llm_call_async", fake_call)
+    endpoint, _saved = _chat_endpoint(monkeypatch, session_model=before, session_thinking_mode=setting)
+    _select_model(monkeypatch, after)
+
+    await endpoint(_RouteRequest("chat"), ChatRequest(message="hello", session="session-1"))
+
+    assert calls == [(after or before, sent)]
 
 
 @pytest.mark.asyncio

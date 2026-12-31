@@ -2686,9 +2686,6 @@ def setup_chat_routes(
         session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
         if session_mode in {"on", "off"}:
             thinking_mode = session_mode
-        from src.model_profiles import supports_user_thinking_toggle
-        if not supports_user_thinking_toggle(sess.model):
-            thinking_mode = "off"
         reasoning_effort = None
         req_effort = getattr(chat_request, "reasoning_effort", None)
         if req_effort:
@@ -2716,6 +2713,9 @@ def setup_chat_routes(
             )
         if not (getattr(sess, "endpoint_url", "") or "").strip():
             raise HTTPException(400, "Selected model endpoint is not configured")
+        # Decided here because route reconciliation above can switch models.
+        from src.model_profiles import effective_thinking_mode
+        thinking_mode = effective_thinking_mode(sess.model, thinking_mode)
 
         resolve_session_auth(sess, session, owner=owner)
 
@@ -3228,6 +3228,8 @@ def setup_chat_routes(
             # contracts.
             if thinking_mode is None and session_mode in {"on", "off"}:
                 thinking_mode = session_mode
+            # Drop a switch meant for this model before the request can select
+            # another one. The mode that is sent is decided after that, below.
             from src.model_profiles import supports_user_thinking_toggle
             if not supports_user_thinking_toggle(sess.model):
                 thinking_mode = "off"
@@ -3471,9 +3473,8 @@ def setup_chat_routes(
             # toggle from the previously selected model into one that does not
             # expose that control (notably OpenRouter Grok 4.5, where enabling
             # reasoning can put the complete answer in reasoning_content).
-            from src.model_profiles import supports_user_thinking_toggle
-            if not supports_user_thinking_toggle(sess.model):
-                thinking_mode = "off"
+            from src.model_profiles import effective_thinking_mode
+            thinking_mode = effective_thinking_mode(sess.model, thinking_mode)
             # Both picker entries point at the same fine-tuned model. Clean
             # harness ownership follows that model, not the endpoint alias;
             # every other model continues through the legacy RAG path.

@@ -27,6 +27,12 @@ def is_odysseus_tool_profile_model(value: object) -> bool:
     return bool(_ODYSSEUS_TOOL_PROFILE_TOKEN.search(model_id_leaf(value)))
 
 
+def is_ajax_model(value: object) -> bool:
+    """Return whether a model id names Ajax itself, not the wider Odysseus family."""
+
+    return bool(re.match(r"ajax(?![a-z0-9])", model_id_leaf(value)))
+
+
 def tool_schema_profile(value: object) -> str:
     """Select the sole schema contract for a model before turn routing."""
 
@@ -60,3 +66,13 @@ def supports_user_thinking_toggle(value: object) -> bool:
         "minimax", "m2-reap", "gemma", "stepfun", "step-3", "step3",
         "magistral", "mistral-small", "mistral-medium",
     ))
+
+
+def effective_thinking_mode(model: object, requested: str | None) -> str | None:
+    """Thinking mode to send for a model, given what the chat asked for.
+
+    Ajax always thinks. Other models without the switch never do.
+    """
+    if uses_odysseus_progressive_thinking(model):
+        return "on"
+    return requested if supports_user_thinking_toggle(model) else "off"

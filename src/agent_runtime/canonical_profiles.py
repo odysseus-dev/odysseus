@@ -30,9 +30,13 @@ class ExecutionProfile:
         from backend.agent.compact_tool_surface import EXPLICIT_EXECUTE_TOOLS, compact_schemas
         from backend.agent.prompt_tools import ACTIVE_PLAN_DIRECTIVE, PLAN_MODE_DIRECTIVE, configured_prompt
         from .runtime_selection import native_workspace_runtime
-        from src.model_profiles import is_odysseus_merged_tools_model
+        from src.model_profiles import is_ajax_model, is_odysseus_merged_tools_model
         from src.prompt_security import UNTRUSTED_CONTEXT_POLICY
 
+        if is_ajax_model(options['model']):
+            # With thinking on, Ajax sends the same todowrite call twice in one
+            # reply and repeats it after the refusal, until the turn is stopped.
+            schemas = [s for s in schemas if s['function']['name'] != 'todowrite']
         if self.compact:
             dynamic = {s['function']['name']: s for s in options.get('external_tool_schemas') or ()}
             schemas = [dynamic.get(s['function']['name'], s)
