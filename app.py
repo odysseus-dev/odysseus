@@ -89,6 +89,7 @@ from core.constants import (
 )
 from core.database import SessionLocal, ApiToken
 from core.middleware import (
+    RejectCrossSiteWritesMiddleware,
     SecurityHeadersMiddleware,
     get_application_route_path,
     is_cors_preflight,
@@ -191,6 +192,7 @@ if os.getenv("RESPONSE_COMPRESSION_ENABLED", "true").strip().lower() not in {"0"
 
 # ========= SECURITY HEADERS MIDDLEWARE =========
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RejectCrossSiteWritesMiddleware, allowed_origins=allowed_origins)
 
 
 # ========= REQUEST TIMEOUT (FALLBACK FOR HUNG HANDLERS) =========

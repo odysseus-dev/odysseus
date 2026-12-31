@@ -4,10 +4,12 @@
 import os
 import secrets
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse, Response
 from starlette.routing import get_route_path
 
 from src.owner_identity import INTERNAL_TOOL_USER, auth_disabled
@@ -80,6 +82,37 @@ def require_admin(request: Request):
     user = getattr(request.state, "current_user", None)
     if not user or not auth_mgr.is_admin(user):
         raise HTTPException(403, "Admin only")
+
+
+def is_cross_site_write(method: str, headers: Mapping[str, str], allowed_origins: list[str]) -> bool:
+    """Whether another website is making the user's browser change something here.
+
+    Login cookies are SameSite, but with AUTH_ENABLED=false nothing else stops it.
+    """
+    if method in ("GET", "HEAD", "OPTIONS") or headers.get("authorization"):
+        return False
+    origin = headers.get("origin", "")
+    if not origin or origin in allowed_origins or "*" in allowed_origins:
+        return headers.get("sec-fetch-site") == "cross-site" and not origin
+    # Browsers leave this header out on plain http, except for localhost.
+    if headers.get("sec-fetch-site"):
+        return headers["sec-fetch-site"] == "cross-site"
+    here = {urlsplit("//" + headers.get(name, "")).hostname for name in ("host", "x-forwarded-host")}
+    return urlsplit(origin).hostname not in here - {None}
+
+
+class RejectCrossSiteWritesMiddleware:
+    def __init__(self, app, allowed_origins: list[str]):
+        self.app = app
+        self.allowed_origins = [origin.strip().rstrip("/") for origin in allowed_origins]
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and is_cross_site_write(scope["method"], Headers(scope=scope), self.allowed_origins):
+            response = JSONResponse({"detail": "This request came from another website, so it was refused. "
+                                               "If you trust that site, add its address to ALLOWED_ORIGINS in .env."}, 403)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):

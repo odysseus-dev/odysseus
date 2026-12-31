@@ -72,9 +72,9 @@ downloads and serves. The app itself is lightweight; local model serving is the
 heavy part and depends on the model, runtime, GPU, and VRAM, so small hosts can
 connect to API or remote model servers instead. Use `--host 0.0.0.0` only when you intentionally want LAN/reverse-proxy access.
 
-**Debian 12 (bookworm):** the system Python is 3.11.2, below the floor, so
-`pip install -r requirements.txt` stops with `No matching distribution found
-for soupsieve>=4.0.0` before `setup.py` can print its version message. Create
+**Ubuntu 22.04 and Debian 12:** the system Python is too old (3.10 and 3.11.2;
+check yours with `python3 --version`), so `pip install -r requirements.txt`
+stops with `No matching distribution found` for Pillow or soupsieve. Create
 the venv from a newer interpreter instead, for example with
 [uv](https://docs.astral.sh/uv/):
 
