@@ -111,6 +111,11 @@ _BROWSER_CALL_PROCS: contextvars.ContextVar[list | None] = contextvars.ContextVa
 )
 
 
+# agent-browser closes alert() by itself, but confirm() and prompt() stay open and block every later action.
+_BLOCKING_POPUP_RE = re.compile(
+    r"[✗⚠]\s*A JavaScript (?P<kind>\w+) dialog is blocking the page: (?P<text>\".*?\")(?P<advice>[^\n]*)", re.S)
+
+
 async def _spawn_browser_cli(*command, **kwargs):
     proc = await asyncio.create_subprocess_exec(*command, **kwargs)
     # Identity taken while we hold the unreaped child: teardown later signals
@@ -1015,6 +1020,20 @@ class PrivateBrowserTool:
         combined = out
         if err_text:
             combined = f"{combined}\n\n[stderr]\n{err_text}".strip()
+        popup = _BLOCKING_POPUP_RE.search(err_text)
+        if popup and await self._close_popup(cmd_prefix, env):
+            clock.extra["popup_closed"] = True
+            if "then retry" in popup["advice"] and not retry and deadline - loop.time() >= 5:
+                # The popup was there already, so this action never reached the page.
+                return await self._execute_unlocked(
+                    json.dumps(args), ctx,
+                    browser=browser, clock=clock, retry=True, deadline=deadline,
+                )
+            note = (
+                f"The page opened a {popup['kind']} popup saying {popup['text']}. It was closed with Cancel: "
+                "popups freeze the page and nobody can answer them. To type into a page, use snapshot, then fill."
+            )
+            combined = _BLOCKING_POPUP_RE.sub(lambda _: note, combined)
         command_ok = (proc.returncode or 0) == 0
         read_page = None
         if action == "read" and navigation_url:
@@ -1337,6 +1356,22 @@ class PrivateBrowserTool:
                 snapshots.append((str(result.get('origin') or '') + '\n' + snapshot).strip())
         return '\n\n'.join(snapshots + errors) if snapshots else text
 
+
+    async def _close_popup(self, cmd_prefix: list[str], env: dict[str, str]) -> bool:
+        proc = None
+        try:
+            proc = await _spawn_browser_cli(
+                *cmd_prefix, "dialog", "dismiss",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                env=env, start_new_session=True,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=10)
+        except (OSError, asyncio.TimeoutError):
+            if proc is not None:
+                with contextlib.suppress(Exception):
+                    self._terminate_subprocess(proc)
+            return False
+        return proc.returncode == 0
 
     async def _reset_browser_session(
         self,
