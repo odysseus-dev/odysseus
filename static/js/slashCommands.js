@@ -19,7 +19,7 @@ import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
 import { getSettings } from './appConfig.js';
-import markdownModule from './markdown.js';
+import markdownModule from './markdown.js?v=20261231safehtml';
 import { _htmlToPlainText } from './document/domain/documentKinds.js';
 import {
   COOKBOOK_TOUR,

@@ -3,7 +3,7 @@
 // Starts model downloads and queues them per server
 // ============================================
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 
 // Shared state/functions injected by init()
 let _envState;

@@ -9,7 +9,7 @@
 // are, so the chips are rendered late and the card icon repaired afterwards.
 
 import spinnerModule from '../spinner.js';
-import { showError, showToast } from '../ui.js?v=20260916largetoolscroll1';
+import { showError, showToast } from '../ui.js?v=20261221smoothscroll1';
 import * as Modals from '../modalManager.js';
 import { state } from './state.js';
 import { _esc } from './utils.js';
