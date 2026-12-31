@@ -93,6 +93,13 @@ def test_retiming_a_utc_task_asks_for_its_days_when_they_would_shift(tokyo, task
     assert task.timezone == "Asia/Tokyo" and local(task.next_run).strftime("%a %H") == "Mon 09"
 
 
+def test_an_edit_that_misses_the_time_says_so(tokyo, tasks):
+    call, _saved = tasks
+    made = call(**ajax(action="create", name="News", prompt="News", schedule="daily", scheduled_time="08:00"))
+    told = call(**ajax(action="edit", task_id=made["task_id"], prompt="News at 9am"))["response"]
+    assert "schedule was not changed" in told and "08:00 (Asia/Tokyo)" in told
+
+
 def test_unknown_zone_is_named(tasks):
     call, _saved = tasks
     assert "Mars/Base" in call(action="create", name="x", prompt="x", scheduled_time="08:00", timezone="Mars/Base")["error"]

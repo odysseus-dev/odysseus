@@ -9130,8 +9130,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             str(args.get('url') or '').strip() or args.get('urls')
                         ):
                             raise ValueError('web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.')
+                        asked = copy.deepcopy(args)
                         split_local_times(name, args, latest_user)
                         fit_preview_size(name, args, schema)
+                        if args != asked:
+                            arguments = json.dumps(args, ensure_ascii=False)
                         jsonschema.validate(args, schema['function']['parameters'])
                         if (
                             artifact_write_phase

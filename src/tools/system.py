@@ -707,6 +707,9 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             elif zone and task.schedule != "once" and task.next_run:
                 # The model may have converted to UTC, as it does for other tasks.
                 answer += f". Its schedule is in {zone} time, not UTC. Next run: {task.next_run.isoformat()}Z"
+            elif not schedule_changed and task.schedule and task.next_run:
+                shown = _task_zone(_resolve_task_timezone(db, task))
+                answer += f". The schedule was not changed{_next_run_text(task.next_run, shown)}"
             return {"response": answer, "exit_code": 0}
 
         elif action == "delete":
