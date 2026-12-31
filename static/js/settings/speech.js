@@ -28,6 +28,7 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   var endpointUrlInput = el('set-ttsEndpointUrlInput');
   var apiKeyRow = el('set-ttsApiKeyRow');
   var apiKeyInput = el('set-ttsApiKeyInput');
+  var apiKeyClearBtn = el('set-ttsApiKeyClearBtn');
   var endpointHint = el('set-ttsEndpointHint');
   var ttsEmptyState = el('set-ttsEmptyState');
   var ttsMsg = el('set-ttsSettingsMsg');
@@ -39,7 +40,8 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   var savedApiKey = false;
   var initialModel = '';
   var ttsCapableEndpointCount = 0;
-  var endpointsLoaded = false;
+  var canManageSettings = false;
+  var endpointsAuthoritative = false;
 
   function providerKind() {
     var prov = provSel.value || '';
@@ -56,7 +58,21 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   }
   function updateTtsEmptyState() {
     if (!ttsEmptyState) return;
-    ttsEmptyState.style.display = ttsCapableEndpointCount > 0 ? 'none' : 'block';
+    ttsEmptyState.style.display = (endpointsAuthoritative && ttsCapableEndpointCount === 0) ? 'block' : 'none';
+  }
+  function syncApiKeyUi(opts) {
+    opts = opts || {};
+    if (apiKeyInput) {
+      if (opts.clearInput === true ||
+          (Object.prototype.hasOwnProperty.call(opts, 'clearIfUnchanged') &&
+           apiKeyInput.value === opts.clearIfUnchanged)) {
+        apiKeyInput.value = '';
+      }
+      apiKeyInput.placeholder = savedApiKey ? 'Saved key (leave blank to keep)' : 'Optional API key';
+    }
+    if (apiKeyClearBtn) {
+      apiKeyClearBtn.style.display = savedApiKey ? '' : 'none';
+    }
   }
   function getModel() {
     if (isEndpoint()) return modelSelect.value;
@@ -76,7 +92,7 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     return inferTtsProvider({
       provider: provSel.value,
       endpoint: getEndpointDetails(),
-      endpointUrl: providerKind() === 'custom' ? endpointUrlInput.value : '',
+      endpointUrl: providerKind() === 'custom' && endpointUrlInput ? endpointUrlInput.value : '',
       model: getModel(),
     });
   }
@@ -97,12 +113,13 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
 
   function updateVoicePicker(options) {
     options = options || {};
-    var kind = providerKind();
     var provider = getInferredProvider();
     var voices = voiceOptionsForProvider(provider);
     var current = getVoice();
     if (options.resetForBrowser && provider === 'browser') current = '';
-    if (options.resetForLocal && kind === 'local' && !current) current = 'af_heart';
+    if (options.resetForLocal && provider === 'local') {
+      current = defaultVoiceForProvider('local') || 'af_heart';
+    }
 
     if (voices && voices.length) {
       var selected = voices.indexOf(current) !== -1
@@ -119,13 +136,13 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
       voiceSelect.style.display = 'none';
       voiceInput.style.display = provider === 'disabled' ? 'none' : '';
       voiceInput.value = current;
-      if (kind === 'local') {
+      if (provider === 'local') {
         voiceInput.placeholder = 'af_heart';
       } else {
         voiceInput.placeholder = provider === 'browser' ? 'OS default voice'
           : 'voice id (provider-specific; check docs)';
       }
-      voiceInput.title = provider === 'generic' && kind !== 'local'
+      voiceInput.title = provider === 'generic'
         ? 'No built-in list for this endpoint; enter the voice ID from the provider documentation.'
         : '';
       useVoiceSelect = false;
@@ -137,7 +154,7 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     var models = ttsModelsForEndpoint(endpoint);
     var endpointProvider = ttsProviderForEndpoint(endpoint);
     if (selected && models.indexOf(selected) < 0 &&
-        isTtsModelForProvider(endpointProvider, selected)) {
+        (!endpoint || isTtsModelForProvider(endpointProvider, selected))) {
       models.unshift(selected);
     }
     modelSelect.innerHTML = '';
@@ -172,29 +189,33 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   try {
     // The endpoint pool is admin-only; a restricted caller's card is locked.
     const isRestricted = typeof restricted === 'function' ? await restricted() : false;
-    var endpoints = [];
-    if (!isRestricted) {
+    canManageSettings = !isRestricted;
+    if (canManageSettings) {
       const epRes = await fetch('/api/model-endpoints', { credentials: 'same-origin' });
       if (epRes.ok) {
-        endpoints = await epRes.json();
+        var endpoints = await epRes.json();
+        if (!Array.isArray(endpoints)) throw new Error('Unexpected endpoint list');
+        endpoints.forEach(function(ep) {
+          endpointDetails[ep.id] = ep;
+          if (!ep.is_enabled) return;
+          if (!isTtsCapableEndpoint(ep)) return;
+          ttsCapableEndpointCount += 1;
+          var opt = document.createElement('option');
+          opt.value = 'endpoint:' + ep.id;
+          opt.textContent = ep.name + ' (API)';
+          provSel.appendChild(opt);
+        });
+        endpointsAuthoritative = true;
       } else if (epRes.status !== 401 && epRes.status !== 403) {
         console.warn('[settings] unexpected response from /api/model-endpoints: HTTP ' + epRes.status);
       }
     }
-    if (!Array.isArray(endpoints)) throw new Error('Unexpected endpoint list');
-    endpoints.forEach(function(ep) {
-      endpointDetails[ep.id] = ep;
-      if (!ep.is_enabled) return;
-      if (!isTtsCapableEndpoint(ep)) return;
-      ttsCapableEndpointCount += 1;
-      var opt = document.createElement('option');
-      opt.value = 'endpoint:' + ep.id;
-      opt.textContent = ep.name + ' (API)';
-      provSel.appendChild(opt);
-    });
-    endpointsLoaded = true;
     updateTtsEmptyState();
-  } catch (e) { console.warn('Failed to load endpoints for TTS', e); updateTtsEmptyState(); }
+  } catch (e) {
+    console.warn('Failed to load endpoints for TTS', e);
+    endpointsAuthoritative = false;
+    updateTtsEmptyState();
+  }
 
   var migration = {};
   try {
@@ -204,21 +225,21 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     if (savedProvider === 'api' || savedProvider === 'custom_endpoint') {
       savedProvider = 'custom';
       settings.tts_provider = 'custom';
-      migration.tts_provider = 'custom';
+      if (canManageSettings) migration.tts_provider = 'custom';
     }
     if (savedProvider && !optionExists(provSel, savedProvider)) {
-      if (savedProvider.indexOf('endpoint:') === 0 && !endpointsLoaded) {
-        // A failed endpoint fetch is not proof that a saved TTS endpoint is
-        // invalid; keep it selectable instead of destructively disabling it.
-        var unavailable = document.createElement('option');
-        unavailable.value = savedProvider;
-        unavailable.textContent = savedProvider + ' (unavailable)';
-        provSel.appendChild(unavailable);
-      } else {
-        savedProvider = 'disabled';
-        settings.tts_provider = 'disabled';
-        migration.tts_provider = 'disabled';
-      }
+      // Never auto-save tts_provider: "disabled" on load. Whether the endpoint
+      // pool failed to load, the caller is restricted, or the saved endpoint is
+      // disabled/has no listed models, keep the stored selection visible and
+      // untouched until an admin explicitly changes it.
+      var preserved = document.createElement('option');
+      preserved.value = savedProvider;
+      var savedEp = savedProvider.indexOf('endpoint:') === 0
+        ? endpointDetails[savedProvider.slice('endpoint:'.length)]
+        : null;
+      var preservedLabel = savedEp && savedEp.name ? savedEp.name : savedProvider;
+      preserved.textContent = canManageSettings ? (preservedLabel + ' (unavailable)') : preservedLabel;
+      provSel.appendChild(preserved);
     }
     if (savedProvider) provSel.value = savedProvider;
     if (settings.tts_model) { initialModel = settings.tts_model; modelSelect.value = settings.tts_model; modelInput.value = settings.tts_model; }
@@ -226,31 +247,30 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     if (settings.tts_speed) { speedSelect.value = settings.tts_speed; }
     if (endpointUrlInput && settings.tts_endpoint_url) endpointUrlInput.value = settings.tts_endpoint_url;
     savedApiKey = !!settings.tts_api_key;
-    if (apiKeyInput) {
-      apiKeyInput.value = '';
-      apiKeyInput.placeholder = savedApiKey ? 'Saved key (leave blank to keep)' : 'Optional API key';
-    }
+    syncApiKeyUi({ clearInput: true });
     if (ttsEnabledToggle) ttsEnabledToggle.checked = settings.tts_enabled !== false;
 
-    if (isEndpoint() && initialModel) {
+    if (canManageSettings && endpointsAuthoritative && isEndpoint() && initialModel) {
       var endpoint = getEndpointDetails();
-      var allowedModels = ttsModelsForEndpoint(endpoint);
-      var endpointProvider = ttsProviderForEndpoint(endpoint);
-      if (allowedModels.indexOf(initialModel) === -1 &&
-          !isTtsModelForProvider(endpointProvider, initialModel)) {
-        var nearestModel = allowedModels[0] || '';
-        if (nearestModel) {
-          initialModel = nearestModel;
-          settings.tts_model = nearestModel;
-          migration.tts_model = nearestModel;
-          modelSelect.value = nearestModel;
-          modelInput.value = nearestModel;
+      if (endpoint && endpoint.is_enabled !== false) {
+        var allowedModels = ttsModelsForEndpoint(endpoint);
+        var endpointProvider = ttsProviderForEndpoint(endpoint);
+        if (allowedModels.length && allowedModels.indexOf(initialModel) === -1 &&
+            !isTtsModelForProvider(endpointProvider, initialModel)) {
+          var nearestModel = allowedModels[0] || '';
+          if (nearestModel) {
+            initialModel = nearestModel;
+            settings.tts_model = nearestModel;
+            migration.tts_model = nearestModel;
+            modelSelect.value = nearestModel;
+            modelInput.value = nearestModel;
+          }
         }
       }
     }
   } catch (e) { console.warn('Failed to load TTS settings', e); }
 
-  if (Object.keys(migration).length) {
+  if (canManageSettings && Object.keys(migration).length) {
     try { await _postSettings(migration); }
     catch (e) { console.warn('Failed to migrate TTS settings', e); }
   }
@@ -264,26 +284,48 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   syncTtsDisabled();
   updateVisibility(initialModel || modelSelect.value || modelInput.value);
 
-  async function saveTTS() {
+  async function saveTTS(options) {
+    options = options || {};
+    if (!canManageSettings) return;
     try {
       var kind = providerKind();
       var payload = {
         tts_enabled: ttsEnabledToggle ? ttsEnabledToggle.checked : true,
         tts_provider: provSel.value,
         tts_model: getModel() || 'tts-1',
-        tts_voice: getVoice() || (kind === 'local' ? 'af_heart' : (defaultVoiceForProvider(getInferredProvider()) || 'alloy')),
+        tts_voice: getVoice() || defaultVoiceForProvider(getInferredProvider()) || 'alloy',
         tts_speed: speedSelect.value || '1'
       };
+      var submittedKey = apiKeyInput ? apiKeyInput.value : '';
+      var sentKey = false;
       if (kind === 'custom') {
         payload.tts_endpoint_url = endpointUrlInput ? endpointUrlInput.value.trim() : '';
-        var newKey = apiKeyInput ? apiKeyInput.value.trim() : '';
-        if (newKey) payload.tts_api_key = newKey;
+        var newKey = submittedKey.trim();
+        if (options.clearApiKey) {
+          payload.tts_api_key = '';
+          sentKey = true;
+        } else if (newKey) {
+          payload.tts_api_key = newKey;
+          sentKey = true;
+        }
       }
-      await _postSettings(payload);
-      if (kind === 'custom' && apiKeyInput && apiKeyInput.value.trim()) {
-        savedApiKey = true;
-        apiKeyInput.value = '';
-        apiKeyInput.placeholder = 'Saved key (leave blank to keep)';
+      var res = await _postSettings(payload);
+      var updated = null;
+      try {
+        if (res && typeof res.json === 'function') updated = await res.json();
+      } catch (_) {}
+      if (kind === 'custom') {
+        if (updated && typeof updated === 'object' && Object.prototype.hasOwnProperty.call(updated, 'tts_api_key')) {
+          savedApiKey = !!updated.tts_api_key;
+        } else if (options.clearApiKey) {
+          savedApiKey = false;
+        } else if (submittedKey.trim()) {
+          savedApiKey = true;
+        }
+        // Only clear the input if it still holds the exact value just sent, so
+        // typing into the API key field while a URL save is in flight is never
+        // truncated.
+        syncApiKeyUi(sentKey ? { clearIfUnchanged: submittedKey } : {});
       }
       ttsMsg.textContent = 'Saved'; ttsMsg.style.color = 'var(--fg)'; setTimeout(() => { ttsMsg.textContent = ''; }, 2000);
       var overflowTts = el('overflow-tts-btn');
@@ -295,15 +337,15 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     } catch (e) { ttsMsg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; ttsMsg.style.color = 'var(--red)'; }
   }
 
-  async function saveAndClearCache() {
-    await saveTTS();
+  async function saveAndClearCache(options) {
+    await saveTTS(options);
+    if (!canManageSettings) return;
     fetch('/api/tts/clear-cache', { method: 'POST', credentials: 'same-origin' }).catch(function(){});
   }
 
   provSel.addEventListener('change', function() {
     var kind = providerKind();
     if (kind === 'custom' && !modelInput.value) modelInput.value = 'tts-1';
-    if (kind === 'local') voiceInput.value = 'af_heart';
     updateVisibility(
       kind === 'endpoint' ? modelSelect.value : modelInput.value,
       { resetForBrowser: kind === 'browser', resetForLocal: kind === 'local' }
@@ -318,16 +360,21 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     updateVoicePicker();
     saveTTS();
   });
-  voiceSelect.addEventListener('change', saveAndClearCache);
-  voiceInput.addEventListener('change', saveTTS);
-  speedSelect.addEventListener('change', saveAndClearCache);
+  voiceSelect.addEventListener('change', function() { saveAndClearCache(); });
+  voiceInput.addEventListener('change', function() { saveTTS(); });
+  speedSelect.addEventListener('change', function() { saveAndClearCache(); });
   if (endpointUrlInput) {
     endpointUrlInput.addEventListener('change', function() {
       updateVoicePicker();
       saveAndClearCache();
     });
   }
-  if (apiKeyInput) apiKeyInput.addEventListener('change', saveTTS);
+  if (apiKeyInput) apiKeyInput.addEventListener('change', function() { saveTTS(); });
+  if (apiKeyClearBtn) {
+    apiKeyClearBtn.addEventListener('click', function() {
+      saveAndClearCache({ clearApiKey: true });
+    });
+  }
   if (ttsEnabledToggle) ttsEnabledToggle.addEventListener('change', function() { syncTtsDisabled(); saveTTS(); });
 
   // Preview / test button

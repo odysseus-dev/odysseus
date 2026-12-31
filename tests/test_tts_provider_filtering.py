@@ -61,6 +61,11 @@ def test_tts_endpoint_and_model_filtering():
           base_url: 'http://127.0.0.1:8880/v1',
           models: ['local-tts'],
         };
+        const coquiXtts = {
+          id: 'xt', name: 'Coqui XTTS', is_enabled: true,
+          base_url: 'http://127.0.0.1:8020/v1',
+          models: ['xtts_v2'],
+        };
         const localLlm = {
           id: 'll', name: 'Local LLM', is_enabled: true,
           base_url: 'http://127.0.0.1:1234/v1',
@@ -74,6 +79,7 @@ def test_tts_endpoint_and_model_filtering():
             openai: isTtsCapableEndpoint(openai),
             xai: isTtsCapableEndpoint(xai),
             localTts: isTtsCapableEndpoint(localTts),
+            coquiXtts: isTtsCapableEndpoint(coquiXtts),
             localLlm: isTtsCapableEndpoint(localLlm),
           },
           models: {
@@ -81,6 +87,7 @@ def test_tts_endpoint_and_model_filtering():
             openai: ttsModelsForEndpoint(openai),
             xai: ttsModelsForEndpoint(xai),
             localTts: ttsModelsForEndpoint(localTts),
+            coquiXtts: ttsModelsForEndpoint(coquiXtts),
             deepseek: ttsModelsForEndpoint(deepseek),
           },
           valid: {
@@ -105,6 +112,7 @@ def test_tts_endpoint_and_model_filtering():
         "openai": True,
         "xai": True,
         "localTts": True,
+        "coquiXtts": True,
         "localLlm": False,
     }
     assert values["models"]["openrouter"] == [
@@ -115,6 +123,7 @@ def test_tts_endpoint_and_model_filtering():
     assert values["models"]["openai"] == ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"]
     assert values["models"]["deepseek"] == []
     assert values["models"]["localTts"] == ["local-tts"]
+    assert values["models"]["coquiXtts"] == ["xtts_v2"]
     assert values["valid"] == {"gptAudio": True, "lyria": False, "deepseek": False}
     assert values["voices"]["openrouter"] == values["voices"]["openai"]
     assert values["inferredOpenRouter"] == "openai"

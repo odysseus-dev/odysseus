@@ -166,6 +166,8 @@ def test_scroll_button_uses_reading_position_visibility():
     assert "mode = readingVisible ? 'pause' : 'down'" in index
     assert "mode = readingVisible ? 'play' : 'down'" in index
     assert "mode === 'down' && (ttsState === 'playing' || ttsState === 'paused')" in index
+    assert "if (mode !== _lastBtnMode)" in index
+    assert "bottomBtn.innerHTML !== html" not in index
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node binary not on PATH")

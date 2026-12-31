@@ -50,6 +50,7 @@ def test_provider_voice_catalogs_match_documented_ids():
           kokoroDefault: defaultVoiceForProvider('kokoro') || null,
           inferred: {
             local: inferTtsProvider({ provider: 'local' }),
+            localWithOpenAiModel: inferTtsProvider({ provider: 'local', model: 'tts-1' }),
             openaiUrl: inferTtsProvider({
               provider: 'custom',
               endpointUrl: 'https://api.openai.com/v1',
@@ -89,9 +90,10 @@ def test_provider_voice_catalogs_match_documented_ids():
     assert values["browserVoices"] is None
     assert values["openaiDefault"] == "alloy"
     assert values["xaiDefault"] == "eve"
-    assert values["kokoroDefault"] is None
+    assert values["kokoroDefault"] == "af_heart"
     assert values["inferred"] == {
-        "local": "generic",
+        "local": "local",
+        "localWithOpenAiModel": "local",
         "openaiUrl": "openai",
         "xaiUrl": "xai",
         "xaiModel": "xai",
@@ -130,6 +132,7 @@ def test_tts_panel_repopulates_voice_picker_on_provider_endpoint_and_model_chang
 
     assert 'id="set-ttsVoiceSelect"' in index
     assert 'id="set-ttsVoiceInput"' in index
+    assert 'id="set-ttsApiKeyClearBtn"' in index
 
 
 def test_tts_settings_assets_use_unversioned_imports():

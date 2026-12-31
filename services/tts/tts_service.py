@@ -278,7 +278,26 @@ class TTSService:
             "tts_speed": saved.get("tts_speed", "1"),
             "tts_endpoint_url": saved.get("tts_endpoint_url", ""),
             "tts_api_key": saved.get("tts_api_key", ""),
+            "tts_api_key_endpoint": saved.get("tts_api_key_endpoint", ""),
         }
+
+    def _effective_custom_api_key(self, settings: dict) -> str:
+        """Return the custom TTS API key only when it matches the active destination."""
+        raw_key = settings.get("tts_api_key", "")
+        key = raw_key.strip() if isinstance(raw_key, str) else ""
+        if not key:
+            return ""
+        raw_bound = settings.get("tts_api_key_endpoint", "")
+        if isinstance(raw_bound, str) and raw_bound.strip():
+            from src.settings import canonical_tts_destination
+            active_dest = canonical_tts_destination(settings.get("tts_endpoint_url", ""))
+            bound_dest = canonical_tts_destination(raw_bound)
+            if not active_dest or bound_dest != active_dest:
+                logger.warning(
+                    "Skipping stored TTS API key because its bound endpoint does not match the active custom URL"
+                )
+                return ""
+        return key
 
     @property
     def available(self) -> bool:
@@ -738,7 +757,7 @@ class TTSService:
             audio_data = self._synthesize_custom(
                 text,
                 settings.get("tts_endpoint_url", ""),
-                settings.get("tts_api_key", ""),
+                self._effective_custom_api_key(settings),
                 model,
                 voice,
                 speed,
@@ -763,7 +782,7 @@ class TTSService:
     def set_voice(self, voice: str):
         """Legacy no-op: voice is now managed via admin settings."""
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self, *, include_admin_details: bool = False) -> Dict[str, Any]:
         settings = self._load_settings()
         provider = settings["tts_provider"]
         tts_enabled = settings.get("tts_enabled", True)
@@ -790,9 +809,9 @@ class TTSService:
             stats["model"] = "Browser (Web Speech API)"
         elif isinstance(provider, str) and provider.startswith("endpoint:"):
             stats["endpoint_id"] = provider.split(":", 1)[1]
-        elif provider in ("custom", "api", "custom_endpoint"):
+        elif provider in ("custom", "api", "custom_endpoint") and include_admin_details:
             stats["endpoint_url"] = settings.get("tts_endpoint_url", "")
-            stats["has_api_key"] = bool(settings.get("tts_api_key"))
+            stats["has_api_key"] = bool(self._effective_custom_api_key(settings))
 
         return stats
 

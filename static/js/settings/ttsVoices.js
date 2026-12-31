@@ -23,12 +23,14 @@ export const TTS_PROVIDER_DEFAULT_VOICE = Object.freeze({
   openai: 'alloy',
   openrouter: 'alloy',
   xai: 'eve',
+  local: 'af_heart',
 });
 
 export const TTS_PROVIDER_LABELS = Object.freeze({
   openai: 'OpenAI',
   openrouter: 'OpenRouter GPT Audio',
   xai: 'xAI / Grok',
+  local: 'Local (Kokoro-82M)',
   generic: 'Custom / generic',
   browser: 'Browser',
   disabled: 'Disabled',
@@ -55,6 +57,8 @@ const EXPLICIT_PROVIDERS = Object.freeze({
   'x-ai': 'xai',
   'x.ai': 'xai',
   grok: 'xai',
+  local: 'local',
+  kokoro: 'local',
   browser: 'browser',
   disabled: 'disabled',
 });
@@ -103,7 +107,7 @@ export function inferTtsProvider(input) {
     : {};
 
   var provider = normalizeTtsProvider(input.provider);
-  if (provider === 'browser' || provider === 'disabled' ||
+  if (provider === 'browser' || provider === 'disabled' || provider === 'local' ||
       provider === 'openai' || provider === 'openrouter' || provider === 'xai') {
     return provider;
   }
@@ -174,10 +178,12 @@ function _isMusicModel(model) {
 }
 
 // True for models that produce speech (not music or text-only chat models).
+// Matches any model containing "tts" or "audio" (including names like xtts_v2),
+// while keeping music models such as google/lyria-* out.
 export function isTtsModel(model) {
   var text = _text(model);
   if (!text || _isMusicModel(text)) return false;
-  return /(^|[\/_.-])tts([\/_.-]|$)|gpt-audio/.test(text);
+  return text.indexOf('tts') !== -1 || text.indexOf('audio') !== -1;
 }
 
 export function ttsProviderForEndpoint(endpoint) {
@@ -190,7 +196,7 @@ export function ttsProviderForEndpoint(endpoint) {
     endpoint: endpoint,
     models: endpoint.models,
   });
-  if (provider === 'browser' || provider === 'disabled') return '';
+  if (provider === 'browser' || provider === 'disabled' || provider === 'local') return '';
   return provider;
 }
 

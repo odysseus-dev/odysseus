@@ -283,7 +283,9 @@ async function testFinder(instance, cookies) {
   const perModelVisible = await member.page.$eval('#adm-modelCustomCard', node => getComputedStyle(node).display !== 'none');
   check('per-model settings card is not shown to a member', !perModelVisible);
   const voice = await searchResults(member.page, 'voice');
-  check('finder omits the hidden text-to-speech card', !voice.includes('ai/text-to-speech') && voice.includes('ai/writing-style'), voice.join(','));
+  check('finder includes the visible read-only text-to-speech card alongside writing style', voice.includes('ai/text-to-speech') && voice.includes('ai/writing-style'), voice.join(','));
+  const ttsMemberCard = await cardState(member.page, 'text-to-speech');
+  check('member sees the text-to-speech card locked read-only', ttsMemberCard.badge === 'Set by admin' && ttsMemberCard.locked && ttsMemberCard.note && ttsMemberCard.firstSelectInert !== false, JSON.stringify(ttsMemberCard));
   await screenshot(member.page, 'finder-member-desktop-dark');
 
   // Keyboard: arrow to the result, Enter reveals the card.
@@ -556,7 +558,7 @@ async function testMemberScope(instance, cookies) {
   const options = await member.page.$$eval('#set-defaultEpSelect option', nodes => nodes.map(node => node.value));
   check('member chooses from the owner-scoped catalog with an unset option', options[0] === '' && options.includes('ep-alpha') && options.includes('ep-beta'), options.join(','));
 
-  for (const id of ['vision']) {
+  for (const id of ['vision', 'text-to-speech']) {
     const state = await cardState(member.page, id);
     check(`member sees the server-wide ${id} card locked`, state.badge === 'Set by admin' && state.locked && state.note && state.firstSelectInert !== false, JSON.stringify(state));
   }

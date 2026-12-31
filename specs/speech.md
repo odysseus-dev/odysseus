@@ -47,14 +47,14 @@ Route behavior:
 - binary responses choose WAV or MP3 MIME by audio magic bytes;
 - synthesis input is passed to the service as submitted and capped there;
 - malformed or nonpositive `tts_speed` falls back to `1.0`;
-- provider unavailable returns 503; `TTSError` from custom/endpoint synthesis returns 502 with an actionable message whose provider detail is redacted of the configured key;
+- provider unavailable returns 503; `TTSError` from custom/endpoint synthesis returns 502 with an actionable message for admins (redacted of the configured key) and a generic message for non-admin members so upstream URLs are not leaked;
 - native xAI requests send `text`, `voice_id`, `language`, `output_format`, and a speed clamped to xAI's `0.7`-`1.5` range, and return raw audio bytes from `/v1/tts`.
 
 ## Settings, Endpoints, And Cache
 
-Speech providers are global settings under `data/settings.json`, with defaults in `src/settings.py`. TTS uses `tts_enabled`, `tts_provider`, `tts_model`, `tts_voice`, `tts_speed`, `tts_endpoint_url`, and `tts_api_key`. Settings reads are scrubbed for non-admin callers, writes are admin-only, and `manage_settings` can change non-secret speech settings through aliases. `tts_api_key` is secret-shaped and is masked by `src/settings_scrub.py`.
+Speech providers are global settings under `data/settings.json`, with defaults in `src/settings.py`. TTS uses `tts_enabled`, `tts_provider`, `tts_model`, `tts_voice`, `tts_speed`, `tts_endpoint_url`, `tts_api_key`, and server-managed `tts_api_key_endpoint`. Settings reads are scrubbed for non-admin callers, writes are admin-only, and `manage_settings` can change non-secret speech settings through aliases. `tts_api_key` is secret-shaped, masked by `src/settings_scrub.py`, bound server-side to its canonical `tts_endpoint_url` destination across all `save_settings` writes (requiring a fresh key when changing destination and supporting explicit clearing), and omitted alongside `endpoint_url` from non-admin `GET /api/tts/stats` responses.
 
-`static/js/settings/speech.js` owns TTS settings initialization and provider selectors; the Settings coordinator imports those initializers. The TTS settings card is visible. It filters the provider/model list to TTS-capable choices, shows an empty-state hint when no TTS endpoints exist, keeps local Kokoro selectable, and migrates invalid saved providers/models to disabled or the nearest valid option.
+`static/js/settings/speech.js` owns TTS settings initialization and provider selectors; the Settings coordinator imports those initializers. The TTS settings card is visible (read-only for non-admin members). It filters the provider/model list to TTS-capable choices (including model names containing `tts` or `audio` such as `xtts_v2`), shows an empty-state hint only after an authoritative admin endpoint fetch returns zero TTS endpoints, keeps local Kokoro selectable with `af_heart` default and preserved custom Kokoro voices, and never auto-saves `tts_provider: "disabled"` on Settings open (keeping any unavailable saved endpoint selectable).
 
 `routes.model_routes` clears `tts_provider` references when a referenced model endpoint is deleted.
 
