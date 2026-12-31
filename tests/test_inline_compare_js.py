@@ -1342,3 +1342,34 @@ def test_prune_inline_compares_clears_deleted_and_wiped_chats(node_available):
 
     sessions_src = (_REPO / "static/js/sessions.js").read_text(encoding="utf-8")
     assert "pruneInlineComparesForSessions" in sessions_src
+
+
+def test_cleanup_stale_temp_sessions_deletes_old_and_keeps_recent_and_saved(node_available):
+    out = _run_inline_compare_node(
+        """
+        const deletedUrls = [];
+        globalThis.fetch = async (url, opts = {}) => {
+          if (opts.method === 'DELETE') deletedUrls.push(String(url));
+          return { ok: true, status: 200 };
+        };
+        const now = Date.parse('2026-12-31T12:00:00Z');
+        const list = [
+          // Old abandoned inline compare temp session -> must be deleted
+          { id: 'cmp-old-1', name: '[CMP] Inline compare', folder: '', updated_at: '2026-12-31T11:30:00' },
+          // Recent inline compare temp session (2 min ago, another tab may be using it) -> must be kept
+          { id: 'cmp-recent', name: '[CMP] Inline compare', folder: '', updated_at: '2026-12-31T11:58:00Z' },
+          // Saved Compare folder session -> must never be deleted
+          { id: 'cmp-saved', name: '[CMP] Inline compare', folder: 'Compare: Saved', updated_at: '2026-12-30T10:00:00Z' },
+          // Ordinary chat -> must never be deleted
+          { id: 'chat-normal', name: 'Normal chat', folder: '', updated_at: '2026-12-30T10:00:00Z' },
+        ];
+        const deleted = await mod.cleanupStaleTempSessions(list, { nowMs: now });
+        process.stdout.write(JSON.stringify({ deleted, deletedUrls }));
+        """
+    )
+
+    assert out["deleted"] == ["cmp-old-1"]
+    assert out["deletedUrls"] == ["/api/session/cmp-old-1"]
+
+    sessions_src = (_REPO / "static/js/sessions.js").read_text(encoding="utf-8")
+    assert "cleanupStaleTempSessions" in sessions_src

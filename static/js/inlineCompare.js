@@ -12,6 +12,7 @@ export const STORE_KEY = 'odysseus-inline-compares-v1';
 export const SIGNAL_KEY = 'odysseus-inline-compare-signal';
 export const SESSION_DELETED_EVENT = 'odysseus:session-deleted';
 export const MESSAGES_DELETED_EVENT = 'odysseus:messages-deleted';
+export const STALE_TEMP_SESSION_MAX_AGE_MS = 10 * 60 * 1000;
 const AUTH_USER_KEY = 'odysseus-auth-user';
 let _openPicker = null;
 let _openPickerAnchor = null;
@@ -1010,6 +1011,44 @@ function _buildStoredReply(target, entry) {
   _appendStats(state);
 }
 
+function _parseSessionTimestampMs(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  const s = String(raw || '').trim();
+  if (!s) return NaN;
+  const normalized = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s)
+    ? s.replace(' ', 'T') + 'Z'
+    : s;
+  return Date.parse(normalized);
+}
+
+export async function cleanupStaleTempSessions(sessionList, { nowMs = Date.now(), maxAgeMs = STALE_TEMP_SESSION_MAX_AGE_MS } = {}) {
+  if (!Array.isArray(sessionList) || _sessionEnded) return [];
+  const activeTempId = String(_active?.tempSessionId || '');
+  const staleIds = [];
+  for (const s of sessionList) {
+    if (!s || !s.id) continue;
+    const sid = String(s.id);
+    if (sid === activeTempId) continue;
+    const name = String(s.name || '').trim();
+    const folder = String(s.folder || '').trim();
+    if (name !== '[CMP] Inline compare' || folder.startsWith('Compare:')) continue;
+    const ts = _parseSessionTimestampMs(s.updated_at || s.last_message_at || s.created_at);
+    if (!Number.isFinite(ts) || (nowMs - ts) < maxAgeMs) continue;
+    staleIds.push(sid);
+  }
+  const deleted = [];
+  await Promise.all(staleIds.map(async (sid) => {
+    try {
+      const res = await fetch(`/api/session/${encodeURIComponent(sid)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      if (res && res.ok) deleted.push(sid);
+    } catch (_) {}
+  }));
+  return deleted;
+}
+
 export function pruneInlineComparesForSessions(existingSessionIds) {
   if (!Array.isArray(existingSessionIds) && !(existingSessionIds instanceof Set)) return 0;
   const liveIds = new Set(Array.from(existingSessionIds, id => String(id)));
@@ -1190,6 +1229,7 @@ export default {
   compareMessage,
   restoreInlineCompares,
   pruneInlineComparesForSessions,
+  cleanupStaleTempSessions,
   clearInlineComparesForSession,
   clearInlineCompare,
 };

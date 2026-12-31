@@ -21,6 +21,7 @@ let _sessionNavToken = 0;
 let _skipAutoSelect = false;
 let _suppressNextSessionLoading = false;
 let _rootFreshChatApplied = false;
+let _staleInlineCompareCleanupDone = false;
 const HISTORY_DISPLAY_CHAR_LIMIT = 160000;
 const HISTORY_DISPLAY_TAIL_CHARS = 20000;
 const HISTORY_PAGE_LIMIT_MOBILE = 8;
@@ -2264,6 +2265,10 @@ export async function loadSessions() {
     window.dispatchEvent(new CustomEvent('odysseus:sessions-loaded', { detail: { sessionIds: loadedSessionIds } }));
     import('./inlineCompare.js').then(m => {
       m.pruneInlineComparesForSessions?.(loadedSessionIds);
+      if (!_staleInlineCompareCleanupDone) {
+        _staleInlineCompareCleanupDone = true;
+        m.cleanupStaleTempSessions?.(sessions);
+      }
     }).catch(() => {});
 
     const sessionsSection = uiModule.el('sessions-section');
