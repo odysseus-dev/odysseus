@@ -95,7 +95,7 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
             <div class="admin-toggle-row">
               <div>
                 <div class="admin-toggle-label" id="uf-mcp-trust-label">Trust this server's reading tools</div>
-                <div class="admin-toggle-sub" id="uf-mcp-trust-sub">They run without asking, in scheduled tasks too, until the agent has read outside text and then your own data. Every other tool still asks. The server says which of its tools only read.</div>
+                <div class="admin-toggle-sub" id="uf-mcp-trust-sub">They run without asking, in scheduled tasks too, until the agent has read both outside text and your own data. What they return counts as both, so later calls ask. Every other tool still asks. The server says which of its tools only read.</div>
               </div>
               <label class="admin-switch"><input type="checkbox" id="uf-mcp-trust" aria-labelledby="uf-mcp-trust-label" aria-describedby="uf-mcp-trust-sub" ${srv.trusted ? 'checked' : ''}><span class="admin-slider"></span></label>
             </div>

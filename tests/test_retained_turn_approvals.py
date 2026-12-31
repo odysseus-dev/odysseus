@@ -117,3 +117,29 @@ def test_yolo_keeps_unrequested_changes_as_proposals(next_turn, security_admin, 
     assert authority.permits(_operation("manage_notes", {"action": "add", "title": "Tides"}))
     assert not authority.permits(operation)
     assert approval_eligible(authority, operation, security=next_turn)
+
+
+@pytest.mark.parametrize("tools, allowed", [
+    (("web_search",), True), (("manage_notes",), True),
+    (("web_search", "manage_notes"), False),
+    # One result can hold an invitation and a private event.
+    (("manage_calendar",), False),
+    # The order does not matter: what a page asked for can follow the note.
+    (("manage_notes", "web_search"), False),
+    # What the server returned counts as both, in this message and in later ones.
+    ((mcp.READ,), False),
+])
+def test_a_trusted_read_asks_once_private_data_meets_outside_text(trusted, tools, allowed):
+    live = ToolRunSecurityContext()
+    for tool in tools:
+        live.observe_tool_result(tool, {"output": "text", "exit_code": 0}, '{"action":"list"}')
+    saved = _gate_after(project_tool_history(_saved(*tools)))
+    switched = _gate_after(replayed_history_gate_messages(
+        conversation(SimpleNamespace(history=_saved(*tools)), [{"role": "user", "content": "Next."}])))
+    inherited = ToolRunSecurityContext(external_untrusted_context_seen=True, inherited_sources=tools)
+    for gate in (live, saved, switched, inherited):
+        assert gate.decision_for(mcp.READ, "{}").allowed is allowed
+
+    trusted._tools["a1b2c3d4"][0]["annotations"] = {"readOnlyHint": True, "openWorldHint": False}
+    for gate in (live, saved, switched, inherited):
+        assert gate.decision_for(mcp.READ, "{}").allowed

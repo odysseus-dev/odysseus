@@ -1694,6 +1694,13 @@ class ToolRunSecurityContext:
         """
         return self.opened_file_seen or self._outside_text_seen or self.private_read_after_outside
 
+    @property
+    def _private_data_beside_outside_text(self) -> bool:
+        """Whether both are in this run, in any order. One result can be both, such as a list of events."""
+        return self.private_read_after_outside or self._outside_text_seen and (
+            self.own_data_read
+            or any(_returns_private_data(source.removeprefix("tool result: ")) for source in self.inherited_sources))
+
     def _note_private_read(self, tool_name: Any) -> None:
         if _returns_private_data(tool_name):
             self.own_data_read = True
@@ -1805,8 +1812,8 @@ class ToolRunSecurityContext:
                 False,
                 "external untrusted context blocks unknown/high-impact tool",
             )
-        if self.private_read_after_outside and (
-                tool_name in _CHOSEN_ADDRESS_TOOLS or _is_open_world_mcp_read_tool(tool_name)):
+        if (self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS) or (
+                self._private_data_beside_outside_text and _is_open_world_mcp_read_tool(tool_name)):
             return ToolGateDecision(False, "opening an address after reading private data needs approval")
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
         if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
