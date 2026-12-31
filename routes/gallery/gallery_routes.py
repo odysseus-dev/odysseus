@@ -350,6 +350,7 @@ def _pil_image_to_b64(img, *, fmt: str = "PNG") -> str:
 
 
 _TIFF_IMAGE_EXTS = {"tif", "tiff"}
+_VIDEO_EXTS = {"mp4", "mov", "webm", "mkv", "m4v"}
 
 
 def _convert_tiff_bytes_to_png(content: bytes) -> bytes:
@@ -358,7 +359,9 @@ def _convert_tiff_bytes_to_png(content: bytes) -> bytes:
     Browsers (Chrome/Firefox) cannot decode TIFF in <img> or Image(), so TIFF
     uploads are normalized to PNG on the way in. Alpha is preserved; CMYK,
     16-bit and multi-frame TIFFs are flattened to a single 8-bit frame.
+    CPU-bound: run it via a thread off the event loop.
     """
+    from src.generated_images import grayscale_to_8bit
     try:
         from PIL import Image
     except Exception as exc:  # pragma: no cover - Pillow is a hard dependency
@@ -366,6 +369,9 @@ def _convert_tiff_bytes_to_png(content: bytes) -> bytes:
     try:
         with Image.open(io.BytesIO(content)) as im:
             im.seek(0)
+            if im.mode in ("I", "F"):
+                raise HTTPException(400, "TIFFs with 32-bit or signed values are not supported. Save it as 8-bit or 16-bit first.")
+            im = grayscale_to_8bit(im)
             has_alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
             out = im.convert("RGBA" if has_alpha else "RGB")
             buf = io.BytesIO()
@@ -936,15 +942,14 @@ def setup_gallery_routes() -> APIRouter:
         content = await read_upload_limited(file, GALLERY_UPLOAD_MAX_BYTES, "Gallery upload")
 
         ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "png"
-        VIDEO_EXTS = {"mp4", "mov", "webm", "mkv", "m4v"}
         IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "gif", "tif", "tiff"}
-        if ext not in VIDEO_EXTS and ext not in IMAGE_EXTS:
+        if ext not in _VIDEO_EXTS and ext not in IMAGE_EXTS:
             raise HTTPException(400, f"Unsupported file type: .{ext}")
         # Browsers cannot display TIFF, so store it as PNG (original name kept).
         if ext in _TIFF_IMAGE_EXTS:
-            content = _convert_tiff_bytes_to_png(content)
+            content = await asyncio.to_thread(_convert_tiff_bytes_to_png, content)
             ext = "png"
-        is_video = ext in VIDEO_EXTS
+        is_video = ext in _VIDEO_EXTS
 
         # Duplicate detection via SHA-256
         file_hash = hashlib.sha256(content).hexdigest()
@@ -1018,7 +1023,8 @@ def setup_gallery_routes() -> APIRouter:
         if ext not in _TIFF_IMAGE_EXTS:
             raise HTTPException(400, "Only .tif/.tiff files need conversion")
         content = await read_upload_limited(file, GALLERY_UPLOAD_MAX_BYTES, "Image conversion")
-        return Response(content=_convert_tiff_bytes_to_png(content), media_type="image/png")
+        png = await asyncio.to_thread(_convert_tiff_bytes_to_png, content)
+        return Response(content=png, media_type="image/png")
 
     # ---- POST /api/gallery/{id}/replace ----
     @router.post("/api/gallery/{image_id}/replace")
@@ -3472,6 +3478,9 @@ def setup_gallery_routes() -> APIRouter:
         db = SessionLocal()
         try:
             img = _get_or_404_image(db, image_id, user)
+            ext = img.filename.rsplit(".", 1)[-1].lower()
+            if ext in _VIDEO_EXTS:
+                raise HTTPException(400, "OCR works on images, not videos")
             img_path = _gallery_image_path(img.filename)
             if not img_path.exists():
                 raise HTTPException(404, "Image file not found")
@@ -3505,7 +3514,6 @@ def setup_gallery_routes() -> APIRouter:
                     return {"ok": False, "error": "No vision-capable endpoint configured"}
 
                 b64 = base64.b64encode(img_path.read_bytes()).decode()
-                ext = img.filename.rsplit(".", 1)[-1].lower()
                 mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
                         "webp": "image/webp", "gif": "image/gif"}.get(ext, "image/jpeg")
                 ocr_prompt = (

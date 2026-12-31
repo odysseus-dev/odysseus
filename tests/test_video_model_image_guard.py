@@ -27,8 +27,19 @@ def test_video_models_are_not_classified_as_image_models():
     "Hunyuan-7B-Instruct",
     "hunyuan-mt-7b",
     "hunyuan-vision",
+    "YeungNLP/firefly-llama2-13b-chat",
+    "YeungNLP/firefly-llama2-7b-chat",
+    "bartowski/MiS-Firefly-v0.1-22B-GGUF",
+    "nvidia/Nemotron-Labs-Diffusion-8B",
+    "nvidia/diffusiongemma-26B-A4B-it-NVFP4",
+    "kaist-ai/janus-7b",
+    "internlm/JanusCoder-14B",
+    "mradermacher/lumina-lexiR1-8B-GGUF",
+    "QinEmPeRoR93/nassila-sanad-7b",
+    "RAS-LAB/Qwen3-Coder-16B-A3B-KREAP-MLX",
+    "aryai-Labs/aryai-cyber-flux",
 ])
-def test_hunyuan_chat_models_stay_chat_models(model):
+def test_chat_models_that_share_an_image_family_name_stay_chat_models(model):
     assert not looks_like_image_generation_model(model)
 
 
@@ -37,8 +48,26 @@ def test_hunyuan_chat_models_stay_chat_models(model):
     "tencent/HunyuanImage-2.1",
     "Tencent-Hunyuan/HunyuanDiT-v1.2",
     "hunyuan-dit",
+    "firefly-image-4",
+    "adobe-firefly-v3",
+    "stabilityai/stable-diffusion-3.5-large",
+    "stabilityai/stable-diffusion-xl-base-1.0",
+    "black-forest-labs/FLUX.1-dev",
+    "black-forest-labs/FLUX.1-Krea-dev",
+    "krea/krea-2",
+    "deepseek-ai/Janus-Pro-7B",
+    "Alpha-VLLM/Lumina-Image-2.0",
+    "Efficient-Large-Model/Sana_1600M_1024px",
+    "playgroundai/playground-v2.5-1024px-aesthetic",
+    "google/imagen-4.0-generate-001",
+    "doubao-seedream-4-0-250828",
+    "Kwai-Kolors/Kolors",
+    "recraft-v3",
+    "ideogram-v3",
+    "midjourney-v7",
+    "grok-imagine",
 ])
-def test_hunyuan_image_models_stay_image_models(model):
+def test_image_models_stay_image_models(model):
     assert looks_like_image_generation_model(model)
 
 

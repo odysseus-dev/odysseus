@@ -68,6 +68,8 @@ def test_gallery_ocr_rejects_invalid_mode_and_runs_local_ocr(monkeypatch, tmp_pa
     db = Session()
     try:
         db.add(GalleryImage(id="img-1", filename=img_file.name, owner="alice", is_active=True))
+        db.add(GalleryImage(id="clip-1", filename="aabbccddeeff.mp4", owner="alice", is_active=True))
+        (img_dir / "aabbccddeeff.mp4").write_bytes(b"video")
         db.commit()
     finally:
         db.close()
@@ -83,6 +85,11 @@ def test_gallery_ocr_rejects_invalid_mode_and_runs_local_ocr(monkeypatch, tmp_pa
 
     bad = client.post("/api/gallery/img-1/ocr?mode=invalid")
     assert bad.status_code == 400
+
+    for mode in ("vl", "local"):
+        video = client.post(f"/api/gallery/clip-1/ocr?mode={mode}")
+        assert video.status_code == 400
+        assert "not videos" in video.json()["detail"]
 
     ok = client.post("/api/gallery/img-1/ocr?mode=local")
     assert ok.status_code == 200

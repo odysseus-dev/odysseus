@@ -101,6 +101,21 @@ def invalidate_generated_image_thumbnails(source: Path) -> int:
     return removed
 
 
+def grayscale_to_8bit(image):
+    """Scale 12/16-bit grayscale to 8-bit; Pillow's convert() clips it to white."""
+    if image.mode in ("I", "F"):
+        raise ValueError("32-bit pixel values have no fixed range to scale from")
+    if not image.mode.startswith("I;16"):
+        return image
+    tags = getattr(image, "tag_v2", {})  # only TIFF has these
+    bits = tags.get(258, (16,))[0]  # BitsPerSample
+    inverted = tags.get(262) == 0  # WhiteIsZero, which Pillow leaves as is here
+    table = [min(value >> (bits - 8), 255) for value in range(65536)]
+    if inverted:
+        table = [255 - value for value in table]
+    return image.convert("I").point(table, "L")
+
+
 def _thumbnail_is_fresh(target: Path, source: Path) -> bool:
     if not target.is_file():
         return False
@@ -146,6 +161,7 @@ def build_generated_image_thumbnail(source: Path, width: int = 600) -> Path:
             image = ImageOps.exif_transpose(image)
             if getattr(image, "is_animated", False):
                 image.seek(0)
+            image = grayscale_to_8bit(image)
             image.thumbnail((width, width), Image.Resampling.LANCZOS)
             if image.mode not in ("RGB", "RGBA"):
                 image = image.convert("RGBA")
@@ -160,11 +176,14 @@ def build_generated_image_thumbnail(source: Path, width: int = 600) -> Path:
                         tmp.unlink()
                     except OSError:
                         pass
-        if not source.exists():
-            # Deleted during the build: leave no preview behind.
-            target.unlink(missing_ok=True)
-            raise FileNotFoundError(source.name)
-    return target
+    try:
+        changed = source.stat().st_mtime_ns != source_mtime_ns
+    except FileNotFoundError:
+        # Deleted during the build: leave no preview behind.
+        target.unlink(missing_ok=True)
+        raise
+    # Replaced during the build: this preview is stale, so build the new photo.
+    return build_generated_image_thumbnail(source, width) if changed else target
 
 
 async def build_generated_image_thumbnail_async(source: Path, width: int = 600) -> Path:

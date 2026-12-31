@@ -1636,10 +1636,10 @@ function _openDetail(img) {
         <div class="gallery-detail-section">
           <div class="gallery-detail-tags-head">
             <label>Tags</label>
-            <span class="gallery-detail-ocr-actions">
+            ${isVideoUrl(img.url) ? '' : `<span class="gallery-detail-ocr-actions">
               <button type="button" class="gallery-detail-mini-btn" id="gallery-detail-vlocr" title="Extract visible text with the vision model">VL OCR</button>
               <button type="button" class="gallery-detail-mini-btn" id="gallery-detail-localocr" title="Extract visible text locally">OCR</button>
-            </span>
+            </span>`}
           </div>
           <div class="gallery-ai-tags" id="gallery-user-tag-chips">${userTags.split(',').map(t => t.trim()).filter(Boolean).map(t => `<button class="gallery-ai-chip gallery-user-chip" data-tag-filter="${_esc(t)}" title="Filter to photos tagged “${_esc(t)}”">${_esc(t)}<span class="gallery-tag-x" title="Remove tag" aria-label="Remove tag">×</span></button>`).join('')}</div>
           <div class="gallery-tag-input-wrap">

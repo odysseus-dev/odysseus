@@ -119,6 +119,17 @@ async def test_generated_image_route_builds_previews_off_the_event_loop(tmp_path
     assert builders and threading.current_thread() not in builders
 
 
+def test_preview_of_a_16_bit_png_is_not_white(tmp_path):
+    from PIL import Image
+
+    generated_images = _generated_images_module()
+    source = tmp_path / ("9" * 12 + ".png")
+    Image.new("I;16", (400, 400), 0x4000).save(source)
+
+    with Image.open(generated_images.build_generated_image_thumbnail(source, width=200)) as image:
+        assert abs(image.convert("L").getpixel((100, 100)) - 0x40) <= 2
+
+
 @pytest.mark.parametrize("change", ["replaced", "deleted"])
 def test_source_changed_during_a_build_leaves_no_stale_preview(tmp_path, monkeypatch, change):
     from PIL import Image
@@ -131,10 +142,12 @@ def test_source_changed_during_a_build_leaves_no_stale_preview(tmp_path, monkeyp
 
     def change_source_after_decoding(image, *args, **kwargs):
         resize(image, *args, **kwargs)
+        monkeypatch.setattr(Image.Image, "thumbnail", resize)
         if change == "deleted":
             source.unlink()
         else:
             Image.new("RGB", (400, 800)).save(source)
+            generated_images.invalidate_generated_image_thumbnails(source)
 
     monkeypatch.setattr(Image.Image, "thumbnail", change_source_after_decoding)
     if change == "deleted":
@@ -142,8 +155,6 @@ def test_source_changed_during_a_build_leaves_no_stale_preview(tmp_path, monkeyp
             generated_images.build_generated_image_thumbnail(source, width=600)
         assert not list((tmp_path / ".thumbs").iterdir())
         return
-    generated_images.build_generated_image_thumbnail(source, width=600)
-    monkeypatch.setattr(Image.Image, "thumbnail", resize)
     with Image.open(generated_images.build_generated_image_thumbnail(source, width=600)) as image:
         assert image.size == (300, 600)
 

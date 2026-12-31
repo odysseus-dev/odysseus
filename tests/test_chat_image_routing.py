@@ -77,6 +77,18 @@ def test_namespaced_gpt_image_model_routes_to_image_generation_without_endpoint_
     assert chat_routes._is_image_generation_session(_session(model="openai/gpt-5-image"))
 
 
+@pytest.mark.parametrize("model, is_image", [
+    ("YeungNLP/firefly-llama2-13b-chat", False),
+    ("YeungNLP/firefly-llama2-7b-chat", False),
+    ("firefly-image-4", True),
+])
+def test_firefly_chat_models_on_an_llm_endpoint_stay_in_chat(monkeypatch, model, is_image):
+    endpoint = _endpoint("http://localhost:11434/v1", model_type="llm", models=[model])
+    monkeypatch.setattr(chat_routes, "SessionLocal", lambda: _FakeDb([endpoint]))
+
+    assert chat_routes._is_image_generation_session(_session(model=model)) is is_image
+
+
 def test_image_endpoint_does_not_catch_text_model_on_different_path(monkeypatch):
     db = _FakeDb([
         _endpoint("http://localhost:11434/v1/images", models=["sdxl-local"]),
