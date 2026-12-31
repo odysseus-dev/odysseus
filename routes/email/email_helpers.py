@@ -976,6 +976,8 @@ OWNER_SCOPED_SCHEDULED_TABLES = (
     "email_event_seen",
     "email_body_preview_cache",
     "email_attachment_metadata_cache",
+    "email_organize_moves",
+    "email_organize_folders",
 )
 
 

@@ -3495,7 +3495,7 @@ def setup_gallery_routes() -> APIRouter:
                     result = await asyncio.to_thread(extract_image_text, img_path)
                 except Exception as exc:
                     logger.warning("Local OCR failed: %s", exc)
-                    return {"ok": False, "error": f"Local OCR unavailable: {exc}"}
+                    return {"ok": False, "error": "Local OCR is not available. The server log has the details."}
                 text = str((result or {}).get("text") or "").strip()
                 if not text:
                     lines = (result or {}).get("lines") or []

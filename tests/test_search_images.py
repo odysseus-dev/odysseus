@@ -3,6 +3,7 @@
 import asyncio
 import ipaddress
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi import FastAPI
@@ -130,7 +131,7 @@ def test_image_search_refuses_private_local_and_unsafe_image_urls(monkeypatch, b
     monkeypatch.setattr(
         url_guard,
         "check_outbound_url",
-        lambda url, **kwargs: (True, "ok") if "cdn.example.com" in url else (False, "blocked"),
+        lambda url, **kwargs: (True, "ok") if urlsplit(url).hostname == "cdn.example.com" else (False, "blocked"),
     )
     assert search_images._clean_url(bad_url) == ""
     assert search_routes._clean_public_url(bad_url) == ""

@@ -448,10 +448,13 @@ def _ssh_exec_argv(
     remote_cmd: str | None = None,
     connect_timeout: int | None = None,
     strict_host_key_checking: bool | None = None,
+    reuse_connection: bool = False,
 ) -> list[str]:
     """Build a consistent ssh argv for remote command execution."""
     remote_value, port_value = _validate_ssh_target(remote, ssh_port)
     argv = ["ssh"]
+    if reuse_connection:
+        argv.extend(_ssh_reuse_options())
     if connect_timeout is not None:
         argv.extend(["-o", f"ConnectTimeout={int(connect_timeout)}"])
     if strict_host_key_checking is not None:
@@ -554,17 +557,15 @@ def run_ssh_command(
     reuse_connection: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run an ssh command with centralized timeout and stderr/stdout capture."""
-    argv = _ssh_exec_argv(
-        remote,
-        ssh_port,
-        remote_cmd=remote_cmd,
-        connect_timeout=connect_timeout,
-        strict_host_key_checking=strict_host_key_checking,
-    )
-    if reuse_connection:
-        argv[1:1] = _ssh_reuse_options()
     return subprocess.run(
-        argv,
+        _ssh_exec_argv(
+            remote,
+            ssh_port,
+            remote_cmd=remote_cmd,
+            connect_timeout=connect_timeout,
+            strict_host_key_checking=strict_host_key_checking,
+            reuse_connection=reuse_connection,
+        ),
         timeout=timeout,
         capture_output=True,
         text=text,

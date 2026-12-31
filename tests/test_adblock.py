@@ -7,12 +7,9 @@ from src.live_browser import LiveBrowser
 
 
 def test_adblock_covers_common_ad_and_tracker_hosts():
-    assert 'doubleclick.net' in AD_DOMAINS
-    assert 'googlesyndication.com' in AD_DOMAINS
-    assert 'taboola.com' in AD_DOMAINS
-    assert 'criteo.com' in AD_DOMAINS
+    assert {'doubleclick.net', 'googlesyndication.com', 'taboola.com', 'criteo.com'} <= set(AD_DOMAINS)
     patterns = set(route_patterns())
-    assert '**//*doubleclick.net/**' in patterns
+    assert {'**//*doubleclick.net/**'} <= patterns
     assert not any('facebook.com' in p for p in patterns)
 
 

@@ -2942,9 +2942,6 @@ class TaskScheduler:
                         task.status = "paused"
                     elif not ships_paused and task.status == "paused":
                         task.status = "active"
-                        from src.agent_runtime.authority import restore_task_authority as _rta, seal_task_authority as _sta
-                        if not _rta(task.request_authority_json, task.prompt, task.task_type, task.action, owner=task.owner).owner_is_current():
-                            task.request_authority_json = _sta(task.prompt, task.task_type, task.action, owner=task.owner)
                         if (task.trigger_type or "schedule") == "schedule":
                             task.next_run = compute_next_run(
                                 task.schedule, task.scheduled_time,

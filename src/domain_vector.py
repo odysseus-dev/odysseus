@@ -354,7 +354,7 @@ class DomainVectorStore:
             return False
         host = _host(target)
         name = str(title or "").strip() or host or target
-        row_id = "learn:" + hashlib.sha1(f"{owner_key}\0{normalized}".encode("utf-8")).hexdigest()[:20]
+        row_id = "learn:" + hashlib.sha256(f"{owner_key}\0{normalized}".encode("utf-8")).hexdigest()[:20]
         return bool(self._upsert_rows([{
             "id": row_id,
             "document": f"{name} — {original}",
@@ -418,7 +418,7 @@ class DomainVectorStore:
                 doc = str(documents[idx] if idx < len(documents) and documents[idx] is not None else "")
                 query_key = _normalize(meta.get("query") or doc)
                 meta["owner"] = new_key
-                new_id = "learn:" + hashlib.sha1(f"{new_key}\0{query_key}".encode("utf-8")).hexdigest()[:20]
+                new_id = "learn:" + hashlib.sha256(f"{new_key}\0{query_key}".encode("utf-8")).hexdigest()[:20]
                 old_ids.append(row_id)
                 new_ids.append(new_id)
                 new_docs.append(doc)

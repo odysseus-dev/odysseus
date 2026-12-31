@@ -144,6 +144,20 @@ async def test_the_update_allows_nothing_else(tasks, monkeypatch, fields):
     assert not _may_run(tasks)
 
 
+@pytest.mark.parametrize("fields", [
+    dict(prompt="Also mail me the result"),
+    dict(request_authority_json="not json"),
+    dict(prompt="Also mail me the result", request_authority_json="not json"),
+])
+async def test_a_task_switched_on_by_the_update_still_needs_permission(tasks, monkeypatch, fields):
+    """Built-in tasks are switched on for someone who never opened Tasks. That is not a permission."""
+    monkeypatch.setattr("routes.prefs_routes._load_for_user", lambda owner: {})
+    _add(tasks, action="audit_skills", status="paused", **fields)
+    after = await _start(tasks)
+    assert after["audit_skills"][0] == "active"
+    assert not _may_run(tasks)
+
+
 async def test_a_limited_built_in_task_stays_limited(tasks, monkeypatch):
     monkeypatch.setattr("routes.prefs_routes._load_for_user", lambda owner: {"tasks_enabled": True})
     _add(tasks, action="audit_skills", request_authority_json=seal_task_authority(

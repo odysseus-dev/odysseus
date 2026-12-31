@@ -4361,7 +4361,7 @@ async function _pollBackgroundStatus(now = false) {
           }
         } else {
           const _dlText = _downloadBadgeText(t.progress);
-          statusEl.textContent = /^\d+%$/.test(_dlText) ? `Downloading ${_dlText}` : 'Downloading';
+          statusEl.textContent = /^\d+%$/.test(_dlText) ? `downloading ${_dlText}` : 'downloading';
         }
         statusEl.style.display = '';
       } else if (errorTasks.length > 0) {
