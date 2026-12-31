@@ -16,6 +16,7 @@ from core.models import ChatMessage
 from src.chat_helpers import extract_urls, model_supports_vision
 from src.document_processor import build_user_content, analyze_image_with_vl_result
 from src.model_context import estimate_tokens, get_context_length_known
+from src.path_confinement import confine
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY
 from src.youtube_handler import (
     is_youtube_url,
@@ -47,12 +48,26 @@ async def _local_ocr_text(path: str) -> str | None:
         return None
 
 
+def _vision_cache_path(att_id: str) -> str:
+    """Where the OCR/vision text of an upload is kept. Raises outside that folder."""
+    return confine(os.path.join(UPLOAD_DIR, ".vision"), f"{att_id}.txt", allow_root=False)
+
+
+def _read_vision_cache(att_id: str) -> str:
+    """Saved OCR/vision text, or an empty string when there is none."""
+    try:
+        with open(_vision_cache_path(att_id), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def _write_vision_cache(att_id: str, text: str) -> None:
     """Persist OCR/vision text so the attachment editor can show and edit it."""
     try:
-        cache_dir = os.path.join(UPLOAD_DIR, ".vision")
-        os.makedirs(cache_dir, exist_ok=True)
-        with open(os.path.join(cache_dir, f"{att_id}.txt"), "w", encoding="utf-8") as fh:
+        path = _vision_cache_path(att_id)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write(text or "")
     except Exception as exc:
         logger.warning("Failed to write vision cache for %s: %s", att_id, exc)
@@ -291,48 +306,31 @@ class ChatHandler:
                         # hint so even vision-capable models respect the
                         # correction (otherwise the model would silently use
                         # whatever it reads from the pixels).
-                        _vcache = os.path.join(UPLOAD_DIR, ".vision", att_id + ".txt")
-                        if os.path.exists(_vcache):
-                            try:
-                                with open(_vcache, encoding="utf-8") as _vf:
-                                    _vtext = _vf.read().strip()
-                                if _vtext:
-                                    enhanced_message += f"\n[User-corrected caption / OCR for this image — treat as authoritative]:\n{_vtext}"
-                                    _sync_upload_vision_to_gallery(file_info, owner, _vtext)
-                                    _m = meta_by_id.get(att_id)
-                                    if _m is not None:
-                                        _m["vision"] = _vtext
-                            except Exception:
-                                pass
+                        _vtext = _read_vision_cache(att_id)
+                        if _vtext:
+                            enhanced_message += f"\n[User-corrected caption / OCR for this image — treat as authoritative]:\n{_vtext}"
+                            _sync_upload_vision_to_gallery(file_info, owner, _vtext)
+                            _m = meta_by_id.get(att_id)
+                            if _m is not None:
+                                _m["vision"] = _vtext
                     else:
                         # Main model is text-only — use VL model for description.
                         # Prefer the cached/user-edited text in UPLOAD_DIR/.vision/{id}.txt
                         # so a manual correction (via the chat attachment dropdown's
                         # editable textarea) overrides what the vision model would say.
-                        _vcache = os.path.join(UPLOAD_DIR, ".vision", att_id + ".txt")
                         vl_desc = None
                         vl_model = get_setting("vision_model", "") or ""
-                        if os.path.exists(_vcache):
-                            try:
-                                with open(_vcache, encoding="utf-8") as _vf:
-                                    cached_desc = _vf.read().strip()
-                                if cached_desc and not cached_desc.startswith("["):
-                                    vl_desc = cached_desc
-                                    _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
-                            except Exception:
-                                vl_desc = None
+                        cached_desc = _read_vision_cache(att_id)
+                        if cached_desc and not cached_desc.startswith("["):
+                            vl_desc = cached_desc
+                            _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
                         if not vl_desc:
                             vl_result = analyze_image_with_vl_result(file_info["path"], owner=owner)
                             vl_desc = vl_result.get("text", "")
                             vl_model = vl_result.get("model", "")
                             if vl_desc and not vl_desc.startswith("["):
-                                try:
-                                    os.makedirs(os.path.join(UPLOAD_DIR, ".vision"), exist_ok=True)
-                                    with open(_vcache, "w", encoding="utf-8") as _vf:
-                                        _vf.write(vl_desc)
-                                    _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
-                                except Exception:
-                                    pass
+                                _write_vision_cache(att_id, vl_desc)
+                                _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
                         if not vl_desc or vl_desc.startswith("["):
                             # No usable vision description. Fall back to local
                             # OCR and label it clearly so the text-only model
