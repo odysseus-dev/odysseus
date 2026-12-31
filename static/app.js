@@ -20,7 +20,7 @@ import {
   deferRouteOpener,
   settleSessionHydration
 } from './js/startupShell.js';
-import markdownModule from './js/markdown.js?v=20261231release104';
+import markdownModule from './js/markdown.js?v=20261231release104a';
 import chatRenderer from './js/chatRenderer.js?v=20261231release104';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate

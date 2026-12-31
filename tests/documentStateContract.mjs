@@ -426,7 +426,7 @@ describe('Legacy Host Bridge Contract (ui/host.js)', () => {
     '/static/js/sessions.js',
     '/static/js/emojiPicker.js',
     '/static/js/emailReplyStream.js',
-    '/static/js/markdown.js?v=20261231release104',
+    '/static/js/markdown.js?v=20261231release104a',
     '/static/js/codeRunner.js?v=20261231release104',
     '/static/js/langIcons.js?v=20260831richtexttools91',
     '/static/js/spinner.js',
