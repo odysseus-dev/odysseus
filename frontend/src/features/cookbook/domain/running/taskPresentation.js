@@ -1,3 +1,5 @@
+import { barPercent } from '../../../cookbookProgressSignal.js';
+
 // Human-friendly badge label for a task's internal status. Avoids surfacing
 // the word "error" in the sidebar — a server the user stopped or one that
 // quit cleanly reads as "stopped", not "error".
@@ -22,6 +24,9 @@ function _downloadBadgeText(progress) {
   if (!raw) return 'downloading';
   const pct = raw.match(/(\d+)%/);
   if (pct) return pct[0];
+  const fromBar = barPercent(raw);
+  if (fromBar !== null) return `${fromBar}%`;
+  if (/^Downloading bytes\b/i.test(raw)) return 'downloading';
   if (/^(?:Downloading|Fetching|Resuming)\s+'[^']+'\s+to\s+'[^']+/i.test(raw)
     || /^Downloading\s*\(incomplete\b/i.test(raw)) {
     return 'downloading';
