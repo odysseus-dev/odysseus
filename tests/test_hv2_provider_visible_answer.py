@@ -206,13 +206,22 @@ def test_executed_textual_tool_markup_is_not_persisted(tmp_path, provider):
     assert saved.endswith("You have no notes yet.")
 
 
-@pytest.mark.parametrize("canonical,kept", [(True, True), (False, False), (None, False)])
-def test_only_canonical_persistence_keeps_markdown_fences(canonical, kept):
+@pytest.mark.parametrize("canonical,tool_events,kept", [
+    (True, None, True),
+    (True, [{"tool": "bash"}], True),
+    (False, [{"tool": "bash"}], False),
+    # Chat mode: no tools offered, so a fence is the answer itself.
+    (None, None, True),
+    (False, None, True),
+])
+def test_persistence_keeps_markdown_fences_unless_a_tool_ran(canonical, tool_events, kept):
     from types import SimpleNamespace
 
     from routes.chat_helpers import save_assistant_response
 
     metrics = {"model": "m"} if canonical is None else {"model": "m", "canonical_engine_candidate": canonical}
+    if tool_events:
+        metrics["tool_events"] = tool_events
 
     def persisted(text):
         saved = []
