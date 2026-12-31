@@ -125,3 +125,22 @@ def test_probe_remote_platform_detects_darwin(monkeypatch):
 
     monkeypatch.setattr(hardware, "_run", fake_run)
     assert hardware._probe_remote_platform() == "linux"
+
+
+@pytest.mark.parametrize("name, vram, backend, unified, total", [
+    ("AMD Radeon(TM) 8060S Graphics", 4, "vulkan", True, 34),  # shares the RAM
+    ("AMD Radeon RX 7900 XTX", 24, "vulkan", False, 24),
+    ("Intel(R) UHD Graphics 770", 0.1, "cpu_x86", False, 0.1),
+])
+def test_windows_graphics_that_llama_cpp_can_use(monkeypatch, name, vram, backend, unified, total):
+    import json
+
+    from services.hwfit import hardware
+
+    probe = {"ram_gb": 60, "avail_gb": 40, "cpu_name": "cpu", "cpu_cores": 8, "cpu_arch": "AMD64",
+             "gpu_name": name, "gpu_vram_gb": vram, "gpu_count": 1, "gpu_backend": "cpu_x86"}
+    monkeypatch.setattr(hardware, "_remote_host", "")
+    monkeypatch.setattr(hardware, "_powershell_exe", lambda: "powershell")
+    monkeypatch.setattr(hardware, "_run", lambda *args, **kwargs: json.dumps(probe))
+    found = hardware._detect_windows()
+    assert (found["backend"], found["unified_memory"], found["gpu_vram_gb"]) == (backend, unified, total)

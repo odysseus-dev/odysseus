@@ -570,6 +570,10 @@ def _probe_remote_platform():
     return "linux"
 
 
+# Graphics built into an AMD processor: "Radeon(TM) Graphics", "Radeon 780M", "Radeon(TM) 8060S Graphics".
+_WINDOWS_AMD_APU_RE = re.compile(r"Radeon(?:\(TM\))?\s+(?:Graphics|\d{3}M|80\d0S|Vega\s+\d+)\b")
+
+
 def _detect_windows():
     """Detect Windows hardware via PowerShell/WMI.
 
@@ -654,6 +658,15 @@ def _detect_windows():
         _cpu_name = (d.get("cpu_name") or "unknown")
         if isinstance(_cpu_name, str):
             _cpu_name = _cpu_name.strip() or "unknown"
+        gpu_name = str(d.get("gpu_name") or "")
+        unified = False
+        if d.get("gpu_backend") == "cpu_x86" and re.search(r"\bRadeon\b|\bArc\b", gpu_name):
+            # Cookbook installs the Vulkan build of llama.cpp, which runs on these.
+            d["gpu_backend"] = "vulkan"
+            unified = bool(_WINDOWS_AMD_APU_RE.search(gpu_name))
+            if unified:
+                # Windows lets such a chip use half of the RAM on top of its reserved part.
+                d["gpu_vram_gb"] = round((d.get("gpu_vram_gb") or 0) + (d.get("ram_gb") or 0) / 2, 1)
         result = {
             "total_ram_gb": d.get("ram_gb", 0),
             "available_ram_gb": d.get("avail_gb", 0),
@@ -670,6 +683,7 @@ def _detect_windows():
             "homogeneous": True,
             "gpu_error": None,
             "platform": "windows",
+            "unified_memory": unified,
         }
         # PowerShell only reports aggregate GPU info, not per-card detail, so we
         # can't tell a mixed box from a uniform one here — assume one homogeneous
