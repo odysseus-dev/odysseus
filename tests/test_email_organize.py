@@ -430,6 +430,64 @@ def test_undo_restores_what_organize_moved_and_nothing_else(monkeypatch, tmp_pat
     assert undo()["moved"] == 0
 
 
+def test_undo_records_follow_a_renamed_account(monkeypatch, tmp_path):
+    from routes.email.email_helpers import OWNER_SCOPED_SCHEDULED_TABLES, rename_scheduled_email_owner
+
+    bill = _message(subject="Monthly bill", message_id="<m4@example.com>")
+    box, db_path, organize, undo = _mailbox_endpoints(monkeypatch, tmp_path, {"INBOX": {"4": bill}})
+    _insert_index_row(db_path, uid="4", message_id="<m4@example.com>", subject="Monthly bill")
+    organize()
+
+    rename_scheduled_email_owner("alice", "carol", db_path)
+
+    assert undo(owner="alice")["moved"] == 0
+    assert undo(owner="carol")["moved"] == 1
+    assert list(box.folders["INBOX"].values()) == [bill]
+    # Deleting an account clears the same list of tables.
+    assert {"email_organize_moves", "email_organize_folders"} <= set(OWNER_SCOPED_SCHEDULED_TABLES)
+
+
+@pytest.mark.parametrize("capabilities, works", [(("IMAP4REV1", "UIDPLUS"), True), (("IMAP4REV1",), False)])
+def test_organize_and_undo_on_a_server_without_move(monkeypatch, tmp_path, capabilities, works):
+    import imaplib
+
+    class OldMailbox(Mailbox):
+        def uid(self, command, uid, *args):
+            mail = self.folders[self.selected]
+            uids = (uid.decode() if isinstance(uid, bytes) else str(uid)).split(",")
+            if command == "MOVE":
+                raise imaplib.IMAP4.error("UID command error: BAD [b'Unknown command']")
+            if command == "FETCH" and "FLAGS" in args[0]:
+                return "OK", [b"1 (UID %s FLAGS ())" % u.encode() for u in uids if u in mail]
+            if command == "COPY":
+                for u in uids:
+                    self.folders[self._name(args[0])][str(self.next_uid)] = mail[u]
+                    self.next_uid += 1
+                return "OK", []
+            if command == "STORE":
+                return "OK", []
+            if command == "EXPUNGE":
+                for u in uids:
+                    del mail[u]
+                return "OK", []
+            return super().uid(command, uid, *args)
+
+    bill = _message(subject="Monthly bill", message_id="<m4@example.com>")
+    box, db_path, organize, undo = _mailbox_endpoints(monkeypatch, tmp_path, {"INBOX": {"4": bill}})
+    box.__class__ = OldMailbox
+    box.capabilities = capabilities
+    _insert_index_row(db_path, uid="4", message_id="<m4@example.com>", subject="Monthly bill")
+
+    result = organize()
+
+    assert result["success"] is works
+    assert list(box.folders["Bills/2026-11"].values()) == ([bill] if works else [])
+    assert list(box.folders["INBOX"].values()) == ([] if works else [bill])
+    if works:
+        assert undo()["moved"] == 1
+        assert list(box.folders["INBOX"].values()) == [bill]
+
+
 def test_undo_keeps_a_new_folder_that_holds_other_mail(monkeypatch, tmp_path):
     bill = _message(subject="Monthly bill", message_id="<m4@example.com>")
     other = _message(subject="Filed by hand", message_id="<own@example.com>")
