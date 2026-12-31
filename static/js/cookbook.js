@@ -786,9 +786,6 @@ export function _buildServeCmd(f, modelName, backend) {
     const _targetHost = Object.prototype.hasOwnProperty.call(f, 'host')
       ? String(f.host || '').trim()
       : String(_envState.remoteHost || '').trim();
-    const _isWin = _targetHost ? _isWindows(_targetHost) : _isWindows('local');
-    const _localWindows = _isWin && !_targetHost;
-    const py = _isWin ? 'python' : 'python3';
     // CPU-only serve (-ngl 0): drop the GPU-only flags, otherwise the command
     // mixes "zero GPU layers" with CUDA unified-memory + flash-attn and fails to
     // start (issue #1291). Only affects the ngl=0 path; GPU serving is unchanged.
@@ -842,10 +839,8 @@ export function _buildServeCmd(f, modelName, backend) {
       return /^\d+(?:\.\d+)?(?:,\d+(?:\.\d+)?)*$/.test(s) ? s : '';
     };
     let _lcExtra = '';
-    let _lcpExtra = '';
     if (_ncm !== '' && Number(_ncm) > 0) {
       _lcExtra += ` --n-cpu-moe ${_ncm}`;
-      _lcpExtra += ` --n_cpu_moe ${_ncm}`;   // llama-cpp-python uses underscores
     }
     // Flash-attn default = auto: native llama-server picks whether to
     // enable based on the build/model; explicit ON (the Flash-attn
@@ -854,14 +849,11 @@ export function _buildServeCmd(f, modelName, backend) {
     // newer ones get the speedup without the user having to know.
     if (f.flash_attn && !_cpuOnly) {
       _lcExtra += ' --flash-attn on';
-      _lcpExtra += ' --flash_attn true';
     } else if (!_cpuOnly) {
       _lcExtra += ' --flash-attn auto';
     }
     if (_kv) {
       _lcExtra += ` --cache-type-k ${_kv} --cache-type-v ${_kv}`;
-      // llama-cpp-python exposes these as type_k/type_v; pass through best-effort.
-      _lcpExtra += ` --type_k ${_kv} --type_v ${_kv}`;
     }
     const _llamaFit = String(f.llama_fit || '').trim();
     if (['on', 'off'].includes(_llamaFit)) _lcExtra += ` --fit ${_llamaFit}`;
@@ -887,27 +879,15 @@ export function _buildServeCmd(f, modelName, backend) {
     // LoRA adapter GGUF that ships beside the base model.
     if (f._lora_path) {
       _lcExtra += ` --lora "${f._lora_path}"`;
-      _lcpExtra += ` --lora_path "${f._lora_path}"`;
     }
     // Vision: serve the multimodal projector so the model can read images. The
     // mmproj path is resolved at runtime (find mmproj-*.gguf next to the model);
     // only emitted when the Vision toggle is on AND a projector was found.
     if (f.vision && f._mmproj_path) {
       _lcExtra += ` --mmproj "${f._mmproj_path}" --image-max-tokens 1024`;
-      // llama-cpp-python takes the projector via --clip_model_path.
-      _lcpExtra += ` --clip_model_path "${f._mmproj_path}"`;
     }
     const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} -ngl ${f.ngl || '99'} -c ${f.ctx || '8192'}${_lcExtra}`;
-    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} --n_gpu_layers ${f.ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
-    if (_localWindows) {
-      // Local Windows serve is launched through Git Bash, so use the native
-      // llama-server shape and let PATH resolve the CUDA Release wrapper.
-      cmd += _lcServer;
-    } else if (_isWin) {
-      cmd += _lcpServer;
-    } else {
-      cmd += _lcServer;
-    }
+    cmd += _lcServer;
     if (needsGgufPrelude) {
       cmd = `MODEL_FILE=${ggufPath} && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: No GGUF found on this host"; exit 1; } && ${cmd}`;
     }
@@ -3160,20 +3140,20 @@ function _dockerNoteHtml() {
     <div class="cookbook-news-actions">
       <button type="button" class="cookbook-btn cookbook-news-go" id="cookbook-docker-add">Add this computer</button>
     </div>
-    <div class="cookbook-docker-command" hidden><code></code><button type="button" class="cookbook-btn">Copy</button></div>
+    <div class="cookbook-docker-command" hidden><select class="cookbook-field-input" aria-label="This computer runs"><option value="unix">Mac or Linux</option><option value="windows">Windows</option></select><code></code><button type="button" class="cookbook-btn">Copy</button></div>
     <button type="button" class="cookbook-news-close" id="cookbook-docker-close" aria-label="Close this note" title="Close">&times;</button>
   </section>`;
 }
 
-function _addThisComputer(host) {
-  const server = { name: 'This computer', host, port: '', env: 'none', envPath: '', color: '', platform: '', modelDirs: ['~/.cache/huggingface/hub'], downloadDir: '' };
+function _addThisComputer(host, platform = '') {
+  const server = { name: 'This computer', host, port: '', env: 'none', envPath: '', color: '', platform, modelDirs: ['~/.cache/huggingface/hub'], downloadDir: '' };
   _envState.servers = [...(_envState.servers || []).filter(s => s.host !== host), server];
   _envState.defaultServer = host;
   _envState.remoteHost = host;
   _envState.remoteServerKey = _serverKey(server);
   _envState.env = 'none';
   _envState.envPath = '';
-  _envState.platform = '';
+  _envState.platform = platform;
   _persistEnvState();
   document.dispatchEvent(new CustomEvent('cookbook:servers-changed', { detail: { servers: _envState.servers.slice() } }));
   _renderRecipes();
@@ -3202,7 +3182,7 @@ function _wireDockerNote(body) {
       let state = null;
       try { state = await request('GET'); } catch {}
       if (!note.isConnected) return;
-      if (state?.status === 'connected') return _addThisComputer(state.host);
+      if (state?.status === 'connected') return _addThisComputer(state.host, state.platform);
       if (state?.status === 'failed') msg.textContent = `Odysseus still cannot reach this computer. Check that SSH is on and not blocked by a firewall. ${state.error || ''}`;
     }
   };
@@ -3211,10 +3191,17 @@ function _wireDockerNote(body) {
     try {
       const data = await request('POST');
       if (!data.ok) { openManualForm(); return; }
-      box.querySelector('code').textContent = data.command;
+      const system = box.querySelector('select');
+      const showCommand = () => {
+        const windows = system.value === 'windows';
+        box.querySelector('code').textContent = windows ? data.windows_command : data.command;
+        msg.textContent = `Open ${windows ? 'PowerShell' : 'a terminal'} on the computer where Odysseus is installed and paste this. It lets Odysseus start models there over SSH, and asks before it turns anything on.`;
+      };
+      system.value = data.windows ? 'windows' : 'unix';
+      system.addEventListener('change', showCommand);
+      showCommand();
       box.hidden = false;
       add.hidden = true;
-      msg.textContent = 'Open a terminal on the computer where Odysseus is installed (Mac or Linux) and paste this. It lets Odysseus start models there over SSH, and asks before it turns anything on.';
       waitForComputer();
     } catch (error) {
       msg.textContent = `Could not prepare the command: ${error.message}`;

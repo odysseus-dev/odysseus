@@ -75,20 +75,20 @@ def test_llamacpp_gpu_prefix_matches_launch_target_and_mode():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     cmds = json.loads(result.stdout)
-    remote = 'python -m llama_cpp.server --model "C:/Models/m.gguf"'
+    remote = 'llama-server --model "C:/Models/m.gguf"'
     assert cmds["cuda"].startswith(f"CUDA_VISIBLE_DEVICES=0,2 {remote} ")
     assert cmds["unified"].startswith(f"GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0,2 {remote} ")
     assert cmds["rocm"].startswith(f"HIP_VISIBLE_DEVICES=0,2 {remote} ")
     for mode in ("cpu", "stale", "vulkan"):
         assert cmds[mode].startswith(f"{remote} ")
-    assert " --n_gpu_layers 0 " in cmds["cpu"]
+    assert " -ngl 0 " in cmds["cpu"]
     assert " --flash-attn" not in cmds["cpu"] and " --flash_attn" not in cmds["cpu"]
     for mode in ("linux", "localWin"):
         assert cmds[mode].startswith("GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0,2 llama-server ")
         assert _validate_serve_cmd(cmds[mode])
     assert _powershell_serve_statement(_validate_serve_cmd(cmds["unified"])).startswith(
         "$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY = '1'; $env:CUDA_VISIBLE_DEVICES = '0,2'; "
-        "& 'python' '-m' 'llama_cpp.server' '--model' 'C:/Models/m.gguf' "
+        "& 'llama-server' '--model' 'C:/Models/m.gguf' "
     )
 
 
@@ -182,14 +182,12 @@ def test_local_windows_llamacpp_prefers_native_llama_server():
     helpers = (ROOT / "routes/cookbook_helpers.py").read_text(encoding="utf-8")
 
     assert "Object.prototype.hasOwnProperty.call(f, 'host')" in text
-    assert "const _isWin = _targetHost ? _isWindows(_targetHost) : _isWindows('local');" in text
-    assert "const _localWindows = _isWin && !_targetHost;" in text
     assert "const _curHost = _targetHost;" in text
     assert "const _localWindows = _isWin && !_envState.remoteHost;" not in text
     assert "const gpuId = (f.gpus || f.gpu_id || '').toString().trim();" in text
     assert "const _lcServer = `${lcPrefix}llama-server --model" in text
-    assert "if (_localWindows) {" in text
     assert "cmd += _lcServer;" in text
+    assert "-m llama_cpp.server --model" not in text
     assert '"llama-server.exe"' in helpers
 
 
@@ -207,7 +205,7 @@ def test_serve_command_preview_uses_selected_target_host():
 def test_local_windows_llama_server_skips_source_bootstrap():
     routes = ROUTES_SRC.read_text(encoding="utf-8")
 
-    assert 'local_windows_llama_cmd = local_windows and ("llama_cpp" in req.cmd or "llama-server" in req.cmd)' in routes
+    assert '_append_windows_llama_setup_lines(runner_lines, install_only=is_pip_install)' in routes
     assert 'if ("llama_cpp" in req.cmd or "llama-server" in req.cmd) and not local_windows_llama_cmd:' in routes
 
 

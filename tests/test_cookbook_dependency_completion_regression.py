@@ -1020,8 +1020,8 @@ def test_python_server_readiness_requires_llama_cpp_server_module():
     routes_source = _read("routes/cookbook_routes.py")
     helpers_source = _read("routes/cookbook_helpers.py")
 
-    # Windows fallback readiness check requires .server
-    assert 'try { python -c "import llama_cpp.server" 2>$null } catch {}' in routes_source
+    # Windows uses the native llama-server, never the Python package
+    assert "python -m pip install llama-cpp-python" not in routes_source
     # Termux fallback readiness check requires .server
     assert 'if ! python3 -c "import llama_cpp.server" 2>/dev/null; then' in routes_source
     # Build-failure fallback pip check requires .server

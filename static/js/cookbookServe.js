@@ -887,10 +887,6 @@ async function _serveTargetBusyPorts() {
 const _isRouterOnly = (m) => !!(m?.is_adapter && m.router_dir);
 
 async function _startAjaxRouter(m, target) {
-  if (target.platform === 'windows') {
-    uiModule.showToast('The Ajax Router needs Linux or macOS. Pick another server for it.', 8000);
-    return;
-  }
   const port = nextFreePort(await _serveTargetBusyPorts(), Number(ROUTER_PORT));
   await _launchServeTask('Ajax Router', 'Ajax-Router', ajaxRouterCmd(m.router_dir, !!target.host, _shellQuote, port), {}, target.host,
     { serverKey: target.serverKey, serverName: target.serverName });
@@ -997,6 +993,12 @@ async function _fetchServeRuntimePackage(panel, backend) {
   const data = await res.json();
   const pkg = (data.packages || []).find(p => p.name === packageName);
   return { pkg, target };
+}
+
+/** Engines the launch script installs when they are missing (vLLM and SGLang only where they can run). */
+function _launchInstalls(backend, target) {
+  if (backend === 'llamacpp' || backend === 'mlx') return true;
+  return (backend === 'vllm' || backend === 'sglang') && !['windows', 'macos', 'darwin'].includes(String(target?.platform || '').toLowerCase());
 }
 
 function _runtimeNoteText(backend, pkg, target) {
@@ -1847,7 +1849,7 @@ function _rerenderCachedModels() {
       const _ctxSavedValue = svx('ctx', _ctxDefault);
       const _ctxValue = _isMiniMaxMSeries && ['20000', '32768'].includes(String(_ctxSavedValue)) ? _ctxDefault : _ctxSavedValue;
       panelHtml += `<label class="hwfit-context-label">${_l('Context','Max tokens per request. Set from the scanned hardware and the model limit; type a number to override, Auto to go back.')}<span class="hwfit-context-control"><input type="text" class="hwfit-sf" data-field="ctx" value="${esc(_ctxValue)}" /><button type="button" class="hwfit-context-calc-btn cookbook-btn" title="Calculate and use suggested context from scanned hardware">Auto</button></span><span class="hwfit-auto-ctx-note"></span></label>`;
-      if (_isAjax && m.router_dir && _serveTarget.platform !== 'windows') {
+      if (_isAjax && m.router_dir) {
         // Without an NVIDIA card or Apple silicon the router needs seconds per step; the built-in tool selection is better there.
         const _routerFast = _routerRunning || ['cuda', 'metal', ''].includes(String(_hwSystem?.backend || '').toLowerCase());
         const _routerOn = _routerFast && !!svm('ajax_router', true);
@@ -2625,8 +2627,10 @@ function _rerenderCachedModels() {
             note.style.color = 'var(--fg-muted)';
             note.style.borderColor = 'color-mix(in srgb, var(--fg) 16%, transparent)';
             note.style.background = 'color-mix(in srgb, var(--fg) 4%, transparent)';
-          } else if (!pkg?.installed && _isAjax && backend === 'mlx') {
-            _writeNote('MLX is installed for you on the first launch, which takes a few minutes longer.');
+          } else if (!pkg?.installed && ['vllm', 'sglang'].includes(backend) && target.platform === 'windows') {
+            _writeNote(`${engineName} does not run on Windows. Choose llama.cpp as the engine and a GGUF version of the model instead.`);
+          } else if (!pkg?.installed && _launchInstalls(backend, target)) {
+            _writeNote(`${engineName} is not on ${target.label} yet. Launch installs it for you, which takes a few minutes longer the first time.`);
           } else if (!pkg?.installed) {
             note.style.color = 'var(--red)';
             note.style.borderColor = 'color-mix(in srgb, var(--red) 40%, transparent)';

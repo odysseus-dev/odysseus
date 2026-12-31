@@ -51,6 +51,7 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from routes.cookbook_helpers import windows_llama_server
 from core.platform_compat import (
     IS_WINDOWS,
     detached_popen_kwargs,
@@ -1908,13 +1909,14 @@ def setup_shell_routes() -> APIRouter:
                     )
                 else:
                     pkg["installed"] = shutil.which(pkg["name"]) is not None
-            elif pkg["name"] == "llama_cpp" and shutil.which("llama-server"):
+            elif pkg["name"] == "llama_cpp" and (shutil.which("llama-server") or (IS_WINDOWS and windows_llama_server())):
+                _llama_server = shutil.which("llama-server") or windows_llama_server()
                 pkg["installed"] = True
                 pkg["status_note"] = (
-                    f"native llama-server: {shutil.which('llama-server')}"
+                    f"native llama-server: {_llama_server}"
                 )
                 probe = {
-                    "binaries": {"llama-server": shutil.which("llama-server")},
+                    "binaries": {"llama-server": _llama_server},
                     "dists": {},
                 }
             elif pkg["name"] == "vllm":
@@ -2031,7 +2033,8 @@ def setup_shell_routes() -> APIRouter:
                 # Suppress the "missing build deps" hint when the package
                 # itself is installed — build deps are only relevant if
                 # the user would need to recompile from source.
-                if pkg.get("installed"):
+                # On Windows the ready-made build is installed, nothing is compiled.
+                if pkg.get("installed") or (IS_WINDOWS and not on_remote and pkg["name"] == "llama_cpp"):
                     _missing = []
                 if _missing:
                     # Build a target-specific install command from the

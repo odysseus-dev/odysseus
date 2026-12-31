@@ -1,0 +1,99 @@
+"""Launch installs a missing engine instead of failing with "command not found"."""
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from routes import cookbook_helpers as helpers
+from src.host_docker_access import on_docker_desktop_for_windows
+
+ROOT = Path(__file__).resolve().parents[1]
+posix_shell = pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="runs bash")
+
+
+def _tools(tmp_path, **bodies):
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for name, body in bodies.items():
+        (folder / name.replace("_", "-")).write_text("#!/bin/bash\n" + body, encoding="utf-8")
+        (folder / name.replace("_", "-")).chmod(0o755)
+    return folder
+
+
+def _run(tmp_path, lines, tools, **env):
+    script = "\n".join([*lines, 'echo "exit=$ODYSSEUS_PREFLIGHT_EXIT"'])
+    return subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, timeout=20,
+        env={"HOME": str(tmp_path), "PATH": f"{tools}:/usr/bin:/bin", **env},
+    ).stdout
+
+
+@posix_shell
+def test_windows_launch_installs_llama_cpp_once(tmp_path):
+    package = tmp_path / "Microsoft/WinGet/Packages/ggml.llamacpp_x"
+    tools = _tools(
+        tmp_path, cygpath='echo "$2"\n',
+        winget=f'echo "winget $1 $3"; mkdir -p "{package}"; touch "{package}/llama-server.exe" "{package}/llama-server"; chmod +x "{package}"/*\n',
+    )
+    lines = []
+    helpers._append_windows_llama_setup_lines(lines)
+    first = _run(tmp_path, lines, tools, LOCALAPPDATA=str(tmp_path))
+    assert "winget install ggml.llamacpp" in first and "exit=\n" in first
+    assert "winget" not in _run(tmp_path, lines, tools, LOCALAPPDATA=str(tmp_path))
+
+
+@posix_shell
+def test_windows_without_winget_is_told_what_to_do(tmp_path):
+    lines = []
+    helpers._append_windows_llama_setup_lines(lines)
+    out = _run(tmp_path, lines, _tools(tmp_path, cygpath='echo "$2"\n'), LOCALAPPDATA=str(tmp_path))
+    assert "App Installer" in out and "exit=127" in out
+
+
+def _vllm_lines():
+    lines = []
+    helpers._append_engine_setup_lines(lines, label="vLLM", folder="ody-engine", module="ody_missing", spec="vllm", nvidia=True)
+    return lines
+
+
+@posix_shell
+def test_an_engine_that_cannot_run_here_names_one_that_can(tmp_path):
+    out = _run(tmp_path, _vllm_lines(), _tools(tmp_path, nvidia_smi="exit 1\n"))
+    assert "needs an NVIDIA" in out and "llama.cpp" in out and "exit=127" in out
+
+
+@posix_shell
+def test_a_missing_engine_goes_into_its_own_folder(tmp_path):
+    uv = tmp_path / ".local/share/odysseus/engines/uv/bin/uv"
+    uv.parent.mkdir(parents=True)
+    uv.write_text(
+        '#!/bin/bash\nfor last; do :; done\n'
+        'if [ "$1" = venv ]; then mkdir -p "$last/bin"; printf "#!/bin/bash\\nexit 0\\n" | tee "$last/bin/python3" > "$last/bin/ody-engine"; chmod +x "$last"/bin/*\n'
+        'else echo "uv $*"; fi\n', encoding="utf-8")
+    uv.chmod(0o755)
+    tools = _tools(tmp_path, nvidia_smi='echo "GPU 0: test"\n')
+    lines = [*_vllm_lines(), "command -v ody-engine"]
+    first = _run(tmp_path, lines, tools)
+    assert "Installing vLLM" in first and "engines/ody-engine/bin/ody-engine" in first and "exit=\n" in first
+    assert "Installing" not in _run(tmp_path, lines, tools)
+
+
+def test_powershell_runner_installs_the_same_package():
+    text = "\n".join(helpers._windows_llama_setup_ps_lines())
+    assert helpers.WINGET_LLAMA_CPP.format(action="install") in text and "exit 127" in text
+
+
+def test_docker_desktop_on_windows_is_recognised_by_its_kernel(tmp_path):
+    release = tmp_path / "osrelease"
+    for text, expected in (("6.6.87.2-microsoft-standard-WSL2\n", True), ("6.12.0-linuxkit\n", False)):
+        release.write_text(text, encoding="utf-8")
+        assert on_docker_desktop_for_windows(str(release)) is expected
+    assert on_docker_desktop_for_windows(str(tmp_path / "missing")) is False
+
+
+def test_windows_connect_script_is_plain_ascii_and_reports_the_platform():
+    script = (ROOT / "docker/connect-this-computer.ps1").read_bytes()
+    assert script.isascii()  # Windows PowerShell garbles anything else that comes through a pipe
+    assert b"echo $user windows > /app/data/cookbook_this_computer" in script

@@ -38,6 +38,7 @@ from src.host_docker_access import (
     HOST_DOCKER_ACCESS_HINT,
     HOST_DOCKER_SOCKET_PATH,
     host_docker_access_enabled,
+    on_docker_desktop_for_windows,
     local_docker_available,
     running_in_container,
 )
@@ -57,6 +58,7 @@ from routes.cookbook_helpers import (
     _SESSION_ID_RE, _validate_repo_id, _validate_serve_model_id, _validate_include, _validate_token,
     _validate_local_dir, _validate_gpus, _shell_path,
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, _parse_serve_phase, OLLAMA_MISSING_HINT,
+    _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
     _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, _cached_model_scan_script,
     load_stored_hf_token,
@@ -97,7 +99,7 @@ _HF_TOKEN_STATUS_SNIPPET = (
     'if [ -n "$HF_TOKEN" ]; then '
     'echo "[odysseus] HF token: applied"; '
     'else '
-    'echo "[odysseus] HF token: NOT SET — gated/private models will be denied. '
+    'echo "[odysseus] HF token: NOT SET. Gated/private models will be denied. '
     'Add one in Odysseus Cookbook -> Settings -> HuggingFace Token."; '
     'fi'
 )
@@ -293,6 +295,14 @@ def _is_generated_ollama_docker_exec_cmd(cmd: str | None) -> bool:
             len(parts) == 7
             or _SAFE_OLLAMA_FILE_TOKEN_RE.fullmatch(parts[7]) is not None
         )
+    )
+
+
+def connect_windows_pc_command(container: str) -> str:
+    """The same for Windows, in a form both PowerShell and Command Prompt accept."""
+    return (
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create('
+        f"(docker exec {container} cat /app/docker/connect-this-computer.ps1) -join [char]10)) {container}\""
     )
 
 
@@ -957,20 +967,23 @@ def setup_cookbook_routes() -> APIRouter:
         if not key.get("ok"):
             return key
         this_computer_path.unlink(missing_ok=True)
-        return {"ok": True, "command": connect_this_computer_command(container)}
+        return {
+            "ok": True, "command": connect_this_computer_command(container),
+            "windows_command": connect_windows_pc_command(container), "windows": on_docker_desktop_for_windows(),
+        }
 
     @router.get("/api/cookbook/this-computer")
     async def check_this_computer(request: Request):
         """Tell whether the command has run and Odysseus can now reach the computer."""
         require_admin(request)
         try:
-            user = this_computer_path.read_text(encoding="utf-8").strip()
+            user, _, platform = this_computer_path.read_text(encoding="utf-8").strip().partition(" ")
         except OSError:
             return {"status": "waiting"}
         host = validate_remote_host(f"{user}@host.docker.internal")
         result = await test_cookbook_ssh(request, CookbookSshTestRequest(host=host))
         if result["exit_code"] == 0 and result["stdout"].strip().startswith("ok"):
-            return {"status": "connected", "host": host}
+            return {"status": "connected", "host": host, "platform": "windows" if platform == "windows" else ""}
         return {"status": "failed", "host": host, "error": result["stderr"].strip()[-300:]}
 
     @router.post("/api/cookbook/test-ssh")
@@ -1976,18 +1989,15 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('  Write-Host "Ollama not found. Please install from https://ollama.com/download/windows"')
                 ps_lines.append('  exit 1')
                 ps_lines.append('}')
-            elif "llama_cpp" in req.cmd or "llama-server" in req.cmd:
-                ps_lines.append('# Auto-install llama-cpp-python if missing')
-                ps_lines.append('try { python -c "import llama_cpp.server" 2>$null } catch {}')
-                ps_lines.append('if ($LASTEXITCODE -ne 0) {')
-                ps_lines.append('  Write-Host "Installing llama-cpp-python..."')
-                ps_lines.append('  python -m pip install llama-cpp-python[server]')
-                ps_lines.append('}')
+            elif "llama_cpp" in req.cmd or "llama-server" in req.cmd or "llama-cpp-python" in req.cmd:
+                ps_lines.extend(_windows_llama_setup_ps_lines(install_only=is_pip_install))
             elif "vllm" in req.cmd:
-                ps_lines.append('Write-Host "ERROR: vLLM is not supported on Windows. Use Ollama or llama.cpp instead."')
+                ps_lines.append('Write-Host "ERROR: vLLM does not run on Windows. Choose llama.cpp as the engine and a GGUF version of the model instead."')
                 ps_lines.append('exit 1')
             # PowerShell must not re-parse the POSIX-validated text.
-            ps_lines.append(_powershell_serve_statement(req.cmd))
+            router_script = "scripts/ajax_router_server.py"
+            if not (is_pip_install and "llama-cpp-python" in req.cmd):
+                ps_lines.append(_powershell_serve_statement(re.sub(rf"^python3 {re.escape(router_script)}", "python .ajax_router_server.py", req.cmd)))
             if is_pip_install:
                 ps_lines.append('if ($LASTEXITCODE -eq 0) { Write-Host ""; Write-Host "DOWNLOAD_OK" }')
             ps_lines.append('Write-Host ""')
@@ -2006,7 +2016,8 @@ def setup_cookbook_routes() -> APIRouter:
             )
             serve_launch_spec = (
                 "remote",
-                [(runner_path, remote_runner)],
+                [(runner_path, remote_runner)]
+                + ([(Path(__file__).resolve().parents[1] / router_script, ".ajax_router_server.py")] if router_script in req.cmd else []),
                 f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
             )
         else:
@@ -2054,7 +2065,9 @@ def setup_cookbook_routes() -> APIRouter:
             runner_lines.append(_HF_TOKEN_STATUS_SNIPPET)
             handled_ollama_serve = False
             # Auto-install inference engine if missing
-            local_windows_llama_cmd = local_windows and ("llama_cpp" in req.cmd or "llama-server" in req.cmd)
+            local_windows_llama_cmd = local_windows and any(name in req.cmd for name in ("llama_cpp", "llama-server", "llama-cpp-python"))
+            if local_windows_llama_cmd:
+                _append_windows_llama_setup_lines(runner_lines, install_only=is_pip_install)
             if ("llama_cpp" in req.cmd or "llama-server" in req.cmd) and not local_windows_llama_cmd:
                 # Prefer the NATIVE llama-server binary — its minja templating
                 # renders modern GGUF chat templates that the Python bindings'
@@ -2186,8 +2199,11 @@ def setup_cookbook_routes() -> APIRouter:
                 # there via --user and the non-login serve shell otherwise can't
                 # find the `vllm` CLI ("command not found"). Mirrors llama.cpp above.
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
-                runner_lines.append('if ! command -v vllm &>/dev/null; then')
-                runner_lines.append('  echo "ERROR: vLLM is not installed."')
+                runner_lines.append('if [ -z "$ODYSSEUS_PREFLIGHT_EXIT" ]; then')
+                _append_engine_setup_lines(runner_lines, label="vLLM", folder="vllm", module="vllm", spec="vllm", nvidia=True)
+                runner_lines.append('fi')
+                runner_lines.append('if [ -z "$ODYSSEUS_PREFLIGHT_EXIT" ] && ! command -v vllm &>/dev/null; then')
+                runner_lines.append('  echo "ERROR: vLLM is not installed, see the lines above."')
                 runner_lines.append('  ODYSSEUS_PREFLIGHT_EXIT=127')
                 runner_lines.append('fi')
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
@@ -2282,6 +2298,7 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('fi')
             elif "sglang.launch_server" in req.cmd:
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
+                _append_engine_setup_lines(runner_lines, label="SGLang", folder="sglang", module="sglang", spec="sglang[all]", nvidia=True)
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
                 runner_lines.append('ODYSSEUS_SGLANG_CMD_PY="$(python3 - "$ODYSSEUS_SERVE_CMD" <<\'PY\'')
                 runner_lines.append('import shlex, sys')
@@ -2306,6 +2323,7 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('fi')
             elif "mlx_lm.server" in req.cmd:
                 runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
+                _append_engine_setup_lines(runner_lines, label="MLX", folder="mlx_lm.server", module="mlx_lm", spec="mlx-lm", nvidia=False)
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
                 runner_lines.append('ODYSSEUS_MLX_CMD_PY="$(python3 - "$ODYSSEUS_SERVE_CMD" <<\'PY\'')
                 runner_lines.append('import shlex, sys')
@@ -2567,7 +2585,10 @@ def setup_cookbook_routes() -> APIRouter:
                 elif is_pip_install:
                     if not is_windows and (req.platform or "").lower() in {"darwin", "macos"}:
                         req.cmd = _pip_install_command_without_break_system_packages(req.cmd)
-                    _append_pip_install_runner_lines(runner_lines, req.cmd)
+                    if local_windows_llama_cmd:
+                        runner_lines.append('command -v llama-server')
+                    else:
+                        _append_pip_install_runner_lines(runner_lines, req.cmd)
                 else:
                     runner_lines.append(req.cmd)
                 if local_windows:

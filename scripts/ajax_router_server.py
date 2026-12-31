@@ -22,10 +22,15 @@ BASE_REPO = "mstrasser/jeff-base"
 BASE_COMMIT = "3cf045d8a52dc3ac2c6d0c842071235984d5fdf5"  # v1.3
 ADAPTERS = ("ajax-router", "ajax-think-router")
 MIN_UV = (0, 12, 19)
+WINDOWS = os.name == "nt"
 
 
 def fail(message):
     sys.exit(f"ERROR: {message}")
+
+
+def program(venv, name):
+    return venv / ("Scripts" if WINDOWS else "bin") / (f"{name}.exe" if WINDOWS else name)
 
 
 def run(*cmd, cwd=None):
@@ -49,13 +54,13 @@ def find_adapters(folder):
 
 def find_uv(home):
     """The installed uv, or a private copy when it is missing or too old."""
-    private = home / "tools" / "bin" / "uv"
+    private = program(home / "tools", "uv")
     for uv in (shutil.which("uv"), private):
         if uv and Path(uv).is_file() and uv_is_new_enough(
                 subprocess.run([str(uv), "--version"], capture_output=True, text=True).stdout):
             return uv
     run(sys.executable, "-m", "venv", home / "tools")
-    run(home / "tools" / "bin" / "python", "-m", "pip", "install", "--quiet", "--upgrade",
+    run(program(home / "tools", "python"), "-m", "pip", "install", "--quiet", "--upgrade",
         "uv>=" + ".".join(map(str, MIN_UV)))
     return private
 
@@ -75,7 +80,7 @@ def install(home):
         extras += ["--extra", "cuda"]
     run(uv, "sync", "--no-default-groups", *extras, cwd=code)
     # Quick when complete, and it finishes a download that was cut off.
-    run(code / ".venv" / "bin" / "hf", "download", BASE_REPO, "--revision", BASE_COMMIT, "--local-dir", base)
+    run(program(code / ".venv", "hf"), "download", BASE_REPO, "--revision", BASE_COMMIT, "--local-dir", base)
     return code, base
 
 
@@ -95,6 +100,10 @@ def main():
     links.mkdir(exist_ok=True)
     for name in ADAPTERS:
         link = links / name
+        if WINDOWS:  # links need extra rights there
+            if (adapters / name).is_dir():
+                shutil.copytree(adapters / name, link, dirs_exist_ok=True)
+            continue
         if link.is_symlink():
             link.unlink()
         if (adapters / name).is_dir() and not link.exists():
@@ -105,8 +114,10 @@ def main():
     if platform.system() == "Darwin" and platform.machine() == "arm64":
         env.setdefault("JEFF_BACKEND", "mlx")  # the default runs on the CPU: 6 seconds per decision instead of a fraction
     print(f"Starting the Ajax Router on http://{args.host}:{args.port}", flush=True)
-    server = str(code / ".venv" / "bin" / "jeff-serve")
+    server = str(program(code / ".venv", "jeff-serve"))
     os.chdir(code)
+    if WINDOWS:  # exec would detach it from the process Cookbook stops
+        sys.exit(subprocess.run([server], env=env).returncode)
     os.execve(server, [server], env)
 
 

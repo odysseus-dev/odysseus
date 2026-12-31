@@ -9,6 +9,7 @@ import posixpath
 import re
 import secrets
 import shlex
+import shutil
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -1464,6 +1465,113 @@ def _append_serve_preflight_exit_lines(runner_lines: list[str], *, keep_shell_op
     else:
         runner_lines.append('  exit "$ODYSSEUS_PREFLIGHT_EXIT"')
     runner_lines.append('fi')
+
+
+WINGET_LLAMA_CPP = (
+    "winget {action} --id ggml.llamacpp -e --silent --disable-interactivity "
+    "--accept-source-agreements --accept-package-agreements"
+)
+WINGET_MISSING_HINT = (
+    "ERROR: llama.cpp is not installed, and winget, which installs it, is missing. Get App Installer from the "
+    "Microsoft Store, then launch again. Or put llama-server.exe on PATH yourself: https://github.com/ggml-org/llama.cpp/releases"
+)
+
+
+def windows_llama_server() -> str:
+    """llama-server on this Windows PC, also when winget installed it after Odysseus started."""
+    found = shutil.which("llama-server")
+    if found or not os.environ.get("LOCALAPPDATA"):
+        return found or ""
+    winget = Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet"
+    places = [winget / "Links" / "llama-server.exe", *sorted(winget.glob("Packages/ggml.llamacpp*/llama-server.exe"))]
+    return next((str(path) for path in places if path.is_file()), "")
+
+
+def _append_windows_llama_setup_lines(runner_lines: list[str], *, install_only: bool = False) -> None:
+    """Git Bash lines that put llama-server on PATH, installing the official Windows build when it is missing."""
+    install = WINGET_LLAMA_CPP.format(action="install")
+    runner_lines.extend([
+        '_ody_winget="$(cygpath -u "${LOCALAPPDATA:-}" 2>/dev/null)/Microsoft/WinGet"',
+        '_ody_find_llama() { for _ody_dir in "$_ody_winget"/Packages/ggml.llamacpp* "$_ody_winget/Links"; do',
+        '  if [ -f "$_ody_dir/llama-server.exe" ]; then export PATH="$_ody_dir:$PATH"; fi; done; command -v llama-server >/dev/null 2>&1; }',
+        'if ! _ody_find_llama; then',
+        '  if command -v winget >/dev/null 2>&1; then',
+        '    echo "[odysseus] Installing llama.cpp for Windows. This happens once."',
+        f'    {install} < /dev/null',
+        '  fi',
+        '  if ! _ody_find_llama; then',
+        '    if command -v winget >/dev/null 2>&1; then echo "ERROR: llama.cpp could not be installed, see the lines above."',
+        f"    else echo '{WINGET_MISSING_HINT}'; fi",
+        '    ODYSSEUS_PREFLIGHT_EXIT=127',
+        '  fi',
+    ])
+    if install_only:
+        runner_lines.extend(['else', f'  {WINGET_LLAMA_CPP.format(action="upgrade")} < /dev/null || true'])
+    runner_lines.append('fi')
+
+
+def _windows_llama_setup_ps_lines(*, install_only: bool = False) -> list[str]:
+    """The same for the PowerShell runner of a Windows server."""
+    lines = [
+        '$winget = "$env:LOCALAPPDATA\\Microsoft\\WinGet"',
+        'function Find-Llama { Get-Item "$winget\\Links", "$winget\\Packages\\ggml.llamacpp*" -ErrorAction SilentlyContinue | '
+        'Where-Object { Test-Path "$($_.FullName)\\llama-server.exe" } | ForEach-Object { $env:PATH = "$($_.FullName);$env:PATH" }; '
+        '[bool](Get-Command llama-server -ErrorAction SilentlyContinue) }',
+        'if (-not (Find-Llama)) {',
+        '  if (Get-Command winget -ErrorAction SilentlyContinue) {',
+        '    Write-Host "[odysseus] Installing llama.cpp for Windows. This happens once."',
+        f'    {WINGET_LLAMA_CPP.format(action="install")}',
+        '  }',
+        '  if (-not (Find-Llama)) {',
+        '    if (Get-Command winget -ErrorAction SilentlyContinue) { Write-Host "ERROR: llama.cpp could not be installed, see the lines above." }',
+        f"    else {{ Write-Host '{WINGET_MISSING_HINT}' }}",
+        '    Write-Host "=== Process exited with code 127 ==="',
+        '    exit 127',
+        '  }',
+    ]
+    if install_only:
+        lines += ['} else {', f'  {WINGET_LLAMA_CPP.format(action="upgrade")}', '  $global:LASTEXITCODE = 0']
+    return lines + ['}']
+
+
+def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: str, module: str, spec: str, nvidia: bool) -> None:
+    """Install a missing Python engine before a launch, into its own folder so it cannot break anything else.
+
+    A server with a configured environment gets it there instead. Python 3.12 has wheels for every engine.
+    """
+    unsupported = (
+        f"ERROR: {label} needs an NVIDIA graphics card, and none was found here. "
+        "Choose llama.cpp as the engine and a GGUF version of the model instead."
+    )
+    runner_lines.extend([
+        f'_ody_engine="$HOME/.local/share/odysseus/engines/{folder}"',
+        '_ody_env="${VIRTUAL_ENV:-${CONDA_PREFIX:-}}"',
+        'if [ -z "$_ody_env" ] && [ -x "$_ody_engine/bin/python3" ] && [ -f "$_ody_engine/.ready" ]; then export PATH="$_ody_engine/bin:$PATH"; fi',
+        f'if ! command -v {folder} >/dev/null 2>&1 && ! python3 -c "import {module}" >/dev/null 2>&1; then',
+    ])
+    if nvidia:
+        runner_lines.extend([
+            '  if ! nvidia-smi -L 2>/dev/null | grep -q "GPU "; then',
+            f'    echo "{unsupported}"',
+            '    ODYSSEUS_PREFLIGHT_EXIT=127',
+            '  elif [ -n "$_ody_env" ]; then',
+        ])
+    else:
+        runner_lines.append('  if [ -n "$_ody_env" ]; then')
+    runner_lines.extend([
+        f'    echo "[odysseus] Installing {label} in $_ody_env. This happens once and can take several minutes."',
+        f'    python3 -m pip install "{spec}"',
+        '  else',
+        f'    echo "[odysseus] Installing {label} in $_ody_engine. This happens once and can take several minutes."',
+        '    _ody_uv="$HOME/.local/share/odysseus/engines/uv"',
+        '    { [ -x "$_ody_uv/bin/uv" ] || { python3 -m venv "$_ody_uv" && "$_ody_uv/bin/python" -m pip install -q uv; }; } \\',
+        '      && "$_ody_uv/bin/uv" venv --quiet --clear --seed --python 3.12 "$_ody_engine" \\',
+        f'      && "$_ody_uv/bin/uv" pip install --prerelease=allow --python "$_ody_engine/bin/python3" "{spec}" \\',
+        '      && touch "$_ody_engine/.ready" && export PATH="$_ody_engine/bin:$PATH" && hash -r \\',
+        f'      && if [ -x "$_ody_engine/bin/{folder}" ] && [ ! -e "$HOME/.local/bin/{folder}" ]; then mkdir -p "$HOME/.local/bin"; ln -sf "$_ody_engine/bin/{folder}" "$HOME/.local/bin/{folder}"; fi',
+        '  fi',
+        'fi',
+    ])
 
 
 def _append_vllm_linux_preflight_lines(runner_lines: list[str]) -> None:

@@ -379,10 +379,11 @@ def _this_computer_endpoints(tmp_path, monkeypatch, *, container="0123456789ab",
 def test_this_computer_waits_then_connects_with_the_name_the_script_reports(tmp_path, monkeypatch):
     calls = _this_computer_endpoints(tmp_path, monkeypatch)
     assert asyncio.run(calls["GET"](SimpleNamespace())) == {"status": "waiting"}
-    (tmp_path / "cookbook_this_computer").write_text("sam\n", encoding="utf-8")
-    assert asyncio.run(calls["GET"](SimpleNamespace())) == {
-        "status": "connected", "host": "sam@host.docker.internal",
-    }
+    for reported, platform in (("sam\n", ""), ("sam windows\r\n", "windows")):
+        (tmp_path / "cookbook_this_computer").write_text(reported, encoding="utf-8")
+        assert asyncio.run(calls["GET"](SimpleNamespace())) == {
+            "status": "connected", "host": "sam@host.docker.internal", "platform": platform,
+        }
 
 
 def test_this_computer_reports_a_blocked_connection(tmp_path, monkeypatch):

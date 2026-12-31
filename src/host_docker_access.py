@@ -55,6 +55,15 @@ def container_id(mountinfo_path: str = "/proc/self/mountinfo") -> str:
     return match.group(1)[:12] if match else ""
 
 
+def on_docker_desktop_for_windows(osrelease_path: str = "/proc/sys/kernel/osrelease") -> bool:
+    """Whether the container's kernel is the WSL one, which Docker Desktop uses on Windows."""
+    try:
+        with open(osrelease_path, "r", encoding="utf-8") as handle:
+            return "microsoft" in handle.read().lower()
+    except OSError:
+        return False
+
+
 def host_docker_access_enabled(
     socket_path: str = HOST_DOCKER_SOCKET_PATH,
     *,
