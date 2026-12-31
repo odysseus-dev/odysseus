@@ -237,6 +237,12 @@ else
     echo "▶ ChromaDB CLI not found in venv; skipping (tool index will be degraded)."
 fi
 
+# Private web search. The first run downloads it (about a minute, in the background);
+# until it is up, web search uses DuckDuckGo.
+SEARXNG_LOG="${TMPDIR:-/tmp}/odysseus-searxng.log"
+nohup "$VENV_PY" scripts/local_searxng.py venv/searxng >"$SEARXNG_LOG" 2>&1 &
+SEARXNG_PID=$!
+
 # 5. Launch. Bind to loopback by default; opt into LAN/Tailscale with
 #    ODYSSEUS_HOST=0.0.0.0.
 URL_HOST="$HOST"
@@ -279,7 +285,7 @@ fi
 # Setup is done — drop the setup-failure handler, and clean up the background
 # opener when the server exits or the user presses Ctrl+C.
 trap - ERR
-trap '[ -n "$POLLER_PID" ] && kill "$POLLER_PID" 2>/dev/null; [ -n "$APFEL_PID" ] && kill "$APFEL_PID" 2>/dev/null; [ -n "$CHROMA_PID" ] && kill "$CHROMA_PID" 2>/dev/null' EXIT INT TERM
+trap '[ -n "$POLLER_PID" ] && kill "$POLLER_PID" 2>/dev/null; [ -n "$APFEL_PID" ] && kill "$APFEL_PID" 2>/dev/null; [ -n "$CHROMA_PID" ] && kill "$CHROMA_PID" 2>/dev/null; kill "$SEARXNG_PID" 2>/dev/null' EXIT INT TERM
 
 echo
 echo "▶ Starting Odysseus — it will open in your browser at $URL"

@@ -22,11 +22,6 @@ faster-whisper
 # release age on 2026-12-21. Drop once faster-whisper supports PyAV 19.
 av==18.1.1
 
-# DuckDuckGo as a search provider option.
-# Install if you want DDG in the search-provider dropdown.
-# Alternatives: SearXNG, Brave, Tavily, Serper, Google PSE.
-ddgs
-
 # PDF form-filling feature (fillable AcroForm detection, field extraction,
 # value/annotation/signature stamping, page rendering for the form overlay).
 # NOTE: PyMuPDF is AGPL-3.0. Installing it brings AGPL obligations for a

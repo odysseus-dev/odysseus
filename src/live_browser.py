@@ -16,17 +16,17 @@ import logging
 import os
 import re
 import shutil
-import socket
 import subprocess
 import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import quote_plus
 
 import aiohttp
 
+from src import local_server
 from src.adult_sites import (
     ADULT_BLOCK_MESSAGE,
     CUSTOM_BLOCK_MESSAGE,
@@ -132,19 +132,7 @@ def _search_base() -> str:
         base = "http://127.0.0.1:8080"
     base = base.rstrip("/")
     # Only the Docker install brings its own search server.
-    return base if _answers(base) else "https://duckduckgo.com"
-
-
-def _answers(base: str) -> bool:
-    """False when `base` is on this computer and nothing listens there."""
-    parts = urlsplit(base)
-    if parts.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        return True
-    try:
-        socket.create_connection((parts.hostname, parts.port or 80), timeout=0.3).close()
-        return True
-    except OSError:
-        return False
+    return base if local_server.answers(base) else "https://duckduckgo.com"
 
 
 def _default_url() -> str:

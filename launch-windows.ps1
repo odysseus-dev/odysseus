@@ -226,6 +226,11 @@ if (@("localhost", "127.0.0.1") -contains $chromaHost -and (Test-Path $chromaExe
     for ($i = 0; $i -lt 30 -and -not (Test-LocalPort $chromaPort) -and -not $chroma.HasExited; $i++) { Start-Sleep -Seconds 1 }
 }
 
+# Private web search. The first run downloads it (about a minute, in the background);
+# until it is up, web search uses DuckDuckGo.
+$searxng = Start-Process -FilePath $venvPy -WindowStyle Hidden -PassThru -ArgumentList @(
+    "scripts\local_searxng.py", ('"{0}"' -f (Join-Path $PSScriptRoot "venv\searxng")))
+
 # 8. Start the server (use `python -m uvicorn` - bare `uvicorn` may not be on PATH)
 # -Port only reaches uvicorn as a flag. Everything that builds a URL for this
 # instance - internal_api_base(), companion pairing, the MCP OAuth callback -
@@ -251,4 +256,5 @@ try {
     if ($opener) { Remove-Job $opener -Force }
     # chroma.exe is a wrapper; /T also stops the server it started.
     if ($chroma -and -not $chroma.HasExited) { & taskkill /PID $chroma.Id /T /F | Out-Null }
+    if (-not $searxng.HasExited) { & taskkill /PID $searxng.Id /T /F | Out-Null }
 }
