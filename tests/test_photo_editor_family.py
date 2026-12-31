@@ -30,6 +30,13 @@ FAMILY = FAMILY_TOOLS["photo_editor"]
 CORE_NAMES = frozenset({"bash", "python", "web_search", "web_fetch", "write_file"})
 
 
+@pytest.fixture(autouse=True)
+def _strict_authority_safeguard_enabled(monkeypatch):
+    """Keep dev's strict per-request authority assertions under safeguard-on mode."""
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+
+
 def _schema_names():
     return {s["function"]["name"] for s in FUNCTION_TOOL_SCHEMAS}
 

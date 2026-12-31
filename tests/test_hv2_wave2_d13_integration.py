@@ -14,6 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize("profile", ["main", "main-wrapped-compact"])
 @pytest.mark.parametrize("case", ["I1", "I2", "I3", "I4", "P1"])
 def test_live_d13(tmp_path, profile, case):
+    import json
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"preview_full_access": False, "external_untrusted_context_gate": True}),
+        encoding="utf-8",
+    )
     env = {**os.environ, "ODYSSEUS_DATA_DIR": str(tmp_path),
            "DATABASE_URL": f"sqlite:///{tmp_path / 'app.db'}",
            "AUTH_ENABLED": "true", "LOCALHOST_BYPASS": "false",

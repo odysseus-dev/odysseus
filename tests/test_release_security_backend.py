@@ -56,6 +56,7 @@ from src.agent_runtime.authority import (
     OperationGrant,
     RequestAuthority,
     restore_task_authority,
+    task_needs_permission,
     seal_task_authority,
 )
 from src.agent_tools.web_tools import PdfExtractTool, WebFetchTool, YouTubeTool
@@ -267,8 +268,10 @@ def test_attachment_as_doc_scoping_and_ownerless_rejection(monkeypatch, tmp_path
         new_doc = db.query(core_db.Document).filter_by(id=new_doc_id).one()
         assert new_doc.owner == "alice"
         assert new_doc.is_active is True
-        assert db.query(core_db.Document).filter_by(id="d-alice").one().is_active is False
-        assert db.query(core_db.Document).filter_by(id="d-bob").one().is_active is True
+        # Inactive means deleted: the library would no longer list these.
+        for kept in ("d-alice", "d-bob", "d-orphan", "d-orphan-sess"):
+            assert db.query(core_db.Document).filter_by(id=kept).one().is_active is True
+        assert db.query(core_db.Document).filter_by(id="d-orphan").one().owner is None
     finally:
         db.close()
 
@@ -303,7 +306,10 @@ def test_attachment_pdf_sets_owner_when_sessionless(monkeypatch, tmp_path):
     monkeypatch.setattr(constants, "UPLOAD_DIR", str(tmp_path / "uploads"))
     monkeypatch.setattr(pdf_forms, "has_form_fields", lambda path: False)
 
-    def _create_plain(session_id, upload_id, title, body_text=None):
+    passed_owners = []
+
+    def _create_plain(session_id, upload_id, title, body_text=None, owner=None):
+        passed_owners.append(owner)
         db = TestSession()
         try:
             doc = core_db.Document(
@@ -341,6 +347,7 @@ def test_attachment_pdf_sets_owner_when_sessionless(monkeypatch, tmp_path):
     resp = client.post("/api/email/attachment-as-doc/1/0")
     assert resp.status_code == 200
     assert resp.json()["doc_id"] == "pdf-ownerless"
+    assert passed_owners == ["alice"]
 
     db = TestSession()
     try:
@@ -1024,7 +1031,7 @@ def test_checkin_reads_integrations_and_mcp_for_admin_only(monkeypatch, owner, e
 
 
 @pytest.mark.asyncio
-async def test_resume_task_reseals_owner_created_without_widening(task_db, auth_state):
+async def test_resume_task_does_not_approve_a_task_of_an_earlier_account(task_db, auth_state):
     narrow = RequestAuthority(
         request_id="req-narrow",
         owner="alice",
@@ -1059,9 +1066,13 @@ async def test_resume_task_reseals_owner_created_without_widening(task_db, auth_
     db = task_db()
     try:
         updated = db.get(ScheduledTask, "alice-paused")
-        restored = restore_task_authority(
+        assert updated.request_authority_json == snapshot
+        assert task_needs_permission(
             updated.request_authority_json, updated.prompt, updated.task_type, updated.action, owner="alice"
-        )
+        ) is True
+        # Resetting a built-in task does renew it, and must not widen its limits.
+        renewed = task_routes._reseal_task_authority_for_resume(_req("alice"), updated, "alice")
+        restored = restore_task_authority(renewed, prompt, "llm", None, owner="alice")
         assert restored.owner_is_current() is True and restored.owner_created == 250.0
         assert restored.grants == (OperationGrant("manage_notes", actions=frozenset({"list"})),)
         assert restored.denied == frozenset({"bash", "python"})
@@ -1071,7 +1082,7 @@ async def test_resume_task_reseals_owner_created_without_widening(task_db, auth_
 
 
 @pytest.mark.asyncio
-async def test_resume_task_seals_missing_authority_and_blocks_internal_refresh(task_db, auth_state):
+async def test_resume_task_leaves_missing_authority_for_its_owner_to_allow(task_db, auth_state):
     _seed_task(task_db, "alice-legacy", "alice", task_type="llm", prompt="Summarize my notes", status="paused", authority_json=None)
     resume_task = _task_endpoint("POST", "/api/tasks/{task_id}/resume")
 
@@ -1090,9 +1101,9 @@ async def test_resume_task_seals_missing_authority_and_blocks_internal_refresh(t
     db = task_db()
     try:
         task = db.get(ScheduledTask, "alice-legacy")
-        restored = restore_task_authority(
-            task.request_authority_json, task.prompt, task.task_type, task.action, owner="alice"
-        )
-        assert restored.owner_is_current() is True and restored.owner_created == 100.0
+        assert task.request_authority_json is None
+        assert task_needs_permission(None, task.prompt, task.task_type, task.action, owner="alice") is True
+        internal = _req("alice", headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN})
+        assert task_routes._reseal_task_authority_for_resume(internal, task, "alice") is None
     finally:
         db.close()

@@ -464,7 +464,7 @@ function _renderAssistantBody(text, metadata) {
   return _linkifyEmailReferencesInHtml(markdownModule.processWithThinking(text));
 }
 
-function _toolHasEmailResults(tool, command, data = null) {
+export function _toolHasEmailResults(tool, command, data = null) {
   const lower = String(tool || '').toLowerCase();
   if (!lower.includes('search_emails') && !lower.includes('list_emails')) return false;
   let args = null;

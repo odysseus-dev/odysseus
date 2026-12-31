@@ -15,6 +15,7 @@ from tests.test_foreground_model_routing import _RouteRequest, _chat_stream_endp
 
 @pytest.fixture(autouse=True)
 def admitted_admin_owner(monkeypatch):
+    monkeypatch.setattr("src.tool_security._full_access_setting_enabled", lambda: False)
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
     monkeypatch.setattr("src.agent_runtime.authority.owner_is_admin_or_single_user", lambda owner: True)
 
