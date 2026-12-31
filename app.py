@@ -120,7 +120,11 @@ import bcrypt as _bcrypt
 from src.app_helpers import abs_join, serve_html_with_nonce
 from src.static_assets import CachedStaticFiles
 from src.api_token_capabilities import authorize_api_token_request, check_selected_token_route
-from src.generated_images import GENERATED_IMAGE_HEADERS, resolve_generated_image_path
+from src.generated_images import (
+    GENERATED_IMAGE_HEADERS,
+    build_generated_image_thumbnail,
+    resolve_generated_image_path,
+)
 from src.owner_identity import auth_disabled
 from starlette.responses import RedirectResponse
 
@@ -692,8 +696,17 @@ app.mount("/static", _static_files, name="static")
 
 # ========= GENERATED IMAGES =========
 @app.get("/api/generated-image/{filename}")
-async def serve_generated_image(filename: str, request: Request):
-    """Serve generated images from the data directory."""
+async def serve_generated_image(
+    filename: str,
+    request: Request,
+    thumb: bool = False,
+    w: int = 600,
+):
+    """Serve generated images from the data directory.
+
+    ``?thumb=1&w=600`` returns a cached WebP preview for gallery tiles. The
+    original bytes are still served for the full-size viewer and downloads.
+    """
     # 1. Validate filename syntax upfront, rejecting malformed requests (400)
     # without probing the filesystem or database.
     from src.generated_images import GENERATED_IMAGE_RE
@@ -773,6 +786,16 @@ async def serve_generated_image(filename: str, request: Request):
         "mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm",
         "mkv": "video/x-matroska", "m4v": "video/mp4",
     }.get(ext, "application/octet-stream")
+    if thumb and mime.startswith("image/"):
+        try:
+            thumb_path = build_generated_image_thumbnail(img_path, width=w)
+            return FileResponse(
+                str(thumb_path),
+                media_type="image/webp",
+                headers=GENERATED_IMAGE_HEADERS,
+            )
+        except Exception as exc:
+            logger.warning("Thumbnail generation failed for %r: %s", filename, exc)
     return FileResponse(
         str(img_path),
         media_type=mime,

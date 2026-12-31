@@ -92,7 +92,7 @@ function _safeHref(url) {
 
 export function safeToolScreenshotSrc(raw) {
   const src = String(raw || '').trim();
-  if (/^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src)) {
+  if (/^data:(?:image\/(?:png|jpe?g|gif|webp)|video\/(?:mp4|webm|quicktime));base64,[a-z0-9+/=\s]+$/i.test(src)) {
     return src;
   }
   return '';
@@ -101,7 +101,7 @@ export function safeToolScreenshotSrc(raw) {
 export function safeDisplayImageSrc(raw) {
   const src = String(raw || '').trim();
   if (!src) return '';
-  if (/^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src)) {
+  if (/^data:(?:image\/(?:png|jpe?g|gif|webp)|video\/(?:mp4|webm|quicktime));base64,[a-z0-9+/=\s]+$/i.test(src)) {
     return src;
   }
   try {
@@ -111,6 +111,17 @@ export function safeDisplayImageSrc(raw) {
     }
   } catch (_) {}
   return '';
+}
+
+export function isVideoMediaSrc(raw) {
+  const src = String(raw || '').trim();
+  if (/^data:video\//i.test(src)) return true;
+  try {
+    const parsed = new URL(src, window.location.origin);
+    return /\.(?:mp4|m4v|webm|mov)$/i.test(parsed.pathname);
+  } catch (_) {
+    return /\.(?:mp4|m4v|webm|mov)(?:[?#]|$)/i.test(src);
+  }
 }
 
 function _isPrivateBrowserTool(tool) {
@@ -2075,13 +2086,25 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     return wrap;
   }
 
-  const img = document.createElement('img');
-  img.className = 'generated-image';
-  img.alt = prompt || 'Generated image';
-  img.title = prompt || 'Generated image';
-  img.src = safeImageUrl;
-  img.addEventListener('click', () => { window.open(safeImageUrl, '_blank', 'noopener,noreferrer'); });
-  body.appendChild(img);
+  const isVideo = isVideoMediaSrc(safeImageUrl);
+  if (isVideo) {
+    const media = document.createElement('video');
+    media.className = 'generated-image';
+    media.controls = true;
+    media.playsInline = true;
+    media.preload = 'metadata';
+    media.title = prompt || 'Generated video';
+    media.src = safeImageUrl;
+    body.appendChild(media);
+  } else {
+    const img = document.createElement('img');
+    img.className = 'generated-image';
+    img.alt = prompt || 'Generated image';
+    img.title = prompt || 'Generated image';
+    img.src = safeImageUrl;
+    img.addEventListener('click', () => { window.open(safeImageUrl, '_blank', 'noopener,noreferrer'); });
+    body.appendChild(img);
+  }
 
   if (prompt) {
     const caption = document.createElement('div');
@@ -2123,7 +2146,7 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
       const blob = await resp.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = (prompt || 'image').slice(0, 40).replace(/[^a-zA-Z0-9 ]/g, '') + '.png';
+      a.download = (prompt || (isVideo ? 'video' : 'image')).slice(0, 40).replace(/[^a-zA-Z0-9 ]/g, '') + (isVideo ? '.mp4' : '.png');
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -2203,6 +2226,10 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     }
   });
   actions.appendChild(editBtn);
+  if (isVideo) {
+    reuseBtn.style.display = 'none';
+    editBtn.style.display = 'none';
+  }
 
   if (imageId) {
     const galleryBtn = document.createElement('button');
