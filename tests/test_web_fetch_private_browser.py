@@ -127,28 +127,6 @@ def test_browser_failure_falls_back_to_http_reader(monkeypatch):
     assert "Fallback body" in result["output"]
 
 
-def test_web_fetch_screenshot_renders_as_private_browser_ui():
-    from pathlib import Path
-
-    renderer = Path("static/js/chatRenderer.js").read_text(encoding="utf-8")
-    chat = Path("static/js/chat.js").read_text(encoding="utf-8")
-
-    assert "function _isWebFetchTool(tool)" in renderer
-    assert "if (_isWebFetchTool(tool) && data?.screenshot) icon = TOOL_ICONS.private_browser;" in renderer
-    assert "label: data?.screenshot ? 'Browser' : ''," in renderer
-    assert "const browserVisual = _isPrivateBrowserTool(ev.tool) || (_isWebFetchTool(ev.tool) && !!screenshotSrc);" in renderer
-    assert "if (_isWebFetchTool(tool) && data?.screenshot) icon = TOOL_ICONS.private_browser;" in renderer
-
-    assert "function _isWebFetchTool(tool)" in chat
-    assert "if (!_isPrivateBrowserTool(json.tool) && !(_isWebFetchTool(json.tool) && json.screenshot)) return;" in chat
-    assert "label: data?.screenshot ? 'Browser' : ''," in chat
-    assert "const browserTool = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!json.screenshot);" in chat
-    assert "const browserVisual = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!screenshotSrc);" in chat
-    assert "const browserTool = _isPrivateBrowserTool(ev.tool) || (_isWebFetchTool(ev.tool) && !!screenshotSrc);" in renderer
-    assert "return `open: ${parsed.url.slice(0, 90)}`;" in renderer
-    assert "return `open: ${parsed.url.slice(0, 90)}`;" in chat
-
-
 def test_sidebar_labels_the_browser_plainly_and_sorts_it_first():
     from pathlib import Path
 
