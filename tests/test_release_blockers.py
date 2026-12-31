@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,13 +56,13 @@ def test_model_policy_fails_closed_on_lookup_errors(monkeypatch):
     assert model_policy.allowed_models_for_owner("alice", auth_manager=_BrokenMgr()) == frozenset()
 
 
-def test_live_browser_imports_without_aiohttp(monkeypatch):
-    import importlib
-    monkeypatch.setitem(sys.modules, "aiohttp", None)
-    import src.live_browser as lb
-    importlib.reload(lb)
-    with pytest.raises(RuntimeError, match="aiohttp"):
-        lb._require_aiohttp()
+def test_live_browser_imports_without_aiohttp():
+    # A separate process: reloading the module here would leave other tests
+    # with an outdated LiveBrowserError.
+    code = ("import sys; sys.modules['aiohttp'] = None\nimport src.live_browser as lb\n"
+            "try: lb._require_aiohttp()\nexcept RuntimeError as error: print(error)")
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert "aiohttp" in done.stdout, done.stderr[-1500:]
 
 
 def test_dockerfile_precreates_agent_browser_dir():
