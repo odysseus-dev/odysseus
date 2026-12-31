@@ -1,8 +1,9 @@
-"""Exercise sealed file tools with the host's optional filesystem features disabled."""
+"""Exercise sealed file tools on native filesystems and with optional features disabled."""
 import errno
 import json
 import os
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -13,8 +14,8 @@ from tests.runtime_evidence_helpers import server_authorized_executor
 
 
 @pytest.fixture(autouse=True)
-def admin(monkeypatch):
-    monkeypatch.setattr("src.tool_execution._owner_is_admin", lambda owner: True)
+def single_user(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
 
 
 async def run_tool(workspace, tool, **args):
@@ -23,6 +24,44 @@ async def run_tool(workspace, tool, **args):
         security_context=ToolRunSecurityContext(),
     )
     return result
+
+
+@pytest.mark.asyncio
+async def test_native_file_tools(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    note = workspace / "note.txt"
+    nested = workspace / "new" / "note.txt"
+
+    for path, content in ((note, "first\n"), (nested, "nested\n"), (note, "second\n")):
+        result = await run_tool(workspace, "write_file", path=str(path), content=content)
+        assert result["exit_code"] == 0, result
+        assert path.read_text() == content
+
+    result = await run_tool(workspace, "edit_file", path=str(note), old_string="second", new_string="edited")
+    assert result["exit_code"] == 0, result
+    assert note.read_text() == "edited\n"
+    result = await run_tool(workspace, "apply_patch", patch_text=(
+        "*** Begin Patch\n*** Update File: note.txt\n@@\n-edited\n+patched\n*** End Patch"))
+    assert result["exit_code"] == 0, result
+    assert note.read_text() == "patched\n"
+    assert nested.read_text() == "nested\n"
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "note.txt"
+    sentinel.write_bytes(b"untouched")
+    alias = workspace / "alias"
+    if os.name == "nt":
+        # A real directory junction needs no Windows symlink privilege.
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "alias", "..\\outside"],
+                       cwd=workspace, check=True)
+    else:
+        alias.symlink_to(outside, target_is_directory=True)
+    assert (alias / sentinel.name).samefile(sentinel)
+    result = await run_tool(workspace, "write_file", path=str(alias / sentinel.name), content="changed")
+    assert result["exit_code"] == 1, result
+    assert sentinel.read_bytes() == b"untouched"
 
 
 def refuse_tmpfile(monkeypatch, code):
@@ -52,7 +91,7 @@ def filesystem(request, monkeypatch):
     elif request.param == "missing":
         monkeypatch.delattr(os, "O_TMPFILE", raising=False)
     else:
-        refuse_tmpfile(monkeypatch, errno.EOPNOTSUPP)
+        refuse_tmpfile(monkeypatch, getattr(errno, "EOPNOTSUPP", None))
 
 
 @pytest.mark.asyncio
