@@ -1,3 +1,4 @@
+import json
 import asyncio
 from pathlib import Path
 
@@ -19,8 +20,8 @@ def test_live_browser_installs_and_removes_ad_routes():
     browser = LiveBrowser()
     calls = []
 
-    async def fake_run(*args, **kwargs):
-        calls.append(args)
+    async def fake_run(*args, stdin=None, **kwargs):
+        calls.extend(tuple(c) for c in json.loads(stdin)) if stdin else calls.append(args)
         return {}
 
     browser._run = fake_run

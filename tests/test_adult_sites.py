@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -41,8 +42,8 @@ async def test_apply_adult_block_installs_and_removes_network_routes(monkeypatch
     browser._ad_block_enabled = False
     calls = []
 
-    async def fake_run(*args, timeout=0):
-        calls.append(args)
+    async def fake_run(*args, stdin=None, **kwargs):
+        calls.extend(tuple(c) for c in json.loads(stdin)) if stdin else calls.append(args)
         return {}
 
     monkeypatch.setattr(browser, "_run", fake_run)
@@ -113,7 +114,7 @@ def test_block_routes_are_installed_before_any_navigation():
     source = Path("src/live_browser.py").read_text(encoding="utf-8")
     start = source.index("async def _open_task")
     open_task = source[start:source.index("    def set_home_url", start)]
-    assert open_task.index("_sync_adult_block_locked") < open_task.index('self._run("open"')
+    assert open_task.index("_sync_adult_block_locked") < open_task.index('self._run("open", target')
 
     start = source.index("    async def navigate")
     navigate = source[start:source.index("    async def press", start)]

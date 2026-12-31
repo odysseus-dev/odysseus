@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -68,8 +69,8 @@ async def test_live_browser_custom_blocklist_syncs_routes(monkeypatch):
     browser._port = 4321
     calls = []
 
-    async def fake_run(*args, timeout=0):
-        calls.append(args)
+    async def fake_run(*args, stdin=None, **kwargs):
+        calls.extend(tuple(c) for c in json.loads(stdin)) if stdin else calls.append(args)
         return {}
 
     async def fake_fetch(url, force=False):

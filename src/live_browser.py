@@ -298,7 +298,7 @@ class LiveBrowser:
     def is_running(self) -> bool:
         return bool(self._port)
 
-    async def _run(self, *args: str, timeout: int = _TIMEOUT) -> dict[str, Any]:
+    async def _run(self, *args: str, timeout: int = _TIMEOUT, stdin: str | None = None) -> dict[str, Any]:
         binary = _binary()
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         try:
@@ -310,9 +310,17 @@ class LiveBrowser:
         # agent-browser keeps a daemon alive; it inherits the CLI's stdio, so
         # reading pipes until EOF would block even after the CLI exits. Capture
         # to temporary files and wait only for the CLI process itself.
-        with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        with (
+            tempfile.TemporaryFile() as out_file,
+            tempfile.TemporaryFile() as err_file,
+            tempfile.TemporaryFile() as in_file,
+        ):
+            if stdin is not None:
+                in_file.write(stdin.encode("utf-8"))
+                in_file.seek(0)
             proc = await asyncio.create_subprocess_exec(
                 *argv,
+                stdin=in_file if stdin is not None else None,
                 stdout=out_file,
                 stderr=err_file,
                 env=env,
@@ -327,7 +335,8 @@ class LiveBrowser:
                     await proc.wait()
                 raise
             except asyncio.TimeoutError as exc:
-                proc.kill()
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
                 await proc.wait()
                 raise LiveBrowserError("The browser did not respond in time") from exc
             out_file.seek(0)
@@ -531,6 +540,9 @@ class LiveBrowser:
             # Install abort routes before the first navigation so a start page
             # or redirect chain cannot paint before the network guard exists.
             try:
+                # The first command also starts Chrome, which can take longer
+                # than the short limit of a route command.
+                await self._run("open", "about:blank", timeout=_OPEN_TIMEOUT)
                 async with self._lock:
                     self._adult_block_installed = frozenset()
                     await self._sync_adult_block_locked()
@@ -668,6 +680,17 @@ class LiveBrowser:
             except LiveBrowserError as exc:
                 logger.warning(f"Live browser could not blank a blocked tab: {exc}")
 
+    async def _run_batch(self, commands: list[list[str]]) -> bool:
+        """Run commands in one program start; many starts take seconds on Windows."""
+        if len(commands) < 2:
+            return False
+        try:
+            await self._run("batch", "--bail", stdin=json.dumps(commands), timeout=30)
+        except LiveBrowserError as exc:
+            logger.debug(f"Live browser batch failed, running commands one by one: {exc}")
+            return False
+        return True
+
     async def _sync_adult_block_locked(self) -> None:
         """Install/remove abort routes for built-in and custom block domains."""
         desired = frozenset(route_patterns(
@@ -679,6 +702,9 @@ class LiveBrowser:
         if desired == self._adult_block_installed:
             return
         installed = set(self._adult_block_installed)
+        removed = sorted(installed - desired)
+        if await self._run_batch([["network", "unroute", pattern] for pattern in removed]):
+            installed.difference_update(removed)
         for pattern in installed - desired:
             try:
                 await self._run("network", "unroute", pattern, timeout=10)
@@ -686,6 +712,9 @@ class LiveBrowser:
                 logger.debug(f"Live browser unroute failed: {exc}")
             else:
                 installed.discard(pattern)
+        missing = sorted(desired - installed)
+        if await self._run_batch([["network", "route", pattern, "--abort"] for pattern in missing]):
+            installed.update(missing)
         for pattern in desired - installed:
             try:
                 await self._run("network", "route", pattern, "--abort", timeout=10)
