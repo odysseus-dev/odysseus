@@ -535,31 +535,41 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
 
 
 @pytest.mark.asyncio
-async def test_background_followup_drops_full_access_grants(monkeypatch, tmp_path):
+@pytest.mark.parametrize("selected", [False, True])
+async def test_background_followup_drops_full_access_grants(monkeypatch, tmp_path, selected):
     from routes import chat_routes
     from src import bg_jobs, containment, process_ownership
     from src.agent_runtime import effect_log, process_resources as resources
     from src.agent_runtime.authority import restore_background_authority, save_background_authority
     from src.agent_runtime.resources import BackgroundJobResource, NativeBackendResource, ProcessResource
     from src.process_lifecycle import ProcessIdentity
-    from tests.hv2_g07_route_harness import run_route
+    from tests.hv2_g07_route_harness import make_workspace, run_route
 
-    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
+    # Choosing the very same directory explicitly must preserve its read tools.
+    workspace = make_workspace(tmp_path)
+    monkeypatch.setenv("ODYSSEUS_WORKSPACE_DEFAULT", workspace)
+    monkeypatch.setattr("src.settings.load_settings", lambda: DEFAULT_SETTINGS.copy())
     monkeypatch.setattr(chat_routes, "is_delegated_credential", lambda req: False)
     monkeypatch.setattr(chat_routes, "unattended_native_runtime", lambda ctx: False)
     interactive = await run_route(
         monkeypatch,
         case_id="interactive-france",
         message="what is the capital of France?",
+        workspace=workspace if selected else "",
         admin=True,
         plan_mode=False,
     )
     authority = interactive.loop_kwargs["request_authority"]
+    assert authority.workspace == workspace
     assert authority.permits(ExactOperation.normalize("bash", '{"command":"id"}'))
     assert authority.permits(ExactOperation.normalize("manage_settings", '{"action":"set","key":"x","value":1}'))
 
     # Direct continuation immediately drops the full-access expansion.
     continued = authority.continuation(owner=authority.owner, session_id=authority.session_id)
+    reads = {"extract_text", "get_workspace", "glob", "grep", "ls", "transcribe_media"}
+    assert continued.workspace == (workspace if selected else "")
+    assert (reads & {g.tool for g in continued.grants}) == (reads if selected else set())
+    assert (workspace in {root.path for root in continued.resource_roots}) is selected
     for tool in ("bash", "python", "manage_tokens", "manage_settings", "app_api"):
         assert not continued.permits(ExactOperation.normalize(tool, "{}")), tool
 
@@ -603,6 +613,9 @@ async def test_background_followup_drops_full_access_grants(monkeypatch, tmp_pat
     save_background_authority("job-b", authority, resource=job)
     restored = restore_background_authority("job-b", owner=authority.owner, session_id=authority.session_id)
     assert restored.grants
+    assert restored.workspace == continued.workspace
+    assert restored.grants == continued.grants
+    assert restored.resource_roots == continued.resource_roots
     for tool in ("bash", "python", "manage_tokens", "manage_settings", "app_api"):
         assert not restored.permits(ExactOperation.normalize(tool, "{}")), tool
 
