@@ -381,7 +381,7 @@ test('shell height follows the keyboard opening and closing', async ({ page }, t
   await expect.poll(async () => {
     const composer = await page.locator('.chat-input-bar').boundingBox();
     return composer.y + composer.height;
-  }, 'composer stays above the keyboard').toBeLessThanOrEqual(full - 300);
+  }, { message: 'composer stays above the keyboard', timeout: 3_000 }).toBeLessThanOrEqual(full - 300);
 
   await setKeyboard(page, 0);
   await expect(page.locator('html')).not.toHaveClass(/keyboard-open/);
