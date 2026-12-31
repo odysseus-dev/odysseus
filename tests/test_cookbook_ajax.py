@@ -991,3 +991,9 @@ def test_a_launch_that_installs_vllm_uses_the_newest_versions_mtp():
     script = function + "console.log(ajaxVllmMtp('', true), ajaxVllmMtp(''), ajaxVllmMtp('0.35.1', false), ajaxVllmMtp('0.36.0'))"
     result = subprocess.run(["node", "--eval", script], capture_output=True, text=True, timeout=40)
     assert result.stdout.split() == ["2", "0", "0", "2"], result.stderr
+
+
+def test_stop_all_includes_models_that_finished_loading():
+    source = (ROOT / "static/js/cookbookRunning.js").read_text(encoding="utf-8")
+    handler = source[source.index("querySelectorAll('[data-stop-server]')"):][:900]
+    assert "'running', 'ready'" in handler
