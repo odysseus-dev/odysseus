@@ -2252,6 +2252,7 @@ function _renderFoundModels(container, found) {
 }
 
 export function _renderRunningTab() {
+  if (_isRunningTabVisible() && _hasLiveTasks() && Date.now() - _bgPollLastAt > 5000) _pollBackgroundStatus();
   // Auto-clear the sidebar notif (the bright-icon highlight) when no tasks
   // are actively running or errored. _showCookbookNotif fires on each task
   // event but the matching clear only ran on modal-open, so the highlight
@@ -3966,6 +3967,7 @@ async function _reconnectTask(el, task) {
 
 let _bgMonitorInterval = null;
 let _bgPollInFlight = false;
+let _bgPollLastAt = 0;
 const BG_LEADER_KEY = 'odysseus-cookbook-bg-leader';
 const BG_LEADER_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const BG_LEADER_TTL_MS = 15000;
@@ -4027,9 +4029,11 @@ function _claimBackgroundLeader() {
 }
 
 function _canBackgroundPoll() {
-  if (_foregroundChatBusy()) return false;
   if (document.visibilityState !== 'visible') return false;
-  return _claimBackgroundLeader();
+  // Someone looking at the Running tab needs the live status, also mid-chat.
+  const leader = _claimBackgroundLeader();
+  if (_isRunningTabVisible()) return true;
+  return leader && !_foregroundChatBusy();
 }
 
 // Remote status and endpoint probes can hang while a host is waking up or
@@ -4358,6 +4362,7 @@ async function _probeEndpointUntilOnline(epId, host, port) {
 async function _pollBackgroundStatus() {
   if (!_canBackgroundPoll() || _bgPollInFlight) return;
   _bgPollInFlight = true;
+  _bgPollLastAt = Date.now();
   try {
     // Pull any tasks the server knows about that aren't in localStorage
     // yet (e.g. agent-spawned downloads/serves). Without this merge,
@@ -4606,7 +4611,9 @@ async function _pollBackgroundStatus() {
       _showCookbookNotif(false);
     } else if (activeTasks.length > 0) {
       _showCookbookNotif(false);
-    } else {
+    } else if (!_hasLiveTasks()) {
+      // A launch reaches the server a moment after its card appears, so an empty
+      // answer alone does not mean there is nothing left to watch.
       _clearCookbookNotif();
       _stopBackgroundMonitor();
     }
