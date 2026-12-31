@@ -348,6 +348,13 @@ export const ERROR_PATTERNS = [
     ],
   },
   {
+    pattern: /\bKilled\b[^\n]*(?:llama-server|vllm|mlx|python)|exited with code 137\b/,
+    message: 'This computer ran out of memory and stopped the model. Close other programs or lower the context, then launch again.',
+    fixes: [
+      { label: 'Edit serve', action: (panel) => _openServeEditFromDiagnosis(panel) },
+    ],
+  },
+  {
     pattern: /CUDA out of memory|torch\.cuda\.OutOfMemoryError|CUDA error: out of memory/i,
     message: 'GPU ran out of memory. Try more GPUs (higher TP) or lower context.',
     fixes: [

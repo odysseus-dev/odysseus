@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import platform
@@ -205,6 +206,12 @@ def classify_amd_gfx(gfx):
     if digits[:1] == "9":
         return gfx, "gcn"
     return gfx, "unknown"
+
+
+def _amd_gpu_shared_with_container():
+    """Whether programs in this container can open the AMD GPU that /sys lists."""
+    paths = ["/dev/kfd", *glob.glob("/dev/dri/renderD*")]
+    return any(os.access(path, os.R_OK | os.W_OK) for path in paths)
 
 
 def _detect_amd():
@@ -753,6 +760,23 @@ def _hardware_visibility_warning(result):
     if result.get("gpu_error"):
         return None
 
+    if result.get("gpu_not_shared"):
+        return {
+            "code": "container_gpu_not_shared",
+            "severity": "warning",
+            "title": "This computer's GPU is not shared with Docker",
+            "message": (
+                "Models launched here run on the processor and in normal memory, which is slow. "
+                "To use the GPU, click Add this computer at the top of Cookbook, or start Odysseus "
+                "with docker/gpu.amd.yml."
+            ),
+            "actions": [
+                "manual_hardware",
+                "rescan",
+                "copy_diagnostics",
+            ],
+        }
+
     if not result.get("has_gpu"):
         return {
             "code": "container_no_gpu_visible",
@@ -890,6 +914,12 @@ def _detect_system(host, ssh_port, platform, fresh):
 
     gpu_info = _detect_apple_silicon() or _detect_nvidia() or _detect_amd()
 
+    # /sys shows the computer's GPU even when Docker does not pass it on.
+    gpu_not_shared = None
+    if gpu_info and gpu_info.get("backend") in ("rocm", "vulkan") and _is_containerized() and not _amd_gpu_shared_with_container():
+        gpu_not_shared = gpu_info["gpu_name"]
+        gpu_info = None
+
     if gpu_info:
         result = {
             "total_ram_gb": total_ram,
@@ -931,6 +961,8 @@ def _detect_system(host, ssh_port, platform, fresh):
             # of the misleading "No GPU".
             "gpu_error": _last_gpu_error,
         }
+        if gpu_not_shared:
+            result["gpu_not_shared"] = gpu_not_shared
 
     result = _attach_probe_context(result, host=host)
     _remote_host = None

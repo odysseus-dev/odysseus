@@ -27,6 +27,8 @@ const context = vm.createContext({
     getItem: key => store.get(key) || null,
     setItem: (key, value) => store.set(key, value),
     removeItem: key => store.delete(key),
+    key: index => [...store.keys()][index] ?? null,
+    get length() { return store.size; },
   },
   // Advance short UI/reconnect delays; request deadlines never fire here.
   setTimeout(callback, milliseconds) {
@@ -45,7 +47,8 @@ const context = vm.createContext({
     if (url === '/api/cookbook/tasks/status') {
       return jsonResponse({ tasks: input.live || [] });
     }
-    return jsonResponse({ tasks: [] });
+    calls.push(`${init.method || 'GET'} ${url}`);
+    return jsonResponse(input.state || { tasks: [] });
   },
 });
 
@@ -54,6 +57,9 @@ const source = fs.readFileSync('static/js/cookbookRunning.js', 'utf8')
   + '\nexport { _pollBackgroundStatus, _reconnectTask };\n';
 const module = new vm.SourceTextModule(source, { context });
 await module.link(async specifier => {
+  if (specifier.includes('cookbookInstall')) {
+    return new vm.SourceTextModule(fs.readFileSync('static/js/cookbookInstall.js', 'utf8'), { context });
+  }
   const ports = specifier.includes('ui.js')
     ? { default: { showToast() {}, showError() {} } }
     : specifier.includes('diagnosis')
@@ -94,6 +100,9 @@ module.namespace.initRunning({
 // Let the empty-state bootstrap finish before seeding the case's real tasks.
 await new Promise(resolve => setImmediate(resolve));
 store.set('cookbook-tasks', JSON.stringify(input.tasks || []));
+if (input.installId === '') store.delete('cookbook-install-id');
+else if (input.installId) store.set('cookbook-install-id', input.installId);
+calls.length = 0;
 if (input.kind === 'reconnect') {
   reconnect = true;
   const wrap = { classList: { contains: () => false } };

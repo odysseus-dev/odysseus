@@ -60,3 +60,30 @@ def test_real_identity_still_reconnects_after_launch():
     result = run_case({'kind':'reconnect','task':task('cookbook-owned')})
     assert len(result['calls']) == 1
     assert 'capture-pane -t cookbook-owned ' in result['calls'][0]
+
+
+READY_LOG = 'INFO:     Application startup complete.'
+
+
+def serve(**fields):
+    return {**task('serve-owned'), 'type': 'serve', 'output': READY_LOG, '_serveReady': True, 'payload': {'_cmd': 'vllm serve m --port 8001'}, **fields}
+
+
+def test_stopped_model_is_not_ready_because_its_old_log_says_so():
+    result = run_case({'tasks': [serve()], 'live': [{'session_id': 'serve-owned', 'type': 'serve', 'status': 'stopped', 'output_tail': READY_LOG}]})
+    assert result['tasks'][0]['status'] == 'stopped'
+    assert result['tasks'][0]['_serveReady'] is False
+    assert not any(call.startswith('POST /api/model-endpoints') for call in result['calls'])
+
+
+@pytest.mark.parametrize('remembered', ['', 'removed-install'])
+def test_models_of_a_replaced_install_are_forgotten(remembered):
+    state = {'installId': 'this-install', 'env': {'servers': [{'host': ''}]}, 'tasks': []}
+    result = run_case({'tasks': [serve()], 'installId': remembered, 'state': state})
+    assert result['tasks'] == []
+
+
+def test_models_of_this_install_are_kept():
+    state = {'installId': 'this-install', 'env': {'servers': [{'host': ''}]}, 'tasks': []}
+    result = run_case({'tasks': [serve()], 'installId': 'this-install', 'state': state})
+    assert [item['sessionId'] for item in result['tasks']] == ['serve-owned']

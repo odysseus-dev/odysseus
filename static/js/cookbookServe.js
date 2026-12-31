@@ -600,11 +600,16 @@ function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0
   }
 
   if (isCpuMode) {
-    return {
-      ctx: Math.min(modelMax, 131072),
-      modelGb,
-      reason: 'CPU mode uses system RAM; capped to trained limit',
-    };
+    const freeRamGb = Number(sys.available_ram_gb) || 0;
+    const wanted = Math.min(modelMax, 131072);
+    if (!freeRamGb) return { ctx: wanted, modelGb, reason: 'CPU mode uses system RAM; capped to trained limit' };
+    const kvType = String(fields.cache_type || '').toLowerCase();
+    const factor = kvType === 'q4_0' ? 0.55 : (kvType === 'f16' ? 1.9 : 1);
+    const perToken = isAjax ? 0.000045 * factor : Math.max(0.00008, (modelGb / 7.5) * 0.0007 * factor);
+    // Leave some memory for the system and other programs.
+    const room = freeRamGb - Math.max(1.5, freeRamGb * 0.1) - modelGb;
+    const ctx = Math.min(wanted, Math.max(8192, Math.floor(room / perToken / 1024) * 1024));
+    return { ctx, modelGb, reason: `CPU mode uses system RAM; ${freeRamGb.toFixed(1)}G free` };
   }
 
   const gpuIds = String(fields.gpus || '').split(',').map(s => parseInt(s.trim(), 10)).filter(Number.isFinite);

@@ -2102,7 +2102,16 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     if dl_matches:
         pct = int(dl_matches[-1])
         return {"phase": f"downloading {pct}%", "status": "running", "pct": pct}
+    setup = [m for m in re.finditer(r"\[odysseus\] (?:Installing (\S+)|Found prebuilt llama-server)", snapshot)]
+    if setup and not re.search(_MODEL_LOADING_RE, snapshot[setup[-1].end():]):
+        return {"phase": f"installing {setup[-1].group(1) or 'llama.cpp'}", "status": "running"}
+    if re.search(_MODEL_LOADING_RE, snapshot):
+        return {"phase": "loading model", "status": "running"}
     return {}
+
+
+# First lines llama-server writes while it reads the model.
+_MODEL_LOADING_RE = r"load_model:|llama_model_loader|llama_adapter_lora|build_info:"
 
 
 def _ssh(host, cmd, port=None):
@@ -2259,6 +2268,11 @@ def _diagnose_serve_output(text: str) -> dict | None:
         return None
     tail = text[-6000:]
     patterns = [
+        (
+            r"\bKilled\b[^\n]*(?:llama-server|vllm|mlx|python)|exited with code 137\b",
+            "This computer ran out of memory and stopped the model. Close other programs or lower the context, then launch again.",
+            [],
+        ),
         (
             r"No available memory for the cache blocks|Available KV cache memory:.*-",
             "No GPU memory left for KV cache after loading model.",

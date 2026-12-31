@@ -19,9 +19,9 @@ import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
 import documentModule from './document.js?v=20261202recipientdraft2';
-import * as emailInbox from './emailInbox.js?v=20261231release';
+import * as emailInbox from './emailInbox.js?v=20261231installid';
 import codeRunnerModule from './codeRunner.js?v=20260831richtexttools91';
-import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261231release';
+import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261231installid';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
 import { createStreamRenderer } from './streamingRenderer.js';
 import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20261104searxngkeep1';
@@ -39,7 +39,7 @@ import {
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
 import { providerLabel, providerBillingUrl } from './providers.js';
-import settingsModule from './settings.js?v=20261231release';
+import settingsModule from './settings.js?v=20261231installid';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { invalidateSettings } from './appConfig.js';
 
@@ -1813,7 +1813,7 @@ import { invalidateSettings } from './appConfig.js';
     // Wire the slash-command autocomplete popup on the chat composer. The
     // dispatcher already handles the typed command — this just surfaces the
     // registry as a discoverable menu when the user starts a message with /.
-    import('./slashAutocomplete.js?v=20261231release').then(mod => {
+    import('./slashAutocomplete.js?v=20261231installid').then(mod => {
       const ta = document.getElementById('message');
       if (ta && mod.initSlashAutocomplete) mod.initSlashAutocomplete(ta);
     }).catch(() => {});
@@ -5154,7 +5154,7 @@ import { invalidateSettings } from './appConfig.js';
                 // value so the pill stops claiming a confinement that is not in
                 // effect, and tell the user.
                 const _wsPath = (json.data && json.data.path) || '';
-                import('./workspace.js?v=20261231release').then((m) => {
+                import('./workspace.js?v=20261231installid').then((m) => {
                   const ws = m.default || m;
                   if (ws && ws.setWorkspace) ws.setWorkspace('');
                 });

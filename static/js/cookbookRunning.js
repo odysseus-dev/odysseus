@@ -10,6 +10,7 @@ import { registerMenuDismiss } from './escMenuStack.js';
 import { barPercent, computeProgressSignal } from './cookbookProgressSignal.js';
 import { portOf, nextFreePort } from './cookbookPorts.js';
 import { isAjaxModel, isAjaxRouterTask } from './cookbookAjax.js';
+import { adoptInstall, knownInstallId, serveIsReady } from './cookbookInstall.js';
 import { warmFirstPrompt } from './firstPromptWarmUp.js';
 import { foundServers, renderFoundModels, scanRunningModels, wireFoundModels } from './cookbookFound.js';
 import { topPortalZ } from './toolWindowZOrder.js';
@@ -449,6 +450,9 @@ const _LLAMA_SERVER_UP = /listening on https?:\/\/|all slots are idle|\bslot (?:
 
 // ── Phase detection (mirrors Python _parse_serve_phase in cookbook_routes.py) ──
 // Single source of truth for serve task status. KEEP IN SYNC with the Python version.
+// First lines llama-server writes while it reads the model.
+const _MODEL_LOADING = /load_model:|llama_model_loader|llama_adapter_lora|build_info:/;
+
 export function _parseServePhase(snapshot) {
   if (!snapshot) return {};
   // Strip newlines so tmux line-wrapping doesn't break regex matching
@@ -521,6 +525,11 @@ export function _parseServePhase(snapshot) {
     const pct = parseInt(dlMatches[dlMatches.length - 1][1]);
     return { phase: `downloading ${pct}%`, status: 'running', pct };
   }
+  const setup = [...snapshot.matchAll(/\[odysseus\] (?:Installing (\S+)|Found prebuilt llama-server)/g)].pop();
+  if (setup && !_MODEL_LOADING.test(snapshot.slice(setup.index))) {
+    return { phase: `installing ${setup[1] || 'llama.cpp'}`, status: 'running' };
+  }
+  if (_MODEL_LOADING.test(snapshot)) return { phase: 'loading model', status: 'running' };
   return {};
 }
 
@@ -1473,6 +1482,7 @@ function _syncToServer() {
       // the needless round-trip.)
       if (!_envState || !Array.isArray(_envState.servers) || _envState.servers.length === 0) return;
       const state = {
+        installId: knownInstallId(),
         tasks: _loadTasks(),
         removedTasks: _loadTombstones(),
         presets: _loadPresets(),
@@ -1485,11 +1495,12 @@ function _syncToServer() {
         const favorites = JSON.parse(localStorage.getItem(SERVE_FAVORITES_KEY) || '[]');
         state.serveFavorites = Array.isArray(favorites) ? favorites.filter(Boolean).map(String) : [];
       } catch {}
-      await _fetchWithTimeout('/api/cookbook/state', {
+      const res = await _fetchWithTimeout('/api/cookbook/state', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(_stripStateSecrets(state)),
       }, 15000);
+      if ((await res.json()).otherInstall) await _syncFromServer();
     } catch {}
   }, 400);
 }
@@ -1532,6 +1543,10 @@ async function _syncFromServerImpl() {
     const state = _normalizeState(await res.json());
     if (!state || !state.env) return false;
 
+    if (adoptInstall(state.installId) && !(state.env.servers || []).some(s => s.host === _envState.remoteHost)) {
+      _envState.remoteHost = '';
+      _envState.remoteServerKey = '';
+    }
     const localTasks = _loadTasks();
     const serverTasks = state.tasks || [];
     const serverTombstones = (state.removedTasks && typeof state.removedTasks === 'object') ? state.removedTasks : {};
@@ -4346,6 +4361,10 @@ async function _pollBackgroundStatus() {
       const stateRes = await _fetchWithTimeout('/api/cookbook/state', { credentials: 'same-origin' });
       if (stateRes.ok) {
         const serverState = await stateRes.json();
+        if (serverState?.installId && serverState.installId !== knownInstallId()) {
+          await _syncFromServer();
+          _renderRunningTab();
+        }
         const serverTasks = (serverState && Array.isArray(serverState.tasks)) ? serverState.tasks : [];
         if (serverTasks.length) {
           const localTasks = _loadTasks();
@@ -4434,7 +4453,7 @@ async function _pollBackgroundStatus() {
         const downloadDone = task.type === 'download'
           && String(combinedOutput || '').includes('DOWNLOAD_OK');
         const serveReady = task.type === 'serve'
-          && (live.status === 'ready' || _serveOutputLooksReady({ ...task, output: live.output_tail || task.output || '' }));
+          && serveIsReady(live.status, _serveOutputLooksReady({ ...task, output: live.output_tail || task.output || '' }));
         const completedByOutput = depDone || downloadDone;
         const nextStatus = completedByOutput
           ? 'done'
@@ -4451,8 +4470,8 @@ async function _pollBackgroundStatus() {
           updates.status = nextStatus;
           if (nextStatus === 'done' && task.payload?._dep) completedDeps.push(task);
         }
-        if (serveReady && !task._serveReady) {
-          updates._serveReady = true;
+        if (task.type === 'serve' && serveReady !== !!task._serveReady) {
+          updates._serveReady = serveReady;
         }
         if ((live.status === 'running' || live.status === 'ready') && task.status !== live.status && !serveReady && !completedByOutput) {
           updates.status = live.status === 'ready' ? 'ready' : 'running';

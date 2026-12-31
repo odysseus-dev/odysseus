@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -544,6 +545,20 @@ def setup_cookbook_routes() -> APIRouter:
                     task["payload"].pop("hf_token", None)
         return state
 
+    def _install_id() -> str:
+        """Tells a browser whether what it remembers belongs to this install."""
+        path = _cookbook_state_path.with_name("cookbook_install_id")
+        try:
+            saved = path.read_text(encoding="utf-8").strip()
+            if saved:
+                return saved
+        except OSError:
+            pass
+        created = secrets.token_hex(8)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(created, encoding="utf-8")
+        return created
+
     def _state_for_client(state):
         """Return cookbook state without raw secrets for browser clients."""
         _strip_task_secrets(state)
@@ -558,6 +573,7 @@ def setup_cookbook_routes() -> APIRouter:
             env["hfTokenMasked"] = _mask_secret(token)
             env["hostPlatform"] = _client_host_platform()
             env["hostContainer"] = running_in_container()
+            state["installId"] = _install_id()
         return state
 
     def _state_for_storage(state, on_disk=None):
@@ -3305,6 +3321,8 @@ def setup_cookbook_routes() -> APIRouter:
             data = await request.json()
             if not isinstance(data, dict):
                 data = {}
+            if "installId" in data and data.pop("installId") != _install_id():
+                return {"ok": False, "otherInstall": True}
             from core.optional_json import read_optional_json
             on_disk = read_optional_json(_cookbook_state_path, store="cookbook")
             # Anti-wipe guard for env servers. The UI debounces a
