@@ -93,6 +93,29 @@ def test_a_missing_engine_goes_into_its_own_folder(tmp_path):
     assert "Installing" not in _run(tmp_path, lines, tools)
 
 
+@pytest.mark.parametrize("configured", [False, True])
+@posix_shell
+def test_only_a_configured_environment_is_installed_into(tmp_path, configured):
+    lines = []
+    helpers._append_engine_setup_lines(lines, label="MLX", folder="ody-engine", module="ody_missing", spec="mlx-lm",
+                                       nvidia=False, configured_env=configured)
+    out = _run(tmp_path, lines, _tools(tmp_path, python3='case "$*" in *import*) exit 1;; esac; echo "python3 $*"\n'),
+               VIRTUAL_ENV="/srv/app/venv", CONDA_PREFIX="/srv/conda")
+    assert ("Installing MLX in /srv/app/venv" in out) is configured
+    assert ("python3 -m pip install mlx-lm" in out) is configured
+
+
+def test_a_saved_python_launch_on_windows_does_not_need_llama_server():
+    saved = 'python -m llama_cpp.server --model "C:/Models/m.gguf" --port 8000'
+    assert helpers.runs_llama_cpp_python(saved)
+    assert not helpers.runs_llama_cpp_python("llama-server --model m.gguf")
+    assert not helpers.runs_llama_cpp_python("python3 -m llama_cpp.server --model m.gguf || llama-server --model m.gguf")
+    lines = []
+    helpers._append_llama_cpp_python_check_lines(lines)
+    for text in ("\n".join(lines), "\n".join(helpers._llama_cpp_python_check_ps_lines())):
+        assert "winget" not in text and helpers.LLAMA_CPP_PYTHON_MISSING in text and "127" in text
+
+
 def test_powershell_runner_installs_the_same_package():
     text = "\n".join(helpers._windows_llama_setup_ps_lines())
     assert helpers.WINGET_LLAMA_CPP.format(action="install") in text and "exit 127" in text

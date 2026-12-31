@@ -68,6 +68,7 @@ from routes.cookbook_helpers import (
     _validate_local_dir, _validate_gpus, _shell_path,
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, OLLAMA_MISSING_HINT,
     _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
+    _append_llama_cpp_python_check_lines, _llama_cpp_python_check_ps_lines, runs_llama_cpp_python,
     windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, append_llama_cpp_clone_line, append_llama_gpu_layer_lines, _cached_model_scan_script,
     load_stored_hf_token,
@@ -1951,6 +1952,8 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('  Write-Host "Ollama not found. Please install from https://ollama.com/download/windows"')
                 ps_lines.append('  exit 1')
                 ps_lines.append('}')
+            elif runs_llama_cpp_python(req.cmd):
+                ps_lines.extend(_llama_cpp_python_check_ps_lines())
             elif "llama_cpp" in req.cmd or "llama-server" in req.cmd or "llama-cpp-python" in req.cmd:
                 ps_lines.extend(_windows_llama_setup_ps_lines(install_only=is_pip_install))
             elif "vllm" in req.cmd:
@@ -2024,7 +2027,9 @@ def setup_cookbook_routes() -> APIRouter:
             handled_ollama_serve = False
             # Auto-install inference engine if missing
             local_windows_llama_cmd = local_windows and any(name in req.cmd for name in ("llama_cpp", "llama-server", "llama-cpp-python"))
-            if local_windows_llama_cmd:
+            if local_windows_llama_cmd and runs_llama_cpp_python(req.cmd):
+                _append_llama_cpp_python_check_lines(runner_lines)
+            elif local_windows_llama_cmd:
                 _append_windows_llama_setup_lines(runner_lines, install_only=is_pip_install)
             if ("llama_cpp" in req.cmd or "llama-server" in req.cmd) and not local_windows_llama_cmd:
                 # Prefer the NATIVE llama-server binary — its minja templating
@@ -2156,7 +2161,7 @@ def setup_cookbook_routes() -> APIRouter:
                 # find the `vllm` CLI ("command not found"). Mirrors llama.cpp above.
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
                 runner_lines.append('if [ -z "$ODYSSEUS_PREFLIGHT_EXIT" ]; then')
-                _append_engine_setup_lines(runner_lines, label="vLLM", folder="vllm", module="vllm", spec="vllm", nvidia=True)
+                _append_engine_setup_lines(runner_lines, label="vLLM", folder="vllm", module="vllm", spec="vllm", nvidia=True, configured_env=bool(req.env_prefix))
                 runner_lines.append('fi')
                 runner_lines.append('if [ -z "$ODYSSEUS_PREFLIGHT_EXIT" ] && ! command -v vllm &>/dev/null; then')
                 runner_lines.append('  echo "ERROR: vLLM is not installed, see the lines above."')
@@ -2254,7 +2259,7 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('fi')
             elif "sglang.launch_server" in req.cmd:
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
-                _append_engine_setup_lines(runner_lines, label="SGLang", folder="sglang", module="sglang", spec="sglang[all]", nvidia=True)
+                _append_engine_setup_lines(runner_lines, label="SGLang", folder="sglang", module="sglang", spec="sglang[all]", nvidia=True, configured_env=bool(req.env_prefix))
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
                 runner_lines.append('ODYSSEUS_SGLANG_CMD_PY="$(python3 - "$ODYSSEUS_SERVE_CMD" <<\'PY\'')
                 runner_lines.append('import shlex, sys')
@@ -2279,7 +2284,7 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('fi')
             elif "mlx_lm.server" in req.cmd:
                 runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
-                _append_engine_setup_lines(runner_lines, label="MLX", folder="mlx_lm.server", module="mlx_lm", spec="mlx-lm", nvidia=False)
+                _append_engine_setup_lines(runner_lines, label="MLX", folder="mlx_lm.server", module="mlx_lm", spec="mlx-lm", nvidia=False, configured_env=bool(req.env_prefix))
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
                 runner_lines.append('ODYSSEUS_MLX_CMD_PY="$(python3 - "$ODYSSEUS_SERVE_CMD" <<\'PY\'')
                 runner_lines.append('import shlex, sys')

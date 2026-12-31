@@ -1492,6 +1492,37 @@ WINGET_MISSING_HINT = (
 )
 
 
+LLAMA_CPP_PYTHON_MISSING = (
+    "ERROR: this saved launch uses the llama-cpp-python package, which is not installed here. "
+    "Open the model in Launch and start it again to use llama-server instead."
+)
+
+
+def runs_llama_cpp_python(cmd: str) -> bool:
+    """A launch saved before Windows moved to llama-server: it needs the Python package and nothing else."""
+    return "llama_cpp.server" in (cmd or "") and "llama-server" not in cmd
+
+
+def _append_llama_cpp_python_check_lines(runner_lines: list[str]) -> None:
+    runner_lines.extend([
+        'if ! python -c "import llama_cpp.server" >/dev/null 2>&1; then',
+        f'  echo "{LLAMA_CPP_PYTHON_MISSING}"',
+        '  ODYSSEUS_PREFLIGHT_EXIT=127',
+        'fi',
+    ])
+
+
+def _llama_cpp_python_check_ps_lines() -> list[str]:
+    return [
+        'try { python -c "import llama_cpp.server" 2>$null } catch { $global:LASTEXITCODE = 1 }',
+        'if ($LASTEXITCODE -ne 0) {',
+        f'  Write-Host "{LLAMA_CPP_PYTHON_MISSING}"',
+        '  Write-Host "=== Process exited with code 127 ==="',
+        '  exit 127',
+        '}',
+    ]
+
+
 def windows_llama_server() -> str:
     """llama-server on this Windows PC, also when winget installed it after Odysseus started."""
     found = shutil.which("llama-server")
@@ -1549,10 +1580,11 @@ def _windows_llama_setup_ps_lines(*, install_only: bool = False) -> list[str]:
     return lines + ['}']
 
 
-def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: str, module: str, spec: str, nvidia: bool) -> None:
+def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: str, module: str, spec: str, nvidia: bool, configured_env: bool = False) -> None:
     """Install a missing Python engine before a launch, into its own folder so it cannot break anything else.
 
-    A server with a configured environment gets it there instead. Python 3.12 has wheels for every engine.
+    A server with a configured environment gets it there instead. Any other active environment is not ours to
+    change: it can be the one Odysseus itself runs in. Python 3.12 has wheels for every engine.
     """
     unsupported = (
         f"ERROR: {label} needs an NVIDIA graphics card, and none was found here. "
@@ -1560,7 +1592,7 @@ def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: s
     )
     runner_lines.extend([
         f'_ody_engine="$HOME/.local/share/odysseus/engines/{folder}"',
-        '_ody_env="${VIRTUAL_ENV:-${CONDA_PREFIX:-}}"',
+        '_ody_env="${VIRTUAL_ENV:-${CONDA_PREFIX:-}}"' if configured_env else '_ody_env=""',
         'if [ -z "$_ody_env" ] && [ -x "$_ody_engine/bin/python3" ] && [ -f "$_ody_engine/.ready" ]; then export PATH="$_ody_engine/bin:$PATH"; fi',
         f'if ! command -v {folder} >/dev/null 2>&1 && ! python3 -c "import {module}" >/dev/null 2>&1; then',
     ])
