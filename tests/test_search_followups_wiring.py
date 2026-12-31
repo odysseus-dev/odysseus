@@ -10,11 +10,10 @@ def test_renderer_default_export_exposes_followup_builder():
     assert "buildFollowups," in default_export
 
 
-def test_clean_preview_emits_search_sources_for_followups():
-    src = (ROOT / "src" / "clean_agent_preview.py").read_text()
-    assert "discovered_source_details = []" in src
+def test_canonical_runtime_emits_search_sources_for_followups():
+    src = (ROOT / "src" / "agent_runtime" / "canonical_results.py").read_text()
     assert "'type': 'web_sources'" in src
-    assert "'acquisition': 'web_search'" in src
+    assert "result['web_sources']" in src
 
 
 def test_chat_consumes_followup_event_and_renders_chips():
@@ -59,3 +58,48 @@ def test_followup_setting_is_wired_through_agent_tools():
 
     helpers = (ROOT / "routes" / "chat_helpers.py").read_text()
     assert 'get_setting("followup_suggestions", True)' in helpers
+
+
+def test_followup_helpers_parse_and_respect_setting(monkeypatch):
+    from routes import chat_helpers
+
+    monkeypatch.delenv("ODYSSEUS_SPEC_FOLLOWUPS", raising=False)
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True if key == "followup_suggestions" else default)
+    assert chat_helpers.followups_enabled() is True
+
+    parsed = chat_helpers._parse_followup_questions("1. What else changed in the release\n- How does it compare?\nshort", limit=3)
+    assert parsed == ["What else changed in the release?", "How does it compare?"]
+
+    chips = chat_helpers.add_browser_followup(
+        chat_helpers.add_search_followup([{"text": "Explain more?"}], {}),
+        {},
+    )
+    assert [c["action"] for c in chips if "action" in c] == ["search", "browser"]
+
+    # Turning the setting off suppresses follow-up chips.
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: False if key == "followup_suggestions" else default)
+    assert chat_helpers.followups_enabled() is False
+    assert chat_helpers.add_search_followup([], {}) == []
+
+
+def test_turn_attachments_stages_copies_and_cleans_up(tmp_path, monkeypatch):
+    from src.constants import AGENT_ISOLATED_TMP_DIRNAME, WORKSPACE_MOUNT
+    from src.turn_attachments import staged_attachments
+    from src import tool_execution
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    src_file = tmp_path / "notes.txt"
+    src_file.write_text("attachment body", encoding="utf-8")
+    monkeypatch.setattr(tool_execution, "vet_workspace", lambda path: str(ws))
+
+    staged_dir = None
+    with staged_attachments([{"id": "f1", "name": "notes.txt", "path": str(src_file)}], str(ws)) as items:
+        assert len(items) == 1
+        assert items[0]["path"].startswith(f"{WORKSPACE_MOUNT}/{AGENT_ISOLATED_TMP_DIRNAME}/attached-")
+        rel = items[0]["path"].removeprefix(f"{WORKSPACE_MOUNT}/")
+        copied = ws / rel
+        assert copied.read_text(encoding="utf-8") == "attachment body"
+        staged_dir = copied.parent
+
+    assert staged_dir is not None and not staged_dir.exists()

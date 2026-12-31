@@ -81,6 +81,12 @@ from routes.chat_helpers import (
     build_chat_context,
     save_assistant_response,
     merge_web_sources,
+    generate_followups,
+    generate_answer_followups,
+    generate_image_results,
+    attach_late_response_extras,
+    add_browser_followup,
+    add_search_followup,
     run_post_response_tasks,
     accumulate_token_usage,
     clean_thinking_for_save,
@@ -4366,7 +4372,6 @@ def setup_chat_routes(
                 active_document=bool(active_doc),
                 image_attachment=any(str(a.get('mime') or '').startswith('image/')
                                      for a in (ctx.preprocessed.attachment_meta or [])),
-                spec_surface=_spec_surface,
                 capabilities=(({"photo_editor"} if _photo_editor_active else set()) | ({'search_browser'} if (
                     _explicit_browser_intent or _external_discovery_intent
                 ) else set())),
@@ -5526,6 +5531,41 @@ def setup_chat_routes(
                                 if _saved_id:
                                     yield f'data: {json.dumps({"type": "message_saved", "id": _saved_id})}\n\n'
                                 _require_stream_session()
+                                if not _empty_answer and not incognito and not warm_up:
+                                    _followups = []
+                                    _images = []
+                                    try:
+                                        if web_sources:
+                                            _followups = add_browser_followup(
+                                                await generate_followups(sess, message, web_sources),
+                                                _metrics_to_save,
+                                            )
+                                            if _search_enabled:
+                                                try:
+                                                    _images = await generate_image_results(message)
+                                                except Exception:
+                                                    _images = []
+                                        else:
+                                            _followups = add_browser_followup(
+                                                add_search_followup(
+                                                    await generate_answer_followups(
+                                                        sess, message, _response_to_save
+                                                    ),
+                                                    _metrics_to_save,
+                                                ),
+                                                _metrics_to_save,
+                                            )
+                                    except Exception:
+                                        logger.exception("Late follow-up generation failed")
+                                        _followups, _images = _followups or [], _images or []
+                                    if _followups or _images:
+                                        attach_late_response_extras(
+                                            sess, _saved_id, followups=_followups, images=_images,
+                                        )
+                                    if _followups:
+                                        yield f'data: {json.dumps({"type": "followups", "data": _followups})}\n\n'
+                                    if _images:
+                                        yield f'data: {json.dumps({"type": "images", "data": _images})}\n\n'
                                 if _empty_answer:
                                     accumulate_token_usage(session, _metrics_to_save, session_identity=_session_identity)
                                 else:
@@ -5537,7 +5577,7 @@ def setup_chat_routes(
                                         owner=_user,
                                         session_identity=_session_identity,
                                         allow_background_extraction=_post_response_extraction_allowed(
-                                            tools_blocked=tool_policy.block_all_tool_calls,
+                                            tools_blocked=tool_policy.block_all_tool_calls or warm_up,
                                             tool_approval_continuation=tool_approval_continuation,
                                             client_runtime_context=client_runtime_context,
                                         ),
@@ -5868,6 +5908,41 @@ def setup_chat_routes(
                                 if _saved_id:
                                     yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
                                 _require_stream_session()
+                                if not incognito and not warm_up:
+                                    _followups = []
+                                    _images = []
+                                    try:
+                                        if web_sources:
+                                            _followups = add_browser_followup(
+                                                await generate_followups(sess, message, web_sources),
+                                                _metrics_to_save,
+                                            )
+                                            if _search_enabled:
+                                                try:
+                                                    _images = await generate_image_results(message)
+                                                except Exception:
+                                                    _images = []
+                                        else:
+                                            _followups = add_browser_followup(
+                                                add_search_followup(
+                                                    await generate_answer_followups(
+                                                        sess, message, _response_to_save
+                                                    ),
+                                                    _metrics_to_save,
+                                                ),
+                                                _metrics_to_save,
+                                            )
+                                    except Exception:
+                                        logger.exception("Late follow-up generation failed")
+                                        _followups, _images = _followups or [], _images or []
+                                    if _followups or _images:
+                                        attach_late_response_extras(
+                                            sess, _saved_id, followups=_followups, images=_images,
+                                        )
+                                    if _followups:
+                                        yield f'data: {json.dumps({"type": "followups", "data": _followups})}\n\n'
+                                    if _images:
+                                        yield f'data: {json.dumps({"type": "images", "data": _images})}\n\n'
                                 run_post_response_tasks(
                                     sess, session_manager, session, message, _response_to_save,
                                     _metrics_to_save, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
