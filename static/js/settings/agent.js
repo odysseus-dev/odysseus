@@ -38,7 +38,7 @@ export async function initAgentSettings() {
       fullAccessInput.checked = settings.preview_full_access !== false;
     }
     if (unsandboxedInput) {
-      unsandboxedInput.checked = settings.agent_unsandboxed_commands !== false;
+      unsandboxedInput.checked = settings.agent_unsandboxed_commands === true;
       var unsandboxedRow = el('set-unsandboxedRow');
       if (unsandboxedRow) unsandboxedRow.style.display = settings.agent_sandbox_available === false ? '' : 'none';
     }

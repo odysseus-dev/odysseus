@@ -45,8 +45,8 @@ with neither refuse native agent execution requiring filesystem and process-tree
 containment.
 
 Windows and macOS have no such mechanism at all. There the admin setting
-``agent_unsandboxed_commands`` decides: on, commands run report-only and every
-grant says so; off, they are refused like anywhere else. It never applies to
+``agent_unsandboxed_commands`` decides: off, the default, they are refused like
+anywhere else; on, commands run report-only and every grant says so. It never applies to
 Linux, and the agent cannot change it.
 Report-only remains an explicit internal diagnostic posture, never a tool or
 deployment setting. Networking is inherited unless the spec requests isolation.
@@ -114,7 +114,7 @@ def _effective_mode() -> str:
                 and not authority.inherited
                 and authority.live_owner_chat
                 and owner_is_admin_or_single_user(authority.owner)
-                and get_setting("agent_unsandboxed_commands", True) is True):
+                and get_setting("agent_unsandboxed_commands", False) is True):
             return MODE_REPORT_ONLY
     except Exception:
         return MODE_ENFORCING
@@ -136,7 +136,7 @@ def unsandboxed_command_help() -> str:
         return NO_LOGIN_HELP
     try:
         from src.settings import get_setting
-        if get_setting("agent_unsandboxed_commands", True) is False:
+        if get_setting("agent_unsandboxed_commands", False) is not True:
             return COMMANDS_OFF_HELP
     except Exception:
         logger.warning("Could not read the unsandboxed command setting for refusal help")

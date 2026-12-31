@@ -124,6 +124,29 @@ def test_changing_tool_limit_sends_only_changed_field_and_preserves_safeguards()
     assert out["fullAccessAfterLoad"] is True
 
 
+def test_unsandboxed_commands_switch_shows_on_only_when_saved_on():
+    out = _run_agent_settings_node(
+        """
+        const shown = [];
+        for (const saved of [{}, { agent_unsandboxed_commands: false }, { agent_unsandboxed_commands: true }]) {
+          globalThis.fetch = async () => ({
+            ok: true, status: 200, json: async () => ({ agent_sandbox_available: false, ...saved }),
+          });
+          await initAgentSettings();
+          shown.push(elements['set-unsandboxedCommands'].checked);
+        }
+        process.stdout.write(JSON.stringify({ shown, row: elements['set-unsandboxedRow'].style.display }));
+        """
+    )
+    assert out == {"shown": [False, False, True], "row": ""}
+
+
+def test_unsandboxed_commands_copy_matches_off_by_default():
+    html = (_REPO / "static/index.html").read_text(encoding="utf-8")
+    idx = html.index('id="set-unsandboxedCommands"')
+    assert "Off by default" in html[max(0, idx - 500):idx]
+
+
 def test_full_access_copy_matches_on_by_default():
     html = (_REPO / "static/index.html").read_text(encoding="utf-8")
     idx = html.index('id="set-previewFullAccess"')

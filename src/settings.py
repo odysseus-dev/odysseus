@@ -138,8 +138,9 @@ DEFAULT_SETTINGS = {
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",  # retired: see RETIRED_SETTING_KEYS
     # Native Windows and macOS have no sandbox for the agent's Bash and Python.
-    # Off refuses them there; Linux always uses its sandbox and ignores this.
-    "agent_unsandboxed_commands": True,
+    # Off refuses them there until an administrator turns this on; Linux always
+    # uses its sandbox and ignores this.
+    "agent_unsandboxed_commands": False,
     # Prompt-injection guard: when on, tools that read private data or mutate
     # state require approval after the run has seen untrusted external content.
     "external_untrusted_context_gate": False,

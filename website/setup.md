@@ -452,10 +452,10 @@ model downloads, also install
 [Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
 It also provides the agent's Bash tool.
 
-**No sandbox on native Windows and macOS:** the agent's Bash and Python run as your
-own user there and can reach all your files. Turn off **Settings > Agent Tools >
-Agent > Run commands without a sandbox** to refuse them, or use the Docker install, where they
-run in a sandbox.
+**No sandbox on native Windows and macOS:** the agent's Bash and Python are off there by
+default. An administrator can turn on **Settings > Agent Tools > Agent > Run commands
+without a sandbox**. They then run as your own user and can reach all your files, including
+Odysseus's own data and logins. In the Docker install they run in a sandbox instead.
 
 The launcher also starts a local ChromaDB for memory and document search and opens
 your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.

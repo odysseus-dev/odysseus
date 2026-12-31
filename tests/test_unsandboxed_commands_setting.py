@@ -1,5 +1,6 @@
 """Native Windows and macOS have no sandbox, so a setting decides whether commands run."""
 import asyncio
+import json
 import sys
 
 import pytest
@@ -26,10 +27,42 @@ def _spec(tmp_path):
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
-def test_allowed_by_default_and_reported_as_uncontained(host, monkeypatch, tmp_path, platform):
+@pytest.mark.parametrize("saved, runs", [
+    ({}, False),
+    ({"agent_unsandboxed_commands": False}, False),
+    ({"agent_unsandboxed_commands": "true"}, False),
+    ({"agent_unsandboxed_commands": True}, True),
+])
+def test_off_until_an_administrator_turns_it_on(host, monkeypatch, tmp_path, platform, saved, runs):
+    """Reads a real settings file: nothing saved means off, a saved choice is kept."""
+    from src import tool_security
     from src.agent_runtime.authority import bind_request_authority, create_request_authority
 
-    assert settings.DEFAULT_SETTINGS["agent_unsandboxed_commands"] is True
+    read_setting = settings.get_setting
+    host(platform)
+    monkeypatch.setattr(settings, "get_setting", read_setting)
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps(saved), encoding="utf-8")
+    monkeypatch.setattr(settings, "SETTINGS_FILE", str(settings_file))
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: owner == "admin")
+    settings._invalidate_caches()
+    try:
+        live_auth = create_request_authority(
+            "run bash", owner="admin", session_id="s", allow_full_access=True, live_owner_chat=True)
+        with bind_request_authority(live_auth):
+            assert containment.probe(_spec(tmp_path)).refuses is not runs
+            for tool in ("bash", "python"):
+                help_text = tool_security.turned_off_tool_help(tool, "admin")
+                assert ("(#settings-tools--agent-limits)" in help_text) is not runs
+    finally:
+        settings._invalidate_caches()
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_turned_on_runs_and_is_reported_as_uncontained(host, monkeypatch, tmp_path, platform):
+    from src.agent_runtime.authority import bind_request_authority, create_request_authority
+
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: owner == "admin")
     host(platform)
     live_auth = create_request_authority("run python", owner="admin", session_id="s", live_owner_chat=True)
@@ -56,7 +89,7 @@ def test_an_allowed_command_really_runs(host, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
-def test_non_live_scheduled_and_untrusted_stay_enforcing_by_default(host, monkeypatch, tmp_path, platform):
+def test_non_live_scheduled_and_untrusted_stay_enforcing_when_turned_on(host, monkeypatch, tmp_path, platform):
     from src import tool_security
     from src.agent_runtime.authority import (
         bind_request_authority,
