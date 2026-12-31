@@ -97,6 +97,7 @@ def test_the_new_value_replaces_the_old_one_and_keeps_it(manager, older, newer):
     ("User's name is Alex.", "User's username is alex."),
     ("User has a server with 64 GB of memory", "User has a laptop with 16 GB of memory"),
     ("I like coffee", "I dislike tea"),
+    ("My home is at 5 Main Street", "I live in Lisbon"),
 ])
 def test_different_facts_are_both_kept(manager, first, second):
     _add(manager, first)
