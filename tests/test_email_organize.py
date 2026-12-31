@@ -658,12 +658,14 @@ def test_email_search_tool_rows_expose_result_links():
     root = Path(__file__).resolve().parents[1]
     renderer = (root / "static/js/chatRenderer.js").read_text(encoding="utf-8")
     chat = (root / "static/js/chat.js").read_text(encoding="utf-8")
-    for source in (renderer, chat):
-        assert "function _emailSearchResults(args = {}, data = null)" in source
-        assert "agent-thread-email-results" in source
-        assert "UID ${uiModule.esc(result.uid)}" in source
+    # The live chat draws the links with the renderer's helpers, not its own copy.
+    assert "function _emailSearchResults(args = {}, data = null)" in renderer
+    assert "agent-thread-email-results" in renderer
+    assert "UID ${uiModule.esc(result.uid)}" in renderer
+    assert "toolDisplayInfo(json.tool, cmd, json)" in chat
     assert "function _toolHasEmailResults(tool, command, data = null)" in renderer
-    assert "_emailAutoOpen" in chat
+    assert "_emailAutoOpen = _toolHasEmailResults(json.tool, cmd, json)" in chat
+    assert "_wasOpen || _emailAutoOpen ? ' open'" in chat
     assert "browser-preview-node" in renderer
     css = (root / "static/css/03-agent-chat.css").read_text(encoding="utf-8")
     assert ".agent-thread-email-results" in css
