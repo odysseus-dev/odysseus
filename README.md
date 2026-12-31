@@ -73,6 +73,8 @@ A 9B model we fine-tuned for agent work in Odysseus: searching, reading files an
 
 Download and start Ajax directly in Odysseus! It can also use the Ajax Router, a small helper model that picks the right tool at each step.
 
+For step-by-step instructions, versions, and hardware requirements, see [Run Ajax](website/setup.md#run-ajax) in the setup guide.
+
 ## Quick Start
 
 You need Docker.
