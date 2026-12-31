@@ -572,10 +572,6 @@ adapter (and the 0.9 GB vision file for GGUF).
 | [MLX 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-4bit) | 8 GB (7.5 GB model) | Apple Silicon (native macOS) | MLX |
 | [MLX 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-8bit) | 11 GB (10.4 GB model) | Apple Silicon, 32 GB+ RAM (native macOS) | MLX |
 
-> **Note for 1.0.4:** In this release, Ajax answers directly without a thinking
-> step first. Thinking support for Ajax is coming separately, so do not expect
-> the published Ajax benchmark scores in 1.0.4.
-
 ## Troubleshooting & Advanced Setup
 
 ### Upgrading native installs to remove `chromadb-client` and `orjson`

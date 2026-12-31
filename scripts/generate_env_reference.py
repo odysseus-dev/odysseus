@@ -352,6 +352,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Password for the admin account created on first run. Setup refuses a value "
         "shorter than its minimum length rather than silently falling back.",
     ),
+    "ODYSSEUS_AJAX_REQUIRED_SEARCH": ("Agent loop and tool execution", INTERNAL, "Set to 0, false, no or off to stop binding a sole Ajax web_search tool to required."),
+    "ODYSSEUS_FULL_RESEARCH": ("Agent loop and tool execution", INTERNAL, "Lifts the per-turn web search caps for long research questions; the step limit still applies."),
     "ODYSSEUS_SKIP_ADMIN_PROMPT": (
         "Deployment and first run", USER,
         "Any non-empty value suppresses the interactive admin-credential prompt even "
@@ -367,6 +369,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "The same off switch for the in-process email pollers, when "
         "`odysseus-mail poll-scheduled` is the sole external driver.",
     ),
+    "ODYSSEUS_SPEC_FORCE_SEARCH": ("Agent loop and tool execution", INTERNAL, "Default on; force the first call when the router confidently picks web_search alone."),
+    "ODYSSEUS_SPEC_FORCE_SEARCH_MIN_P": ("Agent loop and tool execution", INTERNAL, "Minimum router confidence for forcing the first web_search call."),
+    "ODYSSEUS_SPEC_TOPK": ("Agent loop and tool execution", INTERNAL, "How many router-ranked tools a step keeps when routing runs before every step."),
     "ODYSSEUS_STARTUP_WARMUPS": (
         "Deployment and first run", USER,
         "Opt-in startup pings of the configured model endpoints. Off by default "
@@ -387,6 +392,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Set truthy to make semantic tool-index readiness gate startup. Off by "
         "default so an install stays available on deterministic tool selection.",
     ),
+    "ODYSSEUS_THINK_AFTER_WEB": ("Agent loop and tool execution", INTERNAL, "Default on; enable reasoning on rounds after a web tool has run."),
+    "ODYSSEUS_THINK_MIN_TEMP": ("Agent loop and tool execution", INTERNAL, "Minimum temperature for reasoning rounds; zero disables the floor."),
+    "ODYSSEUS_THINK_TOOLS": ("Agent loop and tool execution", INTERNAL, "Comma-separated tools whose router pick enables reasoning; empty disables the rule."),
     "ODYSSEUS_TOOL_INDEX_PREWARM": (
         "Deployment and first run", USER,
         "Set to 0, false, no or off to skip background initialization of semantic "
