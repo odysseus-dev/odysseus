@@ -69,3 +69,95 @@ async def test_every_page_reaches_the_model_whole(monkeypatch):
 
     assert calls > 1
     assert re.findall(r"segment-\d{4}", body) == [f"segment-{i:04d}" for i in range(2000)]
+
+
+async def test_long_query_url_reconstructs_full_transcript_through_preview(monkeypatch):
+    """A watch URL with a long query string must still fit every page within the preview cap."""
+    from backend.agent.compact_responses import preview_tool_result_text
+    from services.youtube import youtube_handler
+
+    video_id = "abcdefghijk"
+    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+    long_url = canonical_url + "&" + ("x" * 1005)
+    assert len(long_url) == 1049
+
+    segments = [
+        {"timestamp": f"{i//60:02d}:{i%60:02d}", "text": f"segment-{i:04d} some spoken words"}
+        for i in range(2000)
+    ]
+    data = {"success": True, "video_id": video_id, "language": "en", "segments": segments}
+    expected_body = "\n".join(f"[{s['timestamp']}] {s['text']}" for s in segments)
+
+    async def transcript(url, vid):
+        assert vid == video_id
+        return data
+
+    monkeypatch.setattr(youtube_handler, "init_youtube", lambda: None)
+    monkeypatch.setattr(youtube_handler, "extract_transcript_async", transcript)
+
+    reconstructed, offset, pages = "", 0, []
+    while offset is not None:
+        args = {"action": "transcript", "url": long_url, "offset": offset, "max_chars": 50000}
+        result = await YouTubeTool().execute(json.dumps(args), {})
+        assert result["exit_code"] == 0
+        seen = preview_tool_result_text(result, "youtube_tool", args)
+        assert "[Tool result truncated" not in seen
+        assert len(seen) <= 8000
+        assert seen.splitlines()[0] == f"YouTube transcript for {canonical_url}"
+        assert "x" * 20 not in seen
+        pages.append(seen)
+
+        page = seen.split("\n\n[...transcript continues", 1)[0]
+        reconstructed += re.split(r"Transcript characters: .*\n", page, maxsplit=1)[1]
+        following = re.search(r"offset=(\d+) to read more\]$", seen)
+        offset = int(following.group(1)) if following else None
+        assert len(pages) < 50
+
+    assert len(pages) > 1
+    assert reconstructed == expected_body
+    final_page = pages[-1]
+    assert "transcript continues" not in final_page
+    assert final_page.endswith(f"[{segments[-1]['timestamp']}] {segments[-1]['text']}")
+    final_range = re.search(r"Transcript characters: (\d+)-(\d+) of (\d+)", final_page)
+    assert final_range and int(final_range.group(2)) == int(final_range.group(3)) == len(expected_body)
+
+
+def test_format_transcript_canonicalizes_long_url_directly():
+    """Isolated _format_transcript calls also bound the header URL from the validated video ID."""
+    from backend.agent.compact_responses import preview_tool_result_text
+
+    video_id = "abcdefghijk"
+    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+    long_url = canonical_url + "&" + ("x" * 1005)
+    segments = [
+        {"timestamp": f"{i//60:02d}:{i%60:02d}", "text": f"segment-{i:04d} some spoken words"}
+        for i in range(2000)
+    ]
+    tool = YouTubeTool()
+    for data in (
+        {"success": True, "video_id": video_id, "language": "en", "segments": segments},
+        {"success": True, "language": "en", "segments": segments},
+    ):
+        raw = tool._format_transcript(data, long_url)
+        seen = preview_tool_result_text(
+            {"output": raw, "exit_code": 0}, "youtube_tool", {"action": "transcript", "url": long_url}
+        )
+        assert "[Tool result truncated" not in seen
+        assert len(seen) <= 8000
+        assert seen.splitlines()[0] == f"YouTube transcript for {canonical_url}"
+        assert f"Video ID: {video_id}" in seen
+        assert "offset=7000 to read more]" in seen
+
+
+async def test_long_query_with_invalid_video_id_still_rejected(monkeypatch):
+    """Canonicalization must not relax target validation for invalid video IDs."""
+    from services.youtube import youtube_handler
+
+    async def unexpected(*_args, **_kwargs):
+        raise AssertionError("extract_transcript_async should not be called for invalid targets")
+
+    monkeypatch.setattr(youtube_handler, "extract_transcript_async", unexpected)
+    bad_url = "https://www.youtube.com/watch?v=shortid&" + ("x" * 1005)
+    result = await YouTubeTool().execute(json.dumps({"action": "transcript", "url": bad_url}), {})
+    assert result["exit_code"] == 1
+    assert result["failure_kind"] == "invalid_target"
