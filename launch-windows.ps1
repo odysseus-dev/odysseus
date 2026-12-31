@@ -3,7 +3,7 @@
   Odysseus - native Windows launcher (no Docker).
 
   One command to: create a virtualenv, install dependencies, run first-time
-  setup (prints an admin password on first run), and start the server.
+  setup, and start the server. You create your account in the browser.
   Safe to re-run - it skips whatever already exists.
 
   Usage:
@@ -255,8 +255,22 @@ Ensure-AppVenv $pyExe $pyArgs $venvDir $venvPy
 
 # 4. First-time setup (creates data dirs, DB, .env, admin user)
 Write-Step "Running first-time setup"
+# On loopback the browser creates the first account; setup.py reads the address here.
+$env:APP_BIND = $BindHost
 & $venvPy setup.py
 if ($LASTEXITCODE -ne 0) { Fail "setup.py failed." }
+
+# Opening web pages needs its own small program and a Chrome (about 200 MB, first run only).
+Write-Step "Checking the web browser tool"
+$ErrorActionPreference = "Continue"
+$browserBin = & $venvPy scripts\install_agent_browser.py (Join-Path $PSScriptRoot "venv\agent-browser")
+$browserExit = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($browserExit -eq 0 -and $browserBin) {
+    $env:AGENT_BROWSER_BIN = $browserBin | Select-Object -Last 1
+} else {
+    Write-Host "Odysseus works without it, but cannot open web pages. Run this script again to retry." -ForegroundColor Yellow
+}
 
 # 5. Friendly note about Git Bash (full Cookbook / agent-shell parity)
 if (-not (Find-GitBash)) {
@@ -280,7 +294,30 @@ if (Test-Path $cudaBase) {
     }
 }
 
-# 7. Start the server (use `python -m uvicorn` - bare `uvicorn` may not be on PATH)
+# 7. Start ChromaDB, which backs memory and document search. Skip when one is
+# already reachable or CHROMADB_HOST points at another machine.
+function Test-LocalPort($p) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try { $client.Connect("127.0.0.1", $p); return $true } catch { return $false } finally { $client.Close() }
+}
+$chroma = $null
+$chromaHost = if ($env:CHROMADB_HOST) { $env:CHROMADB_HOST } else { "localhost" }
+$chromaPort = if ($env:CHROMADB_PORT) { [int]$env:CHROMADB_PORT } else { 8100 }
+$chromaExe = Join-Path $PSScriptRoot "venv\Scripts\chroma.exe"
+if (@("localhost", "127.0.0.1") -contains $chromaHost -and (Test-Path $chromaExe) -and -not (Test-LocalPort $chromaPort)) {
+    Write-Step "Starting ChromaDB in the background"
+    $chromaData = Join-Path $PSScriptRoot "data\chroma"
+    $chroma = Start-Process -FilePath $chromaExe -WindowStyle Hidden -PassThru -ArgumentList @(
+        "run", "--host", "127.0.0.1", "--port", $chromaPort, "--path", ('"{0}"' -f $chromaData))
+    for ($i = 0; $i -lt 30 -and -not (Test-LocalPort $chromaPort) -and -not $chroma.HasExited; $i++) { Start-Sleep -Seconds 1 }
+}
+
+# Private web search. The first run downloads it (about a minute, in the background);
+# until it is up, web search uses DuckDuckGo.
+$searxng = Start-Process -FilePath $venvPy -WindowStyle Hidden -PassThru -ArgumentList @(
+    "scripts\local_searxng.py", ('"{0}"' -f (Join-Path $PSScriptRoot "venv\searxng")))
+
+# 8. Start the server (use `python -m uvicorn` - bare `uvicorn` may not be on PATH)
 # -Port only reaches uvicorn as a flag. Everything that builds a URL for this
 # instance - internal_api_base(), companion pairing, the MCP OAuth callback -
 # reads APP_PORT, so set it too or they all assume 7000.
@@ -288,4 +325,22 @@ $env:APP_PORT = $Port
 Write-Step ("Starting Odysseus at http://{0}:{1}" -f $BindHost, $Port)
 Write-Host "Press Ctrl+C to stop."
 Write-Host ""
-& $venvPy -m uvicorn app:app --host $BindHost --port $Port
+# Open the browser once the server answers. Skip with ODYSSEUS_NO_OPEN=1.
+$opener = $null
+if (-not $env:ODYSSEUS_NO_OPEN) {
+    $urlHost = if ($BindHost -eq "0.0.0.0") { "127.0.0.1" } else { $BindHost }
+    $opener = Start-Job -ArgumentList $urlHost, $Port -ScriptBlock {
+        param($h, $p)
+        for ($i = 0; $i -lt 120; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing "http://${h}:$p/login" -TimeoutSec 3 | Out-Null; Start-Process "http://${h}:$p"; return } catch { Start-Sleep -Seconds 1 }
+        }
+    }
+}
+try {
+    & $venvPy -m uvicorn app:app --host $BindHost --port $Port
+} finally {
+    if ($opener) { Remove-Job $opener -Force }
+    # chroma.exe is a wrapper; /T also stops the server it started.
+    if ($chroma -and -not $chroma.HasExited) { & taskkill /PID $chroma.Id /T /F | Out-Null }
+    if (-not $searxng.HasExited) { & taskkill /PID $searxng.Id /T /F | Out-Null }
+}

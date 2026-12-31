@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
 import os
 
-from .memory import MemoryManager
+from .memory import MemoryManager, MemoryStoreUnreadable
 from .memory_vector import MemoryVectorStore
 from src.memory_provider import MemoryRecord, NativeMemoryProvider
 from src.constants import DATA_DIR

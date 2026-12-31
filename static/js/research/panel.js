@@ -3,7 +3,7 @@
  */
 import { stepWrappedOption } from '../shared/ui/optionNavigation.js';
 import * as jobs from './jobs.js?v=20260910researcherrorpersist1';
-import themeModule from '../theme.js?v=20260911organsrain1';
+import themeModule from '../theme.js?v=20261119appicon1';
 import createResearchSynapse from '../researchSynapse.js?v=20260910roundlabels2';
 import spinnerModule from '../spinner.js';
 import { sortModelIds } from '../modelSort.js';
@@ -204,6 +204,13 @@ const _historyIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none
 const _editIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
 const _chatIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 const _moreIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
+
+const _RESEARCH_DEMOS = [
+  { style: 'Editorial', slug: 'demo-editorial-1', cover: 'editorial-cover.png', title: 'The Quiet Return of the Airship' },
+  { style: 'Cinematic', slug: 'demo-cinematic-2', cover: 'cinematic-cover.png', title: 'The New Economics of Nuclear Power' },
+  { style: 'Blueprint', slug: 'demo-blueprint-4', cover: 'blueprint-cover.png', title: 'Why Cities Are Rebuilding the Parking Lot' },
+  { style: 'Paper', slug: 'demo-paper-1', cover: 'paper-cover.png', title: 'What Actually Fixes Sleep' },
+];
 
 export function init(apiBase, markdownMod, sessionMod) {
   _apiBase = apiBase;
@@ -437,6 +444,25 @@ function _buildPanelHTML() {
           <button id="research-start-btn" class="research-start-btn">${_playIcon} Start</button>
         </div>
       </div>
+      <section class="research-demos" aria-labelledby="research-demos-title">
+        <div class="research-demos-head">
+          <div>
+            <h3 id="research-demos-title">Examples</h3>
+          </div>
+          <span class="research-demos-note">Synthetic preview</span>
+        </div>
+        <div class="research-demos-grid">
+          ${_RESEARCH_DEMOS.map(demo => `
+            <a class="research-demo-card" href="/static/research-demos/${demo.slug}.html?present=1" target="_blank" rel="noopener" title="Open the ${demo.style} demo">
+              <span class="research-demo-shot"><img src="/static/research-demos/${demo.cover}" alt="" loading="lazy"></span>
+              <span class="research-demo-copy">
+                <span class="research-demo-style">${demo.style}</span>
+                <span class="research-demo-title">${demo.title}</span>
+              </span>
+            </a>`).join('')}
+        </div>
+        <p class="research-demos-foot">Synthetic content — a preview of the story view.</p>
+      </section>
       </div>
       <div class="memory-tab-panel research-tab-panel hidden" data-research-panel="active" role="tabpanel" hidden>
         <div class="research-tab-heading"><h2>Active</h2><span class="memory-count">Queued and running research</span></div>
@@ -1938,5 +1964,6 @@ async function _chatAboutResearch(researchId, btn) {
 function _esc(s) {
   const d = document.createElement('div');
   d.textContent = s || '';
-  return d.innerHTML;
+  // innerHTML leaves quotes alone, and callers use this inside attributes.
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }

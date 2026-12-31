@@ -18,7 +18,7 @@ const OUT = process.env.OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'odysseus-q
 const MANIFEST = process.env.MANIFEST || path.join(OUT, 'quickedit-bench.json');
 const EYE = process.env.EYE || '';
 const MODEL = process.env.GRADE_MODEL || 'gpt-5.4';
-const KEY_FILE = process.env.OPENAI_KEY_FILE || '/home/pewds/.config/tiger/openai_user_20261009.key';
+const KEY_FILE = process.env.OPENAI_KEY_FILE || '';
 
 function getKey() {
   if (process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY.trim();

@@ -46,7 +46,7 @@ async def test_bash_tool_returns_install_hint_when_git_bash_is_missing(monkeypat
     )
 
     assert result["exit_code"] == 1
-    assert "install Git for Windows" in result["error"]
+    assert "https://git-scm.com/download/win" in result["error"]
 
 
 @pytest.mark.asyncio

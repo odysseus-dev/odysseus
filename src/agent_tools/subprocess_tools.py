@@ -187,11 +187,37 @@ def host_shell_bridge_endpoint_url(url: str, path: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
 
 
-def _replace_workspace_alias(content: str, cwd: str) -> str:
+def _inside_shell_quotes(text: str) -> bool:
+    quote = ""
+    escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+    return bool(quote)
+
+
+def _replace_workspace_alias(content: str, cwd: str, *, shell: bool = False) -> str:
     """Map virtual /workspace paths without corrupting absolute host paths."""
+    if IS_WINDOWS:
+        # Backslashes are escapes in both Bash and Python source.
+        cwd = cwd.replace("\\", "/")
+    inside = cwd.removeprefix(WORKSPACE_MOUNT) if cwd.startswith(WORKSPACE_MOUNT + "/") else ""
+    real_path = rf"(?!{re.escape(inside)}(?:$|[/\s'\"`),;\]]))" if inside else ""
+    quoted = shlex.quote(cwd) if shell else cwd
+
+    def replacement(match):
+        before = match.string[:match.start()] + match.group(1)
+        return match.group(1) + (cwd if quoted == cwd or _inside_shell_quotes(before) else quoted)
+
     return re.sub(
-        r"(^|[\s'\"=:(\[,])/workspace(?=$|[/\s'\"`),;\]])",
-        lambda match: match.group(1) + cwd,
+        rf"(^|[\s'\"=:(\[,])/workspace{real_path}(?=$|[/\s'\"`),;\]])",
+        replacement,
         str(content or ""),
     )
 
@@ -229,7 +255,7 @@ def _isolated_tmp_dir(cwd: str) -> str:
         os.makedirs(os.path.join(source, AGENT_ISOLATED_TMP_DIRNAME) if source else path, exist_ok=True)
     except OSError:
         pass
-    return path
+    return path.replace("\\", "/") if IS_WINDOWS else path
 
 
 def _owned_spec(cwd: str, env: Optional[dict], timeout: int, readonly_extra: tuple = ()) -> containment.ContainmentSpec:
@@ -242,6 +268,10 @@ def _owned_spec(cwd: str, env: Optional[dict], timeout: int, readonly_extra: tup
             readonly.append(prefix)
     from src.tool_execution import _agent_subprocess_env
     clean_env = _agent_subprocess_env() if env is None else dict(env)
+    if not containment._platform_has_sandbox():
+        # A native install may have no other Python on PATH.
+        clean_env["PATH"] = os.pathsep.join(
+            part for part in (os.path.dirname(sys.executable), clean_env.get("PATH")) if part)
     return containment.agent_spec(
         cwd, clean_env, timeout,
         readonly_extra=tuple(dict.fromkeys([*readonly, *readonly_extra])),
@@ -304,11 +334,14 @@ async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, arg
         )
         containment._update_record(grant.id, launch_generation=launch.generation)
         publish_launch(launch, authority, grant.id)
-        if containment.FILESYSTEM not in grant.enforced:
+        if not containment.mounts_workspace(grant):
             if argv:
                 command = [*command[:-1], _replace_workspace_alias(command[-1], grant.workspace)]
             else:
-                command = _replace_workspace_alias(command, grant.workspace)
+                command = _replace_workspace_alias(command, grant.workspace, shell=True)
+        if tool == "bash" and containment.FILESYSTEM in grant.enforced:
+            # The python tool's packages are already mounted read-only here; let the shell find them too.
+            command = f'PATH={shlex.quote(os.path.join(sys.prefix, "bin"))}:"$PATH"\n{command}'
         result = await containment.run(grant, command, argv=argv, progress_cb=ctx.get("progress_cb"))
         from src.agent_runtime.process_resources import attach_containment_processes
         attach_containment_processes(launch, grant.id)
@@ -689,6 +722,6 @@ class PythonTool:
         raw_paths = str((_subproc_env or {}).get("ODYSSEUS_PYTHON_TOOL_SITE_PACKAGES", ""))
         roots = tuple(path for path in raw_paths.split(os.pathsep) if path and os.path.isabs(path))
         return await _run_owned_command(
-            [sys.executable or "python", "-I", "-c", content], ctx,
+            [sys.executable or "python", "-I", *(["-X", "utf8"] if IS_WINDOWS else []), "-c", content], ctx,
             tool="python", timeout=DEFAULT_PYTHON_TIMEOUT, argv=True, readonly_extra=roots,
         )

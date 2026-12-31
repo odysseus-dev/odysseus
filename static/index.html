@@ -4,8 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content, viewport-fit=cover" />
   <title>Odysseus Chat</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 4L16 22L6 22Z' fill='%23e06c75'/%3E%3Cpath d='M16 8L16 22L24 22Z' fill='%23e06c75' opacity='0.6'/%3E%3Cpath d='M4 24Q10 20 16 24Q22 28 28 24' stroke='%23e06c75' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="manifest" href="/static/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/static/icons/odysseus-original-square-sail.svg">
+  <link rel="manifest" href="/static/manifest.json?v=20261104brand1">
+  <link rel="search" type="application/opensearchdescription+xml" title="SearxNG" href="/opensearch.xml">
   <meta name="theme-color" content="#282c34">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,7 +14,11 @@
        in email bodies — was wrapping random digits in <a href="tel:..."> with
        browser-default styling that didn't match the Odysseus theme. -->
   <meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
-  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+  <!-- iOS ignores manifest icons for "Add to Home Screen" and cannot use SVG
+       or transparent PNGs, so point it at an opaque 180px PNG the route icon
+       script must not overwrite. -->
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon-180.png?v=20261119appicon1">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192-opaque.png?v=20261119appicon1">
   <script nonce="{{CSP_NONCE}}">
   window._odysseusLoadTime = Date.now();
   (function(){
@@ -41,7 +46,7 @@
         // Update favicon to match accent color
         var ac = c.red || '#e06c75';
         var fav = document.querySelector("link[rel='icon']");
-        if (fav) fav.href = 'data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 4L16 22L6 22Z' fill='" + ac + "'/><path d='M16 8L16 22L24 22Z' fill='" + ac + "' opacity='0.6'/><path d='M4 24Q10 20 16 24Q22 28 28 24' stroke='" + ac + "' stroke-width='2.5' fill='none' stroke-linecap='round'/></svg>");
+        if (fav) fav.href = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M16 4v18" stroke="${ac}" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="${ac}"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="${ac}" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="${ac}"/></svg>`);
         // Derive syntax highlighting colors from theme
         function h2hsl(hex) {
           hex = hex.replace('#','');
@@ -165,9 +170,8 @@
       var fav = document.querySelector("link[rel='icon']");
       if (!fav) { fav = document.createElement('link'); fav.rel = 'icon'; fav.type = 'image/svg+xml'; document.head.appendChild(fav); }
       fav.href = href;
-      var apple = document.querySelector("link[rel='apple-touch-icon']");
-      if (!apple) { apple = document.createElement('link'); apple.rel = 'apple-touch-icon'; document.head.appendChild(apple); }
-      apple.href = href;
+      // iOS cannot use SVG apple-touch-icons; leave the opaque PNG link in
+      // place so "Add to Home Screen" never falls back to a blank icon.
       // Also customize the page title so the bookmark inherits a useful name.
       var titles = {
         '/calendar': 'Calendar — Odysseus',
@@ -276,7 +280,7 @@
 <link rel="modulepreload" href="/static/js/chat.js?v=20260917toolttft1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20260916largetoolscroll1">
   <link rel="modulepreload" href="/static/js/sessions.js">
-  <link rel="modulepreload" href="/static/js/markdown.js">
+  <link rel="modulepreload" href="/static/js/markdown.js?v=20261231safehtml">
 </head>
 <body>
   <!-- Loading overlay — hides all flashing until app is ready -->
@@ -793,7 +797,7 @@
     <div class="sidebar-header">
       <button class="sidebar-hamburger" id="sidebar-toggle-btn" title="Toggle sidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
       <div class="sidebar-brand" id="sidebar-brand-btn" style="cursor:pointer;" title="New chat">
-        <span class="sidebar-brand-title">Odysseus</span>
+        <span class="sidebar-brand-title brand-wordmark" role="img" aria-label="Odysseus"></span>
       </div>
     </div>
     <div class="sidebar-inner">
@@ -864,7 +868,7 @@
           <!-- Sidebar-local bootstrap state. renderSessionList() replaces the
                whole list on first hydration, so this row is transient. -->
           <div id="session-list-loading" class="list-item session-list-bootstrap" role="option" aria-disabled="true" aria-live="polite" aria-atomic="true">
-            <span class="grow muted" data-session-list-status>Loading chats…</span>
+            <span class="grow muted" data-session-list-status></span>
           </div>
         </div>
       </div>
@@ -887,6 +891,10 @@
       <div class="section" id="tools-section">
         <div class="section-header-flex">
           <span class="section-title"><svg class="section-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>Tools</span>
+        </div>
+        <div class="list-item" id="tool-live-browser-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.5;"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20"/><circle cx="6" cy="6.5" r="0.7" fill="currentColor"/><circle cx="9" cy="6.5" r="0.7" fill="currentColor"/></svg>
+          <span class="grow">Browser</span>
         </div>
         <div class="list-item" id="tool-calendar-btn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -1021,8 +1029,9 @@
       <button type="button" class="incognito-indicator" id="incognito-indicator" title="Nobody mode active — click to deactivate" style="display:none;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><line x1="8" y1="16" x2="16" y2="8"/><line x1="8" y1="8" x2="16" y2="16"/></svg></button>
       <div class="chat-meta-overlay"><span id="current-meta">Odysseus Chat</span><span id="current-meta-count" class="chat-meta-count" aria-hidden="true"></span><span id="session-cost-display" class="session-cost-display" style="display:none;"></span><button type="button" class="chat-context-pill" id="chat-context-pill" title="Chat context" hidden><span class="chat-context-dot"></span><span id="chat-context-pill-label">0%</span></button><span class="export-dropdown-wrap" id="export-dropdown-wrap"><button type="button" class="export-dl-btn" id="export-dl-btn" title="More"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button><div class="export-dropdown-menu" id="export-dropdown-menu"><div class="export-dropdown-item" id="export-rename-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></span><span>Rename</span></div><div class="export-dropdown-item" id="export-compact-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M7 12h10"/><path d="M10 17h4"/></svg></span><span class="export-compact-pill">Compact</span></div><div class="export-dropdown-item" id="export-copy-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span><span>Copy Chat</span></div><div class="export-dropdown-item" id="export-pdf-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15v-2h2a1.5 1.5 0 0 1 0 3H9z"/></svg></span><span>PDF</span></div><div class="export-dropdown-item dropdown-item-danger" id="export-delete-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg></span><span>Delete Chat</span></div></div></span></div>    </div>
     <div id="welcome-screen">
-      <div class="welcome-name"><svg class="welcome-boat" viewBox="0 0 32 32"><path d="M16 4L16 22L6 22Z" fill="currentColor"/><path d="M16 8L16 22L24 22Z" fill="currentColor" opacity="0.6"/><path d="M4 24Q10 20 16 24Q22 28 28 24" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>Odysseus</div>
+      <div class="welcome-name"><span class="welcome-brand" role="img" aria-label="Odysseus"><svg class="brand-ship" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4v18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="currentColor"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="currentColor"/></svg><span class="brand-wordmark" aria-hidden="true"></span></span></div>
       <div class="welcome-sub" id="welcome-sub">A voyage begins.</div>
+      <div class="welcome-start" id="welcome-start" hidden>No model yet. <button type="button" class="link-button" data-open-cookbook>Open Cookbook</button> to run one on your computer, or <button type="button" class="link-button" data-open-add-models>add one in Settings</button>.</div>
       <div class="welcome-tip" id="welcome-tip" role="note"></div>
       <button type="button" class="incognito-btn" id="incognito-btn" title="Enable Nobody mode — no memory or skill injection, no history saved">
         <svg class="eye-open" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1061,7 +1070,6 @@
     })();
     </script>
     <div id="chat-history" class="chat-history" role="log" aria-live="polite"></div>
-
     <!-- Attachments strip -->
     <div id="attach-strip" class="attach-strip"></div>
 
@@ -1081,9 +1089,6 @@
         <textarea id="message" placeholder="Message Odysseus..." required autocomplete="off" aria-label="Message input" rows="1" autofocus></textarea>
         <div id="plan-mode-status" class="plan-mode-status" hidden>
           <span class="plan-mode-status-label">Plan mode</span>
-          <button type="button" id="plan-mode-status-toggle" class="plan-mode-status-toggle" aria-label="Turn off plan mode" aria-pressed="true">
-            <span></span>
-          </button>
         </div>
         <div id="execution-policy" class="execution-policy" data-mode="ask" hidden>
           <button type="button" class="model-picker-btn" id="execution-policy-toggle" disabled
@@ -1136,8 +1141,8 @@
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                 </button>
               </div>
-              <button type="button" class="model-picker-action-btn primary" id="model-picker-add-models-btn" title="Add model endpoints" aria-label="Add model endpoints">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              <button type="button" class="model-picker-action-btn primary" id="model-picker-add-models-btn" title="Model settings" aria-label="Model settings">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
               </button>
             </div>
             <div class="model-picker-list" id="model-picker-list"></div>
@@ -1215,11 +1220,12 @@
                 </svg>
                 <span>Prompt</span>
               </button>
-              <button type="button" class="overflow-menu-item" id="overflow-workspace-btn">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <button type="button" class="overflow-menu-item" id="workspace-indicator-btn" title="Workspace" aria-label="Open workspace picker">
+                <svg class="workspace-indicator-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
                 </svg>
                 <span>Workspace</span>
+                <span id="workspace-indicator-name" style="font-size:11px;opacity:0.55;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
                 <span class="overflow-active-dot"></span>
               </button>
             </div>
@@ -1250,12 +1256,6 @@
               <line x1="6" y1="6" x2="18" y2="18"/>
               <line x1="18" y1="6" x2="6" y2="18"/>
             </svg>
-          </button>
-          <!-- Workspace indicator (hidden until a folder is set) -->
-          <button type="button" class="input-icon-btn tool-indicator" title="Workspace - click to clear" id="workspace-indicator-btn" aria-label="Clear workspace" style="display:none;">
-            <svg class="workspace-indicator-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-            <span style="font-size:11px;margin-left:2px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="workspace-indicator-name"></span>
-            <svg class="tool-indicator-x" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
           </button>
           <!-- RAG toolbar indicator (hidden until active) -->
           <button type="button" class="input-icon-btn tool-indicator" title="RAG active — click to deactivate" id="rag-indicator-btn" style="display:none;">
@@ -1672,6 +1672,10 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
             <span>Email</span>
           </button>
+          <button class="settings-nav-item" data-settings-tab="browser">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20a15.3 15.3 0 0 1 0-20z"/></svg>
+            <span>Browser</span>
+          </button>
           <button class="settings-nav-item" data-settings-tab="reminders">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             <span>Reminders</span>
@@ -1964,12 +1968,9 @@
                 <!-- Custom picker (with logos). Hidden native <select> mirrors
                      its value so the existing JS that reads
                      set-searchProvider keeps working unchanged. -->
-                <div class="adm-provider-picker search-provider-picker" id="search-provider-picker" style="flex:1;position:relative;top:5px;">
-                  <button type="button" class="adm-provider-btn" id="search-provider-btn">
-                    <span class="adm-provider-current"><span class="adm-provider-logo"></span><span class="adm-provider-name">SearXNG</span></span>
-                    <svg class="adm-provider-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                  <div class="adm-provider-menu hidden" id="search-provider-menu"></div>
+                <div class="adm-provider-picker search-provider-picker" id="search-provider-picker" style="flex:1;position:relative;">
+                  <div class="adm-provider-label">Choose a search provider</div>
+                  <div class="adm-provider-grid" id="search-provider-grid" role="listbox" aria-label="Choose search provider"></div>
                 </div>
                 <select id="set-searchProvider" class="settings-select" style="display:none;">
                   <option value="searxng" data-search-logo="searxng">SearXNG (self-hosted)</option>
@@ -2387,6 +2388,75 @@
 
         </div>
 
+        <!-- ═══ BROWSER TAB ═══ -->
+        <div data-settings-panel="browser" class="hidden">
+          <div data-settings-section="home-page" class="admin-card" style="padding-bottom:10px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Home page</h2>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input id="settings-browser-home" class="settings-select" type="url" placeholder="Default search page" style="flex:1;min-width:200px;">
+              <button class="admin-btn-sm" id="settings-browser-home-save" type="button">Save</button>
+              <button class="admin-btn-sm" id="settings-browser-home-reset" type="button">Reset</button>
+            </div>
+            <div class="vis-hint" id="settings-browser-home-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;">Leave blank to open the default search page.</div>
+          </div>
+
+          <div data-settings-section="ad-blocking" class="admin-card" style="padding-bottom:8px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 9l6 6"/><path d="M15 9l-6 6"/></svg>Ad blocking</h2>
+            <div class="vis-toggles">
+              <label class="vis-row">
+                <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 9l6 6"/><path d="M15 9l-6 6"/></svg></span>
+                <span class="vis-label">Block ads and trackers <span class="vis-hint">Blocks common ad, tracking, and analytics domains in Browser</span></span>
+                <input type="checkbox" id="settings-block-ads" checked><span class="vis-switch"></span>
+              </label>
+            </div>
+          </div>
+
+          <div data-settings-section="browsing-data" class="admin-card" style="padding-bottom:8px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/></svg>Browsing data</h2>
+            <div class="vis-toggles">
+              <label class="vis-row">
+                <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg></span>
+                <span class="vis-label">Clear when browser closes <span class="vis-hint">Deletes cookies, history, cache, and logins when Browser stops</span></span>
+                <input type="checkbox" id="settings-browser-clear-close"><span class="vis-switch"></span>
+              </label>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+              <button class="admin-btn-sm" id="settings-browser-clear-now" type="button">Clear now</button>
+              <span class="vis-hint" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);">Stops Browser and wipes its profile.</span>
+            </div>
+          </div>
+
+          <div data-settings-section="browser-controls" class="admin-card" style="padding-bottom:8px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Browser controls</h2>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button class="admin-btn-sm" id="settings-browser-restart" type="button">Restart browser</button>
+              <span class="vis-hint" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);">Closes open tabs, keeps logins.</span>
+            </div>
+            <div class="vis-hint" id="settings-browser-restart-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;"></div>
+          </div>
+
+          <div data-settings-section="adult-blocking" class="admin-card" style="display:none;padding-bottom:6px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M8 12l3 3 5-6"/></svg>Browser</h2>
+            <div class="vis-toggles">
+              <label class="vis-row">
+                <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M8 12l3 3 5-6"/></svg></span>
+                <span class="vis-label">Block Adult &amp; Gambling Sites <span class="vis-hint">Admin only. Block known adult and gambling domains in Browser</span></span>
+                <input type="checkbox" id="settings-block-adult"><span class="vis-switch"></span>
+              </label>
+            </div>
+          </div>
+
+          <div data-settings-section="custom-blocklist" class="admin-card" id="settings-browser-blocklist-card" style="display:none;padding-bottom:10px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M4 4h16v16H4z"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/></svg>Custom blocklist (admin)</h2>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input id="settings-browser-blocklist-url" class="settings-select" type="url" placeholder="https://example.com/blocklist.txt" style="flex:1;min-width:220px;">
+              <button class="admin-btn-sm" id="settings-browser-blocklist-save" type="button">Save</button>
+              <button class="admin-btn-sm" id="settings-browser-blocklist-reset" type="button">Reset</button>
+            </div>
+            <div class="vis-hint" id="settings-browser-blocklist-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;">Admin only. Applies to every user's Browser. Plain text: one domain per line.</div>
+          </div>
+        </div>
+
         <!-- ═══ REMINDERS TAB ═══ -->
         <div data-settings-panel="reminders" class="hidden">
           <div data-settings-section="delivery" class="admin-card">
@@ -2502,6 +2572,9 @@
           <div data-settings-section="local-models" class="admin-card">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Add Local Models <span style="opacity:0.45;font-weight:normal;font-size:0.82em">(Endpoint)</span>
               <span style="flex:1"></span>
+              <button class="admin-btn-sm" id="adm-epLocalScanBtn" title="Find models running on your machines" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:4px;">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>Scan
+              </button>
               <button class="admin-btn-sm" id="adm-epLocalTestBtn" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:4px;">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>Test
               </button>
@@ -2520,7 +2593,7 @@
                 </div>
               </div>
             </h2>
-            <div class="admin-toggle-sub" style="margin:0 0 10px 2px;">Add a local model server (Ollama, llama.cpp, vLLM).</div>
+            <div class="admin-toggle-sub" style="margin:0 0 10px 2px;">Add a local model server (Ollama, llama.cpp, vLLM). None running yet? <button type="button" class="link-button" data-open-cookbook>Open Cookbook</button> to download and start a model.</div>
             <div class="adm-add-section">
               <div class="admin-model-form">
                 <div class="admin-model-form-row">
@@ -2538,7 +2611,11 @@
                 <div class="admin-model-form-row" id="adm-epLocalApiKey-row" style="display:none;">
                   <input id="adm-epLocalApiKey" type="password" placeholder="API key (optional — for protected local endpoints)" autocomplete="off" style="flex:1">
                 </div>
-                <div id="adm-epLocalMsg" class="adm-ep-inline-msg"></div>
+                <div class="adm-ep-foot">
+                  <div id="adm-epLocalMsg" class="adm-ep-inline-msg"></div>
+                  <a href="#" class="adm-ep-added-link" data-go-added-models>Added Models →</a>
+                </div>
+                <div id="adm-epLocalFound" class="cookbook-found"></div>
               </div>
             </div>
           </div>
@@ -2574,13 +2651,10 @@
             <div class="adm-add-section">
               <div class="admin-model-form">
                 <div class="admin-model-form-row">
-                  <div class="adm-provider-picker adm-provider-combo" id="adm-provider-picker" style="flex:1 1 220px;min-width:0;margin-bottom:0;">
-                    <button type="button" class="adm-provider-btn" id="adm-provider-btn" title="Pick provider" style="border-top-right-radius:0;border-bottom-right-radius:0;border-top-left-radius:6px;border-bottom-left-radius:6px;border-left:1px solid var(--border);border-right:1px solid var(--border);">
-                      <span class="adm-provider-current"><span class="adm-provider-logo"></span><span class="adm-provider-name">Provider</span></span>
-                      <svg class="adm-provider-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-                    </button>
-                    <input id="adm-epUrl" type="text" placeholder="Base URL or pick provider" autocomplete="off" style="border-left:0;border-top-left-radius:0;border-bottom-left-radius:0;border-top-right-radius:6px;border-bottom-right-radius:6px;">
-                    <div class="adm-provider-menu hidden" id="adm-provider-menu"></div>
+                  <div class="adm-provider-picker" id="adm-provider-picker" style="flex:1 1 220px;min-width:0;margin-bottom:0;">
+                    <div class="adm-provider-label">Choose a provider</div>
+                    <div class="adm-provider-grid" id="adm-provider-grid" role="listbox" aria-label="Choose API provider"></div>
+                    <input id="adm-epUrl" type="text" placeholder="Endpoint URL — choose a provider or paste a custom URL" autocomplete="off">
                   </div>
                 </div>
                 <select id="adm-epKind" style="display:none">
@@ -2618,7 +2692,13 @@
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Add
                   </button>
                 </div>
-                <div id="adm-epApiMsg" class="adm-ep-inline-msg"></div>
+                <div class="admin-model-form-row" id="adm-epImageApi-row" style="align-items:flex-start;gap:8px;">
+                  <textarea id="adm-epImageApi" rows="3" spellcheck="false" placeholder='Optional custom image API JSON: {"path":"/generate","method":"GET","response":"image","model":"<model-id>"}' style="flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.45;"></textarea>
+                </div>
+                <div class="adm-ep-foot">
+                  <div id="adm-epApiMsg" class="adm-ep-inline-msg"></div>
+                  <a href="#" class="adm-ep-added-link" data-go-added-models>Added Models →</a>
+                </div>
                 <div id="adm-deviceAuthStatus" class="adm-ep-inline-msg" style="min-height:0;margin-top:0;"></div>
               </div>
             </div>
@@ -2631,14 +2711,11 @@
           <div data-settings-section="endpoints" class="admin-card">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><polyline points="20 6 9 17 4 12"/></svg>Added Models <span style="opacity:0.45;font-weight:normal;font-size:0.82em">(Endpoints)</span>
               <span style="flex:1"></span>
-              <button class="admin-btn-sm" id="adm-epProbeAllBtn" title="Re-test every endpoint and refresh online status" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:4px;">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>Probe
-              </button>
               <button class="admin-btn-sm" id="adm-epClearOfflineBtn" title="Remove all endpoints currently marked offline" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:4px;opacity:0.85;">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Clear offline <span id="adm-epOfflineCount" style="opacity:0.6;margin-left:2px;"></span>
               </button>
             </h2>
-            <div class="admin-toggle-sub" style="margin-bottom:12px">Endpoints you've connected. Probe re-tests them all; Clear offline removes the dead ones.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:12px">Endpoints you've connected. Clear offline removes the dead ones.</div>
             <div class="adm-ep-section">
               <div class="adm-ep-section-head" style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;opacity:0.7;margin-bottom:6px;display:inline-flex;align-items:center;gap:5px;">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>Local
@@ -2652,7 +2729,7 @@
               <div id="adm-epList-api"><div class="admin-empty">No API endpoints yet.</div></div>
             </div>
           </div>
-          <div data-settings-section="per-model-settings" class="admin-card adm-mc-card admin-only" id="adm-modelCustomCard" style="margin-top:12px;">
+          <div data-settings-section="per-model-settings" class="admin-card adm-mc-card admin-only" id="adm-modelCustomCard" hidden style="margin-top:12px;display:none;">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>Per-Model Settings</h2>
             <div class="admin-toggle-sub" style="margin-bottom:8px">Generation defaults for one model on one endpoint. Leave a field blank to keep the provider default. The context window is the budget Odysseus plans with; on non-Ollama servers it does not change the loaded window.</div>
             <div class="settings-col">
@@ -2746,6 +2823,43 @@
                 can revoke at any time.
               </div>
               <div id="set-toolApprovalEnvNote" class="admin-toggle-sub" style="margin-top:4px;display:none;color:var(--red);"></div>
+              <div class="admin-toggle-row" style="margin-top:12px;">
+                <div>
+                  <div class="admin-toggle-label">Prompt-injection guard</div>
+                  <div class="admin-toggle-sub">When on, tools that read private data (email, documents, notes) are blocked once the chat has seen untrusted external content such as web pages, retrieved documents or an open email preview. Off by default.</div>
+                </div>
+                <label class="admin-switch"><input type="checkbox" id="set-externalContextGate"><span class="admin-slider"></span></label>
+              </div>
+
+              <div class="admin-toggle-row" style="margin-top:12px;">
+                <div>
+                  <div class="admin-toggle-label">Follow-up suggestions</div>
+                  <div class="admin-toggle-sub">Show suggested follow-up questions under answers, including Search and Browse shortcuts. Turn this off to hide all follow-up chips.</div>
+                </div>
+                <label class="admin-switch"><input type="checkbox" id="set-followupSuggestions"><span class="admin-slider"></span></label>
+              </div>
+
+              <div class="admin-toggle-row" style="margin-top:12px;">
+                <div>
+                  <div class="admin-toggle-label">Preview full access <span style="color:var(--red);font-weight:600;">(dangerous)</span></div>
+                  <div class="admin-toggle-sub">Admin/single-user only. When on, offered tools bypass the preview action and effect safety subset, including private-browser navigation and host operations. Tool enablement and per-turn schemas still apply. Off by default; enable only on a trusted private install.</div>
+                </div>
+                <label class="admin-switch"><input type="checkbox" id="set-previewFullAccess"><span class="admin-slider"></span></label>
+              </div>
+
+              <div id="set-unsandboxedRow" class="admin-toggle-row" style="margin-top:12px;display:none;">
+                <div>
+                  <div class="admin-toggle-label">Run commands without a sandbox</div>
+                  <div class="admin-toggle-sub">Windows and macOS have no sandbox for the agent, so its Bash and Python run as your own user and can reach all your files. Turn this off to refuse them.</div>
+                </div>
+                <label class="admin-switch"><input type="checkbox" id="set-unsandboxedCommands"><span class="admin-slider"></span></label>
+              </div>
+
+              <div id="set-folderAccessRow" style="margin-top:12px;" hidden>
+                <div class="admin-toggle-label">Access to this computer</div>
+                <div id="set-folderAccess"></div>
+              </div>
+
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
@@ -2955,8 +3069,8 @@
 
 <!-- Load modules in this order -->
 <script type="module" src="/static/js/storage.js"></script>
-<script type="module" src="/static/js/ui.js?v=20260916largetoolscroll1"></script>
-<script type="module" src="/static/js/markdown.js"></script>
+<script type="module" src="/static/js/ui.js?v=20261221smoothscroll1"></script>
+<script type="module" src="/static/js/markdown.js?v=20261231safehtml"></script>
 <script type="module" src="/static/js/dragSort.js"></script>
 <script type="module" src="/static/js/sessions.js"></script>
 <script type="module" src="/static/js/memory.js"></script>
@@ -2978,12 +3092,12 @@
 <script type="module" src="/static/js/cookbook.js"></script>
 <script type="module" src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
-<script type="module" src="/static/js/theme.js?v=20260911organsrain1"></script>
+<script type="module" src="/static/js/theme.js?v=20261119appicon1"></script>
 <script type="module" src="/static/js/censor.js"></script>
 <script type="module" src="/static/js/settings.js?v=20260912writingstyle3"></script>
 <script type="module" src="/static/app.js?v=20261214policy"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20261221splashheight1"></script>
 <script type="module" src="/static/js/a11y.js"></script>
-<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20260916autoscroll1').catch(()=>{});}</script>
+<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261203themebubble5').catch(()=>{});}</script>
 </body>
 </html>

@@ -263,6 +263,54 @@ button.hamburger {
   overflow-wrap: break-word;
 }
 
+.msg .md-table-wrap {
+  margin: 0.7em 0;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fg) 1.5%, transparent);
+}
+.msg table.md-table {
+  display: table;
+  width: 100%;
+  min-width: 100%;
+  max-width: 100%;
+  margin: 0;
+  overflow: visible;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.9em;
+}
+.msg .md-table thead th {
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  color: color-mix(in srgb, var(--fg) 78%, transparent);
+  font-size: 0.78em;
+  font-weight: 650;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+.msg .md-table td {
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  vertical-align: top;
+}
+.msg .md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.msg .md-table tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--fg) 2.5%, transparent);
+}
+.msg .md-table tbody tr:hover {
+  background: color-mix(in srgb, var(--accent, var(--red)) 7%, transparent);
+}
+
 /* Agent UI Styling */
 .agent-controls {
   background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
@@ -1652,9 +1700,6 @@ body.fullwidth-chat .chat-history {
   0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--red) 20%, transparent); }
   50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--red) 10%, transparent); }
 }
-.agent-thread-node.error .agent-thread-dot {
-  background: var(--color-error);
-}
 .agent-thread-header {
   display: flex;
   align-items: center;
@@ -1961,6 +2006,9 @@ body.fullwidth-chat .chat-history {
   letter-spacing: 0;
 }
 .private-browser-preview-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -1969,6 +2017,41 @@ body.fullwidth-chat .chat-history {
   color: color-mix(in srgb, var(--fg) 68%, transparent);
   font-size: inherit;
   line-height: 1;
+}
+.private-browser-preview-read,
+.private-browser-preview-mouse {
+  flex: 0 0 auto;
+}
+.private-browser-preview-read {
+  color: var(--red);
+  opacity: 0.9;
+}
+.private-browser-preview-mouse {
+  color: currentColor;
+}
+.private-browser-preview.folded {
+  max-height: 32px;
+}
+.private-browser-preview.folded .private-browser-preview-frame {
+  display: none;
+}
+.private-browser-preview-open {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted, #8a8f98);
+  cursor: pointer;
+  line-height: 1;
+}
+.private-browser-preview-open:hover {
+  background: transparent;
+  color: var(--red);
 }
 .private-browser-preview-fold {
   width: 18px;

@@ -11,6 +11,7 @@ import pytest
 
 _REPO = Path(__file__).resolve().parent.parent
 _HELPER = _REPO / "static" / "js" / "emailLibrary" / "utils.js"
+_BODY_RENDER = _REPO / "static" / "js" / "emailLibrary" / "bodyRender.js"
 _HAS_NODE = shutil.which("node") is not None
 
 
@@ -103,6 +104,21 @@ def test_email_html_sanitizer_runs_to_fixpoint():
     assert "for (let i = 0; i < 4; i++)" in source
     assert "const next = _sanitizeHtmlOnce(out);" in source
     assert "if (next === out) break;" in source
+
+
+def test_html_email_body_linkifies_bare_urls_after_sanitizing():
+    source = _BODY_RENDER.read_text(encoding="utf-8")
+
+    assert "function _linkifyBareUrlsInHtml(html)" in source
+    assert "globalThis.NodeFilter" in source
+    assert "const walker = doc.createTreeWalker(root, SHOW_TEXT);" in source
+    assert "parent.closest('a, script, style, textarea')" in source
+    assert "anchor.target = '_blank'" in source
+    assert "anchor.rel = 'noopener noreferrer'" in source
+    assert "return _linkifyBareUrlsInHtml(_sanitizeHtml(html || ''));" in source
+    assert "rendered = _sanitizeEmailBodyHtml(data.body_html);" in source
+    assert "out += _sanitizeEmailBodyHtml(t.body_html || '');" in source
+    assert "_prepareEmailInlineImages(_sanitizeEmailBodyHtml(data.body_html))" in source
 
 
 @pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")

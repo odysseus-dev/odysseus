@@ -1,6 +1,7 @@
 """cookbook_helpers.py — validators + small helpers shared by the cookbook routes.
 Extracted from cookbook_routes.py; the routes module imports the symbols it needs."""
 
+import base64
 import json
 import logging
 import ntpath
@@ -9,10 +10,11 @@ import posixpath
 import re
 import secrets
 import shlex
+import shutil
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from routes._validators import validate_remote_host, validate_ssh_port
 from routes.cookbook_output import HF_PARTIAL_BLOB_HELPER
@@ -406,6 +408,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "def gguf_role(name):",
         "    n = name.lower()",
         "    if n.startswith('mmproj') or 'mmproj' in n: return 'projector'",
+        "    if re.search(r'(?:^|[-_.])(?:lora|adapter)(?:[-_.]|$)', n): return 'adapter'",
         "    return 'model'",
         "def gguf_quant(name):",
         "    m = re.search(r'(?i)(UD-)?(IQ[0-9]_[A-Z0-9_]+|Q[0-9](?:_[A-Z0-9]+)+|BF16|F16|FP16|F32|Q8_0)', name)",
@@ -436,12 +439,31 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "    files.extend(split_groups.values())",
         "    files.sort(key=lambda f: (f.get('role') != 'model', f.get('rel_path', '')))",
         "    return files",
-        "def scan_hf(cache):",
+        "def bundled_adapters(base):",
+        "    # A base model folder may carry its LoRA adapter in a direct subfolder.",
+        "    if not os.path.isfile(os.path.join(base, 'config.json')): return []",
+        "    out = []",
+        "    for name in sorted(os.listdir(base)):",
+        "        sub = os.path.join(base, name)",
+        "        if not os.path.isdir(sub) or not safe_path(sub): continue",
+        "        if not os.path.isfile(os.path.join(sub, 'adapter_config.json')): continue",
+        "        if any(os.path.isfile(os.path.join(sub, w)) for w in ('adapter_model.safetensors', 'adapters.safetensors')): out.append(os.path.abspath(sub))",
+        "    return out",
+        "def router_dir(base):",
+        "    # Ajax ships its tool router next to the model, in router/. The router's own repo has it at the top.",
+        "    for sub in (os.path.join(base, 'router'), base):",
+        "        if safe_path(sub) and os.path.isfile(os.path.join(sub, 'ajax-router', 'adapter_model.safetensors')): return os.path.abspath(sub)",
+        "    return ''",
+        "def scan_hf(cache, hub_dir=''):",
         "    if not os.path.isdir(cache): return",
         "    for d in sorted(os.listdir(cache)):",
         "        if not d.startswith('models--'): continue",
         "        rid = d.replace('models--','').replace('--','/')",
-        "        if rid in seen: continue",
+        "        if rid in seen:",
+        "            # An empty leftover in one cache must not hide the real download in another.",
+        "            empty = [m for m in models if m['repo_id'] == rid and m['size_bytes'] < 2 ** 20 and not m['has_incomplete']]",
+        "            if not hub_dir or not empty: continue",
+        "            models.remove(empty[0])",
         "        seen.add(rid)",
         "        blobs = os.path.join(cache, d, 'blobs')",
         "        sz, nf, ic = 0, 0, False",
@@ -490,6 +512,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                        if _lfn.endswith('.safetensors') and re.search(r'(?i)(ltx|video|upscaler)', _lfn): is_video = True; is_diffusion = True",
         "                        if _lfn in ('adapter_config.json','adapter_model.safetensors','pytorch_lora_weights.safetensors') or 'lora' in _lfn:",
         "                            is_adapter = True",
+        "                bundled += bundled_adapters(sf); router = router or router_dir(sf)",
         "                for f in collect_ggufs(sf): f['rel_path'] = sd + '/' + f['rel_path']; gguf_files.append(f)",
         "                layout = layout or layout_of(sf)",
         "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'layout':layout,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
@@ -521,8 +544,12 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "def scan_dir(p):",
         "    p = normalize_model_dir(p)",
         "    if not os.path.isdir(p) or not safe_path(p): return",
+        "    # Downloads sent to this folder land in <folder>/hub, in the Hugging Face cache layout.",
+        "    hub = os.path.join(p, 'hub')",
+        "    has_hub = safe_path(hub) and os.path.isdir(hub) and any(d.startswith('models--') for d in os.listdir(hub))",
+        "    if has_hub: scan_hf(hub, os.path.abspath(hub))",
         "    for d in sorted(os.listdir(p)):",
-        "        if d.startswith('.'): continue",
+        "        if d.startswith('.') or (has_hub and d == 'hub'): continue",
         "        if d.startswith('models--'): continue",
         "        fp = os.path.join(p, d)",
         "        if not os.path.isdir(fp) or os.path.islink(fp) or not safe_path(fp): continue",
@@ -535,7 +562,8 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                if fn in ('adapter_config.json','adapter_model.safetensors','pytorch_lora_weights.safetensors') or 'lora' in fn.lower(): is_adapter = True",
         "            if is_model: break",
         "        if not is_model: continue",
-        "        gguf_files = collect_ggufs(fp)",
+        "        gguf_files = collect_ggufs(fp); bundled = bundled_adapters(fp); router = router_dir(fp)",
+        "        if bundled or any(f['role'] == 'model' for f in gguf_files): is_adapter = False",
         "        seen.add(d)",
         "        sz, nf = 0, 0",
         "        for dp, _, fns in safe_walk(fp):",
@@ -1281,8 +1309,13 @@ def _powershell_serve_statement(cmd: str) -> str:
     text is never embedded as is. Leading `NAME=value` words become
     `$env:NAME` assignments and the invocation becomes `& 'binary' 'arg' ...`
     with single-quoted literals. `$HOME`/`~` map to PowerShell's `$HOME`, other
-    references to `$env:NAME`. The bash-only path subshells are refused.
+    references to `$env:NAME`. Cookbook writes a downloaded file's path as
+    `"$(printf %s path)"`, which is that path; other subshells are refused.
     """
+    def _printed_path(match: re.Match[str]) -> str:
+        return match.group(2) if _is_safe_serve_subshell(match.group(1)) else match.group(0)
+
+    cmd = re.sub(r'(?<!\S)"(\$\(printf %s ([^()]*)\))"(?!\S)', _printed_path, cmd)
     words, subshells, _ = _checked_serve_words(cmd)
     if subshells:
         raise HTTPException(400, "Shell substitutions in cmd are not supported on Windows hosts")
@@ -1446,6 +1479,115 @@ def _append_serve_preflight_exit_lines(runner_lines: list[str], *, keep_shell_op
     else:
         runner_lines.append('  exit "$ODYSSEUS_PREFLIGHT_EXIT"')
     runner_lines.append('fi')
+
+
+WINGET_LLAMA_CPP = (
+    "winget {action} --id ggml.llamacpp -e --silent --disable-interactivity "
+    "--accept-source-agreements --accept-package-agreements"
+)
+WINGET_MISSING_HINT = (
+    "ERROR: llama.cpp is not installed, and winget, which installs it, is missing. Get App Installer from the "
+    "Microsoft Store, then launch again. Or put llama-server.exe on PATH yourself: https://github.com/ggml-org/llama.cpp/releases"
+)
+
+
+def windows_llama_server() -> str:
+    """llama-server on this Windows PC, also when winget installed it after Odysseus started."""
+    found = shutil.which("llama-server")
+    if found or not os.environ.get("LOCALAPPDATA"):
+        return found or ""
+    winget = Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet"
+    places = [winget / "Links" / "llama-server.exe", *sorted(winget.glob("Packages/ggml.llamacpp*/llama-server.exe"))]
+    return next((str(path) for path in places if path.is_file()), "")
+
+
+def _append_windows_llama_setup_lines(runner_lines: list[str], *, install_only: bool = False) -> None:
+    """Git Bash lines that put llama-server on PATH, installing the official Windows build when it is missing."""
+    install = WINGET_LLAMA_CPP.format(action="install")
+    runner_lines.extend([
+        '_ody_winget="$(cygpath -u "${LOCALAPPDATA:-}" 2>/dev/null)/Microsoft/WinGet"',
+        '_ody_find_llama() { for _ody_dir in "$_ody_winget"/Packages/ggml.llamacpp* "$_ody_winget/Links"; do',
+        '  if [ -f "$_ody_dir/llama-server.exe" ]; then export PATH="$_ody_dir:$PATH"; fi; done; command -v llama-server >/dev/null 2>&1; }',
+        'if ! _ody_find_llama; then',
+        '  if command -v winget >/dev/null 2>&1; then',
+        '    echo "[odysseus] Installing llama.cpp for Windows. This happens once."',
+        f'    {install} < /dev/null',
+        '  fi',
+        '  if ! _ody_find_llama; then',
+        '    if command -v winget >/dev/null 2>&1; then echo "ERROR: llama.cpp could not be installed, see the lines above."',
+        f"    else echo '{WINGET_MISSING_HINT}'; fi",
+        '    ODYSSEUS_PREFLIGHT_EXIT=127',
+        '  fi',
+    ])
+    if install_only:
+        runner_lines.extend(['else', f'  {WINGET_LLAMA_CPP.format(action="upgrade")} < /dev/null || true'])
+    runner_lines.append('fi')
+
+
+def _windows_llama_setup_ps_lines(*, install_only: bool = False) -> list[str]:
+    """The same for the PowerShell runner of a Windows server."""
+    lines = [
+        '$winget = "$env:LOCALAPPDATA\\Microsoft\\WinGet"',
+        'function Find-Llama { Get-Item "$winget\\Links", "$winget\\Packages\\ggml.llamacpp*" -ErrorAction SilentlyContinue | '
+        'Where-Object { Test-Path "$($_.FullName)\\llama-server.exe" } | ForEach-Object { $env:PATH = "$($_.FullName);$env:PATH" }; '
+        '[bool](Get-Command llama-server -ErrorAction SilentlyContinue) }',
+        'if (-not (Find-Llama)) {',
+        '  if (Get-Command winget -ErrorAction SilentlyContinue) {',
+        '    Write-Host "[odysseus] Installing llama.cpp for Windows. This happens once."',
+        f'    {WINGET_LLAMA_CPP.format(action="install")}',
+        '  }',
+        '  if (-not (Find-Llama)) {',
+        '    if (Get-Command winget -ErrorAction SilentlyContinue) { Write-Host "ERROR: llama.cpp could not be installed, see the lines above." }',
+        f"    else {{ Write-Host '{WINGET_MISSING_HINT}' }}",
+        '    Write-Host "=== Process exited with code 127 ==="',
+        '    exit 127',
+        '  }',
+    ]
+    if install_only:
+        lines += ['} else {', f'  {WINGET_LLAMA_CPP.format(action="upgrade")}', '  $global:LASTEXITCODE = 0']
+    return lines + ['}']
+
+
+def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: str, module: str, spec: str, nvidia: bool) -> None:
+    """Install a missing Python engine before a launch, into its own folder so it cannot break anything else.
+
+    A server with a configured environment gets it there instead. Python 3.12 has wheels for every engine.
+    """
+    unsupported = (
+        f"ERROR: {label} needs an NVIDIA graphics card, and none was found here. "
+        "Choose llama.cpp as the engine and a GGUF version of the model instead."
+    )
+    runner_lines.extend([
+        f'_ody_engine="$HOME/.local/share/odysseus/engines/{folder}"',
+        '_ody_env="${VIRTUAL_ENV:-${CONDA_PREFIX:-}}"',
+        'if [ -z "$_ody_env" ] && [ -x "$_ody_engine/bin/python3" ] && [ -f "$_ody_engine/.ready" ]; then export PATH="$_ody_engine/bin:$PATH"; fi',
+        f'if ! command -v {folder} >/dev/null 2>&1 && ! python3 -c "import {module}" >/dev/null 2>&1; then',
+    ])
+    if nvidia:
+        runner_lines.extend([
+            '  if ! nvidia-smi -L 2>/dev/null | grep -q "GPU "; then',
+            f'    echo "{unsupported}"',
+            '    ODYSSEUS_PREFLIGHT_EXIT=127',
+            '  elif [ -n "$_ody_env" ]; then',
+        ])
+    else:
+        runner_lines.append('  if [ -n "$_ody_env" ]; then')
+    runner_lines.extend([
+        f'    echo "[odysseus] Installing {label} in $_ody_env. This happens once and can take several minutes."',
+        f'    python3 -m pip install "{spec}"',
+        '  else',
+        f'    echo "[odysseus] Installing {label} in $_ody_engine. This happens once and can take several minutes."',
+        # The tool router installs at the same time and shares large downloads; uv gives up on the other after 5 minutes.
+        '    export UV_LOCK_TIMEOUT="${UV_LOCK_TIMEOUT:-7200}"',
+        '    _ody_uv="$HOME/.local/share/odysseus/engines/uv"',
+        '    { [ -x "$_ody_uv/bin/uv" ] || { python3 -m venv "$_ody_uv" && "$_ody_uv/bin/python" -m pip install -q uv; }; } \\',
+        '      && "$_ody_uv/bin/uv" venv --quiet --clear --seed --python 3.12 "$_ody_engine" \\',
+        f'      && "$_ody_uv/bin/uv" pip install --prerelease=allow --python "$_ody_engine/bin/python3" "{spec}" \\',
+        '      && touch "$_ody_engine/.ready" && export PATH="$_ody_engine/bin:$PATH" && hash -r \\',
+        f'      && if [ -x "$_ody_engine/bin/{folder}" ] && [ ! -e "$HOME/.local/bin/{folder}" ]; then mkdir -p "$HOME/.local/bin"; ln -sf "$_ody_engine/bin/{folder}" "$HOME/.local/bin/{folder}"; fi',
+        '  fi',
+        'fi',
+    ])
 
 
 def _append_vllm_linux_preflight_lines(runner_lines: list[str]) -> None:
@@ -1739,10 +1881,11 @@ def _append_llama_server_shim_definition_lines(runner_lines: list[str]) -> None:
     runner_lines.append('    --n-cpu-moe) ARGS+=(--n_cpu_moe "$2"); shift 2 ;;')
     runner_lines.append('    --mmproj) ARGS+=(--clip_model_path "$2"); shift 2 ;;')
     runner_lines.append('    --image-max-tokens) shift 2 ;;  # native-only')
+    runner_lines.append('    --alias) ARGS+=(--model_alias "$2"); shift 2 ;;')
     runner_lines.append('    --no-mmap) ARGS+=(--no_mmap true); shift ;;')
     runner_lines.append('    --no-warmup) shift ;;  # native-only')
     runner_lines.append('    --chat-template) ARGS+=(--chat_format "$2"); shift 2 ;;')
-    runner_lines.append('    --fit|--split-mode|--tensor-split|--main-gpu|--parallel) shift 2 ;;  # native-only')
+    runner_lines.append('    --fit|--split-mode|--tensor-split|--main-gpu|--parallel|--slot-save-path) shift 2 ;;  # native-only')
     runner_lines.append('    --mlock) ARGS+=(--use_mlock true); shift ;;')
     runner_lines.append('    *) ARGS+=("$1"); shift ;;')
     runner_lines.append('  esac')
@@ -1797,6 +1940,19 @@ def _append_llama_server_shim_reconciliation_lines(runner_lines: list[str]) -> N
     _append_llama_server_resolution_definition_lines(runner_lines)
     runner_lines.append('fi')
     runner_lines.append('_odysseus_resolve_llama_server || true')
+
+
+def _append_llama_server_mtp_check_lines(runner_lines: list[str]) -> None:
+    """Stop with a clear message: a llama-server without MTP cannot load a model file that has it."""
+    runner_lines.extend([
+        'if ! llama-server --help 2>&1 | grep -q draft-mtp; then',
+        '  echo "ERROR: this llama-server is too old for this model. Update llama.cpp on this machine, then launch again."',
+        '  echo "Found: $(command -v llama-server)"',
+        '  echo',
+        '  echo "=== Process exited with code 1 ==="',
+        '  exec bash -i',
+        'fi',
+    ])
 
 
 def _append_llama_server_finalization_lines(runner_lines: list[str], platform_hint: str = "") -> None:
@@ -1862,6 +2018,7 @@ class ModelDownloadRequest(BaseModel):
     repo_id: str
     backend: str | None = None  # "hf" (default) or "ollama"
     include: str | None = None  # glob pattern e.g. "*Q4_K_M*"
+    exclude: str | None = None  # glob pattern of files to leave out, e.g. "*Q8_0.gguf"
     hf_token: str | None = None
     env_prefix: str | None = None  # e.g. "source ~/venv/bin/activate"
     remote_host: str | None = None  # e.g. "gpu-box" — run download on this host via SSH
@@ -1884,6 +2041,8 @@ class ServeRequest(BaseModel):
     # with older callers; catalog-backed launches can set this without relying
     # on model-name heuristics in the generated runner.
     runtime_adapter: str | None = None
+    # Name the user gave this launch; shown in Cookbook and in the chat's model list.
+    launch_name: str | None = Field(default=None, max_length=80)
 
 
 def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
@@ -1934,6 +2093,9 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
         return {"phase": "ready", "status": "ready"}
     if re.search(r'Ollama API ready on port\s+\d+', flat, re.I):
         return {"phase": "ready", "status": "ready"}
+    # llama-server writes no access log; its slot lines remain once the startup line scrolls away
+    if re.search(r'listening on https?://|all slots are idle|\bslot (?:launch_slot_|print_timing|release):', flat):
+        return {"phase": "ready", "status": "ready"}
     # HTTP access logs (e.g. GET /v1/models 200 OK) mean the server is up and serving
     if re.search(r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*\d{3}', flat):
         return {"phase": "idle", "status": "ready"}
@@ -1979,7 +2141,16 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     if dl_matches:
         pct = int(dl_matches[-1])
         return {"phase": f"downloading {pct}%", "status": "running", "pct": pct}
+    setup = [m for m in re.finditer(r"\[odysseus\] (?:Installing (\S+)|Found prebuilt llama-server)", snapshot)]
+    if setup and not re.search(_MODEL_LOADING_RE, snapshot[setup[-1].end():]):
+        return {"phase": f"installing {setup[-1].group(1) or 'llama.cpp'}", "status": "running"}
+    if re.search(_MODEL_LOADING_RE, snapshot):
+        return {"phase": "loading model", "status": "running"}
     return {}
+
+
+# First lines llama-server writes while it reads the model.
+_MODEL_LOADING_RE = r"load_model:|llama_model_loader|llama_adapter_lora|build_info:"
 
 
 def _ssh(host, cmd, port=None):
@@ -2107,6 +2278,11 @@ def _diagnose_serve_output(text: str) -> dict | None:
         return None
     tail = text[-6000:]
     patterns = [
+        (
+            r"\bKilled\b[^\n]*(?:llama-server|vllm|mlx|python)|exited with code 137\b",
+            "This computer ran out of memory and stopped the model. Close other programs or lower the context, then launch again.",
+            [],
+        ),
         (
             r"No available memory for the cache blocks|Available KV cache memory:.*-",
             "No GPU memory left for KV cache after loading model.",

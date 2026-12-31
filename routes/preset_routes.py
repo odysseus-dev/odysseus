@@ -117,6 +117,8 @@ def setup_preset_routes(preset_manager) -> APIRouter:
                 return {"success": False, "message": "This model is not available to your account."}
             result = await llm_call_async(url, model, messages, temperature=0.8, max_tokens=500, headers=headers)
             return {"success": True, "prompt": result.strip()}
+        except HTTPException:
+            raise
         except Exception as e:
             from core.log_safety import safe_error_message
             return {"success": False, "message": safe_error_message("Expand prompt failed", e, logger=logger)}

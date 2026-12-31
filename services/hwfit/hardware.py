@@ -1,3 +1,4 @@
+import glob
 import json
 import logging
 import os
@@ -58,6 +59,7 @@ def _run(cmd):
                 connect_timeout=5,
                 strict_host_key_checking=False,
                 text=True,
+                reuse_connection=True,
             )
         else:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
@@ -592,6 +594,10 @@ def _probe_remote_platform():
     return "linux"  # a Mac is asked the same questions
 
 
+# Graphics built into an AMD processor: "Radeon(TM) Graphics", "Radeon 780M", "Radeon(TM) 8060S Graphics".
+_WINDOWS_AMD_APU_RE = re.compile(r"Radeon(?:\(TM\))?\s+(?:Graphics|\d{3}M|80\d0S|Vega\s+\d+)\b")
+
+
 def _detect_windows():
     """Detect Windows hardware via PowerShell/WMI.
 
@@ -676,6 +682,15 @@ def _detect_windows():
         _cpu_name = (d.get("cpu_name") or "unknown")
         if isinstance(_cpu_name, str):
             _cpu_name = _cpu_name.strip() or "unknown"
+        gpu_name = str(d.get("gpu_name") or "")
+        unified = False
+        if d.get("gpu_backend") == "cpu_x86" and re.search(r"\bRadeon\b|\bArc\b", gpu_name):
+            # Cookbook installs the Vulkan build of llama.cpp, which runs on these.
+            d["gpu_backend"] = "vulkan"
+            unified = bool(_WINDOWS_AMD_APU_RE.search(gpu_name))
+            if unified:
+                # Windows lets such a chip use half of the RAM on top of its reserved part.
+                d["gpu_vram_gb"] = round((d.get("gpu_vram_gb") or 0) + (d.get("ram_gb") or 0) / 2, 1)
         result = {
             "total_ram_gb": d.get("ram_gb", 0),
             "available_ram_gb": d.get("avail_gb", 0),
@@ -692,6 +707,7 @@ def _detect_windows():
             "homogeneous": True,
             "gpu_error": None,
             "platform": "windows",
+            "unified_memory": unified,
         }
         # PowerShell only reports aggregate GPU info, not per-card detail, so we
         # can't tell a mixed box from a uniform one here — assume one homogeneous
@@ -760,6 +776,23 @@ def _hardware_visibility_warning(result):
 
     if result.get("gpu_error"):
         return None
+
+    if result.get("gpu_not_shared"):
+        return {
+            "code": "container_gpu_not_shared",
+            "severity": "warning",
+            "title": "This computer's GPU is not shared with Docker",
+            "message": (
+                "Models launched here run on the processor and in normal memory, which is slow. "
+                "To use the GPU, click Add this computer at the top of Cookbook, or start Odysseus "
+                "with docker/gpu.amd.yml."
+            ),
+            "actions": [
+                "manual_hardware",
+                "rescan",
+                "copy_diagnostics",
+            ],
+        }
 
     if not result.get("has_gpu"):
         return {

@@ -645,3 +645,10 @@ def test_image_precreates_every_home_root_written_by_cookbook_runners():
 
     assert sorted(written - service_owned) == []
     assert sorted(written - aligned) == []
+
+
+def test_a_shared_folder_opens_by_its_own_path_and_is_where_chats_start():
+    env = yaml.safe_load(HOST_WORKSPACE_OVERLAY.read_text(encoding="utf-8"))["services"]["odysseus"]["environment"]
+    values = dict(entry.split("=", 1) for entry in env)
+    assert values["ODYSSEUS_WORKSPACE_HOST_ROOT"] == "${ODYSSEUS_HOST_WORKSPACE_DIR:?set ODYSSEUS_HOST_WORKSPACE_DIR}"
+    assert values["ODYSSEUS_WORKSPACE_CONTAINER_ROOT"] in values["ODYSSEUS_WORKSPACE_DEFAULT"]

@@ -47,6 +47,7 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from routes.cookbook_helpers import windows_llama_server
 from core.platform_compat import (
     IS_WINDOWS,
     detached_popen_kwargs,
@@ -1347,6 +1348,7 @@ def setup_shell_routes() -> APIRouter:
             packages = [pkg for pkg in packages if pkg["name"] == only]
         # Remote check: for remote-target packages, probe the selected server's
         # venv over SSH so a remote `pip install` actually reflects here.
+        installed_versions: dict[str, str] = {}
         remote_status: dict = {}
         remote_details: dict = {}
         remote_probe_error = ""
@@ -1558,7 +1560,8 @@ def setup_shell_routes() -> APIRouter:
                 # Suppress the "missing build deps" hint when the package
                 # itself is installed — build deps are only relevant if
                 # the user would need to recompile from source.
-                if pkg.get("installed"):
+                # On Windows the ready-made build is installed, nothing is compiled.
+                if pkg.get("installed") or (IS_WINDOWS and not on_remote and pkg["name"] == "llama_cpp"):
                     _missing = []
                 if _missing:
                     # Build a target-specific install command from the
@@ -1583,6 +1586,8 @@ def setup_shell_routes() -> APIRouter:
                 pkg["pip_update_available"] = update_status.available
                 if update_status.note:
                     pkg["update_note"] = update_status.note
+                if update_status.available or (probe or {}).get("cli_version"):
+                    installed_versions[pkg["name"]] = pkg["installed_version"] = _installed_dist_version(pkg, probe, on_remote)
 
             if pkg["name"] == "docker":
                 status = _docker_row_status(
@@ -1596,6 +1601,9 @@ def setup_shell_routes() -> APIRouter:
                 )
                 pkg["applicable"] = status.applicable
                 pkg["install_hint"] = status.install_hint
+        by_dist = {_pip_dist_name(pkg): pkg for pkg in packages if installed_versions.get(pkg["name"])}
+        for dist, latest in (await newer_versions({d: installed_versions[p["name"]] for d, p in by_dist.items()})).items():
+            by_dist[dist]["new_version"] = {**latest, "installed": installed_versions[by_dist[dist]["name"]]}
         result = {"packages": packages}
         if len(_PACKAGE_STATUS_CACHE) >= _PACKAGE_STATUS_CACHE_MAX:
             oldest_key = min(_PACKAGE_STATUS_CACHE, key=lambda key: _PACKAGE_STATUS_CACHE[key][0])

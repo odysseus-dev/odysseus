@@ -624,7 +624,12 @@ def current_capability_scope(authority: RequestAuthority) -> dict:
 
 
 _BROWSER_READ_ACTIONS = frozenset({"open", "navigate", "snapshot", "text", "read", "find",
-    "screenshot", "scroll", "back", "forward", "wait", "status", "close", "tabs", "session_info"})
+    "screenshot", "scroll", "back", "forward", "wait", "status", "close", "tabs", "session_info",
+    "batch"})
+# Interaction classes are admitted on a strict router (spec) surface whenever
+# the server itself offered private_browser: the router decides the tool set,
+# so requiring the verb in the text would break "browse X then click Y".
+_BROWSER_INTERACTION_ACTIONS = frozenset({"click", "fill", "type", "press", "evaluate", "select"})
 
 
 @dataclass(frozen=True)
@@ -802,15 +807,56 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     families = intent.capabilities
     if capabilities is not None:
         families |= frozenset(capabilities)
+    if spec_surface:
+        # Strict router (spec) surface: agent_loop builds the final tool set in
+        # src/spec_router.py AFTER this runs, so turn_contract.offered is still
+        # the compact inventory here. The router already limits schemas to its
+        # picks + sticky prior tools + ask_user/update_plan, and
+        # _resolve_tool_blocks drops calls to unoffered tools, so admit every
+        # family and let the spec surface be the boundary. Selected-tool
+        # narrowing is skipped for the same reason.
+        families |= frozenset(FAMILY_TOOLS)
     tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
-    selected = intent.selected_tools
-    if selected is not None:
+    # Admins and single-user installs have full access to their own box only
+    # while the explicit Full Access setting is on.
+    try:
+        from src.tool_security import trusted_full_access
+        full_access = trusted_full_access(owner)
+    except Exception:
+        full_access = False
+    if full_access:
+        # Trusted owners with full access enabled may use any built-in tool;
+        # explicit admin disables still apply through the policy restriction.
+        families |= frozenset(FAMILY_TOOLS)
+        tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
+    # A browser pick names the starting call, not the permission surface: if
+    # the page is blocked (captcha, dead endpoint) the model must be able to
+    # fall back to search/fetch for every caller. Other explicit picks keep
+    # their narrower grant; real restrictions come from settings policy.
+    selected = None if (spec_surface or full_access) else intent.selected_tools
+    if selected is not None and not (set(selected) & {"private_browser"}):
         tools = tools & set(selected) if families else set(selected)
-        if tools & {"web_search", "web_fetch"}:
-            tools.add("private_browser")
+    # Sibling additions for a selected read: searching without reading its
+    # results is a dead end, and a browser is the fallback when the query tool
+    # hits a captcha.
+    if "web_search" in tools:
+        tools.add("web_fetch")
+    if tools & {"web_search", "web_fetch"}:
+        tools.add("private_browser")
+    if "shell_files" in families and tools & {"ls", "get_workspace"}:
+        # `ls`/`get_workspace` are native aliases for a shell read, but an
+        # interactive turn may only offer `bash` (no workspace bridge), so the
+        # same shell read would be authorized for a tool the model cannot call.
+        tools.add("bash")
     operation = intent.required_read
-    if operation is not None and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}:
-        tools = {canonical_tool(operation.tool)}
+    # The request still names the starting read, but it must not seal the
+    # grant to that one call or to the exact arguments the parser inferred.
+    # Otherwise a natural follow-up (another page, a different date range) is
+    # denied even though the tool itself is permitted.
+    if (operation is not None
+            and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}):
+        if not full_access:
+            tools = {canonical_tool(operation.tool)}
     else:
         operation = None
     tools.update(_trusted_local_mcp_request_tools(request_text, intent,

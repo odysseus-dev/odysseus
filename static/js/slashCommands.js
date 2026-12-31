@@ -6,15 +6,15 @@ window.cancelActiveTour = function cancelActiveTour(reason) {
 };
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 import sessionModule from './sessions.js';
 import modelsModule from './models.js';
-import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
+import chatRenderer from './chatRenderer.js?v=20261231safehtml';
 import spinnerModule from './spinner.js';
-import themeModule from './theme.js?v=20260911organsrain1';
-import documentModule from './document.js?v=20260916docctx2';
-import workspaceModule from './workspace.js';
-import settingsModule from './settings.js?v=20260912writingstyle3';
+import themeModule from './theme.js?v=20261119appicon1';
+import documentModule from './document.js?v=20261202recipientdraft2';
+import workspaceModule from './workspace.js?v=20261231safehtml';
+import settingsModule from './settings.js?v=20261231safehtml';
 import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -1014,6 +1014,24 @@ async function _applyToggle(name, val) {
   await typewriterReply(`${name}: ${newState ? 'on' : 'off'}`);
 }
 
+async function _cmdPlan(args, ctx) {
+  const arg = (args[0] || '').toLowerCase();
+  if (arg && arg !== 'on' && arg !== 'off') {
+    slashReply('Usage: <code>/plan [on|off]</code>');
+    return true;
+  }
+  const st = Storage.getJSON(Storage.KEYS.TOGGLES, {});
+  const next = arg === 'on' ? true : arg === 'off' ? false : !st.plan_mode;
+  if (typeof window.__odysseusSetPlanMode === 'function') {
+    window.__odysseusSetPlanMode(next);
+  } else {
+    st.plan_mode = next;
+    Storage.setJSON(Storage.KEYS.TOGGLES, st);
+  }
+  slashReply(`Plan mode: ${next ? 'on — next message proposes a plan only' : 'off'}`);
+  return true;
+}
+
 // ── Extracted handler functions ─────────────────────────────────────
 // Each _cmd* receives (args, ctx) where args is the remaining tokens
 // and ctx = { sid, esc }.  They return true to signal "handled".
@@ -1321,7 +1339,7 @@ async function _cmdWorkspace(args, ctx) {
     // folder, sensitive dir, filesystem root).
     workspaceModule.vetAndSetWorkspace(path).then(({ ok, path: resolvedPath }) => {
       if (ok) slashReply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
-      else slashReply(`Not a usable workspace folder on the Odysseus backend: <code>${uiModule.esc(path)}</code>. If Odysseus is running in Docker, use the container path, usually <code>/app</code>, or use <code>/workspace pick</code>.`);
+      else slashReply(`Can't use <code>${uiModule.esc(path)}</code> as the workspace. Choose a folder with <code>/workspace pick</code>, or type its full path, like <code>/workspace /app/data/workspace</code>. In Docker, Odysseus only sees its own folders until you share one: type <code>/workspace pick</code>, then choose <strong>Share a folder of this computer</strong>.`);
     });
     return true;
   };
@@ -5758,6 +5776,13 @@ const COMMANDS = {
     handler: _cmdWorkspace,
     noUserBubble: true,
     usage: '/workspace [set <path> | clear | pick]',
+  },
+  plan: {
+    alias: ['planmode'],
+    category: 'Agent',
+    help: 'Toggle plan mode (propose a plan only)',
+    handler: _cmdPlan,
+    usage: '/plan [on|off]',
   },
   memory: {
     alias: ['m'],

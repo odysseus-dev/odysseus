@@ -137,7 +137,12 @@ export function createTurnRendering({ root, start }) {
   function render({ body, html, raw, messageId, render_owner = renderOwner, replacement_scope, drop_reasoning = false }) {
     const candidates = bodies();
     if (!candidates.includes(body)) return { changed: false, accepted: false };
-    if (!accepts({ type: 'final_response', render_owner, replacement_scope })) return { changed: false, accepted: false };
+    if (force) {
+      renderOwner = 'streamed';
+      structuredBody = null;
+    } else if (!accepts({ type: 'final_response', render_owner, replacement_scope })) {
+      return { changed: false, accepted: false };
+    }
     const wanted = expected(html);
     const changed = !isVisible(body, html);
     if (drop_reasoning) {

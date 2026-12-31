@@ -19,6 +19,7 @@ from core.notes_markdown import items_to_markdown
 from core.notes_sharing import delete_note_shares
 from core.note_versions import delete_note_versions
 from src.auth_helpers import effective_user, require_user
+from src.tls_overrides import ssl_context_with_bundled_roots
 from src.upload_limits import read_upload_limited, ICS_MAX_BYTES
 from src.upload_handler import reserve_upload_references
 
@@ -863,6 +864,22 @@ def _occurrence_exdate_key(uid: str, ev: CalendarEvent) -> str:
     return suffix[:16]
 
 
+def _rrule_too_expensive(rrule_str: str, dtstart: datetime, start: datetime) -> bool:
+    """True for rules an invite could use to stall expansion.
+
+    dateutil steps through every candidate from dtstart, in the event loop, so
+    a per-second rule (or an hourly one that never matches) may not return.
+    """
+    text = (rrule_str or "").upper()
+    if re.search(r"FREQ=(?:SECONDLY|MINUTELY)", text):
+        return True
+    if "FREQ=HOURLY" not in text:
+        return False
+    if re.search(r"BY(?:MONTH|MONTHDAY|YEARDAY|WEEKNO|EASTER|SETPOS)=", text):
+        return True
+    return start.year - dtstart.year > 20
+
+
 def _source_zone(ev: CalendarEvent):
     """Zone to expand a UTC-stored recurring event in, when its source TZID is known."""
     tzid = getattr(ev, "tzid", None)
@@ -921,6 +938,8 @@ def _expand_rrule(
             r"(UNTIL=\d{8}(?:T\d{6})?)Z", r"\1", rrule_str, flags=_re.IGNORECASE
         )
     try:
+        if _rrule_too_expensive(rrule_str, dtstart, start):
+            raise ValueError("recurrence is too frequent to expand")
         rule = rrulestr(rrule_str, dtstart=dtstart)
     except Exception as ex:
         logger.warning(
@@ -1270,7 +1289,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             # trust_env=False is kept to block proxy/auth env leakage; the CA
             # bundle is loaded explicitly instead.
             import ssl as _ssl
-            _ssl_ctx = _ssl.create_default_context()
+            _ssl_ctx = ssl_context_with_bundled_roots()
             # Disable VERIFY_X509_STRICT so certs without a keyUsage extension
             # (common in self-signed setups) are accepted, matching the
             # requests/urllib3 behavior used by the CalDAV sync path.

@@ -61,6 +61,11 @@ def set_memory_manager(mgr, vector=None):
     _memory_vector = vector
 
 
+def get_memory_vector():
+    """Return the process-wide memory vector store, if initialized."""
+    return _memory_vector
+
+
 def set_rag_manager(rag_mgr, personal_docs_mgr=None):
     global _rag_manager, _personal_docs_manager
     _rag_manager = rag_mgr
@@ -144,6 +149,8 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
         return {"error": f"Maximum {MAX_PIPELINE_STEPS} steps allowed"}
 
     # Resolve all models first (fail fast)
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+    allowed = allowed_models_for_owner(owner)
     resolved = []
     for i, step in enumerate(steps):
         model_spec = step.get("model", "").strip()
@@ -1049,6 +1056,29 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
     # The administrator's own choice, and what is found below, need no permission.
     named = model_spec and model_spec != _settings.get("image_model")
 
+    # A tool call may pass the current chat model (e.g. "gpt-5") as the image
+    # model. POSTing that to /images/generations is a hard 400, so treat a
+    # non-image model name as unset and fall through to auto-detection.
+    def _is_chat_model_name(name: str) -> bool:
+        leaf = model_id_leaf(str(name or "")).lower()
+        if not leaf:
+            return False
+        if looks_like_image_generation_model(leaf):
+            return False
+        return not any(key in leaf for key in (
+            "image", "dall-e", "flux", "diffusion", "sdxl", "sd3", "krea",
+            "hidream", "qwen-image", "z-image", "boogu",
+        ))
+
+    from src.custom_image_api import is_custom_image_model as _is_custom_image_model
+    if model_spec and _is_chat_model_name(model_spec) and not _is_custom_image_model(model_spec, owner):
+        _configured_image_model = str(_settings.get("image_model", "") or "").strip()
+        model_spec = (
+            _configured_image_model
+            if _configured_image_model and not _is_chat_model_name(_configured_image_model)
+            else ""
+        )
+
     # Auto-detect best available image model if still not set
     if not model_spec:
         for candidate in ("gpt-image-1.5", "gpt-image-1", "dall-e-3"):
@@ -1142,6 +1172,69 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
 
     # Build the images endpoint URL from the chat completions URL
     base_url = url.replace("/chat/completions", "").replace("/v1/messages", "").rstrip("/")
+
+    # Custom (non-OpenAI) image APIs: config lives on the endpoint and maps a
+    # generic prompt/size request onto the server's own path and fields.
+    from src.custom_image_api import config_for_url, generate_image as _custom_image
+    custom_cfg = await asyncio.to_thread(config_for_url, url, owner)
+    if custom_cfg:
+        custom = await _custom_image(
+            custom_cfg,
+            base_url=base_url,
+            prompt=prompt,
+            size=size,
+            model_id=model_id,
+            headers=headers,
+        )
+        if custom.get("error"):
+            return {"error": custom["error"], "untrusted_content": True}
+        custom_bytes = custom.get("image_bytes")
+        if not custom_bytes:
+            return {"error": "Image server returned no image", "untrusted_content": True}
+        if incognito:
+            custom_href = "data:image/png;base64," + base64.b64encode(custom_bytes).decode("ascii")
+            custom_id = ""
+        else:
+            from pathlib import Path as _CustomPath
+
+            custom_dir = _CustomPath(GENERATED_IMAGES_DIR)
+            custom_dir.mkdir(parents=True, exist_ok=True)
+            custom_filename = f"{uuid.uuid4().hex[:12]}.png"
+            (custom_dir / custom_filename).write_bytes(custom_bytes)
+            custom_href = f"/api/generated-image/{custom_filename}"
+            custom_id = ""
+            try:
+                from src.database import SessionLocal as _CustomSL, GalleryImage as _CustomGallery
+
+                custom_id = str(uuid.uuid4())
+                _cdb = _CustomSL()
+                try:
+                    _cdb.add(_CustomGallery(
+                        id=custom_id,
+                        filename=custom_filename,
+                        prompt=prompt,
+                        model=model_id,
+                        size=size,
+                        quality="custom",
+                        session_id=session_id,
+                        owner=owner,
+                    ))
+                    _cdb.commit()
+                finally:
+                    _cdb.close()
+            except Exception as _ce:
+                logger.warning(f"Failed to save custom image to gallery: {_ce}")
+                custom_id = ""
+        return {
+            "results": f"Generated image for: {prompt[:100]}",
+            "image_url": custom_href,
+            "image_id": custom_id,
+            "image_prompt": prompt,
+            "image_model": model_id,
+            "image_size": size,
+            "image_quality": "custom",
+        }
+
     images_url = base_url + "/images/generations"
     from src.model_capability_readers.base import detect_vendor
     chat_images = detect_vendor(url) == "openrouter" and _uses_openrouter_chat_images(model_id)
@@ -1176,12 +1269,19 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
         payload.pop("size", None)
         payload["aspect_ratio"] = requested_ratio
 
+    # xAI/Grok image endpoints reject the OpenAI `size` argument.
+    if str(model_id or "").lower().split("/")[-1].startswith("grok-"):
+        payload.pop("size", None)
+
     # GPT image models and local diffusion support quality; DALL-E does not
     if is_gpt_image or is_local_diffusion:
         if quality in ("low", "medium", "high", "auto"):
             payload["quality"] = quality
         else:
             payload["quality"] = "medium"
+    # xAI/Grok rejects OpenAI `quality` too.
+    if str(model_id or "").lower().split("/")[-1].startswith("grok-"):
+        payload.pop("quality", None)
 
     logger.info(f"Image generation: model={model_id}, size={size}, quality={quality}, prompt={'[private]' if incognito else prompt[:80]}")
 
@@ -1320,6 +1420,7 @@ async def do_edit_image(
     size: str = "auto",
     quality: Optional[str] = None,
     progress_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    reference_paths: Optional[list] = None,
     incognito: bool = False,
 ) -> Dict:
     """Edit an uploaded image using the configured image endpoint."""
@@ -1409,6 +1510,7 @@ async def do_edit_image(
     edits_url = base_url + "/images/edits"
     from src.model_capability_readers.base import detect_vendor
     is_openrouter = detect_vendor(url) == "openrouter"
+    is_grok_image = str(model_id or "").lower().split("/")[-1].startswith("grok-")
     mime = mimetypes.guess_type(str(path))[0] or "image/png"
     payload = {
         "model": model_id,
@@ -1420,6 +1522,25 @@ async def do_edit_image(
     }
     request_id = uuid.uuid4().hex
     payload["request_id"] = request_id
+    # xAI/Grok image endpoints reject OpenAI `size`/`quality` arguments.
+    if str(model_id or "").lower().split("/")[-1].startswith("grok-"):
+        payload.pop("size", None)
+        payload.pop("quality", None)
+
+    # Extra reference images for multi-image editing. The source image stays
+    # first; providers that support composition receive the rest as additional
+    # references (xAI accepts up to 5 inputs per edit).
+    reference_path_list = []
+    for reference in reference_paths or []:
+        try:
+            reference_path = Path(reference)
+        except TypeError:
+            continue
+        if reference_path.exists() and reference_path.is_file():
+            reference_path_list.append(reference_path)
+    reference_path_list = reference_path_list[:4]
+    if reference_path_list:
+        logger.info("Image edit references: %d", len(reference_path_list))
 
     logger.info("Image edit: model=%s, size=%s, quality=%s, image=%s, prompt=%s", model_id, size, quality, '[private]' if incognito else path.name, '[private]' if incognito else prompt[:80])
 
@@ -1557,6 +1678,18 @@ async def do_edit_image(
                     # OpenRouter's Image API uses JSON reference images for
                     # edits, not OpenAI's multipart /images/edits protocol.
                     image_b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+                    input_references = [{
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime};base64,{image_b64}"},
+                    }]
+                    for reference_path in reference_path_list:
+                        reference_mime = mimetypes.guess_type(str(reference_path))[0] or "image/png"
+                        input_references.append({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:" + reference_mime + ";base64," + base64.b64encode(reference_path.read_bytes()).decode("ascii"),
+                            },
+                        })
                     edit_payload = {
                         "model": model_id,
                         "prompt": prompt,
@@ -1564,10 +1697,7 @@ async def do_edit_image(
                         "size": size,
                         "quality": payload["quality"],
                         "output_format": "png",
-                        "input_references": [{
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{mime};base64,{image_b64}"},
-                        }],
+                        "input_references": input_references,
                     }
                     from src.image_model_ids import image_aspect_ratio
                     from PIL import Image as ReferenceImage
@@ -1583,14 +1713,23 @@ async def do_edit_image(
                     edit_payload.pop("size", None)
                     edit_payload["aspect_ratio"] = image_aspect_ratio(reference_width, reference_height)
                     if _uses_openrouter_chat_images(model_id):
+                        content_parts = [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {
+                                "url": f"data:{mime};base64,{image_b64}",
+                            }},
+                        ]
+                        for reference_path in reference_path_list:
+                            reference_mime = mimetypes.guess_type(str(reference_path))[0] or "image/png"
+                            content_parts.append({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": "data:" + reference_mime + ";base64," + base64.b64encode(reference_path.read_bytes()).decode("ascii"),
+                                },
+                            })
                         edit_payload = {
                             "model": model_id,
-                            "messages": [{"role": "user", "content": [
-                                {"type": "text", "text": prompt},
-                                {"type": "image_url", "image_url": {
-                                    "url": f"data:{mime};base64,{image_b64}",
-                                }},
-                            ]}],
+                            "messages": [{"role": "user", "content": content_parts}],
                             "modalities": ["image", "text"],
                             "stream": False,
                             "image_config": {"aspect_ratio": edit_payload["aspect_ratio"]},
@@ -1598,10 +1737,57 @@ async def do_edit_image(
                         resp = await client.post(base_url + "/chat/completions", json=edit_payload, headers=headers)
                     else:
                         resp = await client.post(base_url + "/images", json=edit_payload, headers=headers)
+                elif is_grok_image:
+                    # xAI's edit endpoint expects JSON with an image_url object.
+                    image_b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+                    image_items = [{
+                        "url": f"data:{mime};base64,{image_b64}",
+                    }]
+                    for reference_path in reference_path_list:
+                        reference_mime = mimetypes.guess_type(str(reference_path))[0] or "image/png"
+                        image_items.append({
+                            "url": "data:" + reference_mime + ";base64," + base64.b64encode(reference_path.read_bytes()).decode("ascii"),
+                        })
+                    if len(image_items) > 1:
+                        # xAI multi-image editing: refer to inputs as <IMAGE_0>,
+                        # <IMAGE_1>, ...; the first image sets the output aspect.
+                        image_hint = (
+                            "Images are supplied in order: <IMAGE_0> is the base image; "
+                            + " ".join(
+                                f"<IMAGE_{index}> is a reference image."
+                                for index in range(1, len(image_items))
+                            )
+                            + " "
+                        )
+                        edit_payload = {
+                            "model": model_id,
+                            "prompt": image_hint + prompt,
+                            "images": image_items,
+                        }
+                    else:
+                        edit_payload = {
+                            "model": model_id,
+                            "prompt": prompt,
+                            "image": {
+                                "url": image_items[0]["url"],
+                                "type": "image_url",
+                            },
+                        }
+                    resp = await client.post(edits_url, json=edit_payload, headers=headers)
                 else:
-                    with path.open("rb") as f:
-                        files = {"image": (path.name, f, mime)}
+                    if reference_path_list:
+                        files = [("image[]", (path.name, path.read_bytes(), mime))]
+                        for reference_index, reference_path in enumerate(reference_path_list):
+                            reference_mime = mimetypes.guess_type(str(reference_path))[0] or "image/png"
+                            files.append((
+                                "image[]",
+                                (f"reference{reference_index}{reference_path.suffix or '.png'}", reference_path.read_bytes(), reference_mime),
+                            ))
                         resp = await client.post(edits_url, data=payload, files=files, headers=headers)
+                    else:
+                        with path.open("rb") as f:
+                            files = {"image": (path.name, f, mime)}
+                            resp = await client.post(edits_url, data=payload, files=files, headers=headers)
             finally:
                 if progress_task:
                     progress_task.cancel()
@@ -1622,7 +1808,15 @@ async def do_edit_image(
                     )
                 except Exception:
                     pass
-                if not is_openrouter and resp.status_code in (400, 404, 405, 422):
+                if is_grok_image and resp.status_code in (404, 405):
+                    return {
+                        "error": (
+                            f"Grok image editing is not supported by this endpoint ({resp.status_code}). "
+                            "Use text-to-image generation or choose an image-edit model."
+                        ),
+                        "untrusted_content": True,
+                    }
+                if not is_openrouter and not is_grok_image and resp.status_code in (400, 404, 405, 422):
                     fallback = await _try_local_img2img_fallback(client)
                     if fallback:
                         return fallback

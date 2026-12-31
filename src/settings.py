@@ -49,6 +49,8 @@ DEFAULT_SETTINGS = {
     # have been observed inventing signatures and sending to real
     # recipients without confirmation.
     "agent_email_confirm": True,
+    # Address of the Ajax Router (tool picker) that Cookbook started; "" = none.
+    "ajax_router_url": "",
     "image_gen_enabled": False,
     "image_model": "",
     "image_edit_model": "",
@@ -105,6 +107,9 @@ DEFAULT_SETTINGS = {
     # niche search instances.
     # You.com honors safesearch=off|moderate|strict on both free and keyed paths.
     "search_safesearch": "strict",
+    # Admin-global URL for a plain-text custom blocklist used by Private
+    # Browser for every user. Empty disables the remote list.
+    "browser_blocklist_url": "",
     "brave_api_key": "",
     "google_pse_key": "",
     "google_pse_cx": "",

@@ -1,15 +1,15 @@
 // static/js/chatRenderer.js
 // Extracted from chat.js — message rendering, sources, images, metrics
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
-import markdownModule from './markdown.js';
+import uiModule from './ui.js?v=20261221smoothscroll1';
+import markdownModule from './markdown.js?v=20261231safehtml';
 import { generatedImageResult } from './generatedImageResult.js';
-import { svgifyEmoji } from './markdown.js';
-import { addAITTSButton } from './tts-ai.js';
+import { svgifyEmoji } from './markdown.js?v=20261231safehtml';
+import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
 import { providerLogo, providerLabel } from './providers.js';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
-import { loadPanel } from './panels.js?v=20260909movepicklayer1';
+import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { matchModelKey } from './model/matchKey.js';
 import { getTools } from './appConfig.js';
 import { getShowPersonaName } from './presets.js?v=20260908personaname1';
@@ -146,6 +146,11 @@ function _isPrivateBrowserTool(tool) {
     || name.includes('__browser_');
 }
 
+function _isWebFetchTool(tool) {
+  const name = String(tool || '').toLowerCase();
+  return name === 'web_fetch' || name.endsWith('web_fetch') || name.includes('__web_fetch');
+}
+
 function _privateBrowserActionLabel(command) {
   const raw = String(command || '').trim();
   if (!raw) return 'screenshot';
@@ -155,6 +160,9 @@ function _privateBrowserActionLabel(command) {
     if (action) {
       const target = parsed.url || parsed.selector || parsed.target || parsed.key || '';
       return target ? `${action}: ${String(target).slice(0, 90)}` : action;
+    }
+    if (parsed && typeof parsed.url === 'string' && parsed.url) {
+      return `open: ${parsed.url.slice(0, 90)}`;
     }
   } catch (_) {}
   return raw.slice(0, 110);
@@ -254,6 +262,53 @@ function _target(kind, id, title) {
   return safeId ? { href: `#${kind}-${safeId}`, title } : null;
 }
 
+function _emailSearchResults(args = {}, data = null) {
+  const text = _toolOutputText(data).replace(/\\n/g, '\n');
+  const results = [];
+  for (const block of text.split(/\n(?=\s*\d+\.\s+)/)) {
+    const uidMatch = block.match(/\bUID:\s*(\d+)\b/i);
+    if (!uidMatch) continue;
+    const folderMatch = block.match(/\bFolder:\s*([^\r\n]+)/i);
+    const accountMatch = block.match(/\bAccount:\s*[^\r\n<]*<([^>\r\n]+)>/i);
+    const subjectMatch = block.match(/^\s*\d+\.\s+(?:\*\*)?(.+?)(?:\*\*)?\s*$/m);
+    const subject = subjectMatch ? subjectMatch[1].replace(/\*\*/g, '').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim() : '';
+    results.push({
+      uid: uidMatch[1],
+      folder: (folderMatch ? folderMatch[1].trim() : '') || String(args?.folder || 'INBOX'),
+      account: (accountMatch ? accountMatch[1].trim() : '') || String(args?.account || args?.account_id || ''),
+      subject,
+    });
+  }
+  if (!results.length && /^\d+$/.test(String(args?.uid || '').trim())) {
+    results.push({
+      uid: String(args.uid).trim(),
+      folder: String(args.folder || 'INBOX'),
+      account: String(args.account || args.account_id || ''),
+      subject: '',
+    });
+  }
+  return results;
+}
+
+function _emailSearchResultTarget(args = {}, data = null) {
+  const result = _emailSearchResults(args, data)[0];
+  if (!result) return null;
+  const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
+  const id = [clean(result.folder), result.uid, result.account ? clean(result.account) : ''].filter(Boolean).join(':');
+  return { ...result, href: `#email-${id}` };
+}
+
+function _emailResultLinksHtml(results) {
+  return (results || []).slice(0, 6).map(result => {
+    const label = result.subject || `UID ${result.uid}`;
+    const href = result.href || (() => {
+      const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
+      return `#email-${[clean(result.folder), result.uid, result.account ? clean(result.account) : ''].filter(Boolean).join(':')}`;
+    })();
+    return `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(href)}" title="Open ${uiModule.esc(result.folder)} · UID ${uiModule.esc(result.uid)}">${uiModule.esc(label)}</a>`;
+  }).join('<span class="agent-thread-result-sep"> · </span>');
+}
+
 function _emailTarget(args = {}, data = null) {
   const uid = String((data && data.uid) || args.uid || '').trim();
   if (!/^\d+$/.test(uid)) return null;
@@ -323,6 +378,10 @@ export function getToolActionTarget(tool, command, data = null) {
     return { href: `#${definition.fallback}`, title: `Open ${definition.fallback}` };
   }
 
+  if (lower.includes('search_emails') || lower.includes('list_emails')) {
+    const result = _emailSearchResultTarget(args || {}, data);
+    return result ? { href: result.href, title: 'Open found email' } : null;
+  }
   if (lower.includes('read_email') || lower.endsWith('email')) {
     return _emailTarget(args || {}, data) || _target('email', _hashTargetFromText(output, 'email'), 'Open email');
   }
@@ -357,7 +416,8 @@ export function noteEditCommandHtml(tool, command, data = null) {
 }
 
 export function renderToolIcon(tool, command, data = null) {
-  const icon = getToolIcon(tool);
+  let icon = getToolIcon(tool);
+  if (_isWebFetchTool(tool) && data?.screenshot) icon = TOOL_ICONS.private_browser;
   if (!icon) return '';
   const target = getToolActionTarget(tool, command, data);
   if (!target) return `<span class="agent-thread-tool-icon">${icon}</span>`;
@@ -370,19 +430,46 @@ function _browserPreviewHtml(command, screenshotSrc, fallbackUrl = '') {
   const url = _privateBrowserUrlFromCommand(command) || String(fallbackUrl || '');
   const urlAttr = url ? ` data-browser-url="${uiModule.esc(url)}" title="Open ${uiModule.esc(url)}"` : '';
   const imgHtml = screenshotSrc
-    ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Private browser screenshot" />`
-    : '<div class="private-browser-preview-empty"><span class="private-browser-preview-spinner" aria-hidden="true"></span><span>Browsing…</span></div><img class="private-browser-preview-img" alt="Private browser screenshot" />';
-  return `<div class="private-browser-preview"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Private Browser</span><span class="private-browser-preview-status">${uiModule.esc(_privateBrowserActionLabel(command))}</span><button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
+    ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Browser screenshot" />`
+    : '<div class="private-browser-preview-empty"><span class="private-browser-preview-spinner" aria-hidden="true"></span><span>Browsing…</span></div><img class="private-browser-preview-img" alt="Browser screenshot" />';
+  return `<div class="private-browser-preview"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Browser</span><span class="private-browser-preview-status">${uiModule.esc(url ? `open: ${url}` : _privateBrowserActionLabel(command))}</span><button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
 }
+
+function _linkifyEmailReferencesInHtml(html) {
+  try {
+    if (String(html || '').includes('email-inline-link')) return html;
+    const re = /Folder:\s*([A-Za-z0-9_.\/\[\] -]{1,80}?)\s*(?:·|\||,)?\s*UID[:\s]+(\d{2,})/gi;
+    const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
+    return String(html || '').replace(/>([^<]+)</g, (full, text) => {
+      const linked = text.replace(re, (match, folder, uid) => {
+        const targetFolder = String(folder || 'INBOX').trim() || 'INBOX';
+        return `<a class="email-inline-link" href="#email-${clean(targetFolder)}:${uid}" title="Open ${targetFolder} · UID ${uid}">${match}</a>`;
+      });
+      return `>${linked}<`;
+    });
+  } catch (_) {
+    return html;
+  }
+}
+
+export function linkifyEmailReferences(html) { return _linkifyEmailReferencesInHtml(html); }
 
 function _renderAssistantBody(text, metadata) {
   const suppressThinking = !!(metadata && metadata.character_name);
   if (suppressThinking) {
     const extracted = markdownModule.extractThinkingBlocks(text || '');
     const visible = (extracted && typeof extracted.content === 'string') ? extracted.content : String(text || '');
-    return markdownModule.mdToHtml(markdownModule.squashOutsideCode(visible));
+    return _linkifyEmailReferencesInHtml(markdownModule.mdToHtml(markdownModule.squashOutsideCode(visible)));
   }
-  return markdownModule.processWithThinking(text);
+  return _linkifyEmailReferencesInHtml(markdownModule.processWithThinking(text));
+}
+
+function _toolHasEmailResults(tool, command, data = null) {
+  const lower = String(tool || '').toLowerCase();
+  if (!lower.includes('search_emails') && !lower.includes('list_emails')) return false;
+  let args = null;
+  try { args = JSON.parse(command || '{}'); } catch (_) {}
+  return _emailSearchResults(args || {}, data).length > 0;
 }
 
 export function toolDisplayInfo(tool, command, data = null) {
@@ -402,7 +489,7 @@ export function toolDisplayInfo(tool, command, data = null) {
   if (lower === 'web_fetch' || lower.endsWith('web_fetch') || lower.includes('__web_fetch')) {
     const url = _webFetchUrlFromCommand(command);
     return {
-      label: '',
+      label: data?.screenshot ? 'Browser' : '',
       headerActionHtml: _toolHeaderLinkHtml(url, 'Open fetched page'),
       commandHtml: url
         ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${uiModule.esc(url)}">${uiModule.esc(url)}</a>`
@@ -451,16 +538,26 @@ export function toolDisplayInfo(tool, command, data = null) {
     const max = args && args.max_results ? String(args.max_results) : '';
     const folder = args && args.folder ? String(args.folder) : 'INBOX';
     const bits = [folder, max ? `${max} latest` : 'latest'].filter(Boolean).join(' · ');
+    const results = _emailSearchResults(args || {}, data);
+    const first = _emailSearchResultTarget(args || {}, data);
+    const links = _emailResultLinksHtml(results);
     return {
       label: 'Check email',
-      commandHtml: `<div class="agent-thread-summary">${uiModule.esc(bits)}</div>`,
+      headerActionHtml: first ? _toolHeaderHashLinkHtml(first.href, 'Open found email') : '',
+      commandHtml: `<div class="agent-thread-summary">${uiModule.esc(bits)}</div>` +
+        (links ? `<div class="agent-thread-email-results">${links}</div>` : ''),
     };
   }
   if (emailTool && (lower.includes('search_emails') || lower.endsWith('search_emails'))) {
     const q = args && args.query ? String(args.query) : '';
+    const results = _emailSearchResults(args || {}, data);
+    const first = _emailSearchResultTarget(args || {}, data);
+    const links = _emailResultLinksHtml(results);
     return {
       label: 'Search email',
-      commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
+      headerActionHtml: first ? _toolHeaderHashLinkHtml(first.href, 'Open found email') : '',
+      commandHtml: (q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '') +
+        (links ? `<div class="agent-thread-email-results">${links}</div>` : ''),
     };
   }
   return { label: mcpToolLabel(tool), commandHtml: noteEditCommandHtml(tool, command, data) };
@@ -1664,7 +1761,11 @@ export function copyMessageText(msgElement) {
     .forEach(node => node.remove());
   const raw = clone.textContent || '';
   const { content } = markdownModule.extractThinkingBlocks(stripToolBlocks(raw));
-  return content || raw;
+  const cleaned = String(content || raw)
+    .replace(/^\s*(?:view\s+)?thinking process(?:\s+\d+(?:\.\d+)?\s*s)?\s*$/gim, '')
+    .replace(/^\s*thought for \d+(?:\.\d+)?\s*s\s*$/gim, '')
+    .trim();
+  return cleaned || content || raw;
 }
 
 /**
@@ -1925,6 +2026,12 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     }
   } catch (_) {}
   if (!href.startsWith('#')) return;
+  if (/^#events-more-/.test(href)) {
+    e.preventDefault();
+    e.stopPropagation();
+    document.getElementById('tool-calendar-btn')?.click();
+    return;
+  }
   if (href === '#plan') {
     e.preventDefault();
     e.stopPropagation();
@@ -1952,14 +2059,14 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     } else if (panel === 'skills') {
       document.getElementById('tool-skills-btn')?.click();
     } else if (panel === 'research') {
-        import('./research/panel.js?v=20260913researchrailerrors1').then(mod => {
+        import('./research/panel.js?v=20261206researchsearch1').then(mod => {
         const open = mod.openPanel || (mod.default && mod.default.openPanel);
         if (open) open();
       }).catch(() => {});
     }
     return;
   }
-  let m = href.match(/^#(session|document|note|memory|image|email|event|task|skill|research|cookbook)-(.+)$/);
+  let m = href.match(/^#(session|document|note|memory|image|email|event|task|skill|research|cookbook|settings)-(.+)$/);
   if (!m) {
     const noteOpen = href.match(/^#open=notes&note=([^&]+)/);
     if (noteOpen) m = ['note', 'note', decodeURIComponent(noteOpen[1])];
@@ -2000,40 +2107,39 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       } catch {}
     });
   } else if (kind === 'document') {
-    import('./document.js?v=20260916docctx2').then(mod => {
+    import('./document.js?v=20261202recipientdraft2').then(mod => {
       const open = mod.loadDocument
         || mod.openDocument
         || (mod.default && (mod.default.loadDocument || mod.default.openDocument));
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'note') {
-      import('./notes.js?v=20260911notesselectioncancel1').then(mod => {
-      // "See what changed" on a note edit: the note's History, on this chat's latest edit.
-      const showHistory = a.dataset && a.dataset.noteHistory && mod.default && mod.default.openNoteHistory;
-      const open = mod.openNote || (mod.default && mod.default.openNote);
-      if (showHistory) {
-        const sessionId = window.sessionModule?.getCurrentSessionId?.() || null;
-        Promise.resolve(showHistory(id, { sessionId })).then(ok => { if (!ok && open) open(id); }).catch(() => { if (open) open(id); });
-      } else if (open) open(id);
-      // `#note-<id>` is the open window's history entry (notes windowRoute.js): it stays.
-      try {
-        if (/^#open=notes&note=/.test(window.location.hash || '')) {
-          history.replaceState(null, '', window.location.pathname + window.location.search);
-        }
-      } catch (_) {}
-    }).catch(() => {});
+    try {
+      const open = window.notesModule && window.notesModule.openNote;
+      if (typeof open === 'function') {
+        Promise.resolve(open(id)).catch(() => {});
+      } else {
+        document.getElementById('tool-notes-btn')?.click();
+      }
+    } catch (_) {}
+    // `#note-<id>` is the open window's history entry (notes windowRoute.js): it stays.
+    try {
+      if (/^#open=notes&note=/.test(window.location.hash || '')) {
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch (_) {}
   } else if (kind === 'memory') {
     import('./memory.js').then(mod => {
       const open = mod.openMemory || (mod.default && mod.default.openMemory);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'image') {
-    import('./gallery.js?v=20260910promptcopy1').then(mod => {
+    import('./gallery.js?v=20261220gallerycascade1').then(mod => {
       const open = mod.openGalleryImage || (mod.default && mod.default.openGalleryImage);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'email') {
-    import('./emailLibrary.js?v=20260915trashmove2').then(mod => {
+    import('./emailLibrary.js?v=20261205bubbleactions2').then(mod => {
       const open = mod.openEmailLibrary || (mod.default && mod.default.openEmailLibrary);
       if (!open) return;
       const parts = String(id || '').split(':');
@@ -2041,18 +2147,32 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
         const opts = { folder: parts[0] || 'INBOX', uid: parts[1] };
         const account = parts.slice(2).join(':');
         if (account) opts.account_id = account;
-        open(opts);
+        const fromTool = mod.openEmailFromTool || (mod.default && mod.default.openEmailFromTool);
+        a.classList.add('agent-thread-link-loading');
+        a.setAttribute('aria-busy', 'true');
+        const done = () => {
+          a.classList.remove('agent-thread-link-loading');
+          a.removeAttribute('aria-busy');
+        };
+        if (fromTool) {
+          fromTool({ folder: opts.folder, uid: opts.uid, account })
+            .catch((err) => { console.error('openEmailFromTool failed', err); open(opts); })
+            .finally(done);
+        } else {
+          open(opts);
+          done();
+        }
       } else {
         open({ uid: id });
       }
     }).catch(() => {});
   } else if (kind === 'event') {
-    import('./calendar.js?v=20260914emailsource11').then(mod => {
+    import('./calendar.js?v=20261211emailsource1').then(mod => {
       const open = mod.openCalendarTo || (mod.default && mod.default.openCalendarTo);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'task') {
-    import('./tasks.js?v=20260914taskmodel1').then(mod => {
+    import('./tasks.js?v=20261128tasksgallery15').then(mod => {
       const open = mod.openTasks || (mod.default && mod.default.openTasks);
       if (open) open(id);
     }).catch(() => {});
@@ -2062,7 +2182,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'research') {
-    import('./research/panel.js?v=20260913researchrailerrors1').then(mod => {
+    import('./research/panel.js?v=20261206researchsearch1').then(mod => {
       const open = mod.openPanel || (mod.default && mod.default.openPanel);
       if (open) open(id);
     }).catch(() => {});
@@ -2074,6 +2194,9 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       else if (id.startsWith('model-')) open({ tab: 'Serve', focusRepo: id.slice(6).replace('~', '/') });
       else open();
     }).catch(() => {});
+  } else if (kind === 'settings') {
+    const [tab, section] = id.split('--');
+    settingsModule.open(tab, { section });
   }
 }
 
@@ -2084,39 +2207,42 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
 // duplicate click that browsers emit immediately afterward.
 let _streamEntityPointer = null;
 let _streamEntitySuppressClick = null;
-const _isEntityHref = (href) => /^#(?:(?:calendar|memory|notes|tasks|documents|skills|research)$|(?:session|document|note|memory|image|email|event|task|skill|research|cookbook)-)/.test(String(href || ''));
-document.addEventListener('pointerdown', function(e) {
-  const a = e.target?.closest?.('#chat-history .msg-ai.streaming a[href]');
-  const href = a?.getAttribute('href') || '';
-  _streamEntityPointer = a && _isEntityHref(href)
-    ? { a, href, x: e.clientX, y: e.clientY, pointerId: e.pointerId }
-    : null;
-}, true);
-document.addEventListener('pointerup', function(e) {
-  const pending = _streamEntityPointer;
-  _streamEntityPointer = null;
-  if (!pending || pending.pointerId !== e.pointerId) return;
-  if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 10) return;
-  _streamEntitySuppressClick = { href: pending.href, until: performance.now() + 800 };
-  _activateEntityAnchor(e, pending.a);
-}, true);
-document.addEventListener('pointercancel', function() {
-  _streamEntityPointer = null;
-}, true);
-document.addEventListener('click', function(e) {
-  const a = e.target?.closest?.('a[href]');
-  const href = a?.getAttribute('href') || '';
-  if (_streamEntitySuppressClick
-      && performance.now() <= _streamEntitySuppressClick.until
-      && href === _streamEntitySuppressClick.href) {
+const _isEntityHref = (href) => /^#(?:(?:calendar|memory|notes|tasks|documents|skills|research)$|(?:session|document|note|memory|image|email|event|task|skill|research|cookbook|settings)-)/.test(String(href || ''));
+if (!window.__odysseusEntityLinkDelegation) {
+  window.__odysseusEntityLinkDelegation = true;
+  document.addEventListener('pointerdown', function(e) {
+    const a = e.target?.closest?.('#chat-history .msg-ai.streaming a[href]');
+    const href = a?.getAttribute('href') || '';
+    _streamEntityPointer = a && _isEntityHref(href)
+      ? { a, href, x: e.clientX, y: e.clientY, pointerId: e.pointerId }
+      : null;
+  }, true);
+  document.addEventListener('pointerup', function(e) {
+    const pending = _streamEntityPointer;
+    _streamEntityPointer = null;
+    if (!pending || pending.pointerId !== e.pointerId) return;
+    if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 10) return;
+    _streamEntitySuppressClick = { href: pending.href, until: performance.now() + 800 };
+    _activateEntityAnchor(e, pending.a);
+  }, true);
+  document.addEventListener('pointercancel', function() {
+    _streamEntityPointer = null;
+  }, true);
+  document.addEventListener('click', function(e) {
+    const a = e.target?.closest?.('a[href]');
+    const href = a?.getAttribute('href') || '';
+    if (_streamEntitySuppressClick
+        && performance.now() <= _streamEntitySuppressClick.until
+        && href === _streamEntitySuppressClick.href) {
+      _streamEntitySuppressClick = null;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     _streamEntitySuppressClick = null;
-    e.preventDefault();
-    e.stopPropagation();
-    return;
-  }
-  _streamEntitySuppressClick = null;
-  _activateEntityAnchor(e);
-}, true);
+    _activateEntityAnchor(e);
+  }, true);
+}
 
 /**
  * Build a generated-image bubble element.
@@ -2216,10 +2342,15 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
   actions.appendChild(dlBtn);
 
   const reuseBtn = document.createElement('button');
-  reuseBtn.className = 'footer-copy-btn';
+  reuseBtn.className = 'footer-copy-btn footer-edit-btn';
   reuseBtn.type = 'button';
-  reuseBtn.title = 'Attach image to new prompt';
-  reuseBtn.innerHTML = PAPERCLIP_ICON;
+  reuseBtn.title = 'Edit image';
+  reuseBtn.setAttribute('aria-label', 'Edit image');
+  reuseBtn.style.width = 'auto';
+  reuseBtn.style.padding = '0 7px';
+  reuseBtn.style.fontSize = '11px';
+  reuseBtn.style.fontWeight = '600';
+  reuseBtn.textContent = 'Edit';
   reuseBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
     reuseBtn.disabled = true;
@@ -2260,7 +2391,7 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     e.stopPropagation();
     try {
       const [galleryMod, editorMod] = await Promise.all([
-        import('./gallery.js?v=20260910promptcopy1'),
+        import('./gallery.js?v=20261220gallerycascade1'),
         loadPanel('editor'),
       ]);
       // Ensure the Gallery modal is open so the editor has a container
@@ -2298,7 +2429,7 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     galleryBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       try {
-        const mod = await import('./gallery.js?v=20260910promptcopy1');
+        const mod = await import('./gallery.js?v=20261220gallerycascade1');
         const open = mod.openGalleryImage || (mod.default && mod.default.openGalleryImage);
         if (open) open(imageId);
       } catch (err) {
@@ -2414,6 +2545,7 @@ export function showWelcomeScreen() {
 // ── Dynamic action buttons (show 3 most recent, rest under ···) ──
 const _ACTION_RECENTS_KEY = 'odysseus-msg-actions-recent';
 const _MAX_VISIBLE = 2;
+const _PINNED_ACTIONS = ['copy', 'regen'];
 
 function _getRecentActions() {
   try { return JSON.parse(localStorage.getItem(_ACTION_RECENTS_KEY) || '[]'); } catch { return []; }
@@ -2461,10 +2593,6 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
       e.stopPropagation();
       if (window.chatModule?.rewriteWith) window.chatModule.rewriteWith(msgElement, 'Rewrite your last response to be shorter and more concise. Keep the key information but cut the fluff.');
     }},
-    { id: 'explain', icon: '?', title: 'Explain simpler', cls: 'msg-action-btn', handler(e) {
-      e.stopPropagation();
-      if (window.chatModule?.rewriteWith) window.chatModule.rewriteWith(msgElement, 'Explain your last response in simpler terms. Use plain language and short sentences.');
-    }},
     { id: 'fork', icon: '\u2ADD', title: 'Fork conversation', cls: 'msg-action-btn', handler(e) {
       e.stopPropagation();
       if (window.chatModule?.forkFrom) window.chatModule.forkFrom(msgElement);
@@ -2478,7 +2606,8 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
   // Filter out unavailable actions (e.g. TTS when not enabled)
   const availableActions = allActions.filter(a => !a.available || a.available());
 
-  // Determine which 3 to show: use recent order, fallback to defaults
+  // Use recent order, fallback to defaults. Pinned actions (regenerate) stay
+  // visible regardless of recency; the rest fill the remaining slots.
   const recent = _getRecentActions();
   const defaults = ['copy', 'compare', 'delete', 'fork'];
   const order = recent.length > 0 ? recent : defaults;
@@ -2489,8 +2618,13 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
     if (bi >= 0) return 1;
     return 0;
   });
-  const visible = sorted.slice(0, _MAX_VISIBLE);
-  const overflow = sorted.slice(_MAX_VISIBLE);
+  const pinned = _PINNED_ACTIONS
+    .map(id => sorted.find(a => a.id === id))
+    .filter(Boolean);
+  const visible = [...pinned, ...sorted.filter(a => !pinned.includes(a))]
+    .slice(0, Math.max(_MAX_VISIBLE, pinned.length));
+  const visibleSet = new Set(visible);
+  const overflow = sorted.filter(a => !visibleSet.has(a));
 
   // Render visible buttons
   function _addBtn(action, container) {
@@ -2576,8 +2710,8 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
     const pinnedCount = mems.filter(m => m.type === 'pinned').length;
     const recalledCount = mems.filter(m => m.type === 'recalled').length;
     const parts = [];
-    if (pinnedCount) parts.push(`${pinnedCount} pinned`);
-    if (recalledCount) parts.push(`${recalledCount} recalled`);
+    if (pinnedCount) parts.push(`×${pinnedCount}`);
+    if (recalledCount) parts.push(`↻${recalledCount}`);
     pill.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:3px"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span class="memory-used-pill-text">${parts.join(', ')}</span>`;
     pill.title = mems.map(m => `[${m.type}] ${m.text}`).join('\n');
 
@@ -2700,8 +2834,13 @@ export function createUserMsgFooter(msgElement) {
     if (bi >= 0) return 1;
     return 0;
   });
-  const visible = sorted.slice(0, _MAX_VISIBLE);
-  const overflow = sorted.slice(_MAX_VISIBLE);
+  const pinned = _PINNED_ACTIONS
+    .map(id => sorted.find(a => a.id === id))
+    .filter(Boolean);
+  const visible = [...pinned, ...sorted.filter(a => !pinned.includes(a))]
+    .slice(0, Math.max(_MAX_VISIBLE, pinned.length));
+  const visibleSet = new Set(visible);
+  const overflow = sorted.filter(a => !visibleSet.has(a));
 
   visible.forEach(a => {
     const btn = _makeActionBtn(a.cls, a.title, a.html ? '' : a.icon, (ev) => {
@@ -2822,6 +2961,9 @@ export function displayMetrics(messageElement, metrics) {
     const costRows = costStr ? `<div class="ctx-stat-row"><span class="ctx-label">Cost</span><span class="ctx-stat-value">${costStr}</span></div>` : '';
     const speedStr = hasTps ? tpsText : 'n/a';
     const speedLabel = metrics.tps_source === 'computed' ? 'Speed (wall)' : 'Speed';
+    const wallTps = Number(metrics.wall_tokens_per_second);
+    const wallSpeedRow = metrics.tps_source === 'generation' && Number.isFinite(wallTps) && wallTps > 0
+      ? `<div class="ctx-stat-row"><span class="ctx-label">Speed (whole turn)</span><span class="ctx-stat-value">${wallTps.toFixed(2)} tok/s</span></div>` : '';
     const totalTok = inputTokens + outputTokens;
     const ctxColor = ctxPct >= 85 ? 'var(--red, #e06c75)' : ctxPct >= 70 ? '#ff9900' : 'var(--color-muted-alt, #6b7280)';
     const prepTime = metrics.agent_prep_time;
@@ -3275,8 +3417,13 @@ export function renderAskUserCard(payload, options) {
     }
     _markAskUserAnswered(card, text);
     const input = uiModule.el('message');
-    if (input) input.value = text;
-    const sendButton = document.querySelector('.send-btn');
+    if (input) {
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const form = input?.closest('form') || document.getElementById('chat-form');
+    const sendButton = form?.querySelector('.send-btn') || document.querySelector('.send-btn');
     if (sendButton) sendButton.click();
   };
 
@@ -3469,18 +3616,14 @@ export function addMessage(role, content, modelName, metadata) {
         roundTexts[finalIndex] = typeof textRaw === 'string' ? textRaw : '';
       } else if (metadata?._fromHistory && typeof textRaw === 'string' && textRaw.trim()) {
         roundTexts = Array.isArray(roundTexts) ? [...roundTexts] : [];
-        let lastTextIdx = -1;
-        for (let i = roundTexts.length - 1; i >= 0; i--) {
-          if (String(roundTexts[i] || '').trim()) {
-            lastTextIdx = i;
-            break;
-          }
-        }
-        if (lastTextIdx >= 0) {
-          roundTexts[lastTextIdx] = textRaw;
-        } else {
-          roundTexts.push(textRaw);
-        }
+        const lastToolIndex = toolEvents.reduce((max, event) => Math.max(max, Number(event.round ?? 1) || 0), 0);
+        let finalIndex = Math.max(
+          (Number(metadata.agent_rounds) || 1) - 1,
+          lastToolIndex
+        );
+        if (roundTexts.length > finalIndex) finalIndex = roundTexts.length - 1;
+        roundTexts.length = Math.max(roundTexts.length, finalIndex + 1);
+        roundTexts[finalIndex] = textRaw;
       } else if (
         roundTexts.length === 1
         && typeof textRaw === 'string'
@@ -3625,7 +3768,8 @@ export function addMessage(role, content, modelName, metadata) {
               outHtml = `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(ev.output)}</pre></details>`;
             }
             const screenshotSrc = safeToolScreenshotSrc(ev.screenshot);
-            if (_isPrivateBrowserTool(ev.tool)) {
+            const browserVisual = _isPrivateBrowserTool(ev.tool) || (_isWebFetchTool(ev.tool) && !!screenshotSrc);
+            if (browserVisual) {
               const currentBrowserUrl = _privateBrowserUrlFromCommand(ev.command) || lastPrivateBrowserUrl;
               if (currentBrowserUrl) lastPrivateBrowserUrl = currentBrowserUrl;
               outHtml += _browserPreviewHtml(ev.command, screenshotSrc, currentBrowserUrl);
@@ -3907,7 +4051,7 @@ export function addMessage(role, content, modelName, metadata) {
 
       b.querySelectorAll('[data-doc-edit-ref]').forEach(button => {
         button.addEventListener('click', () => {
-          import('./document.js?v=20260916docctx2').then(mod => {
+          import('./document.js?v=20261202recipientdraft2').then(mod => {
             const restore = mod.restoreSelectionReference
               || mod.default?.restoreSelectionReference;
             return restore?.(button.dataset.docEditRef || '', {

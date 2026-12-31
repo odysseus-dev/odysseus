@@ -186,8 +186,11 @@ def test_drop_shadow_dialog_inside_and_direction_apply(page):
     page.add_style_tag(content=':root{--panel:#242426;--bg:#171719;--fg:#eee;--border:#454549;--red:#d47965;}body{background:var(--bg);color:var(--fg);font-family:Arial,sans-serif;}')
     page.evaluate("""async () => {
       document.body.innerHTML='<div id="toast"></div><div id="gallery-editor-container" style="height:680px"></div>';
-      const editor=await import('/static/js/galleryEditor.js');
-      editor.openEditor(null,null,{w:64,h:64},'Shadow test');
+      window.__editor=await import('/static/js/galleryEditor.js');
+    }""")
+    # Synchronous for the reason given in the cut test above.
+    page.evaluate("""() => {
+      window.__editor.openEditor(null,null,{w:64,h:64},'Shadow test');
       document.querySelector('[data-filter-action="effect-drop-shadow"]').click();
     }""")
     page.locator('.ge-filter-overlay select[data-key="inside"]').select_option('1')
@@ -350,9 +353,11 @@ def test_quick_edit_background_removal_precedes_creative_routing():
 def test_background_tool_suggestion_prepares_command_and_enter_submits(page, run):
     source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     picker = 'const pickSuggestion = ' + source.split('const pickSuggestion = ', 1)[1].split("  wrap.addEventListener('pointerdown'", 1)[0]
-    assert "runPrompt: id === 'rembg' ? 'remove background' : null" in source
-    result = page.evaluate("""({picker, run}) => {
-      const suggestionItems = [{toolId:'rembg', label:'Bg Remove', runPrompt:'remove background'}];
+    assert "toolAction: id === 'rembg' ? '#ge-rembg-run' : null" in source
+    result = page.evaluate("""async ({picker, run}) => {
+      const button = document.createElement('button'); button.id = 'ge-rembg-run'; document.body.append(button);
+      let clicked = 0; button.addEventListener('click', () => clicked++);
+      const suggestionItems = [{toolId:'rembg', label:'Bg Remove', toolAction:'#ge-rembg-run'}];
       const input = document.createElement('input'); input.value = 'bg';
       let submitted = 0, selected = null, clearSynced = false;
       const form = {requestSubmit: () => submitted++};
@@ -361,9 +366,10 @@ def test_background_tool_suggestion_prepares_command_and_enter_submits(page, run
       const hideSuggestions = () => {};
       const syncClearButton = () => clearSynced = true;
       eval(picker + '; pickSuggestion(0, run);');
-      return {prompt:input.value, submitted, selected, clearSynced};
+      await new Promise(requestAnimationFrame);
+      return {prompt:input.value, submitted, selected, clearSynced, clicked};
     }""", {'picker':picker, 'run':run})
-    assert result == dict(prompt='remove background', submitted=int(run), selected='rembg', clearSynced=True)
+    assert result == dict(prompt='', submitted=0, selected='rembg', clearSynced=True, clicked=int(run))
 
 
 @pytest.mark.parametrize('tool', ['dodge', 'burn'])

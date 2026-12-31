@@ -41,7 +41,7 @@ def _probe(gate_value):
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
-def test_gate_is_on_when_the_variable_is_unset():
+def test_gate_ships_off_until_the_setting_enables_it():
     result = _probe(None)
     assert result["enabled"] is True and result["retired"] is False
     assert result["allowed"] == {

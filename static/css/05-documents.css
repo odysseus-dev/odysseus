@@ -1481,6 +1481,7 @@
    edge mask cannot cut it off in the mobile full-screen editor. */
 .doc-outline-menu {
   position: fixed;
+  z-index: 10060;
   box-sizing: border-box;
   max-height: min(420px, calc(100vh - 24px));
   overflow: hidden;
@@ -2592,7 +2593,7 @@ mark.doc-find-mark.current {
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  z-index: 200;
+  z-index: 10080;
   box-shadow: 4px 0 16px rgba(0,0,0,0.35);
   animation: version-slide-in 0.2s ease-out;
   /* Match the app modal aesthetic so nothing inherits the large body font. */
@@ -2788,7 +2789,7 @@ mark.doc-find-mark.current {
   /* Version history opens over the pane it belongs to. */
   body.doc-view:not(.email-front) .doc-version-panel { z-index: 10011; }
   body.doc-view:not(.email-front) #email-lib-modal,
-  body.doc-view:not(.email-front) .modal[id^="email-reader-"] { z-index: 10000 !important; }
+  body.doc-view:not(.email-front) .modal[id^="email-reader-"] { z-index: 9000 !important; }
   /* Hide new-session button and hamburger when doc editor is open on mobile */
   body.doc-view .mobile-new-chat-btn,
   /* Hide the global hamburger while Compare Mode is active — the compare

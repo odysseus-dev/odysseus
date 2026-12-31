@@ -3,6 +3,7 @@ import base64
 import contextlib
 import contextvars
 import json
+import logging
 import os
 import re
 import signal
@@ -10,7 +11,6 @@ import shutil
 import tempfile
 import time
 import hashlib
-import pwd
 import urllib.parse
 import urllib.request
 import uuid
@@ -24,13 +24,21 @@ from src.constants import MAX_OUTPUT_CHARS
 _ACTIVE_BROWSER_SESSIONS: set[str] = set()
 
 
+# Windows has no SIGKILL; there every kill is a TerminateProcess.
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _user_runtime_dir() -> Path:
+    configured = os.getenv("XDG_RUNTIME_DIR")
+    if configured:
+        return Path(configured)
+    return Path(f"/run/user/{os.getuid()}") if hasattr(os, "getuid") else Path(tempfile.gettempdir())
+
+
 def _service_home() -> Path:
     """Return the account home even when a task overrides ``HOME``."""
 
-    try:
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except (KeyError, OSError):
-        return Path.home()
+    return platform_compat.service_home()
 
 
 def _host_npm_roots() -> list[Path]:
@@ -190,6 +198,59 @@ def _process_is_alive(pid: int) -> bool:
     return platform_compat.pid_alive(pid)
 
 
+_SEARCH_ENGINE_QUERY_PARAMS = {
+    "google": "q",
+    "bing": "q",
+    "duckduckgo": "q",
+    "search.brave": "q",
+    "startpage": "query",
+    "ecosia": "q",
+    "mojeek": "q",
+    "yahoo": "p",
+}
+
+
+def searxng_search_url(query: str) -> str:
+    from src.live_browser import _search_url
+    return _search_url(str(query or ""))
+
+
+def searxng_search_url_for_engine(url: str) -> str:
+    """Map a public search-engine results URL onto the configured SearXNG.
+
+    Google and friends serve captchas to the automated browser profile. A
+    model that asks to browse a Google/Bing/DuckDuckGo search keeps the same
+    query but lands on our own SearXNG instead, which stays unblocked.
+    """
+
+    raw = str(url or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return raw
+    host = (parsed.hostname or "").lower()
+    host = host[4:] if host.startswith("www.") else host
+    query = ""
+    if re.fullmatch(r"google\.[a-z.]+", host) and parsed.path.startswith("/search"):
+        query = urllib.parse.parse_qs(parsed.query).get("q", [""])[0]
+    else:
+        for engine, param in _SEARCH_ENGINE_QUERY_PARAMS.items():
+            if host == engine or host.endswith("." + engine) or host.startswith(engine + "."):
+                if parsed.path.startswith(("/search", "/sp/search", "/")) and (
+                    param in urllib.parse.parse_qs(parsed.query)
+                    or "search" in parsed.path
+                ):
+                    query = urllib.parse.parse_qs(parsed.query).get(param, [""])[0]
+                break
+    query = str(query or "").strip()
+    if not query:
+        return raw
+    base = str(os.getenv("SEARXNG_INSTANCE") or "http://127.0.0.1:8080").strip().rstrip("/")
+    if not base.lower().startswith(("http://", "https://")):
+        base = "http://127.0.0.1:8080"
+    return base + "/search?" + urllib.parse.urlencode({"q": query})
+
+
 class PrivateBrowserTool:
     """Small deterministic wrapper around Vercel's agent-browser CLI.
 
@@ -277,7 +338,7 @@ class PrivateBrowserTool:
             verdict = process_lifecycle.group_ownership_verdict(
                 identity.pid, identity.pid, identity.start_token)
             if verdict == process_lifecycle.OWNED:
-                process_lifecycle.signal_group(identity.pid, identity.pid, signal.SIGKILL)
+                process_lifecycle.signal_group(identity.pid, identity.pid, _SIGKILL)
         with contextlib.suppress(Exception):
             proc.kill()
 
@@ -321,7 +382,7 @@ class PrivateBrowserTool:
         if owned:
             process_lifecycle.terminate_identities(
                 sorted(owned, key=lambda identity: identity.pid, reverse=True),
-                steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                steps=((_SIGKILL, 1.0),), poll_s=0.02,
             )
 
     @staticmethod
@@ -345,7 +406,7 @@ class PrivateBrowserTool:
                 root, key, pid_alive=lambda pid: _process_is_alive(pid)
             ).as_dict()
             pid_files.append(root / f"{key}.pid")
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         pid_files = [
             path
             for path in _browser_pid_file_candidates(runtime_dir, namespace, session_id)
@@ -372,7 +433,7 @@ class PrivateBrowserTool:
                 continue
             if "agent-browser" in command_line:
                 sweep = process_lifecycle.terminate_identities(
-                    [seen.identity], steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                    [seen.identity], steps=((_SIGKILL, 1.0),), poll_s=0.02,
                 )
                 if not sweep.survivors and not sweep.unverified:
                     with contextlib.suppress(FileNotFoundError, PermissionError, OSError):
@@ -397,7 +458,7 @@ class PrivateBrowserTool:
             root, key, pid_alive=lambda pid: _process_is_alive(pid)
         ):
             return True
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         for pid_file in _browser_pid_file_candidates(runtime_dir, namespace, session_id):
             if pid_file == root / f"{key}.pid":
                 continue
@@ -515,7 +576,7 @@ class PrivateBrowserTool:
                 for proc in procs:
                     if getattr(proc, "returncode", None) is None:
                         self._terminate_subprocess(proc)
-                if browser.env is not None:
+                if browser.env is not None and not (ctx or {}).get("browser_shared_live"):
                     self._terminate_owned_daemon(browser.env, session_id)
                     browser.discarded("cancelled")
             raise
@@ -679,7 +740,12 @@ class PrivateBrowserTool:
             return {"error": err, "exit_code": 1}
         args.pop("_odysseus_browser_retry", None)
 
-        action = str(args.get("action") or "").strip().lower()
+        requested_action = str(args.get("action") or "").strip().lower()
+        _is_search_action = requested_action == "search"
+        action = requested_action
+        if action in {"goto", "navigate", "search"}:
+            action = "open"
+            args["action"] = "open"
         if action not in self._ACTIONS:
             return {
                 "error": "private_browser: action must be one of "
@@ -705,7 +771,7 @@ class PrivateBrowserTool:
                 "exit_code": 1,
             }
 
-        binary = shutil.which("agent-browser")
+        binary = os.getenv("AGENT_BROWSER_BIN") or shutil.which("agent-browser")
         if not binary:
             binary = self._local_agent_browser_binary()
         cmd_prefix = [binary] if binary else ["npx", "-y", "agent-browser"]
@@ -724,6 +790,18 @@ class PrivateBrowserTool:
         batch_screenshot_paths: list[Path] = []
         command_args = dict(args)
         try:
+            if _is_search_action:
+                query = str(
+                    command_args.get("query")
+                    or command_args.get("q")
+                    or command_args.get("url")
+                    or ""
+                ).strip()
+                if not query:
+                    raise ValueError("private_browser search requires query")
+                command_args["url"] = searxng_search_url(query)
+                logging.getLogger(__name__).info(
+                    "private_browser search action routed to SearXNG")
             candidate_url = str(command_args.get("url") or "").strip()
             if action in {"open", "read"} and (
                 candidate_url.lower().startswith("file://")
@@ -738,6 +816,26 @@ class PrivateBrowserTool:
                 # a model's local read request as the supported visual open.
                 if action == "read":
                     action = "open"
+            if action in {"open", "read"}:
+                candidate_url = str(command_args.get("url") or "").strip()
+                redirected = searxng_search_url_for_engine(candidate_url)
+                if redirected != candidate_url:
+                    command_args["url"] = redirected
+                    logging.getLogger(__name__).info(
+                        "private_browser redirected search-engine URL to SearXNG")
+            elif action == "batch" and isinstance(command_args.get("commands"), list):
+                for command in command_args["commands"]:
+                    if (
+                        isinstance(command, list)
+                        and len(command) > 1
+                        and str(command[0]).lower() in {"open", "goto", "navigate"}
+                    ):
+                        original = str(command[1])
+                        redirected = searxng_search_url_for_engine(original)
+                        if redirected != original:
+                            command[1] = redirected
+                            logging.getLogger(__name__).info(
+                                "private_browser redirected batch search-engine URL to SearXNG")
             elif action == "screenshot" and str(command_args.get("path") or "").strip():
                 resolved_screenshot = self._resolve_workspace_path(
                     str(command_args["path"])
@@ -817,12 +915,21 @@ class PrivateBrowserTool:
         # session before opening a local artifact so verification considers
         # only errors emitted by this page. Opening a URL replaces prior page
         # state anyway; cookies are irrelevant for confined file:// artifacts.
+        override_env = (ctx or {}).get("browser_env_override")
+        if isinstance(override_env, dict):
+            env.update({str(k): str(v) for k, v in override_env.items()})
         session_id = str((ctx or {}).get("session_id") or "").strip()
+        exact_session = bool(str((ctx or {}).get("browser_session_exact") or "").strip())
+        # A shared live session must keep the exact daemon environment. Legacy
+        # defaults (idle timeout, executable path, isolated caches) change the
+        # daemon launch configuration and can restart Chrome onto about:blank.
+        if exact_session and isinstance(override_env, dict):
+            env = {str(k): str(v) for k, v in override_env.items()}
         browser.bind(env, cmd_prefix)
         loop = asyncio.get_running_loop()
         if deadline is None:
             deadline = loop.time() + timeout_s + self._RECOVERY_BUDGET_S
-        warm = self._owned_daemon_exists(env, session_id)
+        warm = False if exact_session else self._owned_daemon_exists(env, session_id)
         if verifies_local_html and warm:
             reset_started = time.monotonic()
             await self._reset_browser_session(cmd_prefix, env, timeout_s)
@@ -1647,6 +1754,13 @@ class PrivateBrowserTool:
         return [*prefix, "batch", "--json"], json.dumps(commands), None
 
     def _with_session_args(self, prefix: list[str], ctx: dict) -> list[str]:
+        exact = str((ctx or {}).get("browser_session_exact") or "").strip()
+        if exact:
+            args = [*prefix, "--session", exact]
+            profile = str((ctx or {}).get("browser_profile") or "").strip()
+            if profile:
+                args += ["--profile", profile]
+            return args
         session_id = str((ctx or {}).get("session_id") or "").strip()
         if not session_id:
             return prefix

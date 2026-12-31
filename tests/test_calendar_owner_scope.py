@@ -153,6 +153,9 @@ def _install_multipart_stub(monkeypatch):
 def _import_calendar_routes(monkeypatch):
     _install_calendar_db_stub(monkeypatch)
     _install_multipart_stub(monkeypatch)
+    # The import below also rebinds the attribute on the package; restore both.
+    import routes
+    monkeypatch.setattr(routes, "calendar_routes", None, raising=False)
     monkeypatch.delitem(sys.modules, "routes.calendar_routes", raising=False)
     mod = __import__("routes.calendar_routes", fromlist=["setup_calendar_routes"])
     monkeypatch.setattr(mod, "or_", lambda *args: _Expr("or", children=args))

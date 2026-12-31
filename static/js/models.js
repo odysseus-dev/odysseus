@@ -5,7 +5,7 @@
  */
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 import sessionModule from './sessions.js';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';
@@ -158,6 +158,15 @@ function _buildModelRow(mid, url, displayName, endpointId, offline, modelType) {
   return row;
 }
 
+/** Point people who can add models to Cookbook until the first one is there. */
+export function updateStartHint() {
+  const hint = document.getElementById('welcome-start');
+  if (!hint) return;
+  const show = _lastFetchTime > 0 && _cachedItems.length === 0 && !!(window._canManageSettings ?? window._isAdmin);
+  hint.hidden = !show;
+  document.getElementById('welcome-tip')?.toggleAttribute('hidden', show);
+}
+
 export async function refreshModels(force = false, opts = {}) {
   const box = document.getElementById('models');
   const cacheOnly = !!(opts && opts.cacheOnly);
@@ -208,6 +217,7 @@ export async function refreshModels(force = false, opts = {}) {
       if (seq < _fetchSeq) return;
       _lastFetchTime = Date.now();
       _cachedItems = data.items || [];
+      updateStartHint();
     } catch (e) {
       console.error(e);
       if (box) box.textContent = '(scan failed)';
@@ -595,11 +605,14 @@ export async function refreshModels(force = false, opts = {}) {
 }
 
 export function getCachedItems() { return _cachedItems; }
+export function hasLoadedItems() { return _lastFetchTime > 0; }
 
 const modelsModule = {
+  updateStartHint,
   init,
   refreshModels,
   getCachedItems,
+  hasLoadedItems,
 };
 
 export default modelsModule;

@@ -183,10 +183,9 @@ export function createTransformSession({
     lastValidLayerTarget = currentTransformTarget();
     lastTransformLimitMessage = '';
     saveState(`Transform ${selectionLabel(state, `"${layer.name || 'layer'}"`)}`);
-    // Fit canvas to viewport so the corner handles are visible —
-    // without this, a layer larger than the viewport leaves the grab
-    // markers off-screen.
-    try { fitZoom(); } catch {}
+    // Fit canvas only when the user has not chosen a manual zoom;
+    // otherwise starting Transform snapped back to the fitted size.
+    try { if (state.zoomViewMode === 'fit') fitZoom(); } catch {}
     composite();
     drawTransformHandles();
     openTransformPopup();
@@ -226,7 +225,7 @@ export function createTransformSession({
     state.transformPendingFlipH = false;
     state.transformPendingFlipV = false;
     saveState('Transform selection');
-    try { fitZoom(); } catch {}
+    try { if (state.zoomViewMode === 'fit') fitZoom(); } catch {}
     composite();
     drawTransformHandles();
     openTransformPopup();

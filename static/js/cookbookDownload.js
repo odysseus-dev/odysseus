@@ -112,7 +112,7 @@ export async function _runModelDownload(model, backend, server) {
   const repo = backend === 'ollama'
     ? (model.ollama || model.ollama_name || model.name)
     : (ggufSource?.repo || model.quant_repo || model.name);
-  const include = backend === 'llamacpp' ? _ggufIncludePattern(model, ggufSource) : null;
+  const { include, exclude } = ajaxDownloadFilter(repo, backend === 'llamacpp' ? _ggufIncludePattern(model, ggufSource) : null);
 
   // The caller passes the server the user picked: its profile key, a bare host,
   // or 'local'. Two profiles can share a host, so the key decides the
@@ -173,6 +173,7 @@ export async function _runModelDownload(model, backend, server) {
       && (t?.payload?.include || '') === (payload.include || '');
   };
   const duplicate = tasks.find(t => sameDownload(t) && (t.status === 'running' || t.status === 'queued'));
+  if (runAfter || !duplicate) _setRunAfterDownload(repo, host, runAfter);
   if (duplicate) {
     _renderRunningTab();
     uiModule.showToast(`${shortName} is already ${duplicate.status === 'queued' ? 'queued' : 'downloading'}`);

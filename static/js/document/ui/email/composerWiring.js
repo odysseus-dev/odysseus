@@ -23,7 +23,7 @@ import { _persistEmailLocalDraftSoon } from './localDraft.js';
 
 import { _wireRecipientAutocomplete } from './recipients.js';
 
-import { _discardEmail, _markUnreadAndClose, _saveDraft, _scheduleSend, _sendEmail } from './sendWorkflow.js';
+import { _discardEmail, _markUnreadAndClose, _saveDraft, _scheduleSend, _sendEmail, _shouldAutoSaveEmailOnClose } from './sendWorkflow.js';
 
 import { _showRichImageSourceMenu } from '../richEditor/imageMenus.js';
 

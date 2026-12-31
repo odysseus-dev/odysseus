@@ -36,12 +36,6 @@ BUILTIN_EMAIL_TOOLS = frozenset({
     "manage_email_state",
 })
 
-
-# Tools regular/public users must not execute directly. These either expose
-# server/runtime access, sensitive user data, external messaging, persistent
-# state changes, or generic loopback/integration surfaces. All email tools are
-# included (SECURITY.md: email/MCP capabilities are privileged admin
-# functionality).
 NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
     "bash",
     "python",
@@ -220,14 +214,14 @@ def plan_read_allowed(tool_name: str, *, backend_namespace: str = "native") -> b
 
 
 def email_tool_policy_names(tool_name: str) -> frozenset:
-    """All policy-equivalent spellings of a tool name.
+    """All policy-equivalent spellings of an email tool name.
 
-    A bare built-in email tool name and its MCP-qualified mcp__email__<name>
-    form dispatch to the same email server tool, but policy sources spell
-    them either way — plan mode and the MCP settings toggle write qualified
-    names into denylists, chat-level toggles write bare ones. Every gate must
-    match against the full alias set, or a call in one spelling slips past a
-    denylist entry written in the other. Non-email names alias only to
+    A bare built-in integration tool name and its MCP-qualified
+    mcp__<server>__<name> form dispatch to the same server tool, but policy
+    sources spell them either way — plan mode and the MCP settings toggle write
+    qualified names into denylists, chat-level toggles write bare ones. Every
+    gate must match against the full alias set, or a call in one spelling slips
+    past a denylist entry written in the other. Other names alias only to
     themselves.
     """
     if not isinstance(tool_name, str):
@@ -286,11 +280,49 @@ def owner_is_admin_or_single_user(owner: Optional[str]) -> bool:
         return False
 
 
+def _full_access_setting_enabled() -> bool:
+    """Read the global Full Access opt-in, failing closed on bad settings."""
+    try:
+        from src.settings import load_settings
+
+        return bool(load_settings().get("preview_full_access"))
+    except Exception:
+        return False
+
+
+def trusted_full_access(owner: Optional[str]) -> bool:
+    """True only for a trusted owner with the Full Access setting enabled.
+
+    This is the single gate for the owner-only Full Access behavior. Keeping
+    the setting and the owner check together prevents a bare admin/single-user
+    check from silently enabling unrestricted behavior while the toggle is off.
+    """
+    return owner_is_admin_or_single_user(owner) and _full_access_setting_enabled()
+
+
 def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:
     """Tools to hide/disable for this owner under public-user policy."""
     if owner_is_admin_or_single_user(owner):
         return set()
     return set(NON_ADMIN_BLOCKED_TOOLS)
+
+
+TOOL_OFF_HELP = (
+    'This tool is turned off in Settings, so nothing was run. Do not guess its result. If the user needs it, '
+    'tell them to turn it on here, and include this link exactly: '
+    '[Open Built-in Tools](#settings-tools--builtin-tools)'
+)
+
+
+def turned_off_tool_help(tool_name: str, owner: Optional[str]) -> str:
+    """How an admin can turn a refused tool back on, or '' when a setting is not the reason."""
+    if not owner_is_admin_or_single_user(owner):
+        return ""
+    from src.containment import COMMANDS_OFF_HELP, commands_turned_off
+    from src.settings import get_setting
+    if tool_name in (get_setting("disabled_tools", []) or []):
+        return TOOL_OFF_HELP
+    return COMMANDS_OFF_HELP if tool_name in {"bash", "python"} and commands_turned_off() else ""
 
 
 def delegated_credential_blocked_tools() -> Set[str]:

@@ -9,6 +9,7 @@ import json
 import pytest
 
 import routes.chat_routes as chat_routes
+import src.settings as settings
 from routes.chat_routes import _requested_disabled_tools
 from tests.test_foreground_model_routing import _RouteRequest, _chat_stream_endpoint
 
@@ -28,11 +29,16 @@ def test_requested_disabled_tools_parsing():
     assert len(_requested_disabled_tools(json.dumps([f"t{i}" for i in range(500)]))) == 64
 
 
-async def _agent_disabled_tools(monkeypatch, *, form=None):
+async def _agent_disabled_tools(monkeypatch, *, form=None, prompt=NOTES_PROMPT, teacher=""):
     """The disabled set the route builds its tool policy from, and the one it hands the agent loop."""
     captured = {}
     endpoint = _chat_stream_endpoint(monkeypatch, "agent", captured)
-    monkeypatch.setattr(chat_routes, "coerce_message_and_session", lambda *args, **kwargs: (NOTES_PROMPT, "session-1"))
+    monkeypatch.setattr(chat_routes, "coerce_message_and_session", lambda *args, **kwargs: (prompt, "session-1"))
+    get_setting = settings.get_setting
+    monkeypatch.setattr(
+        settings, "get_setting",
+        lambda key, *args, **kwargs: teacher if key == "teacher_model" else get_setting(key, *args, **kwargs),
+    )
     real_policy = chat_routes.build_effective_tool_policy
 
     def capture_policy(*args, **kwargs):
@@ -52,7 +58,7 @@ async def _agent_disabled_tools(monkeypatch, *, form=None):
     # The route runs the canonical agent runtime through its application adapter.
     monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent_stream)
     request = _RouteRequest("agent")
-    request._form.update({"message": NOTES_PROMPT, "compare_mode": "false", **(form or {})})
+    request._form.update({"message": prompt, "compare_mode": "false", **(form or {})})
     response = await endpoint(request)
     async for _ in response.body_iterator:
         pass
@@ -101,3 +107,14 @@ async def test_a_withheld_family_is_not_required(monkeypatch):
     contract = _agent_disabled_tools.contract
     assert set(contract["offered"]) == set(baseline["offered"]) - {"manage_notes"}
     assert "manage_notes" not in contract["required"] and "manage_notes" not in contract["unavailable"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("teacher, prompt, offered", [
+    ("", "Yo", False),
+    ("", "Ask the teacher model to check this proof", True),
+    ("big-model", "Yo", True),
+])
+async def test_ask_teacher_needs_a_teacher_model(monkeypatch, teacher, prompt, offered):
+    policy, _agent = await _agent_disabled_tools(monkeypatch, prompt=prompt, teacher=teacher)
+    assert ("ask_teacher" not in policy) is offered

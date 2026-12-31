@@ -39,6 +39,7 @@ from src.constants import (
     RAG_DIR, MEMORY_VECTORS_DIR, AGENT_WORKSPACE_DIR, PASSWORD_MIN_LENGTH,
 )
 from core.auth import RESERVED_USERNAMES
+from core.platform_compat import safe_chmod
 
 DIRS = [
     DATA_DIR,
@@ -266,6 +267,7 @@ def create_env():
     if os.path.exists(example_path):
         import shutil
         shutil.copy2(example_path, env_path)
+        safe_chmod(env_path, 0o600)
         print("  [ok] .env created from .env.example")
         print("        ** Edit .env with your LLM host and API keys **")
     else:
@@ -339,13 +341,27 @@ def check_arch():
     sys.exit(1)
 
 
+def _published_on_loopback() -> bool:
+    """True when compose or a launcher says only this computer can reach the web UI."""
+    return os.getenv("APP_BIND", "").strip().lower() in {"127.0.0.1", "::1", "[::1]", "localhost"}
+
+
+def _browser_creates_first_account() -> bool:
+    return (
+        not os.path.lexists(AUTH_FILE)
+        and not os.getenv("ODYSSEUS_ADMIN_PASSWORD", "").strip()
+        and _published_on_loopback()
+    )
+
+
 def setup_container() -> int:
     """Strict non-interactive container initialization hook for docker/container_setup.py.
 
     Enforces the Python >= 3.11.5 floor and non-root execution (UID/GID != 0 on
     POSIX), runs with stdin closed / non-interactive mode, preserves write-ahead
     mode-0600 bootstrap credential persistence when ODYSSEUS_ADMIN_PASSWORD is
-    not pre-seeded, honors pre-seeded credentials when supplied, and fails
+    not pre-seeded and the web UI is reachable from other machines (on loopback
+    the browser creates the first account instead), honors pre-seeded credentials when supplied, and fails
     closed (non-zero return) on any initialization or permission error.
     """
     check_python_version()
@@ -402,6 +418,10 @@ def setup_container() -> int:
             file=sys.stderr,
         )
         return 1
+
+    if _browser_creates_first_account():
+        print("  [ok] No accounts yet: open Odysseus in your browser to create the admin account.")
+        return 0
 
     try:
         admin_status = create_default_admin()
@@ -461,7 +481,7 @@ def main():
     admin_status = "failed"
 
     try:
-        admin_status = create_default_admin()
+        admin_status = "browser" if _browser_creates_first_account() else create_default_admin()
     except Exception as e:
         print(f"  [warn] Admin creation failed: {e}")
         admin_status = "failed"
@@ -479,6 +499,8 @@ def main():
         print("Login with your admin credentials.\n")
     elif admin_status == "exists":
         print("Login with your existing admin credentials.\n")
+    elif admin_status == "browser":
+        print("No accounts yet: open Odysseus in your browser to create the admin account.\n")
     elif admin_status == "skipped":
         print("Admin creation did not happen: dependencies are missing.\nRun 'pip install bcrypt' and rerun setup.\n")
     elif admin_status == "failed":

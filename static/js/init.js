@@ -368,6 +368,15 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
     const root = document.documentElement;
     // iOS overlays the keyboard without resizing the layout viewport and scrolls
     // the page to reveal the field, leaving it shifted after the keyboard closes.
+    // No top inset in a home-screen app: iOS placed the page below the status bar, so it is shorter than the screen
+    const _startsBelowStatusBar = () => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;visibility:hidden;height:env(safe-area-inset-top, 0px)';
+      root.appendChild(probe);
+      const inset = probe.offsetHeight;
+      probe.remove();
+      return inset === 0;
+    };
     const _syncKeyboardViewport = function() {
       const vv = window.visualViewport;
       if (vv.scale > 1.01) {
@@ -381,7 +390,9 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
       if (keyboardOpen) {
         root.style.setProperty('--keyboard-viewport-height', vv.height + 'px');
         root.style.setProperty('--keyboard-viewport-top', vv.offsetTop + 'px');
+        if (window.scrollY) { try { window.scrollTo(0, 0); } catch (_) {} }
       } else {
+        if (root.style.getPropertyValue('--keyboard-viewport-height') && window.scrollY) window.scrollTo(0, 0);
         root.style.removeProperty('--keyboard-viewport-height');
         root.style.removeProperty('--keyboard-viewport-top');
       }

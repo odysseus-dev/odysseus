@@ -17,6 +17,8 @@ import os
 import ntpath
 import re
 import shutil
+import socket
+import stat
 import subprocess
 from pathlib import Path
 import sys
@@ -50,6 +52,29 @@ def has_procfs() -> bool:
     return PROC_ROOT.is_dir()
 
 
+# ── Loopback name lookup ────────────────────────────────────────────────────
+def prefer_ipv4_localhost() -> None:
+    """Try 127.0.0.1 before ::1 for ``localhost`` on Windows.
+
+    Windows lists ::1 first and takes about two seconds to give up on a closed
+    port, so every call to a local model server bound to IPv4 stalls that long.
+    Both addresses stay in the answer, so IPv6-only servers still work.
+    """
+    if not IS_WINDOWS or getattr(socket.getaddrinfo, "_prefers_ipv4_localhost", False):
+        return
+    lookup = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        found = lookup(host, *args, **kwargs)
+        name = host.decode("ascii", "ignore") if isinstance(host, bytes) else host
+        if isinstance(name, str) and name.lower() == "localhost":
+            return sorted(found, key=lambda info: info[0] != socket.AF_INET)
+        return found
+
+    getaddrinfo._prefers_ipv4_localhost = True
+    socket.getaddrinfo = getaddrinfo
+
+
 # ── File permissions ────────────────────────────────────────────────────────
 def safe_chmod(path, mode: int) -> bool:
     """``os.chmod`` that is a harmless no-op on Windows.
@@ -66,6 +91,20 @@ def safe_chmod(path, mode: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def lock_private_folder(path) -> None:
+    """Keep other accounts on this computer out of a folder that holds keys and mail.
+
+    Only the usual creation defaults are tightened, so a folder an operator
+    opened or closed on purpose keeps its mode.
+    """
+    try:
+        info = os.stat(path)
+    except OSError:
+        return
+    if not IS_WINDOWS and stat.S_IMODE(info.st_mode) in (0o755, 0o775):
+        safe_chmod(path, 0o700)
 
 
 # ── Account home ────────────────────────────────────────────────────────────
@@ -487,6 +526,22 @@ def _scp_exec_argv(
     return argv
 
 
+def _ssh_reuse_options() -> List[str]:
+    """Options that let several short commands share one ssh login."""
+    if IS_WINDOWS:
+        return []
+    # Unix socket paths are limited to about 100 characters, so keep this short.
+    folder = Path("/tmp") / f"odysseus-ssh-{os.getuid()}"
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        info = folder.lstat()
+    except OSError:
+        return []
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return []
+    return ["-o", "ControlMaster=auto", "-o", f"ControlPath={folder}/%C", "-o", "ControlPersist=60"]
+
+
 def run_ssh_command(
     remote: str,
     ssh_port: str | None,
@@ -496,16 +551,20 @@ def run_ssh_command(
     connect_timeout: int | None = None,
     strict_host_key_checking: bool | None = None,
     text: bool = True,
+    reuse_connection: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run an ssh command with centralized timeout and stderr/stdout capture."""
+    argv = _ssh_exec_argv(
+        remote,
+        ssh_port,
+        remote_cmd=remote_cmd,
+        connect_timeout=connect_timeout,
+        strict_host_key_checking=strict_host_key_checking,
+    )
+    if reuse_connection:
+        argv[1:1] = _ssh_reuse_options()
     return subprocess.run(
-        _ssh_exec_argv(
-            remote,
-            ssh_port,
-            remote_cmd=remote_cmd,
-            connect_timeout=connect_timeout,
-            strict_host_key_checking=strict_host_key_checking,
-        ),
+        argv,
         timeout=timeout,
         capture_output=True,
         text=text,

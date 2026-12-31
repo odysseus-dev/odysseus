@@ -3,7 +3,7 @@ from services.tts.tts_service import TTSService
 
 def test_tts_disabled_toggle_blocks_synthesis(monkeypatch, tmp_path):
     service = TTSService(cache_dir=str(tmp_path))
-    calls = {"endpoint": 0, "kokoro": 0}
+    calls = {"endpoint": 0}
 
     monkeypatch.setattr(service, "_load_settings", lambda: {
         "tts_enabled": False,
@@ -17,12 +17,7 @@ def test_tts_disabled_toggle_blocks_synthesis(monkeypatch, tmp_path):
         calls["endpoint"] += 1
         return b"audio"
 
-    def fake_kokoro():
-        calls["kokoro"] += 1
-        return None
-
     monkeypatch.setattr(service, "_synthesize_api", fake_endpoint)
-    monkeypatch.setattr(service, "_get_kokoro", fake_kokoro)
 
     assert service.available is False
     assert service.synthesize("hello") is None

@@ -453,6 +453,16 @@ def test_find_source_upload_id_rejects_path_traversal_marker():
     assert find_source_upload_id(content) is None
 
 
+def test_find_source_upload_id_accepts_html_escaped_marker():
+    from src.pdf_form_doc import find_source_upload_id
+
+    upload_id = "9a71e696944541c6a00cdcd0f231b23a.pdf"
+    plain = f'<p>&lt;!-- pdf_source upload_id="{upload_id}" --&gt;</p>'
+    form = f'<p>&lt;!-- pdf_form_source upload_id="{upload_id}" fields="2" --&gt;</p>'
+    assert find_source_upload_id(plain) == upload_id
+    assert find_source_upload_id(form) == upload_id
+
+
 def test_pdf_marker_write_rejects_cross_owner_upload(tmp_path, monkeypatch):
     """Saving a doc whose front-matter points at another user's upload must 400."""
     from src.upload_handler import UploadHandler
@@ -1015,10 +1025,14 @@ def test_diagnostics_routes_are_admin_gated():
 def test_email_thread_rendering_sanitizes_body_html():
     """Both threaded render paths must run server-parsed body_html through the
     allowlist sanitizer (the flat path already did)."""
-    text = email_library_source()
-    # every `t.body_html` reference is wrapped by _sanitizeHtml(...)
-    assert text.count("t.body_html") == text.count("_sanitizeHtml(t.body_html")
-    assert "t.body_html" in text  # guard against the file being refactored away
+    index = email_library_source()
+    body_render = (Path(__file__).resolve().parents[1] / "static" / "js" / "emailLibrary" / "bodyRender.js").read_text()
+    assert "_safeRenderEmailBody(data)" in index
+    assert "export function _safeRenderEmailBody(data)" in body_render
+    assert "t.body_html" in body_render  # guard against the file being refactored away
+    assert body_render.count("_sanitizeEmailBodyHtml(t.body_html") == 3
+    assert body_render.count("_bubbleBodyHtml(t.body_html") == 1
+    assert "${t.body_html" not in body_render
 
 
 def test_session_html_export_escapes_name():

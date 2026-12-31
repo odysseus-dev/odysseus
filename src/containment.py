@@ -39,8 +39,15 @@ deployment detail.
 * :data:`MODE_REPORT_ONLY` — the same shortfall is recorded on the grant as
   ``unenforced_required``, logged once, and the command runs.
 
-The shipped default is enforcing. Hosts without functional namespaces refuse
-native agent execution requiring filesystem and process-tree containment.
+The shipped default is enforcing. Linux hosts without functional namespaces,
+such as a Docker container, use Landlock instead (``landlock_launcher``). Hosts
+with neither refuse native agent execution requiring filesystem and process-tree
+containment.
+
+Windows and macOS have no such mechanism at all. There the admin setting
+``agent_unsandboxed_commands`` decides: on, commands run report-only and every
+grant says so; off, they are refused like anywhere else. It never applies to
+Linux, and the agent cannot change it.
 Report-only remains an explicit internal diagnostic posture, never a tool or
 deployment setting. Networking is inherited unless the spec requests isolation.
 """
@@ -56,6 +63,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager
@@ -87,6 +95,30 @@ MODE_REPORT_ONLY = "report_only"
 
 #: Required containment must be established before model-controlled code runs.
 CONTAINMENT_MODE = MODE_ENFORCING
+
+
+def _platform_has_sandbox() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def _effective_mode() -> str:
+    if CONTAINMENT_MODE != MODE_ENFORCING or _platform_has_sandbox():
+        return CONTAINMENT_MODE
+    from src.settings import get_setting
+    return MODE_REPORT_ONLY if get_setting("agent_unsandboxed_commands", True) is True else MODE_ENFORCING
+
+
+#: What a refused call tells the model, so the user learns how to change it.
+COMMANDS_OFF_HELP = (
+    'Bash and Python are turned off on this computer, so nothing was run. Do not guess the output. '
+    'Tell the user to turn on "Run commands without a sandbox" here, and include this link exactly: '
+    '[Open Agent settings](#settings-tools--agent-limits)'
+)
+
+
+def commands_turned_off() -> bool:
+    """True on a platform without a sandbox whose admin refuses unsandboxed commands."""
+    return not _platform_has_sandbox() and _effective_mode() == MODE_ENFORCING
 
 
 # ── Dimensions ──────────────────────────────────────────────────────────────
@@ -333,6 +365,41 @@ def _bwrap_available() -> bool:
         return False
 
 
+_LANDLOCK_LAUNCHER = str(Path(__file__).with_name("landlock_launcher.py"))
+_LANDLOCK_WORKS = False
+
+
+def _landlock_argv(spec: "ContainmentSpec", command: list[str], marker: Optional[str] = None) -> list[str]:
+    boundary = {
+        "workspace": os.path.realpath(spec.workspace),
+        "readable": list(spec.readonly_extra),
+        "writable": list(spec.writable_extra),
+        "marker": marker,
+        "parent": os.getpid(),
+    }
+    return [sys.executable, "-I", "-S", _LANDLOCK_LAUNCHER, json.dumps(boundary), *command]
+
+
+def _landlock_available() -> bool:
+    """Whether the launcher can establish, and itself verify, its boundary here."""
+    global _LANDLOCK_WORKS
+    if IS_WINDOWS or not sys.platform.startswith("linux"):
+        return False
+    if _LANDLOCK_WORKS:
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            spec = ContainmentSpec(workspace=folder, env={}, wall_clock_s=1)
+            probe = subprocess.run(
+                _landlock_argv(spec, ["/bin/true"]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, env={}, timeout=5, check=False, start_new_session=True,
+            )
+        _LANDLOCK_WORKS = probe.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return _LANDLOCK_WORKS
+
+
 def _posix_group_available() -> bool:
     return not IS_WINDOWS
 
@@ -406,6 +473,13 @@ def _bwrap_provides(spec: ContainmentSpec) -> frozenset[str]:
     return frozenset(provided)
 
 
+def _landlock_provides(spec: ContainmentSpec) -> frozenset[str]:
+    # Landlock limits file access to the workspace, and the launcher's
+    # supervisor ends every descendant, daemonized or not, before it exits.
+    # The network stays inherited; there is no namespace to cut it off with.
+    return frozenset({FILESYSTEM, PROCESS_TREE, WALL_CLOCK} | _rlimit_dimensions(spec))
+
+
 def _posix_group_provides(spec: ContainmentSpec) -> frozenset[str]:
     # Groups support escalating teardown, but a descendant can call setsid()
     # and escape. They cannot truthfully establish process-tree containment.
@@ -425,6 +499,7 @@ def _windows_provides(spec: ContainmentSpec) -> frozenset[str]:
 #: deterministically without needing a real sandbox.
 MECHANISMS: tuple[Mechanism, ...] = (
     Mechanism("bubblewrap", 30, _bwrap_available, _bwrap_provides),
+    Mechanism("landlock", 25, _landlock_available, _landlock_provides),
     Mechanism("process_group", 20, _posix_group_available, _posix_group_provides),
     Mechanism("windows_tree", 10, _windows_available, _windows_provides),
 )
@@ -753,7 +828,7 @@ def probe(spec: ContainmentSpec) -> ContainmentProbe:
         enforced=enforced,
         degraded=tuple(sorted(spec.requested - enforced - spec.required)),
         unenforced_required=tuple(sorted(missing_required)),
-        mode=CONTAINMENT_MODE,
+        mode=_effective_mode(),
     )
 
 
@@ -799,7 +874,7 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
         degraded=degraded,
         unenforced_required=tuple(sorted(missing_required)),
         owner=owner_id,
-        mode=CONTAINMENT_MODE,
+        mode=mode,
         spec=spec,
     )
     if missing_required:
@@ -860,8 +935,11 @@ def unavailable_tool_result(exc: ContainmentUnavailable, *, tool: str) -> dict[s
     contained run that failed.
     """
     listed = ", ".join(sorted(exc.missing))
+    hint = (
+        ". How to fix it: install bubblewrap (for example `sudo apt install bubblewrap`) and restart "
+        "Odysseus, or use the Docker install" if _platform_has_sandbox() else ". " + COMMANDS_OFF_HELP)
     return {
-        "error": f"{tool}: containment unavailable ({listed}); command not executed",
+        "error": f"{tool}: containment unavailable ({listed}); command not executed{hint}",
         "exit_code": 1,
         "containment": {
             "mechanism": exc.mechanism_tried,
@@ -875,6 +953,11 @@ def unavailable_tool_result(exc: ContainmentUnavailable, *, tool: str) -> dict[s
 
 
 # ── Launch plumbing ─────────────────────────────────────────────────────────
+def mounts_workspace(grant: ContainmentGrant) -> bool:
+    """Whether the command sees its workspace at :data:`WORKSPACE_MOUNT`."""
+    return FILESYSTEM in grant.enforced and grant.mechanism != "landlock"
+
+
 def _dir_chain(path: str, mounted: tuple[str, ...] = ()) -> list[str]:
     """``--dir`` args for every ancestor of ``path`` inside the private root.
 
@@ -1016,14 +1099,16 @@ def _launch_argv(grant: ContainmentGrant, command: Any, *, argv: bool,
         text = str(command or "")
         if not text.strip():
             raise ValueError("containment: empty command")
-        if grant.mechanism == "bubblewrap":
+        if grant.mechanism in ("bubblewrap", "landlock"):
             # The namespace brings its own /bin/bash via the read-only /usr.
             parts = ["/bin/bash", "-lc", text]
         else:
             shell = find_bash()
             if not shell:
                 if IS_WINDOWS:
-                    raise RuntimeError("Git Bash is required for the Bash tool on Windows; install Git for Windows.")
+                    raise RuntimeError(
+                        "Git Bash is required for the Bash tool on Windows. How to fix it: install "
+                        "[Git for Windows](https://git-scm.com/download/win) and restart Odysseus.")
                 raise RuntimeError(
                     "containment: no POSIX shell available to run a shell command"
                 )
@@ -1038,6 +1123,8 @@ def _launch_argv(grant: ContainmentGrant, command: Any, *, argv: bool,
                      "ody-boundary", ready_marker, *parts]
         info_args = ["--info-fd", str(info_fd)] if info_fd is not None else []
         return _bwrap_prefix(spec) + info_args + parts
+    if grant.mechanism == "landlock":
+        return _landlock_argv(spec, parts, ready_marker)
     return parts
 
 
@@ -1150,10 +1237,10 @@ async def run(
         raise ContainmentUnavailable(missing | overclaimed, grant.mechanism)
 
     spec = grant.spec
-    marker = uuid.uuid4().hex if grant.mechanism == "bubblewrap" else None
+    marker = uuid.uuid4().hex if grant.mechanism in ("bubblewrap", "landlock") else None
     info_read = info_write = None
     try:
-        if marker is not None:
+        if grant.mechanism == "bubblewrap":
             info_read, info_write = os.pipe()
             os.set_blocking(info_read, False)
         launch = _launch_argv(grant, command, argv=argv, ready_marker=marker, info_fd=info_write)
@@ -1235,8 +1322,8 @@ async def run(
             if receipt != expected:
                 raise ContainmentUnavailable(spec.required, grant.mechanism)
             await _capture_namespace_identity(proc)
-            live = replace(live, namespace_pid=proc._ody_namespace_pid,
-                           namespace_start_token=proc._ody_namespace_token)
+            live = replace(live, namespace_pid=getattr(proc, "_ody_namespace_pid", None),
+                           namespace_start_token=getattr(proc, "_ody_namespace_token", None))
             # The trusted child is waiting for acknowledgment, so model code
             # cannot exit/recycle the leader before we record its identity.
             _update_record(grant.id, start_token=process_ownership.capture(proc.pid)["start_token"])
@@ -1795,7 +1882,9 @@ async def _release_awaited_impl(
         gone, send, steps=process_lifecycle.term_kill_steps(grace_s),
         wait=proc.wait, poll_s=_DEATH_POLL_S, precheck=False,
     )
-    outcome = _outcome_for(grant, dead=result.dead, escalated=result.escalated)
+    # The Landlock supervisor proves its tree is gone by exiting; killed, it proved nothing.
+    unproven = grant.mechanism == "landlock" and proc.returncode == -signal.SIGKILL
+    outcome = _outcome_for(grant, dead=result.dead and not unproven, escalated=result.escalated)
     if not namespace_gone():
         outcome = replace(outcome, survivors=tuple(dict.fromkeys((*outcome.survivors, namespace_pid))))
     _finish_release(grant, outcome)

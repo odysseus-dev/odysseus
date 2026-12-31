@@ -270,9 +270,12 @@ class TTSService:
     def _load_settings(self) -> dict:
         from src.settings import load_settings
         saved = load_settings()
+        provider = saved.get("tts_provider", "disabled")
+        if provider == "local":
+            provider = "disabled"
         return {
             "tts_enabled": saved.get("tts_enabled", True),
-            "tts_provider": saved.get("tts_provider", "disabled"),
+            "tts_provider": provider,
             "tts_model": saved.get("tts_model", "tts-1"),
             "tts_voice": saved.get("tts_voice", "alloy"),
             "tts_speed": saved.get("tts_speed", "1"),
@@ -309,9 +312,6 @@ class TTSService:
             return False
         if provider == "browser":
             return True  # handled client-side
-        if provider == "local":
-            kokoro = self._get_kokoro()
-            return kokoro is not None and kokoro.available
         if isinstance(provider, str) and provider.startswith("endpoint:"):
             return True  # assume reachable; errors surface at synthesis time
         if provider in ("custom", "api", "custom_endpoint"):
@@ -388,13 +388,6 @@ class TTSService:
             f.unlink()
             count += 1
         logger.info(f"Cleared {count} cached TTS files")
-
-    # ── Kokoro (local) ──
-
-    def _get_kokoro(self):
-        if self._kokoro is None:
-            self._kokoro = _KokoroPipeline()
-        return self._kokoro
 
     # ── API endpoint ──
 
@@ -743,14 +736,7 @@ class TTSService:
 
         audio_data = None
 
-        if provider == "local":
-            kokoro = self._get_kokoro()
-            if kokoro and kokoro.available:
-                audio_data = kokoro.synthesize_raw(text, voice)
-            else:
-                logger.warning("Kokoro TTS not available")
-                return None
-        elif provider.startswith("endpoint:"):
+        if provider.startswith("endpoint:"):
             endpoint_id = provider.split(":", 1)[1]
             audio_data = self._synthesize_api(text, endpoint_id, model, voice, speed)
         elif provider in ("custom", "api", "custom_endpoint"):
@@ -802,10 +788,7 @@ class TTSService:
             "cache_size_mb": round(cache_size / (1024 * 1024), 2),
         }
 
-        if provider == "local":
-            kokoro = self._get_kokoro()
-            stats["model"] = "Kokoro-82M (GPU)" if (kokoro and kokoro.available) else "Kokoro (not loaded)"
-        elif provider == "browser":
+        if provider == "browser":
             stats["model"] = "Browser (Web Speech API)"
         elif isinstance(provider, str) and provider.startswith("endpoint:"):
             stats["endpoint_id"] = provider.split(":", 1)[1]
@@ -814,65 +797,6 @@ class TTSService:
             stats["has_api_key"] = bool(self._effective_custom_api_key(settings))
 
         return stats
-
-
-class _KokoroPipeline:
-    """Encapsulates the Kokoro-82M local GPU pipeline."""
-
-    def __init__(self):
-        self.pipeline = None
-        self.available = False
-        self.device = None
-        self._init()
-
-    def _init(self):
-        try:
-            import torch
-            from kokoro import KPipeline
-
-            if not torch.cuda.is_available():
-                logger.warning("CUDA not available for Kokoro TTS")
-                return
-
-            self.device = torch.device("cuda:0")
-            with torch.cuda.device(0):
-                self.pipeline = KPipeline(lang_code="a")
-                if hasattr(self.pipeline, "model"):
-                    self.pipeline.model = self.pipeline.model.to(self.device)
-            self.available = True
-            logger.info("Kokoro-82M TTS pipeline loaded")
-        except ImportError as e:
-            logger.warning(f"Kokoro TTS not available: {e}")
-            logger.warning("Install with: pip install kokoro soundfile")
-        except Exception as e:
-            logger.error(f"Kokoro init failed: {e}", exc_info=True)
-
-    def synthesize_raw(self, text: str, voice: str = "af_heart") -> Optional[bytes]:
-        if not self.available:
-            return None
-        try:
-            import torch
-            import numpy as np
-
-            with torch.cuda.device(self.device):
-                chunks = []
-                for _, _, audio in self.pipeline(text, voice=voice):
-                    chunks.append(audio)
-
-            if not chunks:
-                return None
-
-            full = np.concatenate(chunks)
-            buf = io.BytesIO()
-            with wave.open(buf, "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(24000)
-                wf.writeframes((full * 32767).astype(np.int16).tobytes())
-            return buf.getvalue()
-        except Exception as e:
-            logger.error(f"Kokoro synthesis failed: {e}", exc_info=True)
-            return None
 
 
 # Module-level singleton

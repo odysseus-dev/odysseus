@@ -19,8 +19,157 @@ _BARE_WEB_DOMAIN_RE = (
 )
 
 
+_GOOGLE_MAPS_MENTION_RE = re.compile(
+    r"\b(?:google\s+maps?|apple\s+maps?|maps\.google\.[a-z.]+|"
+    r"google\.[a-z.]+/maps\b|maps\.app\.goo\.gl|goo\.gl/maps)\b",
+    re.IGNORECASE,
+)
+_BROWSER_VERIFICATION_RE = re.compile(
+    r"\b(?:use|using|with|via|through|open)\s+(?:the\s+|your\s+)?"
+    r"(?:private\s+)?browser\b|"
+    r"\bbrowser\s+to\s+(?:verify|check|open|look|find|search|compare|confirm|browse)\b|"
+    r"\b(?:verify|check|confirm)\b[^?\n.]{0,80}\b(?:in|with|using)\s+"
+    r"(?:the\s+)?browser\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_BROWSER_REFUSAL_RE = re.compile(
+    r"\b(?:do\s+not|don'?t|dont|without|no)\s+(?:use|using|open|opening|call|calling)?\s*"
+    r"(?:the\s+)?(?:private\s+)?browser\b",
+    re.IGNORECASE,
+)
+
+
+def _mentions_google_maps(text: str) -> bool:
+    """Recognize map/place lookups even when no navigation verb is present."""
+    return bool(_GOOGLE_MAPS_MENTION_RE.search(str(text or "")))
+
+
+def _is_browser_verification_request(text: str) -> bool:
+    """Recognize the explicit ``Use Browser`` follow-up chip wording."""
+    return bool(_BROWSER_VERIFICATION_RE.search(str(text or "")))
+
+
+def _first_http_url(text: str) -> str:
+    match = re.search(r"https?://[^\s<>'\x22)]+", str(text or ""), re.IGNORECASE)
+    return match.group(0).rstrip(".,;)\"'") if match else ""
+
+
+def _recent_browser_context_target(
+    messages: Sequence[Mapping[str, Any]], current_text: str
+) -> str:
+    """Find the URL or topic a bare browser-verification follow-up refers to."""
+    current = str(current_text or "").strip()
+    for message in reversed(messages or []):
+        if not isinstance(message, Mapping):
+            continue
+        content = _message_content_text(dict(message)).strip()
+        if not content or content == current:
+            continue
+        url = _first_http_url(content)
+        if url:
+            return url
+        if message.get("role") == "user":
+            topic = re.sub(r"\s+", " ", content).strip(" \t\r\n.,!?;:")
+            if (
+                topic
+                and len(topic.split()) >= 2
+                and not _is_browser_verification_request(topic)
+            ):
+                return topic[:240]
+    return ""
+
+
+def _maps_query_from_text(text: str) -> str:
+    """Reduce a natural-language map request to a Maps search query."""
+    value = re.sub(r"https?://\S+", " ", str(text or ""))
+    value = re.sub(r"\b(?:google|apple)\s+maps?\b", " ", value, flags=re.IGNORECASE)
+    value = re.sub(
+        r"\b(?:please\s+)?(?:can\s+you\s+)?(?:use|open|browse|check|show|"
+        r"find|look\s+up|search|navigate\s+to|go\s+to|verify)\b",
+        " ",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(r"\b(?:and|then)\b", " ", value, flags=re.IGNORECASE)
+    value = re.sub(r"\b(?:for|near|around|to|from)\b", " ", value, flags=re.IGNORECASE)
+    value = re.sub(r"\s+", " ", value).strip(" \t\r\n.,!?;:")
+    return value[:240]
+
+
+def _forced_private_browser_block(
+    user_text: str,
+    messages: Sequence[Mapping[str, Any]],
+) -> Optional[ToolBlock]:
+    """Deterministically seed the browser for explicit chip/Maps requests.
+
+    Small models can answer these requests with prose or a web_search fallback
+    even when private_browser is offered. The harness owns the first browser
+    action so an explicit request is never silently downgraded.
+    """
+    text = str(user_text or "").strip()
+    if not text or _EXPLICIT_BROWSER_REFUSAL_RE.search(text):
+        return None
+    parsed = _parse_explicit_private_browser_inspection(text)
+    if parsed:
+        return ToolBlock(*parsed)
+
+    recent_target = _recent_browser_context_target(messages, text)
+    combined = f"{recent_target} {text}".strip()
+    maps_request = _mentions_google_maps(text) or _mentions_google_maps(recent_target)
+    if not maps_request and _looks_like_map_browser_request(combined):
+        # Do not treat source-code "routes" or "maps" as map lookups.
+        maps_request = not re.search(
+            r"\b(?:code|function|method|handler|file|repo|repository|"
+            r"workspace|router|endpoint|database|schema)\b",
+            combined,
+            re.IGNORECASE,
+        )
+    verify_request = _is_browser_verification_request(text)
+    if not (maps_request or verify_request):
+        return None
+
+    url = _first_http_url(text) or _first_http_url(recent_target)
+    if maps_request:
+        if url and re.search(r"maps", url, re.IGNORECASE):
+            return ToolBlock(
+                "private_browser",
+                json.dumps({"action": "open", "url": url}),
+            )
+        query = _maps_query_from_text(combined)
+        if not query:
+            return None
+        maps_url = (
+            "https://www.google.com/maps/search/?api=1&query="
+            + quote(query, safe="")
+        )
+        return ToolBlock(
+            "private_browser",
+            json.dumps({"action": "open", "url": maps_url}),
+        )
+    if url:
+        return ToolBlock(
+            "private_browser",
+            json.dumps({"action": "open", "url": url}),
+        )
+    topic = recent_target or text
+    if _is_browser_verification_request(topic):
+        topic = ""
+    topic = re.sub(r"\s+", " ", topic).strip(" \t\r\n.,!?;:")
+    if not topic:
+        return None
+    return ToolBlock(
+        "private_browser",
+        json.dumps({
+            "action": "open",
+            "url": "https://www.google.com/search?q=" + quote(topic[:240], safe=""),
+        }),
+    )
+
+
 def _looks_like_explicit_browser_interaction(text: str) -> bool:
     value = str(text or "")
+    if _is_browser_verification_request(value) or _mentions_google_maps(value):
+        return True
     if re.search(
         rf"https?://|www\.|{_BARE_WEB_DOMAIN_RE}",
         value,
@@ -185,6 +334,21 @@ def _local_media_needs_browser_render(text: str) -> bool:
         )
     )
 from src.agent_runtime.authority import MISSING_AUTHORITY, with_request_authority
+
+
+def _small_context_trim_clamp_applies(candidate_context: int) -> bool:
+    """Apply small-local-model headroom only when the window is known and small.
+
+    ``budget_context_for_model`` reports an unknown window as 0. Treating 0 as
+    a small 8K model forced every newly added API model down to a 1200-token
+    request budget, silently dropping the conversation history after a model
+    switch. Unknown windows should use the conservative configured budget.
+    """
+    try:
+        context = int(candidate_context or 0)
+    except (TypeError, ValueError):
+        return False
+    return 0 < context <= 8192
 
 
 @with_request_authority

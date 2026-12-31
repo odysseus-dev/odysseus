@@ -1,0 +1,109 @@
+"""Native Windows and macOS have no sandbox, so a setting decides whether commands run."""
+import asyncio
+import sys
+
+import pytest
+
+from src import containment, settings
+from src.agent_tools import subprocess_tools
+
+
+@pytest.fixture
+def host(monkeypatch):
+    def configure(platform, allowed=True):
+        monkeypatch.setattr(containment.sys, "platform", platform)
+        monkeypatch.setattr(containment, "CONTAINMENT_MODE", containment.MODE_ENFORCING)
+        monkeypatch.setattr(containment, "MECHANISMS", (
+            containment.Mechanism("process_group", 20, lambda: True, lambda spec: frozenset({containment.WALL_CLOCK})),
+        ))
+        monkeypatch.setattr(settings, "get_setting", lambda key, default=None:
+                            allowed if key == "agent_unsandboxed_commands" else default)
+    return configure
+
+
+def _spec(tmp_path):
+    return containment.agent_spec(str(tmp_path), {"PATH": "/usr/bin:/bin"}, 20)
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_allowed_by_default_and_reported_as_uncontained(host, tmp_path, platform):
+    assert settings.DEFAULT_SETTINGS["agent_unsandboxed_commands"] is True
+    host(platform)
+    assert not containment.probe(_spec(tmp_path)).refuses
+    grant = containment.acquire(_spec(tmp_path), owner="chat")
+    try:
+        assert grant.to_dict()["contained"] is False
+        assert containment.FILESYSTEM not in grant.enforced
+    finally:
+        containment.release(grant, grace_s=0)
+
+
+def test_an_allowed_command_really_runs(host, tmp_path):
+    host("darwin")
+    grant = containment.acquire(_spec(tmp_path), owner="chat")
+    result = asyncio.run(containment.run(grant, [sys.executable, "-c", "print(6 * 7)"], argv=True))
+    assert result.stdout.strip() == "42" and result.exit_code == 0
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_turned_off_refuses_and_names_the_setting(host, tmp_path, platform):
+    host(platform, allowed=False)
+    with pytest.raises(containment.ContainmentUnavailable) as refused:
+        containment.acquire(_spec(tmp_path), owner="chat")
+    result = containment.unavailable_tool_result(refused.value, tool="bash")
+    assert "not executed" in result["error"] and "#settings-tools--agent-limits" in result["error"]
+
+
+def test_linux_without_a_sandbox_still_refuses(host, tmp_path):
+    host("linux")
+    with pytest.raises(containment.ContainmentUnavailable):
+        containment.acquire(_spec(tmp_path), owner="chat")
+
+
+def test_the_agent_cannot_change_the_setting():
+    from src.agent_tools import admin_tools
+    import inspect
+    source = inspect.getsource(admin_tools)
+    assert 'key not in {"disabled_tools", "agent_unsandboxed_commands"}' in source
+
+
+def test_windows_paths_reach_commands_with_forward_slashes(monkeypatch):
+    monkeypatch.setattr(subprocess_tools, "IS_WINDOWS", True)
+    assert subprocess_tools._replace_workspace_alias("cat /workspace/a.txt", r"C:\Users\me\work") == "cat C:/Users/me/work/a.txt"
+
+
+def test_a_workspace_with_a_space_stays_one_shell_word():
+    alias = subprocess_tools._replace_workspace_alias
+    assert alias("cat /workspace/a.txt", "/tmp/my work", shell=True) == "cat '/tmp/my work'/a.txt"
+    assert alias('cat "/workspace/a.txt"', "/tmp/my work", shell=True) == 'cat "/tmp/my work/a.txt"'
+    assert alias("open('/workspace/a.txt')", "/tmp/my work") == "open('/tmp/my work/a.txt')"
+
+
+@pytest.mark.parametrize("platform, allowed", [
+    ("win32", False), ("darwin", True), ("linux", False),
+])
+def test_turned_off_commands_keep_admin_tools_available(host, monkeypatch, platform, allowed):
+    from src import tool_security
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: True)
+    host(platform, allowed=allowed)
+    assert tool_security.blocked_tools_for_owner("admin") == set()
+
+
+def test_a_refusal_links_the_setting_that_turns_the_tool_on(host, monkeypatch):
+    from src import tool_security
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: owner == "admin")
+    host("win32", allowed=False)
+    assert "(#settings-tools--agent-limits)" in tool_security.turned_off_tool_help("bash", "admin")
+    assert tool_security.turned_off_tool_help("bash", "guest") == ""
+    assert tool_security.turned_off_tool_help("web_search", "admin") == ""
+    monkeypatch.setattr(settings, "get_setting", lambda key, default=None: ["web_search"] if key == "disabled_tools" else default)
+    assert "(#settings-tools--builtin-tools)" in tool_security.turned_off_tool_help("web_search", "admin")
+
+
+def test_the_linked_settings_exist_and_the_chat_opens_them():
+    from pathlib import Path
+    static = Path(__file__).resolve().parents[1] / "static"
+    page = (static / "index.html").read_text(encoding="utf-8")
+    assert 'data-settings-panel="tools"' in page
+    assert 'data-settings-section="agent-limits"' in page and 'data-settings-section="builtin-tools"' in page
+    assert "settingsModule.open(tab, { section })" in (static / "js/chatRenderer.js").read_text(encoding="utf-8")

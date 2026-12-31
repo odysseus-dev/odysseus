@@ -29,6 +29,7 @@ from src.tool_security import (
     BUILTIN_EMAIL_TOOLS,
     email_tool_policy_names,
     owner_is_admin_or_single_user,
+    trusted_full_access,
 )
 from src.tool_capabilities import (
     ToolRunSecurityContext,
@@ -886,6 +887,8 @@ def _agent_readable_data_subdirs() -> tuple[str, ...]:
     )
     configured = (
         (AGENT_WORKSPACE_DIR, "agent_workspace", False),
+        # Shared default workspace selected by /api/workspace/default.
+        (os.path.join(str(DATA_DIR), "workspace"), "workspace", False),
         (UPLOAD_DIR, "uploads", False),
         # This has a documented environment override and may legitimately
         # live outside DATA_DIR, but it must never equal/contain DATA_DIR.
@@ -1259,6 +1262,10 @@ def agent_cwd() -> str:
 def default_agent_workspace() -> str:
     """The agent workspace under the data dir, where subprocesses run when no
     workspace is bound."""
+    try:
+        os.makedirs(_AGENT_WORKDIR, mode=0o700, exist_ok=True)
+    except OSError as error:
+        raise RuntimeError("agent workspace is not a safe real directory") from error
     resolved = os.path.realpath(_AGENT_WORKDIR)
     if resolved not in _agent_readable_data_subdirs() or vet_workspace(resolved) != resolved:
         raise RuntimeError("agent workspace is not a safe real directory")
@@ -1592,14 +1599,28 @@ def _legacy_private_browser_enabled() -> bool:
 
 async def _legacy_private_browser(operation, transport, *, progress_cb=None, session_id=None, owner=None):
     from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
+    from src.live_browser import PROFILE_DIR, SESSION_NAME, live_browser
     ctx = {
         "progress_cb": progress_cb,
         "subproc_env": _agent_subprocess_env(),
         "session_id": session_id,
         "owner": owner,
     }
+    from src.tool_security import owner_is_admin_or_single_user
+    shared = owner_is_admin_or_single_user(owner) and await live_browser.ensure_started()
+    if shared:
+        ctx.update({
+            "browser_session_exact": SESSION_NAME,
+            "browser_profile": str(PROFILE_DIR),
+            "browser_env_override": live_browser.command_env(),
+            "browser_shared_live": True,
+        })
     try:
-        result = await PrivateBrowserTool().execute(operation.input, ctx)
+        if shared:
+            async with live_browser.lock:
+                result = await PrivateBrowserTool().execute(operation.input, ctx)
+        else:
+            result = await PrivateBrowserTool().execute(operation.input, ctx)
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -2218,8 +2239,11 @@ async def execute_tool_block(
                         "ask_user": card,
                     }
             logger.warning(
-                "External-context policy blocked tool=%r",
+                "External-context policy blocked tool=%r sources=%s prompt_untrusted=%s explicit_untrusted=%s",
                 getattr(block, "tool_type", None),
+                list(getattr(security_context, "external_sources", ()) or ()),
+                getattr(security_context, "prompt_external_untrusted_seen", False),
+                getattr(security_context, "explicit_untrusted_seen", False),
             )
             return blocked_tool_result(
                 getattr(block, "tool_type", None),
@@ -2354,7 +2378,7 @@ async def _execute_tool_block_impl(
         do_list_downloads, do_cancel_download, do_search_hf_models, do_list_cached_models,
         do_list_serve_presets, do_serve_preset,
         do_list_cookbook_servers,
-        do_edit_image, do_trigger_research, do_manage_research, do_resolve_contact,
+        do_edit_image, do_generate_video, do_trigger_research, do_manage_research, do_resolve_contact,
         do_manage_contact,
         do_vault_search, do_vault_get, do_vault_unlock,
         do_app_api,
@@ -2748,7 +2772,11 @@ async def _execute_tool_block_impl(
     elif tool == "edit_image":
         desc = "edit_image"
         image_privacy = (client_runtime_context or {}).get('web_ui_state', {}).get('incognito') is True
-        result = await dispatched(do_edit_image(content, owner=owner, **({'incognito': True} if image_privacy else {})))
+        result = await dispatched(do_edit_image(content, owner=owner, session_id=session_id, **({'incognito': True} if image_privacy else {})))
+    elif tool == "generate_video":
+        desc = "generate_video"
+        image_privacy = (client_runtime_context or {}).get('web_ui_state', {}).get('incognito') is True
+        result = await dispatched(do_generate_video(content, owner=owner, session_id=session_id, **({'incognito': True} if image_privacy else {})))
     elif tool == "edit_file":
         result = await dispatched(_direct_fallback(tool, content)) or {"error": "edit failed", "exit_code": 1}
         desc = result.get("output") or result.get("error") or "edit_file"

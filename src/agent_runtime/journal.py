@@ -266,6 +266,10 @@ class ActionJournal:
                 for path in self.observed_artifacts
             }
 
+    def write_stamps(self) -> dict[str, tuple[int, int, int] | None]:
+        return {artifact_identity(path, self.workspace): artifact_write_stamp(path, self.workspace)
+                for path in self.observed_artifacts}
+
     def propose(self, block: Any, call_id: str = '', native_call: dict | None = None) -> ActionReceipt:
         native = native_call or {}
         function = native.get('function') or native

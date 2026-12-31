@@ -114,7 +114,7 @@ _QUOTE_META_DATE = re.compile(
 # don't collapse to just the day. We let the comma + lazy author match
 # back off to the LAST comma before "wrote:".
 _GMAIL_ATTRIB = re.compile(
-    rf"On\s+(.+),\s+([^,]+?)\s+{_WROTE}\s*:",
+    rf"On\s+(.+?),\s+([^,]+?)\s+{_WROTE}\s*:",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -420,7 +420,7 @@ def _is_quote_container(tag) -> bool:
     cls = " ".join(tag.get("class") or []).lower() if hasattr(tag, "get") else ""
     if "gmail_quote" in cls or "yahoo_quoted" in cls or "moz-cite-prefix" in cls:
         return True
-    if "outlookmessageheader" in cls or "wordsection1" in cls:
+    if "outlookmessageheader" in cls:
         return True
     if (tag.get("id") if hasattr(tag, "get") else "") == "divRplyFwdMsg":
         return True
@@ -615,7 +615,7 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
     # whose nearest ancestor that's also a quote container is None).
     all_quotes = [t for t in soup.find_all(True) if _is_quote_container(t)]
     if not all_quotes:
-        return None
+        return _split_inline_outlook_headers(soup)
 
     def has_quote_ancestor(t) -> bool:
         p = t.parent
@@ -689,8 +689,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
             "meta": None,
         })
 
-    def _walk(node, level: int):
-        meta_from_node = _extract_quote_meta(str(node))
+    def _walk(node, level: int, forced_meta: str | None = None):
+        meta_from_node = forced_meta or _extract_quote_meta(str(node))
         # Recurse into nested quote containers inside this one, then strip
         # them so the body of THIS turn doesn't include them.
         nested = [t for t in node.find_all(True, recursive=True) if _is_quote_container(t)]
@@ -733,8 +733,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
             _walk(n, level + 1)
 
     def _walk_with_meta(node, level: int, forced_meta: str):
-        """Variant that uses a passed-in meta when the node's own meta is empty."""
-        meta_from_node = _extract_quote_meta(str(node)) or forced_meta
+        """Variant that uses a passed-in immediate attribution."""
+        meta_from_node = forced_meta or _extract_quote_meta(str(node))
         nested = [t for t in node.find_all(True, recursive=True) if _is_quote_container(t)]
         def has_quote_between(child, ancestor) -> bool:
             p = child.parent
@@ -769,6 +769,11 @@ def parse_thread(body_html: str | None, body_text: str | None) -> list[dict[str,
     if isinstance(body_html, str) and body_html:
         out = _parse_html(body_html)
         if out:
+            # Gmail compose wrappers can contain ordinary content in nested
+            # gmail_quote/gmail_attr divs. If no turn has a real attribution,
+            # these are layout wrappers, not quoted replies.
+            if not any((t.get("meta") or "").strip() for t in out):
+                return None
             return out
     if isinstance(body_text, str) and body_text:
         return _parse_plaintext(body_text)

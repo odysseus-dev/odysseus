@@ -19,7 +19,7 @@ from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, S
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
-from src import tool_capabilities
+from src import containment, tool_capabilities
 from src.settings import (
     load_settings as _load_settings,
     save_settings as _save_settings,
@@ -1461,6 +1461,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             if key not in body:
                 continue
             val = body[key]
+            if key == "browser_blocklist_url":
+                from src.remote_blocklist import BlocklistError, normalize_blocklist_url
+                try:
+                    val = normalize_blocklist_url(val)
+                except BlocklistError as exc:
+                    raise HTTPException(400, str(exc))
             if key in _INT_RANGES:
                 lo, hi = _INT_RANGES[key]
                 try:
@@ -1468,6 +1474,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{key} must be an integer")
                 val = max(lo, min(val, hi))
+
+            if key == "agent_unsandboxed_commands" and not isinstance(val, bool):
+                raise HTTPException(400, f"{key} must be true or false")
 
             if key in _VALID_VALUES:
                 allowed = _VALID_VALUES[key]
@@ -1485,6 +1494,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             explicit_keys=set(body.keys()) if isinstance(body, dict) else set(),
         )
         _save_settings(current)
+        if "browser_blocklist_url" in body:
+            try:
+                from src.live_browser import live_browser
+                await live_browser.ensure_custom_blocklist(force=True)
+            except Exception as exc:
+                logger.warning("Failed to refresh custom browser blocklist: %s", exc)
         return without_retired_settings(current)
 
     @router.post("/settings/document-style/extract")

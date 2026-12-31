@@ -2,11 +2,11 @@
  * Gallery Module — photo backup + AI-generated image library.
  */
 
+import uiModule from './ui.js?v=20261221smoothscroll1';
+import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { formatRecentAge } from './shared/domain/relativeTime.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
 import { debounceTrailing } from './shared/platform/debounce.js';
 import { downloadBlob } from './shared/platform/downloads.js';
-import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
@@ -1297,7 +1297,7 @@ function _renderEditorLanding() {
     <div class="gallery-editor-landing">
       <div class="gallery-editor-heading">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
-        <h3>Image Editor <span class="ge-alpha-tag">Alpha</span></h3>
+        <h3>Photostop <span class="ge-alpha-tag">Alpha</span></h3>
       </div>
       <p>Start a blank canvas, or open a photo from your gallery to edit it.</p>
       <div class="gallery-editor-landing-actions">
@@ -2580,7 +2580,7 @@ export function openGallery() {
   if (visionLink) {
     visionLink.addEventListener('click', (e) => {
       e.preventDefault();
-      import('./settings.js?v=20260912writingstyle3').then(m => {
+      import('./settings.js?v=20261231safehtml').then(m => {
         m.open('ai');
         // The gallery modal gets a bumped z-index from modalManager; settings
         // opens with its lower static z-index and lands BEHIND it. Raise it above.

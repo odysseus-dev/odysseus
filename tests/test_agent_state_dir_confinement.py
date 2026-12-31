@@ -532,7 +532,7 @@ def test_relative_data_dir_preserves_only_canonical_roles(
     try:
         assert set(current_execution._agent_readable_data_subdirs()) == {
             os.path.realpath(path) for path in readable.values()
-        }
+        } | {os.path.realpath(data_dir / "workspace")}  # the open default workspace
         assert current_execution._resolve_search_root("") == os.path.realpath(workspace)
         assert current_execution.agent_cwd() == os.path.realpath(workspace)
         assert current_execution._resolve_tool_path(str(visible.resolve())) == str(visible.resolve())

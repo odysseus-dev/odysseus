@@ -49,10 +49,13 @@ def artifact_version(value: str, workspace: str) -> str:
     candidate = (root / identity.removeprefix('workspace:')).resolve()
     if not candidate.is_relative_to(root) or _is_sensitive_path(str(candidate)):
         return 'unobserved'
-    if not hasattr(os, 'O_NOFOLLOW') or not os.supports_dir_fd:
-        return 'unobserved'
     directory = None
     try:
+        if not hasattr(os, 'O_NOFOLLOW') or not os.supports_dir_fd:
+            # Windows has neither; the path was resolved and confined above.
+            if not candidate.is_file() or candidate.stat().st_size > 64 * 1024 * 1024:
+                return 'unobserved' if candidate.exists() else 'missing-or-unreadable'
+            return hashlib.sha256(candidate.read_bytes()).hexdigest()
         directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         parts = candidate.relative_to(root).parts
         if not parts:
@@ -79,6 +82,22 @@ def artifact_version(value: str, workspace: str) -> str:
     finally:
         if directory is not None:
             os.close(directory)
+
+
+def artifact_write_stamp(value: str, workspace: str) -> tuple[int, int, int] | None:
+    """When a confined declared output was last written; a rewrite with the same content moves it."""
+    identity = artifact_identity(value, workspace)
+    if not workspace or not identity.startswith('workspace:'):
+        return None
+    root = Path(workspace).resolve()
+    try:
+        candidate = (root / identity.removeprefix('workspace:')).resolve()
+        if not candidate.is_relative_to(root) or _is_sensitive_path(str(candidate)):
+            return None
+        info = candidate.stat()
+    except (OSError, ValueError):
+        return None
+    return (info.st_ino, info.st_mtime_ns, info.st_size) if stat.S_ISREG(info.st_mode) else None
 
 
 def artifact_identity(value: str, workspace: str = "") -> str:

@@ -64,7 +64,7 @@ def test_edit_progress_rejects_an_unsafe_request_id(monkeypatch):
 
 
 def test_edit_progress_returns_provider_payload(monkeypatch):
-    endpoint = SimpleNamespace(base_url="http://100.69.120.65:8188/v1", api_key="k")
+    endpoint = SimpleNamespace(base_url="http://100.64.0.10:8188/v1", api_key="k")
     monkeypatch.setattr(gallery, "SessionLocal", lambda: _fake_db())
     monkeypatch.setattr(gallery, "require_privilege", lambda *a: "alice")
     monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *a: endpoint)
@@ -87,7 +87,7 @@ def test_edit_progress_returns_provider_payload(monkeypatch):
 
 
 def test_edit_progress_available_false_when_provider_has_no_route(monkeypatch):
-    endpoint = SimpleNamespace(base_url="http://100.69.120.65:8188/v1", api_key="k")
+    endpoint = SimpleNamespace(base_url="http://100.64.0.10:8188/v1", api_key="k")
     monkeypatch.setattr(gallery, "SessionLocal", lambda: _fake_db())
     monkeypatch.setattr(gallery, "require_privilege", lambda *a: "alice")
     monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *a: endpoint)
@@ -101,7 +101,7 @@ def test_edit_progress_available_false_when_provider_has_no_route(monkeypatch):
 
 
 def test_edit_progress_available_false_when_unreachable(monkeypatch):
-    endpoint = SimpleNamespace(base_url="http://100.69.120.65:8188/v1", api_key="k")
+    endpoint = SimpleNamespace(base_url="http://100.64.0.10:8188/v1", api_key="k")
     monkeypatch.setattr(gallery, "SessionLocal", lambda: _fake_db())
     monkeypatch.setattr(gallery, "require_privilege", lambda *a: "alice")
     monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *a: endpoint)

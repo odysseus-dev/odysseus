@@ -78,10 +78,9 @@ Download and start Ajax directly in Odysseus! It can also use the Ajax Router, a
 You need Docker.
 
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 cp .env.example .env
-# Set ODYSSEUS_ADMIN_PASSWORD in .env before first boot.
 docker compose up -d --build
 ```
 

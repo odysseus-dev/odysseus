@@ -10,7 +10,7 @@ import {
   // Plain specifier (no ?v=): it must match every other cookbook.js importer so the
   // browser loads it once. See cookbook-hwfit.js.
 } from './cookbook.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 
 // Tiny HTML-escape — keeps the file standalone instead of leaning on a
 // shared helper that may not be exported from this module's import surface.
@@ -427,6 +427,22 @@ export const ERROR_PATTERNS = [
         _envState.gpus = '';
         _persistEnvState();
       }},
+    ],
+  },
+  {
+    pattern: /Hugging Face refused access/i,
+    message: 'Hugging Face did not allow this download. The model is private or needs approval, or its name is wrong.',
+    suggestion: 'Suggested action: add a Hugging Face token from an account that has access, then retry.',
+    fixes: [
+      { label: 'Add token', action: () => {
+        document.querySelector('#cookbook-modal .cookbook-tab[data-backend="Settings"]')?.click();
+        requestAnimationFrame(() => {
+          const field = document.getElementById('hwfit-hftoken');
+          field?.scrollIntoView({ block: 'center' });
+          field?.focus({ preventScroll: true });
+        });
+      }},
+      { label: 'Open Hugging Face tokens', action: () => window.open('https://huggingface.co/settings/tokens', '_blank', 'noopener') },
     ],
   },
   {
@@ -972,7 +988,7 @@ export function _showDiagnosis(panel, diagnosis, sourceText) {
     // Use the shared helper which falls back to execCommand('copy') on
     // non-HTTPS origins (Tailscale IPs, LAN IPs, etc.) — navigator.clipboard
     // is silently a no-op on those, which is why the button appeared dead
-    // for users on http://100.113.161.2:7011 over Tailscale/mobile.
+    // for users on http://<tailscale-ip>:7011 over Tailscale/mobile.
     const ok = await _copyText(bundle);
     if (ok) {
       copyBtn.classList.add('copied');

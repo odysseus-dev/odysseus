@@ -783,7 +783,11 @@ def _visible_image_endpoint_for_base(db, base: str, owner: str | None, model: st
     query = owner_filter(db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True), ModelEndpoint, owner)
     for ep in query.all():
         if getattr(ep, "model_type", None) != "image":
-            # Mixed providers are eligible only for a configured image model.
+            # Mixed providers stay eligible for image models that are missing
+            # from the cached chat catalog (OpenAI lists gpt-image-1 and
+            # gpt-5-image, but its cached models are chat-only). The model name
+            # must still look image-specific, and the base is already a
+            # registered, owner-visible endpoint.
             configured = set()
             for field in ("cached_models", "pinned_models"):
                 try:
@@ -793,7 +797,7 @@ def _visible_image_endpoint_for_base(db, base: str, owner: str | None, model: st
                 except (TypeError, ValueError):
                     pass
             if model:
-                if model not in configured or not looks_like_image_generation_model(model):
+                if not looks_like_image_generation_model(model):
                     continue
             else:
                 if not any(looks_like_image_generation_model(v) for v in configured):
@@ -1945,7 +1949,7 @@ def setup_gallery_routes() -> APIRouter:
             finally:
                 db.close()
         else:
-            # Resolve the client-supplied base to a registered visible endpoint.
+            # Resolve the requested base to a registered visible endpoint.
             # Admins are not exempted — gallery proxy routes must use a DB row
             # so the outbound URL never depends directly on request-body input.
             db = SessionLocal()

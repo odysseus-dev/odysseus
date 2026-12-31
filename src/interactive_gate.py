@@ -92,6 +92,7 @@ _PASSIVE_EXACT_PATHS = {
     "/api/activity/heartbeat",
     "/api/client-perf",
     "/api/tasks/notifications",
+    "/api/tasks/notification-logs",
     "/api/tasks/runs/recent",
     "/api/research/active",
     "/api/email/urgency-state",

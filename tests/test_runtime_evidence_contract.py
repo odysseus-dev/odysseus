@@ -207,7 +207,10 @@ async def test_mixed_reasoning_and_answer_preserve_saved_response_ownership():
     state = _AgentRenderState()
     for event in events:
         state.consume(event)
+    # Plain prose turns stream live; the completion gate still owns the
+    # canonical answer, so repeated delivery must not double the text.
     assert state.content == 'The parser accepts blank rows.'
+    assert sum(1 for e in events if e.get('delta') == 'The parser accepts blank rows.') == 1
     assert any(e.get('thinking') is True and e['delta'] == 'Considering the input format.' for e in events)
 
 

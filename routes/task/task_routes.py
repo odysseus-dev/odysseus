@@ -38,6 +38,65 @@ def _seal_request_task_authority(request, prompt, task_type, action, owner):
     return seal_task_authority(prompt, task_type, action, owner=owner, parent_authority=parent)
 
 
+def _reseal_task_authority_for_resume(request, task, owner):
+    """Refresh owner_created on a paused task's authority without widening grants/denies."""
+    from dataclasses import replace as _replace
+    import json as _json
+    from src.agent_runtime.authority import (
+        RequestAuthority,
+        _json as _canonical_json,
+        _owner as _norm_owner,
+        _owner_created,
+        is_internal_tool_request,
+    )
+
+    if is_internal_tool_request(request):
+        return task.request_authority_json
+
+    effective_owner = owner or task.owner
+    norm_owner = _norm_owner(effective_owner)
+    state = getattr(request, "state", None)
+    if state is not None and hasattr(state, "owner_created"):
+        raw_stamp = getattr(state, "owner_created", None)
+        current_stamp = (
+            float(raw_stamp)
+            if isinstance(raw_stamp, (int, float)) and not isinstance(raw_stamp, bool)
+            else None
+        )
+    else:
+        current_stamp = _owner_created(norm_owner)
+
+    expected_input = [task.prompt, task.task_type, task.action]
+    raw_snapshot = task.request_authority_json
+    if raw_snapshot:
+        try:
+            parsed = _json.loads(raw_snapshot)
+            if isinstance(parsed, dict) and parsed.get("task_input") == expected_input:
+                existing = RequestAuthority.from_dict(parsed["authority"])
+                if existing.owner == norm_owner:
+                    refreshed = _replace(existing, owner_created=current_stamp)
+                    return _canonical_json({
+                        "task_input": expected_input,
+                        "authority": refreshed.to_dict(),
+                    })
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass
+
+    sealed = _seal_request_task_authority(request, task.prompt, task.task_type, task.action, effective_owner)
+    if state is not None and hasattr(state, "owner_created"):
+        try:
+            parsed = _json.loads(sealed)
+            existing = RequestAuthority.from_dict(parsed["authority"])
+            refreshed = _replace(existing, owner_created=current_stamp)
+            return _canonical_json({
+                "task_input": parsed["task_input"],
+                "authority": refreshed.to_dict(),
+            })
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass
+    return sealed
+
+
 def _maybe_cascade_calendar_event(task) -> None:
     """Delete the linked calendar event when a cookbook_serve task is
     removed. Two lookup strategies:
@@ -1037,6 +1096,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             task.prompt = None
             task.model = None
             task.endpoint_url = None
+            task.request_authority_json = _reseal_task_authority_for_resume(request, task, user)
             task.status = "paused" if defs.get("ship_paused") else "active"
             task.next_run = None
             if task.trigger_type == "schedule":

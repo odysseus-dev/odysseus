@@ -1,7 +1,11 @@
 from pathlib import Path
 import re
 from tests.helpers.document_source import document_source, function_body
-from tests.helpers.js_modules import email_library_paths
+from tests.helpers.js_modules import (
+    email_library_paths,
+    email_library_source,
+    js_function_source,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +22,7 @@ INDEX_HTML = (ROOT / "static/index.html").read_text(encoding="utf-8")
 CHAT_ROUTE = (ROOT / "routes/chat_routes.py").read_text(encoding="utf-8")
 
 
-def test_visible_or_minimized_linked_document_is_sent_as_chat_context():
+def test_visible_or_minimized_linked_document_id_is_returned_for_tab_continuity():
     function = function_body("getChatDocumentId")
     assert "pane?.isConnected" in function
     assert "document.body.classList.contains('doc-view')" not in function
@@ -29,8 +33,42 @@ def test_visible_or_minimized_linked_document_is_sent_as_chat_context():
 
 
 def test_browser_explicitly_reports_absent_document_context():
-    assert "? (documentModule?.isPanelOpen?.() ? 'visible' : 'minimized')" in CHAT_JS
-    assert ": 'none'" in CHAT_JS
+    assert "documentModule?.isPanelOpen?.()" in CHAT_JS
+    assert "!_docPaneForSend.closest('.modal-minimized, .hidden')" in CHAT_JS
+    assert "_docPaneStyleForSend?.display !== 'none'" in CHAT_JS
+    assert "fd.append('active_doc_state', activeDocVisibleForSend" in CHAT_JS
+    assert ": (activeDocIdForSend ? 'minimized' : 'none')" in CHAT_JS
+
+
+def test_minimized_document_is_not_sent_as_chat_context():
+    assert CHAT_JS.count(
+        "activeDocIdForSend && shouldSaveActiveDoc && activeDocVisibleForSend"
+    ) == 2
+    assert "if (docSel && activeDocVisibleForSend)" in CHAT_JS
+    assert (
+        "if (activeDocVisibleForSend && activeEmailComposerCtx && activeEmailComposerCtx.sourceUid)"
+        in CHAT_JS
+    )
+    assert (
+        "if (!isIncognito && !isAgentMode && documentModule && activeDocVisibleForSend)"
+        in CHAT_JS
+    )
+    assert (
+        'active_doc_state in {"minimized", "closed", "hidden", "none"}'
+        in CHAT_ROUTE
+    )
+    assert '[doc-inject] ignoring %s document id=%r' in CHAT_ROUTE
+    assert 'active_doc_id = ""' in CHAT_ROUTE
+
+
+def test_minimized_email_reader_is_not_sent_as_chat_context():
+    source = email_library_source()
+    visibility = js_function_source("_emailReaderVisible", source)
+    context = js_function_source("_getActiveEmailContext", source)
+    assert "reader.closest('.hidden, .modal-minimized, [hidden]')" in visibility
+    assert "_emailReaderVisible(_activeEmailReaderForSelectAll)" in context
+    assert "#email-lib-modal:not(.hidden):not(.modal-minimized)" in context
+    assert "if (!_emailReaderVisible(r)) continue;" in context
 
 
 def test_chat_and_app_share_one_document_module_instance():
@@ -55,7 +93,7 @@ def test_all_runtime_document_imports_share_one_module_url():
         for path in runtime_files
         for match in re.findall(r"document\.js\?v=([A-Za-z0-9_-]+)", path.read_text(encoding="utf-8"))
     }
-    assert versions == {"20260916docctx2"}
+    assert versions == {"20261202recipientdraft2"}
 
 
 def test_server_fallback_is_legacy_only_when_ui_state_is_absent():

@@ -171,7 +171,7 @@ def test_quick_edit_inpaint_requests_source_ratio_without_width_height_fields(mo
     assert image.size == (1536,864)
 
 
-def test_mixed_endpoint_requires_configured_image_model(monkeypatch):
+def test_mixed_endpoint_accepts_image_models_and_rejects_chat_models(monkeypatch):
     endpoint = SimpleNamespace(base_url='https://openrouter.ai/api/v1', owner='alice',
                                model_type='llm', cached_models='["openai/gpt-5-image", "text-model"]', pinned_models=None)
 
@@ -189,7 +189,10 @@ def test_mixed_endpoint_requires_configured_image_model(monkeypatch):
     lookup = gallery._visible_image_endpoint_for_base
     assert lookup(Query(), endpoint.base_url, 'alice', 'openai/gpt-5-image') is endpoint
     assert lookup(Query(), endpoint.base_url, 'alice', 'text-model') is None
-    assert lookup(Query(), endpoint.base_url, 'alice', 'openai/gpt-image-1') is None
+    # Image models missing from the cached chat catalog still resolve; the name
+    # itself has to look image-specific.
+    assert lookup(Query(), endpoint.base_url, 'alice', 'openai/gpt-image-1') is endpoint
+    assert lookup(Query(), endpoint.base_url, 'alice', 'gpt-5') is None
     assert lookup(Query(), 'https://unregistered.test/v1', 'alice', 'openai/gpt-5-image') is None
 
 
@@ -246,7 +249,7 @@ def _form_fields(content, content_type):
 
 
 def _self_hosted_inpaint(monkeypatch, image, mask, body_extra, respond, include_mask=True):
-    base_url = 'http://100.69.120.65:8188/v1'
+    base_url = 'http://100.64.0.10:8188/v1'
     endpoint = SimpleNamespace(base_url=base_url, api_key='local', owner='alice')
     monkeypatch.setattr(gallery, 'SessionLocal', lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(gallery, 'require_privilege', lambda *a: 'alice')
@@ -270,7 +273,7 @@ def test_self_hosted_inpaint_caps_oversize_and_restores_dimensions(monkeypatch):
     seen = {}
 
     def respond(request):
-        assert str(request.url) == 'http://100.69.120.65:8188/v1/images/edits'
+        assert str(request.url) == 'http://100.64.0.10:8188/v1/images/edits'
         seen.update(_form_fields(request.content, request.headers['content-type']))
         return httpx.Response(200, json={'data': [{'b64_json': png(Image.new('RGB', (768, 576), 'blue'))}]})
 

@@ -28,6 +28,17 @@ PDF_EXTRACT_MAX_BYTES = 80_000_000
 _ACTIVE_BROWSER_SESSIONS: set[str] = set()
 
 
+# Windows has no SIGKILL; there every kill is a TerminateProcess.
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _user_runtime_dir() -> Path:
+    configured = os.getenv("XDG_RUNTIME_DIR")
+    if configured:
+        return Path(configured)
+    return Path(f"/run/user/{os.getuid()}") if hasattr(os, "getuid") else Path(tempfile.gettempdir())
+
+
 def _service_home() -> Path:
     """Return the account home even when a task overrides ``HOME``."""
 
@@ -388,6 +399,21 @@ class WebSearchTool:
         return {"output": output, "exit_code": 0, "web_sources": sources,
                 "evidence_status": "available" if sources else "empty"}
 
+_ACCESS_CHALLENGE = re.compile(
+    r"\A\s*(?:just a moment|client challenge|security verification|verify you are human|403 forbidden)\b"
+    r"|challenge-error-text|captcha-delivery\.com|\bvar dd\s*=\s*\{"
+    r"|enable javascript and cookies to continue|performing security verification"
+    r"|access is temporarily restricted|verify (?:that )?you are (?:a )?human",
+    re.IGNORECASE,
+)
+
+
+def _is_access_challenge(text: str) -> bool:
+    """Whether a rendered page is only a bot check or refusal, not content."""
+
+    return len(text) < 6000 and bool(_ACCESS_CHALLENGE.search(text))
+
+
 class WebFetchTool:
     _MAX_BATCH_URLS = 12
     _MAX_BATCH_CONCURRENCY = 4
@@ -611,6 +637,70 @@ class WebFetchTool:
             "exit_code": 0 if successful else 1,
         }
 
+    async def _fetch_with_private_browser(self, url: str, query: str, ctx: dict) -> dict | None:
+        """Render a single URL in the private browser and capture a screenshot.
+
+        Returns ``None`` when no browser session is available or the browser
+        cannot produce text or pixels, so the normal HTTP reader can fall back.
+        """
+
+        if not isinstance(ctx, dict) or not str(ctx.get("session_id") or "").strip():
+            return None
+        try:
+            from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
+        except Exception:
+            return None
+        browser = PrivateBrowserTool()
+
+        async def _run(action: str, **args) -> dict:
+            payload = {"action": action, "timeout_ms": 25_000, **args}
+            try:
+                result = await browser.execute(json.dumps(payload), ctx)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return {}
+            return result if isinstance(result, dict) else {}
+
+        read_result = await _run("read", url=url)
+        text = ""
+        if read_result.get("exit_code") == 0:
+            text = str(read_result.get("output") or "").strip()
+
+        if _is_access_challenge(text):
+            return None
+
+        screenshot_result = await _run("screenshot")
+        images = screenshot_result.get("images")
+        if not isinstance(images, list):
+            images = []
+        images = [
+            image for image in images
+            if isinstance(image, dict) and image.get("data") and image.get("mimeType")
+        ]
+        if not text and not images:
+            return None
+
+        note = (
+            "[Rendered with the private browser; a screenshot is attached.]\n\n"
+            if images else ""
+        )
+        if text:
+            body = text
+            if query:
+                body = self._focused_passages(
+                    body, query, MAX_OUTPUT_CHARS - len(note) - 500
+                )
+        else:
+            body = f"Source: {url}\n"
+        output = note + body
+        if len(output) > MAX_OUTPUT_CHARS:
+            output = output[:MAX_OUTPUT_CHARS] + "\n\n[...truncated]"
+        result = {"output": output, "exit_code": 0, "page_entries": []}
+        if images:
+            result["images"] = images
+        return result
+
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.search.content import fetch_webpage_content
         from src.constants import WEB_FETCH_HARD_MAX_BYTES
@@ -647,6 +737,17 @@ class WebFetchTool:
         if local_path.lower().startswith("file:///workspace/"):
             local_path = local_path[7:]
         if local_path.startswith("/workspace/"):
+            from src.tool_execution import _owner_is_admin
+            from src.tool_security import is_public_blocked_tool
+            owner = ctx.get("owner") if isinstance(ctx, dict) else None
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": (
+                        "web_fetch: local workspace reads require admin access "
+                        "(read_file is restricted for non-admin users)"
+                    ),
+                    "exit_code": 1,
+                }
             suffix = Path(local_path.split("?", 1)[0].split("#", 1)[0]).suffix.lower()
             if suffix in {".html", ".htm"}:
                 return {
@@ -681,7 +782,8 @@ class WebFetchTool:
             return {"error": f"web_fetch: unsupported URL scheme (only http/https): {url[:80]}", "exit_code": 1}
         if not low.startswith(("http://", "https://")):
             url = "https://" + url
-        if re.search(r"(?:\.pdf(?:[?#]|$)|arxiv\.org/pdf/)", url, re.IGNORECASE) and not query:
+        is_pdf = bool(re.search(r"(?:\.pdf(?:[?#]|$)|arxiv\.org/pdf/)", url, re.IGNORECASE))
+        if is_pdf and not query:
             runtime_context = ctx.get("client_runtime_context") if isinstance(ctx, dict) else None
             request_text = (
                 str(runtime_context.get("request_text") or "")
@@ -697,6 +799,10 @@ class WebFetchTool:
                     ),
                     "exit_code": 1,
                 }
+        if not is_pdf:
+            browser_result = await self._fetch_with_private_browser(url, query, ctx)
+            if browser_result is not None:
+                return browser_result
         loop = asyncio.get_running_loop()
         try:
             def _fetch():
@@ -1781,7 +1887,9 @@ class PdfExtractTool:
         local_path = self._local_pdf_path(url)
         source = url
         if local_path is not None:
-            from src.tool_execution import _display_tool_path
+            owner = (ctx or {}).get("owner") or (ctx or {}).get("user")
+            from src.tool_security import is_public_blocked_tool
+            from src.tool_execution import _display_tool_path, _owner_is_admin
 
             source = str(local_path)
             url = _display_tool_path(source)
@@ -2151,19 +2259,43 @@ class YouTubeTool:
         result = await self._ytdlp_json(url, timeout=30)
         if not result.get("success"):
             return {"error": f"youtube_tool metadata: {result.get('error')}", "exit_code": 1, "untrusted_content": True}
-        data = result["data"]
-        lines = [
-            f"Title: {data.get('title') or ''}",
-            f"Channel: {data.get('channel') or data.get('uploader') or ''}",
-            f"URL: {data.get('webpage_url') or url}",
-            f"Duration: {data.get('duration_string') or data.get('duration') or ''}",
-            f"View count: {data.get('view_count') or ''}",
-            f"Like count: {data.get('like_count') or ''}",
-            f"Upload date: {data.get('upload_date') or ''}",
-        ]
-        return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
+        return {"output": self._format_metadata(result["data"], url), "exit_code": 0, "untrusted_content": True}
+
+    _ALLOWED_YOUTUBE_HOSTS = frozenset({
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+    })
+    _CHANNEL_PATH_RE = re.compile(r"^/(?:@[^/?#]+|(?:channel|c|user)/[^/?#]+)(?:/videos)?$")
+    _BARE_CHANNEL_RE = re.compile(
+        r"^(?:@[A-Za-z0-9._-]+(?:/videos)?|(?:channel|c|user)/[A-Za-z0-9._-]+(?:/videos)?)$"
+    )
+
+    @classmethod
+    def _canonical_youtube_channel_videos_url(cls, raw_url: str) -> str | None:
+        value = str(raw_url or "").strip()
+        if not value or "\\" in value or any(ord(ch) < 32 or ch.isspace() for ch in value):
+            return None
+        parsed = urllib.parse.urlparse(value)
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme.lower() != "https"
+            or host not in cls._ALLOWED_YOUTUBE_HOSTS
+            or parsed.username
+            or parsed.password
+            or parsed.port is not None
+        ):
+            return None
+        path = parsed.path.rstrip("/")
+        if ".." in path.split("/") or not cls._CHANNEL_PATH_RE.match(path):
+            return None
+        if not path.endswith("/videos"):
+            path = f"{path}/videos"
+        return f"https://{host}{path}"
 
     async def _latest_channel_video(self, channel: str, *, max_results: int = 5) -> dict:
+        channel = str(channel or "").strip()
         original_channel = channel
         if channel.startswith("@"):
             channel = f"https://www.youtube.com/{channel}/videos"
@@ -2175,10 +2307,26 @@ class YouTubeTool:
             if "/videos" not in urllib.parse.urlparse(channel).path:
                 channel = channel.rstrip("/") + "/videos"
         else:
-            channel = f"https://www.youtube.com/{channel.strip('/')}/videos"
-        result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+            if channel.startswith("-") or "\\" in channel or ".." in channel.split("/"):
+                return invalid_error
+            cleaned = channel.strip("/")
+            if self._BARE_CHANNEL_RE.match(cleaned):
+                direct_url = f"https://www.youtube.com/{cleaned}"
+                if not direct_url.endswith("/videos"):
+                    direct_url = f"{direct_url}/videos"
+                direct_url = self._canonical_youtube_channel_videos_url(direct_url)
+                if direct_url is None:
+                    return invalid_error
+
+        if direct_url is not None:
+            channel = direct_url
+            result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+        else:
+            result = {"success": False, "error": "channel lookup required"}
+
         if not result.get("success"):
             resolved_channel = await self._resolve_channel_from_search(original_channel)
+            resolved_channel = self._canonical_youtube_channel_videos_url(resolved_channel) if resolved_channel else None
             if resolved_channel:
                 retry = await self._ytdlp_json(
                     resolved_channel,
@@ -2208,7 +2356,10 @@ class YouTubeTool:
             return {"error": "youtube_tool latest_channel_video: no videos found", "exit_code": 1, "untrusted_content": True}
         entries = entries[:max_results]
         heading = "Latest channel video" if len(entries) == 1 else f"Latest {len(entries)} channel videos"
+        channel_name = str(data.get("channel") or data.get("uploader") or "").strip()
         lines = [f"{heading} for {channel}", ""]
+        if channel_name:
+            lines.insert(1, f"Channel: {channel_name}")
         for idx, entry in enumerate(entries, 1):
             video_id = entry.get("id") or ""
             video_url = entry.get("url") or entry.get("webpage_url") or ""
@@ -2217,9 +2368,16 @@ class YouTubeTool:
             lines.extend([
                 f"{idx}. {entry.get('title') or ''}",
                 f"   URL: {video_url}",
-                f"   Duration: {entry.get('duration_string') or entry.get('duration') or ''}",
                 f"   Video ID: {video_id}",
             ])
+            duration = self._fmt_duration(entry.get("duration_string") or entry.get("duration"))
+            if duration:
+                lines.append(f"   Duration: {duration}")
+            if entry.get("view_count") is not None:
+                lines.append(f"   Views: {self._fmt_count(entry.get('view_count'))}")
+            published = self._fmt_upload_date(entry.get("upload_date"))
+            if published:
+                lines.append(f"   Published: {published}")
         return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
 
     async def _resolve_channel_from_search(self, channel: str) -> str:
@@ -2272,10 +2430,7 @@ class YouTubeTool:
                 resolved = f"https://www.youtube.com/{uploader_id}"
         if not resolved:
             return ""
-        parsed = urllib.parse.urlparse(resolved)
-        if parsed.netloc and "/videos" not in parsed.path:
-            resolved = resolved.rstrip("/") + "/videos"
-        return resolved
+        return self._canonical_youtube_channel_videos_url(resolved) or ""
 
     @staticmethod
     def _channel_search_query(channel: str) -> str:
@@ -2438,7 +2593,7 @@ class PrivateBrowserTool:
             verdict = process_lifecycle.group_ownership_verdict(
                 identity.pid, identity.pid, identity.start_token)
             if verdict == process_lifecycle.OWNED:
-                process_lifecycle.signal_group(identity.pid, identity.pid, signal.SIGKILL)
+                process_lifecycle.signal_group(identity.pid, identity.pid, _SIGKILL)
         with contextlib.suppress(Exception):
             proc.kill()
 
@@ -2482,7 +2637,7 @@ class PrivateBrowserTool:
         if owned:
             process_lifecycle.terminate_identities(
                 sorted(owned, key=lambda identity: identity.pid, reverse=True),
-                steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                steps=((_SIGKILL, 1.0),), poll_s=0.02,
             )
 
     @staticmethod
@@ -2506,7 +2661,7 @@ class PrivateBrowserTool:
                 root, key, pid_alive=lambda pid: _process_is_alive(pid)
             ).as_dict()
             pid_files.append(root / f"{key}.pid")
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         pid_files = [
             path
             for path in _browser_pid_file_candidates(runtime_dir, namespace, session_id)
@@ -2533,7 +2688,7 @@ class PrivateBrowserTool:
                 continue
             if "agent-browser" in command_line:
                 sweep = process_lifecycle.terminate_identities(
-                    [seen.identity], steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                    [seen.identity], steps=((_SIGKILL, 1.0),), poll_s=0.02,
                 )
                 if not sweep.survivors and not sweep.unverified:
                     with contextlib.suppress(FileNotFoundError, PermissionError, OSError):
@@ -2558,7 +2713,7 @@ class PrivateBrowserTool:
             root, key, pid_alive=lambda pid: _process_is_alive(pid)
         ):
             return True
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         for pid_file in _browser_pid_file_candidates(runtime_dir, namespace, session_id):
             if pid_file == root / f"{key}.pid":
                 continue

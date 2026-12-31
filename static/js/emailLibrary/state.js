@@ -16,16 +16,21 @@ export const state = {
   _libEmails: [],
   _libTotal: 0,
   _libOffset: 0,
+  _libLoadMoreExhausted: false,
   _libFolder: 'INBOX',
   _libFolders: [],
   _libAccountId: null,           // null = backend default account
   _libAccounts: [],              // list of accounts for the chip strip
   _libAutoReplyActive: false,    // active account currently has an away reply
   _libPendingExpandUid: null,
+  _libSidebarSelectedUid: null,
+  _libSidebarAutoSuppressed: false,
+  _libSidebarComposeDocOpen: false,
   _libSearch: '',
   _libFilter: 'all',             // all, unread, unanswered
   _libSort: 'recent',            // recent, unread, favorites
   _libHasAttachments: false,
+  _libExcludeTags: [],
   _libShowTags: localStorage.getItem('odysseus.email.showTags') !== '0',
   // Embedded MIME images are shown by default; Email Settings can opt a
   // mailbox back into the manual-load behavior.

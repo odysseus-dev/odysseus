@@ -45,17 +45,17 @@ import { createNotesWorkflows } from './application/workflows.js';
 import { createNotesApi } from './infrastructure/http.js';
 import { createNotesPersistence, REMINDER_DISMISSED_AT_KEY, NOTES_FIRST_OPEN_HINT_KEY, NOTES_LABELS_COLLAPSED_KEY } from './infrastructure/storage.js';
 import * as dates from './domain/recurrence.js';
-import uiModule from '/static/js/ui.js?v=20260916largetoolscroll1';
+import uiModule from '/static/js/ui.js?v=20261221smoothscroll1';
 import { spawnConfetti } from '/static/js/shared/ui/confetti.js';
 import * as Modals from '/static/js/modalManager.js';
-import { attachColorPicker } from '/static/js/colorPicker.js?v=20260910eyedropper1';
+import { attachColorPicker } from '/static/js/colorPicker.js?v=20261118swatchremove1';
 import { makeWindowDraggable } from '/static/js/windowDrag.js';
 import { snapModalToZone } from '/static/js/tileManager.js?v=20260910responsivebounds1';
 import { applyEdgeDock, clearDockSide } from '/static/js/modalSnap.js';
 import { nextToolWindowZ, topToolWindowZ, topPortalZ } from '/static/js/toolWindowZOrder.js';
 import { bindMenuDismiss, dismissOrRemove } from '/static/js/escMenuStack.js';
 import { bindTourHintDismiss } from '/static/js/tourHintDismiss.js';
-import { mdToHtml, noteImageSrc } from '/static/js/markdown.js';
+import { mdToHtml, noteImageSrc } from '/static/js/markdown.js?v=20261231safehtml';
 
 const rawApi = createNotesApi({ origin: window.location.origin, request: (...args) => fetch(...args) });
 const persistence = createNotesPersistence({ storage: typeof localStorage === 'undefined' ? undefined : localStorage });
@@ -189,7 +189,7 @@ function _animateReflow(...args) { return layout._animateReflow(...args); }
 function _applyMasonry(...args) { return layout._applyMasonry(...args); }
 function _renderQuickAdd(...args) { return quickAdd._renderQuickAdd(...args); }
 
-function _openNoteWindow(id) { return noteWindow.open(id); }
+function _openNoteWindow(id) { return openNoteInline(id); }
 function _bindCardEvents(...args) { return cardInteractions._bindCardEvents(...args); }
 function _wireCardChecklist(...args) { return cardChecklist._wireCardChecklist(...args); }
 function _wireTodayView(...args) { return cardChecklist._wireTodayView(...args); }
@@ -384,9 +384,42 @@ const layout = createLayout({
   isOpen: () => state.open
 });
 const quickAdd = createQuickAdd({
-  openNewNote: options => noteWindow.openNew(options),
   openPanel,
-  state
+  state,
+  uiModule,
+  getDrawing: () => drawing,
+  getColors: () => colors,
+  archiveNote: id => _archiveNoteById(id),
+  deleteNote: id => deletion.deleteNow(id),
+  duplicateNote: id => _duplicateNote(id),
+  getReminderPicker: () => reminderPicker,
+  uploadFile: async file => {
+    const fd = new FormData();
+    fd.append('files', file);
+    const res = await api.upload(fd);
+    const data = await res.json();
+    const id = data.files?.[0]?.id;
+    if (!id) throw new Error('Upload failed');
+    const url = new URL(api.uploadUrl(id), window.location.origin);
+    return { url: url.pathname + url.search };
+  },
+  createNote: async payload => {
+    const editingId = payload?.id || null;
+    let note = await api.saveNote(payload);
+    if (!editingId && payload?.archived) {
+      try { note = await api.patchNote(note.id, { archived: true }); } catch (_) {}
+    }
+    app.setEditingId(null);
+    if (editingId) {
+      const idx = state.notes.findIndex(n => n.id === editingId);
+      if (idx >= 0) app.replaceNoteAt(idx, note);
+      else app.prependNote(note);
+    } else {
+      app.prependNote(note);
+    }
+    _renderNotes();
+    return note;
+  },
 });
 const cardOperations = createCardOperations({
   app,
@@ -401,6 +434,62 @@ const checklistOperations = createChecklistOperations({
   uid: _uid,
   effects: { render: _renderNotes, showError: (...args) => uiModule.showError(...args), beforeWrite: id => noteWindow.settle(id), followed: id => { if (noteWindow.isOpenOn(id)) _renderNotes(); } }
 });
+function _noteCopyPayload(original) {
+  const isChecklist = original.note_type === 'checklist' || original.note_type === 'todo';
+  const payload = {
+    title: `${original.title || 'Untitled'} (copy)`,
+    content: isChecklist ? '' : (original.content || ''),
+    note_type: isChecklist ? 'checklist' : (original.note_type || 'note'),
+    color: original.color || null,
+    label: original.label || null,
+    due_date: original.due_date || null,
+    repeat: original.repeat || 'none',
+    image_url: original.image_url || null,
+  };
+  if (isChecklist) {
+    let items = Array.isArray(original.items) ? original.items.slice() : [];
+    if (!items.length) {
+      items = String(original.content || '').split('\n')
+        .map(line => line.replace(/^\s*[-*]\s*(?:\[[ xX]\]\s*)?/, '').trim())
+        .filter(Boolean)
+        .map(text => ({ text, done: false, indent: 0 }));
+    }
+    payload.items = items.map(item => ({
+      text: String(item?.text ?? item ?? '').trim(),
+      done: false,
+      indent: Number(item?.indent) || 0,
+    })).filter(item => item.text);
+  }
+  return payload;
+}
+
+async function _duplicateNote(id) {
+  const original = state.notes.find(n => n.id === id);
+  if (!original) return;
+  try {
+    const copy = await api.saveNote(_noteCopyPayload(original));
+    app.prependNote(copy);
+    _renderNotes();
+  } catch (_) {
+    uiModule.showError('Failed to copy note');
+  }
+}
+
+async function openNoteInline(id, note = null) {
+  let target = note || state.notes.find(n => n.id === id);
+  if (!target) {
+    try {
+      target = await api.getNote(id);
+      app.prependNote(target);
+    } catch (_) {
+      return false;
+    }
+  }
+  if (!state.open) panel.openPanel();
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  quickAdd._openInlineForm('note', '', target);
+  return true;
+}
 const cardInteractions = createCardInteractions({
   cardOperations,
   COLORS,
@@ -459,6 +548,8 @@ const drawing = createDrawing({
 const clipboard = createClipboard({
   _agentSolveNote,
   _leaveNote: id => deletion.leaveNote(id),
+  duplicateNote: id => _duplicateNote(id),
+  deleteNote: id => deletion.deleteNow(id),
   bindMenuDismiss,
   dismissOrRemove,
   state,
@@ -702,7 +793,7 @@ const contextStrip = createContextStrip({
     const sid = sessions?.getCurrentSessionId?.();
     return sid ? (sessions.getSessions?.() || []).find(s => String(s.id) === String(sid))?.note_scope_id || null : null;
   },
-  openNote: (id, note) => openNoteWindow(id, note),
+  openNote: (id, note) => openNoteInline(id, note),
   removeFromContext: noteId => window.dispatchEvent(new CustomEvent('odysseus:notes-context-remove', { detail: { noteId } })),
   scheduler,
 });

@@ -33,6 +33,10 @@ import { normalizeTextData as _normalizeTextData, renderTextLayer as _renderText
 import { normalizeShapeData as _normalizeShapeData, renderShapeLayer as _renderShapeLayer } from './shape-layer.js';
 import { renderPlacedLayer as _renderPlacedLayer } from './placed-layer.js';
 import {
+  applyStoredAutoSelectPrefs as _applyStoredAutoSelectPrefs,
+  syncOptionsBar as _syncOptionsBar,
+} from './build/options-bar.js?v=20261104autoselectsave';
+import {
   normalizeLayerLocks as _normalizeLayerLocks,
   normalizeLayerGroups as _normalizeLayerGroups,
 } from './layer-groups.js';
@@ -71,6 +75,14 @@ export function createDraftRestore({
       autoSelectTarget: state.autoSelectTarget,
       guides: { vertical: [], horizontal: [] },
     }));
+    // Auto-select is a workspace preference: a draft's saved view must not
+    // switch it back off behind the user's back, and the options-bar mirror
+    // has to catch up after the restore.
+    _applyStoredAutoSelectPrefs();
+    {
+      const optionsBar = document.getElementById('ge-options-bar');
+      if (optionsBar) _syncOptionsBar(optionsBar);
+    }
 
     const decodeInto = (dataUrl, canvas, ctx, failure) => new Promise(resolve => {
       if (!dataUrl) { resolve(null); return; }
