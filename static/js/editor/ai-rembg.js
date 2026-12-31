@@ -22,24 +22,20 @@
  *
  *   buildSelectionHintMask: pure-ish utility — returns a base64 PNG
  *     (no data: prefix) of the active wand or lasso selection, or
- *     null. Returned so other wand-rembg call sites can use it.
+ *     null.
  *
  * @param {{
  *   applyImageTool:             (endpoint, payload, layerName, btn, opts?) => Promise<void>,
  *   openCookbookForDependency:  (pkg: string) => void,
  *   composite:                  () => void,
- *   renderLayerPanel:           () => void,
- *   uiModule:                   object,
  * }} deps
- *
- * @returns {{ buildSelectionHintMask: () => string | null }}
  */
 import { state } from './state.js';
 import { selectionMaskToDocument } from './selection-mask.js';
 
 export function wireRembgAndSharpen({
   applyImageTool, openCookbookForDependency,
-  composite, renderLayerPanel, uiModule,
+  composite,
 }) {
   // ── Sharpen ──
   const sharpenPrev = document.getElementById('ge-sharpen-preview');
@@ -205,6 +201,4 @@ export function wireRembgAndSharpen({
     }
     return null;
   }
-
-  return { buildSelectionHintMask };
 }

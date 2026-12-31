@@ -11,6 +11,7 @@ from src.agent_evidence import CompletionRequirements, EvidenceLedger, infer_com
 from src.agent_runtime.journal import current_journal, record_dispatch_result
 from src.tool_types import ToolBlock
 from tests.runtime_evidence_helpers import authoritative_executor
+from tests.helpers.answers import shown_answer
 
 
 ERROR = 'event: error\ndata: {"status": 504, "error": {"message": "stream timeout"}, "fallback_eligible": false}\n\n'
@@ -19,7 +20,7 @@ DONE = 'data: [DONE]\n\n'
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('terminal_texts', [[], ['', ''], ['Recovered answer with literal [DONE] text.']])
-async def test_terminal_round_retraction_does_not_resurrect_buffered_drafts(terminal_texts):
+async def test_terminal_round_retraction_replaces_the_shown_draft(terminal_texts):
     @with_completion_gate
     async def stream(messages):
         yield _event({'delta': 'Considering the next step.', 'thinking': True})
@@ -28,7 +29,7 @@ async def test_terminal_round_retraction_does_not_resurrect_buffered_drafts(term
         yield DONE
 
     chunks = [chunk async for chunk in stream([{'role': 'user', 'content': 'Create answer.txt.'}])]
-    assert 'rejected draft' not in ''.join(chunks)
+    assert 'rejected draft' not in _shown(chunks)
     assert any('Considering the next step.' in chunk for chunk in chunks)
     if terminal_texts and terminal_texts[0]:
         assert any(terminal_texts[0] in chunk for chunk in chunks)
@@ -72,8 +73,8 @@ async def test_provider_error_preserves_partial_content_despite_empty_terminal_r
         yield DONE
 
     chunks = [chunk async for chunk in stream([])]
-    assert _labels(chunks) == ['tool_start', 'final_response', 'completion_decision', 'metrics', 'error']
-    assert any('Safe partial result.' in chunk for chunk in chunks)
+    assert _labels(chunks) == ['tool_start', 'delta', 'final_response', 'completion_decision', 'metrics', 'error']
+    assert 'Safe partial result.' in _shown(chunks)
     assert chunks[-1] == ERROR
     assert DONE not in chunks
 
@@ -100,6 +101,10 @@ def _labels(chunks):
     return [event if event != 'message' else (
         'done' if data == '[DONE]' else data.get('type', 'delta')
     ) for event, data in _frames(chunks)]
+
+
+def _shown(chunks):
+    return shown_answer(data for event, data in _frames(chunks) if event == 'message' and isinstance(data, dict))
 
 
 def _decision(chunks):
@@ -146,7 +151,8 @@ async def test_provider_error_releases_partial_then_decision_terminal_and_origin
 
     chunks = [chunk async for chunk in stream([])]
     assert _labels(chunks) == [
-        'tool_start', 'final_response', 'completion_decision', 'agent_terminal', 'error',
+        'tool_start', *(['delta'] if partial else []), 'final_response', 'completion_decision', 'agent_terminal',
+        'error',
     ], _labels(chunks)
     assert chunks[-1] == ERROR
     assert DONE not in chunks
@@ -251,7 +257,7 @@ async def test_provider_failure_round_texts_cannot_replay_removed_claim_after_re
 
     chunks = [chunk async for chunk in stream([{'role': 'user', 'content': 'create report.md and run the tests'}])]
     assert _labels(chunks) == [
-        'tool_start', 'final_response', 'completion_decision', 'agent_terminal', 'error',
+        'tool_start', 'delta', 'final_response', 'completion_decision', 'agent_terminal', 'error',
     ], _labels(chunks)
     assert DONE not in chunks
     live = next(data['content'] for event, data in _frames(chunks)
@@ -292,7 +298,7 @@ async def test_error_boundary_is_independent_of_network_chunking():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('after_error', [False, True])
-async def test_cancellation_closes_inner_stream_without_releasing_completion(after_error):
+async def test_cancellation_closes_inner_stream_without_completion(after_error):
     progress_seen = asyncio.Event()
     closed = []
     chunks = []
@@ -324,7 +330,8 @@ async def test_cancellation_closes_inner_stream_without_releasing_completion(aft
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    assert _labels(chunks) == ['tool_start']
+    # The draft was shown. Nothing says that the turn is complete.
+    assert _labels(chunks) == ['delta', 'tool_start']
     assert closed == [True]
     assert current_journal() is None
 

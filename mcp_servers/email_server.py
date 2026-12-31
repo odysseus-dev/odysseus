@@ -39,11 +39,7 @@ from src.email_mime import decode_text_part as _decode_text_part
 from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
-from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR
-try:
-    from src.constants import SCHEDULED_EMAILS_DB
-except Exception:
-    SCHEDULED_EMAILS_DB = str(DATA_DIR / "scheduled_emails.db")
+from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR, SCHEDULED_EMAILS_DB
 DATA_DIR = Path(_DATA_DIR)
 
 
@@ -52,7 +48,7 @@ def _b(value) -> bytes:
 
 
 def _q(name: str) -> str:
-    """Quote an IMAP mailbox name for commands that take mailbox args."""
+    """Quote one IMAP string, escaping embedded backslashes and quotes."""
     return '"' + (name or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
@@ -323,10 +319,6 @@ def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict |
     except Exception:
         pass
     return None
-
-
-def _resolve_account(selector: str | None) -> dict | None:
-    return _resolve_account_from_rows(_list_accounts_raw(), selector)
 
 
 def _load_config(account: str | None = None) -> dict:
@@ -2178,7 +2170,7 @@ def _indexed_search_emails(query, folders=None, max_results=20, account=None,
         if not account_keys:
             account_keys = [_account_key(None, owner)]
 
-    params: list[Any] = [owner or "", *account_keys]
+    params: list = [owner or "", *account_keys]
     account_clause = "account_key IN (" + ",".join("?" for _ in account_keys) + ")"
     folder_values = [str(folder or "").strip() for folder in (folders or []) if str(folder or "").strip()]
     folder_clause = ""
@@ -2442,6 +2434,9 @@ def _extract_attachment_to_disk(msg, index, target_dir):
 
 def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
     """Read full email content by UID or message-ID. account = mailbox selector."""
+    if not uid and message_id is not None:
+        if not isinstance(message_id, str) or not message_id.strip() or not message_id.isprintable():
+            return {"error": "Invalid Message-ID"}
     fixture = _fixture_read_email(uid=uid, message_id=message_id, folder=folder, account=account)
     if fixture is not None:
         return fixture
@@ -2452,7 +2447,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
         conn.select(_q(folder), readonly=True)
 
         if message_id and not uid:
-            status, data = conn.uid("SEARCH", None, f'(HEADER Message-ID "{message_id}")')
+            status, data = conn.uid("SEARCH", None, f'(HEADER Message-ID {_q(message_id)})')
             if status != "OK" or not data[0]:
                 return {"error": f"Email not found with Message-ID: {message_id}"}
             uid = data[0].split()[-1]

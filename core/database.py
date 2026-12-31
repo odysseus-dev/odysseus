@@ -16,9 +16,10 @@ from sqlalchemy.orm import relationship, sessionmaker, backref, deferred
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import FunctionElement
 
+from src.owner_identity import is_local_operator
 from src.runtime_paths import get_app_root
 from core import database_stats as _database_stats
-from core.platform_compat import safe_chmod, IS_WINDOWS
+from core.platform_compat import IS_WINDOWS, lock_private_folder, safe_chmod
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,10 @@ if _hv2_native_http not in {"", "0", "false", "1", "true"} or (
         _hv2_native_http in {"1", "true"} and not _hv2_activation):
     raise ValueError("Native HTTP serving requires explicit Harness V2 activation")
 if not _hv2_activation:
+    from src.host_docker_access import running_in_container
     Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+    if not running_in_container():
+        lock_private_folder(DATA_DIR)
 
 
 def _default_database_url() -> str:
@@ -556,8 +560,8 @@ class EmailAccount(TimestampMixin, Base):
     """A configured IMAP/SMTP account. Supports multiple accounts per user —
     exactly one row per owner has is_default=True.
 
-    Security note: imap_password / smtp_password are stored Fernet-encrypted
-    via src/secret_storage.py. The key lives at data/.app_key (mode 0o600,
+    Security note: the passwords and OAuth tokens are EncryptedText, so every
+    write through the model is encrypted via src/secret_storage.py. The key lives at data/.app_key (mode 0o600,
     gitignored). Anyone with read access to that file can decrypt every
     row, so the threat model is "stolen SQLite backup" rather than
     "process compromise". On first start any legacy plaintext rows are
@@ -575,7 +579,7 @@ class EmailAccount(TimestampMixin, Base):
     imap_host      = Column(String, default="")
     imap_port      = Column(Integer, default=993)
     imap_user      = Column(String, default="")
-    imap_password  = Column(String, default="")
+    imap_password  = Column(EncryptedText, default="")
     imap_starttls  = Column(Boolean, default=True)
 
     # SMTP (sending)
@@ -583,15 +587,15 @@ class EmailAccount(TimestampMixin, Base):
     smtp_port      = Column(Integer, default=465)
     smtp_security  = Column(String, default="ssl")  # ssl | starttls | none
     smtp_user      = Column(String, default="")
-    smtp_password  = Column(String, default="")
+    smtp_password  = Column(EncryptedText, default="")
 
     from_address   = Column(String, default="")
     display_name   = Column(String, nullable=True)   # "Hriday Ranka" — used in From: header
 
-    # OAuth2 (Google / Google Workspace). Tokens stored encrypted via secret_storage.
+    # OAuth2 (Google / Google Workspace).
     oauth_provider      = Column(String, nullable=True)   # "google" or None
-    oauth_access_token  = Column(String, nullable=True)   # encrypted
-    oauth_refresh_token = Column(String, nullable=True)   # encrypted
+    oauth_access_token  = Column(EncryptedText, nullable=True)
+    oauth_refresh_token = Column(EncryptedText, nullable=True)
     oauth_token_expiry  = Column(String, nullable=True)   # unix timestamp string
 
     __table_args__ = (
@@ -739,6 +743,10 @@ class ModelEndpoint(TimestampMixin, Base):
     # Optional OAuth/session-backed credential row. Used by subscription-backed
     # providers that need refresh tokens instead of a static API key.
     provider_auth_id = Column(String, nullable=True, index=True)
+    # Optional JSON config for image servers that do not speak the OpenAI
+    # /images/generations protocol (custom path, method, field names, and
+    # response shape). See src/custom_image_api.py.
+    image_api = Column(Text, nullable=True)
 
 
 class ProviderAuthSession(TimestampMixin, Base):
@@ -769,6 +777,7 @@ class McpServer(TimestampMixin, Base):
     is_enabled = Column(Boolean, default=True)
     oauth_config = Column(Text, nullable=True)   # JSON: provider, keys_file, token_file, scopes
     disabled_tools = Column(Text, nullable=True)  # JSON array of tool names to hide from LLM
+    trusted = Column(Boolean, default=False)      # Its reading tools run without asking
     oauth_tokens = Column(EncryptedText, nullable=True)  # JSON {tokens, client_info} for generic MCP OAuth, encrypted at rest
 
 
@@ -1300,6 +1309,28 @@ def _migrate_add_model_endpoint_refresh_columns():
                 conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN model_refresh_timeout INTEGER")
     except Exception as e:
         logging.getLogger(__name__).warning(f"model_endpoints refresh-policy migration failed: {e}")
+
+def _migrate_add_model_endpoint_image_api_column():
+    """Add the image_api JSON column for non-OpenAI image servers."""
+    import sqlite3
+    db_path = DATABASE_URL.replace("sqlite:///", "")
+    if not os.path.exists(db_path):
+        return
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(model_endpoints)").fetchall()]
+        if columns and "image_api" not in columns:
+            conn.execute("ALTER TABLE model_endpoints ADD COLUMN image_api TEXT")
+            conn.commit()
+            logging.getLogger(__name__).info("Migrated: added 'image_api' column to model_endpoints")
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"image_api migration failed: {e}")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 def _migrate_add_task_run_model_column():
     """Add model column to task_runs if it doesn't exist (records which model ran)."""
@@ -2318,12 +2349,13 @@ def _migrate_add_oauth_config():
         if added:
             logging.getLogger(__name__).info("Added oauth_config column to mcp_servers")
 
-def _migrate_add_disabled_tools():
-    """Add disabled_tools column to mcp_servers table if missing."""
+def _migrate_add_mcp_tool_columns():
+    """Add the disabled_tools and trusted columns to mcp_servers table if missing."""
     with engine.begin() as conn:
-        added = _migration_add_columns(conn, "mcp_servers", {"disabled_tools": "TEXT"})
+        added = _migration_add_columns(conn, "mcp_servers", {
+            "disabled_tools": "TEXT", "trusted": "BOOLEAN DEFAULT FALSE"})
         if added:
-            logging.getLogger(__name__).info("Added disabled_tools column to mcp_servers")
+            logging.getLogger(__name__).info("Added %s to mcp_servers", ", ".join(added))
 
 def _migrate_add_mcp_oauth_tokens_column():
     """Add oauth_tokens column to mcp_servers table if missing.
@@ -2972,6 +3004,7 @@ def init_db():
     _migrate_note_shares_cascade()
     _migrate_add_model_type_column()
     _migrate_add_model_endpoint_refresh_columns()
+    _migrate_add_model_endpoint_image_api_column()
     _migrate_add_model_endpoint_owner_column()
     _migrate_add_provider_auth_id_column()
     _migrate_add_supports_tools_column()
@@ -3004,7 +3037,7 @@ def init_db():
     if not sqlite:
         _migrate_add_task_automation_columns()
     _migrate_add_task_authority_column()
-    _migrate_add_disabled_tools()
+    _migrate_add_mcp_tool_columns()
     _migrate_add_mcp_oauth_tokens_column()
     _migrate_add_task_v2_columns()
     _migrate_add_notifications_enabled()
@@ -3050,6 +3083,19 @@ def _migrate_backfill_task_folders():
         if res.rowcount:
             logging.getLogger(__name__).info(
                 f"Backfilled folder='Tasks' on {res.rowcount} task/research sessions")
+
+
+# message_id is UNINDEXED in the FTS table, so filtering on it reads every
+# indexed message. FTS5 keeps those rows in its documented %_content table,
+# where c1 is message_id, and SQLite can index that like any other table.
+_CHAT_FTS_MESSAGE_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS ix_chat_messages_fts_message_id "
+    "ON chat_messages_fts_content(c1)"
+)
+_CHAT_FTS_DELETE_MESSAGE_SQL = (
+    "DELETE FROM chat_messages_fts WHERE rowid IN "
+    "(SELECT id FROM chat_messages_fts_content WHERE c1 = {message_id})"
+)
 
 
 def _migrate_chat_messages_fts():
@@ -3102,17 +3148,23 @@ def _migrate_chat_messages_fts():
 
             CREATE TRIGGER IF NOT EXISTS chat_messages_fts_ad
             AFTER DELETE ON chat_messages BEGIN
-                DELETE FROM chat_messages_fts WHERE message_id = old.id;
+                {_CHAT_FTS_DELETE_MESSAGE_SQL.format(message_id="old.id")};
             END;
 
             CREATE TRIGGER IF NOT EXISTS chat_messages_fts_au
             AFTER UPDATE ON chat_messages BEGIN
-                DELETE FROM chat_messages_fts WHERE message_id = old.id;
+                {_CHAT_FTS_DELETE_MESSAGE_SQL.format(message_id="old.id")};
                 INSERT INTO chat_messages_fts(content, message_id, session_id, role)
                 VALUES ({fts_content_expr_new}, new.id, new.session_id, new.role);
             END;
             """
         )
+        try:
+            conn.execute(_CHAT_FTS_MESSAGE_INDEX_SQL)
+        except sqlite3.Error as e:
+            # Only speed depends on this index; the triggers are correct without it.
+            logging.getLogger(__name__).warning(f"chat_messages FTS message index skipped: {e}")
+
         # message_id is deliberately UNINDEXED in the FTS table.  A correlated
         # NOT EXISTS against it therefore becomes quadratic once the transcript
         # grows large, even when there is nothing left to backfill.  Build a
@@ -3170,7 +3222,7 @@ def _scrub_legacy_chat_message_fts_media(conn) -> None:
             """
         ).fetchall()
         for message_id, session_id, role, content in rows:
-            conn.execute("DELETE FROM chat_messages_fts WHERE message_id = ?", (message_id,))
+            conn.execute(_CHAT_FTS_DELETE_MESSAGE_SQL.format(message_id="?"), (message_id,))
             conn.execute(
                 """
                 INSERT INTO chat_messages_fts(content, message_id, session_id, role)
@@ -3204,10 +3256,6 @@ def _migrate_add_email_smtp_security():
 # column type. EncryptedText / EncryptedJSON columns are found from the models.
 _PLAIN_TYPED_ENCRYPTED_COLUMNS = (
     ("sessions", "headers_quarantine"),
-    ("email_accounts", "imap_password"),
-    ("email_accounts", "smtp_password"),
-    ("email_accounts", "oauth_access_token"),
-    ("email_accounts", "oauth_refresh_token"),
 )
 
 
@@ -3470,37 +3518,27 @@ def _migrate_encrypt_signatures():
 
 
 def _migrate_encrypt_email_passwords():
-    """Encrypt any plaintext IMAP/SMTP passwords still in the email_accounts
-    table. Idempotent — rows already prefixed with `enc:` are skipped.
+    """Encrypt plaintext passwords and OAuth tokens still in the email_accounts
+    table. Idempotent: values already prefixed with `enc:` are skipped.
     Safe to run on every startup."""
+    from src.secret_storage import encrypt, is_encrypted
+
+    columns = ("imap_password", "smtp_password", "oauth_access_token", "oauth_refresh_token")
+    migrated = 0
     try:
-        from src.secret_storage import encrypt, is_encrypted
-    except Exception as e:
-        logger.warning(f"secret_storage import failed; skipping password migration: {e}")
-        return
-    try:
-        with engine.connect() as conn:
-            rows = conn.execute(text(
-                "SELECT id, imap_password, smtp_password FROM email_accounts"
-            )).fetchall()
-            migrated = 0
-            for row in rows:
-                rid, imap_pw, smtp_pw = row
-                updates = {}
-                if imap_pw and not is_encrypted(imap_pw):
-                    updates["imap_password"] = encrypt(imap_pw)
-                if smtp_pw and not is_encrypted(smtp_pw):
-                    updates["smtp_password"] = encrypt(smtp_pw)
+        with engine.begin() as conn:
+            for row in conn.execute(text(f"SELECT id, {', '.join(columns)} FROM email_accounts")).mappings().all():
+                updates = {name: encrypt(row[name]) for name in columns if row[name] and not is_encrypted(row[name])}
                 if updates:
-                    sets = ", ".join(f"{k} = :{k}" for k in updates)
-                    params = {**updates, "id": rid}
-                    conn.execute(text(f"UPDATE email_accounts SET {sets} WHERE id = :id"), params)
+                    assignments = ", ".join(f"{name} = :{name}" for name in updates)
+                    conn.execute(text(f"UPDATE email_accounts SET {assignments} WHERE id = :id"),
+                                 {**updates, "id": row["id"]})
                     migrated += 1
-            if migrated:
-                conn.commit()
-                logger.info(f"Encrypted plaintext passwords on {migrated} email account row(s)")
     except Exception as e:
         logger.warning(f"Password migration failed (will retry next start): {e}")
+        return
+    if migrated:
+        logger.info(f"Encrypted plaintext secrets on {migrated} email account row(s)")
 
 
 def _migrate_add_calendar_is_utc():
@@ -3712,7 +3750,9 @@ def set_session_mode(session_id: str, mode: str, *, session_identity=None) -> bo
             query = db.query(Session).filter(Session.id == session_id)
             if session_identity is not None:
                 owner, incarnation = session_identity
-                query = query.filter(Session.owner == owner, Session.incarnation == incarnation)
+                query = query.filter(Session.incarnation == incarnation)
+                if not is_local_operator(owner):
+                    query = query.filter(Session.owner == owner)
             query.update({"mode": mode})
         return True
     except Exception:
@@ -3724,31 +3764,6 @@ def get_session_by_id(session_id: str):
     with get_db_session() as db:
         return db.query(Session).filter(Session.id == session_id).first()
 
-def get_upcoming_events(owner, horizon_days: int = 60, limit: int = 40):
-    """Upcoming, non-cancelled events as {uid, title, start} dicts, soonest first.
-
-    owner=None means NO owner scoping (single-user / legacy). Multi-user callers
-    MUST pass the owning username — otherwise they read every tenant's events.
-    The autonomous email->calendar pass relies on this to avoid disclosing (and
-    acting on) other users' calendars."""
-    from datetime import timedelta
-    now = utcnow_naive()
-    with get_db_session() as db:
-        q = db.query(CalendarEvent).join(CalendarCal).filter(
-            CalendarEvent.dtstart >= now,
-            CalendarEvent.dtstart <= now + timedelta(days=horizon_days),
-            CalendarEvent.status != "cancelled",
-        )
-        if owner is not None:
-            q = q.filter(CalendarCal.owner == owner)
-        return [
-            {
-                "uid": e.uid,
-                "title": e.summary or "",
-                "start": e.dtstart.isoformat() if e.dtstart else "",
-            }
-            for e in q.order_by(CalendarEvent.dtstart).limit(limit).all()
-        ]
 
 def archive_session(session_id: str):
     """Archive a session"""

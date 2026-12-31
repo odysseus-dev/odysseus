@@ -10,6 +10,8 @@ const chat = await readFile(new URL('../static/js/chat.js', import.meta.url), 'u
 const cards = renderer.slice(renderer.indexOf('export function removeAskUserCards('),
   renderer.indexOf('export function addMessage(')).replaceAll('export function', 'function');
 const addMessage = renderer.slice(renderer.indexOf('export function addMessage('), renderer.indexOf('\nconst chatRenderer =')).replace('export ', '');
+const linkifyEmail = renderer.slice(renderer.indexOf('function _linkifyEmailReferencesInHtml('), renderer.indexOf('export function linkifyEmailReferences'));
+const toolHasEmail = renderer.slice(renderer.indexOf('function _toolHasEmailResults('), renderer.indexOf('export function toolDisplayInfo('));
 const resume = chat.slice(chat.indexOf('export async function resumeStream('), chat.indexOf('\n  /**\n   * Check for background streams')).replace('export ', '');
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
@@ -26,7 +28,7 @@ async function setup() {
     return route.fulfill({ contentType: 'text/javascript', body: source });
   });
   await page.goto('http://render.test/');
-  await page.evaluate(async ({ addMessage, resume, cards }) => {
+  await page.evaluate(async ({ addMessage, resume, cards, linkifyEmail, toolHasEmail }) => {
     const noop = () => {};
     const esc = value => { const node = document.createElement('div'); node.textContent = String(value ?? ''); return node.innerHTML; };
     Object.assign(window, {
@@ -37,8 +39,8 @@ async function setup() {
       roleTimestamp: () => document.createElement('span'),
       createMsgFooter: () => { const node = document.createElement('div'); node.className = 'msg-footer'; node.textContent = 'Copy'; return node; },
       displayMetrics: (node, metrics) => { node.dataset.metricsOwner = metrics.render_owner || ''; },
-      _suppressRawToolOutput: () => false, safeToolScreenshotSrc: () => '', _isPrivateBrowserTool: () => false,
-      _toolDisplayInfo: () => ({}), renderToolIcon: () => '',
+      _suppressRawToolOutput: () => false, safeToolScreenshotSrc: () => '', _isPrivateBrowserTool: () => false, _isWebFetchTool: () => false,
+      toolDisplayInfo: () => ({}), renderToolIcon: () => '', _emailSearchResults: () => [],
       buildSourcesBox: () => '<div class="sources-section">Sources</div>',
       buildFindingsBox: () => '<div class="sources-section">Findings</div>',
       buildRagSourcesBox: () => '<details class="rag-sources"><summary>Documents</summary></details>',
@@ -62,6 +64,8 @@ async function setup() {
     window.generatedImageResult = (await import('/static/js/generatedImageResult.js')).generatedImageResult;
     window.svgifyEmoji = text => text;
     (0, eval)(cards);
+    window._linkifyEmailReferencesInHtml = (0, eval)('(' + linkifyEmail + ')');
+    window._toolHasEmailResults = (0, eval)('(' + toolHasEmail + ')');
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');
     window.chatRenderer = { toolPresentation, renderAskUserCard, addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
@@ -72,7 +76,7 @@ async function setup() {
     window.fetch = async url => String(url).includes('/api/chat/resume/')
       ? new Response(stream, { headers: { 'X-Odysseus-Run-Id': 'run-1' } })
       : new Response(JSON.stringify({ history: window.savedHistory }));
-  }, { addMessage, resume, cards });
+  }, { addMessage, resume, cards, linkifyEmail, toolHasEmail });
   return page;
 }
 
@@ -98,6 +102,48 @@ test('history scoped ownership omits drafts for both owners, retains reasoning a
   } finally { await page.close(); }
 });
 
+test('saved streamed answer survives untagged reasoning-shaped opener and keeps thinking separate', async () => {
+  const page = await setup();
+  try {
+    const result = await page.evaluate(() => {
+      const answer = "I'll open Google Maps and look up the best sushi near you in Tokyo.Maps loaded a short Tokyo list.\n\n| Place | Rating |\n|---|---|\n| Sushi | 4.9 |\n\n[Open the same search](https://www.google.com/maps/search/best+sushi+Tokyo)";
+      const metadata = {
+        _fromHistory: true,
+        _db_id: '919f0104-2a10-44df-b584-8509032a130c',
+        render_owner: 'streamed',
+        round_texts: ['', 'Intermediate browser note', '', answer],
+        tool_events: [
+          { round: 1, tool: 'private_browser', output: 'page one', exit_code: 0 },
+          { round: 2, tool: 'private_browser', output: 'page two', exit_code: 0 },
+          { round: 3, tool: 'private_browser', output: 'page three', exit_code: 0 },
+        ],
+        thinking: 'Searching Google Maps for the best sushi.\n\nUsing private browser for Google Maps.',
+      };
+      const original = JSON.stringify(metadata);
+      addMessage('assistant', answer, 'test', metadata);
+      const root = document.querySelector('#chat-history');
+      const thinking = root.querySelector('.thinking-content');
+      const link = root.querySelector('.body a[href="https://www.google.com/maps/search/best+sushi+Tokyo"]');
+      return {
+        text: root.innerText,
+        thinkingText: thinking?.textContent || '',
+        thinkingCollapsed: !!thinking && !thinking.closest('.thinking-section')?.querySelector('.expanded'),
+        linkText: link?.textContent || '',
+        answerHolder: link?.closest('.msg-ai')?.className || '',
+        unchanged: original === JSON.stringify(metadata),
+      };
+    });
+    assert.match(result.text, /I'll open Google Maps/);
+    assert.match(result.text, /Sushi[\s\S]*4\.9/);
+    assert.equal(result.linkText, 'Open the same search');
+    assert.match(result.answerHolder, /msg-ai/);
+    assert.match(result.thinkingText, /Searching Google Maps/);
+    assert.doesNotMatch(result.thinkingText, /I'll open Google Maps/);
+    assert.equal(result.thinkingCollapsed, true);
+    assert.equal(result.unchanged, true);
+  } finally { await page.close(); }
+});
+
 test('legacy history keeps round prose without explicit replacement scope', async () => {
   const page = await setup();
   try {
@@ -109,10 +155,68 @@ test('legacy history keeps round prose without explicit replacement scope', asyn
   } finally { await page.close(); }
 });
 
+test('history without round_texts places the saved answer after the final tool round', async () => {
+  const page = await setup();
+  try {
+    const result = await page.evaluate(() => {
+      addMessage('assistant', 'Saved final answer', 'test', {
+        _fromHistory: true,
+        render_owner: 'streamed',
+        agent_rounds: 2,
+        tool_events: [{ round: 1, tool: 'web_search' }, { round: 1, tool: 'web_search' }],
+      });
+      const root = document.querySelector('#chat-history');
+      return {
+        order: [...root.children].map(node => node.className),
+        text: root.innerText,
+      };
+    });
+    assert.match(result.order[0], /agent-thread/);
+    assert.match(result.order.at(-1), /msg-ai/);
+    assert.match(result.text, /Saved final answer/);
+  } finally { await page.close(); }
+});
+
 async function startReplay(page) {
   await page.evaluate(() => { window.running = resumeStream('s'); });
   await page.waitForSelector('.msg-ai');
 }
+
+test('live canonical completion renders conversational answer instead of thinking', async () => {
+  const page = await setup();
+  try {
+    await startReplay(page);
+    const result = await page.evaluate(async () => {
+      const answer = "I'll open Google Maps and look up the best sushi near you in Tokyo.Maps loaded a short Tokyo list.\n\n[Open the same search](https://www.google.com/maps/search/best+sushi+Tokyo)";
+      const metadata = {
+        _db_id: 'saved-1',
+        render_owner: 'streamed',
+        round_texts: ['', 'Intermediate browser note', '', answer],
+        tool_events: [{ round: 1, tool: 'private_browser', output: 'page', exit_code: 0 }],
+        thinking: 'Searching Google Maps for the best sushi.',
+      };
+      send({ type: 'tool_start', tool: 'private_browser', command: '{"action":"open"}' });
+      send({ type: 'tool_output', tool: 'private_browser', output: 'page', exit_code: 0 });
+      send({ delta: answer, render_owner: 'streamed' });
+      send({ type: 'message_saved', id: 'saved-1' });
+      window.savedHistory = [{ role: 'assistant', content: answer, metadata }];
+      send('[DONE]');
+      await running;
+      const root = document.querySelector('#chat-history');
+      const link = root.querySelector('.body a[href="https://www.google.com/maps/search/best+sushi+Tokyo"]');
+      return {
+        text: root.innerText,
+        linkText: link?.textContent || '',
+        id: link?.closest('.msg-ai')?.dataset.dbId || '',
+        thread: !!root.querySelector('.agent-thread'),
+      };
+    });
+    assert.match(result.text, /I'll open Google Maps/);
+    assert.equal(result.linkText, 'Open the same search');
+    assert.equal(result.id, 'saved-1');
+    assert.equal(result.thread, true);
+  } finally { await page.close(); }
+});
 
 test('resume tool-only final is visible, scoped, and keeps the open timeline at completion', async () => {
   const page = await setup();

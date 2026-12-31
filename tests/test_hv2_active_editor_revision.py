@@ -11,6 +11,20 @@ from tests.helpers.database import disposable_database
 from tests.test_canonical_execution_candidate import call, frames, request, run
 
 
+@pytest.fixture(autouse=True)
+def _safeguards_enabled(monkeypatch):
+    """Keep dev's prompt-injection gate and authority assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    import src.tool_security as tool_security
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 @pytest.mark.parametrize("tool", ["edit_document", "suggest_document"])
 @pytest.mark.parametrize("stale", [False, True])
 @pytest.mark.parametrize("requires_approval", [False, True])

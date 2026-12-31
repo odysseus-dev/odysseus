@@ -29,3 +29,15 @@ def test_session_fetch_normalizes_duplicate_ids_before_render():
     assert "function _normalizeSessionsList(fetched)" in source
     assert "if (seen.has(id)) continue;" in source
     assert "sessions = _normalizeSessionsList(fetched);" in source
+
+
+def test_incognito_purge_uses_the_shared_single_transaction_helper():
+    source = Path("routes/session_routes.py").read_text()
+    start = source.index("purge_incognito_sessions(")
+    end = source.index("user_sessions = session_manager.get_sessions_for_user(user)", start)
+    block = source[start:end]
+
+    assert "owner=user" in block
+    assert "active_incognito_id=active_incognito_id" in block
+    assert "_purge_db = SessionLocal()" not in source
+    assert "session_manager.delete_session(_g.id)" not in source

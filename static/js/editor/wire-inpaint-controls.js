@@ -28,7 +28,6 @@
  *   applyInpaintFeather:      (layer: object, featherPx: number, edgeShiftPx: number) => void,
  *   autoMatchInpaint:         () => void,
  *   syncToolClearIndicators:  () => void,
- *   attachColorPicker:        (el: HTMLInputElement) => void,
  *   uiModule:                 object,
  * }} deps
  */
@@ -40,7 +39,7 @@ const EYE_OFF_SM  = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none"
 
 export function wireInpaintControls({
   composite, applyInpaintFeather, autoMatchInpaint, syncToolClearIndicators,
-  attachColorPicker, uiModule,
+  uiModule,
 }) {
   // ── Feather + Strength preview swatches ──
   const featherPrev = document.getElementById('ge-feather-preview');
@@ -144,16 +143,8 @@ export function wireInpaintControls({
     const b = parseInt(hex.slice(5, 7), 16);
     state.maskTintColor = `rgba(${r}, ${g}, ${b}, 1)`;
     const inpaintPicker = document.querySelector('.ge-inpaint-mask-color');
-    const topbarPicker = document.getElementById('ge-topbar-mask-color');
     if (inpaintPicker && inpaintPicker.value !== hex) inpaintPicker.value = hex;
-    if (topbarPicker && topbarPicker.value !== hex) topbarPicker.value = hex;
     composite();
   }
   document.querySelector('.ge-inpaint-mask-color')?.addEventListener('input', (e) => applyMaskTintFromHex(e.target.value));
-  document.getElementById('ge-topbar-mask-color')?.addEventListener('input', (e) => applyMaskTintFromHex(e.target.value));
-  // Use the in-house HSV picker for the topbar swatch.
-  const topbarMaskColor = document.getElementById('ge-topbar-mask-color');
-  if (topbarMaskColor) {
-    try { attachColorPicker(topbarMaskColor); topbarMaskColor.value = topbarMaskColor.value; } catch {}
-  }
 }

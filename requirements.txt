@@ -3,11 +3,12 @@ uvicorn
 python-multipart
 python-dotenv
 httpx
+aiohttp
 # HTTPS clients using certifi must distrust the compromised eMudhra CA paths.
 certifi>=2026.10.23
-httpcore>=1.0,<2.0
-pydantic>=2.13.4
-pydantic-settings>=2.14.2
+httpcore>=1.0.9,<2.0
+pydantic>=2.14.4
+pydantic-settings>=2.16.4
 SQLAlchemy
 pypdf
 pypdfium2
@@ -15,6 +16,8 @@ pypdfium2
 Pillow>=13.0.0
 pdfplumber
 beautifulsoup4
+# Web search where the Docker install's own search server is not there.
+ddgs
 # Resolve Soup Sieve DoS advisories (CVE-2026-126190, CVE-2026-126191,
 # CVE-2026-126193) and fail closed on Python <3.11.5 (soupsieve>=3.0.2
 # requires Python >=3.11.5; 4.0.0 was released 2026-11-03).
@@ -27,7 +30,7 @@ numpy
 # fastembed runs local ONNX embeddings. The app still degrades to keyword
 # fallback if ChromaDB or fastembed is unavailable.
 # gRPC vendors independent roots; 1.84.1 removes the incident trust anchors.
-grpcio>=1.84.1
+grpcio>=1.86.1
 fastembed>=0.9.1
 youtube-transcript-api
 yt-dlp

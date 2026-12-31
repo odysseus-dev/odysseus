@@ -1,4 +1,5 @@
 # routes/session_routes.py
+import asyncio
 import re
 import html
 import json
@@ -20,9 +21,12 @@ from src.auth_helpers import (
     is_delegated_credential,
     require_chat_api_token_scope,
 )
+from src.owner_identity import DEFAULT_LOCAL_OWNER
+from src.generated_images import invalidate_generated_image_thumbnails
 from src.session_image_cleanup import _generated_image_path_for_cleanup, session_image_refs
 from src.session_actions import is_session_recently_active
 from src.upload_handler import reserve_message_upload_references
+from src.stopped_answers import is_cancelled_placeholder, is_stopped_record, shown_content
 from src.tool_approval_scopes import sanitize_client_message_metadata
 
 
@@ -212,13 +216,15 @@ def _reject_compact_during_active_run(session_id: str) -> None:
 
 
 def _verify_session_owner(request: Request, session_id: str, session_manager=None):
-    """Verify ownership and return the persisted row's owner and incarnation.
+    """Verify ownership and return the chat's identity: its owner and incarnation.
 
     Authenticated requests must match the stored DB or in-memory owner. When
     auth is disabled and no user is present, treat the app as single-user mode:
     verify that the session exists, but do not compare its stored owner. This
     keeps QA/dev instances with AUTH_ENABLED=false from rejecting owner-stamped
-    rows created while auth was previously enabled.
+    rows created while auth was previously enabled. The identity then names the
+    local operator, so it stays the same when the hourly sweep gives the chat to
+    an account while it is being answered.
     """
     user = effective_user(request)
     if not user and not _auth_disabled():
@@ -231,7 +237,7 @@ def _verify_session_owner(request: Request, session_id: str, session_manager=Non
     if row is not None:
         if user and row.owner != user:
             raise HTTPException(404, f"Session {session_id} not found")
-        return row.owner, row.incarnation
+        return (row.owner if user else DEFAULT_LOCAL_OWNER), row.incarnation
     # No DB row — allow the caller to act on an in-memory ghost they own.
     if session_manager is not None:
         ghost = getattr(session_manager, "sessions", {}).get(session_id)
@@ -832,6 +838,8 @@ def setup_session_routes(
         except (AttributeError, TypeError, ValueError) as exc:
             raise HTTPException(400, "Invalid message attachment metadata") from exc
         for m in messages:
+            if is_cancelled_placeholder(m) and sess.history and is_stopped_record(sess.history[-1]):
+                continue  # the server already recorded this Stop
             sess.add_message(ChatMessage(
                 m["role"],
                 m["content"],
@@ -964,6 +972,8 @@ def setup_session_routes(
                             path.unlink()
                         except Exception as exc:
                             logger.warning("Could not remove generated image %s during all-session delete: %s", img.filename, exc)
+                    if path:
+                        invalidate_generated_image_thumbnails(path)
                 removed_images += 1
             db.query(GalleryImage).filter(GalleryImage.session_id.in_(session_ids)).update(
                 {GalleryImage.session_id: None}, synchronize_session=False
@@ -1118,7 +1128,7 @@ def setup_session_routes(
                 "name": session.name,
                 "model": session.model,
                 "exported": datetime.now().isoformat(),
-                "messages": [{"role": m.role, "content": m.content} for m in session.history],
+                "messages": [{"role": m.role, "content": shown_content(m.content, m.metadata)} for m in session.history],
             }
             out_name = filename or f"conversation_{safe_name}_{timestamp}.json"
             return Response(
@@ -1131,7 +1141,7 @@ def setup_session_routes(
             lines = []
             for m in session.history:
                 lines.append(f"[{m.role.upper()}]")
-                lines.append(_content_to_text(m.content))
+                lines.append(_content_to_text(shown_content(m.content, m.metadata)))
                 lines.append("")
             out_name = filename or f"conversation_{safe_name}_{timestamp}.txt"
             return Response(
@@ -1154,7 +1164,7 @@ def setup_session_routes(
             ]
             for m in session.history:
                 cls = "user" if m.role == "user" else "ai"
-                content = _content_to_text(m.content).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                content = _content_to_text(shown_content(m.content, m.metadata)).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 content = content.replace("\n", "<br>")
                 html_parts.append(f'<div class="msg {cls}"><div class="role">{m.role}</div>{content}</div>')
             html_parts.append("</body></html>")
@@ -1173,7 +1183,7 @@ def setup_session_routes(
         markdown_lines.append("\n---\n")
         for message in session.history:
             role = message.role.upper()
-            content = _content_to_text(message.content)
+            content = _content_to_text(shown_content(message.content, message.metadata))
             markdown_lines.append(f"### {role}")
             markdown_lines.append(f"{content}\n")
             markdown_lines.append("---\n")
@@ -1294,6 +1304,9 @@ def setup_session_routes(
             owner=owner,
         )
         if not url or not model:
+            if session.model:
+                from src.model_policy import require_model_allowed_for_owner
+                require_model_allowed_for_owner(owner, session.model)
             url, model, headers = session.endpoint_url, session.model, session.headers
         if not url or not model:
             raise HTTPException(400, "No model configured for compaction")
@@ -1737,7 +1750,7 @@ def setup_session_routes(
             }
         try:
             from src.model_context import get_context_length
-            ctx = get_context_length(session.endpoint_url, session.model)
+            ctx = await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
             return {
                 "context_length": ctx,
                 "model": session.model,

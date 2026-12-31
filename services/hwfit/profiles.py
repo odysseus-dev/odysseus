@@ -17,15 +17,10 @@ whether it even loads) is what's computed from real numbers.
 
 from services.hwfit.models import (
     QUANT_BPP,
+    context_memory_gb,
     params_b,
-    _active_params_b,
     is_prequantized,
 )
-
-# GGUF KV-cache cost per token, in bytes-per-active-billion-param, by cache type.
-# q4_0 is ~half of q8_0 is ~half of f16. The 8e-6 base in estimate_memory_gb is
-# the q8_0-ish figure; scale from there.
-_KV_FACTOR = {"q4_0": 0.5, "q8_0": 1.0, "f16": 2.0}
 
 # Quant ladder from highest quality/size down. A profile that wants "best quant
 # that fits fully on GPU" walks this until one fits.
@@ -39,12 +34,6 @@ def _weights_gb(model, quant, fixed_gb=None):
     if fixed_gb and fixed_gb > 0:
         return float(fixed_gb)
     return params_b(model) * QUANT_BPP.get(quant, 0.58)
-
-
-def _kv_gb(model, ctx, kv_type):
-    """KV-cache VRAM at a context length and cache type."""
-    kv_params = _active_params_b(model)
-    return 0.000008 * kv_params * ctx * _KV_FACTOR.get(kv_type, 1.0)
 
 
 def _n_layers(model):
@@ -124,6 +113,8 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
             break
     if model_ctx_max <= 0:
         model_ctx_max = 131072  # conservative default when the catalog omits it
+    # Largest context to aim for; catalog rows with cheap long context opt in to their full limit.
+    full_ctx = model_ctx_max if model.get("full_context") else 131072
 
     # Vision models need headroom for the image encoder (~1 GB on top of weights).
     is_vision = bool(
@@ -166,9 +157,9 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
         fq = serve_quant or model.get("quantization") or "GGUF"
         specs = [
             # key, label, prefer_quant, full_fit, kv_type, ctx, note
-            ("quality", "Quality", fq, False, "q8_0", 131072,
+            ("quality", "Quality", fq, False, "q8_0", full_ctx,
              "Sharp q8 KV cache + full context. Best long-context accuracy; offloads MoE layers to CPU if needed."),
-            ("balanced", "Balanced", fq, False, "q4_0", 131072,
+            ("balanced", "Balanced", fq, False, "q4_0", full_ctx,
              "Compact q4 KV at full context — good speed/quality mix."),
             ("speed", "Speed", fq, False, "q4_0", 32768,
              "Trimmed context + light KV for the fastest tokens/s."),
@@ -176,9 +167,9 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
     else:
         specs = [
             # key, label, prefer_quant, full_fit, kv_type, ctx, note
-            ("quality", "Quality", "Q6_K", False, "q8_0", 131072,
+            ("quality", "Quality", "Q6_K", False, "q8_0", full_ctx,
              "Biggest quant + sharp q8 KV cache. Best answers; offloads MoE layers to CPU if needed."),
-            ("balanced", "Balanced", "Q4_K_M", False, "q4_0", 131072,
+            ("balanced", "Balanced", "Q4_K_M", False, "q4_0", full_ctx,
              "Q4 weights + compact q4 KV. Good speed/quality mix at full context."),
             ("speed", "Speed", "Q4_K_M", True, "q4_0", 32768,
              "Smallest offload + trimmed context for the fastest tokens/s."),
@@ -198,7 +189,7 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
         # manual flags even though the model fits the GPU trivially.
         ctx_floor = min(8192, model_ctx_max)
         while cur_ctx >= ctx_floor:
-            kv = _kv_gb(model, cur_ctx, kv_type)
+            kv = context_memory_gb(model, cur_ctx, kv_type)
             n_cpu_moe, fits = _cpu_moe_for_budget(model, quant, kv, budget, fixed_gb=serve_weights_gb)
             est = _weights_gb(model, quant, serve_weights_gb) + kv + 0.6
             # If a non-MoE model can't fit even fully offloaded, try less context.

@@ -8,6 +8,13 @@ from src.agent_runtime.capability_registry import CapabilityRegistry
 from tests.test_gate08_capability_dispatch import inert_email, call  # noqa: F401
 
 
+@pytest.fixture(autouse=True)
+def _strict_authority_safeguard_enabled(monkeypatch):
+    """Keep dev's strict per-request authority assertions under safeguard-on mode."""
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+
+
 @pytest.mark.parametrize('change', ['none', 'owner', 'child', 'backend'])
 async def test_catalog_cannot_expand_or_reuse_existing_exact_approval(inert_email, monkeypatch, change):
     from src import tool_execution, tool_utils

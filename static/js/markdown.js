@@ -4,7 +4,7 @@
  * Markdown rendering and content processing utilities
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import { splitTableRow } from './markdown/tableRow.js';
 import { replaceEmojiShortcodes, hasEmojiShortcode } from './emojiShortcodes.js';
 import { escapeHtmlText } from './shared/domain/html.js';
@@ -84,6 +84,30 @@ function _loadStylesheet(href) {
   });
 }
 
+// Text from outside can ask the model for an image whose address holds what the
+// chat knows, and showing it would send that address without a click. While this
+// is on, images from other sites are links and diagrams are code.
+// Documents (`shortcodes: false`) and notes follow their own rules.
+let _imagesAsLinks = false;
+
+/** On for the rest of the open chat; the first message of the next one turns it off. */
+export function setImagesAsLinks(on) {
+  _imagesAsLinks = !!on;
+}
+
+/** Run one synchronous render with its own setting. */
+export function withImagesAsLinks(on, render) {
+  const before = _imagesAsLinks;
+  _imagesAsLinks = !!on;
+  try { return render(); } finally { _imagesAsLinks = before; }
+}
+
+// A Run button sends its code to the server, so only the ones written below
+// count. HTML from an email, an answer or a note can copy the class, but it
+// cannot know this page's key.
+const RUN_KEY = _randomSlotToken();
+export const isOwnRunButton = (button) => button.dataset.runKey === RUN_KEY;
+
 /**
  * Load Mermaid on first use and initialize it once.
  */
@@ -91,7 +115,7 @@ export function ensureMermaid() {
   return (_mermaidPromise ??= _loadScript(MERMAID_SRC)
     .then(() => {
       if (!window.mermaid) throw new Error('mermaid global missing after load');
-      window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+      window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict' });
       return window.mermaid;
     })
     .catch((err) => {
@@ -289,6 +313,28 @@ function flattenLegacyNoteMoreDetails(src) {
 }
 
 const _moreListPayloads = new Map();
+
+// Per-page runtime provenance token stamped on mdToHtml-generated .run-code
+// buttons so untrusted/injected HTML cannot invoke codeRunner.run().
+const _UNTRUSTED_EMAIL_CONTAINER_SELECTOR = '.email-bubble-body, .email-reader-body, .email-bubbles';
+const _CODE_RUN_PROVENANCE = (() => {
+  try {
+    const bytes = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch (_) {
+    return Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+})();
+
+export function isTrustedCodeRunButton(btn) {
+  if (!btn || btn.tagName !== 'BUTTON' || !btn.classList?.contains('run-code')) return false;
+  if (btn.getAttribute('data-code-runner-token') !== _CODE_RUN_PROVENANCE) return false;
+  if (btn.closest?.(_UNTRUSTED_EMAIL_CONTAINER_SELECTOR)) return false;
+  const pre = btn.closest?.('pre');
+  if (!pre || btn.parentElement !== pre) return false;
+  return !!pre.querySelector('code');
+}
 
 function extractMoreListPayloads(src) {
   let lastByKind = {};
@@ -505,9 +551,25 @@ function _stripHtmlTags(text) {
   return out;
 }
 
-function _enforceSafeElementAttributes(el, note) {
+// Raw HTML kept in an answer or a note carries no styles and none of the marks
+// that the page's own styles and click handlers look for, apart from those that
+// this renderer writes on links and images.
+const _RENDERER_CLASSES = new Set(['chat-link', 'chat-image', 'chat-inline-image', 'chat-image-fallback']);
+function _isPageHook(name, value) {
+  return name === 'style' || name === 'id' || name === 'name'
+    || (name === 'class' && !_RENDERER_CLASSES.has(value))
+    || (name.startsWith('data-') && !name.startsWith('data-md-'));
+}
+
+function _enforceSafeElementAttributes(el, note, bare = false) {
+  // Never lay foreign content over the rest of the page.
+  if (el.style?.position === 'fixed') el.style.removeProperty('position');
   for (const attr of Array.from(el.attributes)) {
     const name = attr.name.toLowerCase();
+    if (bare && _isPageHook(name, attr.value)) {
+      el.removeAttribute(attr.name);
+      continue;
+    }
     if (note && ((note.images && _isNoteFetch(name, attr.value))
       || (NOTE_LINK_ATTRS.has(name) && !noteLinkAllowed(attr.value)))) {
       el.removeAttribute(attr.name);
@@ -559,7 +621,7 @@ function _enforceSafeElementAttributes(el, note) {
   }
 }
 
-function _cleanAllowedHtmlOnce(htmlString, note) {
+function _cleanAllowedHtmlOnce(htmlString, note, bare) {
   if (!DOMPurify || !DOMPurify.isSupported || typeof DOMPurify.sanitize !== 'function' || typeof DOMParser !== 'function') {
     return escapeHtml(String(htmlString || ''));
   }
@@ -576,7 +638,7 @@ function _cleanAllowedHtmlOnce(htmlString, note) {
       el.remove();
       continue;
     }
-    _enforceSafeElementAttributes(el, note);
+    _enforceSafeElementAttributes(el, note, bare);
   }
   return parsed.body.innerHTML;
 }
@@ -645,7 +707,7 @@ export function replaceWithProcessedMarkdown(element, rawMarkdown) {
 // `note` is mdToHtml's notes mode: link targets must pass noteLinkAllowed,
 // and with `note.images` nothing may fetch from another origin (see
 // _isNoteFetch).
-function _sanitizeAllowedHtmlTo(html, note) {
+function _sanitizeAllowedHtmlTo(html, note, bare = false) {
   const raw = String(html == null ? '' : html);
   // Non-browser context (e.g. a future SSR/Node import): fail closed by
   // escaping rather than trusting the markup.
@@ -655,7 +717,7 @@ function _sanitizeAllowedHtmlTo(html, note) {
   // tree (the basis of mutation-XSS), so re-clean until it stops changing.
   let out = raw;
   for (let i = 0; i < 4; i++) {
-    const next = _cleanAllowedHtmlOnce(out, note);
+    const next = _cleanAllowedHtmlOnce(out, note, bare);
     if (next === out) break;
     out = next;
   }
@@ -677,7 +739,12 @@ export function hasUnclosedThinkTag(text) {
 }
 
 export function startsWithReasoningPrefix(text) {
-  return /^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |i need |i should |i will |i'll |i am going |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|they are |the question |i can )/i.test(text || '');
+  // Only explicit reasoning/planning markers count here. Conversational
+  // answer openers ("I'll …", "I will …", "I can …", "I am going …") are how
+  // normal replies often begin; treating them as untagged reasoning hid a
+  // complete saved answer (e.g. "I'll open Google Maps …") inside the
+  // collapsed thinking drawer.
+  return /^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |i need |i should |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|they are |the question )/i.test(text || '');
 }
 
 export function normalizeThinkingMarkup(text) {
@@ -748,7 +815,7 @@ function normalizePlainThinking(text) {
     }
   }
 
-  if (/^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|i need to |i should |i will |i'll |i am going )/i.test(trimmed)) {
+  if (startsWithReasoningPrefix(trimmed)) {
     const thinkBlock = withoutPrefix.trim();
     if (thinkBlock) return `<think>${thinkBlock}</think>`;
   }
@@ -1508,7 +1575,9 @@ export function mdToHtml(src, opts) {
   // characters as placeholders, so they go back first: the sanitizer must
   // see `javascript\:` as the `javascript:` the page would end up with.
   const restoreNoteEscapes = html => (escapedChars.length ? html.replace(/___MD_ESC_(\d+)___/g, (_m, i) => escapeHtml(escapedChars[Number(i)])) : html);
-  const noteHtml = notesImages || notesDialect || interactiveTasks ? { images: notesImages } : null;
+  const imagesAsLinks = _imagesAsLinks && !notesImages && opts?.shortcodes !== false;
+  const noteHtml = notesImages || notesDialect || interactiveTasks || imagesAsLinks
+    ? { images: notesImages || imagesAsLinks } : null;
   const allowedHtmlBlocks = [];
   const codeBlocks = [];
   const inlineCodeBlocks = [];
@@ -1558,7 +1627,7 @@ export function mdToHtml(src, opts) {
     }
 
     // Mermaid diagrams: render as diagram instead of code block
-    if (lang && lang.toLowerCase() === 'mermaid') {
+    if (lang && lang.toLowerCase() === 'mermaid' && !imagesAsLinks) {
       const mermaidId = 'mermaid-' + Date.now() + '-' + mermaidBlocks.length;
       const raw = cleaned.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
       const placeholder = `___MERMAID_BLOCK_${mermaidBlocks.length}___`;
@@ -1574,13 +1643,13 @@ export function mdToHtml(src, opts) {
     const langClass = lang ? ` class="language-${lang}"` : '';
     const runnableLangs = ['python','py','javascript','js','html','bash','sh','shell','zsh'];
     const runBtn = (lang && runnableLangs.includes(lang.toLowerCase()))
-      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
+      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" data-run-key="${RUN_KEY}" data-code-runner-token="${_CODE_RUN_PROVENANCE}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
       : '';
     const editBtn = `<button type="button" class="edit-code" title="Edit"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>`;
     const fenceStamp = sourceMap && fence
       ? ` data-md-open="${escapeHtml(fence.open)}"${fence.close == null ? '' : ` data-md-close="${escapeHtml(fence.close)}"`}`
       : '';
-    codeBlocks.push(`<pre${fenceStamp}><code${langClass} data-lang="${lang || ''}">${escapeHtml(escaped)}</code>${runBtn}${editBtn}<button type="button" class="copy-code" data-code="${escapeHtml(escaped)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></pre>`);
+    codeBlocks.push(`<pre${fenceStamp}><code${langClass} data-lang="${lang || ''}">${escapeHtml(escaped)}</code>${runBtn}${editBtn}<button type="button" class="copy-code" aria-label="Copy code" data-code="${escapeHtml(escaped)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></pre>`);
 
     return placeholder;
   };
@@ -1668,7 +1737,7 @@ export function mdToHtml(src, opts) {
   // right but slip into other formats when listing many in a table.
   // These regexes upgrade the broken forms to proper markdown links so
   // the standard `[text](url)` handler below picks them up.
-  const ANCHOR_KIND = '(?:session|document|note|image|email|event|task|skill|research|cookbook)';
+  const ANCHOR_KIND = '(?:session|document|note|image|email|event|task|skill|research|cookbook|settings)';
   // Case A: `[Name] [#kind-id]` — agent put the URL in brackets, often
   // in a table cell next to the label. Pair them.
   s = s.replace(
@@ -1715,7 +1784,7 @@ export function mdToHtml(src, opts) {
   // the documents' tokens. Character references cannot introduce structural
   // markup.
   const cleanAllowedHtml = (html) => _sanitizeAllowedHtmlTo(
-    restoreEscapes(restoreNoteEscapes(html), (char) => `&#${char.charCodeAt(0)};`), noteHtml);
+    restoreEscapes(restoreNoteEscapes(html), (char) => `&#${char.charCodeAt(0)};`), noteHtml, !commonmark);
   // `raw` is what the block stood for in the source, for the editor's stamps.
   const pushAllowedHtml = (html, raw) => {
     const placeholder = `___ALLOWED_HTML_${allowedHtmlBlocks.length}___`;
@@ -1730,6 +1799,7 @@ export function mdToHtml(src, opts) {
     alt = literal(alt);
     url = literal(url);
     if (title !== undefined) title = literal(title);
+    if (imagesAsLinks) return linkHtml(alt || url, url);
     if (!notesImages) return imageHtml(alt, url, title);
     // The image's markdown as written, for the editor's stamps.
     const stamps = (extra = '') => (sourceMap
@@ -1900,7 +1970,6 @@ export function mdToHtml(src, opts) {
         const align = aligns[col] || '';
         html += `<${tag}${align ? ` data-align="${align}"` : ''} style="padding: 8px; text-align: ${align || 'left'}; border-bottom: 1px solid var(--border);">${cell.trim()}</${tag}>`;
       });
-
       html += '</tr>';
     });
 
@@ -1980,7 +2049,7 @@ export function mdToHtml(src, opts) {
     `<blockquote>${m.trim().replace(/<\/?bq>/g, (t) => t === '<bq>' ? '<p>' : '</p>')}</blockquote>`);
 
   // Paragraphs - but NOT for code block placeholders or allowed HTML
-  s = s.replace(/^(?!<h\d|<ul>|<ol>|<li|<oli>|<\/li>|<pre>|<blockquote>|<bq>|<hr>|___CODE_BLOCK_|___ALLOWED_HTML_|___MATH_BLOCK_|___MERMAID_BLOCK_|___SVG_BLOCK_)([^\n]+)$/gm, '<p>$1</p>');
+  s = s.replace(/^(?!<h\d|<ul>|<ol>|<li|<oli>|<\/li>|<pre>|<blockquote>|<bq>|<hr>|<div|<table|___CODE_BLOCK_|___ALLOWED_HTML_|___MATH_BLOCK_|___MERMAID_BLOCK_|___SVG_BLOCK_)([^\n]+)$/gm, '<p>$1</p>');
 
   // Line breaks within paragraphs
   s = s.replace(/<p>([\s\S]*?)<\/p>/g, (match, content) => {
@@ -2148,6 +2217,9 @@ const markdownModule = {
   squashOutsideCode,
   renderContent,
   processWithThinking,
+  isOwnRunButton,
+  setImagesAsLinks,
+  withImagesAsLinks,
   createCollapsible,
   hasUnclosedThinkTag,
   extractThinkingBlocks,
@@ -2156,7 +2228,8 @@ const markdownModule = {
   renderMermaid,
   renderMath,
   ensureMermaid,
-  ensureKatex
+  ensureKatex,
+  isTrustedCodeRunButton
 };
 
 export default markdownModule;
@@ -2189,6 +2262,13 @@ function _hashThinkingContent(el) {
   }
   return String(h);
 }
+// One sticky choice for every thinking drawer: the last time the user opened
+// or folded one decides how all later ones appear ('1' open, '0' folded).
+const THINK_OPEN_PREF_KEY = 'odysseus.thinkingOpenPref';
+function _thinkingOpenPref() {
+  try { return localStorage.getItem(THINK_OPEN_PREF_KEY); } catch { return null; }
+}
+window.__odysseusThinkingPrefOpen = () => _thinkingOpenPref() === '1';
 function _setThinkingExpanded(content, toggle, header, expanded) {
   if (!content || !toggle) return;
   content.classList.toggle('expanded', expanded);
@@ -2200,9 +2280,13 @@ function _setThinkingExpanded(content, toggle, header, expanded) {
   }
 }
 
-// Delegated click handler for thinking toggle (CSP-safe, no inline onclick)
+// Delegated click handler for thinking toggle (CSP-safe, no inline onclick).
+// Guard the binding: app.js and chatRenderer can load this module under two
+// cache-bust tokens, and a second listener toggles the drawer straight back.
+if (!window.__odysseusThinkingClickBound) {
+window.__odysseusThinkingClickBound = true;
 document.addEventListener('click', function(e) {
-  const listMore = e.target.closest?.('a.chat-link[href^="#notes-more-"], a.chat-link[href^="#skills-more-"], a.chat-link[href^="#memories-more-"], a.chat-link[href^="#events-more-"], a.chat-link[href^="#sessions-more-"]');
+  const listMore = e.target.closest?.('a.chat-link[href^="#notes-more-"], a.chat-link[href^="#skills-more-"], a.chat-link[href^="#memories-more-"], a.chat-link[href^="#sessions-more-"]');
   if (listMore) {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -2259,7 +2343,19 @@ document.addEventListener('click', function(e) {
   if (!content || !toggle) return;
 
   const willExpand = !content.classList.contains('expanded');
-  _setThinkingExpanded(content, toggle, header, willExpand);
+  const liveLabel = header.querySelector('.live-think-header-text');
+  if (liveLabel) {
+    // Live drawer: while the model is still thinking its header is the running
+    // status, so only flip classes; once done, swap View/Hide like the others.
+    content.classList.toggle('expanded', willExpand);
+    toggle.classList.toggle('expanded', willExpand);
+    if (/^(View|Hide) thinking process$/.test(liveLabel.textContent || '')) {
+      liveLabel.textContent = (willExpand ? 'Hide' : 'View') + ' thinking process';
+    }
+  } else {
+    _setThinkingExpanded(content, toggle, header, willExpand);
+  }
+  try { localStorage.setItem(THINK_OPEN_PREF_KEY, willExpand ? '1' : '0'); } catch {}
 
   // Persist by content hash so the choice survives a refresh.
   const hash = _hashThinkingContent(content);
@@ -2269,6 +2365,7 @@ document.addEventListener('click', function(e) {
   else set.delete(hash);
   _saveExpandedSet(set);
 });
+}
 
 // Watch the chat history; whenever a thinking section appears, expand it if
 // its hash matches one the user previously expanded.
@@ -2281,14 +2378,19 @@ document.addEventListener('click', function(e) {
       ? [root]
       : [...root.querySelectorAll('.thinking-section')];
     if (!sections.length) return;
+    const pref = _thinkingOpenPref();
+    if (pref === '0') return;
     const set = _loadExpandedSet();
-    if (!set.size) return;
+    if (pref !== '1' && !set.size) return;
     for (const sec of sections) {
       const content = sec.querySelector('.thinking-content');
       if (!content) continue;
       if (content.classList.contains('expanded')) continue;
-      const hash = _hashThinkingContent(content);
-      if (!hash || !set.has(hash)) continue;
+      if (sec.querySelector('.live-think-header-text')) continue;
+      if (pref !== '1') {
+        const hash = _hashThinkingContent(content);
+        if (!hash || !set.has(hash)) continue;
+      }
       const header = sec.querySelector('.thinking-header[data-thinking-id]');
       const id = header?.dataset.thinkingId;
       const toggle = id ? document.getElementById(id + '-toggle') : null;
@@ -2323,14 +2425,21 @@ function _endpointNameFromUrl(url) {
   }
 }
 
+const _trustedEndpointAddButtons = new WeakSet();
+let _modelEndpointLinkWatcherWired = false;
+const _UNTRUSTED_ENDPOINT_CONTAINERS =
+  'label, .email-bubbles, .email-bubble-body, .email-body, .email-reader-body, #email-reader-body, .doc-rich-preview, #doc-preview, #doc-email-richbody, .doc-preview-content, [contenteditable="true"]';
+
 function _appendEndpointAddButtons(root) {
   if (!root || !root.querySelectorAll) return;
+  if (root.closest?.(_UNTRUSTED_EMAIL_CONTAINER_SELECTOR)) return;
   const anchors = root.matches?.('a[href]')
     ? [root]
     : [...root.querySelectorAll('a[href]')];
   for (const anchor of anchors) {
     if (anchor.dataset.endpointAddChecked === '1') continue;
     anchor.dataset.endpointAddChecked = '1';
+    if (anchor.closest?.(_UNTRUSTED_ENDPOINT_CONTAINERS)) continue;
     const href = anchor.getAttribute('href') || '';
     if (!_isModelEndpointUrl(href)) continue;
     if (anchor.nextElementSibling?.classList?.contains('model-endpoint-add-btn')) continue;
@@ -2341,6 +2450,7 @@ function _appendEndpointAddButtons(root) {
     btn.dataset.endpointUrl = new URL(href, window.location.origin).href.replace(/\/+$/, '');
     btn.title = 'Add this OpenAI-compatible endpoint to the model picker';
     btn.innerHTML = '<span aria-hidden="true">+</span><span>Add to model picker</span>';
+    _trustedEndpointAddButtons.add(btn);
     anchor.insertAdjacentElement('afterend', btn);
   }
 }
@@ -2348,6 +2458,11 @@ function _appendEndpointAddButtons(root) {
 async function _registerEndpointFromButton(btn) {
   const baseUrl = String(btn?.dataset?.endpointUrl || '').trim();
   if (!baseUrl || !_isModelEndpointUrl(baseUrl)) return;
+  const confirmed = await uiModule.styledConfirm(
+    `Add "${baseUrl}" to the model picker?`,
+    { title: 'Add model endpoint', confirmText: 'Add' },
+  );
+  if (!confirmed) return;
   const original = btn.innerHTML;
   btn.disabled = true;
   btn.innerHTML = '<span aria-hidden="true">...</span><span>Adding</span>';
@@ -2402,12 +2517,14 @@ async function _registerEndpointFromButton(btn) {
 }
 
 (function _watchModelEndpointLinks() {
-  if (window._modelEndpointLinkWatcherWired) return;
-  window._modelEndpointLinkWatcherWired = true;
+  if (_modelEndpointLinkWatcherWired) return;
+  _modelEndpointLinkWatcherWired = true;
 
   document.addEventListener('click', (e) => {
     const btn = e.target.closest?.('.model-endpoint-add-btn');
-    if (!btn) return;
+    // Only a button that this page added itself, not HTML from a document.
+    if (!btn || !_trustedEndpointAddButtons.has(btn)) return;
+    if (btn.closest?.(_UNTRUSTED_ENDPOINT_CONTAINERS)) return;
     e.preventDefault();
     e.stopPropagation();
     _registerEndpointFromButton(btn);

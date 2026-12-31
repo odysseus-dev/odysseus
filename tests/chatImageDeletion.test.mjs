@@ -16,7 +16,8 @@ test('chat images are kept by the primary confirmation choice', async () => {
   const h = harness();
   assert.equal(await h.confirm(['one']), true);
   assert.match(h.prompts[0][0], /images in Gallery/);
-  assert.equal(h.prompts[0][1].confirmText, 'Delete chat only');
+  assert.equal(h.prompts[0][1].confirmText, 'Delete Chat');
+  assert.equal(h.prompts[0][1].alternateText, 'Delete Images');
   assert.equal(h.url('one'), '/api/session/one?delete_images=false');
 });
 test('explicit image deletion applies to all selected chats once', async () => {

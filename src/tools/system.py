@@ -82,6 +82,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         md = sm.read_skill_md(name, owner=owner)
         if md is None:
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
+        sm.record_use(name, owner=owner)
         return {"results": md}
 
     if action == "view_ref":
@@ -325,7 +326,8 @@ def _task_structured_schedule(args, fallback_time=None):
             'cron_expression': f'{parsed.minute} {parsed.hour} * * {cron_days}'}
 
 
-def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], action_name: Optional[str]) -> Optional[Dict]:
+def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], action_name: Optional[str],
+                              output_target: Optional[str] = None) -> Optional[Dict]:
     """Apply the shared admin-only task-action policy to a tool call.
 
     ``POST /api/tasks`` and the scheduler both refuse ``run_local``,
@@ -334,14 +336,14 @@ def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], ac
     Those actions reach ``subprocess.run(shell=True)`` / SSH with no sandbox,
     so the model-facing tool must apply the same policy at create/edit/
     resume/run time instead of storing a task the scheduler will only pause
-    later. Returns the tool error dict to hand back, or None when allowed.
+    later. The same holds for a result that goes out through an MCP server.
+    Returns the tool error dict to hand back, or None when allowed.
     """
-    from src.task_action_policy import (
-        is_admin_only_task_action,
-        owner_has_admin_task_privileges,
-    )
-    if is_admin_only_task_action(task_type, action_name) and not owner_has_admin_task_privileges(owner):
-        return {"error": f"Action '{action_name}' requires admin privileges", "exit_code": 1}
+    from src.task_action_policy import admin_only_task_reason, owner_has_admin_task_privileges
+
+    reason = admin_only_task_reason(task_type, action_name, output_target)
+    if reason and not owner_has_admin_task_privileges(owner):
+        return {"error": reason, "exit_code": 1}
     return None
 
 
@@ -349,7 +351,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_tasks tool calls: CRUD on scheduled tasks."""
     import uuid as _uuid
     from core.database import SessionLocal, ScheduledTask
-    from src.task_scheduler import compute_next_run
+    from src.task_scheduler import _resolve_task_timezone, compute_next_run
 
     try:
         args = _parse_tool_args(content)
@@ -466,6 +468,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     bits.append(t.cron_expression)
                 if t.scheduled_time:
                     bits.append(str(t.scheduled_time))
+                if t.schedule != "once" and (zone := _resolve_task_timezone(db, t)):
+                    bits.append(f"in {zone} time")
                 if t.next_run:
                     bits.append(f"next {t.next_run.isoformat()}Z")
                 detail = ", ".join(bits)
@@ -486,7 +490,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": "Prompt is required for llm/research tasks", "exit_code": 1}
             if task_type == "action" and not args.get("action_name"):
                 return {"error": "action_name is required for action tasks", "exit_code": 1}
-            denied = _admin_task_action_denied(owner, task_type, args.get("action_name"))
+            denied = _admin_task_action_denied(owner, task_type, args.get("action_name"), args.get("output_target"))
             if denied:
                 return denied
 
@@ -556,7 +560,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             # edit, so an llm task can't be flipped into a shell action.
             next_task_type = args["task_type"] if args.get("task_type") is not None else task.task_type
             next_action = args["action_name"] if args.get("action_name") is not None else task.action
-            denied = _admin_task_action_denied(owner, next_task_type, next_action)
+            next_target = args["output_target"] if args.get("output_target") is not None else task.output_target
+            denied = _admin_task_action_denied(owner, next_task_type, next_action, next_target)
             if denied:
                 return denied
 
@@ -610,6 +615,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 changed.append("trigger_count")
 
             schedule_changed = False
+            zone = None
             for field in ("schedule", "scheduled_time", "scheduled_day", "cron_expression"):
                 if args.get(field) is not None:
                     setattr(task, field, args[field])
@@ -625,10 +631,12 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if schedule_changed and (task.trigger_type or "schedule") == "schedule":
                 if task.schedule == "once" and task.scheduled_date is None:
                     raise ValueError("scheduled_date is required for a one-off task")
+                zone = _resolve_task_timezone(db, task)
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time, task.scheduled_day,
                     task.scheduled_date,
                     cron_expression=task.cron_expression,
+                    tz_name=zone,
                 )
                 if task.schedule == "once" and task.next_run is None:
                     raise ValueError("scheduled_date must be in the future")
@@ -636,7 +644,11 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     raise ValueError("A valid cron_expression is required for schedule=cron")
 
             db.commit()
-            return {"response": f"Updated task '{task.name}': {', '.join(changed)}", "exit_code": 0}
+            answer = f"Updated task '{task.name}': {', '.join(changed)}"
+            if zone and task.schedule != "once" and task.next_run:
+                # The model may have converted to UTC, as it does for other tasks.
+                answer += f". Its schedule is in {zone} time, not UTC. Next run: {task.next_run.isoformat()}Z"
+            return {"response": answer, "exit_code": 0}
 
         elif action == "delete":
             task, error = _task_by_id_or_exact_name("delete")
@@ -659,7 +671,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if action == "pause":
                 task.status = "paused"
             else:
-                denied = _admin_task_action_denied(owner, task.task_type, task.action)
+                denied = _admin_task_action_denied(owner, task.task_type, task.action, task.output_target)
                 if denied:
                     return denied
                 task.status = "active"
@@ -668,6 +680,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                         task.schedule, task.scheduled_time, task.scheduled_day,
                         task.scheduled_date,
                         cron_expression=task.cron_expression,
+                        tz_name=_resolve_task_timezone(db, task),
                     )
                     if task.schedule == "once" and task.next_run is None:
                         raise ValueError("A future scheduled_date is required to resume this one-off task")
@@ -682,7 +695,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return error
             if owner and task.owner != owner:
                 return {"error": "Access denied", "exit_code": 1}
-            denied = _admin_task_action_denied(owner, task.task_type, task.action)
+            denied = _admin_task_action_denied(owner, task.task_type, task.action, task.output_target)
             if denied:
                 return denied
 

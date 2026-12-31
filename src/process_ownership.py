@@ -182,16 +182,68 @@ def _ps_token(pid: int) -> Optional[str]:
     return f"ps:{' '.join(value.split())}"
 
 
+_WIN32_KERNEL32: Any = None
+
+
+def _win32_kernel32() -> Any:
+    """Return a private kernel32 handle with pointer-sized Win32 prototypes."""
+    global _WIN32_KERNEL32
+    if _WIN32_KERNEL32 is not None:
+        return _WIN32_KERNEL32
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    lp_filetime = ctypes.POINTER(wintypes.FILETIME)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetProcessTimes.argtypes = (
+        wintypes.HANDLE,
+        lp_filetime,
+        lp_filetime,
+        lp_filetime,
+        lp_filetime,
+    )
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    _WIN32_KERNEL32 = kernel32
+    return kernel32
+
+
 def _win32_token(pid: int) -> Optional[str]:
     import ctypes
     from ctypes import wintypes
 
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    SYNCHRONIZE = 0x00100000
+    WAIT_OBJECT_0 = 0x00000000
+    WAIT_TIMEOUT = 0x00000102
+    kernel32 = _win32_kernel32()
+    handle = kernel32.OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+        False,
+        int(pid),
+    )
+    ERROR_INVALID_PARAMETER = 87
     if not handle:
-        return None
+        err = ctypes.get_last_error()
+        if err == ERROR_INVALID_PARAMETER:
+            return None
+        raise InspectionUnavailable(f"OpenProcess({pid}) failed with error {err}")
     try:
+        # An ended process can still be opened while another handle to it is
+        # open. A zero-timeout wait distinguishes a signaled (exited) process
+        # from a live one without confusing exit code 259 with STILL_ACTIVE.
+        wait_result = kernel32.WaitForSingleObject(handle, 0)
+        if wait_result == WAIT_OBJECT_0:
+            return None
+        if wait_result != WAIT_TIMEOUT:
+            raise InspectionUnavailable(
+                f"WaitForSingleObject({pid}) returned {wait_result}"
+            )
         creation = wintypes.FILETIME()
         exit_time = wintypes.FILETIME()
         kernel_time = wintypes.FILETIME()

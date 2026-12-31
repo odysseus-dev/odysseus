@@ -17,6 +17,7 @@ def test_legacy_word_reader_uses_bounded_strings_fallback(monkeypatch, tmp_path)
 
     def fake_run(command, **kwargs):
         calls.append((command, kwargs))
+        assert kwargs["stdin"].read() == b"old binary Word data"
         output = "APOL estimate\nOcean freight AUD 2.48/copy\n" if "-e" not in command else ""
         return SimpleNamespace(stdout=output, returncode=0)
 
@@ -26,7 +27,7 @@ def test_legacy_word_reader_uses_bounded_strings_fallback(monkeypatch, tmp_path)
 
     assert "Legacy Word content" in result
     assert "Ocean freight AUD 2.48/copy" in result
-    assert calls[0][0] == ["strings", "-n", "4", str(path)]
+    assert calls[0][0] == ["strings", "-n", "4"]
     assert calls[0][1]["timeout"] == 20
     assert calls[0][1]["check"] is False
 
@@ -43,6 +44,7 @@ def test_legacy_word_reader_prefers_antiword(monkeypatch, tmp_path):
 
     def fake_run(command, **kwargs):
         calls.append(command)
+        assert kwargs["stdin"].read() == b"old binary Word data"
         return SimpleNamespace(stdout="Converted estimate", returncode=0)
 
     monkeypatch.setattr(document_processor.subprocess, "run", fake_run)
@@ -50,7 +52,7 @@ def test_legacy_word_reader_prefers_antiword(monkeypatch, tmp_path):
     result = document_processor.extract_local_document(str(path))
 
     assert "extracted with antiword" in result
-    assert calls == [["antiword", str(path)]]
+    assert calls == [["antiword", "-"]]
 
 
 def test_upload_handler_recognizes_legacy_word_documents():

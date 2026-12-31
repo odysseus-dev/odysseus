@@ -134,7 +134,7 @@ async def test_editor_agent_models_non_admin_redacts_urls_and_probe():
     route = next(r for r in router.routes if r.path == "/api/editor/agent-models")
 
     raw_models = [
-        {"id": "Qwen/Qwen3.5-9B", "label": "Qwen3.5-9B · local", "source": "local", "vision": True, "base_url": "http://100.69.120.65:8097/v1"},
+        {"id": "Qwen/Qwen3.5-9B", "label": "Qwen3.5-9B · local", "source": "local", "vision": True, "base_url": "http://100.64.0.10:8097/v1"},
         {"id": "hosted-default", "label": "hosted-default", "source": "hosted", "vision": None, "base_url": "https://api.hosted.ai/v1"},
     ]
 
@@ -150,7 +150,7 @@ async def test_editor_agent_models_non_admin_redacts_urls_and_probe():
     assert len(data["models"]) == 2
     for m in data["models"]:
         assert "base_url" not in m
-    assert "100.69.120.65" not in json.dumps(data)
+    assert "100.64.0.10" not in json.dumps(data)
 
 
 def test_visible_image_endpoint_for_base_supports_id_and_url():
@@ -327,6 +327,7 @@ async def test_editor_image_models_auth_disabled_mode_includes_urls():
     )
 
     with patch("src.auth_helpers._auth_disabled", return_value=True), \
+         patch("core.middleware.auth_disabled", return_value=True), \
          patch("core.database.SessionLocal", return_value=fake_db), \
          patch("src.auth_helpers.owner_filter", side_effect=lambda q, *a, **k: q), \
          patch("src.endpoint_resolver._endpoint_enabled_models", return_value=["qwen-image-edit"]):
@@ -366,7 +367,7 @@ async def test_editor_agent_models_admin_includes_urls_and_probe():
     route = next(r for r in router.routes if r.path == "/api/editor/agent-models")
 
     raw_models = [
-        {"id": "Qwen/Qwen3.5-9B", "label": "Qwen3.5-9B · local", "source": "local", "vision": True, "base_url": "http://100.69.120.65:8097/v1"},
+        {"id": "Qwen/Qwen3.5-9B", "label": "Qwen3.5-9B · local", "source": "local", "vision": True, "base_url": "http://100.64.0.10:8097/v1"},
         {"id": "hosted-default", "label": "hosted-default", "source": "hosted", "vision": None, "base_url": "https://api.hosted.ai/v1"},
     ]
 
@@ -379,7 +380,7 @@ async def test_editor_agent_models_admin_includes_urls_and_probe():
     data = json.loads(resp.body.decode())
     assert data.get("probe") == {"status": "online", "model": "Qwen3.5-9B"}
     assert len(data["models"]) == 2
-    assert data["models"][0].get("base_url") == "http://100.69.120.65:8097/v1"
+    assert data["models"][0].get("base_url") == "http://100.64.0.10:8097/v1"
 
 
 @pytest.mark.asyncio
@@ -389,7 +390,7 @@ async def test_editor_agent_models_admin_delegated_bearer_token_redacts_urls_and
     route = next(r for r in router.routes if r.path == "/api/editor/agent-models")
 
     raw_models = [
-        {"id": "Qwen/Qwen3.5-9B", "label": "Qwen3.5-9B · local", "source": "local", "vision": True, "base_url": "http://100.69.120.65:8097/v1"},
+        {"id": "Qwen/Qwen3.5-9B", "label": "Qwen3.5-9B · local", "source": "local", "vision": True, "base_url": "http://100.64.0.10:8097/v1"},
     ]
 
     req = create_fake_request(

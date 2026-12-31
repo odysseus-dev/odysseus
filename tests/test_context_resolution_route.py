@@ -51,10 +51,10 @@ async def test_chat_route_reuses_prepared_context_resolution(monkeypatch, contex
 
 
 def _context_harness(monkeypatch):
-    from tests.test_kv_cache_invalidation_2927 import _build_context_harness, _install_chat_helpers_stubs
+    from routes import chat_helpers
+    from tests.test_kv_cache_invalidation_2927 import _build_context_harness
 
-    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
-    sess, request, chat_handler, chat_processor = _build_context_harness(monkeypatch, chat_helpers, history=[])
+    sess, request, chat_handler, chat_processor = _build_context_harness(monkeypatch, history=[])
     legacy = []
     monkeypatch.setattr(
         chat_helpers, "get_context_length",

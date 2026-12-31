@@ -53,7 +53,7 @@ def _endpoint(**kw):
 
 def test_local_refresh_timeout_is_two_seconds():
     model_routes = _load_model_routes()
-    ep = _endpoint(base_url="http://100.67.207.85:8071/v1")
+    ep = _endpoint(base_url="http://100.64.0.11:8071/v1")
     assert model_routes._endpoint_refresh_timeout(ep, "local") == 2.0
     assert model_routes._endpoint_refresh_timeout(ep, "remote") == 2.0
 
@@ -62,7 +62,7 @@ def test_recent_failure_is_not_reprobed_even_when_forced():
     model_routes = _load_model_routes()
     router = model_routes.setup_model_routes(model_discovery=None)
     should = router._should_refresh_endpoint
-    ep = _endpoint(id="remote-dead", base_url="http://100.67.207.85:8071/v1")
+    ep = _endpoint(id="remote-dead", base_url="http://100.64.0.11:8071/v1")
 
     now = time.time()
     ok, info = should(ep, now, force=True)

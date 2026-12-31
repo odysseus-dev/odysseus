@@ -18,14 +18,6 @@ function cancelLocalDraftWrite(key) {
     if (_emailLocalDraftDebounce === pending.timer) _emailLocalDraftDebounce = null;
   }
 
-export function _clearCurrentEmailLocalDraft() {
-    _clearEmailLocalDraft(
-      document.getElementById('doc-email-source-uid')?.value || '',
-      document.getElementById('doc-email-source-folder')?.value || 'INBOX',
-      document.getElementById('doc-email-in-reply-to')?.value || '',
-    );
-  }
-
 export function _clearEmailLocalDraft(sourceUid, sourceFolder, inReplyTo) {
     const key = _emailLocalDraftKey(sourceUid, sourceFolder, inReplyTo);
     if (!key) return;

@@ -312,14 +312,6 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest().lower()
 
 
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest().lower()
-
-
 def _match_basicsr_in_path_or_url(cleaned: str) -> str:
     lower = cleaned.lower()
     for pkg in BASICSR_FAMILY_PACKAGES:
@@ -641,11 +633,6 @@ def inspect_pip_install_basicsr_policy(cmd: str) -> BasicSRInstallInspection:
         unsafe_flags=tuple(unsafe_flags),
         unsupported_reasons=tuple(unsupported_reasons),
     )
-
-
-def detect_basicsr_family_targets(cmd: str) -> list[str]:
-    """Return unique BasicSR-family package names referenced in a pip install command."""
-    return list(inspect_pip_install_basicsr_policy(cmd).targets)
 
 
 def build_local_install_command(

@@ -14,7 +14,7 @@ This spec covers web search, URL fetching, and search-derived context in:
 - search settings in `src/settings.py`, `static/js/settings.js`, and compare/research frontend search callers;
 - YouTube context paths in `src/youtube_handler.py` and `services/youtube/youtube_handler.py`;
 - research visual/report consumers in `src/visual_report.py` and `routes/research/research_routes.py`;
-- tests under `tests/test_search_*`, `tests/test_service_search_*`, `tests/test_services_search_*`, `tests/test_security_regressions.py`, `tests/test_agent_loop.py`, `tests/test_deep_research_*`, `tests/test_research_handler_*`, `tests/test_youtube_*`, and `tests/test_og_image_extraction.py`.
+- tests under `tests/test_search_*`, `tests/test_service_search_*`, `tests/test_services_search_*`, `tests/test_security_regressions.py`, `tests/test_deep_research_*`, `tests/test_research_handler_*`, `tests/test_youtube_*`, and `tests/test_og_image_extraction.py`.
 
 `routes/chat_routes.py` also exposes `GET /api/search`, but that route searches chat messages and belongs to chat history behavior, not web search.
 

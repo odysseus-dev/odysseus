@@ -156,7 +156,7 @@ def test_document_library_all_tabs_lifecycle_and_security_in_browser():
           return originalFetch(input, init);
         };
 
-        const library = await import('/static/js/documentLibrary.js?v=20260911librarybulkdelete1');
+        const library = await import('/static/js/documentLibrary.js?v=20261231release104');
         const openedDocs = [];
         library.initLibrary({
           apiBase: '',

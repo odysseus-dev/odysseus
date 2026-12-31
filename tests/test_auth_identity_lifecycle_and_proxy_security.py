@@ -6,9 +6,10 @@ from __future__ import annotations
 import json
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -217,3 +218,145 @@ def test_trusted_proxy_client_ip_extraction_and_spoof_resistance(monkeypatch):
     assert extract_client_ip(_req("10.0.0.5", "1.1.1.1, 203.0.113.55, 10.0.0.9")) == "203.0.113.55"
     # Untrusted peer still cannot spoof:
     assert extract_client_ip(_req("198.51.100.10", "203.0.113.55")) == "198.51.100.10"
+
+
+@pytest.mark.parametrize("kind", ["pdf", "docx"])
+def test_document_imports_count_the_visitor_and_not_the_proxy(kind, monkeypatch):
+    from routes.document.document_routes import setup_document_routes
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.2")
+    counted = []
+
+    def save_upload(file, client_ip, owner=None):
+        counted.append(client_ip)
+        raise HTTPException(429, "limit")
+
+    app = FastAPI()
+    app.include_router(setup_document_routes(None, SimpleNamespace(save_upload=save_upload)))
+    response = TestClient(app, client=("10.0.0.2", 50000)).post(
+        f"/api/documents/import-{kind}", files={"file": (f"a.{kind}", b"x")},
+        headers={"X-Forwarded-For": "203.0.113.7"})
+    assert (response.status_code, counted) == (429, ["203.0.113.7"])
+
+
+@pytest.fixture
+def two_step_login(tmp_path, monkeypatch):
+    """An account with two-step sign-in, and a way to try sign-ins from any address."""
+    import pyotp
+
+    monkeypatch.setenv("TRUSTED_PROXIES", "testclient,127.0.0.1")
+    monkeypatch.setattr("routes.auth_routes.extract_client_ip", lambda request: request.headers["x-from"])
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("ada", "AdaPass12345!")
+    totp = pyotp.TOTP(mgr.totp_generate_secret("ada"))
+    assert mgr.totp_confirm_enable("ada", totp.now())
+    app = FastAPI()
+    app.include_router(setup_auth_routes(mgr))
+    client = TestClient(app)
+
+    def login(password="AdaPass12345!", code=None, address="198.51.100.1", name="ada"):
+        return client.post("/api/auth/login", headers={"x-from": address},
+                           json={"username": name, "password": password, "totp_code": code})
+
+    return mgr, totp, login
+
+
+def test_refused_sign_in_never_says_which_part_was_wrong(two_step_login):
+    _, totp, login = two_step_login
+    refused = [login(password="wrong"), login(), login(code="000000"), login(name="nobody")]
+    assert {(r.status_code, r.text) for r in refused} == {(401, refused[0].text)}
+    assert login(code=totp.now()).status_code == 200
+
+
+def test_many_failures_stop_strangers_but_not_the_owner(two_step_login):
+    _, totp, login = two_step_login
+    assert login(code=totp.now(), address="192.0.2.7").status_code == 200
+    for n in range(20):
+        assert login(password="wrong", address=f"198.51.100.{n}").status_code == 401
+    # The right password no longer helps from an unknown address.
+    assert login(code=totp.now(), address="203.0.113.5").status_code == 429
+    assert login(code=totp.now(), address="192.0.2.7").status_code == 200
+    # Other accounts are not affected.
+    assert login(name="nobody", address="203.0.113.5").status_code == 401
+
+
+def test_a_sign_in_name_has_an_upper_limit(two_step_login):
+    """Every refused name is kept for a while, so one request must not store a huge one."""
+    mgr, _, login = two_step_login
+    assert login(name="n" * 1000).status_code == 401
+    assert login(name="n" * 1001).status_code == 422
+    # Accounts from before the limit for new names still work.
+    assert mgr.create_user("o" * 200, "AdaPass12345!")
+    assert login(name="o" * 200, address="192.0.2.9").status_code == 200
+
+
+def test_backup_codes_are_long_and_work_once(two_step_login):
+    mgr, _, _ = two_step_login
+    codes = mgr.users["ada"]["totp_backup_codes"]
+    assert len(set(codes)) == 8 and all(len(code) == 16 for code in codes)
+    code = codes[0]
+    assert mgr.totp_verify("ada", code) is True
+    assert mgr.totp_verify("ada", code) is False
+    assert AuthManager(mgr.auth_path).totp_verify("ada", code) is False
+
+
+def test_a_restart_does_not_make_the_owner_a_stranger(two_step_login):
+    mgr, totp, login = two_step_login
+    assert login(code=totp.now(), address="192.0.2.7").status_code == 200
+    assert login(code=totp.now(), address="2001:db8:1:2:aaaa::1").status_code == 200
+
+    restarted = AuthManager(mgr.auth_path)
+    app = FastAPI()
+    app.include_router(setup_auth_routes(restarted))
+    client = TestClient(app)
+
+    def again(address, password="AdaPass12345!"):
+        return client.post("/api/auth/login", headers={"x-from": address},
+                           json={"username": "ada", "password": password, "totp_code": totp.now()}).status_code
+
+    for n in range(20):
+        assert again(f"198.51.100.{n}", "wrong") == 401
+    assert again("203.0.113.5") == 429 and again("2001:db8:1:3::1") == 429
+    assert again("192.0.2.7") == 200
+    # The rest of an IPv6 address changes by itself.
+    assert again("2001:db8:1:2:bbbb::9") == 200
+
+
+def test_only_successful_sign_ins_are_remembered_and_only_the_newest(two_step_login):
+    from core.auth import MAX_SIGN_IN_NETWORKS
+
+    mgr, totp, login = two_step_login
+    login(password="wrong", address="198.51.100.1")
+    assert not mgr.has_signed_in_from("ada", "198.51.100.1")
+    for n in range(MAX_SIGN_IN_NETWORKS + 5):
+        mgr.remember_sign_in("Ada", f"192.0.2.{n}")
+    assert not mgr.has_signed_in_from("ada", "192.0.2.4") and mgr.has_signed_in_from("ada", "192.0.2.5")
+    mgr.remember_sign_in("nobody", "192.0.2.1")
+    assert "nobody" not in mgr.users
+    assert "192.0.2." not in str(mgr.list_users())
+
+
+def test_a_sign_in_works_when_its_address_cannot_be_stored(two_step_login, monkeypatch):
+    mgr, totp, login = two_step_login
+    monkeypatch.setattr(mgr, "remember_sign_in", Mock(side_effect=OSError("disk full")))
+    assert login(code=totp.now()).status_code == 200
+
+
+def test_recent_success_survives_eviction_restart_and_save_retry(two_step_login, monkeypatch):
+    manager, totp, login = two_step_login
+    for n in range(1, 21):
+        manager.remember_sign_in("ada", f"192.0.2.{n}")
+    assert login(address="192.0.2.1", code=totp.now()).status_code == 200
+    with monkeypatch.context() as failed:
+        failed.setattr(manager, "_save", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError):
+            manager.remember_sign_in("ada", "192.0.2.21")
+        assert not manager.has_signed_in_from("ada", "192.0.2.21")
+    manager.remember_sign_in("ada", "192.0.2.21")
+    manager.remember_sign_in("ada", "192.0.2.22", expected_generation=-1)
+    reopened = AuthManager(manager.auth_path)
+    assert reopened.has_signed_in_from("ada", "192.0.2.1")
+    assert reopened.has_signed_in_from("ada", "192.0.2.21")
+    assert not reopened.has_signed_in_from("ada", "192.0.2.2")
+    assert not reopened.has_signed_in_from("ada", "192.0.2.22")

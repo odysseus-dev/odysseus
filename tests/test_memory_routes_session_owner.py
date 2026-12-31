@@ -113,9 +113,9 @@ def test_audit_session_fallback_uses_resolver_without_manual_default(monkeypatch
             return fallback_url, fallback_model, fallback_headers
         return None, None, {}
 
-    async def fake_audit_memories(memory_manager_arg, memory_vector_arg, endpoint_url, model, headers, owner=None):
-        audit_calls.append((memory_manager_arg, memory_vector_arg, endpoint_url, model, headers, owner))
-        return {"before": 2, "after": 1}
+    async def fake_tidy_memories(memory_manager_arg, memory_vector_arg, ask, *, owner):
+        audit_calls.append((memory_manager_arg, memory_vector_arg, *ask, owner))
+        return {"before": 2, "after": 1, "merged": ["m1"]}
 
     fake_model_routes = types.ModuleType("routes.model_routes")
     fake_model_routes._load_settings = lambda: {
@@ -127,7 +127,8 @@ def test_audit_session_fallback_uses_resolver_without_manual_default(monkeypatch
 
     monkeypatch.setattr(mr, "resolve_task_endpoint", fake_resolve_task_endpoint)
     monkeypatch.setattr(task_endpoint, "resolve_task_endpoint", fake_resolve_task_endpoint)
-    monkeypatch.setattr(mr, "audit_memories", fake_audit_memories)
+    monkeypatch.setattr(mr, "tidy_memories", fake_tidy_memories)
+    monkeypatch.setattr(mr, "ask_model", lambda candidates, owner: candidates[0])
     monkeypatch.setitem(sys.modules, "routes.model_routes", fake_model_routes)
     monkeypatch.setattr(
         mr,
@@ -168,7 +169,6 @@ def test_add_memory_rejects_other_users_session(monkeypatch):
     add_memory = _route(router, "/api/memory/add", "POST")
 
     memory_manager.load.return_value = []
-    memory_manager.find_duplicates.return_value = False
     session_manager.get_session.return_value = SimpleNamespace(owner="bob", name="Bob session")
 
     with pytest.raises(HTTPException) as exc:
@@ -288,3 +288,60 @@ def test_import_owned_session_uses_session_endpoint(monkeypatch):
         owner="alice",
     )
     resolve_endpoint.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["add", "delete", "timeout", "timeout_no_merge"])
+def test_audit_counts_only_its_committed_merges(tmp_path, monkeypatch, operation):
+    from src.memory import MemoryManager
+
+    manager = MemoryManager(str(tmp_path))
+    rows = [{"id": str(i), "owner": "alice", "text": text} for i, text in enumerate([
+        "User drinks coffee every morning", "User drinks two cups of coffee each morning before work",
+        "User lives in Porto", "User lives in Porto", "User plays cello"])]
+    manager.save(rows[:2] if operation == "timeout_no_merge" else rows)
+
+    async def answer(messages):
+        if operation.startswith("timeout"):
+            raise TimeoutError
+        if operation == "add":
+            manager.change(lambda stored: stored.append({"id": "new", "owner": "alice", "text": "User skis"}))
+        else:
+            manager.change(lambda stored: stored.pop())
+        return '{"merges":[]}'
+
+    monkeypatch.setattr(mr, "resolve_task_endpoint", lambda *a, **kw: ("url", "model", {}))
+    monkeypatch.setattr(mr, "ask_model", lambda *a: answer)
+    route = _route(mr.setup_memory_routes(manager, MagicMock()), "/api/memory/audit", "POST")
+    if operation == "timeout_no_merge":
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(route(_request("alice"), session=None))
+        assert exc.value.status_code == 502
+        assert len(manager.load_all()) == 2
+        return
+    result = asyncio.run(route(_request("alice"), session=None))
+    assert result["removed"] == 1
+    assert result["after"] == len(manager.load_all())
+    assert result["ok"] is False
+
+
+def test_audit_reports_the_merges_it_saved_before_the_store_broke(tmp_path, monkeypatch):
+    from src.memory import MemoryManager
+
+    manager = MemoryManager(str(tmp_path))
+    manager.save([{"id": str(i), "owner": "alice", "text": text} for i, text in enumerate([
+        "User drinks coffee every morning", "User drinks two cups of coffee each morning before work",
+        "User lives in Porto", "User lives in Porto"])])
+
+    async def answer(messages):
+        with open(manager.memory_file, "w", encoding="utf-8") as handle:
+            handle.write("[{")
+        return '{"merges":[{"keep":2,"drop":[1]}]}'
+
+    monkeypatch.setattr(mr, "resolve_task_endpoint", lambda *a, **kw: ("url", "model", {}))
+    monkeypatch.setattr(mr, "ask_model", lambda *a: answer)
+    route = _route(mr.setup_memory_routes(manager, MagicMock()), "/api/memory/audit", "POST")
+    result = asyncio.run(route(_request("alice"), session=None))
+    assert (result["ok"], result["before"], result["after"], result["removed"]) == (False, 4, 3, 1)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(route(_request("alice"), session=None))
+    assert exc.value.status_code == 503 and "Nothing was changed" in exc.value.detail

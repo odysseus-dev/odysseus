@@ -174,7 +174,6 @@
   border-color: color-mix(in srgb, var(--cookbook-server-color) 55%, var(--border));
   background-color: color-mix(in srgb, var(--cookbook-server-color) 12%, var(--bg));
 }
-.cookbook-output-wrap:hover .cookbook-output-kill { opacity: 0.7; }
 .cookbook-tab-error-dot { --notif-glow: var(--color-error, #f44); }
 /* Brief highlight on the matched task card when jumping from the
    running pill, so the user can spot it among a long list. */

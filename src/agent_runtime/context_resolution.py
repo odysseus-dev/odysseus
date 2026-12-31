@@ -502,18 +502,3 @@ async def resolve_effective_context(
             model, [conflict.to_dict() for conflict in resolution.conflicts],
         )
     return resolution
-
-
-def context_metrics(resolution: Optional[ContextResolution], request_tokens: int) -> dict:
-    """Metrics fields derived only from a stored resolution. Performs no I/O."""
-    resolution = resolution or UNRESOLVED_CONTEXT
-    length = resolution.budget_limit
-    percent = (
-        min(round((request_tokens / length) * 100, 1), 100.0)
-        if length and request_tokens else 0
-    )
-    return {
-        "context_length": length,
-        "context_percent": percent,
-        "context_resolution": resolution.to_dict(),
-    }

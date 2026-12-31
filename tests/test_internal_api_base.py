@@ -50,3 +50,14 @@ def test_no_hardcoded_loopback_left_in_call_sites():
             if stripped.startswith("#"):
                 continue
             assert "localhost:7000" not in ln, f"{rel}: hardcoded loopback URL: {ln.strip()}"
+
+
+def test_the_port_the_server_was_started_on_wins(monkeypatch):
+    import sys
+    from src.constants import internal_api_base
+    monkeypatch.delenv("ODYSSEUS_INTERNAL_BASE", raising=False)
+    monkeypatch.setenv("APP_PORT", "7011")
+    monkeypatch.setattr(sys, "argv", ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7000"])
+    assert internal_api_base() == "http://127.0.0.1:7000"
+    monkeypatch.setattr(sys, "argv", ["python", "app.py"])
+    assert internal_api_base() == "http://127.0.0.1:7011"

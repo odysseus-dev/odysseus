@@ -106,6 +106,7 @@ def private_ca_server(tmp_path):
     ca_path, cert_path, key_path = _write_private_ca_chain(tmp_path)
     server = http.server.ThreadingHTTPServer((_LOOPBACK, 0), _Handler)
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     server_ctx.load_cert_chain(str(cert_path), str(key_path))
     server.socket = server_ctx.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

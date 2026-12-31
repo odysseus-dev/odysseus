@@ -493,6 +493,7 @@ def test_rename_updates_personal_rag_upload_owner(rename_endpoint, monkeypatch):
 
     monkeypatch.setattr(personal_routes, "UPLOADS_DIR", str(tmp_path / "personal_uploads"))
     old_dir = Path(personal_routes._personal_upload_dir_for_owner("alice"))
+    old_dir.mkdir(parents=True)
     old_file = old_dir / "note.txt"
     old_file.write_text("private RAG note", encoding="utf-8")
 

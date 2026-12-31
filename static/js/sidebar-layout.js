@@ -17,19 +17,8 @@ export function syncRailSide() {
  * @param {Object} Storage - Storage module
  * @param {Object} opts
  * @param {Object} opts.documentModule - Document module (for swapSide)
- * @param {Function} opts._closeCompareIfActive
- * @param {Function} opts._deactivateIncognito
- * @param {Object} opts.presetsModule
- * @param {Object} opts.sessionModule
- * @param {Function} opts.el - Element lookup helper
- * @param {*} opts._defaultChat - Default chat config
- * @param {Function} opts._syncResearchIndicator
  */
-export function initSidebarLayout(Storage, opts) {
-  const {
-    documentModule, _closeCompareIfActive, _deactivateIncognito,
-    presetsModule, sessionModule, el, _defaultChat, _syncResearchIndicator
-  } = opts;
+export function initSidebarLayout(Storage, { documentModule }) {
 
   // ── Icon rail + sidebar toggle ──
   const iconRail = document.getElementById('icon-rail');
@@ -140,17 +129,6 @@ export function initSidebarLayout(Storage, opts) {
       if (hamburgerBtn) hamburgerBtn.click();
     });
   }
-
-  // Header-only new-chat aliases. #sidebar-new-chat-btn is wired in app.js
-  // because it needs the full default-model/pending-chat flow; wiring it here
-  // as well caused duplicate click handling and occasional no-op/race behavior.
-  const chatNewBtn = document.getElementById('chat-new-btn');
-  [chatNewBtn].forEach(btn => {
-    if (btn) btn.addEventListener('click', () => {
-      const brandBtn = document.getElementById('sidebar-brand-btn');
-      if (brandBtn) brandBtn.click();
-    });
-  });
 
   // Hamburger cycles: full sidebar → mini → off → full
   let _userToggledSidebar = false;
@@ -282,7 +260,7 @@ export function initSidebarLayout(Storage, opts) {
   if (iconRail) {
     iconRail.addEventListener('click', (e) => {
       const btn = e.target.closest('.icon-rail-btn');
-      if (!btn || btn.id === 'rail-new-session' || btn.id === 'rail-delete-session' || btn.id === 'rail-search-btn' || btn.id === 'rail-settings' || btn.id === 'rail-admin') return;
+      if (!btn || btn.id === 'rail-new-session' || btn.id === 'rail-delete-session' || btn.id === 'rail-search-btn' || btn.id === 'rail-settings') return;
       const sectionId = btn.dataset.section;
       if (!sectionId) return;
       const sidebar = document.getElementById('sidebar');
