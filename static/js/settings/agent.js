@@ -5,6 +5,7 @@
 
 import { byId as el } from './dom.js';
 import { postSettings as _postSettings } from './api.js';
+import { showWorkspaceSharing } from '../workspace.js?v=20261231share';
 
 export async function initAgentSettings() {
   var toolsInput = el('set-agentMaxTools');
@@ -17,6 +18,9 @@ export async function initAgentSettings() {
   var unsandboxedInput = el('set-unsandboxedCommands');
   var msg = el('set-agentMsg');
   if (!toolsInput) return;
+
+  var folderAccess = el('set-folderAccess');
+  if (folderAccess) showWorkspaceSharing(folderAccess).then(function () { el('set-folderAccessRow').hidden = folderAccess.hidden; });
 
   try {
     var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });

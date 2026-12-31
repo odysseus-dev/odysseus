@@ -35,6 +35,8 @@ from core.platform_compat import (
 from routes.shell_routes import TMUX_LOG_DIR
 from src.host_docker_access import (
     container_id,
+    docker_host_command,
+    docker_host_windows_command,
     HOST_DOCKER_ACCESS_HINT,
     HOST_DOCKER_SOCKET_PATH,
     host_docker_access_enabled,
@@ -295,30 +297,6 @@ def _is_generated_ollama_docker_exec_cmd(cmd: str | None) -> bool:
             len(parts) == 7
             or _SAFE_OLLAMA_FILE_TOKEN_RE.fullmatch(parts[7]) is not None
         )
-    )
-
-
-def connect_windows_pc_command(container: str) -> str:
-    """The same for Windows, in a form both PowerShell and Command Prompt accept."""
-    return (
-        'powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create('
-        f"(docker exec {container} cat /app/docker/connect-this-computer.ps1) -join [char]10)) {container}\""
-    )
-
-
-def connect_this_computer_command(container: str) -> str:
-    """Shell command that fetches and runs the connect script from the container.
-
-    Docker Desktop, Colima and rootless Docker each add their own context, and
-    the active one may not be the one running Odysseus, so every context is tried.
-    """
-    script = f"docker exec {container} cat /app/docker/connect-this-computer.sh"
-    run = f'exec sh -c "$s" odysseus {container}'
-    return (
-        "sh -c 'for c in $(docker context ls -q); do export DOCKER_CONTEXT=$c; "
-        f"s=$({script} 2>/dev/null) && {run}; done; unset DOCKER_CONTEXT; "
-        f'[ "$(uname)" = Linux ] && s=$(sudo {script}) && {run}; '
-        'echo "Could not find Odysseus in Docker here. Run this on the computer where Odysseus is installed, with Docker running."\''
     )
 
 
@@ -968,8 +946,8 @@ def setup_cookbook_routes() -> APIRouter:
             return key
         this_computer_path.unlink(missing_ok=True)
         return {
-            "ok": True, "command": connect_this_computer_command(container),
-            "windows_command": connect_windows_pc_command(container), "windows": on_docker_desktop_for_windows(),
+            "ok": True, "command": docker_host_command(container, "connect-this-computer"),
+            "windows_command": docker_host_windows_command(container, "connect-this-computer"), "windows": on_docker_desktop_for_windows(),
         }
 
     @router.get("/api/cookbook/this-computer")

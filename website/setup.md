@@ -144,8 +144,10 @@ resolve them first and approve the concrete command. Exact tool approvals do
 not authorize path values discovered later in a target shell.
 
 **Letting Odysseus work on your own files in Docker.** In Docker, Odysseus sees
-only its own folders. To share one of yours, add this to `.env` with your
-folder's full path, then run `docker compose up -d` again:
+only its own folders. To share one of yours, open Settings > Agent > Access to this computer, choose
+**Share a folder of this computer** and run the command it shows. To do it by
+hand, add this to `.env` with your folder's full path, then run
+`docker compose up -d` again:
 
 ```bash
 COMPOSE_FILE=docker-compose.yml:docker/host-workspace.yml

@@ -17,8 +17,8 @@ import chatRenderer from './chatRenderer.js?v=20261231settingslink1';
 import spinnerModule from './spinner.js';
 import themeModule from './theme.js?v=20261119appicon1';
 import documentModule from './document.js?v=20261202recipientdraft2';
-import workspaceModule from './workspace.js?v=20261203workspacemenu1';
-import settingsModule from './settings.js?v=20261206gallerydefaults1';
+import workspaceModule from './workspace.js?v=20261231share';
+import settingsModule from './settings.js?v=20261231share';
 import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -1340,7 +1340,7 @@ async function _cmdWorkspace(args, ctx) {
     // folder, sensitive dir, filesystem root).
     workspaceModule.vetAndSetWorkspace(path).then(({ ok, path: resolvedPath }) => {
       if (ok) slashReply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
-      else slashReply(`Can't use <code>${uiModule.esc(path)}</code> as the workspace. Choose a folder with <code>/workspace pick</code>, or type its full path, like <code>/workspace /app/data/workspace</code>. In Docker, Odysseus only sees its own folders until you share one: set <code>ODYSSEUS_HOST_WORKSPACE_DIR</code> in <code>.env</code> as the setup guide shows.`);
+      else slashReply(`Can't use <code>${uiModule.esc(path)}</code> as the workspace. Choose a folder with <code>/workspace pick</code>, or type its full path, like <code>/workspace /app/data/workspace</code>. In Docker, Odysseus only sees its own folders until you share one: type <code>/workspace pick</code>, then choose <strong>Share a folder of this computer</strong>.`);
     });
     return true;
   };

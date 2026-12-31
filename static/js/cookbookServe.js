@@ -2639,7 +2639,9 @@ function _rerenderCachedModels() {
           } else if (!pkg?.installed && ['vllm', 'sglang'].includes(backend) && target.platform === 'windows') {
             _writeNote(`${engineName} does not run on Windows. Choose llama.cpp as the engine and a GGUF version of the model instead.`);
           } else if (!pkg?.installed && _launchInstalls(backend, target)) {
-            _writeNote(`${engineName} is not on ${target.label} yet. Launch installs it for you, which takes a few minutes longer the first time.`);
+            _writeNote(_isAjax && backend === 'mlx'
+              ? 'Ajax uses its own copy of MLX. If it is missing, Launch installs it, which takes a few minutes longer the first time.'
+              : `${engineName} is not on ${target.label} yet. Launch installs it for you, which takes a few minutes longer the first time.`);
           } else if (!pkg?.installed) {
             note.style.color = 'var(--red)';
             note.style.borderColor = 'color-mix(in srgb, var(--red) 40%, transparent)';

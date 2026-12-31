@@ -444,7 +444,7 @@ def test_connect_command_finds_the_docker_context_running_odysseus(tmp_path, run
         tool.chmod(0o755)
 
     result = subprocess.run(
-        ["sh", "-c", cookbook_routes.connect_this_computer_command("abc123")],
+        ["sh", "-c", cookbook_routes.docker_host_command("abc123", "connect-this-computer")],
         env={"PATH": f"{tmp_path}:{os.environ['PATH']}"}, capture_output=True, text=True, timeout=20,
     )
     assert expected in result.stdout

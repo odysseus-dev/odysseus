@@ -908,6 +908,7 @@ const STUBS = new Map([
     },
   ],
   [path.join(JS, 'modalManager.js'), { toggle() { return false; } }],
+  [path.join(JS, 'workspace.js'), { showWorkspaceSharing() { return Promise.resolve(); } }],
 ]);
 
 

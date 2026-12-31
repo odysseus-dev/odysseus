@@ -7,6 +7,7 @@
 
 import Storage, { KEYS } from './storage.js';
 import uiModule from './ui.js?v=20261221smoothscroll1';
+import { showFolderSharing } from './shareFolder.js';
 import { makeWindowDraggable } from './windowDrag.js';
 
 const API_BASE = window.location.origin;
@@ -173,6 +174,17 @@ async function _navigate(path) {
   }
 }
 
+async function _useSharedFolder() {
+  Storage.remove(KEYS.WORKSPACE);
+  const result = await enableDefaultWorkspace();
+  if (_modal && _modal.style.display !== 'none') await _navigate(result.path || '');
+}
+
+/** Show the folder-sharing row in `box`, when Odysseus runs in Docker. */
+export function showWorkspaceSharing(box) {
+  return showFolderSharing(box, _useSharedFolder);
+}
+
 function _getModal() {
   if (_modal) return _modal;
   _modal = document.createElement('div');
@@ -189,6 +201,7 @@ function _getModal() {
              spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"
              placeholder="Type or paste a folder path, then press Enter" />
       <p class="muted workspace-note">File tools are <strong>confined</strong> to this folder. Shell commands start here but are <strong>not sandboxed</strong> and can reach outside it. A workspace scopes the tools; it is not a security boundary.</p>
+      <div id="workspace-share" hidden></div>
       <div class="modal-body workspace-body" id="workspace-body"></div>
       <div class="modal-footer workspace-footer">
         <button type="button" class="confirm-btn confirm-btn-secondary" id="workspace-clear">Turn off</button>
@@ -252,6 +265,7 @@ export async function openWorkspaceBrowser() {
     clearBtn.title = active ? 'Turn the workspace off' : 'Turn the default workspace back on';
   }
   modal.style.display = 'flex';
+  showWorkspaceSharing(modal.querySelector('#workspace-share'));
   try {
     _render(await _load(getWorkspace() || ''));
   } catch (e) {
