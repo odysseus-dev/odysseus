@@ -806,8 +806,23 @@ async def preprocess(
     chat_handler, message, att_ids, sess,
     auto_opened_docs: Optional[list] = None,
     allow_tool_preprocessing: bool = True,
+    *,
+    system_prompt: Optional[str] = None,
+    history_messages: Optional[list] = None,
+    extra_context_messages: Optional[list] = None,
+    context_resolution=None,
 ) -> PreprocessedMessage:
     """Run chat_handler.preprocess_message and wrap the result."""
+    extra_kwargs = {}
+    if system_prompt is not None:
+        extra_kwargs["system_prompt"] = system_prompt
+    if history_messages is not None:
+        extra_kwargs["history_messages"] = history_messages
+    if extra_context_messages is not None:
+        extra_kwargs["extra_context_messages"] = extra_context_messages
+    if context_resolution is not None:
+        extra_kwargs["context_resolution"] = context_resolution
+
     enhanced, user_content, text_ctx, yt_transcripts, att_meta = (
         await chat_handler.preprocess_message(
             message,
@@ -815,6 +830,7 @@ async def preprocess(
             sess,
             auto_opened_docs=auto_opened_docs,
             allow_tool_preprocessing=allow_tool_preprocessing,
+            **extra_kwargs,
         )
     )
     return PreprocessedMessage(
@@ -1227,10 +1243,41 @@ async def build_chat_context(
     # (e.g. fillable PDF → markdown editor doc) so the chat route can
     # announce them to the frontend before streaming.
     auto_opened_docs: list = []
+    existing_history = (
+        _incognito_messages(session_id)
+        if incognito
+        else (sess.get_context_messages() if hasattr(sess, "get_context_messages") else None)
+    )
+    preprocess_extra_ctx: list = []
+    if preset.character_name and preset.persona_memory:
+        preprocess_extra_ctx.append(untrusted_context_message(
+            "persona memory: continuity notes",
+            (
+                f"Continuity notes for the active persona, {preset.character_name}. "
+                "Use these only to maintain established context for this persona; "
+                "do not mention them unless relevant.\n"
+                f"{preset.persona_memory}"
+            ),
+        ))
+    if search_context and allow_tool_preprocessing:
+        preprocess_extra_ctx.append(
+            untrusted_context_message("prefetched search context", search_context)
+        )
+    if selected_notes_context:
+        preprocess_extra_ctx.append(
+            selected_notes_context_message(
+                selected_notes_context, arm_tool_gate=selected_notes_untrusted
+            )
+        )
+
     preprocessed = await preprocess(
         chat_handler, message, att_ids or [], sess,
         auto_opened_docs=auto_opened_docs,
         allow_tool_preprocessing=allow_tool_preprocessing,
+        system_prompt=preset.system_prompt,
+        history_messages=existing_history,
+        extra_context_messages=preprocess_extra_ctx or None,
+        context_resolution=context_resolution,
     )
 
     # Add user message to history. Nobody/incognito uses a request-local
