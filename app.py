@@ -122,7 +122,7 @@ from src.static_assets import CachedStaticFiles
 from src.api_token_capabilities import authorize_api_token_request, check_selected_token_route
 from src.generated_images import (
     GENERATED_IMAGE_HEADERS,
-    build_generated_image_thumbnail,
+    build_generated_image_thumbnail_async,
     resolve_generated_image_path,
 )
 from src.owner_identity import auth_disabled
@@ -788,7 +788,7 @@ async def serve_generated_image(
     }.get(ext, "application/octet-stream")
     if thumb and mime.startswith("image/"):
         try:
-            thumb_path = build_generated_image_thumbnail(img_path, width=w)
+            thumb_path = await build_generated_image_thumbnail_async(img_path, width=w)
             return FileResponse(
                 str(thumb_path),
                 media_type="image/webp",
