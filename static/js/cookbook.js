@@ -2640,23 +2640,42 @@ function _wireTabEvents(body) {
     const _modal = dlFold.closest('#cookbook-modal') || document;
     const _body = _modal.querySelector?.('.cookbook-body');
     const _content = _modal.querySelector?.('.modal-content');
+    if (_modal._cookbookDlFoldAc) {
+      try { _modal._cookbookDlFoldAc.abort(); } catch {}
+    }
+    const _foldAc = typeof AbortController === 'function' ? new AbortController() : null;
+    if (_foldAc) _modal._cookbookDlFoldAc = _foldAc;
+    const _foldCapture = _foldAc ? { capture: true, signal: _foldAc.signal } : true;
+    const _foldPassive = _foldAc ? { capture: true, passive: true, signal: _foldAc.signal } : { capture: true, passive: true };
     const _lastY = new WeakMap();
     const _isPrimaryScroller = (tgt) => tgt === _body || tgt === _content || tgt === _modal;
     _modal.addEventListener('scroll', (e) => {
       const tgt = e.target;
       if (!tgt || typeof tgt.scrollTop !== 'number') return;
       // Ignore scrolls that originate INSIDE the Direct Download body
-      // (e.g. the Trending models list) — those are local to the
+      // (e.g. the Trending models list) - those are local to the
       // section and shouldn't auto-fold the section that owns them.
       if (dlFoldBody.contains && (tgt === dlFoldBody || dlFoldBody.contains(tgt))) return;
       const y = tgt.scrollTop;
       const prev = _lastY.get(tgt) || 0;
       const isPrimaryScroller = _isPrimaryScroller(tgt);
-      // Ignore small layout/bounce movements. Folding is a navigation aid, so
-      // it should only react after the user has actually started scrolling.
-      if (y > prev + 12 && isPrimaryScroller) _maybeFold();
+      // Never auto-fold while the sheet is still entering, while focus is
+      // inside Direct Download, or before the user has actually scrolled past
+      // the Direct Download card itself (banners above it such as Ajax news or
+      // the Docker note must be scrollable without collapsing Direct Download).
+      const entering = Boolean(_content?.classList?.contains('cookbook-modal-entering'));
+      const focusedInside = Boolean(document.activeElement && dlFoldBody.contains(document.activeElement));
+      const pastCard = (() => {
+        if (!isPrimaryScroller) return false;
+        const card = dlFold.closest('.admin-card') || dlFoldBody;
+        const hostRect = tgt.getBoundingClientRect?.();
+        const cardRect = card?.getBoundingClientRect?.();
+        if (!hostRect || !cardRect || !cardRect.height) return y > 120;
+        return cardRect.top < hostRect.top - 12;
+      })();
+      if (y > prev + 12 && isPrimaryScroller && !entering && !focusedInside && pastCard) _maybeFold();
       _lastY.set(tgt, y);
-    }, true);
+    }, _foldCapture);
     // Collapsing the body can clamp the primary scroll host to 0 without
     // dispatching a second scroll event. Catch the user's upward gesture at
     // that boundary so a folded section still reopens as intended.
@@ -2667,17 +2686,17 @@ function _wireTabEvents(body) {
       // Reopen only on a deliberate extra upward gesture while already at the
       // top; reaching scrollTop=0 alone is too sensitive on mobile/trackpads.
       if (e.deltaY < -8 && _mainScrollAtTop()) _maybeUnfoldAtTop();
-    }, { capture: true, passive: true });
+    }, _foldPassive);
     let _touchStartY = null;
     _modal.addEventListener('touchstart', (e) => {
       if (e.touches.length === 1) _touchStartY = e.touches[0].clientY;
-    }, { capture: true, passive: true });
+    }, _foldPassive);
     _modal.addEventListener('touchend', (e) => {
       const endY = e.changedTouches[0]?.clientY;
       const pulledDown = Number.isFinite(_touchStartY) && Number.isFinite(endY) && endY - _touchStartY > 24;
       _touchStartY = null;
       if (pulledDown && _mainScrollAtTop()) _maybeUnfoldAtTop();
-    }, { capture: true, passive: true });
+    }, _foldPassive);
   }
   const hfList = document.getElementById('cookbook-hf-latest-list');
   if (hfList) {
