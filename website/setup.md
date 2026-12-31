@@ -905,5 +905,8 @@ All user data lives in `data/` (gitignored): `app.db` (sessions, messages, docum
 To back up or restore everything in `data/`, see the
 [Backup & Restore guide](backup-restore.md).
 
+For upgrading from 1.0.3 to 1.0.4 and rolling back, see the
+[1.0.4 Upgrade Guide](upgrade-1.0.4.md).
+
 For using Notes (checklists, images, sharing, reminders and agent actions), see
 the [Notes guide](notes.md).

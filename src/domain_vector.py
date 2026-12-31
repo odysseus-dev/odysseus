@@ -252,7 +252,17 @@ class DomainVectorStore:
         if not self._healthy or not _normalize(query):
             return []
 
-        owner_key = str(owner or "").strip()
+        owner_key = str(owner or "").strip().lower()
+        where_filter: Dict[str, Any] = (
+            {
+                "$or": [
+                    {"source": "seed"},
+                    {"$and": [{"source": "learned"}, {"owner": owner_key}]},
+                ]
+            }
+            if owner_key
+            else {"source": "seed"}
+        )
         rows: List[Dict[str, Any]] = []
         priority = {LANE_CUSTOM: 0, LANE_FASTEMBED: 1}
         for lane in self._lanes:
@@ -263,6 +273,7 @@ class DomainVectorStore:
                 results = lane.collection.query(
                     query_embeddings=lane.encode([query]),
                     n_results=min(max(k * 4, k), count),
+                    where=where_filter,
                     include=["distances", "documents", "metadatas"],
                 )
             except Exception as e:
@@ -283,7 +294,7 @@ class DomainVectorStore:
                 metadata = metadatas[idx] if idx < len(metadatas) and metadatas[idx] else {}
                 source = str(metadata.get("source") or "seed")
                 if source != "seed":
-                    row_owner = str(metadata.get("owner") or "").strip()
+                    row_owner = str(metadata.get("owner") or "").strip().lower()
                     if not owner_key or not row_owner or row_owner != owner_key:
                         continue
                 url = _safe_url(metadata.get("url"), resolve_dns=False)
@@ -333,7 +344,7 @@ class DomainVectorStore:
         *,
         owner: Optional[str] = None,
     ) -> bool:
-        owner_key = str(owner or "").strip()
+        owner_key = str(owner or "").strip().lower()
         if not owner_key:
             return False
         target = _safe_url(url, resolve_dns=True)
@@ -355,6 +366,77 @@ class DomainVectorStore:
                 "owner": owner_key,
             },
         }]))
+
+    def delete_owner(self, owner: str) -> int:
+        owner_key = str(owner or "").strip().lower()
+        if not owner_key:
+            return 0
+        if not self._healthy:
+            raise RuntimeError("DomainVectorStore is not healthy")
+        deleted = 0
+        for lane in self._lanes:
+            existing = lane.collection.get(
+                where={"source": "learned"},
+                include=["metadatas"],
+            )
+            ids = list(existing.get("ids") or [])
+            metadatas = list(existing.get("metadatas") or [])
+            matching = [
+                row_id
+                for idx, row_id in enumerate(ids)
+                if str(((metadatas[idx] if idx < len(metadatas) else None) or {}).get("owner") or "").strip().lower() == owner_key
+            ]
+            if matching:
+                lane.collection.delete(ids=matching)
+                deleted += len(matching)
+        return deleted
+
+    def rename_owner(self, old_owner: str, new_owner: str) -> int:
+        old_key = str(old_owner or "").strip().lower()
+        new_key = str(new_owner or "").strip().lower()
+        if not old_key or not new_key or old_key == new_key:
+            return 0
+        if not self._healthy:
+            raise RuntimeError("DomainVectorStore is not healthy")
+        renamed = 0
+        for lane in self._lanes:
+            existing = lane.collection.get(
+                where={"source": "learned"},
+                include=["documents", "metadatas"],
+            )
+            ids = list(existing.get("ids") or [])
+            documents = list(existing.get("documents") or [])
+            metadatas = list(existing.get("metadatas") or [])
+            new_ids: List[str] = []
+            new_docs: List[str] = []
+            new_metas: List[Dict[str, Any]] = []
+            old_ids: List[str] = []
+            for idx, row_id in enumerate(ids):
+                meta = dict((metadatas[idx] if idx < len(metadatas) else None) or {})
+                if str(meta.get("owner") or "").strip().lower() != old_key:
+                    continue
+                doc = str(documents[idx] if idx < len(documents) and documents[idx] is not None else "")
+                query_key = _normalize(meta.get("query") or doc)
+                meta["owner"] = new_key
+                new_id = "learn:" + hashlib.sha1(f"{new_key}\0{query_key}".encode("utf-8")).hexdigest()[:20]
+                old_ids.append(row_id)
+                new_ids.append(new_id)
+                new_docs.append(doc)
+                new_metas.append(meta)
+            if not new_ids:
+                continue
+            lane.collection.upsert(
+                ids=new_ids,
+                documents=new_docs,
+                embeddings=lane.encode(new_docs),
+                metadatas=new_metas,
+            )
+            new_id_set = set(new_ids)
+            stale_ids = [oid for oid in old_ids if oid not in new_id_set]
+            if stale_ids:
+                lane.collection.delete(ids=stale_ids)
+            renamed += len(new_ids)
+        return renamed
 
     def get_stats(self) -> Dict[str, Any]:
         return {

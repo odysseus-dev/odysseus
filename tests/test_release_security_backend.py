@@ -165,7 +165,7 @@ def test_inline_image_blocks_svg_allows_png_nosniff(monkeypatch, tmp_path):
 def test_entrypoint_reads_uid_before_local_bin_path(tmp_path):
     script = (REPO_ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     uid_line = 'CURRENT_UID="$(id -u)"'
-    path_line = 'export PATH="/app/.local/bin:$PATH"'
+    path_line = 'export PATH="$USER_PATH"'
     if_line = 'if [ "$CURRENT_UID" -eq 0 ]; then'
 
     assert uid_line in script
@@ -174,7 +174,8 @@ def test_entrypoint_reads_uid_before_local_bin_path(tmp_path):
     uid_idx = script.index(uid_line)
     path_idx = script.index(path_line)
     if_idx = script.index(if_line)
-    assert uid_idx < path_idx < if_idx
+    # Root gets the longer PATH only once nothing but gosu, by full path, is left to run.
+    assert uid_idx < if_idx < path_idx
 
     local_bin = tmp_path / "local_bin"
     local_bin.mkdir()
@@ -345,7 +346,12 @@ def _load_interactive_middleware(*, auth_enabled: bool = True):
         n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_InteractiveActivityMiddleware"
     )
     mod = ast.Module(body=[cls_node], type_ignores=[])
-    ns = {"_BaseHTTPMiddleware": BaseHTTPMiddleware, "AUTH_ENABLED": auth_enabled}
+
+    async def _stop_own_background_tasks(request, *, reason):
+        return None
+
+    ns = {"_BaseHTTPMiddleware": BaseHTTPMiddleware, "AUTH_ENABLED": auth_enabled, "asyncio": asyncio,
+          "_stop_own_background_tasks": _stop_own_background_tasks}
     exec(compile(mod, "app.py", "exec"), ns)
     return ns["_InteractiveActivityMiddleware"]
 
@@ -367,6 +373,12 @@ def test_interactive_middleware_auth_and_single_user_modes(monkeypatch):
     app = FastAPI()
     app.state.auth_manager = types.SimpleNamespace(is_configured=True)
     app.add_middleware(MiddlewareAuthOn)
+
+    @app.middleware("http")
+    async def _skip_login(request, call_next):
+        # What the login check records for a visitor on a page without login.
+        request.state.skipped_login = True
+        return await call_next(request)
 
     @app.get("/api/ping")
     async def ping():

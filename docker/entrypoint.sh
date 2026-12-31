@@ -132,7 +132,7 @@ CURRENT_UID="$(id -u)"
 USER_PATH="/app/.local/bin:$PATH"
 
 # Setup must succeed as the service user before starting the server.
-if [ "$(id -u)" -eq 0 ]; then
+if [ "$CURRENT_UID" -eq 0 ]; then
     export PATH="$USER_PATH"
     "$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 

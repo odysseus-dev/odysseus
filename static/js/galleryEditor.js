@@ -21,7 +21,7 @@ import { buildZoomFooter as _buildZoomFooter } from './editor/build/topbar.js';
 import {
   controlsHTML as _controlsHTML,
   layerPanelHTML as _layerPanelHTML,
-} from './editor/build/controls.js?v=20260830editor2';
+} from './editor/build/controls.js?v=20261118brushorder1';
 import { createCanvasSizePrompt } from './editor/canvas-size-prompt.js';
 import { createCookbookPrompts } from './editor/cookbook-prompts.js';
 import { createExportCommands } from './editor/export-commands.js';

@@ -319,8 +319,12 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     </article>`;
   }
 
+  function _canManageIntegrations() {
+    return window._canManageSettings === true || !!window._isAdmin;
+  }
+
   function renderAvailableCard(entry) {
-    const admin = !!window._isAdmin;
+    const admin = _canManageIntegrations();
     const search = [entry.name, entry.summary, entry.category, entry.preset, entry.type].filter(Boolean).join(' ').toLowerCase();
     const logoKey = entry.logo || (entry.type === 'api' ? (entry.preset || 'api') : entry.type);
     return `<article class="intg-card intg-tile intg-tile-available${admin ? '' : ' intg-tile-locked'}" role="${admin ? 'button' : 'group'}" tabindex="${admin ? '0' : '-1'}" data-intg-add="1" data-intg-type="${esc(entry.type)}" data-intg-preset="${esc(entry.preset || '')}" data-intg-category="${esc(entry.category)}" data-intg-search="${esc(search)}">
@@ -422,7 +426,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     const categories = _galleryCategories(items, catalog);
     const noticeHtml = integrationNotice ? `
       <div class="intg-followup-note" style="display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:8px;border:1px solid color-mix(in srgb, var(--accent, var(--red)) 35%, transparent);border-left:3px solid var(--accent, var(--red));border-radius:5px;background:color-mix(in srgb, var(--accent, var(--red)) 8%, transparent);font-size:11px;">
-        <span style="flex:1;line-height:1.35">${integrationNotice}</span>
+        <span style="flex:1;line-height:1.35">${esc(integrationNotice)}</span>
         <button type="button" class="admin-btn-sm intg-open-email-settings" style="white-space:nowrap;">Email settings</button>
       </div>` : '';
     const connectedHtml = items.length
@@ -519,7 +523,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     });
     listEl.querySelectorAll('[data-intg-add]').forEach(card => {
       const addCard = () => {
-        if (!window._isAdmin) return;
+        if (!_canManageIntegrations()) return;
         const type = card.dataset.intgType;
         const preset = card.dataset.intgPreset || undefined;
         showForm(type, 'new', preset);

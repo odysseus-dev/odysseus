@@ -2229,7 +2229,14 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     }).catch(() => {});
   } else if (kind === 'settings') {
     const [tab, section] = id.split('--');
-    settingsModule.open(tab, { section });
+    if (window.settingsModule?.open) {
+      window.settingsModule.open(tab, { section });
+    } else {
+      import('./settings.js?v=20261231safehtml').then(mod => {
+        const open = mod.open || (mod.default && mod.default.open);
+        if (open) open(tab, { section });
+      }).catch(() => {});
+    }
   }
 }
 
