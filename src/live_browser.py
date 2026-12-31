@@ -16,13 +16,14 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
 import aiohttp
 
@@ -129,7 +130,21 @@ def _search_base() -> str:
     base = str(os.getenv("SEARXNG_INSTANCE") or "http://127.0.0.1:8080").strip()
     if not base.lower().startswith(("http://", "https://")):
         base = "http://127.0.0.1:8080"
-    return base.rstrip("/")
+    base = base.rstrip("/")
+    # Only the Docker install brings its own search server.
+    return base if _answers(base) else "https://duckduckgo.com"
+
+
+def _answers(base: str) -> bool:
+    """False when `base` is on this computer and nothing listens there."""
+    parts = urlsplit(base)
+    if parts.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    try:
+        socket.create_connection((parts.hostname, parts.port or 80), timeout=0.3).close()
+        return True
+    except OSError:
+        return False
 
 
 def _default_url() -> str:
@@ -148,7 +163,8 @@ def _is_search_text(value: str) -> bool:
 
 
 def _search_url(query: str) -> str:
-    return _search_base() + "/search?q=" + quote_plus(query)
+    base = _search_base()
+    return base + ("/?q=" if base == "https://duckduckgo.com" else "/search?q=") + quote_plus(query)
 
 
 def _clean_url(value: str | None) -> str:

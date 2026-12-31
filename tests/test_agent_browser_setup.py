@@ -42,3 +42,27 @@ def test_browser_tools_load_without_posix_only_modules():
             "from src.agent_tools import web_tools, web_tools_prewave3 as old\nold._user_runtime_dir(); web_tools._user_runtime_dir(); print('ok')")
     done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.stdout.strip().endswith("ok"), done.stderr[-1500:]
+
+
+def test_a_stuck_browser_is_stopped_where_there_are_no_process_groups(monkeypatch):
+    from src import process_lifecycle as lifecycle
+    killed = []
+    monkeypatch.setattr(lifecycle, "IS_WINDOWS", True)
+    monkeypatch.delattr(lifecycle.os, "killpg")
+    monkeypatch.delattr(lifecycle.signal, "SIGKILL")
+    monkeypatch.setattr(lifecycle.os, "kill", lambda pid, sig: killed.append(pid))
+    assert len(lifecycle.term_kill_steps(1)) == 2
+    assert lifecycle.signal_group(4321, 4321, lifecycle.signal.SIGTERM) and killed == [4321]
+
+
+def test_the_browser_starts_on_a_page_that_exists(monkeypatch):
+    import socket
+    from src import live_browser
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        local = f"http://127.0.0.1:{server.getsockname()[1]}"
+        monkeypatch.setenv("SEARXNG_INSTANCE", local)
+        assert live_browser._search_url("a b") == local + "/search?q=a+b"
+    assert live_browser._default_url() == "https://duckduckgo.com"
+    assert live_browser._search_url("a b") == "https://duckduckgo.com/?q=a+b"
+    monkeypatch.setenv("SEARXNG_INSTANCE", "https://search.example.org")
+    assert live_browser._default_url() == "https://search.example.org"

@@ -2360,10 +2360,8 @@ _SEARCH_ENGINE_QUERY_PARAMS = {
 
 
 def searxng_search_url(query: str) -> str:
-    base = str(os.getenv("SEARXNG_INSTANCE") or "http://127.0.0.1:8080").strip()
-    if not base.lower().startswith(("http://", "https://")):
-        base = "http://127.0.0.1:8080"
-    return base.rstrip("/") + "/search?q=" + urllib.parse.quote_plus(str(query or ""))
+    from src.live_browser import _search_url
+    return _search_url(str(query or ""))
 
 
 def searxng_search_url_for_engine(url: str) -> str:
