@@ -580,7 +580,21 @@ def test_shared_workspace_is_readable_only_while_it_is_selected(tmp_path, monkey
         with current_workspace_at(selected):
             assert current_execution._resolve_tool_path(target) == target
             assert current_execution.agent_cwd() == os.path.realpath(selected)
-    # A workspace around the data directory does not open it either.
+    # Neither an extra root nor a workspace around the data directory opens it.
+    monkeypatch.setattr(current_execution, "_tool_path_roots", lambda: [os.path.realpath(tmp_path)])
+    for unselected in (None, ""):
+        token = current_execution._active_workspace.set(unselected)
+        try:
+            with pytest.raises(ValueError, match="application state"):
+                current_execution._resolve_tool_path(target)
+        finally:
+            current_execution._active_workspace.reset(token)
+    token = current_execution._active_workspace.set("")  # a tool without a workspace
+    try:
+        assert current_execution._is_denied_tool_path(target)
+        assert not current_execution._can_traverse_tool_path(os.path.realpath(shared))
+    finally:
+        current_execution._active_workspace.reset(token)
     with current_workspace_at(tmp_path):
         with pytest.raises(ValueError, match="application state"):
             current_execution._resolve_tool_path(target)

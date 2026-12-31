@@ -857,12 +857,16 @@ def _path_within_conservative(resolved: str, root: str) -> bool:
         return False
 
 
+def _in_shared_workspace(resolved: str) -> bool:
+    """Whether a real path is the shared default workspace or lies in it."""
+    from src.constants import DATA_DIR
+    return _path_within(resolved, os.path.join(os.path.realpath(DATA_DIR), "workspace"))
+
+
 def _shared_workspace_selected() -> bool:
     """Whether this turn is bound to the shared default workspace or a folder in it."""
-    from src.constants import DATA_DIR
     active = get_active_workspace()
-    return bool(active) and _path_within(
-        os.path.realpath(active), os.path.join(os.path.realpath(DATA_DIR), "workspace"))
+    return bool(active) and _in_shared_workspace(os.path.realpath(active))
 
 
 def _agent_readable_data_subdirs(*, shared_workspace: Optional[bool] = None) -> tuple[str, ...]:
@@ -969,9 +973,9 @@ def _is_app_state_path(resolved: str) -> bool:
     from src.constants import DATA_DIR
     if not _path_within_conservative(resolved, os.path.realpath(DATA_DIR)):
         return False
-    # A workspace is vetted before it is bound, so with none selected the shared
-    # one is not state. _tool_path_roots still leaves it out of reach.
-    shared_workspace = not get_active_workspace() or _shared_workspace_selected()
+    # A workspace is vetted before a tool runs, so the shared one is not state
+    # then. Inside a tool it is, unless the turn is bound to it.
+    shared_workspace = _active_workspace.get() is None or _shared_workspace_selected()
     return not any(
         _path_within(resolved, d)
         for d in _agent_readable_data_subdirs(shared_workspace=shared_workspace)
@@ -1109,7 +1113,8 @@ def _resolve_tool_path(raw_path: str) -> str:
         expanded = os.path.join(_AGENT_WORKDIR, expanded)
     resolved = os.path.realpath(expanded)
 
-    if _is_app_state_path(resolved):
+    # No workspace is selected here, and no extra root may stand in for it.
+    if _is_app_state_path(resolved) or _in_shared_workspace(resolved):
         raise ValueError(
             f"path '{raw_path}' is inside the application state directory"
         )
@@ -1191,7 +1196,8 @@ def _resolve_tool_path_in_workspace(workspace: str, raw_path: str) -> str:
 # helper (agent_cwd) read it from here, so confinement is enforced in a single
 # place: any tool that resolves paths through these helpers is confined
 # automatically and cannot accidentally bypass the workspace. contextvars are
-# task-local, so concurrent turns don't leak into each other.
+# task-local, so concurrent turns don't leak into each other. An empty string is a
+# running tool without a workspace; None is code outside of any tool.
 _active_workspace: contextvars.ContextVar = contextvars.ContextVar(
     "agent_active_workspace", default=None
 )
@@ -1199,7 +1205,7 @@ _active_workspace: contextvars.ContextVar = contextvars.ContextVar(
 
 def get_active_workspace() -> Optional[str]:
     """The folder the agent is confined to this turn, or None."""
-    return _active_workspace.get()
+    return _active_workspace.get() or None
 
 
 def _display_tool_path(path: str) -> str:
@@ -2300,7 +2306,7 @@ async def execute_tool_block(
         except ValueError:
             return blocked_tool_result(transport, "The bound project scope is no longer available.")
 
-    token = _active_workspace.set(workspace or None)
+    token = _active_workspace.set(workspace or "")
     from core.account_operations import AccountBusy, admitted_account_operation
 
     try:
