@@ -894,6 +894,14 @@ button.cal-btn.cal-btn-primary:hover { opacity:0.9; background:var(--accent, var
 .research-job-report-body {
   font-size:12px; line-height:1.55; max-height:400px; overflow-y:auto;
 }
+.research-job-report-body a {
+  color: var(--accent, var(--red));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.research-job-report-body a:hover {
+  opacity: 0.85;
+}
 .research-job-loading { font-size:11px; opacity:0.5; padding:8px 0; }
 .research-library-section {
   border-top:1px solid var(--border); flex-shrink:0;
@@ -3154,6 +3162,12 @@ body.theme-frosted .modal {
   max-height: none;
   overflow: visible;
 }
+#research-pane .research-history-card:has(.doclib-card-expanded) {
+  gap: 0 !important;
+}
+#research-pane .research-history-card:has(.doclib-card-expanded) > :not(#research-past-list) {
+  display: none !important;
+}
 #research-pane .research-history-card:has(.doclib-card-expanded) #research-past-list {
   overflow: hidden !important;
 }
@@ -3167,6 +3181,10 @@ body.theme-frosted .modal {
   overflow-y: auto !important;
   overflow-x: hidden !important;
   overscroll-behavior: contain;
+}
+#research-pane #research-past-list .research-job-card.doclib-card-expanded .research-job-report-body {
+  max-height: none;
+  overflow: visible;
 }
 
 @media (max-width: 600px) {

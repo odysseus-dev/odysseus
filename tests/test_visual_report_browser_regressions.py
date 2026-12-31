@@ -293,6 +293,35 @@ catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw e
     assert.equal(await page.evaluate(() => Boolean(window.__inlineXss)), false);
     assert.deepEqual(externalRequests, []);
 
+    // Finding 2: links inside Read view use theme color, not default browser blue
+    const linkColor = await body.locator('a[href="https://example.invalid/md.png"]').evaluate(
+      el => getComputedStyle(el).color
+    );
+    assert.notEqual(linkColor, 'rgb(0, 0, 238)', `Read link fell back to browser default blue: ${linkColor}`);
+
+    // Finding 3: history heading, description, and toolbar collapse completely while reading
+    const layoutMetrics = await page.evaluate(() => {
+      const container = document.querySelector('#research-pane .research-history-card');
+      const expanded = document.querySelector('#research-past-list .research-job-card.doclib-card-expanded');
+      const titleRow = document.querySelector('#research-pane .research-history-title-row');
+      const desc = document.querySelector('#research-pane .research-history-desc');
+      const toolbar = document.querySelector('#research-pane .research-history-toolbar');
+      const cRect = container.getBoundingClientRect();
+      const eRect = expanded.getBoundingClientRect();
+      return {
+        topOffset: Math.round(eRect.top - cRect.top),
+        titleDisplay: getComputedStyle(titleRow).display,
+        descDisplay: getComputedStyle(desc).display,
+        toolbarDisplay: getComputedStyle(toolbar).display,
+        toolbarHeight: Math.round(toolbar.getBoundingClientRect().height),
+      };
+    });
+    assert.equal(layoutMetrics.titleDisplay, 'none');
+    assert.equal(layoutMetrics.descDisplay, 'none');
+    assert.equal(layoutMetrics.toolbarDisplay, 'none');
+    assert.equal(layoutMetrics.toolbarHeight, 0);
+    assert(layoutMetrics.topOffset < 40, JSON.stringify(layoutMetrics));
+
     // Fallback path when markdownModule is null escapes raw HTML/Markdown safely
     await page.evaluate(() => {
       window.__panel.closePanel();
@@ -325,3 +354,156 @@ catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw e
     assert out["h2Text"] == "Findings"
     assert out["strongText"] == "Summary"
     assert out["externalRequests"] == 0
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_story_toc_keyboard_focus_and_html_export_in_browser(tmp_path, width, height):
+    filler = ("\n\n".join(["Paragraph of detailed research findings for scrolling."] * 14))
+    report_md = (
+        "# Long Visual Report\n\n"
+        "Lead overview paragraph before sections.\n\n"
+        f"## Section Alpha\n\n{filler}\n\n"
+        f"## Section Beta\n\n{filler}\n\n"
+        f"## Section Gamma\n\n{filler}\n"
+    )
+    report_file = tmp_path / "long-report.html"
+    report_file.write_text(
+        generate_visual_report(
+            "Long Visual Report",
+            report_md,
+            sources=[{"title": "Primary Source", "url": "https://example.org/src"}],
+            stats={"Rounds": 2, "URLs": 1},
+            session_id="rp-long-story",
+        ),
+        encoding="utf-8",
+    )
+
+    script = r"""
+const fs = require('node:fs'), assert = require('node:assert/strict');
+let chromium;
+try { ({ chromium } = require('playwright')); }
+catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw error; }
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const origin = process.env.ODYSSEUS_TEST_STATIC_ORIGIN;
+    const width = Number(process.argv[2]);
+    const height = Number(process.argv[3]);
+    const page = await browser.newPage({ viewport: { width, height } });
+    const errors = [], consoleErrors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+
+    await page.route(origin + '/long-report*', r => r.fulfill({
+      contentType: 'text/html',
+      body: fs.readFileSync(process.argv[1], 'utf8'),
+    }));
+
+    await page.goto(origin + '/long-report', { waitUntil: 'networkidle' });
+
+    // Capture the downloaded HTML blob from Export -> HTML
+    await page.evaluate(() => {
+      window.__exportedBlob = null;
+      const origCreate = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (blob) => {
+        window.__exportedBlob = blob;
+        return origCreate(blob);
+      };
+    });
+
+    // Open Story mode and verify no duplicate IDs exist inside #story-stage (Finding 1)
+    await page.locator('#btn-present').click();
+    await page.locator('#story-mode.is-open').waitFor({ state: 'visible' });
+    const originalSlideCount = await page.locator('#story-stage .story-slide').count();
+    assert.equal(originalSlideCount, 6); // Cover + Overview + 3 sections + Sources
+    assert.equal(await page.locator('#story-stage [id]').count(), 0);
+
+    // Finding 4: Space on Previous goes back (not forward), Space on Exit closes Story,
+    // and Tab stays trapped inside #story-mode while background is inert.
+    assert.equal(await page.evaluate(() => document.querySelector('.layout').inert), true);
+    await page.locator('#story-next').click();
+    assert.equal(await page.locator('#story-counter').innerText(), '2 / 6');
+
+    await page.locator('#story-prev').focus();
+    await page.keyboard.press('Space');
+    assert.equal(await page.locator('#story-counter').innerText(), '1 / 6');
+
+    await page.locator('#story-next').click();
+    assert.equal(await page.locator('#story-counter').innerText(), '2 / 6');
+
+    // Tabbing repeatedly from #story-next must remain inside #story-mode
+    await page.locator('#story-next').focus();
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('Tab');
+      const insideStory = await page.evaluate(() => {
+        const sm = document.getElementById('story-mode');
+        return Boolean(sm && sm.contains(document.activeElement));
+      });
+      assert.equal(insideStory, true, `Tab ${i + 1} escaped #story-mode`);
+    }
+
+    await page.locator('#story-exit').focus();
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => !document.getElementById('story-mode').classList.contains('is-open'));
+    assert.equal(await page.evaluate(() => document.querySelector('.layout').inert), false);
+
+    // Finding 1: TOC / mobile section nav still scrolls to the real heading after Story view
+    assert.equal(await page.evaluate(() => {
+      const h = document.getElementById('section-gamma');
+      return Boolean(h && h.closest('main.content'));
+    }), true);
+    if (width >= 900) {
+      await page.locator('.toc-sidebar a[href="#section-gamma"]').click();
+    } else {
+      await page.locator('#mobile-section-select').selectOption('section-gamma');
+    }
+    await page.waitForFunction(() => window.scrollY > 200);
+    const scrolledY = await page.evaluate(() => window.scrollY);
+    assert(scrolledY > 200, `Expected scrollY > 200, got ${scrolledY}`);
+
+    // Finding 5: Export -> HTML after using Story strips built slides & open state
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.locator('#btn-present').click();
+    await page.locator('#story-mode.is-open').waitFor({ state: 'visible' });
+    await page.locator('#story-next').click();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('story-mode').classList.contains('is-open'));
+
+    await page.locator('#btn-export').click();
+    await page.locator('#btn-html').click();
+    const exportedHtml = await page.evaluate(async () => {
+      if (!window.__exportedBlob) return '';
+      return await window.__exportedBlob.text();
+    });
+    assert(exportedHtml.includes('<!DOCTYPE html>'));
+
+    // Open exported HTML in a fresh page and enter Present mode -> exact single set of slides
+    const page2 = await browser.newPage({ viewport: { width, height } });
+    const errors2 = [], consoleErrors2 = [];
+    page2.on('pageerror', e => errors2.push(e.message));
+    page2.on('console', m => { if (m.type() === 'error') consoleErrors2.push(m.text()); });
+    await page2.route(origin + '/exported-report*', r => r.fulfill({
+      contentType: 'text/html',
+      body: exportedHtml,
+    }));
+    await page2.goto(origin + '/exported-report', { waitUntil: 'networkidle' });
+    assert.equal(await page2.locator('#story-stage .story-slide').count(), 0);
+    await page2.locator('#btn-present').click();
+    await page2.locator('#story-mode.is-open').waitFor({ state: 'visible' });
+    assert.equal(await page2.locator('#story-stage .story-slide').count(), originalSlideCount);
+    assert.equal(await page2.locator('#story-stage .story-slide.is-active').count(), 1);
+    assert.equal(await page2.locator('#story-counter').innerText(), `1 / ${originalSlideCount}`);
+
+    assert.deepEqual(errors, []);
+    assert.deepEqual(consoleErrors, []);
+    assert.deepEqual(errors2, []);
+    assert.deepEqual(consoleErrors2, []);
+    console.log(JSON.stringify({ width, originalSlideCount, scrolledY }));
+  } finally {
+    await browser.close();
+  }
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+    out = _run_node_playwright(script, str(report_file), str(width), str(height))
+    assert out["originalSlideCount"] == 6
+    assert out["scrolledY"] > 200

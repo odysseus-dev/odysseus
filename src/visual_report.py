@@ -813,16 +813,57 @@ _STORY_JS = r"""
       .replace(/"/g, '&quot;');
   }
 
+  function stripDuplicateIds(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('[id]').forEach(function(el) {
+      el.removeAttribute('id');
+    });
+  }
+
   function makeSlide(html, extraClass) {
     var slide = document.createElement('div');
     slide.className = 'story-slide' + (extraClass ? ' ' + extraClass : '');
     slide.innerHTML = html;
+    stripDuplicateIds(slide);
     return slide;
+  }
+
+  var inertSiblings = [];
+  function setBackgroundInert(on) {
+    if (on) {
+      inertSiblings = [];
+      Array.prototype.forEach.call(document.body.children, function(child) {
+        if (child === storyMode || child.tagName === 'SCRIPT' || child.tagName === 'STYLE') return;
+        if (!child.inert) {
+          child.inert = true;
+          inertSiblings.push(child);
+        }
+      });
+    } else {
+      inertSiblings.forEach(function(child) {
+        child.inert = false;
+      });
+      inertSiblings = [];
+    }
+  }
+
+  function storyFocusables() {
+    return Array.prototype.filter.call(
+      storyMode.querySelectorAll('button:not([disabled]), a[href], summary, [tabindex]:not([tabindex="-1"])'),
+      function(el) {
+        if (el.hidden) return false;
+        var slide = el.closest('.story-slide');
+        if (slide && !slide.classList.contains('is-active')) return false;
+        return el.offsetParent !== null || el === document.activeElement;
+      }
+    );
   }
 
   function buildSlides() {
     if (built) return;
     built = true;
+    slides = [];
+    stage.innerHTML = '';
 
     var heroTitle = document.querySelector('.hero h1');
     var heroLabel = document.querySelector('.hero-label');
@@ -916,6 +957,7 @@ _STORY_JS = r"""
 
   function enter() {
     buildSlides();
+    setBackgroundInert(true);
     storyMode.hidden = false;
     storyMode.classList.add('is-open');
     storyMode.setAttribute('aria-hidden', 'false');
@@ -932,6 +974,7 @@ _STORY_JS = r"""
     storyMode.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('story-open');
     document.documentElement.classList.remove('story-pending');
+    setBackgroundInert(false);
     presentBtn.focus();
     document.dispatchEvent(new CustomEvent('odysseus-story-close'));
   }
@@ -943,12 +986,37 @@ _STORY_JS = r"""
 
   document.addEventListener('keydown', function(event) {
     if (!storyMode.classList.contains('is-open')) return;
+    if (event.key === 'Tab') {
+      var items = storyFocusables();
+      if (!items.length) return;
+      var first = items[0];
+      var last = items[items.length - 1];
+      if (event.shiftKey) {
+        if (document.activeElement === first || !storyMode.contains(document.activeElement) || document.activeElement === stage) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !storyMode.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       exit();
       return;
     }
-    if (event.key === 'ArrowRight' || event.key === ' ' || event.key === 'PageDown') {
+    if (event.key === ' ') {
+      var interactive = event.target && event.target.closest
+        ? event.target.closest('button, a[href], summary, input, textarea, select, [role="button"]')
+        : null;
+      if (interactive) return;
+      event.preventDefault();
+      show(index + 1);
+      return;
+    }
+    if (event.key === 'ArrowRight' || event.key === 'PageDown') {
       event.preventDefault();
       show(index + 1);
       return;
@@ -2306,6 +2374,24 @@ body[class^="standard-report-"] .report-section:nth-of-type(even) {{
   if (htmlBtn) htmlBtn.addEventListener('click', function() {{
     setExportMenuOpen(false);
     var exportedDocument = document.documentElement.cloneNode(true);
+    exportedDocument.classList.remove('story-pending');
+    var exportedBody = exportedDocument.querySelector('body');
+    if (exportedBody) exportedBody.classList.remove('story-open');
+    var exportedStory = exportedDocument.querySelector('#story-mode');
+    if (exportedStory) {{
+      exportedStory.classList.remove('is-open');
+      exportedStory.setAttribute('hidden', '');
+      exportedStory.setAttribute('aria-hidden', 'true');
+    }}
+    var exportedStage = exportedDocument.querySelector('#story-stage');
+    if (exportedStage) exportedStage.innerHTML = '';
+    var exportedCounter = exportedDocument.querySelector('#story-counter');
+    if (exportedCounter) exportedCounter.textContent = '1 / 1';
+    var exportedProgress = exportedDocument.querySelector('#story-progress-fill');
+    if (exportedProgress) exportedProgress.style.width = '';
+    exportedDocument.querySelectorAll('[inert]').forEach(function(el) {{
+      el.removeAttribute('inert');
+    }});
     var exportedToolbar = exportedDocument.querySelector('.toolbar .dropdown');
     if (exportedToolbar) exportedToolbar.remove();
     var blob = new Blob(['<!DOCTYPE html>\\n' + exportedDocument.outerHTML], {{ type: 'text/html' }});
