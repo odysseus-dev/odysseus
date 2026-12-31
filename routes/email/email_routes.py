@@ -21,6 +21,7 @@ import email as email_mod
 import email.header
 import email.utils
 import smtplib
+import imaplib
 import json
 import re
 import html
@@ -2208,6 +2209,21 @@ def _store_email_flag(conn, uid: str, flag: str, add: bool = True) -> bool:
     return status == "OK"
 
 
+def _uid_move(conn, uid_set: bytes, dest: str) -> bool:
+    """UID MOVE, or False when the server refuses or does not know the command."""
+    try:
+        status, _resp = conn.uid("MOVE", uid_set, _q(dest))
+    except imaplib.IMAP4.abort:
+        # The connection is gone, so nothing may be tried on it.
+        raise
+    except imaplib.IMAP4.error:
+        # Copy and delete needs UIDPLUS. Without it every mail would be left twice.
+        if "UIDPLUS" not in getattr(conn, "capabilities", ()):
+            raise
+        return False
+    return status == "OK"
+
+
 def _move_email_message_resolved(conn, uid: str, dest: str) -> bool:
     """Move a UID to an already-resolved destination folder."""
     # copy()/store() are SEQUENCE-NUMBER commands; using them with a UID (the old
@@ -2216,8 +2232,7 @@ def _move_email_message_resolved(conn, uid: str, dest: str) -> bool:
     # UID as a sequence number is correct, so fail safe when the UID is absent.
     if not _uid_exists(conn, uid):
         return False
-    status, _ = conn.uid("MOVE", _uid_bytes(uid), _q(dest))
-    if status == "OK":
+    if _uid_move(conn, _uid_bytes(uid), dest):
         return True
     return copy_then_delete_uids(conn, [uid], _q(dest))
 
@@ -5660,6 +5675,8 @@ def setup_email_routes():
                     idx += 1
                     continue
                 ct_lower = ct.lower()
+                if not ct_lower.startswith("image/"):
+                    raise HTTPException(status_code=415, detail="Content-ID is not an image")
                 target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
                 filepath = _extract_attachment_to_disk(msg, idx, target_dir)
                 if not filepath:
@@ -6678,8 +6695,7 @@ def setup_email_routes():
                                 counters["errors"] += len(items)
                                 continue
                         uid_set = ",".join(item["uid"] for item in items)
-                        status, _resp = conn.uid("MOVE", uid_set.encode(), _q(target))
-                        if status == "OK":
+                        if _uid_move(conn, uid_set.encode(), target):
                             moved_items = items
                         else:
                             moved_items = [
@@ -6792,8 +6808,7 @@ def setup_email_routes():
                                 if not _ensure_mail_folder(conn, source, delimiter):
                                     continue
                                 uid_set = ",".join(uid for uid, _mid, _rowid in items)
-                                status, _resp = conn.uid("MOVE", uid_set.encode(), _q(source))
-                                if status == "OK":
+                                if _uid_move(conn, uid_set.encode(), source):
                                     moved_items = items
                                 else:
                                     moved_items = [

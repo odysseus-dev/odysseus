@@ -129,7 +129,7 @@ def _inline_image_email(subtype: str, cid: str, payload: bytes, filename: str) -
     return msg.as_bytes()
 
 
-def test_inline_image_blocks_svg_allows_png_nosniff(monkeypatch, tmp_path):
+def test_inline_image_downloads_svg_shows_png_and_refuses_other_types(monkeypatch, tmp_path):
     from routes.email import email_routes
 
     extract_dir = tmp_path / "extract"
@@ -152,13 +152,23 @@ def test_inline_image_blocks_svg_allows_png_nosniff(monkeypatch, tmp_path):
 
     svg_raw = _inline_image_email("svg+xml", "xss", b"<svg onload=alert(1)/>", "x.svg")
     _patch_imap(monkeypatch, svg_raw)
-    assert client.get("/api/email/inline-image/1", params={"cid": "xss"}).status_code == 415
+    resp_svg = client.get("/api/email/inline-image/1", params={"cid": "xss"})
+    assert resp_svg.status_code == 200
+    assert resp_svg.headers["content-disposition"].startswith("attachment;")
+    assert resp_svg.headers.get("x-content-type-options") == "nosniff"
+
+    html_raw = svg_raw.replace(b"image/svg+xml", b"text/html").replace(b"Content-Disposition: inline", b"Content-Disposition: attachment")
+    assert b"text/html" in html_raw and b"Content-Disposition: attachment" in html_raw
+    _patch_imap(monkeypatch, html_raw)
+    resp_html = client.get("/api/email/inline-image/1", params={"cid": "xss"})
+    assert resp_html.status_code == 415 and "not an image" in resp_html.text
 
     png_raw = _inline_image_email("png", "ok", png_bytes, "ok.png")
     _patch_imap(monkeypatch, png_raw)
     resp_png = client.get("/api/email/inline-image/1", params={"cid": "ok"})
     assert resp_png.status_code == 200
     assert resp_png.headers["content-type"].startswith("image/png")
+    assert resp_png.headers["content-disposition"].startswith("inline;")
     assert resp_png.headers.get("x-content-type-options") == "nosniff"
 
 
