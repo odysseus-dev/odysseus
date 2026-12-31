@@ -362,13 +362,16 @@ function _contextGb(model, modelGb, cacheType) {
   return 0.000045 * (kvType === 'q4_0' ? 0.55 : (kvType === 'f16' ? 1.9 : 1));
 }
 
+/** Ajax also loads its adapter and picture file, 1.2 GB together, and needs working memory. */
+function _llamaLoadedGb(model, sizeGb) {
+  return sizeGb && isAjaxModel(model?.repo_id) ? sizeGb + 2 : sizeGb;
+}
+
 function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null) {
   const modelMax = Math.max(1024, _modelContextMaxForServe(model, modelCtxMax));
   const sys = fitSystem || _hwfitCache?.system || {};
-  const isAjax = isAjaxModel(model?.repo_id);
   const sizeGb = _modelSizeGb(model, modelWeightsGb);
-  // Ajax also loads its adapter and picture file, 1.2 GB together, and needs working memory.
-  const modelGb = sizeGb && isAjax ? sizeGb + 2 : sizeGb;
+  const modelGb = _llamaLoadedGb(model, sizeGb);
   const backend = String(fields.backend || '').toLowerCase();
   const llamaMode = String(fields.llama_mode || '').toLowerCase();
   const isCpuMode = backend === 'llamacpp' && llamaMode === 'cpu';
@@ -3519,8 +3522,10 @@ function _rerenderCachedModels() {
           try {
             const _ctx = Math.max(1, parseInt(serveState.ctx, 10) || 8192);
             // Size on disk of the chosen file: close enough for its GPU footprint.
-            const _modelGb = _selectedGgufSizeGb(m, serveState.gguf_file) || _modelSizeGb(m);
-            const _kvGbPerToken = contextGbPerToken(m, _activeParamsB(m, _modelGb), serveState.cache_type);
+            const _fileGb = _selectedGgufSizeGb(m, serveState.gguf_file) || _modelSizeGb(m);
+            // The same numbers the panel sizes the context with, or it warns about its own choice.
+            const _modelGb = _llamaLoadedGb(m, _fileGb);
+            const _kvGbPerToken = _contextGb(m, _modelGb, serveState.cache_type);
             const _kvGb = _ctx * _kvGbPerToken;
             const _needGb = _modelGb + _kvGb;
             const _selStr = (serveState.gpus || '').trim();
