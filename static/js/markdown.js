@@ -91,7 +91,7 @@ export function ensureMermaid() {
   return (_mermaidPromise ??= _loadScript(MERMAID_SRC)
     .then(() => {
       if (!window.mermaid) throw new Error('mermaid global missing after load');
-      window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+      window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict' });
       return window.mermaid;
     })
     .catch((err) => {
@@ -289,6 +289,28 @@ function flattenLegacyNoteMoreDetails(src) {
 }
 
 const _moreListPayloads = new Map();
+
+// Per-page runtime provenance token stamped on mdToHtml-generated .run-code
+// buttons so untrusted/injected HTML cannot invoke codeRunner.run().
+const _UNTRUSTED_EMAIL_CONTAINER_SELECTOR = '.email-bubble-body, .email-reader-body, .email-bubbles';
+const _CODE_RUN_PROVENANCE = (() => {
+  try {
+    const bytes = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch (_) {
+    return Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+})();
+
+export function isTrustedCodeRunButton(btn) {
+  if (!btn || btn.tagName !== 'BUTTON' || !btn.classList?.contains('run-code')) return false;
+  if (btn.getAttribute('data-code-runner-token') !== _CODE_RUN_PROVENANCE) return false;
+  if (btn.closest?.(_UNTRUSTED_EMAIL_CONTAINER_SELECTOR)) return false;
+  const pre = btn.closest?.('pre');
+  if (!pre || btn.parentElement !== pre) return false;
+  return !!pre.querySelector('code');
+}
 
 function extractMoreListPayloads(src) {
   let lastByKind = {};
@@ -1579,7 +1601,7 @@ export function mdToHtml(src, opts) {
     const langClass = lang ? ` class="language-${lang}"` : '';
     const runnableLangs = ['python','py','javascript','js','html','bash','sh','shell','zsh'];
     const runBtn = (lang && runnableLangs.includes(lang.toLowerCase()))
-      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
+      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" data-code-runner-token="${_CODE_RUN_PROVENANCE}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
       : '';
     const editBtn = `<button type="button" class="edit-code" title="Edit"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>`;
     const fenceStamp = sourceMap && fence
@@ -2160,7 +2182,8 @@ const markdownModule = {
   renderMermaid,
   renderMath,
   ensureMermaid,
-  ensureKatex
+  ensureKatex,
+  isTrustedCodeRunButton
 };
 
 export default markdownModule;
@@ -2356,14 +2379,18 @@ function _endpointNameFromUrl(url) {
   }
 }
 
+const _trustedEndpointAddButtons = new WeakSet();
+
 function _appendEndpointAddButtons(root) {
   if (!root || !root.querySelectorAll) return;
+  if (root.closest?.(_UNTRUSTED_EMAIL_CONTAINER_SELECTOR)) return;
   const anchors = root.matches?.('a[href]')
     ? [root]
     : [...root.querySelectorAll('a[href]')];
   for (const anchor of anchors) {
     if (anchor.dataset.endpointAddChecked === '1') continue;
     anchor.dataset.endpointAddChecked = '1';
+    if (anchor.closest?.(_UNTRUSTED_EMAIL_CONTAINER_SELECTOR)) continue;
     const href = anchor.getAttribute('href') || '';
     if (!_isModelEndpointUrl(href)) continue;
     if (anchor.nextElementSibling?.classList?.contains('model-endpoint-add-btn')) continue;
@@ -2374,6 +2401,7 @@ function _appendEndpointAddButtons(root) {
     btn.dataset.endpointUrl = new URL(href, window.location.origin).href.replace(/\/+$/, '');
     btn.title = 'Add this OpenAI-compatible endpoint to the model picker';
     btn.innerHTML = '<span aria-hidden="true">+</span><span>Add to model picker</span>';
+    _trustedEndpointAddButtons.add(btn);
     anchor.insertAdjacentElement('afterend', btn);
   }
 }
@@ -2440,7 +2468,8 @@ async function _registerEndpointFromButton(btn) {
 
   document.addEventListener('click', (e) => {
     const btn = e.target.closest?.('.model-endpoint-add-btn');
-    if (!btn) return;
+    if (!btn || !_trustedEndpointAddButtons.has(btn)) return;
+    if (btn.closest?.(_UNTRUSTED_EMAIL_CONTAINER_SELECTOR)) return;
     e.preventDefault();
     e.stopPropagation();
     _registerEndpointFromButton(btn);

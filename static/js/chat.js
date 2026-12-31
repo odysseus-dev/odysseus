@@ -7631,8 +7631,9 @@ import { invalidateSettings } from './appConfig.js';
     document.addEventListener('click', (e) => {
       const btn = e.target.closest('.run-code');
       if (!btn) return;
+      if (!markdownModule || typeof markdownModule.isTrustedCodeRunButton !== 'function' || !markdownModule.isTrustedCodeRunButton(btn)) return;
       e.stopPropagation();
-      if (codeRunnerModule) codeRunnerModule.run(btn);
+      if (codeRunnerModule) codeRunnerModule.run(btn, { trusted: true });
     });
 
     // Edit code button delegation — toggle contentEditable on the code element

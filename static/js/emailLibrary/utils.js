@@ -215,10 +215,18 @@ function _sanitizeHtmlOnce(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll(
     'script, iframe, object, embed, form, style, link, ' +
-    'svg, math, base, meta, noscript, frame, frameset, applet, portal'
+    'svg, math, base, meta, noscript, frame, frameset, applet, portal, template'
   ).forEach(el => el.remove());
 
   const URL_ATTRS = ['href', 'src', 'xlink:href', 'srcset', 'action', 'formaction', 'background', 'poster', 'data'];
+  // Strip classes, IDs, data-* attributes, and form/interactive hooks so
+  // remote email HTML cannot spoof app delegated click targets (.run-code,
+  // .model-endpoint-add-btn, etc.) or clobber DOM lookups.
+  const STRIP_ATTRS = new Set([
+    'class', 'id', 'name', 'is', 'contenteditable', 'srcdoc',
+    'form', 'formaction', 'formmethod', 'formtarget',
+    'popovertarget', 'popovertargetaction', 'command', 'commandfor',
+  ]);
 
   const STRIP_CSS_PROPS = ['color', 'background', 'background-color',
                            'font-family', 'font', '-webkit-text-fill-color',
@@ -231,8 +239,10 @@ function _sanitizeHtmlOnce(html) {
   doc.querySelectorAll('*').forEach(el => {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
-      if (name.startsWith('on')) { el.removeAttribute(attr.name); continue; }
-      if (name === 'srcdoc') { el.removeAttribute(attr.name); continue; }
+      if (name.startsWith('on') || name.startsWith('data-') || STRIP_ATTRS.has(name)) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
       if (URL_ATTRS.includes(name) && (name === 'srcset' ? _isDangerousSrcset(attr.value) : _isDangerousUrl(attr.value))) {
         el.removeAttribute(attr.name);
         continue;
