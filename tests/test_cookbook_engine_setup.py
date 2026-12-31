@@ -45,6 +45,19 @@ def test_windows_launch_installs_llama_cpp_once(tmp_path):
 
 
 @posix_shell
+def test_windows_runs_the_llama_cpp_already_on_the_path(tmp_path):
+    package = tmp_path / "Microsoft/WinGet/Packages/ggml.llamacpp_x"
+    package.mkdir(parents=True)
+    for name in ("llama-server", "llama-server.exe"):
+        (package / name).write_text("#!/bin/bash\necho winget build\n", encoding="utf-8")
+        (package / name).chmod(0o755)
+    lines = []
+    helpers._append_windows_llama_setup_lines(lines)
+    tools = _tools(tmp_path, cygpath='echo "$2"\n', llama_server="echo own build\n")
+    assert "own build" in _run(tmp_path, [*lines, "llama-server"], tools, LOCALAPPDATA=str(tmp_path))
+
+
+@posix_shell
 def test_windows_without_winget_is_told_what_to_do(tmp_path):
     lines = []
     helpers._append_windows_llama_setup_lines(lines)
