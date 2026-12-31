@@ -9,15 +9,18 @@ same transport boundary.
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
 import ssl
 import zlib
 from typing import Callable, Iterable, cast
 from urllib.parse import urljoin, urlparse
 
+import certifi
 import httpcore
 import httpx
 
+from core.platform_compat import IS_WINDOWS
 from src.constants import WEB_FETCH_HARD_MAX_BYTES, WEB_FETCH_SOFT_MAX_BYTES
 
 
@@ -218,12 +221,25 @@ class _PinnedResponseStream(httpx.SyncByteStream):
             close()
 
 
+def _tls_context() -> ssl.SSLContext:
+    """System trust, completed with certifi on Windows.
+
+    Windows downloads many root certificates only when a native client first
+    needs them. Python reads the store as it is, so valid public sites can fail
+    verification until then. An explicit CA override is left as configured.
+    """
+    context = ssl.create_default_context()
+    if IS_WINDOWS and not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        context.load_verify_locations(cafile=certifi.where())
+    return context
+
+
 class _PinnedTransport(httpx.BaseTransport):
     """Transport that pins every TCP connect to a pre-resolved IP."""
 
     def __init__(self, ip: ipaddress._BaseAddress, *, http2: bool = False):
         self._pool = httpcore.ConnectionPool(
-            ssl_context=ssl.create_default_context(),
+            ssl_context=_tls_context(),
             http1=True,
             http2=http2,
             network_backend=_PinnedBackend(ip),
