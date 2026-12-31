@@ -1725,10 +1725,9 @@ function initializeEventListeners() {
     const status = el('plan-mode-status');
     if (chk) chk.checked = !!active;
     document.body.classList.toggle('plan-mode-active', !!active);
-    if (status) status.hidden = !active;
-    if (statusToggle) {
-      statusToggle.setAttribute('aria-pressed', String(!!active));
-      statusToggle.setAttribute('aria-label', active ? 'Turn off plan mode' : 'Turn on plan mode');
+    if (status) {
+      status.hidden = !active;
+      status.title = active ? 'Plan mode - type /plan off to disable' : '';
     }
   }
 
@@ -1817,47 +1816,6 @@ function initializeEventListeners() {
     const state = loadToggleState();
     syncPlanToggle(!!state.plan_mode);
     window.__odysseusSetPlanMode = (active) => setPlanMode(active, { silent: true });
-    const statusToggle = el('plan-mode-status-toggle');
-    if (statusToggle) {
-      statusToggle.addEventListener('click', () => setPlanMode(false));
-    }
-    const msgInput = el('message');
-    if (msgInput && !msgInput._odysseusPlanTabToggle) {
-      msgInput._odysseusPlanTabToggle = true;
-      msgInput.addEventListener('keydown', (e) => {
-        if (e.key !== 'Tab' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const st = loadToggleState();
-        setPlanMode(!st.plan_mode);
-      });
-    }
-    const chatBar = document.querySelector('.chat-input-bar');
-    if (chatBar && !chatBar._odysseusPlanSwipeToggle) {
-      chatBar._odysseusPlanSwipeToggle = true;
-      let touchStartX = 0;
-      let touchStartY = 0;
-      let touchStartAt = 0;
-      chatBar.addEventListener('touchstart', (e) => {
-        if (!e.touches || e.touches.length !== 1) return;
-        const t = e.touches[0];
-        touchStartX = t.clientX;
-        touchStartY = t.clientY;
-        touchStartAt = Date.now();
-      }, { passive: true });
-      chatBar.addEventListener('touchend', (e) => {
-        if (!touchStartAt || !e.changedTouches || e.changedTouches.length !== 1) return;
-        if (!window.matchMedia || !window.matchMedia('(max-width: 768px)').matches) return;
-        const t = e.changedTouches[0];
-        const dx = t.clientX - touchStartX;
-        const dy = t.clientY - touchStartY;
-        const dt = Date.now() - touchStartAt;
-        touchStartAt = 0;
-        if (dt > 700 || Math.abs(dx) < 56 || Math.abs(dy) > 28 || Math.abs(dx) < Math.abs(dy) * 2) return;
-        const st = loadToggleState();
-        setPlanMode(!st.plan_mode);
-      }, { passive: true });
-    }
   })();
 
   // ── Tool splash explainer messages (shown first 2 times per tool) ──
@@ -3813,6 +3771,19 @@ function startOdysseusApp() {
       _updateStreamingSubmitButton();
       return;
     }
+    // Don't override if recording
+    if (sendBtn.dataset.mode === 'recording') return;
+    // An inline message edit owns the button: it submits the edit, not a chat.
+    if (window.__odysseusMessageEdit) {
+      clearTimeout(sendBtn._collapseTimer);
+      clearTimeout(sendBtn._expandTimer);
+      sendBtn.innerHTML = _sendIcon;
+      sendBtn.title = 'Send edited message';
+      sendBtn.setAttribute('aria-label', 'Send edited message');
+      sendBtn.classList.remove('mic-mode', 'newchat-mode', 'newchat-expanded', 'recording');
+      sendBtn.dataset.mode = 'send';
+      return;
+    }
     const prevMode = sendBtn.dataset.mode || '';
     const hasText = messageInput && messageInput.value.trim().length > 0;
     const hasFiles = _hasAttachments();
@@ -3900,7 +3871,14 @@ function startOdysseusApp() {
         return;
       }
 
-	      // New chat mode — empty input, no attachments
+      // While a message is being edited inline, the send button submits the
+      // edit instead of opening a new chat.
+      if (window.__odysseusMessageEdit) {
+        window.__odysseusMessageEdit.submit();
+        return;
+      }
+
+	      // New chat mode - empty input, no attachments
 	      if (!hasText && !hasFiles && sendBtn.dataset.mode === 'newchat') {
 	        const isAlreadyNewChat = document.getElementById('chat-container')?.classList.contains('welcome-active');
 	        if (isAlreadyNewChat) {
