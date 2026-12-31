@@ -32,13 +32,15 @@ _STOPWORDS = frozenset(
 _UNSPACED = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]")
 
 _NEGATION = frozenset(
-    "not no never don't doesn't didn't isn't aren't wasn't longer without stopped quit "
+    "not no never don't doesn't didn't isn't aren't wasn't "
+    "hasn't haven't can't cannot won't longer without stopped quit "
     "não nunca já jamais ya nunca pas plus jamais nicht kein keine nie mehr non più".split()
 )
 # "No" negates in English, Spanish and Italian. In Portuguese it means "in the",
-# and one of these words shows that a statement is Portuguese.
+# and one of these words shows that a statement is Portuguese. Words that also occur
+# in other languages or as names, such as "o" and "OS", would hide a real "no".
 _PORTUGUESE = frozenset(
-    "o os um uma em na nas com ao aos não é seu sua meu minha utilizador utilizadora usuário usuária "
+    "aos não é seu sua meu minha utilizador utilizadora usuário usuária "
     "moro mora trabalho trabalha estudo estuda nasci nasceu".split()
 )
 

@@ -27,6 +27,14 @@ def _add(manager, text, owner="alex", **kwargs):
     ("User has no car", "User has a car"),
     ("User owns a red sports car", "User owns no red sports car"),
     ("El usuario tiene coche", "El usuario no tiene coche"),
+    # "OS" and the Spanish "o" are Portuguese words too, but these statements are not.
+    ("User has a Mac OS laptop", "User has no Mac OS laptop"),
+    ("User has no Mac OS laptop", "User has a Mac OS laptop"),
+    ("El usuario come carne o pescado", "El usuario no come carne o pescado"),
+    ("User can eat nuts", "User can't eat nuts"),
+    ("User can eat nuts", "User can’t eat nuts"),
+    ("User cannot eat nuts", "User can eat nuts"),
+    ("User eats meat", "User won't eat meat"),
 ])
 def test_the_new_value_replaces_the_old_one_and_keeps_it(manager, older, newer):
     first = _add(manager, older).entry
