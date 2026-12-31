@@ -31,7 +31,9 @@ from src import agent_runs
 from src.first_prompt_warm_up import wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
 from src.ajax_loop import command_has_mutation_effect, workspace_artifact_is_usable
+from core.models import Session
 from src.agent_runtime.authority import active_request_authority
+from src.agent_runtime.runtime_selection import unattended_native_runtime
 from src.tool_capabilities import ToolEffect, ToolRunSecurityContext, capabilities_for_action
 from src.tool_execution import execute_tool_block
 from src.tool_schemas import (
@@ -4260,7 +4262,8 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
                           model_choice_private_tools=frozenset(),
                           experiment_fixture_ids=frozenset(),
                           experiment_skip_action_gate=False,
-                          external_runtime_tools=frozenset()):
+                          external_runtime_tools=frozenset(),
+                          authority_contract=None):
     """Return a sanitized, reasoned policy decision for one proposed call."""
     bare = canonical(name)
     family = tool_family(name)
@@ -4275,6 +4278,11 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
     def decision(allowed, reason):
         return PreviewPolicyDecision(allowed, reason, bare, family, effects)
 
+    if (not admin_full_access and getattr(authority_contract, 'authority_resolved', False)
+            and authority_contract.permits(name)):
+        # The request authority runs, asks about or refuses the call when it is
+        # dispatched, as for every other model. A refusal here would hide the question.
+        return decision(True, 'decided_by_request_authority')
     runtime_tools = PREVIEW_TOOLS | (
         NATIVE_WORKSPACE_TOOLS if allow_native_workspace else frozenset()
     ) | ({canonical(tool) for tool in external_runtime_tools} if allow_native_workspace else set())
@@ -4505,12 +4513,77 @@ def preview_call_allowed(name, args, user_text='', *, allow_execute_code=False,
 
 
 def preview_admin_full_access_enabled(owner):
-    """Leave the decision to the request authority, which checks every call when it runs."""
-    try:
-        from src.tool_security import owner_is_admin_or_single_user
-        return bool(owner_is_admin_or_single_user(owner))
-    except Exception:
+    """Full Access as the main engine grants it: a signed-in admin's own live chat, with the setting on.
+
+    API tokens, unattended runs, plan mode and installs without login never get it.
+    """
+    authority = active_request_authority()
+    if authority is None or authority.inherited or not authority.full_access_granted:
         return False
+    from src.tool_security import trusted_full_access
+    return trusted_full_access(owner)
+
+
+def observe_conversation(security, messages, history_session):
+    """Arm the outside-content guard from the request and from the stored turns Ajax replays."""
+    from src.agent_runtime.canonical_history import retained_history_provenance
+    security.observe_messages(retained_history_provenance(messages))
+    stored = [item if isinstance(item, dict) else item.to_dict()
+              for item in getattr(history_session, 'history', None) or ()]
+    replayed = ToolRunSecurityContext(provenance_owner=security.provenance_owner,
+                                      provenance_workspace=security.provenance_workspace)
+    replayed.observe_messages(retained_history_provenance(stored))
+    # The route can trim a turn from the request that conversation() still replays.
+    if not set(replayed.external_sources) <= set(security.external_sources):
+        security.observe_messages(retained_history_provenance(stored))
+
+
+def document_draft_allowed(security):
+    """Whether a new document would be saved without a question, so its draft may open while it streams.
+
+    A draft opened before the question would cover it and stay open after a refusal.
+    """
+    from src.agent_runtime.authority import ExactOperation
+    content = '{"title": "", "content": ""}'
+    authority = active_request_authority()
+    return (authority is not None
+            and authority.permits(ExactOperation.normalize('create_document', content),
+                                  allow_autonomy=not security.delegated_credential)
+            and security.decision_for('create_document', content).allowed)
+
+
+def question_events(card, *, run_id, call=None, proposed=(), settled=(), content='', reasoning='',
+                    route=()):
+    """End the turn on a question to the user, with the events and saved state of the main engine."""
+    from src.agent_runtime.canonical_engine import _DEFERRED_NOTICE
+    from src.agent_runtime.invocation import current_invocation
+
+    def wire(item):
+        return {'id': item['id'], 'name': item['function']['name'], 'arguments': item['function']['arguments']}
+
+    calls = [wire(item) for item in proposed]
+    position = next((index for index, item in enumerate(proposed) if item is call), len(calls))
+    deferred = calls[position + 1:]
+    invocation = current_invocation()
+    identified = all(item['id'] for item in calls) and len({item['id'] for item in calls}) == len(calls)
+    if card.get('kind') == 'tool_approval' and call is not None and invocation is not None and identified:
+        from src.tool_approvals import tool_approval_store
+        tool_approval_store.record_continuation(
+            card.get('approval_id'), authority=invocation.authority, origin_run_id=run_id,
+            continuation={
+                'evidence': invocation.journal.pause_evidence(), 'call_id': call['id'], 'native': True,
+                'calls': calls, 'settled': list(settled), 'deferred': deferred, 'route': tuple(route),
+                'text': content, 'reasoning': reasoning, 'recovered_failures': 0,
+            })
+    events = [event({'type': 'tool_output', 'tool': item['name'], 'output': _DEFERRED_NOTICE,
+                     'execution_attempted': False, 'deferred': True, 'tool_call_id': item['id']})
+              for item in deferred]
+    trace = [{'role': 'tool', 'tool_call_id': item['id'], 'content': _DEFERRED_NOTICE} for item in deferred]
+    question = str(card.get('question') or '').strip()
+    if question:
+        trace.append({'role': 'assistant', 'content': question})
+        events.append(event({'delta': ('\n\n' if content else '') + question}))
+    return [*events, event({'type': 'ask_user', 'data': card})], trace
 
 
 def ajax_workspace_files(model, workspace, turn_contract):
@@ -6258,7 +6331,8 @@ from src.agent_runtime.authority import MISSING_AUTHORITY, with_request_authorit
 async def stream_preview(*, endpoint_url, model, messages, headers, turn_contract,
                          session_id, owner, disabled_tools, tool_policy,
                          history_session=None, external_untrusted_context_seen=False,
-                         delegated_credential=False,
+                         external_origin_seen=None, inherited_sources=(), own_data_read=False,
+                         delegated_credential=False, workload='foreground',
                          active_document=None, active_email=None, workspace=None,
                          client_runtime_context=None, max_tokens=768, max_rounds=8,
                          max_tool_calls=0,
@@ -6325,6 +6399,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     disabled_tools = set(disabled_tools or ())
     if delegated_credential:
         disabled_tools.update(delegated_credential_blocked_tools())
+    if unattended_native_runtime(client_runtime_context):
+        disabled_tools.add('ask_user')  # nobody is there to answer
     hard_disabled = disabled_tools | (set(tool_policy.all_disabled_names()) if tool_policy else set())
     def permitted_schema(schema):
         name = schema['function']['name']
@@ -6549,14 +6625,23 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     initial_length = len(history)
     security = ToolRunSecurityContext(
         external_untrusted_context_seen=bool(external_untrusted_context_seen),
+        external_origin_seen=external_origin_seen,
+        inherited_sources=tuple(inherited_sources or ()),
+        own_data_read=bool(own_data_read),
         delegated_credential=bool(delegated_credential),
+        unattended=bool(native_workspace_enabled or workload == 'background'
+                        or unattended_native_runtime(client_runtime_context)),
+        # "Allow for this chat", as signed by the server in the stored history.
+        approval_gate_bypassed=bool(
+            not delegated_credential and isinstance(history_session, Session)
+            and history_session.has_chat_session_approval()),
         unattended_tools=(
             NATIVE_WORKSPACE_TOOLS if native_workspace_enabled else frozenset()
         ),
         provenance_owner=str(getattr(active_request_authority(), 'owner', '') or ''),
         provenance_workspace=str(getattr(active_request_authority(), 'workspace', '') or ''),
     )
-    security.observe_messages(messages)
+    observe_conversation(security, messages, history_session)
     executions, policy_decisions, calls, first_token = [], [], 0, None
     # Generation-only speed: time between streamed deltas inside each model
     # round, so tool execution, search, routing and prompt reading between
@@ -7470,7 +7555,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 can_preview_document = any(
                     schema.get('function', {}).get('name') == 'create_document'
                     for schema in request.get('tools', [])
-                )
+                ) and document_draft_allowed(security)
                 streamed_round_text = False
                 request = search_tool_choice_request(request)
                 tool_call_requested = request.get('tool_choice') not in (None, 'auto', 'none')
@@ -8222,6 +8307,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 allow_native_workspace=workspace_files_enabled,
                                 external_runtime_tools=external_runtime_tools,
                                 admin_full_access=admin_full_access,
+                                authority_contract=turn_contract,
                             )
                             block = function_call_to_tool_block('write_file', arguments)
                             if decision.allowed and block is not None and calls < tool_call_limit:
@@ -8246,6 +8332,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     workspace=workspace,
                                     client_runtime_context=client_runtime_context,
                                 )
+                                security.observe_tool_result(block.tool_type, result, block.content)
                                 failed = bool(
                                     result.get('error')
                                     or result.get('exit_code') not in (None, 0)
@@ -8261,8 +8348,16 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     'exit_code': result.get('exit_code', 1 if failed else 0),
                                     'error': failed, 'desc': desc, 'round': round_number,
                                 }
+                                if isinstance(result.get('ask_user'), dict):
+                                    tool_event.update(blocked=bool(result.get('blocked')), ask_user=result['ask_user'])
                                 executions.append(tool_event)
                                 yield event(tool_event)
+                                if isinstance(result.get('ask_user'), dict):
+                                    chunks, trace = question_events(result['ask_user'], run_id=security.run_id)
+                                    history[-1:] = trace
+                                    for chunk in chunks:
+                                        yield chunk
+                                    break
                                 if not failed:
                                     successful_write = True
                                     successful_artifact_write = True
@@ -8548,6 +8643,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             allow_native_workspace=workspace_files_enabled,
                             external_runtime_tools=external_runtime_tools,
                             admin_full_access=admin_full_access,
+                            authority_contract=turn_contract,
                         )
                         if not decision.allowed:
                             policy_decisions.append({'round': round_number, **decision.audit()})
@@ -8581,6 +8677,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 # request with HTTP 400.  Collect visual evidence while the
                 # batch executes and append it only after every tool result.
                 round_visual_blocks = []
+                settled_calls = []
+                awaiting_user = False
                 for call in proposed:
                     name = offered_tool_alias(call['function']['name'], round_offered)
                     arguments = call['function']['arguments']
@@ -9044,6 +9142,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             allow_native_workspace=workspace_files_enabled,
                             external_runtime_tools=external_runtime_tools,
                             admin_full_access=admin_full_access,
+                            authority_contract=turn_contract,
                         )
                         if not decision.allowed:
                             policy_denied = True
@@ -9094,6 +9193,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     active_document_id=getattr(active_document, 'id', None),
                                     workspace=workspace,
                                     client_runtime_context=client_runtime_context)
+                                security.observe_tool_result(block.tool_type, result, block.content)
                                 if (
                                     canonical(block.tool_type) == 'ui_control'
                                     and str(args.get('action') or '').casefold() == 'get_toggles'
@@ -9251,6 +9351,30 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'error_category': 'tool_execution_error' if execution_attempted else 'invalid_tool_arguments',
                             'exit_code': 1,
                         }
+                    if isinstance(result.get('ask_user'), dict):
+                        # Nothing more runs until the user answers, and the model
+                        # does not get the pending question as a tool result.
+                        output = preview_tool_result_text(result, block.tool_type, args)
+                        tool_event = {
+                            'type': 'tool_output', 'tool': block.tool_type, 'command': arguments,
+                            'output': output, 'exit_code': result.get('exit_code'),
+                            'execution_attempted': not result.get('approval_required'),
+                            'blocked': bool(result.get('blocked')), 'desc': desc, 'round': round_number,
+                            'tool_call_id': call['id'], 'ask_user': result['ask_user'],
+                            **{key: result[key] for key in ('approval_required', 'policy') if key in result},
+                        }
+                        record_tool_execution(executions, tool_event)
+                        yield event(tool_event)
+                        history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                        chunks, trace = question_events(
+                            result['ask_user'], run_id=security.run_id, call=call, proposed=proposed,
+                            settled=settled_calls, content=content, reasoning=round_reasoning,
+                            route=(endpoint_url, model))
+                        history.extend(trace)
+                        for chunk in chunks:
+                            yield chunk
+                        awaiting_user = True
+                        break
                     if (canonical(block.tool_type if block is not None else name) == 'youtube_tool'
                             and result.get('exit_code') not in (None, 0)):
                         round_recovery_messages.append(
@@ -9757,6 +9881,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
                     history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                    settled_calls.append({
+                        'call': {'id': call['id'], 'name': call['function']['name'],
+                                 'arguments': call['function']['arguments']},
+                        'result': result, 'text': output,
+                        'record': {'tool_name': actual_tool, 'result': result,
+                                   'content': block.content if block is not None else arguments}})
                     if (not failed and block is not None and block.tool_type == 'web_fetch'
                             and len(proposed) == 1 and result.get('page_entries')
                             and set(turn_contract.required) <= {'web_fetch', 'web_search', 'extract_text'}):
@@ -9998,6 +10128,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             not is_ajax_model(model) or terminal_guard_block
                             or refused_calls > 3 or round_number >= round_limit
                         )
+                if awaiting_user:
+                    break
                 if round_visual_blocks:
                     visual_message = untrusted_context_message(
                         'tool visual evidence',
