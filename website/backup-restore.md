@@ -13,6 +13,9 @@ Snapshots are safe to take while the app is running: SQLite databases are copied
 through SQLite's own `.backup` API rather than a raw file copy, so an in-flight
 write can't corrupt the snapshot.
 
+For step-by-step instructions on upgrading from 1.0.3 to 1.0.4 and rolling back
+with these commands, see the [1.0.4 Upgrade Guide](upgrade-1.0.4.md).
+
 > **A snapshot contains your secrets.** The tarball includes the Fernet
 > encryption key (`data/.app_key`), the vault, sessions, and any stored
 > provider/API tokens — so treat it like a password. Store backups somewhere
