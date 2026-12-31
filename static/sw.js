@@ -71,7 +71,7 @@ const PRECACHE = [
   '/static/js/shared/domain/html.js',
   '/static/js/shared/domain/urlSchemes.js',
   '/static/js/shared/domain/relativeTime.js',
-  '/static/js/markdown.js?v=20261231release104',
+  '/static/js/markdown.js?v=20261231release104a',
   '/static/js/markdown/tableRow.js',
   '/static/js/emojiShortcodes.js',
   '/static/js/dragSort.js',

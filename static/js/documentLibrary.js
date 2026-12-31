@@ -6,7 +6,7 @@
 
 import uiModule from './ui.js?v=20261231release104';
 import sessionModule from './sessions.js';
-import markdownModule from './markdown.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
 import { makeWindowDraggable } from './windowDrag.js';
 import { langIcon } from './langIcons.js?v=20260831richtexttools91';
 import {

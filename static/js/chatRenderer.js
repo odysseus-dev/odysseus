@@ -2,9 +2,9 @@
 // Extracted from chat.js — message rendering, sources, images, metrics
 
 import uiModule from './ui.js?v=20261231release104';
-import markdownModule from './markdown.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
 import { generatedImageResult } from './generatedImageResult.js';
-import { svgifyEmoji } from './markdown.js?v=20261231release104';
+import { svgifyEmoji } from './markdown.js?v=20261231release104a';
 import { addAITTSButton } from './tts-ai.js?v=20261231release104';
 import { providerLogo, providerLabel } from './providers.js';
 import spinnerModule from './spinner.js';
