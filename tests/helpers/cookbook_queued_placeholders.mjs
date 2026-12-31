@@ -65,7 +65,7 @@ await module.link(async specifier => {
           : specifier.includes('Ports')
             ? { portOf: () => null, nextFreePort: () => 8000 }
             : specifier.includes('cookbookAjax')
-              ? { isAjaxRouterTask: () => false }
+              ? { isAjaxModel: () => false, isAjaxRouterTask: () => false }
               : specifier.includes('cookbookFound')
                 ? { foundServers: () => [], renderFoundModels: () => '', scanRunningModels() {}, wireFoundModels() {} }
                 : { topPortalZ: () => 1 };
