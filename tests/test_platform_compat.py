@@ -1,5 +1,6 @@
 """Regression tests for cross-platform helper behavior."""
 
+import os
 import importlib.util
 import sys
 import types
