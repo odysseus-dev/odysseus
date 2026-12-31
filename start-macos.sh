@@ -20,7 +20,7 @@ cd "$REPO_DIR"
 # the command line every run — consistent with how app.py reads them via
 # python-dotenv. Variables already set in the shell take priority over .env.
 if [ -f .env ]; then
-    while IFS='=' read -r key value; do
+    while IFS='=' read -r key value || [ -n "$key" ]; do
         [[ "$key" =~ ^[[:space:]]*# ]] && continue
         [[ -z "${key// }" ]] && continue
         value="${value%%#*}"
