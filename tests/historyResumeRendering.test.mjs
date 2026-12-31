@@ -11,7 +11,7 @@ const cards = renderer.slice(renderer.indexOf('export function removeAskUserCard
   renderer.indexOf('export function addMessage(')).replaceAll('export function', 'function');
 const addMessage = renderer.slice(renderer.indexOf('export function addMessage('), renderer.indexOf('\nconst chatRenderer =')).replace('export ', '');
 const linkifyEmail = renderer.slice(renderer.indexOf('function _linkifyEmailReferencesInHtml('), renderer.indexOf('export function linkifyEmailReferences'));
-const toolHasEmail = renderer.slice(renderer.indexOf('function _toolHasEmailResults('), renderer.indexOf('function _toolDisplayInfo('));
+const toolHasEmail = renderer.slice(renderer.indexOf('function _toolHasEmailResults('), renderer.indexOf('export function toolDisplayInfo('));
 const resume = chat.slice(chat.indexOf('export async function resumeStream('), chat.indexOf('\n  /**\n   * Check for background streams')).replace('export ', '');
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
@@ -28,7 +28,7 @@ async function setup() {
     return route.fulfill({ contentType: 'text/javascript', body: source });
   });
   await page.goto('http://render.test/');
-  await page.evaluate(async ({ addMessage, resume, cards }) => {
+  await page.evaluate(async ({ addMessage, resume, cards, linkifyEmail, toolHasEmail }) => {
     const noop = () => {};
     const esc = value => { const node = document.createElement('div'); node.textContent = String(value ?? ''); return node.innerHTML; };
     Object.assign(window, {
@@ -39,8 +39,8 @@ async function setup() {
       roleTimestamp: () => document.createElement('span'),
       createMsgFooter: () => { const node = document.createElement('div'); node.className = 'msg-footer'; node.textContent = 'Copy'; return node; },
       displayMetrics: (node, metrics) => { node.dataset.metricsOwner = metrics.render_owner || ''; },
-      _suppressRawToolOutput: () => false, safeToolScreenshotSrc: () => '', _isPrivateBrowserTool: () => false,
-      toolDisplayInfo: () => ({}), renderToolIcon: () => '',
+      _suppressRawToolOutput: () => false, safeToolScreenshotSrc: () => '', _isPrivateBrowserTool: () => false, _isWebFetchTool: () => false,
+      toolDisplayInfo: () => ({}), renderToolIcon: () => '', _emailSearchResults: () => [],
       buildSourcesBox: () => '<div class="sources-section">Sources</div>',
       buildFindingsBox: () => '<div class="sources-section">Findings</div>',
       buildRagSourcesBox: () => '<details class="rag-sources"><summary>Documents</summary></details>',
@@ -64,6 +64,8 @@ async function setup() {
     window.generatedImageResult = (await import('/static/js/generatedImageResult.js')).generatedImageResult;
     window.svgifyEmoji = text => text;
     (0, eval)(cards);
+    window._linkifyEmailReferencesInHtml = (0, eval)('(' + linkifyEmail + ')');
+    window._toolHasEmailResults = (0, eval)('(' + toolHasEmail + ')');
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');
     window.chatRenderer = { toolPresentation, renderAskUserCard, addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
@@ -74,7 +76,7 @@ async function setup() {
     window.fetch = async url => String(url).includes('/api/chat/resume/')
       ? new Response(stream, { headers: { 'X-Odysseus-Run-Id': 'run-1' } })
       : new Response(JSON.stringify({ history: window.savedHistory }));
-  }, { addMessage, resume, cards });
+  }, { addMessage, resume, cards, linkifyEmail, toolHasEmail });
   return page;
 }
 

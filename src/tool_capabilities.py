@@ -1760,7 +1760,14 @@ class ToolRunSecurityContext:
             if (current_note_edit_scope() is not None
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
-        if not TOOL_APPROVAL_GATE_ENABLED:
+        gate_enabled = TOOL_APPROVAL_GATE_ENABLED
+        if gate_enabled:
+            try:
+                from src.settings import get_setting
+                gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
+            except Exception:
+                pass
+        if not gate_enabled:
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (
                 isinstance(tool_name, str) and tool_name in self.unattended_tools)):
@@ -1808,14 +1815,18 @@ class ToolRunSecurityContext:
         )
         if control_plane_only and capabilities.known and not (capabilities.effects - read_only_effects):
             return ToolGateDecision(True)
+        _guard_help = " (Prompt-injection guard is on: [Open Agent settings](#settings-tools--agent-limits))"
         if not capabilities.known:
             return ToolGateDecision(
                 False,
-                "external untrusted context blocks unknown/high-impact tool",
+                "external untrusted context blocks unknown/high-impact tool" + _guard_help,
             )
         if (self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS) or (
                 self._private_data_beside_outside_text and _is_open_world_mcp_read_tool(tool_name)):
-            return ToolGateDecision(False, "opening an address after reading private data needs approval")
+            return ToolGateDecision(
+                False,
+                "opening an address after reading private data needs approval" + _guard_help,
+            )
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
         if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
             return ToolGateDecision(True)
@@ -1823,7 +1834,7 @@ class ToolRunSecurityContext:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))
             return ToolGateDecision(
                 False,
-                f"external untrusted context blocks {effects}",
+                f"external untrusted context blocks {effects}" + _guard_help,
             )
         return ToolGateDecision(True)
 

@@ -23,8 +23,8 @@ import {
 } from './signatureFold.js';
 import { state } from './state.js';
 import {
-  _TALON_ORIG_RE, _TALON_WROTE, _esc, _escLinkify, _formatBubbleDate, _initials, _parseTurnMeta,
-  _sanitizeHtml, _senderColor,
+  _TALON_ORIG_RE, _TALON_WROTE, _esc, _escLinkify, _extractName, _formatBubbleDate, _initials,
+  _parseTurnMeta, _sanitizeHtml, _senderColor,
 } from './utils.js';
 
 const API_BASE = window.location.origin;
@@ -55,10 +55,9 @@ function _bubbleHasMultipleRecipients(data) {
  *      boilerplate.
  * Anything matched gets wrapped from the marker through end-of-body.
  */
-// Threaded chat-bubble email view is DISABLED for now — too buggy to
-// ship. Force plain-text rendering everywhere by always returning true.
-// Re-enable by restoring the localStorage-backed body + the toggle
-// menu item in the reader's More menu.
+const _BUBBLES_DISABLED_KEY = 'odysseus.email.bubblesDisabled';
+// The user can opt out and fall back to plain rendering if the server's
+// thread parser misfires. Bubbles are on by default for real threads.
 function _bubblesDisabled() {
   try { return localStorage.getItem(_BUBBLES_DISABLED_KEY) === '1'; } catch (_) { return false; }
 }

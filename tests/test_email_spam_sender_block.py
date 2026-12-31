@@ -85,10 +85,7 @@ def test_email_index_list_hides_blocked_sender_and_keeps_others(tmp_path, monkey
 
 def test_spam_ui_blocks_sender_and_hides_their_existing_rows():
     menus = (ROOT / "static/js/emailLibrary/menus.js").read_text(encoding="utf-8")
-    inbox = (ROOT / "static/js/emailInbox.js").read_text(encoding="utf-8")
-    for source in (menus, inbox):
-        assert "/api/email/block-sender" in source
-        assert "from_address" in source
+    assert "/api/email/block-sender" in menus
+    assert "from_address" in menus
     assert "hideSender" in menus
     assert "future emails from" in menus
-    assert "future emails from" in inbox

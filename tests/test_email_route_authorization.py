@@ -44,11 +44,11 @@ EXPECTED_EMAIL_ROUTE_DEPS = {
     ("GET", "/api/email/attachments-download/{uid}"): email_helpers.require_email_read,
     ("POST", "/api/email/attachments-download-bulk"): email_helpers.require_email_read,
     ("POST", "/api/email/messages-download-bulk"): email_helpers.require_email_read,
-    ("GET", "/api/email/blocked-senders"): email_helpers.require_owner,
-    ("POST", "/api/email/block-sender"): email_helpers.require_owner,
-    ("DELETE", "/api/email/block-sender"): email_helpers.require_owner,
-    ("POST", "/api/email/organize"): email_helpers.require_owner,
-    ("POST", "/api/email/organize/undo"): email_helpers.require_owner,
+    ("GET", "/api/email/blocked-senders"): email_helpers.require_email_browser_session,
+    ("POST", "/api/email/block-sender"): email_helpers.require_email_browser_session_owner,
+    ("DELETE", "/api/email/block-sender"): email_helpers.require_email_browser_session_owner,
+    ("POST", "/api/email/organize"): email_helpers.require_email_browser_session_owner,
+    ("POST", "/api/email/organize/undo"): email_helpers.require_email_browser_session_owner,
     ("GET", "/api/email/inline-image/{uid}"): email_helpers.require_email_read,
     ("POST", "/api/email/attachment-as-doc/{uid}/{index}"): email_helpers.require_email_browser_session_owner,
     ("POST", "/api/email/attachment-path/{uid}/{index}"): email_helpers.require_email_browser_session_owner,
@@ -369,3 +369,13 @@ def test_scheduled_email_summary_enforces_owner_isolation_and_no_settings_write(
     asyncio.run(action_summarize_emails(owner="bob", prompt="account_id=acct-alice"))
     assert seen["owner"] == "bob"
     assert seen["account_id"] == "acct-alice"
+
+
+def test_new_email_organize_and_block_routes_reject_api_tokens():
+    api_req = _request(api_token=True, scopes=["email:read", "email:send"], owner="alice")
+    with pytest.raises(HTTPException) as exc:
+        email_helpers.require_email_browser_session(api_req)
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc_owner:
+        email_helpers.require_email_browser_session_owner(api_req, account_id="acct-alice")
+    assert exc_owner.value.status_code == 403

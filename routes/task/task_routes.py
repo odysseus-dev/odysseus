@@ -542,7 +542,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         return owner_has_admin_task_privileges(user)
 
     def _require_admin_for_task_action(
-        user: str | None, task_type: str | None, action: str | None, output_target: str | None,
+        user: str | None, task_type: str | None, action: str | None, output_target: str | None = None,
     ) -> None:
         reason = admin_only_task_reason(task_type, action, output_target)
         if reason and not _is_admin(user):

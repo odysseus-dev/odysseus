@@ -859,7 +859,8 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
     missing_required = frozenset(spec.required) - enforced
     name = mechanism.name if mechanism else "none"
 
-    if missing_required and (CONTAINMENT_MODE == MODE_ENFORCING or network_isolation_required()
+    mode = _effective_mode()
+    if missing_required and (mode == MODE_ENFORCING or network_isolation_required()
                              or _WORKSPACE_VIEW.get() is not None):
         # The command does not run. This is the whole point: "not executed" is
         # the one outcome a model cannot mistake for success.
@@ -874,7 +875,7 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
         degraded=degraded,
         unenforced_required=tuple(sorted(missing_required)),
         owner=owner_id,
-        mode=CONTAINMENT_MODE,
+        mode=mode,
         spec=spec,
     )
     if missing_required:

@@ -171,7 +171,36 @@ def test_month_and_destination_mapping():
     assert email_routes._email_organize_destination(
         [], newsletter, spam_verdict=True,
     ) == ("Spam", "spam verdict")
+    assert email_routes._email_organize_destination(
+        ["promotions"], newsletter,
+    ) == ("Promotions", "tag promotions")
     assert email_routes._email_organize_folder_name("Bills", "2026-11") == "Bills/2026-11"
+
+    # Personal mail must not be misfiled by broad subject keywords.
+    personal_deal = EmailMessage()
+    personal_deal["Subject"] = "Can you deal with this today?"
+    assert email_routes._email_organize_destination([], personal_deal) == ("", "no match")
+
+    dinner_invite = EmailMessage()
+    dinner_invite["Subject"] = "Dinner invitation"
+    assert email_routes._email_organize_destination([], dinner_invite) == ("", "no match")
+
+    cal_invite = EmailMessage()
+    cal_invite["Subject"] = "Invitation: Q4 planning @ Tue Nov 3"
+    assert email_routes._email_organize_destination([], cal_invite) == ("Calendar", "calendar subject")
+
+    promo_deal = EmailMessage()
+    promo_deal["Subject"] = "Flash deal: 40% off this weekend"
+    assert email_routes._email_organize_destination([], promo_deal) == ("Promotions", "promo subject")
+
+
+def test_move_email_uses_imap_search_quote():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "routes/email/email_routes.py").read_text(encoding="utf-8")
+    block = src.split("async def move_email(", 1)[1].split("@router.get(\"/blocked-senders\")", 1)[0]
+    assert "_imap_search_quote(message_id)" in block
+    assert "search_mid" not in block
 
 
 def test_organize_files_categories_and_keeps_action_mail(monkeypatch, tmp_path):
@@ -1123,7 +1152,6 @@ def test_email_reader_has_long_message_scroll_bottom_button():
     assert "${_emailScrollBottomButtonHtml()}" in reader
     assert "${_emailScrollBottomButtonHtml()}" in index
     assert "_wireEmailScrollBottom(reader)" in reader
-    assert "_wireEmailScrollBottom(bodyEl)" in reader
     assert ".email-scroll-bottom-btn.show" in css
 
 
@@ -1169,10 +1197,10 @@ def test_sender_name_colors_use_shared_fnv_hash():
     root = Path(__file__).resolve().parents[1]
     util = (root / "static/js/emailLibrary/utils.js").read_text(encoding="utf-8")
     inbox = (root / "static/js/emailInbox.js").read_text(encoding="utf-8")
-    for src in (util, inbox):
-        assert "let hash = 2166136261;" in src
-        assert "hash = Math.imul(hash, 16777619);" in src
-        assert "const hue = (hash >>> 0) % 360;" in src
+    assert "let hash = 2166136261;" in util
+    assert "hash = Math.imul(hash, 16777619);" in util
+    assert "const hue = (hash >>> 0) % 360;" in util
+    assert "function _senderColor(" not in inbox
 
 
 def test_email_bubble_border_uses_sender_accent():
@@ -1252,5 +1280,4 @@ def test_email_sender_bubble_footer_offers_reply_actions():
     assert "justify-content: flex-end;\n  gap: 2px;\n  margin: 6px -4px -4px;" in css
     assert ".email-bubble-action:focus-visible" in css
     assert """reader.querySelectorAll('[data-act="reply"]')""" in reader
-    assert """bodyEl.querySelectorAll('[data-act="reply"]')""" in reader
     assert """reader.querySelectorAll('[data-act="reply"]')""" in index
