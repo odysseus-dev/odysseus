@@ -308,3 +308,119 @@ def test_top_search_cross_user_isolation_end_to_end(monkeypatch):
     res_a2 = asyncio.run(route.endpoint(_FakeRequest({"query": "acme portal", "require_domain": True}, user="alice")))
     assert res_a2["domain"] is not None
     assert res_a2["domain"]["url"] == "https://acme.example.com/portal"
+
+
+def test_domain_delete_and_rename_by_owner_prevent_username_reuse_leak(monkeypatch):
+    monkeypatch.setattr(url_guard, "check_outbound_url", lambda url, **kwargs: (True, "ok"))
+
+    class _StatefulCollection:
+        def __init__(self):
+            self.rows = {
+                "seed:google:0": (
+                    "Google — google",
+                    {"name": "Google", "url": "https://www.google.com/", "query": "Google", "source": "seed"},
+                ),
+            }
+
+        def count(self):
+            return len(self.rows)
+
+        def get(self, ids=None, where=None, include=None):
+            matched = []
+            for rid, (doc, meta) in self.rows.items():
+                if ids is not None and rid not in ids:
+                    continue
+                if where is not None and any(meta.get(k) != v for k, v in where.items()):
+                    continue
+                matched.append((rid, doc, meta))
+            return {
+                "ids": [m[0] for m in matched],
+                "documents": [m[1] for m in matched],
+                "metadatas": [m[2] for m in matched],
+            }
+
+        def upsert(self, ids, documents, embeddings, metadatas):
+            for rid, doc, meta in zip(ids, documents, metadatas):
+                self.rows[rid] = (doc, dict(meta))
+
+        def delete(self, ids=None, where=None):
+            for rid in (ids or []):
+                self.rows.pop(rid, None)
+
+        def query(self, query_embeddings, n_results, include, where=None):
+            items = list(self.rows.items())[:n_results]
+            return {
+                "ids": [[m[0] for m in items]],
+                "distances": [[0.1 for _ in items]],
+                "documents": [[m[1][0] for m in items]],
+                "metadatas": [[m[1][1] for m in items]],
+            }
+
+    collection = _StatefulCollection()
+    store = _store_with_lanes(_FakeLane(collection))
+
+    assert store.remember("divorce lawyer portal", "https://example.com/divorce", "Divorce Portal", owner="bob")
+    assert store.remember("carol portal", "https://example.com/carol", "Carol Portal", owner="carol")
+    assert store.remember("dave portal", "https://example.com/dave", "Dave Portal", owner="dave")
+
+    # Deleting bob removes bob's learned entries, leaving seed and carol intact.
+    assert store.delete_owner("bob") == 1
+    assert all(meta.get("owner") != "bob" for _, meta in collection.rows.values())
+    assert "seed:google:0" in collection.rows
+    assert any(meta.get("owner") == "carol" for _, meta in collection.rows.values())
+
+    # Renaming dave -> david moves learned entries to david so a new dave sees none.
+    assert store.rename_owner("dave", "david") == 1
+    assert all(meta.get("owner") != "dave" for _, meta in collection.rows.values())
+    assert any(meta.get("owner") == "david" and meta.get("url") == "https://example.com/dave" for _, meta in collection.rows.values())
+
+
+def test_auth_delete_and_rename_call_domain_vector_and_fail_closed_on_delete_error(tmp_path, monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from unittest.mock import MagicMock
+    from routes import auth_routes
+    from core import database
+
+    # Build a minimal auth_manager + request to verify both rename and delete failure stages.
+    store = MagicMock()
+    store.delete_owner.side_effect = RuntimeError("chroma offline")
+
+    am = MagicMock()
+    am.enabled = True
+    am.users = {"admin": {"role": "admin"}, "bob": {"role": "user"}}
+    am.deleting_users = {}
+    am.can_delete_user.return_value = (True, "")
+    am.begin_delete_user.return_value = True
+    am.rename_user.return_value = True
+    am.account_deletion_guard.side_effect = lambda _u: __import__("contextlib").nullcontext()
+    am.account_rename_guard.side_effect = lambda _o, _n: __import__("contextlib").nullcontext()
+    am.get_role.return_value = "admin"
+
+    router = auth_routes.setup_auth_routes(am)
+    delete_ep = next(r.endpoint for r in router.routes if getattr(r, "name", "") == "admin_delete_user")
+    rename_ep = next(r.endpoint for r in router.routes if getattr(r, "name", "") == "rename_user")
+
+    app_state = SimpleNamespace(domain_vector_store=store, session_manager=None, upload_handler=None)
+    req = SimpleNamespace(
+        state=SimpleNamespace(current_user="admin", api_token=False),
+        app=SimpleNamespace(state=app_state),
+        cookies={},
+        headers={},
+    )
+
+    monkeypatch.setattr(auth_routes, "DEEP_RESEARCH_DIR", str(tmp_path / "dr"))
+    monkeypatch.setattr(auth_routes, "MEMORY_FILE", str(tmp_path / "memory.json"))
+    monkeypatch.setattr(auth_routes, "SKILLS_DIR", str(tmp_path / "skills"))
+
+    # Failed domain_vector deletion must count as a failed stage and fail closed with 500.
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(delete_ep(auth_routes.DeleteUserRequest(username="bob"), req))
+    assert exc_info.value.status_code == 500
+    assert "domain_vector" in str(exc_info.value.detail)
+    store.delete_owner.assert_called_once_with("bob")
+
+    # Rename calls domain_store.rename_owner(old_username, new_username).
+    am.users = {"admin": {"role": "admin"}, "dave": {"role": "user"}}
+    asyncio.run(rename_ep("dave", auth_routes.RenameUserRequest(username="david"), req))
+    store.rename_owner.assert_called_once_with("dave", "david")
