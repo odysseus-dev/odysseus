@@ -67,12 +67,12 @@ from routes.cookbook_helpers import (
     _SESSION_ID_RE, _validate_repo_id, _validate_serve_model_id, _validate_include, _validate_token,
     _validate_local_dir, _validate_gpus, _shell_path,
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, OLLAMA_MISSING_HINT,
-    _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
+    _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
+    windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, append_llama_cpp_clone_line, append_llama_gpu_layer_lines, _cached_model_scan_script,
     load_stored_hf_token,
-    _append_vllm_linux_preflight_lines, _ollama_bind_from_cmd, _pip_install_fallback_chain,
-    _pip_install_no_cache, _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
-    _diagnose_serve_output, run_ssh_command_async, run_scp_async, run_local_tmux_launch_async,
+    _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
+    run_ssh_command_async, run_scp_async, run_local_tmux_launch_async,
     _ollama_bind_from_cmd, _pip_install_fallback_chain, _pip_install_no_cache,
     _append_pip_install_runner_lines, _pip_install_command_without_break_system_packages,
     _normalize_llama_cpp_python_cache_types,
@@ -1145,7 +1145,8 @@ def setup_cookbook_routes() -> APIRouter:
         files, note = [], ""
         patterns = [req.include] if req.include else []
         in_gguf_repo = "gguf" in req.repo_id.lower() or bool(gguf_files.wanted_quant(req.include))
-        if not is_ollama_download and in_gguf_repo and (not req.include or "*" in req.include):
+        # An exclude filter already says which files belong together.
+        if not is_ollama_download and in_gguf_repo and not req.exclude and (not req.include or "*" in req.include):
             try:
                 choice = gguf_files.choose(await gguf_files.list_files(req.repo_id, req.hf_token), req.include)
             except (httpx.HTTPError, ValueError) as e:
@@ -1161,11 +1162,15 @@ def setup_cookbook_routes() -> APIRouter:
             hf_download_args += " " + " ".join(shlex.quote(name) for name in files)
         else:
             hf_download_args += "".join(f" --include {shlex.quote(name)}" for name in files or patterns)
+        if req.exclude:
+            hf_download_args += f" --exclude {shlex.quote(req.exclude)}"
         workers = 4 if req.disable_hf_transfer else 8
         if req.disable_hf_transfer:
             hf_download_args += f" --max-workers {workers}"
         only = files or patterns
         _dl_pyarg = f", allow_patterns={only}" if only else ""
+        if req.exclude:
+            _dl_pyarg += f", ignore_patterns='{req.exclude}'"
         hf_cmd = f"hf {hf_download_args}"
         ollama_cmd = f"ollama pull {shlex.quote(req.repo_id)}"
 
@@ -1203,6 +1208,8 @@ def setup_cookbook_routes() -> APIRouter:
         else:
             lines.append(f"command -v hf >/dev/null 2>&1 || {_pip_install_fallback_chain('huggingface_hub', upgrade=True)}")
             lines.append("export HF_HUB_ENABLE_HF_TRANSFER=0")
+            if req.disable_xet:
+                lines.append("export HF_HUB_DISABLE_XET=1")
 
         remote = req.remote_host  # None for local
         is_windows = req.platform == "windows"
@@ -1224,6 +1231,8 @@ def setup_cookbook_routes() -> APIRouter:
             ps_lines = []
             ps_lines.append('$sessionDir = "$env:TEMP\\odysseus-sessions"')
             ps_lines.append('New-Item -ItemType Directory -Force -Path $sessionDir | Out-Null')
+            if req.disable_xet:
+                ps_lines.append("$env:HF_HUB_DISABLE_XET = '1'")
             if req.hf_token:
                 ps_lines.append(f"$env:HF_TOKEN = '{_ps_squote(req.hf_token)}'")
             if req.local_dir and not is_ollama_download:
@@ -1300,8 +1309,13 @@ def setup_cookbook_routes() -> APIRouter:
                 )
             # Ensure pip-user scripts (e.g. hf CLI installed via --user) are on PATH
             runner_lines.append('export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
-            runner_lines.append('ODYSSEUS_PY="$(command -v python3 || command -v python || true)"')
-            runner_lines.append('if [ -z "$ODYSSEUS_PY" ]; then echo "ERROR: python3/python not found on this server."; exit 127; fi')
+            # Exported: the pip fallbacks below run in their own bash.
+            runner_lines.append('export ODYSSEUS_PY="$(command -v python3 || command -v python || true)"')
+            # Leave a failure marker and the shell open, so the card can show why it stopped.
+            give_up = 'echo "DOWNLOAD_FAILED"; exec "${SHELL:-/bin/bash}"'
+            runner_lines.append(f'if [ -z "$ODYSSEUS_PY" ]; then echo "ERROR: python3/python not found on this server."; {give_up}; fi')
+            # On macOS, pip --user scripts land outside every directory above.
+            runner_lines.append('export PATH="$PATH:$("$ODYSSEUS_PY" -m site --user-base 2>/dev/null)/bin"')
             # Install the hf CLI best-effort.
             # Use --break-system-packages on PEP-668 systems (Arch, newer Debian) so it doesn't bail.
             if is_ollama_download:
@@ -1323,8 +1337,10 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f"command -v hf >/dev/null 2>&1 || command -v huggingface-cli >/dev/null 2>&1 || {hf_hub_install}")
                 runner_lines.append('hash -r 2>/dev/null || true')
                 runner_lines.append('ODYSSEUS_HF_CLI="$(command -v hf || command -v huggingface-cli || true)"')
-                runner_lines.append('if [ -z "$ODYSSEUS_HF_CLI" ]; then echo "ERROR: HF CLI not found after installing huggingface_hub."; exit 127; fi')
+                runner_lines.append('if [ -z "$ODYSSEUS_HF_CLI" ]; then echo "ERROR: HF CLI not found after installing huggingface_hub."; ' + give_up + '; fi')
                 runner_lines.append("export HF_HUB_ENABLE_HF_TRANSFER=0")
+                if req.disable_xet:
+                    runner_lines.append("export HF_HUB_DISABLE_XET=1")
                 # Surface whether the HF token actually reached THIS server, so a gated
                 # download's "not authorized" failure can be told apart from a missing
                 # token (the token is masked — we only print applied / not-set).
@@ -3052,7 +3068,11 @@ def setup_cookbook_routes() -> APIRouter:
         require_admin(request)
         try:
             data = await request.json()
-            return await asyncio.to_thread(_merge_state, data if isinstance(data, dict) else {})
+            if not isinstance(data, dict):
+                data = {}
+            if "installId" in data and data.pop("installId") != _install_id():
+                return {"ok": False, "otherInstall": True}
+            return await asyncio.to_thread(_merge_state, data)
         except Exception as e:
             from core.log_safety import safe_error_message
             return {"ok": False, "error": safe_error_message("Failed to save cookbook state", e, logger=logger)}

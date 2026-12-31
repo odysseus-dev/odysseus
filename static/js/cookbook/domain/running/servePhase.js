@@ -1,5 +1,8 @@
 // ── Phase detection (mirrors Python _parse_serve_phase in cookbook_helpers.py) ──
 // Both run the cases in tests/fixtures/serve_phase_cases.json.
+// First lines llama-server writes while it reads the model.
+const MODEL_LOADING = /load_model:|llama_model_loader|llama_adapter_lora|build_info:/;
+
 export function _parseServePhase(snapshot) {
   if (!snapshot) return {};
   // Strip newlines so tmux line-wrapping doesn't break regex matching
@@ -93,5 +96,10 @@ export function _parseServePhase(snapshot) {
     const pct = parseInt(dlMatches[dlMatches.length - 1][1]);
     return { phase: `downloading ${pct}%`, status: 'running', pct };
   }
+  const setup = [...snapshot.matchAll(/\[odysseus\] (?:Installing (\S+)|Found prebuilt llama-server|Downloading (?:cudart-)?llama-)/g)].pop();
+  if (setup && !MODEL_LOADING.test(snapshot.slice(setup.index + setup[0].length))) {
+    return { phase: `installing ${setup[1] || 'llama.cpp'}`, status: 'running' };
+  }
+  if (MODEL_LOADING.test(snapshot)) return { phase: 'loading model', status: 'running' };
   return {};
 }
