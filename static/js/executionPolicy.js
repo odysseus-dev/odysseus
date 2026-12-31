@@ -49,7 +49,8 @@ function render() {
   const actions = el('execution-policy-actions');
   const ready = !!loadedSession && sessionId() === loadedSession;
   const autonomous = current.mode === 'auto' || current.mode === 'yolo';
-  const ms = ready && autonomous && current.grant?.status === 'active'
+  // A failed refresh disables editing but does not revoke the last confirmed grant.
+  const ms = current.session === sessionId() && autonomous && current.grant?.status === 'active'
     ? (current.grant.expires_at - current.server_time) * 1000 - (performance.now() - receivedAt)
     : 0;
   const grant = ms > 0 ? current.grant : null;
@@ -67,9 +68,9 @@ function render() {
   select.value = draft?.mode || mode;
   el('execution-policy').dataset.mode = mode;
   status.hidden = !!draft;
-  actions.hidden = !grant || !!draft;
+  actions.hidden = !ready || !grant || !!draft;
   for (const button of actions.querySelectorAll('button')) button.disabled = busy;
-  if (grant) {
+  if (ready && grant) {
     status.textContent = [
       `${label} · ${grant.permissions.join(', ')} · ${remaining(ms)}`,
       grant.workspace || 'No workspace', grant.project_id && `Project ${grant.project_id}`,
@@ -104,7 +105,7 @@ async function update(method, path, body) {
     if (request !== revision || sid !== sessionId()) return;
     if (!Object.hasOwn(LABELS, policy.mode)) throw new Error('Invalid policy response');
     loadedSession = sid;
-    current = policy;
+    current = { ...policy, session: sid };
     receivedAt = performance.now();
   } catch (error) {
     if (request !== revision || sid !== sessionId()) return;

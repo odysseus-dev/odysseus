@@ -14,8 +14,10 @@ test('chat settings show only the current chat’s confirmed, unexpired grant', 
     json: { auth_enabled: true, authenticated: true, is_admin: true, username: 'owner' },
   }));
   let mode = 'ask';
+  let unavailable = false;
   await page.route('**/api/sessions/*/execution-policy', route => {
     const req = route.request();
+    if (unavailable && req.method() === 'GET') return route.fulfill({ status: 503, json: {} });
     if (req.method() === 'PUT') mode = req.postDataJSON().mode;
     const active = req.url().includes(first) ? mode : 'ask';
     const grant = active === 'ask' ? null : { status: 'active', permissions: ['workspace'], expires_at: 1010 };
@@ -41,6 +43,16 @@ test('chat settings show only the current chat’s confirmed, unexpired grant', 
     await expect(popup).toHaveCount(0);
     await expect(pill).toContainText(label, { useInnerText: true, timeout: 3000 });
     await expect(pill).toHaveAccessibleName(new RegExp(label));
+    // A failed refresh must not make a confirmed grant look like Ask.
+    unavailable = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.locator('#execution-policy-status')).toHaveText('Policy unavailable');
+    await expect(select).toBeDisabled();
+    await expect(pill).toContainText(label, { timeout: 2000 });
+    unavailable = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(select).toBeEnabled();
+    await expect(pill).toContainText(label);
     await page.reload();
     await expect(pill).toContainText(label);
     await switchChat(second);
