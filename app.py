@@ -34,6 +34,9 @@ check_python_version()
 # used, regardless of how the process is launched.
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+    from core.platform_compat import prefer_ipv4_localhost
+
+    prefer_ipv4_localhost()
 
 
 def register_static_mime_types() -> None:

@@ -17,6 +17,7 @@ import os
 import ntpath
 import re
 import shutil
+import socket
 import stat
 import subprocess
 from pathlib import Path
@@ -49,6 +50,29 @@ PROC_ROOT = Path("/proc")
 def has_procfs() -> bool:
     """True when the host exposes a procfs pid tree that can be scanned."""
     return PROC_ROOT.is_dir()
+
+
+# ── Loopback name lookup ────────────────────────────────────────────────────
+def prefer_ipv4_localhost() -> None:
+    """Try 127.0.0.1 before ::1 for ``localhost`` on Windows.
+
+    Windows lists ::1 first and takes about two seconds to give up on a closed
+    port, so every call to a local model server bound to IPv4 stalls that long.
+    Both addresses stay in the answer, so IPv6-only servers still work.
+    """
+    if not IS_WINDOWS or getattr(socket.getaddrinfo, "_prefers_ipv4_localhost", False):
+        return
+    lookup = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        found = lookup(host, *args, **kwargs)
+        name = host.decode("ascii", "ignore") if isinstance(host, bytes) else host
+        if isinstance(name, str) and name.lower() == "localhost":
+            return sorted(found, key=lambda info: info[0] != socket.AF_INET)
+        return found
+
+    getaddrinfo._prefers_ipv4_localhost = True
+    socket.getaddrinfo = getaddrinfo
 
 
 # ── File permissions ────────────────────────────────────────────────────────
