@@ -22,6 +22,9 @@ from src.agent_runtime.resources import (
 from src.agent_runtime.execution_policy import AutonomyBinding, AUTONOMOUS_MODES, PolicyMode
 from src.owner_identity import acting_owner as _owner, is_local_operator
 from src.tool_policy import ToolPolicy, build_effective_tool_policy
+from src.whatsapp.names import (
+    ALL_TOOLS as WHATSAPP_TOOLS, DRAFT_TOOLS as WHATSAPP_DRAFT_TOOLS, SEND_TOOLS as WHATSAPP_SEND_TOOLS,
+)
 from src.tool_security import (
     PLAN_MODE_UNQUALIFIED_DENY, owner_is_admin_or_single_user,
     plan_read_allowed,
@@ -395,6 +398,10 @@ class RequestAuthority:
             active = active_binding(self) if allow_autonomy else None
             return active is not None and grant_covers(active, candidate.transport_tool, candidate.input).allowed
 
+        if operation.tool in WHATSAPP_SEND_TOOLS:
+            # Only the user's confirmation of the exact message sends it. No
+            # grant can replace that, in any permission mode.
+            return False
         if any(permits(grant, operation) for grant in self.grants):
             return True
         # A manager can already have an independent read grant. Preserve it
@@ -936,7 +943,11 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     if canonical_catalog:
         # Keep the existing consent ceiling for mutations while exposing
         # eligible observations independently of lexical task families.
-        observation_only = canonical_observation_tools(workspace_bound=bool(workspace)) - tools
+        from src.whatsapp.agent import available_tools as available_whatsapp_tools
+
+        whatsapp_tools = available_whatsapp_tools(owner)
+        observation_only = (canonical_observation_tools(workspace_bound=bool(workspace)) - tools
+                            - (WHATSAPP_TOOLS - whatsapp_tools))
         tools.update(observation_only)
         if workspace and execution_allowed and not autonomy_enables_execution:
             exact_only = EXACT_WORKSPACE_WRITERS - tools
@@ -954,6 +965,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             exact_only |= proposed - tools
             if not read_only:
                 exact_only |= cookbook_proposals(request_text) - tools
+                exact_only |= whatsapp_tools & WHATSAPP_SEND_TOOLS
+                tools |= whatsapp_tools & WHATSAPP_DRAFT_TOOLS
         tools.update(exact_only)
         from src.tool_security import is_public_blocked_tool
 
@@ -1007,6 +1020,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             if canon in external_tools and canon in WORKSPACE_TOOLS:
                 continue
             if canon in WORKSPACE_TOOLS and canon not in {"read_file", "grep", "glob", "ls", "get_workspace"} and not execution_allowed:
+                continue
+            if canon in WHATSAPP_SEND_TOOLS:
                 continue
             if canon == "private_browser":
                 granted_map[canon] = OperationGrant(

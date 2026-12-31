@@ -3,6 +3,7 @@
 from collections import namedtuple
 
 from src.tool_security import BUILTIN_EMAIL_TOOLS
+from src.whatsapp.names import ALL_TOOLS as WHATSAPP_TOOLS
 
 
 ToolBlock = namedtuple("ToolBlock", ["tool_type", "content"])
@@ -30,4 +31,4 @@ TOOL_TAGS = {
     "list_cookbook_servers", "edit_image", "trigger_research", "manage_research",
     "plan_edit", "run_editor_command", "get_editor_screenshot", "ai_edit_image",
     "app_api",
-} | BUILTIN_EMAIL_TOOLS
+} | BUILTIN_EMAIL_TOOLS | WHATSAPP_TOOLS

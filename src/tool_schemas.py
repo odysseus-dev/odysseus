@@ -19,6 +19,7 @@ from src.tool_capabilities import qualified_native_capability
 from src.tool_types import ToolBlock, TOOL_TAGS
 from src.tool_parsing import StrictJSONContractError, _TOOL_NAME_MAP, _strict_json_loads
 from src.tool_security import BUILTIN_EMAIL_TOOLS
+from src.whatsapp.agent import TOOL_SCHEMAS as WHATSAPP_TOOL_SCHEMAS
 
 logger = logging.getLogger(__name__)
 
@@ -2075,6 +2076,8 @@ if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"",
         _PB_LEGACY if (schema.get("function") or {}).get("name") == "private_browser" else schema
         for schema in FUNCTION_TOOL_SCHEMAS
     ]
+
+FUNCTION_TOOL_SCHEMAS.extend(WHATSAPP_TOOL_SCHEMAS)
 
 
 # ---------------------------------------------------------------------------

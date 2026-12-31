@@ -21,6 +21,7 @@ from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
 from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool
+from src.whatsapp import names as whatsapp
 
 
 class ToolEffect(str, Enum):
@@ -147,6 +148,22 @@ _register(
         "vault_search",
     },
     ToolEffect.READ_PRIVATE,
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
+    whatsapp.READ_TOOLS,
+    ToolEffect.READ_PRIVATE,
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
+    whatsapp.DRAFT_TOOLS,
+    ToolEffect.WRITE_PRIVATE,
+    # The result names the chat, and contacts choose their own names.
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
+    whatsapp.SEND_TOOLS,
+    ToolEffect.EXTERNAL_SIDE_EFFECT,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
 _register(
@@ -1074,7 +1091,7 @@ _OWN_DATA_READERS = frozenset({
     "manage_memory", "manage_notes", "manage_research", "manage_session", "manage_skills",
     "manage_tasks", "read_email", "resolve_contact", "scan_email_unsubscribes", "scan_spam",
     "search_chats", "search_emails", "tail_serve_output",
-})
+}) | whatsapp.READ_TOOLS
 # These contact an address that the model chooses, so they could carry data out.
 _CHOSEN_ADDRESS_TOOLS = frozenset({"pdf_extract", "private_browser", "youtube_tool"})
 

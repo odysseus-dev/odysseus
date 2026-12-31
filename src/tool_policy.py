@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Iterable, Mapping, Optional, Set, Tuple
 
+from src.whatsapp.names import ALL_TOOLS as WHATSAPP_TOOLS
+
 
 GUIDE_ONLY_DIRECTIVE = (
     "## GUIDE-ONLY MODE - TOOL POLICY\n"
@@ -146,7 +148,7 @@ _COMMON_TOOL_NAMES = {
     "web_search",
     "youtube_tool",
     "write_file",
-}
+} | WHATSAPP_TOOLS
 
 
 _GUIDE_ONLY_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = tuple(
