@@ -50,7 +50,7 @@ If you run ChromaDB in Docker, back up the `chromadb-data` volume separately (se
    - See `docs/container-startup.md` for full volume migration details.
 
 2. **Update the checkout, check mounts, and start 1.0.4:**
-   Update your checkout (or set `ODYSSEUS_IMAGE` in `.env` to your chosen `1.0.4` image pin), check the resolved mount sources with `docker compose config`, and start the stack:
+   Update your checkout. If `.env` sets `ODYSSEUS_IMAGE`, change it to your chosen 1.0.4 image or remove it (the new image and the new Compose file must be used together). Then check the resolved image and mount sources with `docker compose config`, and start the stack:
 
    ```bash
    git fetch origin
