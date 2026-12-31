@@ -1,5 +1,6 @@
 """The program Odysseus drives web pages with: find it, or fetch it when it is missing."""
 import asyncio
+import importlib.util
 import logging
 import os
 import shutil
@@ -14,6 +15,23 @@ logger = logging.getLogger(__name__)
 INSTALLER = Path(__file__).resolve().parents[1] / "scripts" / "install_agent_browser.py"
 FOLDER = Path(DATA_DIR) / "agent-browser"
 _install: asyncio.Task | None = None
+_OFF_VALUES = frozenset({"", "0", "false", "no", "off"})
+
+
+def _installer_metadata():
+    try:
+        from scripts.install_agent_browser import VERSION, binary_name
+        return VERSION, binary_name
+    except ImportError:
+        spec = importlib.util.spec_from_file_location("install_agent_browser", INSTALLER)
+        if spec is None or spec.loader is None:
+            raise
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.VERSION, module.binary_name
+
+
+_PINNED_VERSION, _binary_name = _installer_metadata()
 
 
 def find() -> str | None:
@@ -22,12 +40,19 @@ def find() -> str | None:
         return configured
     # The service PATH does not always include the operator's local bin.
     fallback = Path.home() / ".local" / "bin" / "agent-browser"
-    return str(fallback) if fallback.is_file() else None
+    if fallback.is_file():
+        return str(fallback)
+    downloaded = Path(FOLDER) / _PINNED_VERSION / _binary_name()
+    part = downloaded.with_name(downloaded.name + ".part")
+    if downloaded.is_file() and downloaded.stat().st_size > 0 and not part.exists():
+        return str(downloaded)
+    return None
 
 
 def installs_itself() -> bool:
     # The Docker image has it, in a place the app may not write to.
-    return os.getenv("ODYSSEUS_BROWSER_AUTO_INSTALL", "1") != "0" and not running_in_container()
+    raw = os.getenv("ODYSSEUS_BROWSER_AUTO_INSTALL", "1").strip().lower()
+    return raw not in _OFF_VALUES and not running_in_container()
 
 
 async def _fetch() -> str:

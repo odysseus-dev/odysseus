@@ -28,7 +28,8 @@ def binary_name(system=None, machine=None):
 
 def install(folder):
     target = Path(folder) / VERSION / binary_name()
-    if not target.is_file():
+    part = target.with_name(target.name + ".part")
+    if not target.is_file() or target.stat().st_size == 0:
         with urllib.request.urlopen(URL, timeout=60) as response:
             package = response.read()
         if base64.b64encode(hashlib.sha512(package).digest()).decode() != SHA512:
@@ -36,13 +37,19 @@ def install(folder):
         with tarfile.open(fileobj=io.BytesIO(package)) as archive:
             program = archive.extractfile(f"package/bin/{target.name}").read()
         target.parent.mkdir(parents=True, exist_ok=True)
-        part = target.with_name(target.name + ".part")
-        part.write_bytes(program)
-        part.chmod(0o755)
-        part.replace(target)
+        # Keep the .part marker until Chrome installation also succeeds so a
+        # restart or retry does not treat a half-finished install as complete.
+        part.write_bytes(b"")
+        staged = target.with_name(target.name + ".tmp")
+        staged.write_bytes(program)
+        staged.chmod(0o755)
+        staged.replace(target)
     browsers = Path.home() / ".agent-browser" / "browsers"
-    if not browsers.is_dir() or not any(browsers.iterdir()):
+    if part.exists() or not browsers.is_dir() or not any(browsers.iterdir()):
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(b"")
         subprocess.run([str(target), "install"], check=True, stdout=sys.stderr, timeout=900)
+    part.unlink(missing_ok=True)
     return target
 
 

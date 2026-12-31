@@ -66,3 +66,66 @@ def test_the_browser_starts_on_a_page_that_exists(monkeypatch):
     assert live_browser._search_url("a b") == "https://duckduckgo.com/?q=a+b"
     monkeypatch.setenv("SEARXNG_INSTANCE", "https://search.example.org")
     assert live_browser._default_url() == "https://search.example.org"
+
+
+def test_interrupted_chrome_install_keeps_part_marker_and_retries(monkeypatch, tmp_path):
+    import base64
+    import hashlib
+    import io
+    import tarfile
+
+    name = install_agent_browser.binary_name()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+        payload = b"#!/bin/sh\n"
+        info = tarfile.TarInfo(f"package/bin/{name}")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    tgz = buf.getvalue()
+
+    fetches = 0
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def read(self): return tgz
+
+    def fake_urlopen(*_a, **_k):
+        nonlocal fetches
+        fetches += 1
+        return Response()
+
+    monkeypatch.setattr(install_agent_browser, "SHA512", base64.b64encode(hashlib.sha512(tgz).digest()).decode())
+    monkeypatch.setattr(install_agent_browser.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(install_agent_browser.Path, "home", lambda: tmp_path)
+
+    install_calls = 0
+
+    def fake_run(cmd, **_kwargs):
+        nonlocal install_calls
+        install_calls += 1
+        if install_calls == 1:
+            # Simulate a partial Chrome download before failing.
+            partial = tmp_path / ".agent-browser" / "browsers" / "chromium-partial"
+            partial.mkdir(parents=True, exist_ok=True)
+            raise subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(install_agent_browser.subprocess, "run", fake_run)
+
+    folder = tmp_path / "data-agent-browser"
+    target = folder / install_agent_browser.VERSION / name
+    part = target.with_name(name + ".part")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        install_agent_browser.install(folder)
+
+    assert target.is_file()
+    assert part.exists()
+    assert fetches == 1
+
+    # Retrying skips re-downloading the tarball, re-runs Chrome install, and clears .part.
+    assert install_agent_browser.install(folder) == target
+    assert fetches == 1
+    assert install_calls == 2
+    assert not part.exists()
