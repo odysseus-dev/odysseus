@@ -9,6 +9,8 @@ same transport boundary.
 from __future__ import annotations
 
 import ipaddress
+import os
+import re
 import socket
 import ssl
 import zlib
@@ -20,6 +22,21 @@ import httpx
 
 from src.constants import WEB_FETCH_HARD_MAX_BYTES, WEB_FETCH_SOFT_MAX_BYTES
 
+
+_FETCH_PROXY_ENV = "ODYSSEUS_FETCH_PROXY"
+_NUMERIC_HOST_LABEL = re.compile(r"(?:0x[0-9a-f]+|[0-9]+)", re.IGNORECASE)
+_BLOCKED_PROXY_HOSTNAMES = frozenset({
+    "localhost",
+    "metadata",
+    "metadata.google.internal",
+})
+_BLOCKED_PROXY_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".lan",
+    ".intranet",
+)
 
 _PRIVATE_NETWORKS = (
     ipaddress.ip_network("0.0.0.0/8"),
@@ -67,11 +84,102 @@ def _resolve_hostname_ips(hostname: str) -> list[ipaddress._BaseAddress]:
     return out
 
 
+def _fetch_proxy_url() -> str | None:
+    """Return the operator-configured fetch proxy, if any.
+
+    This is deliberately opt-in and separate from HTTP(S)_PROXY: when set, web
+    fetches hand destination resolution to the operator's egress proxy, so the
+    proxy must reject private destinations after resolving them.
+    """
+
+    raw = os.environ.get(_FETCH_PROXY_ENV, "").strip()
+    return raw or None
+
+
+def _validate_fetch_proxy_url(proxy_url: str) -> str:
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in proxy_url):
+        raise httpx.RequestError(
+            f"Invalid {_FETCH_PROXY_ENV}: contains whitespace or control characters"
+        )
+    try:
+        parsed = urlparse(proxy_url)
+        host = parsed.hostname
+        parsed.port  # validate a present port eagerly
+    except Exception as exc:
+        # Do not echo the raw value: it may contain proxy credentials.
+        raise httpx.RequestError(f"Invalid {_FETCH_PROXY_ENV}: malformed URL") from exc
+    if parsed.scheme not in ("http", "https") or not host:
+        raise httpx.RequestError(
+            f"Invalid {_FETCH_PROXY_ENV}: expected an http:// or https:// proxy URL"
+        )
+    if parsed.query or parsed.fragment:
+        raise httpx.RequestError(f"Invalid {_FETCH_PROXY_ENV}: query/fragment not allowed")
+    return proxy_url
+
+
+def _validate_proxied_target_url(url: str) -> None:
+    """Validate a fetch target without doing local DNS resolution.
+
+    In proxy mode the proxy resolves the destination. We still reject obvious
+    private/internal targets in-process: credentials, non-HTTP(S) schemes,
+    private IP literals, single-label/container names, internal suffixes and
+    legacy numeric IPv4 forms. The proxy remains responsible for rejecting
+    private answers after DNS resolution (DNS rebinding).
+    """
+
+    try:
+        parsed = urlparse(url)
+    except Exception as exc:
+        raise httpx.RequestError(f"Blocked non-public URL: {url}") from exc
+    if parsed.scheme not in ("http", "https"):
+        raise httpx.RequestError(f"Blocked non-public URL: {url}")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise httpx.RequestError(f"Blocked URL with credentials: {url}")
+    try:
+        host = (parsed.hostname or "").strip()
+    except Exception as exc:
+        raise httpx.RequestError(f"Blocked non-public URL: {url}") from exc
+    if not host or any(ch.isspace() or ord(ch) < 0x20 for ch in host):
+        raise httpx.RequestError(f"Blocked non-public URL: {url}")
+
+    lower = host.rstrip(".").lower()
+    if not lower or "%" in lower:
+        raise httpx.RequestError(f"Blocked non-public hostname: {host}")
+    if lower in _BLOCKED_PROXY_HOSTNAMES or lower.endswith(_BLOCKED_PROXY_SUFFIXES):
+        raise httpx.RequestError(f"Blocked non-public hostname: {host}")
+    try:
+        ip = ipaddress.ip_address(lower)
+    except ValueError:
+        pass
+    else:
+        if _is_private_address(ip):
+            raise httpx.RequestError(f"Blocked non-public IP literal: {host}")
+        return
+
+    labels = lower.split(".")
+    if len(labels) < 2 or any(not label for label in labels):
+        raise httpx.RequestError(f"Blocked non-public hostname: {host}")
+    # A valid public DNS name never has a numeric/hex TLD. Rejecting it also
+    # catches legacy IPv4 spellings such as 127.1 and 0x7f000001.
+    if _NUMERIC_HOST_LABEL.fullmatch(labels[-1]):
+        raise httpx.RequestError(f"Blocked non-public hostname: {host}")
+
+
+def _proxied_target_url_ok(url: str) -> bool:
+    try:
+        _validate_proxied_target_url(url)
+        return True
+    except Exception:
+        return False
+
+
 def _public_http_url(
     url: str,
     *,
     resolver: Callable[[str], list[ipaddress._BaseAddress]] | None = None,
 ) -> bool:
+    if _fetch_proxy_url():
+        return _proxied_target_url_ok(url)
     resolver = resolver or _resolve_hostname_ips
     try:
         parsed = urlparse(url)
@@ -270,6 +378,22 @@ class _PinnedTransport(httpx.BaseTransport):
         self._pool.close()
 
 
+class _ProxyTransport(_PinnedTransport):
+    """Transport that sends requests through an operator-configured HTTP(S) proxy.
+
+    Destination DNS resolution happens at the proxy. Stream byte caps and
+    httpcore error translation are inherited from ``_PinnedTransport``.
+    """
+
+    def __init__(self, proxy_url: str, *, http2: bool = False):
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl.create_default_context(),
+            http1=True,
+            http2=http2,
+            proxy=httpcore.Proxy(proxy_url),
+        )
+
+
 class _CappedFetch:
     """Result of a size-capped streaming GET."""
 
@@ -328,10 +452,18 @@ def _get_public_url(
     """Capped streaming GET with SSRF-guarded, DNS-pinned redirects."""
     resolve_public_ips = resolve_public_ips or _resolve_public_ips
     transport_factory = transport_factory or _PinnedTransport
+    proxy_url = _fetch_proxy_url()
+    if proxy_url:
+        proxy_url = _validate_fetch_proxy_url(proxy_url)
     cap = max(0, min(max_bytes or WEB_FETCH_SOFT_MAX_BYTES, WEB_FETCH_HARD_MAX_BYTES))
     current = url
     for _ in range(max_redirects + 1):
-        ips = resolve_public_ips(current)
+        if proxy_url:
+            _validate_proxied_target_url(current)
+            transport = _ProxyTransport(proxy_url)
+        else:
+            ips = resolve_public_ips(current)
+            transport = transport_factory(ips[0])
         req_headers = httpx.Headers(headers)
         req_headers["Accept-Encoding"] = "gzip, deflate"
 
@@ -339,7 +471,7 @@ def _get_public_url(
             headers=req_headers,
             timeout=timeout,
             follow_redirects=False,
-            transport=transport_factory(ips[0]),
+            transport=transport,
         ) as client:
             with client.stream("GET", current) as response:
                 if response.status_code in (301, 302, 303, 307, 308):

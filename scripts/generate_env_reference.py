@@ -696,6 +696,14 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Forces the search provider, overriding the Settings value. Empty keeps the "
         "UI authoritative, which is what a normal install wants.",
     ),
+    "ODYSSEUS_FETCH_PROXY": (
+        "Search", USER,
+        "Security-relevant. Optional HTTP(S) forward proxy for guarded webpage "
+        "fetches (web_fetch and Deep Research). When set, target DNS resolution is "
+        "delegated to the proxy and local private-target checks run without DNS; "
+        "the proxy must reject private destinations after resolving them. Unset "
+        "keeps the direct DNS-pinned transport.",
+    ),
 
     # -- Memory and skills --------------------------------------------------
     "ODYSSEUS_SKILL_SEMANTIC_RETRIEVAL": (
