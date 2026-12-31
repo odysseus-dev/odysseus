@@ -69,7 +69,7 @@ from routes.cookbook_helpers import (
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, OLLAMA_MISSING_HINT,
     _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
     _append_llama_cpp_python_check_lines, _llama_cpp_python_check_ps_lines, runs_llama_cpp_python,
-    windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT,
+    windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT, FORGET_ON_FAILED_ACTIVATION,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, append_llama_cpp_clone_line, append_llama_gpu_layer_lines, _cached_model_scan_script,
     load_stored_hf_token,
     _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
@@ -2047,7 +2047,8 @@ def setup_cookbook_routes() -> APIRouter:
             runner_lines.append("export CUDA_DEVICE_ORDER=PCI_BUS_ID")
             if req.env_prefix:
                 runner_lines.append(FORGET_ACTIVE_ENVIRONMENT)
-                runner_lines.append(_safe_env_prefix(_local_windows_bash_env_prefix(req.env_prefix) if local_windows else req.env_prefix))
+                activate = _safe_env_prefix(_local_windows_bash_env_prefix(req.env_prefix) if local_windows else req.env_prefix)
+                runner_lines.append(activate + FORGET_ON_FAILED_ACTIVATION)
             else:
                 runner_lines.append("deactivate 2>/dev/null; hash -r")
             _append_venv_nvidia_library_path_lines(runner_lines, cmd=req.cmd)

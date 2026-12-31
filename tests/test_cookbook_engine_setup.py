@@ -142,7 +142,8 @@ def test_a_missing_environment_never_installs_into_the_one_odysseus_runs_in(tmp_
     if exists:
         activate.parent.mkdir(parents=True)
         activate.write_text(f'export VIRTUAL_ENV="{activate.parent.parent}"\n', encoding="utf-8")
-    lines = [helpers.FORGET_ACTIVE_ENVIRONMENT, helpers._safe_env_prefix(f'source "{activate}"')]
+    lines = [helpers.FORGET_ACTIVE_ENVIRONMENT,
+             helpers._safe_env_prefix(f'source "{activate}"') + helpers.FORGET_ON_FAILED_ACTIVATION]
     helpers._append_engine_setup_lines(lines, label="MLX", folder="ody-engine", module="ody_missing", spec="mlx-lm",
                                        nvidia=False, configured_env=True)
     out = _run(tmp_path, lines, _tools(tmp_path, python3='case "$*" in *import*) exit 1;; esac; echo "python3 $*"\n'),
@@ -150,3 +151,22 @@ def test_a_missing_environment_never_installs_into_the_one_odysseus_runs_in(tmp_
     assert "/srv/" not in out
     assert ("python3 -m pip install mlx-lm" in out) is exists
     assert (helpers.ENVIRONMENT_NOT_FOUND in out and "exit=127" in out) is not exists
+
+
+@posix_shell
+@pytest.mark.parametrize("name", ["engines", "missing"])
+def test_a_wrong_conda_name_does_not_install_into_base(tmp_path, name):
+    # Like the real hook: base is active before the chosen environment is looked up.
+    hook = ("export CONDA_PREFIX=/opt/conda; conda() { if [ \"$2\" = engines ]; then "
+            "export CONDA_PREFIX=/opt/conda/envs/engines; else echo EnvironmentNameNotFound; return 1; fi; }")
+    tools = _tools(tmp_path, conda=f"cat <<'HOOK'\n{hook}\nHOOK\n",
+                   python3='case "$*" in *import*) exit 1;; esac; echo "python3 $*"\n')
+    lines = [helpers.FORGET_ACTIVE_ENVIRONMENT,
+             helpers._safe_env_prefix(f'eval "$(conda shell.bash hook)" && conda activate {name}')
+             + helpers.FORGET_ON_FAILED_ACTIVATION]
+    helpers._append_engine_setup_lines(lines, label="MLX", folder="ody-engine", module="ody_missing", spec="mlx-lm",
+                                       nvidia=False, configured_env=True)
+    out = _run(tmp_path, lines, tools)
+    assert ("Installing MLX in /opt/conda/envs/engines" in out) is (name == "engines")
+    assert ("pip install" in out) is (name == "engines")
+    assert (helpers.ENVIRONMENT_NOT_FOUND in out and "exit=127" in out) is (name == "missing")

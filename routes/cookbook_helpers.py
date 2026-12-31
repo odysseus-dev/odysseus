@@ -1582,6 +1582,8 @@ def _windows_llama_setup_ps_lines(*, install_only: bool = False) -> list[str]:
 
 # Before a configured environment is activated: forget the one Odysseus was started from.
 FORGET_ACTIVE_ENVIRONMENT = "unset VIRTUAL_ENV CONDA_PREFIX CONDA_SHLVL CONDA_DEFAULT_ENV"
+# After it: conda turns `base` on first, which stays active when the configured name does not exist.
+FORGET_ON_FAILED_ACTIVATION = " || unset VIRTUAL_ENV CONDA_PREFIX"
 ENVIRONMENT_NOT_FOUND = (
     "ERROR: the Python environment set for this server could not be activated. "
     "Correct or clear its path in Cookbook, then launch again."
