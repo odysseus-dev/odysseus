@@ -63,13 +63,15 @@ def models_by_quant(files: Iterable[str]) -> dict[str, list[str]]:
     return dict(grouped)
 
 
-def pattern_for(quant: str) -> str:
-    """A pattern for one quant, for when the file list is not known.
+def patterns_for(quant: str) -> list[str]:
+    """The patterns for one quant, for when the file list is not known.
 
     ``Q6_K`` must not match ``Q6_K_L``, and names come in upper and lower case.
+    The first pattern is for a file that is named after its quant only. Older
+    versions of ``hf`` use the last one, which fits most repositories.
     """
     letters = "".join(f"[{c.upper()}{c.lower()}]" if c.isalpha() else c for c in quant)
-    return f"*[-._/]{letters}[-.]*gguf"
+    return [f"{letters}[-.]*gguf", f"*[-._/]{letters}[-.]*gguf"]
 
 
 def wanted_quant(include: str | None) -> str:

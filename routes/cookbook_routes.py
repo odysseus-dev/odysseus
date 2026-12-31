@@ -1000,6 +1000,7 @@ def setup_cookbook_routes() -> APIRouter:
         # (< /dev/null on bash, $null | on PowerShell).
         hf_download_args = f"download {shlex.quote(req.repo_id)}"
         files, note = [], ""
+        patterns = [req.include] if req.include else []
         in_gguf_repo = "gguf" in req.repo_id.lower() or bool(gguf_files.wanted_quant(req.include))
         if not is_ollama_download and in_gguf_repo and (not req.include or "*" in req.include):
             try:
@@ -1008,19 +1009,19 @@ def setup_cookbook_routes() -> APIRouter:
                 logger.warning("Could not list the files of %s: %s", req.repo_id, type(e).__name__)
                 choice = None
                 quant = gguf_files.wanted_quant(req.include)
-                req.include = gguf_files.pattern_for(quant) if quant else req.include
+                patterns = gguf_files.patterns_for(quant) if quant else patterns
             if choice and choice.problem:
                 return {"ok": False, "error": choice.problem}
             if choice:
                 files, note = choice.files, choice.note
         if len(files) > 1:
             hf_download_args += " " + " ".join(shlex.quote(name) for name in files)
-        elif files or req.include:
-            hf_download_args += f" --include {shlex.quote(files[0] if files else req.include)}"
+        else:
+            hf_download_args += "".join(f" --include {shlex.quote(name)}" for name in files or patterns)
         workers = 4 if req.disable_hf_transfer else 8
         if req.disable_hf_transfer:
             hf_download_args += f" --max-workers {workers}"
-        only = files or ([req.include] if req.include else [])
+        only = files or patterns
         _dl_pyarg = f", allow_patterns={only}" if only else ""
         hf_cmd = f"hf {hf_download_args}"
         ollama_cmd = f"ollama pull {shlex.quote(req.repo_id)}"

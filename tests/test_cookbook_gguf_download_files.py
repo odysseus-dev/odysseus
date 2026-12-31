@@ -9,7 +9,7 @@ import pytest
 from routes import cookbook_routes
 from routes.cookbook_helpers import ModelDownloadRequest, _validate_include
 from services.cookbook import gguf_files
-from services.cookbook.gguf_files import choose, pattern_for, quant_of, wanted_quant
+from services.cookbook.gguf_files import choose, patterns_for, quant_of, wanted_quant
 
 # File names as publishers use them.
 PLAIN = ["README.md", "Coder-7B-Q4_K_M.gguf", "Coder-7B-Q6_K.gguf", "Coder-7B-Q6_K_L.gguf", "Coder-7B-Q8_0.gguf"]
@@ -70,9 +70,12 @@ def test_a_file_name_cannot_become_an_option():
 
 
 def test_the_pattern_for_an_unknown_file_list():
-    pattern = _validate_include(pattern_for("Q6_K"))
-    matched = [name for name in [*PLAIN, "m-q6_k.gguf", "Q6_K/m-00001-of-00002.gguf"] if fnmatchcase(name, pattern)]
-    assert matched == ["Coder-7B-Q6_K.gguf", "m-q6_k.gguf"]
+    patterns = [_validate_include(pattern) for pattern in patterns_for("Q6_K")]
+    named_after_the_quant = ["Q6_K.gguf", "q6_k-00001-of-00002.gguf", "files/Q6_K.gguf"]
+    names = [*PLAIN, "m-q6_k.gguf", *named_after_the_quant, "Q6_K_L.gguf", "m-Q6_K_L.gguf", "Q6_K/m-00001-of-00002.gguf"]
+    matched = [name for name in names if any(fnmatchcase(name, pattern) for pattern in patterns)]
+    assert matched == ["Coder-7B-Q6_K.gguf", "m-q6_k.gguf", *named_after_the_quant]
+    assert not any(fnmatchcase("m-BF16.gguf", pattern) for pattern in patterns_for("F16"))
 
 
 @pytest.mark.parametrize("include, quant", [
@@ -116,7 +119,8 @@ def download(monkeypatch, tmp_path):
 @pytest.mark.parametrize("files, request_, arguments", [
     (PLAIN, {"include": "*Q6_K*"}, ["--include", "Coder-7B-Q6_K.gguf"]),
     (PARTS, {"include": "*Q8_0*"}, [*PARTS[:2], "mmproj-F16.gguf"]),
-    (httpx.ConnectError("offline"), {"include": "*Q6_K*"}, ["--include", pattern_for("Q6_K")]),
+    (httpx.ConnectError("offline"), {"include": "*Q6_K*"},
+     [part for pattern in patterns_for("Q6_K") for part in ("--include", pattern)]),
     (PLAIN, {"include": "Coder-7B-Q8_0.gguf"}, ["--include", "Coder-7B-Q8_0.gguf"]),
 ])
 async def test_the_command_names_the_files(download, files, request_, arguments):
