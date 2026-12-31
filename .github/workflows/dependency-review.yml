@@ -75,7 +75,14 @@ jobs:
           python scripts/check_ca_trust.py --system
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
           pip install pip-audit==2.10.0
-          pip-audit -r requirements.txt --strict
-          pip-audit -r requirements-dev.txt --strict
-          pip-audit -r requirements-optional.txt --strict
-          pip-audit -r requirements-dev.txt -r requirements-optional.txt --strict
+          # Temporary single-advisory exception for Pillow 13.0.0:
+          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940) has no fixed Pillow release yet.
+          # Odysseus does not call PIL.ImageMath; the only installed caller is
+          # optional psd-tools (psd_tools/api/pil_io.py), which uses floating-point
+          # numbers and clamps the divisor to at least 1, whereas this advisory
+          # concerns integer division or modulo by -1.
+          # Remove this exception once Pillow releases a fix.
+          pip-audit -r requirements.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          pip-audit -r requirements-dev.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          pip-audit -r requirements-optional.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          pip-audit -r requirements-dev.txt -r requirements-optional.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
