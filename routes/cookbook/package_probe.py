@@ -8,6 +8,7 @@ It uses the standard library only and has to work on older Pythons.
 right libraries, and importing them in the web server would block it and keep
 PyTorch in its memory.
 """
+import glob
 import importlib
 import importlib.metadata
 import importlib.util
@@ -79,6 +80,13 @@ def versions(names):
     return found
 
 
+def command_version(command, dist):
+    """Version of ``dist`` in the environment that owns ``command``, which may not be this one."""
+    root = os.path.dirname(os.path.dirname(os.path.realpath(command or "")))
+    found = glob.glob(os.path.join(glob.escape(root), "lib", "python3*", "site-packages", dist + "-*.dist-info"))
+    return os.path.basename(found[0])[len(dist) + 1:-len(".dist-info")] if command and len(found) == 1 else ""
+
+
 def probe(name):
     modules, dists, commands = PACKAGES.get(name, ([name], [name, name.replace("_", "-")], []))
     binaries = {command: shutil.which(command) for command in commands}
@@ -92,6 +100,7 @@ def probe(name):
         "dists": versions(dists),
         "binaries": binaries,
         "files": files,
+        "cli_version": command_version(binaries.get("vllm"), "vllm"),
     }
 
 
