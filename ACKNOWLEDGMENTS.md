@@ -37,6 +37,10 @@ The full license texts are kept in [`licenses/`](licenses/).
   `routes/research_routes.py`, `services/search/`). Full text in
   [`licenses/DeepResearch-Apache-2.0.txt`](licenses/DeepResearch-Apache-2.0.txt).
 
+The WhatsApp feature follows the original by **pewds** in
+[#7436](https://github.com/odysseus-dev/odysseus/pull/7436), which set what it does
+and how it looks. This version is written again around separate user accounts.
+
 ---
 
 ## Bundled via Docker Compose
@@ -108,6 +112,18 @@ Bundled in `static/fonts/`:
 | [Roboto Mono](https://github.com/googlefonts/robotomono) | SIL Open Font License 1.1 ([full notice](licenses/RobotoMono-OFL-1.1.txt)) | Christian Robertson |
 | [Space Grotesk](https://github.com/floriankarsten/space-grotesk) | SIL Open Font License 1.1 ([full notice](licenses/SpaceGrotesk-OFL-1.1.txt)) | Florian Karsten |
 | [Syne](https://gitlab.com/bonjour-monde/fonderie/syne-typeface) | SIL Open Font License 1.1 ([full notice](licenses/Syne-OFL-1.1.txt)) | Bonjour Monde, Lucas Descroix, George Triantafyllakos |
+
+## WhatsApp bridge (npm)
+
+Installed from `whatsapp_bridge/package-lock.json`, not vendored:
+
+| Package | License |
+|---|---|
+| [Baileys](https://github.com/WhiskeySockets/Baileys) 7.3.1 (`@whiskeysockets/baileys`, with `baileys-core` and `protococktail`) | MIT |
+| [libsignal](https://github.com/WhiskeySockets/Baileys) 7.0.1 | MIT |
+
+Their own dependencies are under MIT, BSD-3-Clause, Apache-2.0, ISC, 0BSD and
+BlueOak-1.0.0. Baileys is an unofficial library and is not affiliated with WhatsApp.
 
 ## Python dependencies
 
