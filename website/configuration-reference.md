@@ -242,7 +242,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_SPEC_THINK_MODEL` | `''` | `src/spec_router.py` | Optional thinking decision adapter model, falling back to the tool router model. |
 | `ODYSSEUS_SPEC_THINK_QUESTION` | `''` | `src/spec_router.py` | Thinking classifier question format: binary or kind5. |
 | `ODYSSEUS_SPEC_THINK_ROUTER` | `''` | `src/spec_router.py` | Enable router thinking decisions for explicitly configured Spec models. |
-| `ODYSSEUS_SPEC_TOOL_FORMAT` | `''` | `src/spec_router.py` | Use names for compact router tool signatures, otherwise include descriptions. |
+| `ODYSSEUS_SPEC_TOOL_FORMAT` | `'names'` | `src/spec_router.py` | Use names for compact router tool signatures, otherwise include descriptions. |
 | `ODYSSEUS_SPEC_TOPK` | `'8'` | `src/clean_agent_preview.py` | How many router-ranked tools a step keeps when routing runs before every step. |
 | `ODYSSEUS_THINK_AFTER_WEB` | `'1'` | `src/clean_agent_preview.py` | Default on; enable reasoning on rounds after a web tool has run. |
 | `ODYSSEUS_THINK_MIN_TEMP` | `'0'` | `src/clean_agent_preview.py` | Minimum temperature for reasoning rounds; zero disables the floor. |
