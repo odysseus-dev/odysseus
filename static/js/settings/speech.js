@@ -42,6 +42,47 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   var ttsCapableEndpointCount = 0;
   var canManageSettings = false;
   var endpointsAuthoritative = false;
+  var keyTargetUrl = null;
+  var keyEnteredValue = '';
+  var lastKnownEndpointUrl = '';
+  var saveChain = Promise.resolve();
+  var saveSeq = 0;
+
+  function currentEndpointUrl() {
+    return endpointUrlInput ? endpointUrlInput.value.trim() : '';
+  }
+  function canonicalUrl(raw) {
+    var text = String(raw || '').trim();
+    if (!text) return '';
+    try {
+      var parsed = new URL(text);
+      var path = (parsed.pathname || '').replace(/\/+$/, '');
+      return parsed.origin.toLowerCase() + path + parsed.search;
+    } catch (_) {
+      return text.replace(/\/+$/, '');
+    }
+  }
+  function recordTypedKey() {
+    var val = apiKeyInput ? apiKeyInput.value : '';
+    if (val.trim()) {
+      keyEnteredValue = val;
+      keyTargetUrl = canonicalUrl(currentEndpointUrl());
+    } else {
+      keyEnteredValue = '';
+      keyTargetUrl = null;
+    }
+  }
+  function clearStaleKeyForUrlChange(newCanonicalUrl) {
+    if (newCanonicalUrl === lastKnownEndpointUrl) return;
+    lastKnownEndpointUrl = newCanonicalUrl;
+    if (apiKeyInput && keyTargetUrl !== null && keyTargetUrl !== newCanonicalUrl) {
+      if (apiKeyInput.value === keyEnteredValue) {
+        apiKeyInput.value = '';
+      }
+      keyEnteredValue = '';
+      keyTargetUrl = null;
+    }
+  }
 
   function providerKind() {
     var prov = provSel.value || '';
@@ -246,6 +287,9 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     if (settings.tts_voice) { voiceSelect.value = settings.tts_voice; voiceInput.value = settings.tts_voice; }
     if (settings.tts_speed) { speedSelect.value = settings.tts_speed; }
     if (endpointUrlInput && settings.tts_endpoint_url) endpointUrlInput.value = settings.tts_endpoint_url;
+    lastKnownEndpointUrl = canonicalUrl(currentEndpointUrl());
+    keyTargetUrl = null;
+    keyEnteredValue = '';
     savedApiKey = !!settings.tts_api_key;
     syncApiKeyUi({ clearInput: true });
     if (ttsEnabledToggle) ttsEnabledToggle.checked = settings.tts_enabled !== false;
@@ -284,57 +328,90 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   syncTtsDisabled();
   updateVisibility(initialModel || modelSelect.value || modelInput.value);
 
-  async function saveTTS(options) {
+  function saveTTS(options) {
     options = options || {};
-    if (!canManageSettings) return;
-    try {
-      var kind = providerKind();
-      var payload = {
-        tts_enabled: ttsEnabledToggle ? ttsEnabledToggle.checked : true,
-        tts_provider: provSel.value,
-        tts_model: getModel() || 'tts-1',
-        tts_voice: getVoice() || defaultVoiceForProvider(getInferredProvider()) || 'alloy',
-        tts_speed: speedSelect.value || '1'
-      };
-      var submittedKey = apiKeyInput ? apiKeyInput.value : '';
-      var sentKey = false;
-      if (kind === 'custom') {
-        payload.tts_endpoint_url = endpointUrlInput ? endpointUrlInput.value.trim() : '';
-        var newKey = submittedKey.trim();
-        if (options.clearApiKey) {
-          payload.tts_api_key = '';
-          sentKey = true;
-        } else if (newKey) {
-          payload.tts_api_key = newKey;
+    if (!canManageSettings) return Promise.resolve();
+
+    var kind = providerKind();
+    var payload = {
+      tts_enabled: ttsEnabledToggle ? ttsEnabledToggle.checked : true,
+      tts_provider: provSel.value,
+      tts_model: getModel() || 'tts-1',
+      tts_voice: getVoice() || defaultVoiceForProvider(getInferredProvider()) || 'alloy',
+      tts_speed: speedSelect.value || '1'
+    };
+    var submittedKey = '';
+    var submittedKeyTarget = '';
+    var sentKey = false;
+    if (kind === 'custom') {
+      var endpointUrl = currentEndpointUrl();
+      var activeCanonicalUrl = canonicalUrl(endpointUrl);
+      payload.tts_endpoint_url = endpointUrl;
+      if (options.clearApiKey) {
+        payload.tts_api_key = '';
+        submittedKey = apiKeyInput ? apiKeyInput.value : '';
+        sentKey = true;
+      } else {
+        var candidateKey = apiKeyInput ? apiKeyInput.value : '';
+        var trimmedKey = candidateKey.trim();
+        if (trimmedKey && activeCanonicalUrl && keyTargetUrl === activeCanonicalUrl) {
+          payload.tts_api_key = trimmedKey;
+          submittedKey = candidateKey;
+          submittedKeyTarget = keyTargetUrl;
           sentKey = true;
         }
       }
-      var res = await _postSettings(payload);
-      var updated = null;
+    }
+
+    var seq = ++saveSeq;
+    var run = saveChain.then(async function() {
       try {
-        if (res && typeof res.json === 'function') updated = await res.json();
-      } catch (_) {}
-      if (kind === 'custom') {
-        if (updated && typeof updated === 'object' && Object.prototype.hasOwnProperty.call(updated, 'tts_api_key')) {
-          savedApiKey = !!updated.tts_api_key;
-        } else if (options.clearApiKey) {
-          savedApiKey = false;
-        } else if (submittedKey.trim()) {
-          savedApiKey = true;
+        var res = await _postSettings(payload);
+        var updated = null;
+        try {
+          if (res && typeof res.json === 'function') updated = await res.json();
+        } catch (_) {}
+        if (kind === 'custom') {
+          var shouldClearInput = false;
+          if (options.clearApiKey) {
+            shouldClearInput = true;
+          } else if (sentKey && keyEnteredValue === submittedKey && keyTargetUrl === submittedKeyTarget) {
+            keyEnteredValue = '';
+            keyTargetUrl = null;
+            shouldClearInput = true;
+          }
+          if (seq === saveSeq) {
+            if (updated && typeof updated === 'object' && Object.prototype.hasOwnProperty.call(updated, 'tts_api_key')) {
+              savedApiKey = !!updated.tts_api_key;
+            } else if (options.clearApiKey) {
+              savedApiKey = false;
+            } else if (sentKey && submittedKey.trim()) {
+              savedApiKey = true;
+            }
+          }
+          // Only clear the input if it still holds the exact value just sent for
+          // the same destination URL, so typing a key for a new URL while another
+          // save is in flight is never truncated.
+          syncApiKeyUi(shouldClearInput ? { clearIfUnchanged: submittedKey } : {});
         }
-        // Only clear the input if it still holds the exact value just sent, so
-        // typing into the API key field while a URL save is in flight is never
-        // truncated.
-        syncApiKeyUi(sentKey ? { clearIfUnchanged: submittedKey } : {});
+        if (seq === saveSeq) {
+          ttsMsg.textContent = 'Saved'; ttsMsg.style.color = 'var(--fg)'; setTimeout(() => { ttsMsg.textContent = ''; }, 2000);
+          var overflowTts = el('overflow-tts-btn');
+          if (overflowTts) {
+            var ttsOff = payload.tts_enabled === false || !payload.tts_provider || payload.tts_provider === 'disabled';
+            overflowTts.style.display = ttsOff ? 'none' : '';
+          }
+          if (window.aiTTSManager) window.aiTTSManager.checkAvailability();
+        }
+      } catch (e) {
+        if (seq === saveSeq) {
+          ttsMsg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save';
+          ttsMsg.style.color = 'var(--red)';
+        }
       }
-      ttsMsg.textContent = 'Saved'; ttsMsg.style.color = 'var(--fg)'; setTimeout(() => { ttsMsg.textContent = ''; }, 2000);
-      var overflowTts = el('overflow-tts-btn');
-      if (overflowTts) {
-        var ttsOff = payload.tts_enabled === false || !payload.tts_provider || payload.tts_provider === 'disabled';
-        overflowTts.style.display = ttsOff ? 'none' : '';
-      }
-      if (window.aiTTSManager) window.aiTTSManager.checkAvailability();
-    } catch (e) { ttsMsg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; ttsMsg.style.color = 'var(--red)'; }
+    });
+    saveChain = run.catch(function() {});
+    return run;
   }
 
   async function saveAndClearCache(options) {
@@ -365,13 +442,22 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   speedSelect.addEventListener('change', function() { saveAndClearCache(); });
   if (endpointUrlInput) {
     endpointUrlInput.addEventListener('change', function() {
+      clearStaleKeyForUrlChange(canonicalUrl(currentEndpointUrl()));
       updateVoicePicker();
       saveAndClearCache();
     });
   }
-  if (apiKeyInput) apiKeyInput.addEventListener('change', function() { saveTTS(); });
+  if (apiKeyInput) {
+    apiKeyInput.addEventListener('input', recordTypedKey);
+    apiKeyInput.addEventListener('change', function() {
+      recordTypedKey();
+      saveTTS();
+    });
+  }
   if (apiKeyClearBtn) {
     apiKeyClearBtn.addEventListener('click', function() {
+      keyEnteredValue = '';
+      keyTargetUrl = null;
       saveAndClearCache({ clearApiKey: true });
     });
   }

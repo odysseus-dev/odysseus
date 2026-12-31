@@ -504,6 +504,7 @@ _SPEECH_HARNESS = textwrap.dedent(
 
     const requests = [];
     let currentSettings = { ...scenario.settings };
+    let postIndex = 0;
 
     globalThis.fetch = async (url, init = {}) => {
       const method = (init.method || 'GET').toUpperCase();
@@ -520,11 +521,18 @@ _SPEECH_HARNESS = textwrap.dedent(
         return { ok: true, status: 200, async json() { return { ...currentSettings }; } };
       }
       if (url === '/api/auth/settings' && method === 'POST') {
-        if (scenario.postDelayMs) {
-          await new Promise(r => setTimeout(r, scenario.postDelayMs));
+        const idx = postIndex++;
+        const delayMs = Array.isArray(scenario.postDelaysMs)
+          ? (scenario.postDelaysMs[idx] ?? 0)
+          : (scenario.postDelayMs || 0);
+        if (delayMs > 0) {
+          await new Promise(r => setTimeout(r, delayMs));
         }
-        if (scenario.postStatus && scenario.postStatus >= 400) {
-          return { ok: false, status: scenario.postStatus, async json() { return {}; } };
+        const status = Array.isArray(scenario.postStatuses)
+          ? (scenario.postStatuses[idx] ?? 200)
+          : (scenario.postStatus || 200);
+        if (status >= 400) {
+          return { ok: false, status, async json() { return {}; } };
         }
         const prevUrl = currentSettings.tts_endpoint_url || '';
         currentSettings = { ...currentSettings, ...body };
@@ -592,6 +600,32 @@ _SPEECH_HARNESS = textwrap.dedent(
       } else if (step.action === 'commitApiKey') {
         await dom['set-ttsApiKeyInput'].dispatch('change');
         await new Promise(r => setTimeout(r, (scenario.postDelayMs || 0) + 20));
+      } else if (step.action === 'setApiKey') {
+        dom['set-ttsApiKeyInput'].value = step.value;
+        await dom['set-ttsApiKeyInput'].dispatch('input');
+        await dom['set-ttsApiKeyInput'].dispatch('change');
+      } else if (step.action === 'fireApiKeyChangeThenWaitThenSetUrl') {
+        dom['set-ttsApiKeyInput'].value = step.key;
+        dom['set-ttsApiKeyInput'].dispatch('input');
+        const keySave = dom['set-ttsApiKeyInput'].dispatch('change');
+        await new Promise(r => setTimeout(r, step.waitMs));
+        dom['set-ttsEndpointUrlInput'].value = step.url;
+        const urlSave = dom['set-ttsEndpointUrlInput'].dispatch('change');
+        await Promise.all([keySave, urlSave]);
+        await new Promise(r => setTimeout(r, (step.settleMs || 0) + 50));
+      } else if (step.action === 'fireTwoQuickEdits') {
+        dom['set-ttsEndpointUrlInput'].value = step.firstUrl;
+        const p1 = dom['set-ttsEndpointUrlInput'].dispatch('change');
+        await new Promise(r => setTimeout(r, step.gapMs || 15));
+        dom['set-ttsEndpointUrlInput'].value = step.secondUrl;
+        const p2 = dom['set-ttsEndpointUrlInput'].dispatch('change');
+        await Promise.all([p1, p2]);
+        await new Promise(r => setTimeout(r, (step.settleMs || 0) + 50));
+      } else if (step.action === 'setVoiceSelect') {
+        dom['set-ttsVoiceSelect'].value = step.value;
+        await dom['set-ttsVoiceSelect'].dispatch('change');
+      } else if (step.action === 'wait') {
+        await new Promise(r => setTimeout(r, step.ms || 50));
       } else if (step.action === 'clickClearKey') {
         await dom['set-ttsApiKeyClearBtn'].dispatch('click');
       }
@@ -839,6 +873,147 @@ def test_typing_api_key_while_url_save_is_in_flight_is_not_truncated():
     assert out["currentSettings"]["tts_api_key"] == "sk-typed-while-saving"
     assert out["snapshots"]["afterKeySave"]["apiKeyValue"] == ""
     assert out["snapshots"]["afterKeySave"]["clearBtnDisplay"] == ""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node binary not on PATH")
+@pytest.mark.parametrize("wait_ms", [100, 800])
+def test_key_for_a_then_url_b_never_sends_key_to_b(wait_ms):
+    """Covers both 100 ms (in-flight) and 800 ms (post-save) URL switches with a 700 ms save delay."""
+    out = _run_speech_scenario({
+        "restricted": False,
+        "endpointsStatus": 200,
+        "endpointsBody": [],
+        "postDelayMs": 700,
+        "settings": {
+            "tts_enabled": True,
+            "tts_provider": "custom",
+            "tts_endpoint_url": "http://127.0.0.1:9001/v1",
+            "tts_api_key": "",
+            "tts_model": "tts-1",
+            "tts_voice": "alloy",
+            "tts_speed": "1",
+        },
+        "steps": [
+            {
+                "action": "fireApiKeyChangeThenWaitThenSetUrl",
+                "key": "sk-only-for-a",
+                "waitMs": wait_ms,
+                "url": "http://127.0.0.1:9002/v1",
+                "settleMs": 1500,
+                "snapshot": "final",
+            },
+        ],
+    })
+    posts = [r["body"] for r in out["requests"] if r["method"] == "POST" and r["url"] == "/api/auth/settings"]
+    assert len(posts) == 2, posts
+    assert posts[0]["tts_endpoint_url"] == "http://127.0.0.1:9001/v1"
+    assert posts[0].get("tts_api_key") == "sk-only-for-a"
+    assert posts[1]["tts_endpoint_url"] == "http://127.0.0.1:9002/v1"
+    assert "tts_api_key" not in posts[1]
+    assert out["currentSettings"]["tts_endpoint_url"] == "http://127.0.0.1:9002/v1"
+    assert out["currentSettings"]["tts_api_key"] == ""
+    assert out["snapshots"]["final"]["apiKeyValue"] == ""
+    assert out["snapshots"]["final"]["clearBtnDisplay"] == "none"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node binary not on PATH")
+def test_failed_key_save_for_a_then_url_b_drops_stale_key():
+    out = _run_speech_scenario({
+        "restricted": False,
+        "endpointsStatus": 200,
+        "endpointsBody": [],
+        "postStatuses": [500, 200],
+        "settings": {
+            "tts_enabled": True,
+            "tts_provider": "custom",
+            "tts_endpoint_url": "http://127.0.0.1:9001/v1",
+            "tts_api_key": "",
+            "tts_model": "tts-1",
+            "tts_voice": "alloy",
+            "tts_speed": "1",
+        },
+        "steps": [
+            {"action": "setApiKey", "value": "sk-failed-a", "snapshot": "afterFailedA"},
+            {"action": "setEndpointUrl", "value": "http://127.0.0.1:9002/v1", "snapshot": "afterUrlB"},
+        ],
+    })
+    assert out["snapshots"]["afterFailedA"]["apiKeyValue"] == "sk-failed-a"
+    posts = [r["body"] for r in out["requests"] if r["method"] == "POST" and r["url"] == "/api/auth/settings"]
+    assert len(posts) == 2, posts
+    assert posts[0]["tts_endpoint_url"] == "http://127.0.0.1:9001/v1"
+    assert posts[0].get("tts_api_key") == "sk-failed-a"
+    assert posts[1]["tts_endpoint_url"] == "http://127.0.0.1:9002/v1"
+    assert "tts_api_key" not in posts[1]
+    assert out["currentSettings"]["tts_api_key"] == ""
+    assert out["snapshots"]["afterUrlB"]["apiKeyValue"] == ""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node binary not on PATH")
+def test_failed_key_save_for_a_retries_key_when_url_stays_a():
+    out = _run_speech_scenario({
+        "restricted": False,
+        "endpointsStatus": 200,
+        "endpointsBody": [],
+        "postStatuses": [500, 200],
+        "settings": {
+            "tts_enabled": True,
+            "tts_provider": "custom",
+            "tts_endpoint_url": "http://127.0.0.1:9001/v1",
+            "tts_api_key": "",
+            "tts_model": "tts-1",
+            "tts_voice": "alloy",
+            "tts_speed": "1",
+        },
+        "steps": [
+            {"action": "setApiKey", "value": "sk-retry-a", "snapshot": "afterFailedA"},
+            {"action": "setVoiceInput", "value": "nova", "snapshot": "afterRetryA"},
+        ],
+    })
+    assert out["snapshots"]["afterFailedA"]["apiKeyValue"] == "sk-retry-a"
+    posts = [r["body"] for r in out["requests"] if r["method"] == "POST" and r["url"] == "/api/auth/settings"]
+    assert len(posts) == 2, posts
+    assert posts[1]["tts_endpoint_url"] == "http://127.0.0.1:9001/v1"
+    assert posts[1].get("tts_api_key") == "sk-retry-a"
+    assert out["currentSettings"]["tts_api_key"] == "sk-retry-a"
+    assert out["snapshots"]["afterRetryA"]["apiKeyValue"] == ""
+    assert out["snapshots"]["afterRetryA"]["clearBtnDisplay"] == ""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node binary not on PATH")
+def test_two_quick_edits_serialize_so_server_ends_with_last_edit():
+    # First POST is much slower (250 ms) than second POST (10 ms); serialization
+    # must ensure the second edit is applied last on the server.
+    out = _run_speech_scenario({
+        "restricted": False,
+        "endpointsStatus": 200,
+        "endpointsBody": [],
+        "postDelaysMs": [250, 10],
+        "settings": {
+            "tts_enabled": True,
+            "tts_provider": "custom",
+            "tts_endpoint_url": "",
+            "tts_api_key": "",
+            "tts_model": "tts-1",
+            "tts_voice": "alloy",
+            "tts_speed": "1",
+        },
+        "steps": [
+            {
+                "action": "fireTwoQuickEdits",
+                "firstUrl": "http://127.0.0.1:9001/v1",
+                "secondUrl": "http://127.0.0.1:9002/v1",
+                "gapMs": 15,
+                "settleMs": 350,
+                "snapshot": "final",
+            },
+        ],
+    })
+    posts = [r["body"] for r in out["requests"] if r["method"] == "POST" and r["url"] == "/api/auth/settings"]
+    assert [p["tts_endpoint_url"] for p in posts] == [
+        "http://127.0.0.1:9001/v1",
+        "http://127.0.0.1:9002/v1",
+    ]
+    assert out["currentSettings"]["tts_endpoint_url"] == "http://127.0.0.1:9002/v1"
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node binary not on PATH")
