@@ -1770,6 +1770,15 @@ def today_line(now=None):
     return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
 
 
+def fit_preview_size(name, args, schema):
+    """Use the nearest allowed preview size instead of refusing the whole call."""
+    size = args.get('max_dimension')
+    if canonical(name) != 'inspect_media' or type(size) not in (int, float):
+        return
+    limits = schema['function']['parameters'].get('properties', {}).get('max_dimension', {})
+    args['max_dimension'] = int(min(max(size, limits.get('minimum', size)), limits.get('maximum', size)))
+
+
 def split_local_times(name, args):
     """Accept a calendar start or end written as one text, "2027-01-14T15:00"."""
     if canonical(name) == 'manage_calendar':
@@ -9043,6 +9052,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         ):
                             raise ValueError('web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.')
                         split_local_times(name, args)
+                        fit_preview_size(name, args, schema)
                         jsonschema.validate(args, schema['function']['parameters'])
                         if (
                             artifact_write_phase

@@ -67,3 +67,11 @@ def test_a_stated_zone_and_other_text_are_left_alone():
 ])
 def test_opening_a_panel_does_not_finish_a_request(text, action, still_open):
     assert preview.panel_leaves_request_open("ui_control", {"action": action}, text) is still_open
+
+
+@pytest.mark.parametrize("asked, used", [(1536, 1024), (100, 256), (768, 768)])
+def test_a_preview_size_out_of_range_is_fitted(asked, used):
+    schema = {"function": {"parameters": {"properties": {"max_dimension": {"minimum": 256, "maximum": 1024}}}}}
+    args = {"path": "/workspace/clip.mp4", "max_dimension": asked}
+    preview.fit_preview_size("inspect_media", args, schema)
+    assert args["max_dimension"] == used

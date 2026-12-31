@@ -31,7 +31,7 @@ def _video_encode_args(output_path: Path) -> list[str]:
         # WebM does not permit H.264/AAC, which are the defaults for MP4.
         return ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus"]
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac"]
-_DEFAULT_MODEL_FRAME_DIMENSION = 512
+_DEFAULT_MODEL_FRAME_DIMENSION = 768
 _MIN_MODEL_FRAME_DIMENSION = 256
 _MAX_MODEL_FRAME_DIMENSION = 1024
 _MAX_INLINE_TRANSCRIPT_CHARS = 4000
