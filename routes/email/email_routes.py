@@ -224,6 +224,38 @@ def _remove_blocked_sender(owner: str, sender) -> dict:
     return {"success": True, "sender": address, "removed": len(entries) - len(kept)}
 
 
+def _reassign_blocked_senders(old_owner: str, new_owner: str | None) -> None:
+    """Hand an account's blocked senders to its new name, or drop them for None."""
+    old_key = str(old_owner or "").strip().lower()
+    new_key = str(new_owner or "").strip().lower()
+    path = _blocked_senders_file()
+    with _BLOCKED_SENDERS_LOCK:
+        if not old_key or old_key == new_key or not path.exists():
+            return
+        # The payload reader treats an unreadable file as empty. A deletion
+        # must fail here instead of reporting the list as gone.
+        path.read_bytes()
+        payload = _blocked_senders_payload()
+        owners = payload["owners"]
+        moved = None
+        # A list already under the new name was left by an account that is gone.
+        for key in [k for k in owners if str(k).strip().lower() in {old_key, new_key}]:
+            entries = owners.pop(key)
+            if str(key).strip().lower() == old_key:
+                moved = entries
+        if new_key and moved is not None:
+            owners[new_key] = moved
+        _write_blocked_senders_payload(payload)
+
+
+def rename_blocked_senders(old_owner: str, new_owner: str) -> None:
+    _reassign_blocked_senders(old_owner, new_owner)
+
+
+def purge_blocked_senders(owner: str) -> None:
+    _reassign_blocked_senders(owner, None)
+
+
 def _blocked_sender_sql_clause(owner: str, column: str = "from_address") -> tuple[str, list]:
     """SQL exclusion for feed/search queries over the durable email index."""
     addresses = sorted(_blocked_sender_addresses(owner))
@@ -6613,49 +6645,65 @@ def setup_email_routes():
             except Exception as idx_err:
                 logger.debug(f"organize index read skipped: {idx_err}")
 
-            plan = []
-            for row in index_rows:
-                if len(plan) >= limit:
-                    break
-                counters["scanned"] += 1
-                uid, message_id, subject, from_address, date_iso, date_epoch = row
-                tags, spam_verdict = (
-                    tags_by_uid.get(str(uid))
-                    or tags_by_mid.get(str(message_id or "").strip())
-                    or ([], False)
-                )
-                destination, reason = _email_organize_destination_parts(
-                    tags, str(subject or ""), spam_verdict=spam_verdict,
-                    from_address=str(from_address or ""),
-                )
-                if not destination:
-                    counters["skipped"] += 1
-                    if reason == "action tag":
-                        counters["kept"] += 1
-                    continue
-                if date_epoch:
-                    try:
-                        month = datetime.utcfromtimestamp(float(date_epoch)).strftime("%Y-%m")
-                    except Exception:
+            def _plan_from(rows):
+                counters.update(scanned=0, filed=0, skipped=0, kept=0, folders={})
+                plan = []
+                for row in rows:
+                    if len(plan) >= limit:
+                        break
+                    counters["scanned"] += 1
+                    uid, message_id, subject, from_address, date_iso, date_epoch = row
+                    tags, spam_verdict = (
+                        tags_by_uid.get(str(uid))
+                        or tags_by_mid.get(str(message_id or "").strip())
+                        or ([], False)
+                    )
+                    destination, reason = _email_organize_destination_parts(
+                        tags, str(subject or ""), spam_verdict=spam_verdict,
+                        from_address=str(from_address or ""),
+                    )
+                    if not destination:
+                        counters["skipped"] += 1
+                        if reason == "action tag":
+                            counters["kept"] += 1
+                        continue
+                    if date_epoch:
+                        try:
+                            month = datetime.utcfromtimestamp(float(date_epoch)).strftime("%Y-%m")
+                        except Exception:
+                            month = _email_organize_month(str(date_iso or ""))
+                    else:
                         month = _email_organize_month(str(date_iso or ""))
-                else:
-                    month = _email_organize_month(str(date_iso or ""))
-                preview_target = (
-                    "Spam" if destination == "Spam"
-                    else _email_organize_folder_name(destination, month)
-                )
-                counters["filed"] += 1
-                counters["folders"][preview_target] = counters["folders"].get(preview_target, 0) + 1
-                plan.append({
-                    "uid": str(uid),
-                    "message_id": str(message_id or "").strip(),
-                    "destination": destination,
-                    "month": month,
-                })
+                    preview_target = (
+                        "Spam" if destination == "Spam"
+                        else _email_organize_folder_name(destination, month)
+                    )
+                    counters["filed"] += 1
+                    counters["folders"][preview_target] = counters["folders"].get(preview_target, 0) + 1
+                    plan.append({
+                        "uid": str(uid),
+                        "message_id": str(message_id or "").strip(),
+                        "destination": destination,
+                        "month": month,
+                    })
+                return plan
+
+            plan = _plan_from(index_rows)
 
             if plan and not dry_run:
                 with _imap(account_id, owner=owner) as conn:
                     conn.select(_q(folder))
+                    # A server answers OK for a UID that is gone, so mail that left
+                    # the folder must not take a place in this run.
+                    status, found = _imap_uid_search(conn, "ALL")
+                    if status != "OK":
+                        raise RuntimeError("Mail folder could not be read")
+                    present = set((found[0] or b"").decode().split()) if found else set()
+                    gone = {str(row[0]) for row in index_rows} - present
+                    if gone:
+                        for uid in gone:
+                            _index_delete(owner, account_id, folder, uid)
+                        plan = _plan_from([row for row in index_rows if str(row[0]) not in gone])
                     delimiter = _email_organize_hierarchy_delimiter(conn)
                     spam_folder = _detect_spam_folder(conn)
                     groups: dict[str, list] = {}
@@ -6718,6 +6766,7 @@ def setup_email_routes():
                                 owner, account_id, folder, target,
                                 item["uid"], item["message_id"],
                             )
+                            _index_delete(owner, account_id, folder, item["uid"])
                             counters["filed"] += 1
                             counters["folders"][target] = counters["folders"].get(target, 0) + 1
 
@@ -6819,6 +6868,7 @@ def setup_email_routes():
                                         [(rowid,) for _uid, _mid, rowid in moved_items])
                                 for uid, mid, _rowid in moved_items:
                                     _email_tag_relocate(owner, account_id, name, source, uid, mid)
+                                    _index_delete(owner, account_id, name, uid)
                                     moved_total += 1
                         except Exception as folder_err:
                             logger.debug(f"organize undo skipped {name}: {folder_err}")
