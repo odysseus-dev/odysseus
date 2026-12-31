@@ -384,7 +384,8 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
         root.style.removeProperty('--app-height');
         return;
       }
-      const keyboardOpen = window.innerHeight - vv.height > 120;
+      // In home-screen apps innerHeight shrinks together with the visible area; clientHeight does not
+      const keyboardOpen = Math.max(window.innerHeight, root.clientHeight) - vv.height > 120;
       root.classList.toggle('keyboard-open', keyboardOpen);
       // offsetTop: how far iOS has panned the visible area down the page to show the caret
       if (keyboardOpen) {
@@ -402,6 +403,7 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
       // Not while the keyboard is open: bottom sheets keep their dvh height, so a
       // shorter overlay would push their top off the screen.
       const standalone = window.matchMedia?.('(display-mode: standalone)')?.matches;
+      if (standalone) root.classList.toggle('below-status-bar', _startsBelowStatusBar());
       if (keyboardOpen) {
         root.style.removeProperty('--app-height');
       } else if (!standalone && vv.height) {

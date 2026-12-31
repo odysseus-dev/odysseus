@@ -33,12 +33,13 @@ def test_mobile_gallery_uses_two_roomy_columns():
 
 
 def test_gallery_grid_uses_server_thumbnails_and_cached_previews():
-    js = (ROOT / "static" / "js" / "gallery.js").read_text()
+    grid_js = (ROOT / "static" / "js" / "gallery" / "ui" / "library" / "photoGrid.js").read_text()
+    meta_js = (ROOT / "static" / "js" / "gallery" / "domain" / "library" / "photoMetadata.js").read_text()
     helper = (ROOT / "src" / "generated_images.py").read_text()
 
-    assert 'img.thumb_url || _thumbUrl(img.url)' in js
-    assert "thumb=1&w=600" in js
-    assert 'decoding="async"' in js
+    assert 'img.thumb_url || thumbUrl(img.url)' in grid_js
+    assert "thumb=1&w=600" in meta_js
+    assert 'decoding="async"' in grid_js
     assert "build_generated_image_thumbnail" in helper
     assert "_THUMBNAIL_SLOTS" in helper
 

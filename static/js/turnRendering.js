@@ -134,7 +134,7 @@ export function createTurnRendering({ root, start }) {
     return wanted !== EMPTY && bodies().includes(body) && signature(body, true) === wanted;
   }
 
-  function render({ body, html, raw, messageId, render_owner = renderOwner, replacement_scope, drop_reasoning = false }) {
+  function render({ body, html, raw, messageId, render_owner = renderOwner, replacement_scope, drop_reasoning = false, force = false }) {
     const candidates = bodies();
     if (!candidates.includes(body)) return { changed: false, accepted: false };
     if (force) {
