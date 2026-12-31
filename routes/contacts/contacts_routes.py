@@ -134,11 +134,22 @@ def _load_local_contacts(owner: Optional[str] = None) -> List[Dict]:
 def _save_local_contacts(contacts: List[Dict]) -> None:
     from core.atomic_io import atomic_write_json
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(str(LOCAL_CONTACTS_FILE), {"contacts": [_normalize_contact(c) for c in contacts]}, indent=2)
-    _contact_cache["contacts"] = [_normalize_contact(c) for c in contacts]
-    _contact_cache["by_owner"] = {}
-    _contact_cache["fetched_at"] = datetime.utcnow()
-    _contact_cache["failed_at"] = None
+    normalized = [_normalize_contact(c) for c in contacts]
+    atomic_write_json(str(LOCAL_CONTACTS_FILE), {"contacts": normalized}, indent=2)
+    if _carddav_configured():
+        # Local JSON writes while CardDAV is active belong to sft_* users (or
+        # local fallback storage) and must not replace the shared CardDAV cache.
+        with _contact_cache_state_lock:
+            by_owner = _contact_cache.get("by_owner")
+            if isinstance(by_owner, dict):
+                for key in [k for k in by_owner if str(k).startswith("sft_")]:
+                    by_owner.pop(key, None)
+        return
+    with _contact_cache_state_lock:
+        _contact_cache["contacts"] = normalized
+        _contact_cache["by_owner"] = {}
+        _contact_cache["fetched_at"] = datetime.utcnow()
+        _contact_cache["failed_at"] = None
 
 
 # ── vCard parsing ──
@@ -306,7 +317,9 @@ def _build_vcard(name: str, email: str, uid: Optional[str] = None,
 # ── In-memory cache ──
 
 _CONTACT_CACHE_TTL_SECONDS = 60
+_CONTACT_STALE_MAX_AGE_SECONDS = 300
 _CONTACT_FAILURE_BACKOFF_SECONDS = 120
+_CONTACT_FETCH_WAIT_TIMEOUT_SECONDS = 15.0
 _CARDDAV_TIMEOUT = httpx.Timeout(5.0, connect=2.0)
 
 # CardDAV can be unavailable for a while. Keep the UI responsive by serving
@@ -318,18 +331,39 @@ _contact_cache = {
     "failed_at": None,
     "by_owner": {},
 }
+_contact_cache_generation = 0
+_contact_cache_state_lock = threading.Lock()
 _contact_fetch_lock = threading.Lock()
 
 
-def _cached_contacts(owner_key: str) -> List[Dict]:
+def _invalidate_contact_cache(*, clear_contacts: bool = False) -> None:
+    """Invalidate cached CardDAV contacts and advance the generation counter
+    so any in-flight refresh started before this write or config change is
+    discarded instead of overwriting newer state."""
+    global _contact_cache_generation
+    with _contact_cache_state_lock:
+        _contact_cache_generation += 1
+        _contact_cache["fetched_at"] = None
+        _contact_cache["by_owner"] = {}
+        if clear_contacts:
+            _contact_cache["contacts"] = []
+            _contact_cache["failed_at"] = None
+
+
+def _cached_snapshot(owner_key: str) -> tuple[List[Dict], Optional[datetime]]:
     owner_key = str(owner_key or "").strip()
     cached = (_contact_cache.get("by_owner") or {}).get(owner_key)
     if owner_key and cached is not None:
-        return list(cached.get("contacts") or [])
+        return list(cached.get("contacts") or []), cached.get("fetched_at")
     contacts = _contact_cache.get("contacts") or []
+    fetched_at = _contact_cache.get("fetched_at")
     if owner_key:
-        return [c for c in contacts if _contact_visible_to_owner(c, owner_key)]
-    return list(contacts)
+        return [c for c in contacts if _contact_visible_to_owner(c, owner_key)], fetched_at
+    return list(contacts), fetched_at
+
+
+def _cached_contacts(owner_key: str) -> List[Dict]:
+    return _cached_snapshot(owner_key)[0]
 
 
 def _mark_contact_fetch_failure(owner_key: str) -> List[Dict]:
@@ -455,6 +489,13 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
             if age < _CONTACT_CACHE_TTL_SECONDS:
                 return cached.get("contacts") or []
 
+    # SFT users must not see the operator's personal/CardDAV contact book,
+    # and CardDAV failure backoff must not hide their owner-scoped local rows.
+    if owner_key.startswith("sft_"):
+        contacts = _load_local_contacts(owner_key)
+        by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+        return contacts
+
     if not owner_key and not force and _contact_cache["fetched_at"]:
         age = (datetime.utcnow() - _contact_cache["fetched_at"]).total_seconds()
         if age < _CONTACT_CACHE_TTL_SECONDS:
@@ -465,13 +506,6 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
         failure_age = (datetime.utcnow() - failed_at).total_seconds()
         if failure_age < _CONTACT_FAILURE_BACKOFF_SECONDS:
             return _cached_contacts(owner_key)
-
-    # SFT users must not see the operator's personal/CardDAV contact book.
-    # Their training contacts are seeded as owner-scoped local rows.
-    if owner_key.startswith("sft_"):
-        contacts = _load_local_contacts(owner_key)
-        by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
-        return contacts
 
     cfg = _get_carddav_config()
     if not _carddav_configured(cfg):
@@ -484,11 +518,60 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
         return contacts
 
     # Do not let a burst of typeahead requests start parallel CardDAV timeouts.
-    # A caller that arrives during a refresh gets the most recent cache instead.
-    if not _contact_fetch_lock.acquire(blocking=False):
-        return _cached_contacts(owner_key)
+    # Forced callers (exports, ?cached=false, post-delete checks) wait for any
+    # running refresh so they never return a pre-refresh stale snapshot.
+    wait_started_at = datetime.utcnow()
+    with _contact_cache_state_lock:
+        wait_gen = _contact_cache_generation
+        wait_cache_ref = _contact_cache
+    start_gen = wait_gen
+    cache_ref = wait_cache_ref
+    waited = False
+    if force:
+        if not _contact_fetch_lock.acquire(blocking=False):
+            waited = True
+            if not _contact_fetch_lock.acquire(timeout=_CONTACT_FETCH_WAIT_TIMEOUT_SECONDS):
+                return _cached_contacts(owner_key)
+    else:
+        if not _contact_fetch_lock.acquire(blocking=False):
+            return _cached_contacts(owner_key)
 
     try:
+        if waited:
+            with _contact_cache_state_lock:
+                fresh_at = _contact_cache.get("fetched_at")
+                if (
+                    wait_gen == _contact_cache_generation
+                    and wait_cache_ref is _contact_cache
+                    and fresh_at is not None
+                    and fresh_at >= wait_started_at
+                    and _contact_cache.get("failed_at") is None
+                ):
+                    contacts = list(_contact_cache.get("contacts") or [])
+                    if owner_key:
+                        _contact_cache.setdefault("by_owner", {})[owner_key] = {
+                            "contacts": contacts,
+                            "fetched_at": fresh_at,
+                        }
+                    return contacts
+            # Re-read config in case it changed while waiting for the lock.
+            cfg = _get_carddav_config()
+            if not _carddav_configured(cfg):
+                contacts = _load_local_contacts(owner_key or None)
+                if owner_key:
+                    _contact_cache.setdefault("by_owner", {})[owner_key] = {
+                        "contacts": contacts,
+                        "fetched_at": datetime.utcnow(),
+                    }
+                else:
+                    _contact_cache["contacts"] = contacts
+                    _contact_cache["fetched_at"] = datetime.utcnow()
+                return contacts
+
+        with _contact_cache_state_lock:
+            start_gen = _contact_cache_generation
+            cache_ref = _contact_cache
+
         cfg["url"] = _carddav_base_url(cfg)
         auth = None
         if cfg["username"]:
@@ -509,18 +592,29 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
             )
             if r.status_code != 200:
                 logger.warning(f"CardDAV returned {r.status_code}")
-                return _mark_contact_fetch_failure(owner_key)
+                with _contact_cache_state_lock:
+                    if start_gen != _contact_cache_generation or cache_ref is not _contact_cache:
+                        return _cached_contacts(owner_key)
+                    return _mark_contact_fetch_failure(owner_key)
             contacts = _parse_vcards(r.text)
         fetched_at = datetime.utcnow()
-        _contact_cache["contacts"] = contacts
-        _contact_cache["fetched_at"] = fetched_at
-        _contact_cache["failed_at"] = None
-        if owner_key:
-            by_owner[owner_key] = {"contacts": contacts, "fetched_at": fetched_at}
+        with _contact_cache_state_lock:
+            if start_gen == _contact_cache_generation and cache_ref is _contact_cache:
+                _contact_cache["contacts"] = contacts
+                _contact_cache["fetched_at"] = fetched_at
+                _contact_cache["failed_at"] = None
+                if owner_key:
+                    _contact_cache.setdefault("by_owner", {})[owner_key] = {
+                        "contacts": contacts,
+                        "fetched_at": fetched_at,
+                    }
         return contacts
     except Exception as e:
         logger.error(f"Failed to fetch contacts: {e}")
-        return _mark_contact_fetch_failure(owner_key)
+        with _contact_cache_state_lock:
+            if start_gen != _contact_cache_generation or cache_ref is not _contact_cache:
+                return _cached_contacts(owner_key)
+            return _mark_contact_fetch_failure(owner_key)
     finally:
         _contact_fetch_lock.release()
 
@@ -595,7 +689,7 @@ def _create_contact(name: str, email: str = "", address: str = "", phones: Optio
         )
         if r.status_code in (200, 201, 204):
             # Invalidate cache
-            _contact_cache["fetched_at"] = None
+            _invalidate_contact_cache()
             return True
         logger.warning(f"CardDAV PUT returned {r.status_code}: {r.text[:200]}")
         return False
@@ -697,7 +791,7 @@ def _import_vcards(text: str) -> Dict:
             failed += 1
             logger.error(f"Import PUT {uid} failed: {e}")
     if imported:
-        _contact_cache["fetched_at"] = None
+        _invalidate_contact_cache()
     return {"imported": imported, "failed": failed, "total": len(blocks)}
 
 
@@ -786,7 +880,7 @@ def _import_csv_contacts(text: str) -> Dict:
             failed += 1
 
     if imported:
-        _contact_cache["fetched_at"] = None
+        _invalidate_contact_cache()
     return {"imported": imported, "failed": failed, "total": total}
 
 
@@ -876,7 +970,7 @@ def _update_contact(uid: str, name: str, emails: List[str], phones: List[str], a
             timeout=10,
         )
         if r.status_code in (200, 201, 204):
-            _contact_cache["fetched_at"] = None
+            _invalidate_contact_cache()
             return True
         logger.warning(f"CardDAV update PUT returned {r.status_code}: {r.text[:200]}")
         return False
@@ -913,7 +1007,7 @@ def _delete_contact(uid: str, owner: Optional[str] = None) -> bool:
         )
         if r.status_code in (200, 204, 404):
             # Invalidate cache so the next fetch sees the server truth.
-            _contact_cache["fetched_at"] = None
+            _invalidate_contact_cache()
             # Verify: force a fresh fetch and check the UID is actually gone.
             # A 404 on the guessed URL ({uid}.vcf) can mean the contact
             # lives at a different resource URL — the DELETE missed it but
@@ -948,37 +1042,48 @@ def setup_contacts_routes():
         cached: bool = Query(True),
         _admin: str = Depends(require_admin),
     ):
-        """List all contacts. Serves the last good snapshot immediately and
-        refreshes CardDAV in the background so a slow/unreachable server does
-        not leave the Contacts manager stuck on "Loading..."."""
+        """List all contacts. Serves a recent snapshot immediately and
+        refreshes CardDAV in the background once the TTL expires so a
+        slow/unreachable server does not leave the Contacts manager stuck on
+        "Loading...", while capping stale age so edits do not overwrite newer
+        server data."""
         owner = effective_user(request)
         owner_key = str(owner or "").strip()
         if (
             cached
             and not owner_key.startswith("sft_")
             and _carddav_configured()
-            and _contact_cache.get("fetched_at") is not None
         ):
-            snapshot = _cached_contacts(owner_key)
-            if snapshot:
+            snapshot, snapshot_at = _cached_snapshot(owner_key)
+            if snapshot and snapshot_at is not None:
+                now = datetime.utcnow()
+                age = (now - snapshot_at).total_seconds()
                 failed_at = _contact_cache.get("failed_at")
                 in_backoff = bool(
                     failed_at
-                    and (datetime.utcnow() - failed_at).total_seconds()
+                    and (now - failed_at).total_seconds()
                     < _CONTACT_FAILURE_BACKOFF_SECONDS
                 )
-                if not in_backoff and not _contact_fetch_lock.locked():
-                    threading.Thread(
-                        target=_fetch_contacts,
-                        kwargs={"force": True, "owner": owner},
-                        daemon=True,
-                    ).start()
-                return {
-                    "contacts": snapshot,
-                    "count": len(snapshot),
-                    "sync": _contact_sync_status(),
-                    "cached": True,
-                }
+                if age < _CONTACT_CACHE_TTL_SECONDS:
+                    return {
+                        "contacts": snapshot,
+                        "count": len(snapshot),
+                        "sync": _contact_sync_status(),
+                        "cached": True,
+                    }
+                if age <= _CONTACT_STALE_MAX_AGE_SECONDS or in_backoff:
+                    if not in_backoff and not _contact_fetch_lock.locked():
+                        threading.Thread(
+                            target=_fetch_contacts,
+                            kwargs={"force": True, "owner": owner},
+                            daemon=True,
+                        ).start()
+                    return {
+                        "contacts": snapshot,
+                        "count": len(snapshot),
+                        "sync": _contact_sync_status(),
+                        "cached": True,
+                    }
         contacts = await asyncio.to_thread(_fetch_contacts, force=not cached, owner=owner)
         return {"contacts": contacts, "count": len(contacts), "sync": _contact_sync_status()}
 
@@ -1157,9 +1262,9 @@ def setup_contacts_routes():
                         value = encrypt(value)
                     settings[key] = value
         _save_settings(settings)
-        # Force re-fetch
-        _contact_cache["fetched_at"] = None
-        _contact_cache["failed_at"] = None
+        # Drop the previous CardDAV account's cached contacts and discard any
+        # in-flight refresh that started before this config change.
+        _invalidate_contact_cache(clear_contacts=True)
         return {"success": True}
 
     @router.delete("/clear")
