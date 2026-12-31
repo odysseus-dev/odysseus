@@ -457,6 +457,13 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
             if age < _CONTACT_CACHE_TTL_SECONDS:
                 return cached.get("contacts") or []
 
+    # SFT users must not see the operator's personal/CardDAV contact book,
+    # including during the two-minute backoff after a CardDAV failure.
+    if owner_key.startswith("sft_"):
+        contacts = _load_local_contacts(owner_key)
+        by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+        return contacts
+
     if not owner_key and not force and _contact_cache["fetched_at"]:
         age = (datetime.utcnow() - _contact_cache["fetched_at"]).total_seconds()
         if age < _CONTACT_CACHE_TTL_SECONDS:
@@ -467,13 +474,6 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
         failure_age = (datetime.utcnow() - failed_at).total_seconds()
         if failure_age < _CONTACT_FAILURE_BACKOFF_SECONDS:
             return _cached_contacts(owner_key)
-
-    # SFT users must not see the operator's personal/CardDAV contact book.
-    # Their training contacts are seeded as owner-scoped local rows.
-    if owner_key.startswith("sft_"):
-        contacts = _load_local_contacts(owner_key)
-        by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
-        return contacts
 
     cfg = _get_carddav_config()
     if not _carddav_configured(cfg):

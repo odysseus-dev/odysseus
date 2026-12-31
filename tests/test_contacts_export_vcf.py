@@ -439,3 +439,36 @@ async def test_carddav_export_returns_503_with_retry_after_when_carddav_fails(mo
     finally:
         await _wait_fetch_idle()
         dav.close()
+
+
+@pytest.mark.asyncio
+async def test_sft_user_stays_isolated_from_operator_carddav_after_failure(monkeypatch, tmp_path):
+    local = [
+        {"uid": "s1", "name": "Sft One Private", "emails": ["s1@example.com"], "owner": "sft_one"},
+        {"uid": "s2", "name": "Sft Two Private", "emails": ["s2@example.com"], "owner": "sft_two"},
+    ]
+    dav = _FakeCardDavServer({"op": _vcard("op", "Operator CardDAV")})
+    try:
+        app = _make_carddav_app(monkeypatch, tmp_path, dav_url=dav.url, local_contacts=local)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            admin_res = await client.get("/api/contacts/list", headers={"x-user": "admin"})
+            assert [c["name"] for c in admin_res.json()["contacts"]] == ["Operator CardDAV"]
+
+            dav.down = True
+            _age_contact_cache(61)
+            fail_export = await client.get("/api/contacts/export.vcf", headers={"x-user": "admin"})
+            assert fail_export.status_code == 503
+            assert contacts_mod._contact_cache["failed_at"] is not None
+
+            sft_list = await client.get("/api/contacts/list", headers={"x-user": "sft_one"})
+            assert sft_list.status_code == 200
+            assert [c["name"] for c in sft_list.json()["contacts"]] == ["Sft One Private"]
+
+            for path in ("/api/contacts/export?format=vcf", "/api/contacts/export.vcf"):
+                sft_export = await client.get(path, headers={"x-user": "sft_one"})
+                assert sft_export.status_code == 200
+                parsed = _parse_vcards(sft_export.content.decode("utf-8"))
+                assert [c["name"] for c in parsed] == ["Sft One Private"]
+    finally:
+        await _wait_fetch_idle()
+        dav.close()
