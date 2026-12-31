@@ -14,10 +14,19 @@ Defaults work out of the box: clone, run, then configure models/search/email
 inside **Settings**. Only edit `.env` for deployment-level overrides like
 `APP_BIND`, `APP_PORT`, `AUTH_ENABLED`, `DATABASE_URL`, or a pre-seeded admin password.
 
-On first setup, Odysseus creates an admin account (`admin` unless
-`ODYSSEUS_ADMIN_USER` is set) and prints a temporary password in the terminal.
-For Docker installs, the same line is in `docker compose logs odysseus`.
-Use that for the first login, then change it in **Settings**.
+On first boot with the default loopback bind (`APP_BIND=127.0.0.1`, used by
+Docker Compose, `start-macos.sh`, and `launch-windows.ps1`) and no
+`ODYSSEUS_ADMIN_PASSWORD` set, no account is created at startup: open Odysseus
+in your browser and create the administrator account on the first page (do this
+before placing a reverse proxy or tunnel in front of it). If you set
+`ODYSSEUS_ADMIN_PASSWORD` (and optional `ODYSSEUS_ADMIN_USER`, default `admin`),
+that account is created automatically at startup. When `APP_BIND` is set to a
+non-loopback address (such as `0.0.0.0`) or omitted in a direct Docker run
+without `ODYSSEUS_ADMIN_PASSWORD`, non-interactive startup writes a one-time
+password to `data/.initial_admin_password` (mode `0600`, never printed to logs;
+read it with `docker compose exec --user 1000:1000 odysseus cat /app/data/.initial_admin_password`),
+while running `python setup.py` in an interactive terminal prompts for a
+username and password. See `docs/container-startup.md` for recovery details.
 
 Contributing? See [CONTRIBUTING.md](https://github.com/odysseus-dev/odysseus/blob/dev/CONTRIBUTING.md) for setup, testing, and pull request guidelines.
 
@@ -48,9 +57,10 @@ ODYSSEUS_IMAGE=ghcr.io/odysseus-dev/odysseus:1.0.2-7c8070f
 
 Browse current tags at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. (Until this package is made public and linked to the repo by an org owner, pulls fall back to the local build automatically — that fallback is intentional.)
 
-Open `http://localhost:7000` when the containers are healthy. Docker Compose
-binds the web UI to `127.0.0.1` by default. If the port is taken, set
-`APP_PORT=7001` in `.env` and recreate the container. Set `APP_BIND=0.0.0.0`
+Open `http://localhost:7011` when the containers are healthy and create your
+account in the browser. Docker Compose binds the web UI to `127.0.0.1` on host
+port `7011` by default (container port `7000`). If `7011` is taken, set
+`APP_PORT=7012` in `.env` and recreate the container. Set `APP_BIND=0.0.0.0`
 only when you intentionally want LAN/reverse-proxy access.
 
 > **On Apple Silicon (M-series) Macs:** Docker can't reach the Metal GPU, so
@@ -402,8 +412,10 @@ docker compose logs odysseus | grep -E 'ChromaDB|MemoryVectorStore|DEGRADED'
 
 **macOS details.** `start-macos.sh` installs Homebrew deps, creates the venv,
 runs setup, and starts uvicorn on port `7860` because AirPlay often holds
-`7000`. It uses llama.cpp/Ollama for Metal. vLLM/SGLang are CUDA/ROCm-only and
-do not run on macOS. MLX-only models are not served by Odysseus.
+`7000`. Cookbook serves local models on Metal with MLX (`mlx-lm` / `mlx-vlm`),
+llama.cpp, or Ollama, including the two MLX versions of Ajax (`Ajax-9B-MLX-4bit`
+and `Ajax-9B-MLX-8bit`). vLLM and SGLang are CUDA/ROCm-only and do not run on
+macOS.
 
 </details>
 
@@ -459,8 +471,11 @@ Odysseus's own data and logins. In the Docker install they run in a sandbox inst
 
 The launcher also starts a local ChromaDB for memory and document search and opens
 your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
-Local GPU *serving* of vLLM/SGLang needs Linux/WSL2; for a local model on Windows,
-[Ollama](https://ollama.com/download) is the easiest path — point Odysseus at
+Local GPU *serving* of vLLM/SGLang needs Linux/WSL2. On native Windows, Cookbook
+can download and serve local GGUF models (including Ajax) directly with
+llama.cpp (Cookbook installs `llama-server` automatically on first launch; install
+Git for Windows for background downloads). You can also use
+[Ollama](https://ollama.com/download) and point Odysseus at
 `http://localhost:11434/v1` in Settings.
 
 Open `http://localhost:7000`, create your account, and configure everything else inside **Settings**.
@@ -492,6 +507,70 @@ powershell -ExecutionPolicy Bypass -File .\build-windows-installer.ps1 -InstallI
 Use `-SkipBuild` to recompile only the installer from an existing
 `dist\Odysseus` bundle. The portable folder can still be built alone with
 `build-windows-portable.ps1`.
+
+## Run Ajax
+
+Ajax is Odysseus's local 9B agent model. Cookbook handles downloading, starting
+the serving engine, and starting the tool router for you.
+
+### 1. Pick the right install
+
+- **NVIDIA GPU with Docker (Linux or WSL2):** Enable Docker GPU passthrough
+  first so Cookbook can see your card:
+  ```bash
+  scripts/check-docker-gpu.sh
+  scripts/check-docker-gpu.sh --enable-nvidia-overlay
+  ```
+  On Ubuntu/Debian without the NVIDIA Container Toolkit, add
+  `--install-nvidia-toolkit`. Then start or recreate the stack with
+  `docker compose up -d` and open `http://localhost:7011`.
+- **Apple Silicon Mac:** Use the [native macOS install](#apple-silicon)
+  (`./start-macos.sh`, at `http://localhost:7860`). Docker on macOS cannot use
+  the Metal GPU.
+- **Windows:** Use [Native Windows](#native-windows) (`launch-windows.ps1`, at
+  `http://localhost:7000`, with [Git for Windows](https://git-scm.com/download/win)
+  installed for Cookbook background downloads) to run GGUF versions of Ajax with
+  llama.cpp. If you have a 24 GB+ NVIDIA GPU and want vLLM (`GPTQ 4-bit` or
+  `Full size`), use Docker inside WSL2 with the NVIDIA step above instead.
+
+### 2. Download and launch Ajax in Cookbook
+
+1. Create your admin account in the browser, then click **Open Cookbook** on the
+   welcome screen (or open **Cookbook** from the left sidebar).
+2. On the **Ajax** card at the top of Cookbook (`Ajax is out, built for Odysseus. Try it out!`),
+   pick a version from the dropdown (Cookbook scans your hardware and marks the
+   best fit first) and click **Download**.
+3. When the download finishes, click **Launch** on the finished download row (or
+   open the **Launch** tab, expand the Ajax card, and click **Launch**). Cookbook
+   installs the serving engine automatically if it is not installed yet.
+4. Wait for Ajax to finish loading. Cookbook registers the endpoint, selects
+   Ajax in the chat model picker automatically, and minimizes Cookbook so you can
+   send your first message in **Agent** mode.
+
+On NVIDIA GPUs and Apple Silicon, **Router** defaults to **On** in the Launch
+panel, so clicking **Launch** starts [Ajax Router](https://huggingface.co/pewdsiepie/Ajax-Router)
+automatically alongside Ajax (its first start downloads a 1.7 GB helper model
+and registers it for you). Without an NVIDIA GPU or Apple Silicon, Router
+defaults to **Off** because it would be too slow, and Odysseus selects tools
+itself.
+
+### 3. Versions and hardware
+
+Download sizes match Cookbook's dropdown and include the required 0.35 GB
+adapter (and the 0.9 GB vision file for GGUF).
+
+| Version | Size | Hardware | Engine |
+|---|---|---|---|
+| [GGUF 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GGUF) (`Q4_K_M`) | 7 GB (5.8 GB model) | Macs and most GPUs | llama.cpp |
+| [GGUF 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GGUF) (`Q8_0`) | 11 GB (9.8 GB model) | Macs and most GPUs | llama.cpp |
+| [GPTQ 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GPTQ-Int4) | 12 GB (11.9 GB model) | NVIDIA, 24 GB card (Linux / WSL2) | vLLM |
+| [Full size](https://huggingface.co/pewdsiepie/Ajax-9B) | 20 GB (19.3 GB model) | NVIDIA, 48 GB card (Linux / WSL2) | vLLM |
+| [MLX 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-4bit) | 8 GB (7.5 GB model) | Apple Silicon (native macOS) | MLX |
+| [MLX 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-8bit) | 11 GB (10.4 GB model) | Apple Silicon, 32 GB+ RAM (native macOS) | MLX |
+
+> **Note for 1.0.4:** In this release, Ajax answers directly without a thinking
+> step first. Thinking support for Ajax is coming separately, so do not expect
+> the published Ajax benchmark scores in 1.0.4.
 
 ## Troubleshooting & Advanced Setup
 
@@ -802,7 +881,7 @@ Key settings:
 | `SEARXNG_INSTANCE` | `http://localhost:8080` | SearXNG URL. Docker overrides this to `http://searxng:8080`. |
 | `SEARXNG_SECRET` | generated on first Docker boot | Optional SearXNG cookie/CSRF secret. Leave blank unless you need to pin it. |
 | `APP_BIND` | `127.0.0.1` | Docker Compose host bind address for the web UI. Use `0.0.0.0` only for intentional LAN/reverse-proxy access. |
-| `APP_PORT` | `7000` | Docker Compose host port for the web UI. |
+| `APP_PORT` | `7011` | Docker Compose host port for the web UI (native uvicorn defaults to `7000`). |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |
 | `APP_COOKBOOK_DIR` | `./cookbook-data` | Host parent for the SSH, model cache and tool directories. Keep outside all writable mounts. |
 | `APP_LOGS_DIR` | `./logs` | Docker Compose host directory for application logs. |
