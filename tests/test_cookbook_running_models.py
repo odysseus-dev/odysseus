@@ -76,7 +76,7 @@ def _model(port, address="0.0.0.0", state="ready"):
 
 
 def _find(monkeypatch, servers, reports, saved=()):
-    async def fake_probe(host, ssh_port):
+    async def fake_probe(host, ssh_port, windows=False):
         report = reports[host]
         if isinstance(report, Exception):
             raise report
@@ -168,3 +168,24 @@ def test_a_launched_model_is_picked_once_and_only_by_the_tab_that_launched_it():
     assert "document.activeElement" in minimize and "Modals.minimize('cookbook-modal')" in minimize
     picker = (ROOT / "static/js/modelPicker.js").read_text(encoding="utf-8")
     assert "if (!detail.force && ((current && current.model)" in picker
+
+
+def test_a_windows_computer_is_read_too():
+    server = r'"C:\Program Files\llama\llama-server.exe" --model "C:\models\a.gguf" --port 8000'
+    assert probe.engine_of(server) == "llama.cpp" and probe.started_as(server) == "a.gguf"
+    assert probe.engine_of(r'"C:\Program Files\Git\bin\bash.exe" -c "llama-server --port 8000"') == ""
+    netstat = ("  TCP    0.0.0.0:8000   0.0.0.0:0   ABHÖREN   24\n  TCP    [::1]:9000   [::]:0   LISTENING   25\n"
+               "  TCP    127.0.0.1:8000   127.0.0.1:50000   ESTABLISHED   24\n")
+    assert list(probe.parse_netstat(netstat)) == [("0.0.0.0", 8000, 24), ("::1", 9000, 25)]
+
+
+@pytest.mark.parametrize("platform, command", [("windows", "python -"), ("", running_models.REMOTE_PYTHON)])
+def test_each_system_is_asked_with_the_python_it_has(monkeypatch, platform, command):
+    asked = []
+
+    async def ssh(host, port, remote_command, **_kwargs):
+        asked.append(remote_command)
+        return 0, b'{"models": []}', b""
+    monkeypatch.setattr(running_models, "run_ssh_command_async", ssh)
+    assert asyncio.run(running_models._scan_server({"host": "me@pc", "platform": platform}))["ok"]
+    assert asked == [command]

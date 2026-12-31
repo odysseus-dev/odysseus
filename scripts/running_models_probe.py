@@ -24,10 +24,13 @@ ENGINES = (
     ("KoboldCpp", r"\bkoboldcpp"),
     ("LM Studio", r"\blm[ -]?studio\b"),
 )
-WRAPPERS = {"sh", "bash", "zsh", "dash", "fish", "ssh", "autossh", "tmux", "screen", "grep", "sudo", "systemd-run", "docker"}
+WRAPPERS = {"sh", "bash", "zsh", "dash", "fish", "ssh", "autossh", "tmux", "screen", "grep", "sudo", "systemd-run", "docker", "cmd", "powershell", "pwsh"}
 # Tried when the listening process belongs to another user or a container.
 COMMON_PORTS = {1234, 5001, 8000, 8001, 8002, 8080, 11434, 23333, 30000}
 PATH = os.pathsep.join([os.environ.get("PATH", ""), "/usr/local/bin", "/opt/homebrew/bin", "/usr/sbin", "/sbin", "/usr/bin", "/bin"])
+
+WINDOWS_PROCESSES = ("powershell", "-NoProfile", "-Command",
+                     'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }')
 
 
 def run(*argv):
@@ -39,8 +42,8 @@ def run(*argv):
 
 
 def engine_of(args):
-    words = args.split()
-    if not words or os.path.basename(words[0]).lstrip("-").rstrip(":") in WRAPPERS:
+    program = re.match(r'\s*(?:"([^"]+)"|(\S+))', args)
+    if not program or re.split(r"[/\\]", program[1] or program[2])[-1].lstrip("-").rstrip(":").removesuffix(".exe") in WRAPPERS:
         return ""
     if re.match(r"\S*::(?:Engine|Worker)", args) or "multiprocessing." in args:
         return ""  # a server's helper process
@@ -51,13 +54,14 @@ def started_as(args):
     """The model name a command line gives, for servers that do not tell it without a key."""
     match = re.search(r"--(?:alias|served-model-name)[= ]+([^\s,-][^\s,]*)", args) \
         or re.search(r"(?:\s-m|--model|--model-path|\bvllm serve)[= ]+([^\s-]\S*)", args)
-    return os.path.basename(match.group(1).rstrip("/")) if match else ""
+    return re.split(r"[/\\]", match.group(1).strip("\"'").rstrip("/"))[-1] if match else ""
 
 
 def processes():
     """{pid: (engine, port in its command or 0, name)} for processes that look like model servers."""
     found = {}
-    for line in run("ps", "-axww", "-o", "pid=,args=").splitlines():
+    listing = run(*(WINDOWS_PROCESSES if os.name == "nt" else ("ps", "-axww", "-o", "pid=,args=")))
+    for line in listing.splitlines():
         pid, _, args = line.strip().partition(" ")
         engine = engine_of(args) if pid.isdigit() else ""
         if engine:
@@ -88,7 +92,18 @@ def parse_lsof(text):
                 yield address.strip("[]"), int(port), pid
 
 
+def parse_netstat(text):
+    for line in text.splitlines():
+        cells = line.split()
+        # The state column is translated on some systems; a listener has no remote port.
+        if len(cells) == 5 and cells[0] == "TCP" and cells[2] in ("0.0.0.0:0", "[::]:0"):
+            address, _, port = cells[1].rpartition(":")
+            yield address.strip("[]").split("%")[0], int(port), int(cells[4])
+
+
 def listeners():
+    if os.name == "nt":
+        return list(parse_netstat(run("netstat", "-ano")))
     return list(parse_ss(run("ss", "-ltnp"))) or list(parse_lsof(run("lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn")))
 
 
@@ -126,6 +141,8 @@ def ask(address, port, engine):
 
 
 def addresses():
+    if os.name == "nt":
+        return sorted(set(socket.gethostbyname_ex(socket.gethostname())[2]) - {"127.0.0.1"})
     text = run("ip", "-o", "addr") or run("ifconfig")
     return sorted(set(re.findall(r"\binet (?:addr:)?(\d+\.\d+\.\d+\.\d+)", text)) - {"127.0.0.1"})
 

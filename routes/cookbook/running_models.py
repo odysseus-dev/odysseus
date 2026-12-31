@@ -24,10 +24,10 @@ _cache: dict = {"at": 0.0, "servers": None, "value": None}
 _lock = asyncio.Lock()
 
 
-async def _probe(host: str, ssh_port: str | None) -> dict:
+async def _probe(host: str, ssh_port: str | None, windows: bool = False) -> dict:
     if host:
         code, out, _err = await run_ssh_command_async(
-            host, ssh_port, REMOTE_PYTHON, timeout=PROBE_TIMEOUT, connect_timeout=5,
+            host, ssh_port, "python -" if windows else REMOTE_PYTHON, timeout=PROBE_TIMEOUT, connect_timeout=5,
             strict_host_key_checking=False, stdin_data=PROBE.read_bytes(),
         )
     else:
@@ -78,7 +78,7 @@ async def _scan_server(server: dict) -> dict:
     found = {"key": host, "name": str(server.get("name") or host or "Local"), "ok": False, "models": []}
     try:
         host = validate_remote_host(host) or ""
-        report = await _probe(host, validate_ssh_port(str(server.get("port") or "").strip() or None))
+        report = await _probe(host, validate_ssh_port(str(server.get("port") or "").strip() or None), server.get("platform") == "windows")
     except (HTTPException, OSError, ValueError, IndexError, asyncio.TimeoutError) as error:
         logger.info("Could not scan %s for running models: %s", found["name"], type(error).__name__)
         return found
