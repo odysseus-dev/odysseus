@@ -4,7 +4,7 @@
 // policy route to change it; the active grant, its scope and its expiry are
 // always shown from the server's answer, never from local state.
 
-import { getCurrentSessionId } from './sessions.js';
+import { getCurrentSessionId, preparePolicySession } from './sessions.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import { getWorkspace } from './workspace.js';
 import { loadAuthStatus } from './authStatus.js';
@@ -20,6 +20,7 @@ const panel = () => el('execution-policy-panel');
 const toggle = () => el('execution-policy-toggle');
 let busy = false;
 let loadedSession = '';
+let opening = false;
 
 function sessionId() {
   try { return getCurrentSessionId() || ''; } catch (_) { return ''; }
@@ -72,7 +73,7 @@ function render() {
   const actions = el('execution-policy-actions');
   const ready = !!loadedSession && sessionId() === loadedSession;
   const label = ready || !sessionId() ? LABELS[current.mode] : 'Policy';
-  toggle().disabled = !ready;
+  toggle().disabled = opening || (!ready && busy);
   toggle().setAttribute('aria-label', `Execution policy, ${label}`);
   el('execution-policy-label').textContent = label;
   select.disabled = !ready || busy;
@@ -89,7 +90,7 @@ function render() {
       grant.objective,
     ].filter(Boolean).join('\n');
   } else {
-    status.textContent = !sessionId() ? 'Start a chat to change policy'
+    status.textContent = !sessionId() ? 'Choose permissions before the first message'
       : !ready ? (busy ? 'Loading policy' : 'Policy unavailable')
       : current.mode === 'plan' ? 'Investigate and propose only' : 'Approve gated actions';
   }
@@ -136,15 +137,55 @@ async function update(method, path, body) {
   }
 }
 
-function refresh() {
+async function refresh(event) {
+  const openAfterLoad = opening && event?.detail?.materialized === true;
+  opening = false;
   revision++;
   loadedSession = '';
   resetForm();
   panel().hidePopover();
   current = { mode: 'ask', grant: null };
   busy = false;
-  if (sessionId()) return update('GET');
+  if (sessionId()) {
+    const sid = sessionId();
+    const load = update('GET');
+    const token = revision;
+    await load;
+    if (openAfterLoad && token === revision && sessionId() === sid) showLoadedPolicy();
+    return;
+  }
   render();
+}
+
+function showLoadedPolicy() {
+  if (loadedSession && loadedSession === sessionId()) panel().showPopover();
+  else uiModule.showToast('Could not load permissions. Click again to retry.');
+}
+
+async function openPolicy(event) {
+  if (loadedSession && sessionId() === loadedSession) return; // Native popover.
+  event.preventDefault();
+  if (opening || busy) return;
+  if (sessionId()) {
+    const sid = sessionId();
+    await update('GET');
+    if (sessionId() === sid) showLoadedPolicy();
+    return;
+  }
+  const token = revision;
+  opening = true;
+  render();
+  try {
+    // The materialized session event loads the server policy before opening.
+    await preparePolicySession();
+  } catch (error) {
+    if (token === revision) uiModule.showToast(`Could not start chat: ${error.message}`);
+  } finally {
+    if (token === revision) {
+      opening = false;
+      render();
+    }
+  }
 }
 
 function choose(mode) {
@@ -199,6 +240,7 @@ export async function initExecutionPolicy() {
   if (auth?.auth_enabled !== true || auth.authenticated !== true) return;
   workspaceEligible = auth.is_admin === true && auth.privileges?.can_use_bash !== false;
   bar.hidden = false;
+  toggle().addEventListener('click', openPolicy);
   panel().addEventListener('toggle', () => {
     const open = panel().matches(':popover-open');
     toggle().setAttribute('aria-expanded', String(open));
