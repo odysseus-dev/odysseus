@@ -347,6 +347,30 @@ def test_mail_keeps_its_signature_mark_and_no_page_marks(page):  # noqa: F811
     assert 'id="Signature"' in html and "View message" in html
 
 
+def test_a_button_in_a_mail_cannot_drive_the_page(page):  # noqa: F811
+    result = page.evaluate("""async (html) => {
+      const {_sanitizeHtml} = await import('/static/js/emailLibrary/utils.js');
+      document.body.innerHTML = '<form id="chat-form"></form><div id="policy" popover>x</div><div id="mail"></div>';
+      let submits = 0;
+      document.getElementById('chat-form').addEventListener('submit', (ev) => { ev.preventDefault(); submits += 1; });
+      const mail = document.getElementById('mail');
+      const click = () => {
+        mail.querySelectorAll('button').forEach((button) => button.click());
+        const seen = {submits, open: document.getElementById('policy').matches(':popover-open')};
+        submits = 0;
+        document.getElementById('policy').hidePopover();
+        return seen;
+      };
+      mail.innerHTML = html;
+      const raw = click();
+      mail.innerHTML = _sanitizeHtml(html);
+      return {raw, cleaned: click(), buttons: mail.querySelectorAll('button').length};
+    }""", '<button form="chat-form">a</button><button popovertarget="policy">b</button>')
+    assert result["raw"] == {"submits": 1, "open": True}
+    assert result["cleaned"] == {"submits": 0, "open": False}
+    assert result["buttons"] == 2
+
+
 def test_diagrams_run_no_code_and_keep_line_breaks(page):  # noqa: F811
     result = page.evaluate("""async (source) => {
       window.called = 0;
