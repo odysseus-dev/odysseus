@@ -803,6 +803,7 @@ def test_search_action_routes_to_searxng_and_is_policy_allowed(monkeypatch):
     from src.clean_agent_preview import SAFE_ACTIONS
 
     monkeypatch.setenv('SEARXNG_INSTANCE', 'http://127.0.0.1:8080')
+    monkeypatch.setattr('src.live_browser.local_server.answers', lambda url: True)
     assert searxng_search_url('latest AI news') == (
         'http://127.0.0.1:8080/search?q=latest+AI+news')
     allowed = SAFE_ACTIONS['private_browser']

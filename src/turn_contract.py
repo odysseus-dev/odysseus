@@ -10,7 +10,7 @@ import re
 from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import wraps
+from functools import lru_cache, wraps
 from inspect import signature
 from types import MappingProxyType
 from typing import Iterable, Mapping
@@ -1044,6 +1044,13 @@ def _routing_email_scope(message: str) -> str:
 
 
 def selected_tools_for_request(message: str) -> frozenset[str] | None:
+    """Narrow only a complete, explicit operation; None retains family scope."""
+    return _selected_tools_for_text(message if isinstance(message, str) else str(message or ""))
+
+
+# One turn asks this about the same text many times.
+@lru_cache(maxsize=16)
+def _selected_tools_for_text(message: str) -> frozenset[str] | None:
     """Narrow only a complete, explicit operation; None retains family scope.
 
     Full matching intentionally excludes compound instructions, sends, and

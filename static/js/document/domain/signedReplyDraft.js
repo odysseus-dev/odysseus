@@ -1,5 +1,5 @@
 // Pure builder for the signed-reply email draft. No DOM, no fetch.
-import { buildReplyAllCc, extractEmail, REPLY_SEPARATOR } from '../../emailLibrary/replyRecipients.js';
+import { buildReplyAllCc, extractEmail, REPLY_SEPARATOR } from './replyRecipients.js';
 import { _htmlToPlainText } from './documentKinds.js';
 
 function _formatQuoteDate(raw) {

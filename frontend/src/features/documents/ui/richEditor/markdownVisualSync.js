@@ -716,6 +716,9 @@ export function saveVisualDraftAnyway(doc) {
   return true;
 }
 
+let _switchEditorMode = null;
+export function setEditorModeSwitcher(fn) { _switchEditorMode = fn; }
+
 export function renderMarkdownCompatBanner(reasons = []) {
   if (typeof document === 'undefined') return;
   const banner = document.getElementById('doc-visual-compat-banner');
@@ -745,16 +748,13 @@ export function renderMarkdownCompatBanner(reasons = []) {
   convertBtn.dataset.action = 'convert-markdown-visual';
   convertBtn.textContent = 'Convert to Visual';
   convertBtn.title = 'Rewrite unsupported formatting and open this document in Visual mode';
-  convertBtn.addEventListener('click', async (e) => {
+  convertBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     const doc = activeDocId ? docs.get(activeDocId) : null;
     if (!doc || !convertMarkdownToVisual(doc)) return;
     try {
-      const { _setMarkdownEditorMode } = await import('../header/headerActions.js');
-      if (typeof _setMarkdownEditorMode === 'function') {
-        _setMarkdownEditorMode('visual', { focus: true, persistPreference: true, notifyBlocked: true });
-      }
+      _switchEditorMode?.('visual', { focus: true, persistPreference: true, notifyBlocked: true });
       // Converting explicitly accepts the visual editor's canonical form; if the
       // first sync flags rich-only formatting, save the best-effort Markdown
       // automatically instead of blocking the user right after converting.

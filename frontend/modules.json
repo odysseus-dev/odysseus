@@ -274,7 +274,7 @@
       "deployment": "js/features/notes/index.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/ui.js?v=20261121spacefix1",
+          "specifier": "/static/js/ui.js?v=20261221smoothscroll1",
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
@@ -468,8 +468,8 @@
       "deployment": "js/document/domain/signedReplyDraft.js"
     },
     {
-      "source": "features/emailLibrary/replyRecipients.js",
-      "deployment": "js/emailLibrary/replyRecipients.js"
+      "source": "features/documents/domain/replyRecipients.js",
+      "deployment": "js/document/domain/replyRecipients.js"
     },
     {
       "source": "features/documents/domain/richTextRules.js",
@@ -508,7 +508,7 @@
       "deployment": "js/document/ui/host.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/ui.js?v=20261121spacefix1",
+          "specifier": "/static/js/ui.js?v=20261221smoothscroll1",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
@@ -646,7 +646,7 @@
       "deployment": "js/document/ui/panel/panelLifecycle.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/notes.js?v=20261205opennotefix1",
+          "specifier": "/static/js/notes.js?v=20261216inlinenotes37",
           "reason": "Preserve the existing notes-panel module URL identity while invoking the legacy notes panel from document lifecycle."
         }
       ]

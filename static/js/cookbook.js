@@ -3139,9 +3139,9 @@ const _hasRemoteServer = () => (_envState.servers || []).some(s => !_isLocalEntr
 function _dockerNoteHtml() {
   if (!_envState.hostContainer || _hasRemoteServer()) return '';
   try { if (localStorage.getItem(DOCKER_NOTE_KEY) === '1') return ''; } catch {}
-  return `<section class="cookbook-news cookbook-docker-note" id="cookbook-docker-note" aria-label="Running Odysseus in Docker">
-    <div class="cookbook-news-text"><strong>Running Odysseus in Docker?</strong>
-      <span id="cookbook-docker-msg" aria-live="polite">Add your computer as a server first, so models run on it and not inside the container.</span></div>
+  return `<section class="cookbook-news cookbook-docker-note" id="cookbook-docker-note" aria-label="Odysseus is running in Docker">
+    <div class="cookbook-news-text"><strong>Odysseus is running in Docker</strong>
+      <span id="cookbook-docker-msg" aria-live="polite">Add your computer so models run on it, not inside the container.</span></div>
     <div class="cookbook-news-actions">
       <button type="button" class="cookbook-btn cookbook-news-go" id="cookbook-docker-add">Add this computer</button>
     </div>

@@ -38,6 +38,7 @@ def test_closing_last_tab_loads_start_page_and_refreshes_frame():
 
 def test_default_search_base_uses_ipv4_loopback(monkeypatch):
     monkeypatch.delenv("SEARXNG_INSTANCE", raising=False)
+    monkeypatch.setattr("src.live_browser.local_server.answers", lambda url: True)
     assert _search_base() == "http://127.0.0.1:8080"
     assert _default_url() == "http://127.0.0.1:8080"
 

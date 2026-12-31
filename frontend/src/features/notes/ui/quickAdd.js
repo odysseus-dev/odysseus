@@ -97,7 +97,7 @@ export function createQuickAdd({
       <div class="note-form-reminder-tags"></div>
       <div class="note-form-image-wrap" hidden>
         <img class="note-form-image" alt="" draggable="false" />
-        <button type="button" class="note-form-image-rm" title="Remove" aria-label="Remove image">×</button>
+        <button type="button" class="note-form-image-rm" title="Remove" aria-label="Remove image"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="note-form-color-row"></div>
       <div class="note-form-body"></div>
@@ -413,7 +413,7 @@ export function createQuickAdd({
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="8 12 11 15 16 9"/></svg>
           </button>
           <input type="text" class="note-todo-input" placeholder="Add a to-do..." autocomplete="off" />
-          <button type="button" class="note-todo-remove" title="Remove item" aria-label="Remove item">×</button>`;
+          <button type="button" class="note-todo-remove" title="Remove item" aria-label="Remove item"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`;
         row.querySelector('.note-todo-input').value = item.text;
         row.querySelector('.note-todo-check').addEventListener('click', (e) => {
           e.preventDefault();

@@ -33,6 +33,7 @@ import {
   isMarkdownVisualModeActive,
   isVisualMarkdownDoc,
   renderMarkdownCompatBanner,
+  setEditorModeSwitcher,
   setMarkdownModePreference,
 } from '../richEditor/markdownVisualSync.js';
 
@@ -397,6 +398,8 @@ function mapCaretTextOffset(from, to, offset) {
  * @param {'visual'|'markdown'} requestedMode
  * @returns {boolean} true when the requested mode is shown
  */
+setEditorModeSwitcher(_setMarkdownEditorMode);
+
 export function _setMarkdownEditorMode(requestedMode, { focus = true, persistPreference = true, notifyBlocked = true, discardVisualDraft: forceDiscard = false } = {}) {
     const doc = activeDocId ? docs.get(activeDocId) : null;
     if (!doc || !isVisualMarkdownDoc(doc)) return false;

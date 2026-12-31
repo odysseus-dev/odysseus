@@ -1,4 +1,4 @@
-// static/js/emailLibrary/replyRecipients.js
+// frontend/src/features/documents/domain/replyRecipients.js
 //
 // Pure helpers for building reply-all recipient lists. No DOM, no fetch,
 // no shared state — safe to import anywhere and to unit-test under node.
