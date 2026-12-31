@@ -102,6 +102,28 @@ def test_finding_emails_comes_with_reading_them(monkeypatch, chat, finder):
     assert set(readers) <= set(step(finder))
 
 
+def test_the_tool_picked_when_the_message_arrived_stays_on_the_menu(monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_SPEC_GRANULARITY", "round")
+    monkeypatch.setattr(preview, "_STEADY_MENUS", preview.OrderedDict({("me", "chat"): ("web_search",)}))
+    monkeypatch.setattr(ajax_loop, "_configured_model_tool_surface_raw", lambda *a, **k: "spec")
+
+    async def other_pick(*args, **kwargs):
+        spec_router._LAST_DECISION.set({"ranked": [("manage_tasks", 0.8)]})
+        return {"manage_tasks"}, True
+
+    monkeypatch.setattr(spec_router, "spec_route_tools_async", other_pick)
+
+    def menu_after(message):
+        async def turn():
+            spec_router._LAST_DECISION.set({"message": message, "tools": ["manage_notes"]})
+            return await preview.spec_router_narrow_round(
+                MENU, HISTORY, None, (), "u", "m", "me", {}, session_id="chat")
+        return [s["function"]["name"] for s in asyncio.run(turn())]
+
+    assert "manage_notes" not in menu_after("an earlier message")
+    assert "manage_notes" in menu_after("find the release date")
+
+
 def test_a_new_message_is_routed_without_the_previous_tool_result(monkeypatch):
     monkeypatch.setenv("ODYSSEUS_SPEC_GRANULARITY", "round")
     monkeypatch.setitem(globals(), "HISTORY", [
@@ -207,3 +229,19 @@ def test_an_open_document_is_not_read_as_the_users_request():
     assert preview.requests_mutation(document["content"])
     assert preview.latest_user_request([{"role": "user", "content": "List my documents"}, document]) == "List my documents"
     assert preview.latest_user_request([document]) == ""
+
+
+def test_ajax_is_told_the_date_where_the_user_is():
+    from datetime import datetime, timezone
+
+    from src.user_time import clear_user_time_context, set_user_timezone
+    late_evening_utc = datetime(2026, 12, 31, 19, 20, tzinfo=timezone.utc)
+    clear_user_time_context()
+    assert preview.today_line(late_evening_utc) == "Current UTC date: 2026-12-31."
+    try:
+        set_user_timezone("Asia/Tokyo", 540)
+        line = preview.today_line(late_evening_utc)
+        assert line.startswith("Today is Friday 2027-01-01 for the user. The next days, from tomorrow: Saturday 2027-01-02, ")
+        assert "Monday 2027-01-04" in line and line.endswith("Friday 2027-01-08.")
+    finally:
+        clear_user_time_context()

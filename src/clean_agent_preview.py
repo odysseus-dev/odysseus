@@ -1733,6 +1733,18 @@ def think_after_web_enabled():
         '0', 'false', 'off', 'no'}
 
 
+def today_line(now=None):
+    """The date where the user is. Without their time zone, only the UTC date is known."""
+    from src.user_time import get_user_tz_name, get_user_tz_offset, now_user_local
+    now = now or datetime.now(timezone.utc)
+    if not get_user_tz_name() and get_user_tz_offset() is None:
+        return f'Current UTC date: {now.date().isoformat()}.'
+    today = now_user_local(now).date()
+    # Small models miscount weekdays, so the coming week is written out.
+    week = ', '.join(f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(1, 8)))
+    return f'Today is {today:%A} {today.isoformat()} for the user. The next days, from tomorrow: {week}.'
+
+
 def split_local_times(name, args):
     """Accept a calendar start or end written as one text, "2027-01-14T15:00"."""
     if canonical(name) != 'manage_calendar':
@@ -1809,6 +1821,10 @@ async def spec_router_narrow_round(
         query = user_text[-3000:]
         if tool_text:
             query += '\n\nLatest tool result:\n' + tool_text[-1500:]
+        # The router already read this message once to open the turn. Its pick stays on the
+        # menu: a second, different answer here must not take that tool away.
+        opening = spec_router.latest_decision() or {}
+        opening_picks = set(opening.get('tools') or ()) if opening.get('message') == user_text[:160] else set()
         picks, decided = await spec_router.spec_route_tools_async(
             query, round_offered, set(), None, return_decision=True)
         ranked = (spec_router.latest_decision() or {}).get('ranked') or ()
@@ -1833,6 +1849,7 @@ async def spec_router_narrow_round(
             required |= {'write_file', 'edit_file', 'apply_patch', 'create_document', 'update_document'}
         if file_work:
             required |= NATIVE_WORKSPACE_TOOLS
+        required |= {name for name in names if name in opening_picks or canonical(name) in opening_picks}
         if open_document:
             # The router only reads the message, so it cannot know a document is open.
             required |= {'edit_document', 'update_document', 'suggest_document'}
@@ -6385,7 +6402,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     model_identity = str(model or '').strip()
     identity = 'Ajax' if 'ajax' in model_identity.lower() else 'Odysseus'
     system = (
-        f'You are {identity}. Current UTC date: {datetime.now(timezone.utc).date().isoformat()}. '
+        f'You are {identity}. {today_line()} '
         + runtime_scope_clause
         + 'Use available tools when needed, including for personal records and current information. '
         'Preserve conversation context on follow-ups and choose arguments yourself. '
