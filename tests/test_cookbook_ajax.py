@@ -546,8 +546,8 @@ def _runner(monkeypatch, tmp_path, repo, cmd, rc=1):
         repo_id=repo, cmd=cmd, remote_host="alice@mac-box.local", platform="macos",
     )))
     if shutil.which("bash"):
-        assert subprocess.run(["bash", "-n"], input=copied[0], text=True, capture_output=True).returncode == 0
-    assert any(line.startswith(cmd) for line in copied[0].splitlines())
+        assert subprocess.run(["bash", "-n"], input=copied[0].encode(), capture_output=True).returncode == 0
+    assert any(line.startswith((cmd, f"ODYSSEUS_SERVE_CMD='{cmd}'")) for line in copied[0].splitlines())
     return copied[0]
 
 
@@ -953,3 +953,38 @@ def test_this_computer_is_one_group_however_it_was_saved():
     script = function + "console.log(JSON.stringify([{}, {remoteServerKey: 'local'}, {remoteHost: 'me@box'}].map(_taskServerKey)))"
     result = subprocess.run(["node", "--eval", script], capture_output=True, text=True, timeout=40)
     assert result.stdout.strip() == '["","","me@box"]', result.stderr
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -m sglang.launch_server --model-path org/model --port 8000",
+    "python3 -m mlx_lm.server --model org/model --port 8000",
+])
+def test_a_taken_port_stops_the_launch_before_an_engine_is_installed(monkeypatch, tmp_path, cmd):
+    runner = _runner(monkeypatch, tmp_path, "org/model", cmd)
+    taken = runner.index("raise SystemExit(98)")
+    stop = runner.index('=== Process exited with code $ODYSSEUS_PREFLIGHT_EXIT ===')
+    assert taken < stop < runner.index("[odysseus] Installing ")
+
+
+@pytest.mark.parametrize("log, answers, saved", [
+    ({"state": "alive", "output": "=== Process exited with code 1 ==="}, False, False),
+    ({"state": "gone", "output": ""}, False, False),
+    ({"state": "alive", "output": "Router ready"}, True, True),
+])
+def test_only_a_router_that_answers_replaces_the_saved_one(monkeypatch, log, answers, saved):
+    import asyncio
+    from routes import cookbook_routes
+
+    async def no_wait(seconds):
+        return None
+
+    registered = []
+    monkeypatch.setattr(cookbook_routes, "task_log", lambda tasks, session_id: log)
+    monkeypatch.setattr(cookbook_routes, "_ajax_router_alive", lambda url, adapter: answers)
+    monkeypatch.setattr(cookbook_routes, "_register_ajax_router", lambda cmd, remote: registered.append(remote))
+    serve = next(route.endpoint for route in cookbook_routes.setup_cookbook_routes().routes
+                 if route.path == "/api/model/serve" and "POST" in route.methods)
+    save = dict(zip(serve.__code__.co_freevars, serve.__closure__))["_save_ajax_router_when_ready"].cell_contents
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    asyncio.run(save(ROUTER_CMD, "serve-router", "gpu-box", None, False))
+    assert registered == (["gpu-box"] if saved else [])
