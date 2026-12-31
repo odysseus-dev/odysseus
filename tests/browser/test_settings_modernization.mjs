@@ -445,7 +445,7 @@ async function lockedControlsOutsideInert(page) {
     const leaks = [];
     document.querySelectorAll('.settings-scope-locked').forEach(card => {
       card.querySelectorAll('input, select, textarea, button, label.admin-switch').forEach(control => {
-        if (control.closest('.settings-scope-badge')) return;
+        if (control.closest('.settings-scope-badge') || control.matches('button.gallery-back-btn')) return;
         if (!control.closest('[inert]')) {
           leaks.push(`${card.dataset.settingsSection}:${control.tagName.toLowerCase()}#${control.id || control.className}`);
         }
@@ -577,6 +577,19 @@ async function testMemberScope(instance, cookies) {
   await member.page.waitForFunction(() => document.querySelectorAll('.settings-scope-locked').length >= 1, null, { timeout: 8000 });
   const aiLocks = await lockedControlsOutsideInert(member.page);
   check('every control in locked AI cards is inert after load', aiLocks.lockedCards >= 1 && aiLocks.leaks.length === 0, JSON.stringify(aiLocks));
+  await showAiDefault(member.page, 'vision', 'vision');
+  const visionBackState = await member.page.$eval('[data-settings-section="vision"] .gallery-back-btn.ai-default-back', btn => ({
+    disabled: Boolean(btn.disabled),
+    inert: Boolean(btn.closest('[inert]')),
+  }));
+  check('locked AI Defaults Vision back button stays operable', !visionBackState.disabled && !visionBackState.inert, JSON.stringify(visionBackState));
+  await member.page.click('[data-settings-section="vision"] .gallery-back-btn.ai-default-back');
+  await member.page.waitForFunction(() => {
+    const home = document.querySelector('[data-settings-panel="ai"] .ai-defaults-home');
+    const card = document.querySelector('[data-settings-section="vision"]');
+    return Boolean(home && !home.hidden && card && card.hidden);
+  }, null, { timeout: 8000 });
+  check('member can return from locked AI Defaults Vision card using the back button', true);
   await showAiDefault(member.page, 'writing', 'writing-style');
   await member.page.waitForFunction(() => !document.querySelector('#set-document-style-save').disabled, null, { timeout: 8000 });
   const writingCard = await cardState(member.page, 'writing-style');
@@ -597,6 +610,23 @@ async function testMemberScope(instance, cookies) {
     }, tab, { timeout: 8000 });
     const locks = await lockedControlsOutsideInert(member.page);
     check(`every control in locked ${tab} cards is inert after load`, locks.lockedCards >= 1 && locks.leaks.length === 0, JSON.stringify(locks));
+    if (tab === 'search') {
+      await member.page.click('[data-settings-panel="search"] [data-settings-gallery-key="web-search"]');
+      await member.page.waitForSelector('[data-settings-panel="search"] [data-settings-section="web-search"]', { state: 'visible' });
+      const searchBackState = await member.page.$eval('[data-settings-panel="search"] [data-settings-section="web-search"] .gallery-back-btn.settings-gallery-back', btn => ({
+        disabled: Boolean(btn.disabled),
+        inert: Boolean(btn.closest('[inert]')),
+      }));
+      const searchCardLocks = await lockedControlsOutsideInert(member.page);
+      check('locked Search Web Search back button stays operable while controls stay locked', !searchBackState.disabled && !searchBackState.inert && searchCardLocks.leaks.length === 0, JSON.stringify({ searchBackState, searchCardLocks }));
+      await member.page.click('[data-settings-panel="search"] [data-settings-section="web-search"] .gallery-back-btn.settings-gallery-back');
+      await member.page.waitForFunction(() => {
+        const home = document.querySelector('[data-settings-panel="search"] .settings-gallery-home');
+        const card = document.querySelector('[data-settings-panel="search"] [data-settings-section="web-search"]');
+        return Boolean(home && !home.hidden && card && card.hidden);
+      }, null, { timeout: 8000 });
+      check('member can return from locked Search Web Search card using the back button', true);
+    }
   }
   await member.page.click('[data-settings-tab="ai"]');
   const utilityCard = await cardState(member.page, 'utility-model');

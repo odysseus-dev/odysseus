@@ -396,6 +396,7 @@ def test_build_user_content_skips_cross_owner_attachments(tmp_path):
     assert "bob private note" not in content
 
 
+@preserve_import_state("src.chat_handler", "routes.chat_helpers")
 def test_chat_preprocess_does_not_surface_cross_owner_attachment(tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace
@@ -428,8 +429,6 @@ def test_chat_preprocess_does_not_surface_cross_owner_attachment(tmp_path, monke
 
     assert attachment_meta == []
     assert user_content == "hello"
-    for mod_name in ("src.chat_handler", "routes.chat_helpers"):
-        sys.modules.pop(mod_name, None)
 
 
 def test_document_upload_lookup_rejects_cross_owner_marker(tmp_path, monkeypatch):

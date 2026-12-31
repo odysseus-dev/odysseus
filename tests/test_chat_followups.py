@@ -135,6 +135,41 @@ async def test_generate_answer_followups_skips_trivial_answers(monkeypatch):
     assert await generate_answer_followups(object(), "q", "ok") == []
 
 
+async def test_empty_visible_answer_skips_followups_including_resource_confirmation(monkeypatch):
+    from routes.chat_helpers import is_empty_visible_answer
+
+    calls = 0
+
+    async def fake_call(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return "Should I check again?"
+
+    monkeypatch.setattr("src.llm_core.llm_call_async", fake_call)
+
+    class Session:
+        endpoint_url = "http://127.0.0.1:8000/v1"
+        model = "test-model"
+        headers = None
+
+    fallback = "The model ended without a visible answer."
+    confirmed_empty = f"Saved note \"Meeting notes\".\n\n{fallback}"
+    incomplete_other_reason = {"can_complete": False, "reason": "Reached the tool call limit"}
+
+    assert is_empty_visible_answer("") is True
+    assert is_empty_visible_answer(fallback) is True
+    assert is_empty_visible_answer(confirmed_empty, incomplete_other_reason) is True
+    assert await generate_answer_followups(Session(), "save a note", fallback) == []
+    assert await generate_answer_followups(Session(), "save a note", confirmed_empty) == []
+    assert calls == 0
+
+    quoted = f'The fallback text is "{fallback}" when the model outputs nothing.'
+    assert is_empty_visible_answer(quoted, {"can_complete": True, "reason": "ok"}) is False
+    result = await generate_answer_followups(Session(), "what is the fallback?", quoted)
+    assert [item["text"] for item in result] == ["Should I check again?"]
+    assert calls == 1
+
+
 def test_followups_respect_the_persisted_agent_tools_setting(monkeypatch):
     monkeypatch.delenv("ODYSSEUS_SPEC_FOLLOWUPS", raising=False)
     from src import settings as settings_mod

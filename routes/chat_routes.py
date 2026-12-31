@@ -83,6 +83,7 @@ from routes.chat_helpers import (
     merge_web_sources,
     generate_followups,
     generate_answer_followups,
+    is_empty_visible_answer,
     generate_image_results,
     attach_late_response_extras,
     add_browser_followup,
@@ -5888,11 +5889,9 @@ def setup_chat_routes(
                         elif chunk == "data: [DONE]\n\n":
                             _metrics_to_save = _render_state.metadata(last_metrics)
                             _response_to_save = _answer_to_save(_metrics_to_save, full_response)
-                            _completion_decision = _metrics_to_save.get("completion_decision") or {}
-                            _empty_answer = (
-                                not bool(_response_to_save)
-                                or _response_to_save.strip() == "The model ended without a visible answer."
-                                or _completion_decision.get("reason") == "The model ended without a visible answer"
+                            _empty_answer = is_empty_visible_answer(
+                                _response_to_save,
+                                _metrics_to_save.get("completion_decision"),
                             )
                             if not _terminal_saved and (
                                     full_response or _response_to_save or _metrics_to_save.get("tool_events")):
