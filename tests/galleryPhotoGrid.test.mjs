@@ -23,7 +23,7 @@ register(`data:text/javascript,${encodeURIComponent(`
   }
 `)}`);
 
-const { isVideoUrl, derivePhotoFallbackName } = await import('../static/js/gallery/domain/library/photoMetadata.js');
+const { isVideoUrl, derivePhotoFallbackName, thumbUrl, formatBatchVisionCost } = await import('../static/js/gallery/domain/library/photoMetadata.js');
 const { renderGallerySkeletons, renderGalleryGrid, buildPhotoCardHtml } = await import('../static/js/gallery/ui/library/photoGrid.js');
 
 function fakeButton(dataset = {}) {
@@ -66,6 +66,17 @@ test('derivePhotoFallbackName drops date prefix and extension and softens separa
   assert.equal(derivePhotoFallbackName('  spaced.name.png '), 'spaced.name');
 });
 
+test('formatBatchVisionCost omits unknown/null prices and keeps real zero distinct', () => {
+  assert.equal(formatBatchVisionCost(null), '');
+  assert.equal(formatBatchVisionCost(undefined), '');
+  assert.equal(formatBatchVisionCost(''), '');
+  assert.equal(formatBatchVisionCost(Number.NaN), '');
+  assert.equal(formatBatchVisionCost(-1), '');
+  assert.equal(formatBatchVisionCost(0), ' Estimated vision cost: ~$0.00.');
+  assert.equal(formatBatchVisionCost(0.0025), ' Estimated vision cost: ~$0.0025.');
+  assert.equal(formatBatchVisionCost(1.234), ' Estimated vision cost: ~$1.23.');
+});
+
 test('skeletons clamp their count and hide Load more', () => {
   for (const [input, expected] of [[0, 12], [3, 8], [14, 14], [99, 20], [undefined, 12]]) {
     const grid = { innerHTML: '' };
@@ -91,7 +102,13 @@ test('card markup keeps escaping, labels, badges and media kind', () => {
   assert.ok(html.includes('>AI tags<'));
   assert.ok(html.includes('>Imported<'));
   assert.ok(html.includes('<img src="/img/x.png?&quot;q"'));
+  assert.ok(html.includes('decoding="async"'));
+  assert.ok(html.includes('fetchpriority="low"'));
   assert.ok(!html.includes('<video'));
+
+  const genCard = buildPhotoCardHtml({ id: 'g', url: '/api/generated-image/abcdef123456.png', filename: 'abcdef123456.png' });
+  assert.ok(genCard.includes('<img src="/api/generated-image/abcdef123456.png?thumb=1&amp;w=600"'));
+  assert.equal(thumbUrl('/api/generated-image/abcdef123456.mp4'), '/api/generated-image/abcdef123456.mp4');
 
   const video = buildPhotoCardHtml({ id: 'v', url: '/v/clip.mp4', filename: 'clip.mp4', model: '' });
   assert.ok(video.includes('<video src="/v/clip.mp4"'));
