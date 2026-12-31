@@ -80,6 +80,10 @@ DEFAULT_SETTINGS = {
     "tts_endpoint_url": "",
     "tts_api_key": "",
     "tts_api_key_endpoint": "",
+    "stt_enabled": False,
+    "stt_provider": "disabled",
+    "stt_model": "base",
+    "stt_language": "",
     "search_provider": "searxng",
     # Default fallback chain — when the primary provider fails or
     # rate-limits, we try DuckDuckGo next. Free, no API key required, so
@@ -137,6 +141,20 @@ DEFAULT_SETTINGS = {
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",  # retired: see RETIRED_SETTING_KEYS
+    # Native Windows and macOS have no sandbox for the agent's Bash and Python.
+    # Off refuses them there; Linux always uses its sandbox and ignores this.
+    "agent_unsandboxed_commands": True,
+    # Prompt-injection guard: when on, tools that read private data or mutate
+    # state require approval after the run has seen untrusted external content.
+    "external_untrusted_context_gate": False,
+    # Suggested follow-up chips under assistant answers (search, browse and
+    # model-generated questions). Env ODYSSEUS_SPEC_FOLLOWUPS can still force
+    # them off for a deployment.
+    "followup_suggestions": True,
+    # Trusted-owner escape hatch: admin/single-user installs get full tool
+    # access by default. Turn it off in Settings to restore narrow per-request
+    # authority (explicitly disabled tools and policy restrictions still apply).
+    "preview_full_access": True,
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"

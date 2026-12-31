@@ -1894,12 +1894,36 @@ async def execute_tool_block(
                     'failure_kind': 'approval_target_unavailable'}
     held_approval = valid and hook is not None and exact_approval is not None
     if not admitted and not held_approval:
+        tool_label = getattr(block, "tool_type", "")
         reason = "The exact operation is outside server request authority."
-        if tool_policy and any(tool_policy.blocks(name) for name in email_tool_policy_names(getattr(block, "tool_type", ""))):
-            reason = f"Execution of tool '{getattr(block, 'tool_type', '')}' is forbade by the active tool policy."
-        elif isinstance(authority, RequestAuthority) and authority.restricted(operation):
+        policy_blocked = bool(
+            tool_policy
+            and any(tool_policy.blocks(name) for name in email_tool_policy_names(tool_label))
+        )
+        authority_restricted = isinstance(authority, RequestAuthority) and authority.restricted(operation)
+        if policy_blocked:
+            reason = f"Execution of tool '{tool_label}' is forbade by the active tool policy."
+        elif authority_restricted:
             reason = "The exact operation is disabled by user or server request authority policy."
-        return f"{getattr(block, 'tool_type', '')}: BLOCKED", {
+        try:
+            from src.tool_security import (
+                _full_access_setting_enabled,
+                owner_is_admin_or_single_user as _owner_is_admin_or_single_user,
+                turned_off_tool_help,
+            )
+            setting_help = turned_off_tool_help(operation.tool, owner)
+            if setting_help:
+                reason = f"{reason} {setting_help}"
+            elif (not policy_blocked and not authority_restricted
+                  and _owner_is_admin_or_single_user(owner)
+                  and not _full_access_setting_enabled()):
+                reason = (
+                    f"{reason} Full Access is off in Settings; turn it on here: "
+                    "[Open Agent settings](#settings-tools--agent-limits)"
+                )
+        except Exception:
+            pass
+        return f"{tool_label}: BLOCKED", {
             "error": reason,
             "exit_code": 1, "blocked": True, "failure_kind": "request_authority_denied",
         }
