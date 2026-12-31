@@ -202,6 +202,12 @@ export const SETTINGS_PANELS = Object.freeze([
         description: 'All external service connections in one place.',
         keywords: ['integrations', 'connections', 'mcp', 'ntfy', 'webhook', 'calendar', 'caldav', 'carddav', 'contacts', 'vault', 'oauth'],
       },
+      {
+        id: 'whatsapp',
+        label: 'WhatsApp',
+        description: 'Allow users to connect their own WhatsApp account.',
+        keywords: ['whatsapp', 'messages', 'chat', 'phone'],
+      },
     ],
   }),
   definePanel({

@@ -202,6 +202,7 @@ function initRailHoverLabels() {
     'rail-skills': 'Skills',
     'rail-tasks': 'Tasks',
     'rail-theme': 'Theme',
+    'rail-whatsapp': 'WhatsApp',
     'rail-settings': 'Settings',
   };
   document.querySelectorAll('#icon-rail .icon-rail-btn').forEach(btn => {
@@ -1140,6 +1141,12 @@ function initializeEventListeners() {
     });
   }
 
+  // WhatsApp tool button
+  el('tool-whatsapp-btn')?.addEventListener('click', async () => {
+    const { default: whatsapp } = await import('./js/whatsapp.js');
+    whatsapp.toggle();
+  });
+
   // Notes tool button
   const toolNotesBtn = el('tool-notes-btn');
   if (toolNotesBtn) {
@@ -1517,6 +1524,11 @@ function initializeEventListeners() {
         if (features[key] === false) {
           ids.forEach(id => { const e = el(id); if (e) e.style.display = 'none'; });
         }
+      });
+      // Off by default, and its module is not loaded before the first use.
+      ['tool-whatsapp-btn', 'rail-whatsapp'].forEach(id => {
+        const e = el(id);
+        if (e) e.style.display = features.whatsapp === true ? '' : 'none';
       });
       // Re-apply the user's Appearance UI-vis preferences after the
       // features fetch finishes hiding things — otherwise an admin-
@@ -3612,6 +3624,7 @@ function startOdysseusApp() {
     'rail-skills':    'tool-skills-btn',
     'rail-tasks':     'tool-tasks-btn',
     'rail-theme':     'tool-theme-btn',
+    'rail-whatsapp':  'tool-whatsapp-btn',
     'rail-email':     'email-section-title',
   };
   Object.entries(_railToolMap).forEach(([railId, toolId]) => {

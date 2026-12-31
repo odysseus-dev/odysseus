@@ -286,3 +286,21 @@ test('policy requires a session and a fresh scoped grant on every opening', asyn
     assert.ok(await select.isDisabled());
   } finally { await page.close(); }
 });
+
+test('a WhatsApp send shows the recipient, the whole text and the file, as text', async () => {
+  const text = `<img src=x onerror=alert(1)>\n${'long '.repeat(400)}end`;
+  const extra = payload();
+  extra.question = 'Send this WhatsApp message?';
+  extra.action.send = {
+    recipient: 'Test contact', number: '+15550100', group: false, text,
+    file: { name: 'notes.txt', type: 'text/plain', size: 12, sha256: 'ab' },
+  };
+  const result = await page_(p => {
+    const action = window.__card.renderAskUserCard(p).querySelector('.ask-user-option-desc');
+    return { text: action.textContent, elements: action.children.length };
+  }, extra);
+  assert.equal(result.text, [
+    'To: Test contact, +15550100', 'File: notes.txt, text/plain, 12 bytes', `Caption:\n${text}`,
+  ].join('\n'));
+  assert.equal(result.elements, 0);
+});

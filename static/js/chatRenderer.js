@@ -3415,8 +3415,13 @@ export function renderAskUserCard(payload, options) {
     const source = aq.action.mcp_source;
     // A server that the user added decides what its tool does, so there are no
     // known effects to list.
+    const send = aq.action.send;
     const effects = !source && Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
-    action.textContent = [
+    action.textContent = (send ? [
+      `To: ${send.recipient}${send.number && send.number !== send.recipient ? `, ${send.number}` : ''}${send.group ? ' (group)' : ''}`,
+      send.file ? `File: ${send.file.name}, ${send.file.type}, ${send.file.size} bytes` : '',
+      send.text ? `${send.file ? 'Caption' : 'Message'}:\n${send.text}` : '',
+    ] : [
       source ? `${source.tool} (MCP server: ${source.server})` : aq.action.tool || 'tool',
       aq.action.content || '',
       source ? 'Odysseus cannot check what this tool does.' : '',
@@ -3425,7 +3430,7 @@ export function renderAskUserCard(payload, options) {
       aq.action.document_id ? `Document: ${aq.action.document_id}` : '',
       aq.action.document_version != null ? `Document version: ${aq.action.document_version}` : '',
       aq.action.digest ? `Approval fingerprint: ${aq.action.digest}` : '',
-    ].filter(Boolean).join('\n');
+    ]).filter(Boolean).join('\n');
     action.style.whiteSpace = 'pre-wrap';
     card.appendChild(action);
   }
