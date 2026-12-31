@@ -79,7 +79,7 @@ def lock_private_folder(path) -> None:
         info = os.stat(path)
     except OSError:
         return
-    if not IS_WINDOWS and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) in (0o755, 0o775):
+    if not IS_WINDOWS and stat.S_IMODE(info.st_mode) in (0o755, 0o775):
         safe_chmod(path, 0o700)
 
 
