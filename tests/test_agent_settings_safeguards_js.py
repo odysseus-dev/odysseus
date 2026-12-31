@@ -122,3 +122,20 @@ def test_changing_tool_limit_sends_only_changed_field_and_preserves_safeguards()
         {"external_untrusted_context_gate": False},
     ]
     assert out["fullAccessAfterLoad"] is True
+
+
+def test_full_access_copy_matches_on_by_default():
+    html = (_REPO / "static/index.html").read_text(encoding="utf-8")
+    idx = html.index('id="set-previewFullAccess"')
+    snippet = html[max(0, idx - 500):idx]
+    assert "On by default" in snippet
+    assert "Off by default" not in snippet
+
+
+def test_integrations_gallery_unlocks_when_auth_off_and_escapes_notice():
+    src = (_REPO / "static/js/settings/integrations/unified.js").read_text(encoding="utf-8")
+    assert "window._canManageSettings === true || !!window._isAdmin" in src
+    assert "const admin = _canManageIntegrations();" in src
+    assert "if (!_canManageIntegrations()) return;" in src
+    assert "${esc(integrationNotice)}" in src
+    assert "${integrationNotice}" not in src
