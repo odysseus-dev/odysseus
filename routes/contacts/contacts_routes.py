@@ -322,10 +322,14 @@ _contact_fetch_lock = threading.Lock()
 
 
 def _cached_contacts(owner_key: str) -> List[Dict]:
-    cached = (_contact_cache.get("by_owner") or {}).get(owner_key) or {}
-    if owner_key and cached:
-        return cached.get("contacts") or []
-    return _contact_cache.get("contacts") or []
+    owner_key = str(owner_key or "").strip()
+    cached = (_contact_cache.get("by_owner") or {}).get(owner_key)
+    if owner_key and cached is not None:
+        return list(cached.get("contacts") or [])
+    contacts = _contact_cache.get("contacts") or []
+    if owner_key:
+        return [c for c in contacts if _contact_visible_to_owner(c, owner_key)]
+    return list(contacts)
 
 
 def _mark_contact_fetch_failure(owner_key: str) -> List[Dict]:
@@ -939,9 +943,43 @@ def setup_contacts_routes():
     router = APIRouter(prefix="/api/contacts", tags=["contacts"])
 
     @router.get("/list")
-    async def list_contacts(request: Request, _admin: str = Depends(require_admin)):
-        """List all contacts."""
-        contacts = await asyncio.to_thread(_fetch_contacts, owner=effective_user(request))
+    async def list_contacts(
+        request: Request,
+        cached: bool = Query(True),
+        _admin: str = Depends(require_admin),
+    ):
+        """List all contacts. Serves the last good snapshot immediately and
+        refreshes CardDAV in the background so a slow/unreachable server does
+        not leave the Contacts manager stuck on "Loading..."."""
+        owner = effective_user(request)
+        owner_key = str(owner or "").strip()
+        if (
+            cached
+            and not owner_key.startswith("sft_")
+            and _carddav_configured()
+            and _contact_cache.get("fetched_at") is not None
+        ):
+            snapshot = _cached_contacts(owner_key)
+            if snapshot:
+                failed_at = _contact_cache.get("failed_at")
+                in_backoff = bool(
+                    failed_at
+                    and (datetime.utcnow() - failed_at).total_seconds()
+                    < _CONTACT_FAILURE_BACKOFF_SECONDS
+                )
+                if not in_backoff and not _contact_fetch_lock.locked():
+                    threading.Thread(
+                        target=_fetch_contacts,
+                        kwargs={"force": True, "owner": owner},
+                        daemon=True,
+                    ).start()
+                return {
+                    "contacts": snapshot,
+                    "count": len(snapshot),
+                    "sync": _contact_sync_status(),
+                    "cached": True,
+                }
+        contacts = await asyncio.to_thread(_fetch_contacts, force=not cached, owner=owner)
         return {"contacts": contacts, "count": len(contacts), "sync": _contact_sync_status()}
 
     @router.get("/search")

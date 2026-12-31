@@ -1,4 +1,6 @@
 import json
+import threading
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -208,3 +210,109 @@ async def test_export_routes_require_admin_and_keep_owner_isolation(monkeypatch,
 def test_export_vcf_route_denied_for_api_tokens_by_default():
     assert not authorize_api_token_route("GET", "/api/contacts/export", ALL_API_TOKEN_SCOPES).allowed
     assert not authorize_api_token_route("GET", "/api/contacts/export.vcf", ALL_API_TOKEN_SCOPES).allowed
+
+
+@pytest.mark.asyncio
+async def test_list_contacts_serves_cached_snapshot_and_refreshes_carddav_in_background(monkeypatch, tmp_path):
+    app = _make_contacts_app(monkeypatch, tmp_path)
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"carddav_url": "https://dav.example.com/addressbooks/admin"}),
+        encoding="utf-8",
+    )
+    stale_contact = {"uid": "c-stale", "name": "Cached Contact", "emails": ["cached@example.com"], "phones": [], "address": ""}
+    fresh_contact = {"uid": "c-fresh", "name": "Fresh Contact", "emails": ["fresh@example.com"], "phones": [], "address": ""}
+    stale_time = datetime.utcnow() - timedelta(minutes=5)
+    contacts_mod._contact_cache["contacts"] = [stale_contact]
+    contacts_mod._contact_cache["fetched_at"] = stale_time
+    contacts_mod._contact_cache["by_owner"] = {"admin": {"contacts": [stale_contact], "fetched_at": stale_time}}
+
+    refresh_started = threading.Event()
+    refresh_calls = []
+
+    def fake_fetch(*, force=False, owner=None):
+        refresh_calls.append((force, owner))
+        contacts_mod._contact_cache["contacts"] = [fresh_contact]
+        contacts_mod._contact_cache["fetched_at"] = datetime.utcnow()
+        contacts_mod._contact_cache["by_owner"]["admin"] = {
+            "contacts": [fresh_contact],
+            "fetched_at": contacts_mod._contact_cache["fetched_at"],
+        }
+        refresh_started.set()
+        return [fresh_contact]
+
+    monkeypatch.setattr(contacts_mod, "_fetch_contacts", fake_fetch)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/api/contacts/list")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["cached"] is True
+        assert body["contacts"] == [stale_contact]
+        assert body["count"] == 1
+        assert refresh_started.wait(timeout=2.0), "expected background CardDAV refresh to run"
+        assert refresh_calls == [(True, "admin")]
+
+        res_uncached = await client.get("/api/contacts/list?cached=false")
+        assert res_uncached.status_code == 200
+        body_uncached = res_uncached.json()
+        assert "cached" not in body_uncached
+        assert body_uncached["contacts"] == [fresh_contact]
+
+
+@pytest.mark.asyncio
+async def test_list_contacts_skips_invalidated_cache_snapshot(monkeypatch, tmp_path):
+    app = _make_contacts_app(monkeypatch, tmp_path)
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"carddav_url": "https://dav.example.com/addressbooks/admin"}),
+        encoding="utf-8",
+    )
+    stale_contact = {"uid": "c-old", "name": "Old Contact", "emails": ["old@example.com"], "phones": [], "address": ""}
+    fresh_contact = {"uid": "c-new", "name": "New Contact", "emails": ["new@example.com"], "phones": [], "address": ""}
+    contacts_mod._contact_cache["contacts"] = [stale_contact]
+    contacts_mod._contact_cache["fetched_at"] = None
+
+    monkeypatch.setattr(contacts_mod, "_fetch_contacts", lambda *, force=False, owner=None: [fresh_contact])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/api/contacts/list")
+        assert res.status_code == 200
+        body = res.json()
+        assert "cached" not in body
+        assert body["contacts"] == [fresh_contact]
+
+
+@pytest.mark.asyncio
+async def test_list_contacts_cached_path_isolates_owners(monkeypatch, tmp_path):
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"carddav_url": "https://dav.example.com/addressbooks/admin"}),
+        encoding="utf-8",
+    )
+    (tmp_path / "contacts.json").write_text(
+        json.dumps({
+            "contacts": [
+                {"uid": "s1", "name": "Scoped One", "emails": ["s1@example.com"], "owner": "sft_one"},
+                {"uid": "a1", "name": "Admin A Private", "emails": ["a1@example.com"], "owner": "admin_a"},
+            ]
+        }),
+        encoding="utf-8",
+    )
+    sft_app = _make_contacts_app(
+        monkeypatch,
+        tmp_path,
+        current_user="sft_one",
+        is_admin_fn=lambda user: user == "sft_one",
+    )
+    contacts_mod._contact_cache["contacts"] = [
+        {"uid": "op-carddav", "name": "Operator CardDAV", "emails": ["op@example.com"], "phones": [], "address": ""},
+        {"uid": "s2", "name": "Other SFT", "emails": ["s2@example.com"], "phones": [], "address": "", "owner": "sft_two"},
+    ]
+    contacts_mod._contact_cache["fetched_at"] = datetime.utcnow()
+
+    assert contacts_mod._cached_contacts("sft_one") == []
+    assert [c["uid"] for c in contacts_mod._cached_contacts("admin_b")] == ["op-carddav"]
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sft_app), base_url="http://test") as client:
+        res = await client.get("/api/contacts/list")
+        assert res.status_code == 200
+        body = res.json()
+        assert "cached" not in body
+        assert [c["uid"] for c in body["contacts"]] == ["s1"]
