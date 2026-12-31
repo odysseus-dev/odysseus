@@ -39,6 +39,7 @@ import adminModule from './js/admin.js?v=20261028notesfixes';
 import settingsModule from './js/settings.js?v=20260912writingstyle3';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import { isRegistered as isManagedModal } from './js/modalManager.js';
+import './js/linkPreview.js';
 import './js/chipScroll.js?v=20260903calendarchips1';
 import './js/mobileBulkSelect.js?v=20260910selecthold1';
 // Desktop window tiling — drag a modal near an edge/corner to snap.
