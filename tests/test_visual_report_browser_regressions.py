@@ -507,3 +507,231 @@ catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw e
     out = _run_node_playwright(script, str(report_file), str(width), str(height))
     assert out["originalSlideCount"] == 6
     assert out["scrolledY"] > 200
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_selection_mode_reading_and_story_image_sync_and_product_quick_links(tmp_path, width, height):
+    product_report_md = (
+        "# Research title here\n\n"
+        "## Overview\n\n"
+        "Intro.\n\n"
+        "## Market trends\n\n"
+        "Here are the results.\n\n"
+        "### Widget\n\n"
+        "More text.\n\n"
+        "### Example\n\n"
+        "Other product.\n"
+    )
+    sources = [
+        {
+            "image": f"https://test.invalid/picture{i}.jpg",
+            "title": f"Picture {i}",
+            "url": f"https://test.invalid/doc{i}",
+        }
+        for i in range(3)
+    ]
+    standard_file = tmp_path / "standard.html"
+    product_file = tmp_path / "product.html"
+    standard_file.write_text(
+        generate_visual_report("Report", product_report_md, sources=sources, session_id="rp-img"),
+        encoding="utf-8",
+    )
+    product_file.write_text(
+        generate_visual_report(
+            "Report", product_report_md, sources=sources, session_id="rp-prod", category="product"
+        ),
+        encoding="utf-8",
+    )
+
+    script = r"""
+const fs = require('node:fs'), assert = require('node:assert/strict');
+let chromium;
+try { ({ chromium } = require('playwright')); }
+catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw error; }
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const origin = process.env.ODYSSEUS_TEST_STATIC_ORIGIN;
+    const width = Number(process.argv[3]);
+    const height = Number(process.argv[4]);
+    const page = await browser.newPage({ viewport: { width, height } });
+    const errors = [], consoleErrors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+
+    await page.route('**/*', async route => {
+      const url = route.request().url();
+      if (url.startsWith('https://test.invalid/picture')) {
+        return route.fulfill({
+          contentType: 'image/svg+xml',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="250"><rect width="100%" height="100%" fill="gray"/></svg>',
+        });
+      }
+      if (!url.startsWith(origin + '/')) return route.abort();
+      const pathname = new URL(url).pathname;
+      if (pathname === '/select-panel') {
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><html><head>
+            <meta charset="utf-8">
+            <link rel="stylesheet" href="/static/css/00-tokens.css">
+            <link rel="stylesheet" href="/static/css/07-documents.css">
+            <link rel="stylesheet" href="/static/css/17-research.css">
+          </head><body><div id="chat-container"></div></body></html>`,
+        });
+      }
+      if (pathname === '/api/model-endpoints') {
+        return route.fulfill({ contentType: 'application/json', body: '[]' });
+      }
+      if (pathname === '/api/research/active') {
+        return route.fulfill({ contentType: 'application/json', body: '{"tasks":[]}' });
+      }
+      if (pathname === '/api/research/library') {
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            research: [
+              { id: 'rp-checked', status: 'done', query: 'Checked report', duration: '3s', source_count: 1 },
+              { id: 'rp-unchecked', status: 'done', query: 'Unchecked report', duration: '4s', source_count: 1 },
+            ],
+          }),
+        });
+      }
+      if (pathname.startsWith('/api/research/result-peek/')) {
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({ result: '## Findings\n\n**Summary** body text.' }),
+        });
+      }
+      if (pathname === '/standard-report') {
+        return route.fulfill({ contentType: 'text/html', body: fs.readFileSync(process.argv[1], 'utf8') });
+      }
+      if (pathname === '/product-report') {
+        return route.fulfill({ contentType: 'text/html', body: fs.readFileSync(process.argv[2], 'utf8') });
+      }
+      if (pathname.startsWith('/api/')) {
+        return route.fulfill({ contentType: 'application/json', body: '{}' });
+      }
+      return route.continue();
+    });
+
+    // 1. Reading in selection mode preserves both unchecked and checked cards, count, and Delete button
+    await page.goto(origin + '/select-panel', { waitUntil: 'networkidle' });
+    await page.evaluate(async () => {
+      const md = await import('/static/js/markdown.js');
+      const panel = await import('/static/js/research/panel.js');
+      panel.init('', md, null);
+      panel.openPanel();
+    });
+    await page.locator('#research-pane [data-research-tab="history"]').click();
+    await page.locator('#research-history-select-btn').click();
+
+    const checkedCard = page.locator('#research-past-list .research-job-card[data-job-id="rp-checked"]');
+    const uncheckedCard = page.locator('#research-past-list .research-job-card[data-job-id="rp-unchecked"]');
+    const countEl = page.locator('#research-history-selected-count');
+    const deleteBtn = page.locator('#research-history-bulk-delete');
+
+    await uncheckedCard.waitFor({ state: 'visible' });
+    assert.equal(await countEl.textContent(), '0 Selected');
+    assert.equal(await deleteBtn.isEnabled(), false);
+
+    // Read unchecked card, click report text, collapse -> remains unchecked
+    await uncheckedCard.locator('[data-action="read"]').click();
+    await uncheckedCard.locator('.research-job-report-body strong').click();
+    assert.equal(await countEl.textContent(), '0 Selected');
+    await uncheckedCard.locator('[data-action="read"]').click();
+    assert.equal(await countEl.textContent(), '0 Selected');
+    assert.equal(await deleteBtn.isEnabled(), false);
+    assert.equal(await uncheckedCard.locator('input.research-history-select-cb').isChecked(), false);
+
+    // Check rp-checked, read it, click report text, collapse -> remains checked
+    await checkedCard.locator('input.research-history-select-cb').check();
+    assert.equal(await countEl.textContent(), '1 Selected');
+    assert.equal(await deleteBtn.isEnabled(), true);
+    await checkedCard.locator('[data-action="read"]').click();
+    await checkedCard.locator('.research-job-report-body strong').click();
+    assert.equal(await countEl.textContent(), '1 Selected');
+    await checkedCard.locator('[data-action="read"]').click();
+    assert.equal(await countEl.textContent(), '1 Selected');
+    assert.equal(await deleteBtn.isEnabled(), true);
+    assert.equal(await checkedCard.locator('input.research-history-select-cb').isChecked(), true);
+    assert.equal(await uncheckedCard.locator('input.research-history-select-cb').isChecked(), false);
+
+    // 2. Story omits Swap/Hide buttons, clears stage on exit, and reflects swapped/hidden/fading article images
+    await page.goto(origin + '/standard-report?present=1', { waitUntil: 'networkidle' });
+    await page.locator('#story-mode.is-open').waitFor({ state: 'visible' });
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    const storyImage = page.locator('#story-stage .section-image');
+    await storyImage.waitFor({ state: 'visible' });
+    const initialStoryImgUrl = await storyImage.getAttribute('data-img-url');
+    assert.equal(await page.locator('#story-stage .img-hide-btn').count(), 0);
+    assert.equal(await page.locator('#story-stage .img-reroll-btn').count(), 0);
+
+    // Exit clears #story-stage
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('story-mode').classList.contains('is-open'));
+    assert.equal(await page.locator('#story-stage .story-slide').count(), 0);
+
+    // Swap image in article -> reopen Story shows swapped image without Swap/Hide buttons
+    const articleImage = page.locator('main.content .section-image');
+    await articleImage.hover();
+    await articleImage.locator('.img-reroll-btn').click();
+    await page.waitForFunction(
+      (prev) => {
+        const el = document.querySelector('main.content .section-image');
+        return Boolean(el && el.getAttribute('data-img-url') !== prev);
+      },
+      initialStoryImgUrl
+    );
+    const swappedUrl = await articleImage.getAttribute('data-img-url');
+    assert.notEqual(swappedUrl, initialStoryImgUrl);
+
+    await page.locator('#btn-present').click();
+    await page.locator('#story-mode.is-open').waitFor({ state: 'visible' });
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.locator('#story-stage .section-image').getAttribute('data-img-url'), swappedUrl);
+    assert.equal(await page.locator('#story-stage .img-hide-btn').count(), 0);
+    assert.equal(await page.locator('#story-stage .img-reroll-btn').count(), 0);
+
+    // Exit, click Hide in article and IMMEDIATELY open Story while .fading is still active (<280ms)
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('story-mode').classList.contains('is-open'));
+    await articleImage.hover();
+    await page.evaluate(() => {
+      document.querySelector('main.content .section-image .img-hide-btn').click();
+      document.getElementById('btn-present').click();
+    });
+    await page.locator('#story-mode.is-open').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#story-stage .section-image').count(), 0);
+
+    // Exit, ensure article image finishes detaching, reopen Story -> still absent
+    await page.keyboard.press('Escape');
+    await articleImage.waitFor({ state: 'detached' });
+    await page.locator('#btn-present').click();
+    await page.locator('#story-mode.is-open').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#story-stage .section-image').count(), 0);
+
+    // 3. Product report without introduction has no Overview slide and no quick links in Story
+    await page.goto(origin + '/product-report?present=1', { waitUntil: 'networkidle' });
+    await page.locator('#story-mode.is-open').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#story-stage .quick-links-bar').count(), 0);
+    assert.equal(await page.locator('#story-stage .quick-link').count(), 0);
+    const kickers = await page.locator('#story-stage .story-slide-kicker').allInnerTexts();
+    assert(!kickers.some(k => k.trim().toLowerCase() === 'overview'), JSON.stringify(kickers));
+    // Cover + 2 sections + Sources = 4 slides (no empty Overview slide)
+    assert.equal(await page.locator('#story-stage .story-slide').count(), 4);
+
+    assert.deepEqual(errors, []);
+    assert.deepEqual(consoleErrors, []);
+    console.log(JSON.stringify({ width, initialStoryImgUrl, swappedUrl, productSlides: 4 }));
+  } finally {
+    await browser.close();
+  }
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+    out = _run_node_playwright(script, str(standard_file), str(product_file), str(width), str(height))
+    assert out["swappedUrl"] != out["initialStoryImgUrl"]
+    assert out["productSlides"] == 4

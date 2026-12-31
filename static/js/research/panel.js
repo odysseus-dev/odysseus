@@ -1428,7 +1428,7 @@ function _buildJobCard(job) {
       header.prepend(label);
       card.classList.add('research-history-selectable');
       card.addEventListener('click', (e) => {
-        if (e.target.closest('button, a, input, label, .research-job-menu')) return;
+        if (e.target.closest('button, a, input, label, .research-job-menu, .research-job-result')) return;
         checkbox.checked = !checkbox.checked;
         checkbox.dispatchEvent(new Event('change', { bubbles: true }));
       });

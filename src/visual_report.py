@@ -803,7 +803,6 @@ _STORY_JS = r"""
   var exitBtn = document.getElementById('story-exit');
   var slides = [];
   var index = 0;
-  var built = false;
 
   function escText(value) {
     return String(value == null ? '' : value)
@@ -824,6 +823,9 @@ _STORY_JS = r"""
     var slide = document.createElement('div');
     slide.className = 'story-slide' + (extraClass ? ' ' + extraClass : '');
     slide.innerHTML = html;
+    slide.querySelectorAll('.img-hide-btn, .img-reroll-btn, .section-image.fading, .hero-image.fading').forEach(function(el) {
+      el.remove();
+    });
     stripDuplicateIds(slide);
     return slide;
   }
@@ -860,8 +862,6 @@ _STORY_JS = r"""
   }
 
   function buildSlides() {
-    if (built) return;
-    built = true;
     slides = [];
     stage.innerHTML = '';
 
@@ -885,8 +885,17 @@ _STORY_JS = r"""
       var node = content.firstChild;
       while (node && node !== stopNode) {
         if (node.nodeType === 1) {
-          if (!node.classList.contains('sources-panel') && !node.classList.contains('chat-cta')) {
-            wrap.appendChild(node.cloneNode(true));
+          if (
+            !node.classList.contains('sources-panel') &&
+            !node.classList.contains('chat-cta') &&
+            !node.classList.contains('quick-links-bar') &&
+            !node.classList.contains('fading')
+          ) {
+            var clone = node.cloneNode(true);
+            clone.querySelectorAll('.quick-links-bar, .img-hide-btn, .img-reroll-btn, .section-image.fading, .hero-image.fading').forEach(function(el) {
+              el.remove();
+            });
+            wrap.appendChild(clone);
           }
         } else if (node.nodeType === 3 && node.textContent && node.textContent.trim()) {
           var p = document.createElement('p');
@@ -972,6 +981,8 @@ _STORY_JS = r"""
     storyMode.classList.remove('is-open');
     storyMode.hidden = true;
     storyMode.setAttribute('aria-hidden', 'true');
+    stage.innerHTML = '';
+    slides = [];
     document.body.classList.remove('story-open');
     document.documentElement.classList.remove('story-pending');
     setBackgroundInert(false);
