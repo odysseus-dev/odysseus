@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import aclosing, contextmanager
 from starlette.requests import Request
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import wraps
 from inspect import signature
 import json
@@ -228,6 +228,11 @@ class RequestAuthority:
     approval_grants: tuple[OperationGrant, ...] = ()
     # The owner account's creation stamp when the request was admitted.
     owner_created: float | None = None
+    # True only when built in-memory for a signed-in trusted owner's live chat
+    # (never persisted, inherited, delegated, or restored from tasks/jobs).
+    live_owner_chat: bool = False
+    full_access_granted: bool = False
+    narrowed_authority: "RequestAuthority | None" = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         if (not isinstance(self.request_id, str) or not self.request_id
@@ -243,11 +248,14 @@ class RequestAuthority:
                 or any(not isinstance(g, OperationGrant) or not g.actions or g.inputs is not None
                        or g.requires_autonomy for g in self.approval_grants)
                 or len({g.tool for g in self.approval_grants}) != len(self.approval_grants)
-                or any(type(v) is not bool for v in (self.block_all, self.disable_mcp, self.inherited))
+                or any(type(v) is not bool for v in (
+                    self.block_all, self.disable_mcp, self.inherited,
+                    self.live_owner_chat, self.full_access_granted))
                 or type(self.project_scope_known) is not bool
                 or (self.project_id is not None and (not self.project_scope_known
                     or not isinstance(self.project_id, str) or not self.project_id.strip()))
                 or (self.autonomy is not None and not isinstance(self.autonomy, AutonomyBinding))
+                or (self.narrowed_authority is not None and not isinstance(self.narrowed_authority, RequestAuthority))
                 or (self.owner_created is not None and type(self.owner_created) is not float)):
             raise ValueError("Malformed request authority")
         if self.resource_roots is None:
@@ -423,12 +431,59 @@ class RequestAuthority:
         return replace(self, autonomy=None,
                        grants=tuple(grant for grant in self.grants if not grant.requires_autonomy))
 
+    def without_full_access(self):
+        """Return the authority this request would hold without Full Access."""
+        if not self.full_access_granted and self.narrowed_authority is None:
+            return self
+        base = self.narrowed_authority
+        if base is None:
+            return replace(self, full_access_granted=False, live_owner_chat=False)
+        base_tools = {grant.tool for grant in base.grants}
+        extra_grants = tuple(
+            grant for grant in self.grants
+            if grant.tool in {"read_file", "read_email"} and grant.inputs is not None
+            and grant.tool not in base_tools
+        )
+        grants = (*base.grants, *extra_grants) if extra_grants else base.grants
+        backends = base.backend_resources
+        if extra_grants:
+            extra_tools = {g.tool for g in extra_grants}
+            backends = tuple(dict.fromkeys((
+                *backends,
+                *(r for r in self.backend_resources if canonical_tool(r.tool_id) in extra_tools),
+            )))
+        return replace(
+            base,
+            request_id=self.request_id,
+            owner=self.owner,
+            session_id=self.session_id,
+            grants=grants,
+            backend_resources=backends,
+            denied=base.denied | self.denied,
+            block_all=base.block_all or self.block_all,
+            disable_mcp=base.disable_mcp or self.disable_mcp,
+            inherited=self.inherited,
+            project_id=self.project_id,
+            project_scope_known=self.project_scope_known,
+            autonomy=self.autonomy,
+            process_resources=self.process_resources,
+            job_resources=self.job_resources,
+            browser_sessions=self.browser_sessions,
+            browser_pages=self.browser_pages,
+            owner_created=self.owner_created,
+            live_owner_chat=self.live_owner_chat,
+            full_access_granted=False,
+            narrowed_authority=None,
+        )
+
     def restrict(self, policy=None, disabled_tools=()):
         policy = policy or ToolPolicy()
+        narrowed = self.narrowed_authority.restrict(policy, disabled_tools) if self.narrowed_authority is not None else None
         return replace(self, denied=self.denied | frozenset(
             canonical_tool(n) for n in set(disabled_tools or ()) | policy.all_disabled_names()),
             block_all=self.block_all or policy.block_all_tool_calls,
-            disable_mcp=self.disable_mcp or policy.disable_mcp)
+            disable_mcp=self.disable_mcp or policy.disable_mcp,
+            narrowed_authority=narrowed)
 
     def is_policy_restriction_of(self, parent):
         """Same sealed request and provenance, with only sticky policy limits."""
@@ -464,6 +519,15 @@ class RequestAuthority:
             from src.browser_identity import intersect_browser
             browser_sessions, browser_pages = intersect_browser(self.browser_sessions, self.browser_pages,
                 child.browser_sessions, child.browser_pages)
+        # The result keeps its own narrow copy, or a later follow-up would keep the wide grants.
+        narrowed = None
+        if self.narrowed_authority is not None or child.narrowed_authority is not None:
+            base, other = self.without_full_access(), child.without_full_access()
+            if child.workspace == self.workspace:
+                # If either side dropped the chat's automatic workspace, both do.
+                shared = base.workspace and other.workspace
+                base, other = replace(base, workspace=shared), replace(other, workspace=shared)
+            narrowed = base.intersect(other)
         return replace(self, grants=tuple(grants), denied=self.denied | child.denied,
                        block_all=self.block_all or child.block_all,
                        disable_mcp=self.disable_mcp or child.disable_mcp, inherited=True,
@@ -473,7 +537,8 @@ class RequestAuthority:
                        resource_roots=roots, backend_resources=backends, owned_scopes=owned,
                        launch_scopes=launches, process_resources=processes, job_resources=jobs,
                        browser_sessions=browser_sessions, browser_pages=browser_pages,
-                       autonomy=autonomy)
+                       autonomy=autonomy,
+                       live_owner_chat=False, full_access_granted=False, narrowed_authority=narrowed)
 
     def continuation(self, *, owner=None, session_id=None):
         """A server continuation may rebind a session, never change owner/grants.
@@ -481,17 +546,19 @@ class RequestAuthority:
         The local operator of an install without sign-in continues in any of its
         chats: the startup sweep stores them under the account that exists.
         """
-        if _owner(self.owner) != _owner(owner) and not is_local_operator(_owner(self.owner)):
+        base = self.without_full_access()
+        if _owner(base.owner) != _owner(owner) and not is_local_operator(_owner(base.owner)):
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         rebound = str(session_id or "")
-        if self.project_id is not None and self.session_id != rebound:
+        if base.project_id is not None and base.session_id != rebound:
             return RequestAuthority.empty(owner=owner, session_id=session_id)
-        return replace(self, session_id=rebound, inherited=True, approval_grants=(),
-                       owned_scopes=tuple(replace(s, thread_id=rebound) for s in self.owned_scopes) if rebound else (),
-                       process_resources=tuple(r for r in self.process_resources if r.thread_id == rebound),
-                       job_resources=tuple(r for r in self.job_resources if r.thread_id == rebound),
-                       browser_sessions=tuple(r for r in self.browser_sessions if r.thread_id == rebound),
-                       browser_pages=tuple(r for r in self.browser_pages if r.session.thread_id == rebound))
+        return replace(base, session_id=rebound, inherited=True, approval_grants=(),
+                       live_owner_chat=False, full_access_granted=False, narrowed_authority=None,
+                       owned_scopes=tuple(replace(s, thread_id=rebound) for s in base.owned_scopes) if rebound else (),
+                       process_resources=tuple(r for r in base.process_resources if r.thread_id == rebound),
+                       job_resources=tuple(r for r in base.job_resources if r.thread_id == rebound),
+                       browser_sessions=tuple(r for r in base.browser_sessions if r.thread_id == rebound),
+                       browser_pages=tuple(r for r in base.browser_pages if r.session.thread_id == rebound))
 
     def to_dict(self):
         proposal = {"approval_grants": [{"tool": g.tool, "actions": sorted(g.actions)}
@@ -625,6 +692,7 @@ def current_capability_scope(authority: RequestAuthority) -> dict:
 
 _BROWSER_READ_ACTIONS = frozenset({"open", "navigate", "snapshot", "text", "read", "find",
     "screenshot", "scroll", "back", "forward", "wait", "status", "close", "tabs", "session_info"})
+_BROWSER_INTERACTION_ACTIONS = frozenset({"click", "fill", "type", "press", "evaluate", "select"})
 
 
 @dataclass(frozen=True)
@@ -771,7 +839,9 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                              execution_allowed=False, project_id=None, autonomy=None,
                              autonomy_enables_execution=False, canonical_catalog=False,
                              observations=frozenset(),
-                             allow_manager_proposals=False):
+                             allow_manager_proposals=False,
+                             allow_full_access=False, full_access_default_workspace=False,
+                             live_owner_chat=False):
     """Deterministic server policy over semantic facts, never schema inventory.
 
     ``autonomy`` is the chat's Auto/YOLO binding from the owner's policy route.
@@ -802,13 +872,23 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     families = intent.capabilities
     if capabilities is not None:
         families |= frozenset(capabilities)
+    # Only interactive requests from signed-in administrators may use Full Access.
+    full_access = False
+    if allow_full_access:
+        try:
+            from src.tool_security import trusted_full_access
+            full_access = trusted_full_access(owner)
+        except Exception:
+            full_access = False
+    if full_access:
+        families |= frozenset(FAMILY_TOOLS)
     tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
-    selected = intent.selected_tools
+    selected = None if full_access else intent.selected_tools
     if selected is not None:
         tools = tools & set(selected) if families else set(selected)
         if tools & {"web_search", "web_fetch"}:
             tools.add("private_browser")
-    operation = intent.required_read
+    operation = None if full_access else intent.required_read
     if operation is not None and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}:
         tools = {canonical_tool(operation.tool)}
     else:
@@ -820,12 +900,12 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         email_service_intent, workspace_email_tools, explicit_execution_request, explanatory_request,
         EXACT_WORKSPACE_WRITERS, canonical_observation_tools, cookbook_proposals, explicit_manager_write,
         explicitly_read_only_request)
-    explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None else None
+    explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None and not full_access else None
     if explicit_write is not None:
         tools.add(explicit_write[0])
     # A family mention is presentation input. It never grants a sensitive class.
     routing_text = presentation_text(request_text)
-    if not workspace_presentation(routing_text) and not explicit_execution_request(request_text):
+    if not full_access and not workspace_presentation(routing_text) and not explicit_execution_request(request_text):
         # An explicit local-network lookup is a host operation chosen by interpret_request;
         # it stays a candidate (approval-only, never granted) rather than being stripped.
         lan_host_lookup = intent.selected_tools == frozenset({'host_shell'})
@@ -835,7 +915,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     # A coding target containing a service noun is a workspace request. A
     # mixed request that explicitly asks to use the mail service keeps only the
     # specific email operations it names, never the whole family.
-    if workspace and workspace_presentation(request_text):
+    if not full_access and workspace and workspace_presentation(request_text):
         tools.difference_update(FAMILY_TOOLS['email'] | FAMILY_TOOLS['cookbook_admin'])
         if email_service_intent(request_text):
             tools |= workspace_email_tools(request_text)
@@ -912,6 +992,30 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
               if candidate.tool not in dependent or candidate.tool in AUTONOMOUS_WORKSPACE_TOOLS]
     # An external workspace producer cannot supply the native sandbox boundary.
     approvable = set(resolution.approvable) - autonomy_floor
+    if full_access:
+        # Trusted owners with Full Access enabled get unrestricted actions on
+        # non-denied, non-external-workspace tools within Harness V2's sealed
+        # backends and policy ceiling.
+        effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
+        granted_map = {g.tool: g for g in grants}
+        for name in sorted(tools):
+            canon = canonical_tool(name)
+            if canon in resolution.denied or effective_policy.blocks(canon):
+                continue
+            if effective_policy.disable_mcp and canon.startswith("mcp__"):
+                continue
+            if canon in external_tools and canon in WORKSPACE_TOOLS:
+                continue
+            if canon in WORKSPACE_TOOLS and canon not in {"read_file", "grep", "glob", "ls", "get_workspace"} and not execution_allowed:
+                continue
+            if canon == "private_browser":
+                granted_map[canon] = OperationGrant(
+                    canon, _BROWSER_READ_ACTIONS | _BROWSER_INTERACTION_ACTIONS
+                )
+            else:
+                granted_map[canon] = OperationGrant(canon)
+            approvable.discard(canon)
+        grants = [granted_map[name] for name in sorted(granted_map)]
     if grant is not None and grant.mode is PolicyMode.YOLO:
         from src.agent_runtime.execution_policy import yolo_grants
         granted = {g.tool for g in grants}
@@ -927,6 +1031,41 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                        and resource.tool_id in exact_only
                        and resource.tool_id in approvable)
     thread_id = str(session_id or "")
+    live_chat = False
+    if live_owner_chat or allow_full_access:
+        try:
+            import src.tool_security as _tool_security
+            live_chat = bool(_tool_security.signed_in_admin(owner))
+        except Exception:
+            live_chat = False
+    effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
+    # Seal the narrower grants and filesystem roots before the chat's
+    # automatic workspace can become part of a background job.
+    narrowed = (
+        create_request_authority(
+            request_text,
+            owner=owner,
+            session_id=session_id,
+            workspace=None if full_access_default_workspace else workspace,
+            history=history,
+            policy=effective_policy,
+            active_document=active_document,
+            image_attachment=image_attachment,
+            capabilities=capabilities,
+            client_runtime_context=client_runtime_context,
+            execution_allowed=execution_allowed,
+            project_id=project_id,
+            autonomy=autonomy,
+            autonomy_enables_execution=autonomy_enables_execution,
+            canonical_catalog=canonical_catalog,
+            observations=observations,
+            allow_manager_proposals=allow_manager_proposals,
+            allow_full_access=False,
+            live_owner_chat=live_chat,
+        )
+        if full_access
+        else None
+    )
     authority = RequestAuthority(uuid4().hex, owner, thread_id,
         str(workspace or ""), tuple(grants), backend_resources=tuple(
             r for r in backends if canonical_tool(r.tool_id) in resolution.ceiling),
@@ -936,8 +1075,11 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         autonomy=grant.binding() if grant is not None else None,
         approval_grants=tuple(g for g in resolution.approval_grants
                               if NativeBackendResource(g.tool) in backends),
-        owner_created=_owner_created(owner))
-    return authority.restrict(policy or build_effective_tool_policy(last_user_message=request_text))
+        owner_created=_owner_created(owner),
+        live_owner_chat=live_chat,
+        full_access_granted=full_access,
+        narrowed_authority=narrowed)
+    return authority.restrict(effective_policy)
 
 
 _ACTIVE: ContextVar[RequestAuthority | None] = ContextVar("request_authority", default=None)
@@ -980,6 +1122,13 @@ def request_authority_for_http(request, request_text, **context):
     if is_internal_tool_request(request):
         return RequestAuthority.admitted_empty(owner=context.get("owner"),
             session_id=context.get("session_id"), workspace=context.get("workspace")).restrict(context.get("policy"))
+    if "live_owner_chat" not in context:
+        from src.auth_helpers import is_delegated_credential
+        from src.agent_runtime.runtime_selection import unattended_native_runtime
+        context["live_owner_chat"] = (
+            not is_delegated_credential(request)
+            and not unattended_native_runtime(context.get("client_runtime_context"))
+        )
     authority = create_request_authority(request_text, **context)
     if hasattr(request.state, "owner_created"):
         authority = replace(authority, owner_created=request.state.owner_created)
@@ -1082,7 +1231,8 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(str(prompt or ""), owner=owner,
         execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)),
-        observations=_task_observations(prompt, task_type))
+        observations=_task_observations(prompt, task_type),
+        allow_full_access=False)
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(operation.tool,
             inputs=frozenset({operation.input})),))
@@ -1097,6 +1247,8 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
     if parent_authority is None:
         parent = RequestAuthority.admitted_empty(owner=owner)
     if parent is not None:
+        # A scheduled task cannot inherit the live chat's expanded grants or default workspace.
+        parent = parent.without_full_access()
         authority = parent.without_autonomy().intersect(replace(authority, session_id=parent.session_id,
                                             workspace=parent.workspace,
                                             resource_roots=parent.resource_roots,
@@ -1124,7 +1276,8 @@ def _current_task_authority(prompt, task_type, action, *, owner, workspace):
     authority = create_request_authority(
         str(prompt or ""), owner=owner, workspace=workspace or None,
         execution_allowed=(task_type == "llm" and owner_is_admin_or_single_user(owner)),
-        observations=_task_observations(prompt, task_type))
+        observations=_task_observations(prompt, task_type),
+        allow_full_access=False)
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(
             operation.tool, inputs=frozenset({operation.input})),))
@@ -1201,6 +1354,46 @@ def _with_trusted_mcp(authority, prompt):
                    grants=(*authority.grants, *(OperationGrant(backend.tool_id) for backend in backends)))
 
 
+def _same_mcp_backend_scope(sealed, current):
+    return (isinstance(current, ExternalResource)
+            and replace(sealed, incarnation=current.incarnation) == current)
+
+
+def _refresh_task_mcp_identities(authority):
+    """Re-bind sealed MCP resources to the current connection incarnation.
+
+    Only the connection may change. The manager's configuration identity is
+    process-local, so legacy snapshots and server restarts require a new seal.
+    """
+    if not authority.backend_resources:
+        return authority
+    try:
+        from src.tool_utils import get_mcp_manager
+        manager = get_mcp_manager()
+    except Exception:
+        return authority
+    if manager is None:
+        return authority
+
+    refreshed = []
+    changed = False
+    for resource in authority.backend_resources:
+        if getattr(resource, "external", False) and getattr(resource, "namespace", "") == "mcp":
+            try:
+                current = manager.resource_identity(resource.tool_id)
+            except Exception:
+                current = None
+            if current is not None and _same_mcp_backend_scope(resource, current):
+                refreshed.append(current)
+                changed = changed or current != resource
+                continue
+        refreshed.append(resource)
+
+    if not changed:
+        return authority
+    return replace(authority, backend_resources=tuple(refreshed))
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
@@ -1215,6 +1408,8 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         # direct schedule may pick up newly trusted tools at run time.
         direct_schedule = not authority.inherited
         authority = _task_authority_for(authority, owner, session_id)
+        if direct_schedule:
+            authority = _refresh_task_mcp_identities(authority)
         return _with_trusted_mcp(authority, prompt) if task_type == "llm" and direct_schedule else authority
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
@@ -1242,7 +1437,8 @@ def save_background_authority(job_id, authority, *, resource=None):
     from core.atomic_io import atomic_write_json
     if resource is None or resource.job_id != job_id:
         raise ValueError("Background authority requires exact job linkage")
-    atomic_write_json(_background_path(job_id), {"authority": authority.to_dict(), "job": resource.to_dict()})
+    saved = authority.without_full_access()
+    atomic_write_json(_background_path(job_id), {"authority": saved.to_dict(), "job": resource.to_dict()})
 
 
 def restore_background_authority(job_id, *, owner=None, session_id=None):

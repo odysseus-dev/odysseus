@@ -2,12 +2,12 @@
  * Calendar Module — CalDAV-backed month/week/year calendar.
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import * as Modals from './modalManager.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
+import { attachColorPicker } from './colorPicker.js?v=20261231release104';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { escapeHtml } from './shared/domain/html.js';
 import {
@@ -503,7 +503,8 @@ function _eventSourceHtml(ev) {
   // Email provenance is useful even with only one calendar (or no loaded
   // calendar name). The calendar-initial badge alone is multi-calendar UI.
   if (ev.source_email_uid && ev.source_email_folder) {
-    const href = `#email=${encodeURIComponent(ev.source_email_folder)}:${encodeURIComponent(ev.source_email_uid)}`;
+    const account = ev.source_email_account_id ? `:${encodeURIComponent(ev.source_email_account_id)}` : '';
+    const href = `#email=${encodeURIComponent(ev.source_email_folder)}:${encodeURIComponent(ev.source_email_uid)}${account}`;
     return `<a class="cal-event-source cal-event-source-email" href="${_e(href)}" title="Open source email" aria-label="Open source email"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><polyline points="3 7 12 13 21 7"></polyline></svg></a>`;
   }
   if (_calendars.length <= 1) return '';
@@ -3435,7 +3436,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     e.preventDefault();
     const taskId = e.currentTarget?.dataset?.taskId || '';
     try {
-      const m = await import('/static/js/tasks.js?v=20260914taskmodel1');
+      const m = await import('/static/js/tasks.js?v=20261231release104');
       const openTasks = m.openTasks || m.default?.openTasks;
       if (typeof openTasks === 'function') { openTasks(taskId); return; }
     } catch (_) {}

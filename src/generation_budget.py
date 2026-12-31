@@ -27,6 +27,7 @@ _CONTEXT_LIMIT_PATTERNS = (
     r"maximum context(?: length| window| size)?(?: is(?: only)?| of|:)?\s*([\d,]+)",
     r"maximum context(?: length| window| size)?\s*\(([\d,]+)\)",
     r"context(?: length| window| size)(?: is(?: only)?| of|:|=)\s*([\d,]+)",
+    r"available context size\s*\(([\d,]+)",
     r"max(?:imum)?[_ ]model[_ ]len(?: is| of|:|=)?\s*([\d,]+)",
     # llama.cpp: request (909 tokens) exceeds the available context size (512 tokens)
     r"context (?:length|window|size)\s*\(([\d,]+)(?: tokens)?\)",
@@ -34,6 +35,7 @@ _CONTEXT_LIMIT_PATTERNS = (
 
 _INPUT_TOKEN_PATTERNS = (
     r"input length\s*\(([\d,]+)\)",
+    r"request\s*\(([\d,]+) tokens\)",
     r"(?:request has|resulted in|contains?)\s*([\d,]+)\s*(?:input|prompt)?\s*tokens",
     r"([\d,]+)\s*(?:input|prompt)\s*tokens",
     r"([\d,]+)\s*in (?:the )?messages",

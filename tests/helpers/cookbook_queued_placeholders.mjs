@@ -27,6 +27,8 @@ const context = vm.createContext({
     getItem: key => store.get(key) || null,
     setItem: (key, value) => store.set(key, value),
     removeItem: key => store.delete(key),
+    key: index => [...store.keys()][index] ?? null,
+    get length() { return store.size; },
   },
   // Advance short UI/reconnect delays; request deadlines never fire here.
   setTimeout(callback, milliseconds) {
@@ -49,7 +51,7 @@ const context = vm.createContext({
       calls.push(JSON.parse(init.body));
       return jsonResponse({ ok: true, session_id: `cookbook-started-${calls.length}` });
     }
-    return jsonResponse({ tasks: [] });
+    return jsonResponse(input.state || { tasks: [] });
   },
 });
 
@@ -67,6 +69,9 @@ await module.link(async specifier => {
     if (!real.has(file)) real.set(file, new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { context, identifier: file }));
     return real.get(file);
   }
+  if (specifier.includes('cookbookInstall')) {
+    return new vm.SourceTextModule(fs.readFileSync('static/js/cookbookInstall.js', 'utf8'), { context });
+  }
   const ports = specifier.includes('ui.js')
     ? { default: { showToast() {}, showError() {} } }
     : specifier.includes('diagnosis')
@@ -74,10 +79,16 @@ await module.link(async specifier => {
       : specifier.includes('escMenuStack')
         ? { registerMenuDismiss() {} }
         : specifier.includes('ProgressSignal')
-          ? { computeProgressSignal: () => '' }
+          ? { computeProgressSignal: () => '', barPercent: () => null }
           : specifier.includes('Ports')
             ? { portOf: () => null, nextFreePort: () => 8000 }
-            : { topPortalZ: () => 1 };
+            : specifier.includes('firstPromptWarmUp')
+              ? { warmFirstPrompt() {} }
+            : specifier.includes('cookbookAjax')
+              ? { isAjaxModel: () => false, isAjaxRouterTask: () => false }
+              : specifier.includes('cookbookFound')
+                ? { foundServers: () => [], renderFoundModels: () => '', scanRunningModels() {}, wireFoundModels() {} }
+                : { topPortalZ: () => 1 };
   return new vm.SyntheticModule(Object.keys(ports), function () {
     for (const [name, value] of Object.entries(ports)) this.setExport(name, value);
   }, { context });
@@ -100,6 +111,9 @@ module.namespace.initRunning({
 // Let the empty-state bootstrap finish before seeding the case's real tasks.
 await new Promise(resolve => setImmediate(resolve));
 store.set('cookbook-tasks', JSON.stringify(input.tasks || []));
+if (input.installId === '') store.delete('cookbook-install-id');
+else if (input.installId) store.set('cookbook-install-id', input.installId);
+calls.length = 0;
 if (input.kind === 'windows-commands') {
   const { _tmuxCmd, _tmuxGracefulKill } = module.namespace;
   console.log(JSON.stringify([

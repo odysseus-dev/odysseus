@@ -26,9 +26,9 @@ def _png_bytes(width: int, height: int) -> bytes:
 
 def test_vision_model_env_override(monkeypatch):
     monkeypatch.delenv("ODYSSEUS_VISION_MODELS", raising=False)
-    assert ch.is_vision_model("ajax-ablated500-base") is False
-    monkeypatch.setenv("ODYSSEUS_VISION_MODELS", "ajax, some-other")
-    assert ch.is_vision_model("ajax-ablated500-base") is True
+    assert ch.is_vision_model("quiet-9b-base") is False
+    monkeypatch.setenv("ODYSSEUS_VISION_MODELS", "quiet, some-other")
+    assert ch.is_vision_model("quiet-9b-base") is True
     assert ch.is_vision_model("SOME-OTHER-9B") is True
     assert ch.is_vision_model("plain-text-model") is False
 
@@ -47,9 +47,9 @@ def test_probe_endpoint_supports_vision_cached(monkeypatch):
         return _Resp(200, "")
 
     monkeypatch.setattr(ch.httpx, "post", _fake_post)
-    assert ch.probe_endpoint_supports_vision("http://127.0.0.1:18607/v1", "ajax-ablated500-base") is True
+    assert ch.probe_endpoint_supports_vision("http://127.0.0.1:18607/v1", "quiet-9b-base") is True
     # Second call is served from the cache (no extra POST).
-    assert ch.probe_endpoint_supports_vision("http://127.0.0.1:18607/v1", "ajax-ablated500-base") is True
+    assert ch.probe_endpoint_supports_vision("http://127.0.0.1:18607/v1", "quiet-9b-base") is True
     assert len(calls) == 1
     assert calls[0].endswith("/v1/chat/completions")
 
@@ -77,7 +77,7 @@ def test_model_supports_vision_uses_probe_for_local(monkeypatch):
     monkeypatch.delenv("ODYSSEUS_VISION_MODELS", raising=False)
     monkeypatch.setattr(ch, "lmstudio_supports_vision", lambda *a, **k: None)
     monkeypatch.setattr(ch, "probe_endpoint_supports_vision", lambda url, model: True)
-    assert ch.model_supports_vision("ajax-ablated500-base", "http://127.0.0.1:18607/v1") is True
+    assert ch.model_supports_vision("quiet-9b-base", "http://127.0.0.1:18607/v1") is True
 
 
 # --- downscale --------------------------------------------------------------

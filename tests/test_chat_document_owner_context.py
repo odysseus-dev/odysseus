@@ -163,3 +163,23 @@ def test_library_document_read_does_not_break_later_chats(document_chat, monkeyp
     assert len(prompts) == 1 and "library-private-context" not in prompts[0]
     with case.factory() as db:
         assert db.get(case.database.Document, "library-doc").session_id is None
+
+
+@pytest.mark.parametrize("state", ["minimized", "closed", "hidden", "none"])
+def test_non_visible_document_is_not_injected_even_when_id_is_sent(document_chat, state):
+    case = document_chat
+    with case.factory() as db:
+        db.add(case.database.Document(
+            id="alice-doc", owner="alice", session_id=None, title="Alice draft",
+            language="markdown", current_content="alice-private-context", is_active=True,
+        ))
+        db.commit()
+    form = {
+        "message": "Summarize my writing", "session": "alice-chat", "mode": "agent",
+        "compare_mode": "true", "no_memory": "true", "use_rag": "false",
+        "active_doc_id": "alice-doc", "active_doc_state": state,
+    }
+    response = case.client.post("/api/chat_stream", data=form)
+    assert response.status_code == 200, response.text
+    assert case.captured == [None]
+    assert "alice-private-context" not in response.text

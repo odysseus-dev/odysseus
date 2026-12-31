@@ -138,6 +138,8 @@ def _normalize_model_entry(model):
 
 
 def is_prequantized(model):
+    if model.get("fixed_quant"):
+        return True
     q = model.get("quantization", "")
     name = (model.get("name") or "").lower()
     fmt = (model.get("format") or "").lower()
@@ -237,6 +239,36 @@ def infer_use_case(model):
 
 _models_cache = None
 
+
+def _ajax_entry(suffix, quantization, fmt, capabilities, **extra):
+    return {
+        "name": f"pewdsiepie/Ajax-9B{suffix}",
+        "provider": "Odysseus",
+        "parameter_count": "9B",
+        "parameters_raw": 9_000_000_000,
+        "quantization": quantization,
+        "context_length": 262144,
+        "full_context": True,
+        "use_case": "general",
+        "capabilities": capabilities,
+        "pipeline_tag": "image-text-to-text",
+        "release_date": "2026-12-31",
+        "format": fmt,
+        "description": "Built for Odysseus: searches the web, reads files and uses tools.",
+        **extra,
+    }
+
+
+# Ajax ships with the app, so it is listed without waiting for a catalog refresh.
+AJAX_MODELS = (
+    _ajax_entry("", "BF16", "safetensors", ["vllm"], fixed_quant=True),
+    _ajax_entry("-GPTQ-Int4", "GPTQ-Int4", "safetensors", ["vllm"]),
+    _ajax_entry("-GGUF", "Q4_K_M", "gguf", ["llamacpp"], is_gguf=True),
+    _ajax_entry("-MLX-4bit", "mlx-4bit", "mlx", ["mlx"], mlx_only=True),
+    _ajax_entry("-MLX-8bit", "mlx-8bit", "mlx", ["mlx"], mlx_only=True),
+)
+
+
 def _load_model_file(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -296,6 +328,7 @@ def get_models():
                 seen.add(name)
                 rows.append(_normalize_model_entry(model))
 
+        _append_models(dict(m) for m in AJAX_MODELS)
         _append_models(_load_model_file(model_catalog_path()))
         for model in _load_model_file(data_path):
             if not isinstance(model, dict):

@@ -9,7 +9,7 @@
 // are, so the chips are rendered late and the card icon repaired afterwards.
 
 import spinnerModule from '../spinner.js';
-import { showError, showToast } from '../ui.js?v=20260916largetoolscroll1';
+import { showError, showToast } from '../ui.js?v=20261231release104';
 import * as Modals from '../modalManager.js';
 import { state } from './state.js';
 import { _esc } from './utils.js';
@@ -55,6 +55,17 @@ function _wireAttachmentHandlers(reader, folder) {
       }
       try {
         const url = `${API_BASE}/api/email/attachments-download/${encodeURIComponent(uid)}?folder=${encodeURIComponent(sourceFolder)}${_acct()}`;
+        if (_isMobileUA) {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `email-${uid}-attachments.zip`;
+          a.rel = 'noopener';
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          return;
+        }
         const res = await fetch(url, { credentials: 'same-origin' });
         if (!res.ok) {
           const msg = await res.text().catch(() => '');
@@ -184,7 +195,7 @@ function _wireAttachmentHandlers(reader, folder) {
               ownerModal.classList.add('hidden');
             }
           }
-          const docMod = await import('../document.js?v=20260916docctx2');
+          const docMod = await import('../document.js?v=20261231release104');
           const load = (docMod && docMod.loadDocument) || (docMod && docMod.default && docMod.default.loadDocument);
           if (typeof load === 'function') {
             await load(json.doc_id);
@@ -252,7 +263,18 @@ function _wireAttachmentHandlers(reader, folder) {
       const url = `${API_BASE}/api/email/attachment/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${encodeURIComponent(sourceFolder)}${_acct()}`;
       if (_isMobileUA) {
         delete chip.dataset.downloadTrigger;
-        window.open(url, '_blank');
+        // iOS Safari leaves a blank tab when a download URL is opened with
+        // window.open. A same-tab <a download> hands the response (which is
+        // served with Content-Disposition: attachment) to the download
+        // manager without creating an empty page.
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
         return;
       }
       // Swap the paperclip icon for a whirlpool spinner while the

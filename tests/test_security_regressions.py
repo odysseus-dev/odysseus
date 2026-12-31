@@ -11,6 +11,7 @@
 These are pure-function tests — no FastAPI app boot, no DB.
 """
 
+import re
 import sys
 import types
 import json
@@ -18,7 +19,7 @@ import importlib
 from pathlib import Path
 
 import pytest
-from tests.helpers.js_modules import email_library_source
+from tests.helpers.js_modules import email_library_source, js_function_source
 from tests.helpers.import_state import preserve_import_state
 
 
@@ -395,6 +396,7 @@ def test_build_user_content_skips_cross_owner_attachments(tmp_path):
     assert "bob private note" not in content
 
 
+@preserve_import_state("src.chat_handler", "routes.chat_helpers")
 def test_chat_preprocess_does_not_surface_cross_owner_attachment(tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace
@@ -427,8 +429,6 @@ def test_chat_preprocess_does_not_surface_cross_owner_attachment(tmp_path, monke
 
     assert attachment_meta == []
     assert user_content == "hello"
-    for mod_name in ("src.chat_handler", "routes.chat_helpers"):
-        sys.modules.pop(mod_name, None)
 
 
 def test_document_upload_lookup_rejects_cross_owner_marker(tmp_path, monkeypatch):
@@ -451,6 +451,16 @@ def test_find_source_upload_id_rejects_path_traversal_marker():
 
     content = '<!-- pdf_source upload_id="../../etc/passwd" -->\n\n# x\n'
     assert find_source_upload_id(content) is None
+
+
+def test_find_source_upload_id_accepts_html_escaped_marker():
+    from src.pdf_form_doc import find_source_upload_id
+
+    upload_id = "9a71e696944541c6a00cdcd0f231b23a.pdf"
+    plain = f'<p>&lt;!-- pdf_source upload_id="{upload_id}" --&gt;</p>'
+    form = f'<p>&lt;!-- pdf_form_source upload_id="{upload_id}" fields="2" --&gt;</p>'
+    assert find_source_upload_id(plain) == upload_id
+    assert find_source_upload_id(form) == upload_id
 
 
 def test_pdf_marker_write_rejects_cross_owner_upload(tmp_path, monkeypatch):
@@ -1013,12 +1023,38 @@ def test_diagnostics_routes_are_admin_gated():
 
 
 def test_email_thread_rendering_sanitizes_body_html():
-    """Both threaded render paths must run server-parsed body_html through the
-    allowlist sanitizer (the flat path already did)."""
-    text = email_library_source()
-    # every `t.body_html` reference is wrapped by _sanitizeHtml(...)
-    assert text.count("t.body_html") == text.count("_sanitizeHtml(t.body_html")
-    assert "t.body_html" in text  # guard against the file being refactored away
+    """Every use of a mail's body_html in the email library is either cleaned by
+    the allowlist sanitizer or is one of the reads below, which never display it.
+    A new use fails here until it is cleaned."""
+    source = email_library_source()
+    assert "${_safeRenderEmailBody(data)}" in source
+    assert "_bubbleBodyHtml(t.body_html" in source  # guard against the file being refactored away
+
+    cleaned = [
+        "_sanitizeHtml(data.body_html)",
+        "_sanitizeEmailBodyHtml(data.body_html)",
+        "_bubbleBodyHtml(t.body_html || '')",
+    ]
+    not_displayed = [
+        "data.body_html ? ' html-body' : ''",
+        "const isHtml = !!data.body_html;",
+        "if (data?.body_html && _emailBodyHasVisibleContent(",
+        "if (data?.body_html) return calendar + _prepareEmailInlineImages(",
+        "const html = String(turn && turn.body_html || '').trim();",
+        "_bodySignatureMine(t.body_html, mineNames)",
+        # These two become turns, which are displayed through _bubbleBodyHtml.
+        "[{ level: 0, body_html: (data && data.body_html) || '', meta: null }]",
+        "const fallbackHtml = String(data && data.body_html || '').trim()",
+    ]
+    rest = source
+    for use in cleaned + not_displayed:
+        rest = rest.replace(use, "")
+    left = [line.strip() for line in rest.splitlines() if re.search(r"\.body_html\b", line)]
+    assert left == []
+
+    assert "return _linkifyBareUrlsInHtml(_sanitizeHtml(html || ''));" in js_function_source(
+        "_sanitizeEmailBodyHtml", source)
+    assert "return _sanitizeEmailBodyHtml(html || '')" in js_function_source("_bubbleBodyHtml", source)
 
 
 def test_session_html_export_escapes_name():

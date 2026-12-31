@@ -23,6 +23,10 @@ def _add(manager, text, owner="alex", **kwargs):
     ("User is vegetarian", "User eats fish and is no longer vegetarian"),
     ("Name is Alex", "Name is Alex Morgan"),
     ("I live in Lisbon", "I live in Porto"),
+    ("My home is in Lisbon", "I live in Porto"),
+    ("I like coffee", "I dislike coffee"),
+    ("I dislike coffee", "I like coffee"),
+    ("User likes coffee", "User dislikes coffee"),
     ("User has a car", "User has no car"),
     ("User has no car", "User has a car"),
     ("User owns a red sports car", "User owns no red sports car"),
@@ -92,6 +96,8 @@ def test_the_new_value_replaces_the_old_one_and_keeps_it(manager, older, newer):
     ("User's sister is called Ana", "User's brother is called Rui"),
     ("User's name is Alex.", "User's username is alex."),
     ("User has a server with 64 GB of memory", "User has a laptop with 16 GB of memory"),
+    ("I like coffee", "I dislike tea"),
+    ("My home is at 5 Main Street", "I live in Lisbon"),
 ])
 def test_different_facts_are_both_kept(manager, first, second):
     _add(manager, first)
@@ -102,6 +108,9 @@ def test_different_facts_are_both_kept(manager, first, second):
 
 @pytest.mark.parametrize("stored,again", [
     ("User likes hiking", "The user likes hiking."),
+    ("My home is in Lisbon", "I live in Lisbon"),
+    ("I live in Lisbon", "My home is in Lisbon"),
+    ("User's home is in Lisbon", "User lives in Lisbon"),
     ("Name is Alex Morgan", "User's name is Alex."),
     ("User has a dog named Rex who barks", "User has a dog named Rex"),
     ("User has no car", "The user has no car."),

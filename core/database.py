@@ -19,7 +19,7 @@ from sqlalchemy.sql.expression import FunctionElement
 from src.owner_identity import is_local_operator
 from src.runtime_paths import get_app_root
 from core import database_stats as _database_stats
-from core.platform_compat import safe_chmod, IS_WINDOWS
+from core.platform_compat import IS_WINDOWS, lock_private_folder, safe_chmod
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,10 @@ if _hv2_native_http not in {"", "0", "false", "1", "true"} or (
         _hv2_native_http in {"1", "true"} and not _hv2_activation):
     raise ValueError("Native HTTP serving requires explicit Harness V2 activation")
 if not _hv2_activation:
+    from src.host_docker_access import running_in_container
     Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+    if not running_in_container():
+        lock_private_folder(DATA_DIR)
 
 
 def _default_database_url() -> str:
@@ -740,6 +743,10 @@ class ModelEndpoint(TimestampMixin, Base):
     # Optional OAuth/session-backed credential row. Used by subscription-backed
     # providers that need refresh tokens instead of a static API key.
     provider_auth_id = Column(String, nullable=True, index=True)
+    # Optional JSON config for image servers that do not speak the OpenAI
+    # /images/generations protocol (custom path, method, field names, and
+    # response shape). See src/custom_image_api.py.
+    image_api = Column(Text, nullable=True)
 
 
 class ProviderAuthSession(TimestampMixin, Base):
@@ -1302,6 +1309,28 @@ def _migrate_add_model_endpoint_refresh_columns():
                 conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN model_refresh_timeout INTEGER")
     except Exception as e:
         logging.getLogger(__name__).warning(f"model_endpoints refresh-policy migration failed: {e}")
+
+def _migrate_add_model_endpoint_image_api_column():
+    """Add the image_api JSON column for non-OpenAI image servers."""
+    import sqlite3
+    db_path = DATABASE_URL.replace("sqlite:///", "")
+    if not os.path.exists(db_path):
+        return
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(model_endpoints)").fetchall()]
+        if columns and "image_api" not in columns:
+            conn.execute("ALTER TABLE model_endpoints ADD COLUMN image_api TEXT")
+            conn.commit()
+            logging.getLogger(__name__).info("Migrated: added 'image_api' column to model_endpoints")
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"image_api migration failed: {e}")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 def _migrate_add_task_run_model_column():
     """Add model column to task_runs if it doesn't exist (records which model ran)."""
@@ -2975,6 +3004,7 @@ def init_db():
     _migrate_note_shares_cascade()
     _migrate_add_model_type_column()
     _migrate_add_model_endpoint_refresh_columns()
+    _migrate_add_model_endpoint_image_api_column()
     _migrate_add_model_endpoint_owner_column()
     _migrate_add_provider_auth_id_column()
     _migrate_add_supports_tools_column()

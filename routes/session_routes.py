@@ -22,6 +22,7 @@ from src.auth_helpers import (
     require_chat_api_token_scope,
 )
 from src.owner_identity import DEFAULT_LOCAL_OWNER
+from src.generated_images import invalidate_generated_image_thumbnails
 from src.session_image_cleanup import _generated_image_path_for_cleanup, session_image_refs
 from src.session_actions import is_session_recently_active
 from src.upload_handler import reserve_message_upload_references
@@ -971,6 +972,8 @@ def setup_session_routes(
                             path.unlink()
                         except Exception as exc:
                             logger.warning("Could not remove generated image %s during all-session delete: %s", img.filename, exc)
+                    if path:
+                        invalidate_generated_image_thumbnails(path)
                 removed_images += 1
             db.query(GalleryImage).filter(GalleryImage.session_id.in_(session_ids)).update(
                 {GalleryImage.session_id: None}, synchronize_session=False

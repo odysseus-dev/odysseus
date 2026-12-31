@@ -11,7 +11,7 @@
 
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
-import { showError, showToast } from '../ui.js?v=20260916largetoolscroll1';
+import { showError, showToast } from '../ui.js?v=20261231release104';
 import { state } from './state.js';
 import { _esc, _extractName, _renderEmailSummaryError } from './utils.js';
 import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js';
@@ -20,10 +20,15 @@ import {
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
 } from './attachments.js';
-import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js';
 import {
-  _acct, _emailReaderSkeletonHtml, _markEmailReaderActive, _maybeAutoTranslateEmail,
-  _normalizeEmailStateFlags, _recipientChipHtml, _recipientMetaToggleHtml,
+  _emailScrollBottomButtonHtml,
+  _safeRenderEmailBody,
+  _wireEmailInlineImages,
+  _wireEmailScrollBottom,
+} from './bodyRender.js';
+import {
+  _emailReaderSkeletonHtml, _markEmailReaderActive, _maybeAutoTranslateEmail,
+  _mountEmailReaderAscii, _normalizeEmailStateFlags, _recipientChipHtml, _recipientMetaToggleHtml,
   _setSummaryCollapsedPref, _showEmailReaderLoadError, _snapEmailModalToLeftSidebar,
   _splitRecipientList, _stampReaderContext, _summaryCollapsedPref, _syncEmailDoneState,
   _syncEmailReadState, _wireMetaToggle, _wireReaderActionOverflow, _wireRecipientChips,
@@ -270,9 +275,12 @@ export async function _openEmailAsTab(em, folder) {
   if (reader) {
     reader.classList.add('email-card-reader-loading');
     reader.innerHTML = _emailReaderSkeletonHtml();
+    _mountEmailReaderAscii(reader.querySelector('.email-reader-ascii'));
   }
   try {
-    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
+    const acctId = em?.account_id || state._libAccountId;
+    const acctQuery = acctId ? `&account_id=${encodeURIComponent(acctId)}` : '';
+    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${acctQuery}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let data = await res.json();
     if (data.error) {
@@ -283,7 +291,7 @@ export async function _openEmailAsTab(em, folder) {
     Object.assign(em, data);
     _syncEmailDoneState(em.uid, data.is_answered);
     _syncEmailReadState(em.uid, true);
-    _stampReaderContext(reader, data, useFolder, state._libAccountId);
+    _stampReaderContext(reader, data, useFolder, acctId);
     const buildChips = (str) => {
       if (!str) return '';
       return _splitRecipientList(str).map(a => {
@@ -318,29 +326,31 @@ export async function _openEmailAsTab(em, folder) {
       </div>
       ${attsHtml}
       <div class="email-reader-body${data.body_html ? ' html-body' : ''}">${_safeRenderEmailBody(data)}</div>
+      ${_emailScrollBottomButtonHtml()}
     `;
     _markEmailReaderActive(reader);
+    _wireEmailScrollBottom(reader);
     reader.classList.remove('email-card-reader-loading');
     _wireRecipientChips(reader);
     _wireEmailAttachmentWrap(reader, useFolder);
     _wireEmailInlineImages(reader);
     _loadDeferredAttachmentsIntoReader(reader, em.uid, useFolder, data, !!em.has_attachments);
     _maybeAutoTranslateEmail(reader);
-    reader.querySelector('[data-act="reply"]')?.addEventListener('click', async (ev) => {
+    reader.querySelectorAll('[data-act="reply"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply' });
-    });
-    reader.querySelector('[data-act="reply-all"]')?.addEventListener('click', async (ev) => {
+    }));
+    reader.querySelectorAll('[data-act="reply-all"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply-all' });
-    });
-    reader.querySelector('[data-act="ai-reply"]')?.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data));
-    reader.querySelector('[data-act="forward"]')?.addEventListener('click', async (ev) => {
+    }));
+    reader.querySelectorAll('[data-act="ai-reply"]').forEach((btn) => btn.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data)));
+    reader.querySelectorAll('[data-act="forward"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'forward' });
-    });
+    }));
     reader.querySelector('[data-act="summarize"]')?.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       try { await _summarizeEmail(reader, data, ev.currentTarget); } catch {}
@@ -354,6 +364,7 @@ export async function _openEmailAsTab(em, folder) {
   } catch (err) {
     showFailedTab(err?.message ? `Failed to load email: ${err.message}` : 'Failed to load email');
   }
+  return modal;
 }
 
 

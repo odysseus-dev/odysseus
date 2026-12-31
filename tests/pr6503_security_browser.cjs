@@ -83,7 +83,7 @@ function documentFunction(name, text) {
         const _sanitizeOutgoingEmailBody = eval('(' + functions._sanitizeOutgoingEmailBody + ')');
         const _emailHtmlToPlainText = eval('(' + functions._emailHtmlToPlainText + ')');
         const activeDocId = 'fixture';
-        const docs = new Map();
+        const docs = new Map([['fixture', { language: 'email' }]]);
         const uiModule = { showToast() {} };
         const _splitEmailReplyQuote = text => ({ body: text, quote: '' });
         const generate = eval('(' + functions._aiReply + ')');
@@ -217,10 +217,18 @@ function documentFunction(name, text) {
       const { _sanitizeOutgoingEmailBody } = await import('/static/js/document/ui/email/localDraft.js');
       const { _emailHtmlToPlainText, _emailPlainTextToHtml } = await import('/static/js/document/ui/richEditor/richBodySync.js');
       const activeDocId = 'fixture';
-      const docs = new Map();
+      const docs = new Map([['fixture', { language: 'email' }]]);
       const toasts = [];
-      const uiModule = { showToast: text => toasts.push(text) };
+      const uiModule = { showToast: text => toasts.push(text), showError: text => toasts.push(text) };
       const _splitEmailReplyQuote = text => ({ body: text, quote: '' });
+      let _emailAiReplyGeneration = 0;
+      const _emailRichbodyActive = () => null;
+      const _setEmailBodyText = (el, text) => { el.value = text; };
+      const readEmailReplyResponse = async () => ({ success: false, error: 'blocked' });
+      const sessionModule = { getCurrentModel: () => '', getCurrentSessionId: () => '' };
+      const API_BASE = '';
+      const _clearDocAiReplyContext = () => {};
+      const _docAiReplyContextKey = () => '';
       const generate = eval('(' + functions._aiReply + ')');
       const payloads = [
         '<img src="/inert-probe" onerror="window.executed++">',
@@ -280,7 +288,7 @@ function documentFunction(name, text) {
     assert.equal(email.sanitized, 'Safe');
     assert.equal(email.wrapped, 'Valid reply');
     assert.equal(email.htmlWrapped, 'Wrapped html reply');
-    assert.deepEqual(email.toasts, Array(9).fill('Reply already has text'));
+    assert.deepEqual(email.toasts, Array(9).fill(['Writing AI reply', 'blocked']).flat());
     assert.equal(email.executed, 0);
     assert.deepEqual(probes, []);
 

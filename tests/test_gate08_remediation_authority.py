@@ -22,6 +22,13 @@ from src.tool_types import ToolBlock
 ADMIN_TOOLS = ("manage_tokens", "manage_settings", "manage_endpoints", "manage_mcp", "manage_webhooks")
 
 
+@pytest.fixture(autouse=True)
+def _strict_authority_safeguard_enabled(monkeypatch):
+    """Keep dev's strict per-request authority assertions under safeguard-on mode."""
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+
+
 @pytest.fixture
 def inert(monkeypatch):
     import src.tool_security as tool_security

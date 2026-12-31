@@ -441,6 +441,11 @@ asyncio.run(main())
 
 
 def test_authenticated_http_candidate_workflows(tmp_path):
+    import json
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"preview_full_access": False, "external_untrusted_context_gate": True}),
+        encoding="utf-8",
+    )
     environment = os.environ.copy()
     environment.update({
         "ODYSSEUS_DATA_DIR": str(tmp_path),

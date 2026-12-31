@@ -95,7 +95,7 @@ export function buildCanvasMenuItems(tool) {
     );
     if (sel) {
       push(
-        { label: 'Fill Selection', onSelect: () => invoke('selection.fill', { color: state.color }) },
+        { label: 'Fill Selection', onSelect: () => invoke('selection.fillPrompt') },
         { label: 'Delete Selection', hint: 'Del', onSelect: () => invoke('selection.delete') },
       );
     }
@@ -135,7 +135,7 @@ export function buildCanvasMenuItems(tool) {
     sep();
   } else if (tool === 'gradient' || tool === 'shape') {
     push(
-      { label: 'Fill Selection with Foreground', disabled: !sel, onSelect: () => invoke('selection.fill', { color: state.color }) },
+      { label: 'Fill Selection…', disabled: !sel, onSelect: () => invoke('selection.fillPrompt') },
     );
     sep();
   }
@@ -144,7 +144,7 @@ export function buildCanvasMenuItems(tool) {
     push(
       { label: 'Deselect', hint: 'Ctrl+D', onSelect: () => invoke('selection.deselect') },
       { label: 'Inverse Selection', onSelect: () => invoke('selection.invert') },
-      { label: 'Fill Selection', onSelect: () => invoke('selection.fill', { color: state.color }) },
+      { label: 'Fill Selection', onSelect: () => invoke('selection.fillPrompt') },
       { label: 'Delete Selection', hint: 'Del', onSelect: () => invoke('selection.delete') },
     );
     sep();

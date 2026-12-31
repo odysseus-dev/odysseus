@@ -16,6 +16,28 @@
 import { TOOLS } from './toolbar.js?v=20261010brushpresets';
 import { state } from '../state.js';
 
+// Move-tool auto-select is a workspace preference, not document content:
+// keep it in localStorage so reopening the editor (or a saved draft whose
+// view still says otherwise) does not silently turn it back off.
+const AUTO_SELECT_LAYER_KEY = 'ge-auto-select-layer';
+const AUTO_SELECT_TARGET_KEY = 'ge-auto-select-target';
+
+function readStoredPreference(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function writeStoredPreference(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* storage may be unavailable */ }
+}
+
+/** Apply the remembered auto-select preference to `state`. */
+export function applyStoredAutoSelectPrefs() {
+  const layer = readStoredPreference(AUTO_SELECT_LAYER_KEY);
+  if (layer !== null) state.autoSelectLayer = layer === '1';
+  const target = readStoredPreference(AUTO_SELECT_TARGET_KEY);
+  if (target === 'group' || target === 'layer') state.autoSelectTarget = target;
+}
+
 // Per-tool option sources. Each value is a CSS selector for an existing
 // control inside the right panel; `null` means "no such control".
 const BRUSH_TOOLS = {
@@ -212,6 +234,7 @@ export function renderOptionsBar(bar, toolId) {
  * the right-panel controls exist so delegation can resolve them.
  */
 export function buildOptionsBar() {
+  applyStoredAutoSelectPrefs();
   const bar = document.createElement('div');
   bar.className = 'ge-options-bar';
   bar.id = 'ge-options-bar';
@@ -247,11 +270,13 @@ export function buildOptionsBar() {
   bar.addEventListener('change', event => {
     if (event.target.id === 'ge-auto-select-layer') {
       state.autoSelectLayer = event.target.checked;
+      writeStoredPreference(AUTO_SELECT_LAYER_KEY, state.autoSelectLayer ? '1' : '0');
       bar.dispatchEvent(new CustomEvent('ge-editor-prefs-change', { bubbles: true }));
       return;
     }
     if (event.target.id === 'ge-auto-select-target') {
       state.autoSelectTarget = event.target.value === 'group' ? 'group' : 'layer';
+      writeStoredPreference(AUTO_SELECT_TARGET_KEY, state.autoSelectTarget);
       bar.dispatchEvent(new CustomEvent('ge-editor-prefs-change', { bubbles: true }));
       return;
     }

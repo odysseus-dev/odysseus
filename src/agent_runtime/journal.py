@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from src.owner_identity import is_local_operator
 
-from .identity import ActionDispatchId, artifact_identity, artifact_version, digest
+from .identity import ActionDispatchId, artifact_identity, artifact_version, artifact_write_stamp, digest
 
 
 @dataclass(frozen=True)
@@ -265,6 +265,10 @@ class ActionJournal:
                 artifact_identity(path, self.workspace): artifact_version(path, self.workspace)
                 for path in self.observed_artifacts
             }
+
+    def write_stamps(self) -> dict[str, tuple[int, int, int] | None]:
+        return {artifact_identity(path, self.workspace): artifact_write_stamp(path, self.workspace)
+                for path in self.observed_artifacts}
 
     def propose(self, block: Any, call_id: str = '', native_call: dict | None = None) -> ActionReceipt:
         native = native_call or {}
@@ -609,12 +613,16 @@ def record_action(func):
         try:
             try:
                 journal = current_journal()
-                before = {}
+                before, stamps = {}, {}
                 if action is not None:
                     action.normalize(block, 'dispatcher input')
                     if journal is not None and journal.workspace:
                         journal.capture_versions(action)
                         before = dict(action.artifact_versions)
+                        # Only a file writer can attest a same-content rewrite.
+                        # A subprocess can update timestamps without writing.
+                        if action.tool in {"write_file", "edit_file"}:
+                            stamps = journal.write_stamps()
                 description, result = await func(*args, **kwargs)
                 if action is not None:
                     journal = current_journal()
@@ -623,8 +631,11 @@ def record_action(func):
                         if result.get('workspace_view') is not None:
                             action.artifact_changes = []
                         elif journal.workspace:
-                            action.artifact_changes = [key for key, value in action.artifact_versions.items()
-                                                       if before.get(key) != value]
+                            written = journal.write_stamps() if stamps else {}
+                            action.artifact_changes = [
+                                key for key, value in action.artifact_versions.items()
+                                if before.get(key) != value or stamps.get(key) != written.get(key)
+                            ]
                     if 'BLOCKED' in description and action.execution_id is None:
                         action.transition('authorization_denied', reason=str(result.get('error', '')))
                         action.finish({**result, 'blocked': True})

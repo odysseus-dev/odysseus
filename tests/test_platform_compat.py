@@ -1,9 +1,12 @@
 """Regression tests for cross-platform helper behavior."""
 
+import os
 import importlib.util
 import sys
 import types
 from pathlib import Path
+
+import pytest
 
 
 _MODULE_PATH = Path(__file__).resolve().parents[1] / "core" / "platform_compat.py"
@@ -184,3 +187,14 @@ def test_service_home_falls_back_when_the_uid_has_no_passwd_entry(monkeypatch):
     monkeypatch.setattr(platform_compat.os, "getuid", lambda: 4242, raising=False)
 
     assert platform_compat.service_home() == Path.home()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="ssh connection sharing needs unix sockets")
+def test_run_ssh_command_can_share_one_login(monkeypatch):
+    calls = []
+    monkeypatch.setattr(platform_compat.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    platform_compat.run_ssh_command("host", None, "true", timeout=5)
+    platform_compat.run_ssh_command("host", None, "true", timeout=5, reuse_connection=True)
+    assert "ControlMaster=auto" not in calls[0]
+    assert "ControlMaster=auto" in calls[1]
+    assert calls[1][-2:] == ["host", "true"]

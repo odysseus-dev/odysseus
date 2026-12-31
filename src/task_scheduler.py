@@ -838,13 +838,21 @@ class TaskScheduler:
         logger.info("Task scheduler stopped")
         return len(pending)
 
-    def _dispatch(self, task_id: str, *, chained=False, force=False) -> bool:
+    def _dispatch(self, task_id: str, *, chained=False, force=False, manual=False) -> bool:
         """Retain each execution from dispatch through cancellation cleanup."""
         if getattr(self, '_stopping', False):
             return False
         coroutine = (self._run_chained(task_id) if chained else self._execute_task(
-            task_id, bypass_model_slot=force, release_executing=not force))
-        task = asyncio.create_task(coroutine)
+            task_id,
+            bypass_model_slot=force,
+            release_executing=not force,
+            gate_foreground=not (force or manual),
+        ))
+        from src.interactive_gate import clear_foreground_gate_bypass
+        from src.tool_execution import outside_active_workspace
+        # A chat can start a task. The task has a workspace of its own.
+        with clear_foreground_gate_bypass(), outside_active_workspace():
+            task = asyncio.create_task(coroutine)
         if not hasattr(self, '_owned_tasks'):
             self._owned_tasks = set()
         self._owned_tasks.add(task)
@@ -983,7 +991,16 @@ class TaskScheduler:
         finally:
             db.close()
 
-    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True):
+    async def _execute_task(
+        self,
+        task_id: str,
+        *,
+        bypass_model_slot: bool = False,
+        release_executing: bool = True,
+        gate_foreground: bool | None = None,
+    ):
+        if gate_foreground is None:
+            gate_foreground = not bypass_model_slot
         if getattr(self, '_stopping', False):
             if release_executing:
                 self._executing.discard(task_id)
@@ -1013,13 +1030,55 @@ class TaskScheduler:
         finally:
             _q_db.close()
 
+        needs_slot = (not bypass_model_slot) and self._task_needs_model_slot(task_id)
         try:
-            if bypass_model_slot or not self._task_needs_model_slot(task_id):
+            if not needs_slot:
                 await self._execute_task_locked(
                     task_id,
                     run_id,
                     release_executing=release_executing,
-                    gate_foreground=not bypass_model_slot,
+                    gate_foreground=gate_foreground,
+                )
+                return
+
+            if gate_foreground:
+                from src.interactive_gate import (
+                    clear_foreground_gate_bypass,
+                    has_foreground_activity,
+                    interactive_wait_deadline,
+                    wait_for_interactive_quiet,
+                )
+                with clear_foreground_gate_bypass():
+                    deadline = None
+                    while True:
+                        if has_foreground_activity():
+                            if not self._task_still_active(task_id):
+                                break
+                            # Count slot contention only after the first idle wait.
+                            if deadline is None:
+                                deadline = interactive_wait_deadline()
+                            self._set_run_progress(run_id, "Queued: waiting for Odysseus to be idle...")
+                            await wait_for_interactive_quiet(f"scheduled task {task_id}", deadline=deadline)
+                            if not self._task_still_active(task_id):
+                                break
+                            self._set_run_progress(run_id, "Queued: waiting for a free slot...")
+                        async with self._run_semaphore:
+                            if (deadline is None or time.monotonic() < deadline) and has_foreground_activity():
+                                continue
+                            await self._execute_task_locked(
+                                task_id,
+                                run_id,
+                                release_executing=release_executing,
+                                gate_foreground=True,
+                                wait_for_quiet=False,
+                            )
+                            return
+                await self._execute_task_locked(
+                    task_id,
+                    run_id,
+                    release_executing=release_executing,
+                    gate_foreground=True,
+                    wait_for_quiet=False,
                 )
                 return
 
@@ -1028,7 +1087,7 @@ class TaskScheduler:
                     task_id,
                     run_id,
                     release_executing=release_executing,
-                    gate_foreground=True,
+                    gate_foreground=gate_foreground,
                 )
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
@@ -1068,6 +1127,16 @@ class TaskScheduler:
         except Exception:
             logger.debug("Failed to defer cancelled queued task %s", task_id, exc_info=True)
 
+    def _task_still_active(self, task_id: str) -> bool:
+        """Return True while the task row still exists and is active."""
+        from core.database import SessionLocal, ScheduledTask
+        db = SessionLocal()
+        try:
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            return bool(task and task.status == "active")
+        finally:
+            db.close()
+
     async def _execute_task_locked(
         self,
         task_id: str,
@@ -1075,6 +1144,7 @@ class TaskScheduler:
         *,
         release_executing: bool = True,
         gate_foreground: bool = True,
+        wait_for_quiet: bool = True,
     ):
         from core.database import SessionLocal, ScheduledTask, TaskRun
 
@@ -1131,13 +1201,14 @@ class TaskScheduler:
 
             if _runs_on_time(task):
                 gate_foreground = False
-            if gate_foreground:
+            if gate_foreground and wait_for_quiet:
                 waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if waiting and waiting.status == "queued":
                     waiting.result = "Queued — waiting for Odysseus to be idle…"
                     db.commit()
-                from src.interactive_gate import wait_for_interactive_quiet
-                await wait_for_interactive_quiet(f"scheduled task {task.name}")
+                from src.interactive_gate import clear_foreground_gate_bypass, wait_for_interactive_quiet
+                with clear_foreground_gate_bypass():
+                    await wait_for_interactive_quiet(f"scheduled task {task.name}")
 
             if not authority.owner_is_current():
                 return
@@ -1172,110 +1243,113 @@ class TaskScheduler:
             # previous llm/research run's model. The executors set it once the
             # model is resolved.
             self._last_run_model = None
+            from src.interactive_gate import bypass_foreground_gate, clear_foreground_gate_bypass
             if gate_foreground:
                 self._interruptible[asyncio.current_task()] = task.owner
-            try:
-                admission.enter_context(admitted_account_operation(task.owner))
-                if not authority.owner_is_current():
-                    return
-                actual_model = None
-                if task_type == "action":
-                    result, success = await self._execute_action(task, run_id=run_id)
-                    run.status = "success" if success else "error"
-                    run.result = result
-                    if not success:
-                        run.error = result
-                elif task_type == "research":
-                    result = await self._execute_research_task(task, db)
-                    run.status = "success"
-                    run.result = result
-                else:
-                    result = await self._execute_llm_task(task, db)
-                    from src.agent_runtime.outcome import RunText
-                    outcome = result.outcome if isinstance(result, RunText) else None
-                    actual_model = outcome.actual_model if outcome is not None else None
-                    run.status = outcome.scheduler_status if outcome is not None else "success"
-                    run.result = str(result)
-                    # Retain the gate's reason and unverified distinction in
-                    # the existing log column without changing run statuses.
-                    steps = [] if outcome is None else [
-                        *([{"type": "completion_decision", "data": outcome.completion}]
-                          if outcome.completion is not None else []),
-                        *([{"type": "images_as_links"}] if outcome.images_as_links else [])]
-                    if steps:
-                        run.steps = json.dumps(steps)
-                    if outcome is not None and run.status != "success":
-                        run.error = outcome.scheduler_error
-                if task_type in {"action", "research"}:
-                    # These do not say what they read. It can hold pages, mails or logs.
-                    run.steps = json.dumps([{"type": "images_as_links"}])
-                if not authority.owner_is_current():
-                    db.rollback()
-                    return
-                # Record which model actually ran (resolved inside the executor).
-                delivered_model = actual_model or getattr(self, "_last_run_model", None)
-                if delivered_model:
-                    run.model = delivered_model
-                if getattr(self, '_stopping', False) or asyncio.current_task().cancelling():
-                    raise asyncio.CancelledError
-                if run.status == "success":
-                    await self._deliver_task_result(task, result, db, model=delivered_model)
-                if getattr(self, '_stopping', False) or asyncio.current_task().cancelling():
-                    raise asyncio.CancelledError
-            except TaskDeferred as defer:
-                if not authority.owner_is_current():
-                    db.rollback()
-                    return
-                count = self._task_defer_counts.get(task_id, 0) + 1
-                self._task_defer_counts[task_id] = count
-                delay_seconds = int(getattr(defer, "delay_seconds", 20 * 60) or (20 * 60))
-                if count > 2:
-                    delay_seconds = max(delay_seconds, 40 * 60)
-                when = _utcnow() + timedelta(seconds=delay_seconds)
-                logger.info(
-                    "Task '%s' deferred for %ss after %s quiet-window hit(s): %s",
-                    task.name, delay_seconds, count, defer,
-                )
-                run_obj = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if run_obj:
-                    db.delete(run_obj)
-                task.next_run = when
-                db.commit()
-                return
-            except asyncio.CancelledError:
-                msg = self._end_reason()
-                logger.info("Task '%s' %s", task.name, msg)
-                # Release the loop-owned transaction before the worker writes.
-                # Do not move a live ORM session/objects across threads.
-                db.close()
-                await asyncio.to_thread(self._finish_cancelled_run, task_id, run_id, msg)
-                return
-            except (TaskNoop, AccountBusy) as noop:
-                if not authority.owner_is_current():
-                    db.rollback()
-                    return
-                # Action reported "nothing to do". Mark the run as `skipped`
-                # with the reason in `result` so it surfaces in Activity as a
-                # slim "skipped — <reason>" row instead of vanishing silently.
-                # (Previous behavior was `db.delete(run)`, which made the user
-                # think queued tasks had been dropped on the floor.)
-                logger.info(f"Task '{task.name}' no-op: {noop}")
-                run.status = "skipped"
-                run.result = str(noop)
-                run.finished_at = _utcnow()
-                task.last_run = _utcnow()
-                if (task.trigger_type or "schedule") == "schedule":
-                    task.next_run = compute_next_run(
-                        task.schedule, task.scheduled_time,
-                        task.scheduled_day, task.scheduled_date,
-                        after=_utcnow(),
-                        cron_expression=task.cron_expression,
-                        tz_name=_resolve_task_timezone(db, task),
+            gate_scope = clear_foreground_gate_bypass() if gate_foreground else bypass_foreground_gate()
+            with gate_scope:
+                try:
+                    admission.enter_context(admitted_account_operation(task.owner))
+                    if not authority.owner_is_current():
+                        return
+                    actual_model = None
+                    if task_type == "action":
+                        result, success = await self._execute_action(task, run_id=run_id)
+                        run.status = "success" if success else "error"
+                        run.result = result
+                        if not success:
+                            run.error = result
+                    elif task_type == "research":
+                        result = await self._execute_research_task(task, db)
+                        run.status = "success"
+                        run.result = result
+                    else:
+                        result = await self._execute_llm_task(task, db)
+                        from src.agent_runtime.outcome import RunText
+                        outcome = result.outcome if isinstance(result, RunText) else None
+                        actual_model = outcome.actual_model if outcome is not None else None
+                        run.status = outcome.scheduler_status if outcome is not None else "success"
+                        run.result = str(result)
+                        # Retain the gate's reason and unverified distinction in
+                        # the existing log column without changing run statuses.
+                        steps = [] if outcome is None else [
+                            *([{"type": "completion_decision", "data": outcome.completion}]
+                              if outcome.completion is not None else []),
+                            *([{"type": "images_as_links"}] if outcome.images_as_links else [])]
+                        if steps:
+                            run.steps = json.dumps(steps)
+                        if outcome is not None and run.status != "success":
+                            run.error = outcome.scheduler_error
+                    if task_type in {"action", "research"}:
+                        # These do not say what they read. It can hold pages, mails or logs.
+                        run.steps = json.dumps([{"type": "images_as_links"}])
+                    if not authority.owner_is_current():
+                        db.rollback()
+                        return
+                    # Record which model actually ran (resolved inside the executor).
+                    delivered_model = actual_model or getattr(self, "_last_run_model", None)
+                    if delivered_model:
+                        run.model = delivered_model
+                    if getattr(self, '_stopping', False) or asyncio.current_task().cancelling():
+                        raise asyncio.CancelledError
+                    if run.status == "success":
+                        await self._deliver_task_result(task, result, db, model=delivered_model)
+                    if getattr(self, '_stopping', False) or asyncio.current_task().cancelling():
+                        raise asyncio.CancelledError
+                except TaskDeferred as defer:
+                    if not authority.owner_is_current():
+                        db.rollback()
+                        return
+                    count = self._task_defer_counts.get(task_id, 0) + 1
+                    self._task_defer_counts[task_id] = count
+                    delay_seconds = int(getattr(defer, "delay_seconds", 20 * 60) or (20 * 60))
+                    if count > 2:
+                        delay_seconds = max(delay_seconds, 40 * 60)
+                    when = _utcnow() + timedelta(seconds=delay_seconds)
+                    logger.info(
+                        "Task '%s' deferred for %ss after %s quiet-window hit(s): %s",
+                        task.name, delay_seconds, count, defer,
                     )
-                else:
-                    task.next_run = None
-                db.commit()
-                return
+                    run_obj = db.query(TaskRun).filter(TaskRun.id == run_id).first()
+                    if run_obj:
+                        db.delete(run_obj)
+                    task.next_run = when
+                    db.commit()
+                    return
+                except asyncio.CancelledError:
+                    msg = self._end_reason()
+                    logger.info("Task '%s' %s", task.name, msg)
+                    # Release the loop-owned transaction before the worker writes.
+                    # Do not move a live ORM session/objects across threads.
+                    db.close()
+                    await asyncio.to_thread(self._finish_cancelled_run, task_id, run_id, msg)
+                    return
+                except (TaskNoop, AccountBusy) as noop:
+                    if not authority.owner_is_current():
+                        db.rollback()
+                        return
+                    # Action reported "nothing to do". Mark the run as `skipped`
+                    # with the reason in `result` so it surfaces in Activity as a
+                    # slim "skipped — <reason>" row instead of vanishing silently.
+                    # (Previous behavior was `db.delete(run)`, which made the user
+                    # think queued tasks had been dropped on the floor.)
+                    logger.info(f"Task '{task.name}' no-op: {noop}")
+                    run.status = "skipped"
+                    run.result = str(noop)
+                    run.finished_at = _utcnow()
+                    task.last_run = _utcnow()
+                    if (task.trigger_type or "schedule") == "schedule":
+                        task.next_run = compute_next_run(
+                            task.schedule, task.scheduled_time,
+                            task.scheduled_day, task.scheduled_date,
+                            after=_utcnow(),
+                            cron_expression=task.cron_expression,
+                            tz_name=_resolve_task_timezone(db, task),
+                        )
+                    else:
+                        task.next_run = None
+                    db.commit()
+                    return
 
             if not authority.owner_is_current():
                 db.rollback()
@@ -2039,8 +2113,8 @@ class TaskScheduler:
             and (getattr(task, "action", "") or "") in self._SILENT_ACTIONS
         ):
             return
-        if output.startswith("mcp__"):
-            await self._deliver_via_mcp(output, task, result)
+        if output.strip().lower().startswith("mcp__"):
+            await self._deliver_via_mcp(output.strip(), task, result)
             return
 
         if self._is_email_output_target(output):
@@ -2271,12 +2345,14 @@ class TaskScheduler:
         # Honor per-task max_steps (defense against runaway agent loops).
         # Falls back to 20 if not set — the historical default.
         _task_max_rounds = task.max_steps if task.max_steps and task.max_steps > 0 else 20
-        # Tasks are background workloads: use the shared task fallback chain
-        # behind the primary endpoint so a downed primary won't silently yield
-        # `(no output)`.
+        # Admission already waited for idle or reached this run's deadline.
+        # Keep automatic runs interruptible and on the background workload.
+        from src.interactive_gate import foreground_gate_bypassed
+        bypass_gate = foreground_gate_bypassed()
+        # Tasks are background workloads unless explicitly started by the user:
+        # use the shared task fallback chain behind the primary endpoint so a
+        # downed primary won't silently yield `(no output)`.
         try:
-            from src.interactive_gate import wait_for_interactive_quiet
-            await wait_for_interactive_quiet(f"agent task {task.name}")
             from src.task_endpoint import resolve_task_candidates
             candidates = resolve_task_candidates(
                 fallback_url=endpoint_url,
@@ -2325,7 +2401,7 @@ class TaskScheduler:
                 fallbacks=_task_fallbacks,
                 fallback_statuses=FOREGROUND_AVAILABILITY_STATUSES,
                 fallback_on_empty=False,
-                workload="background",
+                workload="manual" if bypass_gate else "background",
                 request_authority=request_authority,
         )) as agent_stream:
             async for event_str in agent_stream:
@@ -2571,6 +2647,8 @@ class TaskScheduler:
         doesn't recognise.
         """
         _require_task_owner(task.owner)
+        if not owner_has_admin_task_privileges(task.owner):
+            raise PermissionError("Sending the result through an MCP server requires admin privileges")
         from src.tool_utils import get_mcp_manager
         mcp = get_mcp_manager()
         if not mcp:
@@ -2634,17 +2712,22 @@ class TaskScheduler:
             logger.error(f"Task {task.id} MCP delivery failed: {e}")
             raise
 
-    async def run_task_now(self, task_id: str, *, force: bool = False):
-        """Manually trigger a task execution."""
+    async def run_task_now(self, task_id: str, *, force: bool = False, manual: bool = False):
+        """Trigger a task execution immediately.
+
+        Pass ``manual=True`` for explicit user-initiated runs (Run now / Run anyway)
+        so they bypass foreground idle gating and are not interrupted by browser
+        activity or opening a chat.
+        """
         if getattr(self, '_stopping', False):
             return False
         if force:
-            return self._dispatch(task_id, force=True)
+            return self._dispatch(task_id, force=True, manual=manual)
         async with self._executing_guard():
             if task_id in self._executing:
                 return False
             self._executing.add(task_id)
-        return self._dispatch(task_id)
+        return self._dispatch(task_id, manual=manual)
 
     async def stop_task(self, task_id: str) -> bool:
         """Request cancellation of a running/queued task and mark its run aborted."""

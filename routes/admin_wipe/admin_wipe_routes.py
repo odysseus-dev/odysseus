@@ -39,19 +39,33 @@ logger = logging.getLogger(__name__)
 
 def _wipe_memory_files():
     """Blank memory.json + drop the per-owner tidy-state sidecar so the
-    next audit doesn't try to diff against gone memories."""
+    next audit doesn't try to diff against gone memories.
+
+    Returns the number of records that were in the canonical JSON store.
+    The SQL Memory table is a dead legacy twin and must not be used for
+    the reported count.
+    """
+    count = 0
     for name in ("memory.json", "memory_tidy_state.json"):
         p = os.path.join(DATA_DIR, name)
         if not os.path.exists(p):
             continue
         try:
             if name == "memory.json":
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, list):
+                        count = len([e for e in data if isinstance(e, dict)])
+                except (OSError, json.JSONDecodeError):
+                    logger.warning("Could not count memory.json before wiping")
                 with open(p, "w", encoding="utf-8") as f:
                     json.dump([], f)
             else:
                 os.remove(p)
         except OSError as e:
             logger.warning(f"Could not reset {name}: {e}")
+    return count
 
 
 def _rmtree_quiet(path: str):
@@ -93,10 +107,11 @@ def setup_admin_wipe_routes(session_manager, memory_vector=None):
                 return {"status": "deleted", "kind": kind, "count": count}
 
             if kind == "memory":
-                count = db.query(Memory).count()
+                # JSON is the canonical store. Clear any legacy SQL rows too,
+                # but report/count from JSON so the response is truthful.
                 db.query(Memory).delete()
                 db.commit()
-                _wipe_memory_files()
+                count = _wipe_memory_files()
                 # The search index holds the text of the memories too.
                 if memory_vector is not None:
                     memory_vector.rebuild([])

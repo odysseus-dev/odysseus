@@ -2026,7 +2026,8 @@ def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> No
     if _is_odysseus_qwen_tool_router_model(model) and is_local_endpoint(url):
         payload["temperature"] = 0.0
         payload["top_p"] = 1.0
-        payload.setdefault("stop", ["|end", "|end|", "<|end|>", "<|im_end|>", "<|endoftext|>", "</s>"])
+        # vLLM accepts at most 4; "|end" also covers "|end|", "<|end|>" and "<|endoftext|>".
+        payload.setdefault("stop", ["|end", "<|im_end|>", "</s>"])
         # Preserve the caller's explicit output budget. File-writing calls put
         # the complete body inside function arguments, so silently clamping an
         # 8K agent budget to 1K truncates otherwise valid JSON after ``path``.
@@ -2219,8 +2220,8 @@ def _scrub_openai_chat_tool_reasoning(payload: Dict, target_url: str, model: str
     if not _is_openai_hosted_chat_url(target_url):
         return
     version = _openai_gpt_version(model)
-    if version == (5, 0):
-        # The first GPT-5 models take tools at any effort, but not "none".
+    if version == (5, 0) or version[0] >= 6:
+        # GPT-5.0 and GPT-6.x reject literal "none" alongside tools; drop the field.
         payload.pop("reasoning_effort", None)
     elif version[0] >= 5:
         payload["reasoning_effort"] = "none"
@@ -2524,7 +2525,7 @@ if _DEEPSEEK_REASONING_EFFORT not in {"high", "max"}:
 
 # Models that support structured thinking — may output </think> without opening tag
 _THINKING_MODEL_PATTERNS = (
-    "qwen3", "qwen4", "qwq", "deepseek-r1", "deepseek-reasoner", "deepseek-v4",
+    "qwen3", "qwen4", "qwq", "ajax", "deepseek-r1", "deepseek-reasoner", "deepseek-v4",
     "minimax", "m2-reap", "gemma", "stepfun", "step-3", "step3",
     "magistral", "mistral-small", "mistral-medium",
 )
@@ -3663,6 +3664,7 @@ async def llm_call_async(
 
     call_timeout = _call_timeout(timeout)
     attempt = 0
+    reasoning_recovery_attempted = False
     while attempt < max_retries:
         attempt += 1
         start = time.time()
@@ -3678,6 +3680,23 @@ async def llm_call_async(
                     f"LLM async call to {target_url} failed in {duration:.2f}s "
                     f"(attempt {attempt}): HTTP {r.status_code} {friendly}"
                 )
+                # Automatic fallback: some OpenAI chat models reject
+                # reasoning_effort together with function tools. GPT-6.x also
+                # rejects "none", so drop the field entirely; the provider then
+                # applies its tool-compatible default.
+                if (
+                    r.status_code == 400
+                    and not reasoning_recovery_attempted
+                    and "reasoning_effort" in (r.text or "").lower()
+                ):
+                    reasoning_recovery_attempted = True
+                    payload.pop("reasoning_effort", None)
+                    logger.warning(
+                        "[reasoning-recovery] provider rejected reasoning_effort for "
+                        "model=%s; retrying without reasoning_effort",
+                        model,
+                    )
+                    continue
                 if r.status_code in (429, 502, 503, 504) and attempt < max_retries:
                     await asyncio.sleep(LLMConfig.RETRY_DELAY)
                     continue
@@ -5732,6 +5751,7 @@ async def _stream_candidate_with_context_recovery(
     recovery_context_limit: Optional[int] = None
     degenerate_recovery_attempted = False
     availability_recovery_attempted = False
+    reasoning_recovery_attempted = False
     # The part of the provider's token count that our estimate sees.
     shortfall = 1.0
 
@@ -5813,6 +5833,26 @@ async def _stream_candidate_with_context_recovery(
                     event_data.get("type") == "tool_calls"
                     and bool(event_data.get("calls"))
                 )
+
+                if (
+                    chunk.startswith("event: error")
+                    and not emitted
+                    and not reasoning_recovery_attempted
+                    and "reasoning_effort" in _stream_error_text(chunk).lower()
+                ):
+                    reasoning_recovery_attempted = True
+                    candidate_kwargs = {
+                        key: value
+                        for key, value in candidate_kwargs.items()
+                        if key != "reasoning_effort"
+                    }
+                    logger.warning(
+                        "[reasoning-recovery] provider rejected reasoning_effort for "
+                        "model=%s; retrying without reasoning_effort",
+                        model,
+                    )
+                    retry = True
+                    break
 
                 if (
                     chunk.startswith("event: error")

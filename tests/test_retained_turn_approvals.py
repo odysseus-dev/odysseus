@@ -24,6 +24,20 @@ PDF = ("pdf_extract", json.dumps({"url": "https://example.test/report.pdf", "que
 PAGE = ("private_browser", json.dumps({"action": "open", "url": "https://example.test/"}))
 
 
+@pytest.fixture(autouse=True)
+def _safeguards_enabled(monkeypatch):
+    """Keep dev's authority and prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    import src.tool_security as tool_security
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 def _saved(*tools):
     # Persisted primary-engine turns have the tool names but no native call IDs.
     events = [{"round": i, "tool": tool, "command": '{"action":"list"}', "output": "text", "exit_code": 0}

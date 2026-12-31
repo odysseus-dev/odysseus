@@ -23,7 +23,7 @@ Contributing? See [CONTRIBUTING.md](https://github.com/odysseus-dev/odysseus/blo
 
 ### Docker (recommended)
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 cp .env.example .env       # optional, but recommended for explicit defaults
 docker compose up -d --build
@@ -59,7 +59,7 @@ only when you intentionally want LAN/reverse-proxy access.
 
 ### Native Linux / macOS
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 python3 -m venv venv
 source venv/bin/activate
@@ -72,9 +72,9 @@ downloads and serves. The app itself is lightweight; local model serving is the
 heavy part and depends on the model, runtime, GPU, and VRAM, so small hosts can
 connect to API or remote model servers instead. Use `--host 0.0.0.0` only when you intentionally want LAN/reverse-proxy access.
 
-**Debian 12 (bookworm):** the system Python is 3.11.2, below the floor, so
-`pip install -r requirements.txt` stops with `No matching distribution found
-for soupsieve>=4.0.0` before `setup.py` can print its version message. Create
+**Ubuntu 22.04 and Debian 12:** the system Python is too old (3.10 and 3.11.2;
+check yours with `python3 --version`), so `pip install -r requirements.txt`
+stops with `No matching distribution found` for Pillow or soupsieve. Create
 the venv from a newer interpreter instead, for example with
 [uv](https://docs.astral.sh/uv/):
 
@@ -92,7 +92,7 @@ Docker on macOS cannot use the Metal GPU. For GPU-accelerated Cookbook on an
 M-series Mac, run Odysseus natively:
 
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 ./start-macos.sh
 ```
@@ -153,6 +153,23 @@ MODEL_FILE and the existing bounded GGUF discovery templates. Agent tools and
 scheduled launches require explicit literal model paths and activation paths;
 resolve them first and approve the concrete command. Exact tool approvals do
 not authorize path values discovered later in a target shell.
+
+**Letting Odysseus work on your own files in Docker.** In Docker, Odysseus sees
+only its own folders. To share one of yours, open Settings > Agent > Access to this computer, choose
+**Share a folder of this computer** and run the command it shows. To do it by
+hand, add this to `.env` with your folder's full path, then run
+`docker compose up -d` again:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker/host-workspace.yml
+ODYSSEUS_HOST_WORKSPACE_DIR=/Users/you/Projects
+```
+
+On Windows, put `;` instead of `:` between the two files. New chats then start in
+that folder, and the agent can read, change and delete everything in it. If
+`COMPOSE_FILE` is already set, add `docker/host-workspace.yml` to the end of it.
+Commands still run inside the container: for an agent that uses your computer's
+own programs, install Odysseus without Docker instead.
 
 **Host Docker access (explicit opt-in).** Default Docker Compose intentionally
 does not mount `/var/run/docker.sock`. You can still connect Odysseus to
@@ -396,7 +413,7 @@ do not run on macOS. MLX-only models are not served by Odysseus.
 server; safe to re-run):
 
 ```powershell
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1
 ```
@@ -404,7 +421,7 @@ powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1
 Or do it by hand:
 
 ```powershell
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 py -3.11 -m venv venv
 venv\Scripts\Activate.ps1
@@ -431,14 +448,50 @@ outside loopback only for a trusted LAN/VPN such as Tailscale: keep
 
 **Requirements:** Python 3.11.5+. The core app (chat, agent, memory, documents,
 email, calendar, deep research) runs fully native. For full **Cookbook** background
-model downloads and the agent shell tool, also install
+model downloads, also install
 [Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
+It also provides the agent's Bash tool.
+
+**No sandbox on native Windows and macOS:** the agent's Bash and Python are off there by
+default. An administrator can turn on **Settings > Agent Tools > Agent > Run commands
+without a sandbox**. They then run as your own user and can reach all your files, including
+Odysseus's own data and logins. In the Docker install they run in a sandbox instead.
+
+The launcher also starts a local ChromaDB for memory and document search and opens
+your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
 Local GPU *serving* of vLLM/SGLang needs Linux/WSL2; for a local model on Windows,
 [Ollama](https://ollama.com/download) is the easiest path — point Odysseus at
 `http://localhost:11434/v1` in Settings.
 
-Open `http://localhost:7000`, log in with the generated admin password,
-and configure everything else inside **Settings**.
+Open `http://localhost:7000`, create your account, and configure everything else inside **Settings**.
+
+#### Windows desktop app installer
+
+The repo also includes a PyInstaller portable build and an Inno Setup installer.
+On Windows, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-windows-installer.ps1
+```
+
+This creates `dist\Odysseus\Odysseus.exe` and
+`dist\installer\Odysseus-Setup-<version>.exe`. The installer is per-user (no
+admin prompt), adds Start Menu and optional desktop/startup shortcuts, and can
+be uninstalled from Windows Settings. It launches Odysseus in a Chromium/Edge
+app window when available, so it behaves like a desktop app while the local
+server runs in the tray.
+
+Requires Python 3.11.5+ and
+[Inno Setup 6](https://jrsoftware.org/isinfo.php). If Inno Setup is missing, the
+script can install it through winget:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-windows-installer.ps1 -InstallInno
+```
+
+Use `-SkipBuild` to recompile only the installer from an existing
+`dist\Odysseus` bundle. The portable folder can still be built alone with
+`build-windows-portable.ps1`.
 
 ## Troubleshooting & Advanced Setup
 
@@ -446,7 +499,7 @@ and configure everything else inside **Settings**.
 Odysseus now talks directly to ChromaDB's `/api/v2` HTTP API using its built-in `httpx` client (`src/chroma_http.py`) and no longer depends on the third-party `chromadb-client` or `chromadb` Python packages (which pulled in vulnerable `orjson`). Do **not** run `pip install chromadb` or `pip install chromadb-client` in the Odysseus virtual environment.
 
 - **Docker deployments:** Rebuild or pull the updated image (`docker compose up -d --build`). Existing `chromadb-data` volumes stay intact and require no data migration; the pinned `chromadb/chroma:1.5.9` sidecar is a standalone Rust binary with no Python or `orjson`.
-- **macOS (`./start-macos.sh`) and Windows (`launch-windows.ps1`):** Re-running the launcher automatically detects stale `chromadb`/`chromadb-client`/`orjson` in the app-managed `venv`, cleanly recreates `venv` while retaining `.env`, `data/`, and `logs/`, and verifies the new environment with `scripts/check_no_orjson.py --installed`. On macOS, `./start-macos.sh` provisions the verified standalone Rust `chroma` CLI (`cli-1.4.4`) into `data/bin/chroma` against your existing `data/chroma` store.
+- **macOS (`./start-macos.sh`) and Windows (`launch-windows.ps1`):** Re-running the launcher automatically detects stale `chromadb`/`chromadb-client`/`orjson` in the app-managed `venv`, cleanly recreates `venv` while retaining `.env`, `data/`, and `logs/`, and verifies the new environment with `scripts/check_no_orjson.py --installed`. Both launchers provision the verified standalone Rust `chroma` CLI (`cli-1.4.4`) into `data/bin` against your existing `data/chroma` store.
 - **Manual Python virtual environments:** `pip install -r requirements.txt` does not remove previously installed packages from an existing venv. Recreate your virtual environment (retaining `.env`, `data/`, and `logs/`) and verify removal:
 ```bash
 rm -rf venv
@@ -851,6 +904,9 @@ All user data lives in `data/` (gitignored): `app.db` (sessions, messages, docum
 
 To back up or restore everything in `data/`, see the
 [Backup & Restore guide](backup-restore.md).
+
+For upgrading from 1.0.3 to 1.0.4 and rolling back, see the
+[1.0.4 Upgrade Guide](upgrade-1.0.4.md).
 
 For using Notes (checklists, images, sharing, reminders and agent actions), see
 the [Notes guide](notes.md).

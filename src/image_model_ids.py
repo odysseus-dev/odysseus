@@ -49,6 +49,12 @@ def image_aspect_ratio(width: int, height: int) -> str:
     return f"{w}:{h}"
 
 
+def looks_like_video_generation_model(model_id: str) -> bool:
+    """Return True for video models (they cannot serve image edit routes)."""
+    leaf = model_id_leaf(model_id)
+    return bool(leaf) and ("video" in leaf or "-vid-" in leaf)
+
+
 def looks_like_image_generation_model(model_id: str) -> bool:
     """Return True when a model id should use image generation routes.
 
@@ -60,7 +66,36 @@ def looks_like_image_generation_model(model_id: str) -> bool:
     leaf = model_id_leaf(mid)
     if not leaf:
         return False
+    # Video models share the imagine/grok naming family but reject every
+    # /images endpoint, so they must never classify as image models.
+    if looks_like_video_generation_model(leaf):
+        return False
+    # Image-generation family fallback. Keep vision/OCR/text encoders out.
+    # A match sends the whole chat to image generation, so a family name that
+    # text models also use (firefly-llama2-13b-chat, hunyuan-large, janus-7b,
+    # Nemotron-Labs-Diffusion) is only listed in its image-specific form.
+    gen_hints = (
+        "image", "dall-e", "sdxl", "sd3", "stable-diffusion", "ideogram",
+        "recraft", "pixart", "kandinsky", "kolors", "hunyuandit", "hunyuan-dit",
+        "cogview", "seedream", "janus-pro", "janusflow", "adobe-firefly",
+        "hidream", "boogu",
+    )
+    gen_prefixes = (
+        "playground-v", "lumina-next-t2i", "lumina-next-sft", "sana_", "sana-",
+        "sana1", "midjourney", "niji", "krea-", "janus-1.3b",
+    )
+    vision_hints = (
+        "vision", "image-to-text", "image2text", "caption", "ocr", "embedding",
+        "clip", "siglip", "llava", "pixtral", "internvl", "molmo", "vl",
+    )
+    if (
+        leaf.startswith(gen_prefixes) or any(hint in leaf for hint in gen_hints)
+    ) and not any(hint in leaf for hint in vision_hints):
+        return True
     if any(leaf.startswith(prefix) for prefix in _IMAGE_MODEL_PREFIXES):
+        return True
+    # xAI Grok image models: grok-2-image, grok-3-image, grok-imagine.
+    if leaf.startswith("grok-") and ("image" in leaf or "imagine" in leaf):
         return True
     # Newer OpenAI image models use names like gpt-5-image instead of
     # gpt-image-1. Keep this pattern provider-agnostic.

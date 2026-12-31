@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import ntpath
 import os
+import posixpath
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -225,7 +227,7 @@ _register(
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
 _register(
-    {"edit_image", "generate_image", "trigger_research"},
+    {"edit_image", "generate_image", "generate_video", "trigger_research"},
     ToolEffect.NETWORK_EGRESS,
     ToolEffect.WRITE_PRIVATE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
@@ -879,11 +881,21 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
         else:
             from src.agent_runtime.resource_binding import local_pdf_selector
 
-            # Malformed local selectors fail closed at Gate08.
+            # Malformed local selectors fail closed at Gate08; also classify
+            # POSIX/Windows absolute and file:// backslash paths as local.
             try:
-                local = [local_pdf_selector(content) is not None]
+                gate_local = local_pdf_selector(content) is not None
             except (TypeError, ValueError):
-                local = [True]
+                gate_local = True
+            local = [
+                gate_local
+                or os.path.isabs(source)
+                or posixpath.isabs(source)
+                or ntpath.isabs(source)
+                or posixpath.isabs(source.replace("\\", "/"))
+                or source.replace("\\", "/").lower().startswith("file://")
+                for source in sources
+            ]
         if any(local):
             effects = {ToolEffect.READ_WORKSPACE}
             if not all(local):
@@ -1284,6 +1296,10 @@ def tool_needs_admin(tool_name: Any, content: Any = None) -> bool:
     )
 
 
+# Compatibility alias for security tests referencing the pre-Harness-V2 helper name.
+delegated_tool_is_blocked = tool_needs_admin
+
+
 _SERVER_OWNED_CONTROL_PLANE_SOURCES = frozenset(
     {
         "skills",
@@ -1583,6 +1599,8 @@ class ToolRunSecurityContext:
     # Driven by a bearer API token, not a person at a browser. Privileged
     # tools are refused outright and no approval can lift that.
     delegated_credential: bool = False
+    # Unattended, scheduled, or background invocation (never turns off the guard).
+    unattended: bool = False
     explicit_untrusted_seen: bool = False
     prompt_external_untrusted_seen: bool = False
     # Untrusted content other than the note a chat was started from and the
@@ -1728,6 +1746,18 @@ class ToolRunSecurityContext:
         lift = gate_lift(grant, tool_name, content, external_origin=self.external_origin_seen)
         return lift if lift.allowed else None
 
+    def _can_disable_external_context_gate(self) -> bool:
+        """True only inside a signed-in trusted owner's live interactive chat."""
+        if self.delegated_credential or self.unattended or self.unattended_tools:
+            return False
+        from src.agent_runtime.authority import active_request_authority
+        from src.tool_security import owner_is_admin_or_single_user
+
+        authority = active_request_authority()
+        if authority is None or authority.inherited or not authority.live_owner_chat:
+            return False
+        return owner_is_admin_or_single_user(authority.owner)
+
     def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
                      allow_session_bypass: bool = True) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
@@ -1759,7 +1789,14 @@ class ToolRunSecurityContext:
             if (current_note_edit_scope() is not None
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
-        if not TOOL_APPROVAL_GATE_ENABLED:
+        gate_enabled = TOOL_APPROVAL_GATE_ENABLED
+        if gate_enabled and self._can_disable_external_context_gate():
+            try:
+                from src.settings import get_setting
+                gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
+            except Exception:
+                gate_enabled = True
+        if not gate_enabled:
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (
                 isinstance(tool_name, str) and tool_name in self.unattended_tools)):
@@ -1807,14 +1844,18 @@ class ToolRunSecurityContext:
         )
         if control_plane_only and capabilities.known and not (capabilities.effects - read_only_effects):
             return ToolGateDecision(True)
+        _guard_help = " (Prompt-injection guard is on: [Open Agent settings](#settings-tools--agent-limits))"
         if not capabilities.known:
             return ToolGateDecision(
                 False,
-                "external untrusted context blocks unknown/high-impact tool",
+                "external untrusted context blocks unknown/high-impact tool" + _guard_help,
             )
         if (self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS) or (
                 self._private_data_beside_outside_text and _is_open_world_mcp_read_tool(tool_name)):
-            return ToolGateDecision(False, "opening an address after reading private data needs approval")
+            return ToolGateDecision(
+                False,
+                "opening an address after reading private data needs approval" + _guard_help,
+            )
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
         if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
             return ToolGateDecision(True)
@@ -1822,7 +1863,7 @@ class ToolRunSecurityContext:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))
             return ToolGateDecision(
                 False,
-                f"external untrusted context blocks {effects}",
+                f"external untrusted context blocks {effects}" + _guard_help,
             )
         return ToolGateDecision(True)
 

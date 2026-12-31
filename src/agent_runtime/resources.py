@@ -623,6 +623,7 @@ class ExternalResource:
     external: bool = True
     contained: bool = False
     owner: str = ""
+    configuration_id: str = ""
 
     def __post_init__(self):
         for name in ("namespace", "endpoint_id", "server_id", "tool_id", "incarnation"):
@@ -630,9 +631,13 @@ class ExternalResource:
         if self.external is not True or self.contained is not False:
             raise ValueError("External resource cannot attest local containment")
         _text(self.owner, "external owner", optional=True)
+        _text(self.configuration_id, "backend configuration", optional=True)
 
     def to_dict(self):
-        return {"kind": "external", **asdict(self)}
+        value = {"kind": "external", **asdict(self)}
+        if not self.configuration_id:
+            del value["configuration_id"]
+        return value
 
 
 @dataclass(frozen=True)

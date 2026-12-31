@@ -24,6 +24,7 @@ where level 0 is the current reply, increasing levels = deeper in the chain.
 
 from __future__ import annotations
 
+import copy
 import html as _html
 import re
 from typing import Any
@@ -31,7 +32,7 @@ from typing import Any
 # Bump whenever the parser's output shape or splitting rules change. The
 # cache layer wraps turns as {"v": THREAD_PARSER_VERSION, "turns": [...]}
 # and treats anything with a different version as stale.
-THREAD_PARSER_VERSION = 6
+THREAD_PARSER_VERSION = 10
 
 # ── Locale tables (same as static/js/emailLibrary.js _TALON_*) ──
 
@@ -113,7 +114,7 @@ _QUOTE_META_DATE = re.compile(
 # don't collapse to just the day. We let the comma + lazy author match
 # back off to the LAST comma before "wrote:".
 _GMAIL_ATTRIB = re.compile(
-    rf"On\s+(.+),\s+([^,]+?)\s+{_WROTE}\s*:",
+    rf"On\s+(.+?),\s+([^,]+?)\s+{_WROTE}\s*:",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -419,7 +420,7 @@ def _is_quote_container(tag) -> bool:
     cls = " ".join(tag.get("class") or []).lower() if hasattr(tag, "get") else ""
     if "gmail_quote" in cls or "yahoo_quoted" in cls or "moz-cite-prefix" in cls:
         return True
-    if "outlookmessageheader" in cls or "wordsection1" in cls:
+    if "outlookmessageheader" in cls:
         return True
     if (tag.get("id") if hasattr(tag, "get") else "") == "divRplyFwdMsg":
         return True
@@ -427,6 +428,239 @@ def _is_quote_container(tag) -> bool:
     if name == "div" and typ.lower() == "cite":
         return True
     return False
+
+
+_BLOCK_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "body", "center", "dd", "div",
+    "dl", "dt", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+    "hr", "html", "li", "main", "ol", "p", "pre", "section", "table", "tbody",
+    "td", "tfoot", "th", "thead", "tr", "ul",
+})
+_MEDIA_TAGS = ("img", "table", "svg", "video", "audio", "iframe")
+_HIDDEN_TAGS = ("head", "style", "script", "title")
+_MAX_ATTRIBUTION_CHARS = 500
+_ON_WROTE_RE = re.compile(rf"On\s.+\s{_WROTE}\s*:", re.IGNORECASE)
+_ANY_WROTE_RE = re.compile(rf"\b{_WROTE}\b", re.IGNORECASE)
+
+
+def _is_attribution_line(line: str, in_gmail_wrapper: bool) -> bool:
+    """True for "On <date>, <sender> wrote:" and its CJK equivalents.
+
+    A date is required, because a reply can end in a sentence such as "I
+    approved what Alice wrote:". Inside div.gmail_extra the line next to the
+    quote is written by the mail client, so any locale is accepted there.
+    """
+    if not line.endswith((":", "：")):
+        return False
+    if in_gmail_wrapper and _ANY_WROTE_RE.search(line):
+        return True
+    if not in_gmail_wrapper and not re.search(r"\d", line):
+        return False
+    return bool(_ON_WROTE_RE.fullmatch(line) or _CJK_ATTRIB_LINE_RE.match(line))
+
+
+def _line_before(quote, container=None) -> tuple[str, list[tuple[Any, str]]]:
+    """Return the line of text directly before `quote`, and where it is.
+
+    Walks back from the quote and stops at the first line that has text, so
+    the rest of the reply is never examined. The second value pairs each text
+    node of the line with the part of that node that comes before the line.
+    With `container`, only text inside that tag counts.
+    """
+    from bs4.element import NavigableString, Tag
+
+    def block_of(node):
+        return next((p for p in node.parents if p.name in _BLOCK_TAGS), None)
+
+    def keeps_newlines(node) -> bool:
+        return any(
+            p.name == "pre" or re.search(r"white-space\s*:\s*pre", p.get("style") or "", re.IGNORECASE)
+            for p in node.parents
+        )
+
+    found: list[tuple[Any, str, str]] = []  # (string, text to keep, text to remove)
+    length = 0
+    block = None
+    node = quote.previous_element
+    while node is not None and node is not container:
+        if isinstance(node, Tag):
+            if found and (node.name == "br" or node.name in _BLOCK_TAGS or node.name in _MEDIA_TAGS):
+                break
+            if node.name in _MEDIA_TAGS and not any(p is node for p in quote.parents):
+                return "", []
+        elif type(node) is NavigableString:
+            text = str(node)
+            if found and block_of(node) is not block:
+                break
+            if found or text.strip():
+                keep = ""
+                if keeps_newlines(node):
+                    body = text if found else text.rstrip()
+                    cut = body.rfind("\n") + 1
+                    keep, text = text[:cut], text[cut:]
+                if not found:
+                    block = block_of(node)
+                found.append((node, keep, text))
+                length += len(text)
+                if length > _MAX_ATTRIBUTION_CHARS:
+                    return "", []
+                if keep:
+                    break
+        node = node.previous_element
+
+    line = re.sub(r"\s+", " ", "".join(text for _, _, text in reversed(found))).strip()
+    return line, [(string, keep) for string, keep, _ in found]
+
+
+def _has_own_attribution(quote) -> bool:
+    """True when a wrapper such as div.gmail_quote holds its own attribution.
+
+    A <blockquote> is the quoted message itself. An attribution in there
+    belongs to an older message.
+    """
+    if quote.name == "blockquote":
+        return False
+    nested = quote.find(_is_quote_container)
+    if nested is None:
+        return False
+    line, _ = _line_before(nested, container=quote)
+    return _is_attribution_line(line, in_gmail_wrapper=True)
+
+
+def _take_attribution_before(quote) -> str | None:
+    """Remove the attribution line directly before `quote` and return it.
+
+    Returns None, leaving the tree untouched, when that line is not an
+    attribution or the quote already has one.
+    """
+    if _has_own_attribution(quote):
+        return None
+    line, strings = _line_before(quote)
+    if not strings:
+        return None
+    in_gmail_wrapper = any("gmail_extra" in (p.get("class") or []) for p in quote.parents)
+    if not _is_attribution_line(line, in_gmail_wrapper):
+        return None
+
+    around_quote = {id(p) for p in quote.parents}
+    for string, keep in strings:
+        if keep:
+            string.replace_with(keep)
+            continue
+        parent = string.parent
+        string.extract()
+        while id(parent) not in around_quote and not parent.contents:
+            parent, empty = parent.parent, parent
+            empty.extract()
+    return line
+
+
+def _has_content(nodes) -> bool:
+    """True when the nodes hold text or media, not counting quoted messages."""
+    from bs4.element import NavigableString, Tag
+
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Tag):
+            if node.name in _HIDDEN_TAGS or _is_quote_container(node):
+                continue
+            if node.name in _MEDIA_TAGS:
+                return True
+            pending.extend(node.contents)
+        elif type(node) is NavigableString and node.strip():
+            return True
+    return False
+
+
+def _has_content_around(node) -> bool:
+    """True when there is content outside `node`, at any level above it."""
+    while node.parent is not None:
+        if _has_content(sib for sib in node.parent.children if sib is not node):
+            return True
+        node = node.parent
+    return False
+
+
+def _reply_outside_quotes(soup) -> str:
+    """Return the message without its quote containers, or "" if nothing is left."""
+    outside = copy.copy(soup)
+    for node in outside.find_all(_HIDDEN_TAGS):
+        node.decompose()
+    for node in outside.find_all(_is_quote_container):
+        if not node.decomposed:
+            node.decompose()
+    root = outside.body or outside
+    return root.decode_contents().strip() if _has_content(root.contents) else ""
+
+
+def _inline_outlook_header_text(node) -> str:
+    """Return the normalized text of an inline Outlook reply header block."""
+    try:
+        text = node.get_text(" ", strip=True)
+    except Exception:
+        return ""
+    text = re.sub(r"\s+", " ", text).strip()
+    if not re.match(rf"^{_FROM}\s*:", text, re.IGNORECASE):
+        return ""
+    if not re.search(rf"\b{_SENT}\s*:", text, re.IGNORECASE):
+        return ""
+    return text
+
+
+def _split_inline_outlook_headers(soup) -> list[dict[str, Any]] | None:
+    """Split an Outlook-style reply chain that uses plain inline From/Sent
+    blocks instead of quote containers."""
+    try:
+        candidates = [
+            n for n in soup.find_all(["div", "p", "table"])
+            if _inline_outlook_header_text(n)
+        ]
+    except Exception:
+        return None
+    if not candidates:
+        return None
+    candidate_set = set(candidates)
+    headers = [n for n in candidates if not any(p in candidate_set for p in n.parents)]
+    if not headers:
+        return None
+    grouped: dict[int, tuple[Any, list[Any]]] = {}
+    for h in headers:
+        parent = h.parent
+        if parent is None:
+            continue
+        grouped.setdefault(id(parent), (parent, []))[1].append(h)
+    if not grouped:
+        return None
+    parent, parent_headers = max(grouped.values(), key=lambda item: len(item[1]))
+    if len(parent_headers) < 1:
+        return None
+    header_ids = {id(h) for h in parent_headers}
+    turns: list[dict[str, Any]] = []
+    parts: list[str] = []
+    level = 0
+    meta: str | None = None
+
+    def flush() -> None:
+        nonlocal parts, meta
+        html = "".join(str(n) for n in parts).strip()
+        if html:
+            turns.append({"level": level, "body_html": html, "meta": meta})
+        parts = []
+        meta = None
+
+    for child in list(parent.children):
+        if id(child) in header_ids:
+            flush()
+            level += 1
+            header_text = _inline_outlook_header_text(child)
+            meta = _extract_quote_meta(header_text) or header_text
+            continue
+        parts.append(child)
+    flush()
+    if len(turns) < 2:
+        return None
+    return turns
 
 
 def _parse_html(html: str) -> list[dict[str, Any]] | None:
@@ -450,7 +684,7 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
     # whose nearest ancestor that's also a quote container is None).
     all_quotes = [t for t in soup.find_all(True) if _is_quote_container(t)]
     if not all_quotes:
-        return None
+        return _split_inline_outlook_headers(soup)
 
     def has_quote_ancestor(t) -> bool:
         p = t.parent
@@ -465,6 +699,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
         return None
 
     turns: list[dict[str, Any]] = []
+
+    attribution = _take_attribution_before(tops[0])
 
     # Collect the new-reply content from OUTSIDE the quote containers.
     # Most replies are top-posted (head), but Japanese / formal emails are
@@ -493,31 +729,21 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
         if after_last:
             tail_nodes.append(sib)
 
-    def _strip_trailing_attribution(html_chunk: str) -> str:
-        text = re.sub(r"<[^>]+>", " ", html_chunk)
-        if not (_WROTE_LINE_RE.search(text) or _ORIG_RE.search(text) or _CJK_ATTRIB_LINE_RE.search(text)):
-            return html_chunk
-        html_chunk = re.sub(
-            rf"(?:<br\s*/?>|</p>|</div>|\n)?\s*On\s.+?\s{_WROTE}\s*:\s*(?:</[^>]+>)*\s*$",
-            "",
-            html_chunk,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        html_chunk = re.sub(
-            r"(?:<br\s*/?>|</p>|</div>|\n)?\s*"
-            r"(?:\d{4}[年/.-]\d{1,2}[月/.-]\d{1,2}日?(?:\s*[\(\(][^\)\)]+?[\)\)])?"
-            r"\s+\d{1,2}:\d{2}(?:\s*[ＡＰAP][ＭM])?(?:に|、|,)?"
-            r"\s*(?:.+?\s+)?[<＜]?[\w.+\-]+@[\w.\-]+\.[A-Za-z]{2,}[>＞]?"
-            r"\s*(?:のメッセージ|さんは(?:書|お?書き)きました|wrote)?\s*[:：]"
-            r"\s*(?:</[^>]+>)*\s*$",
-            "",
-            html_chunk,
-            flags=re.DOTALL,
-        )
-        return html_chunk
-
-    head_html = _strip_trailing_attribution("".join(str(n) for n in head_nodes))
+    head_html = "".join(str(n) for n in head_nodes)
+    if attribution and not _has_content(head_nodes):
+        head_html = ""  # only the breaks that followed the attribution
     tail_html = "".join(str(n) for n in tail_nodes)
+
+    # The nodes above only cover the quote's immediate parent. When the quote
+    # is wrapped (div.gmail_extra), the new reply sits outside that wrapper.
+    # A signature can still sit beside the quote, so look there in any case.
+    if (
+        not (_has_content(head_nodes) or _has_content(tail_nodes))
+        or _has_content_around(tops[0].parent)
+    ):
+        outside_html = _reply_outside_quotes(soup)
+        if outside_html or attribution:
+            head_html, tail_html = outside_html, ""
 
     # Stitch head + tail. Tail (bottom-posted reply) goes first because
     # that's the most-recent / most-relevant content; head (which may just
@@ -532,8 +758,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
             "meta": None,
         })
 
-    def _walk(node, level: int):
-        meta_from_node = _extract_quote_meta(str(node))
+    def _walk(node, level: int, forced_meta: str | None = None):
+        meta_from_node = forced_meta or _extract_quote_meta(str(node))
         # Recurse into nested quote containers inside this one, then strip
         # them so the body of THIS turn doesn't include them.
         nested = [t for t in node.find_all(True, recursive=True) if _is_quote_container(t)]
@@ -576,8 +802,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
             _walk(n, level + 1)
 
     def _walk_with_meta(node, level: int, forced_meta: str):
-        """Variant that uses a passed-in meta when the node's own meta is empty."""
-        meta_from_node = _extract_quote_meta(str(node)) or forced_meta
+        """Variant that uses a passed-in immediate attribution."""
+        meta_from_node = forced_meta or _extract_quote_meta(str(node))
         nested = [t for t in node.find_all(True, recursive=True) if _is_quote_container(t)]
         def has_quote_between(child, ancestor) -> bool:
             p = child.parent
@@ -595,9 +821,20 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
             _walk(n, level + 1)
 
     for bq in tops:
+        first = len(turns)
         _walk(bq, 1)
+        # The line was removed from the reply, so keep who and when here.
+        if attribution and bq is tops[0]:
+            turns[first]["meta"] = _extract_quote_meta(attribution) or attribution
 
     if not turns:
+        return None
+    # Gmail compose wrappers can contain ordinary content in nested
+    # gmail_quote/gmail_attr divs. If no turn has a real attribution and
+    # there is no actual <blockquote>, these are layout wrappers, not quotes.
+    if not any((t.get("meta") or "").strip() for t in turns) and not any(
+        q.name == "blockquote" for q in all_quotes
+    ):
         return None
     return turns
 

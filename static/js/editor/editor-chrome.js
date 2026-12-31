@@ -6,7 +6,7 @@
  * Reads the shared `state` store directly. Every window listener takes the
  * session signal; the observers are released through `_onEditorSessionEnd`.
  */
-import { buildOptionsBar as _buildOptionsBar } from './build/options-bar.js?v=20261009autoselect';
+import { buildOptionsBar as _buildOptionsBar } from './build/options-bar.js?v=20261231release104';
 import { buildTopbar as _buildTopbar } from './build/topbar.js';
 import { state } from './state.js';
 

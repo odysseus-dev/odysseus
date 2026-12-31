@@ -28,6 +28,17 @@ PDF_EXTRACT_MAX_BYTES = 80_000_000
 _ACTIVE_BROWSER_SESSIONS: set[str] = set()
 
 
+# Windows has no SIGKILL; there every kill is a TerminateProcess.
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _user_runtime_dir() -> Path:
+    configured = os.getenv("XDG_RUNTIME_DIR")
+    if configured:
+        return Path(configured)
+    return Path(f"/run/user/{os.getuid()}") if hasattr(os, "getuid") else Path(tempfile.gettempdir())
+
+
 def _service_home() -> Path:
     """Return the account home even when a task overrides ``HOME``."""
 
@@ -388,6 +399,21 @@ class WebSearchTool:
         return {"output": output, "exit_code": 0, "web_sources": sources,
                 "evidence_status": "available" if sources else "empty"}
 
+_ACCESS_CHALLENGE = re.compile(
+    r"\A\s*(?:just a moment|client challenge|security verification|verify you are human|403 forbidden)\b"
+    r"|challenge-error-text|captcha-delivery\.com|\bvar dd\s*=\s*\{"
+    r"|enable javascript and cookies to continue|performing security verification"
+    r"|access is temporarily restricted|verify (?:that )?you are (?:a )?human",
+    re.IGNORECASE,
+)
+
+
+def _is_access_challenge(text: str) -> bool:
+    """Whether a rendered page is only a bot check or refusal, not content."""
+
+    return len(text) < 6000 and bool(_ACCESS_CHALLENGE.search(text))
+
+
 class WebFetchTool:
     _MAX_BATCH_URLS = 12
     _MAX_BATCH_CONCURRENCY = 4
@@ -647,6 +673,17 @@ class WebFetchTool:
         if local_path.lower().startswith("file:///workspace/"):
             local_path = local_path[7:]
         if local_path.startswith("/workspace/"):
+            from src.tool_execution import _owner_is_admin
+            from src.tool_security import is_public_blocked_tool
+            owner = ctx.get("owner") if isinstance(ctx, dict) else None
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": (
+                        "web_fetch: local workspace reads require admin access "
+                        "(read_file is restricted for non-admin users)"
+                    ),
+                    "exit_code": 1,
+                }
             suffix = Path(local_path.split("?", 1)[0].split("#", 1)[0]).suffix.lower()
             if suffix in {".html", ".htm"}:
                 return {
@@ -681,7 +718,8 @@ class WebFetchTool:
             return {"error": f"web_fetch: unsupported URL scheme (only http/https): {url[:80]}", "exit_code": 1}
         if not low.startswith(("http://", "https://")):
             url = "https://" + url
-        if re.search(r"(?:\.pdf(?:[?#]|$)|arxiv\.org/pdf/)", url, re.IGNORECASE) and not query:
+        is_pdf = bool(re.search(r"(?:\.pdf(?:[?#]|$)|arxiv\.org/pdf/)", url, re.IGNORECASE))
+        if is_pdf and not query:
             runtime_context = ctx.get("client_runtime_context") if isinstance(ctx, dict) else None
             request_text = (
                 str(runtime_context.get("request_text") or "")
@@ -697,6 +735,9 @@ class WebFetchTool:
                     ),
                     "exit_code": 1,
                 }
+        # Always use the checked HTTP reader (fetch_webpage_content) rather than
+        # the unproxied pre-Wave-3 browser so outbound URL safety checks and
+        # admin-only browser isolation are never bypassed.
         loop = asyncio.get_running_loop()
         try:
             def _fetch():
@@ -1781,8 +1822,15 @@ class PdfExtractTool:
         local_path = self._local_pdf_path(url)
         source = url
         if local_path is not None:
-            from src.tool_execution import _display_tool_path
+            owner = (ctx or {}).get("owner") or (ctx or {}).get("user")
+            from src.tool_security import is_public_blocked_tool
+            from src.tool_execution import _display_tool_path, _owner_is_admin
 
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": "pdf_extract: local workspace reads require admin access (read_file is restricted for non-admin users)",
+                    "exit_code": 1,
+                }
             source = str(local_path)
             url = _display_tool_path(source)
 
@@ -1912,7 +1960,14 @@ class YouTubeTool:
         if target.startswith(("http://", "https://")):
             parsed = urllib.parse.urlparse(target)
             host = (parsed.hostname or "").lower()
-            if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+            if (
+                "\\" in target
+                or parsed.username
+                or parsed.password
+                or parsed.port is not None
+            ):
+                candidate = ""
+            elif host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
                 parts = parsed.path.strip("/").split("/")
                 candidate = (
                     urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
@@ -1981,7 +2036,7 @@ class YouTubeTool:
                     "exit_code": 1, "failure_kind": "invalid_target"}
         video_id = candidate
         canonical_url = self._canonical_video_url(video_id)
-        url = url_or_id if url_or_id.startswith(("http://", "https://")) else canonical_url
+        url = canonical_url
 
         if action == "comments":
             api_result = await self._comments_from_data_api(video_id, max_results)
@@ -2147,38 +2202,192 @@ class YouTubeTool:
             )
         return output
 
+    @staticmethod
+    def _fmt_count(value) -> str:
+        try:
+            return f"{int(value):,}"
+        except (TypeError, ValueError):
+            return str(value or "")
+
+    @staticmethod
+    def _fmt_duration(value) -> str:
+        if isinstance(value, str) and ":" in value:
+            return value
+        try:
+            total = max(0, int(float(value)))
+        except (TypeError, ValueError):
+            return str(value or "")
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+    @staticmethod
+    def _fmt_timestamp(value) -> str:
+        try:
+            total = max(0, int(float(value)))
+        except (TypeError, ValueError):
+            return str(value or "") or "??:??"
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+    @staticmethod
+    def _fmt_upload_date(value) -> str:
+        text = str(value or "").strip()
+        if re.fullmatch(r"\d{8}", text):
+            return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+        return text
+
+    def _format_metadata(self, data: dict, url: str) -> str:
+        channel = str(data.get("channel") or data.get("uploader") or "").strip()
+        handle = str(data.get("uploader_id") or "").strip()
+        if handle and not handle.startswith("@"):
+            handle = ""
+        lines = [f"Title: {data.get('title') or ''}"]
+        if channel:
+            lines.append(f"Channel: {channel}{f' ({handle})' if handle else ''}")
+        channel_url = str(data.get("channel_url") or data.get("uploader_url") or "").strip()
+        if channel_url:
+            lines.append(f"Channel URL: {channel_url}")
+        if data.get("channel_follower_count") is not None:
+            lines.append(f"Subscribers: {self._fmt_count(data.get('channel_follower_count'))}")
+        lines.append(f"URL: {data.get('webpage_url') or url}")
+        duration = self._fmt_duration(data.get("duration_string") or data.get("duration"))
+        if duration:
+            lines.append(f"Duration: {duration}")
+        published = self._fmt_upload_date(data.get("upload_date"))
+        if published:
+            lines.append(f"Published: {published}")
+        for label, key in (("Views", "view_count"), ("Likes", "like_count"), ("Comments", "comment_count")):
+            if data.get(key) is not None:
+                lines.append(f"{label}: {self._fmt_count(data.get(key))}")
+        categories = [str(c) for c in (data.get("categories") or []) if str(c).strip()]
+        if categories:
+            lines.append(f"Category: {', '.join(categories)}")
+        tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()]
+        if tags:
+            tag_text = ", ".join(tags[:25])
+            if len(tags) > 25:
+                tag_text += f" (+{len(tags) - 25} more)"
+            lines.append(f"Tags: {tag_text}")
+        if data.get("availability"):
+            lines.append(f"Availability: {data.get('availability')}")
+        if data.get("live_status") and data.get("live_status") != "not_live":
+            lines.append(f"Live status: {data.get('live_status')}")
+        if data.get("age_limit"):
+            lines.append(f"Age restricted: yes ({data.get('age_limit')}+)")
+        for label, key in (("Subtitles", "subtitles"), ("Auto captions", "automatic_captions")):
+            languages = data.get(key)
+            if not isinstance(languages, dict) or not languages:
+                continue
+            names = sorted(str(name) for name in languages.keys())
+            if label == "Auto captions" and len(names) > 12:
+                has_english = any(name.lower().startswith("en") for name in names)
+                if has_english:
+                    lines.append(f"{label}: English + {len(names) - 1} more")
+                else:
+                    lines.append(f"{label}: {len(names)} languages")
+                continue
+            shown = ", ".join(names[:8])
+            if len(names) > 8:
+                shown += f" (+{len(names) - 8} more)"
+            lines.append(f"{label}: {shown}")
+        chapters = [c for c in (data.get("chapters") or []) if isinstance(c, dict)]
+        if chapters:
+            lines.append("Chapters:")
+            for chapter in chapters:
+                timestamp = self._fmt_timestamp(chapter.get("start_time"))
+                title = str(chapter.get("title") or "").strip()
+                lines.append(f"  {timestamp} {title}".rstrip())
+        description = str(data.get("description") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if description:
+            cap = 6000
+            if len(description) > cap:
+                description = description[:cap].rstrip() + "\n\n[description truncated]"
+            lines.extend(["", "Description:", description])
+        output = "\n".join(lines)
+        return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
+
     async def _metadata(self, url: str) -> dict:
         result = await self._ytdlp_json(url, timeout=30)
         if not result.get("success"):
             return {"error": f"youtube_tool metadata: {result.get('error')}", "exit_code": 1, "untrusted_content": True}
-        data = result["data"]
-        lines = [
-            f"Title: {data.get('title') or ''}",
-            f"Channel: {data.get('channel') or data.get('uploader') or ''}",
-            f"URL: {data.get('webpage_url') or url}",
-            f"Duration: {data.get('duration_string') or data.get('duration') or ''}",
-            f"View count: {data.get('view_count') or ''}",
-            f"Like count: {data.get('like_count') or ''}",
-            f"Upload date: {data.get('upload_date') or ''}",
-        ]
-        return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
+        return {"output": self._format_metadata(result["data"], url), "exit_code": 0, "untrusted_content": True}
+
+    _ALLOWED_YOUTUBE_HOSTS = frozenset({
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+    })
+    _CHANNEL_PATH_RE = re.compile(r"^/(?:@[^/?#]+|(?:channel|c|user)/[^/?#]+)(?:/videos)?$")
+    _BARE_CHANNEL_RE = re.compile(
+        r"^(?:@[A-Za-z0-9._-]+(?:/videos)?|(?:channel|c|user)/[A-Za-z0-9._-]+(?:/videos)?)$"
+    )
+
+    @classmethod
+    def _canonical_youtube_channel_videos_url(cls, raw_url: str) -> str | None:
+        value = str(raw_url or "").strip()
+        if not value or "\\" in value or any(ord(ch) < 32 or ch.isspace() for ch in value):
+            return None
+        parsed = urllib.parse.urlparse(value)
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme.lower() != "https"
+            or host not in cls._ALLOWED_YOUTUBE_HOSTS
+            or parsed.username
+            or parsed.password
+            or parsed.port is not None
+        ):
+            return None
+        path = parsed.path.rstrip("/")
+        if ".." in path.split("/") or not cls._CHANNEL_PATH_RE.match(path):
+            return None
+        if not path.endswith("/videos"):
+            path = f"{path}/videos"
+        return f"https://{host}{path}"
 
     async def _latest_channel_video(self, channel: str, *, max_results: int = 5) -> dict:
+        channel = str(channel or "").strip()
         original_channel = channel
-        if channel.startswith("@"):
-            channel = f"https://www.youtube.com/{channel}/videos"
-        elif channel.startswith(("http://", "https://")):
-            if (urllib.parse.urlparse(channel).hostname or "").lower() not in {
-                "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
-            }:
-                return {"error": "youtube_tool latest_channel_video: channel_url has to be on youtube.com", "exit_code": 1}
-            if "/videos" not in urllib.parse.urlparse(channel).path:
-                channel = channel.rstrip("/") + "/videos"
+        invalid_error = {
+            "error": "youtube_tool latest_channel_video: channel_url has to be on youtube.com",
+            "exit_code": 1,
+            "failure_kind": "invalid_target",
+        }
+        if not channel:
+            return invalid_error
+        is_url_like = (
+            "://" in channel
+            or channel.startswith("//")
+            or bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", channel))
+        )
+        direct_url: str | None = None
+        if is_url_like:
+            direct_url = self._canonical_youtube_channel_videos_url(channel)
+            if direct_url is None:
+                return invalid_error
         else:
-            channel = f"https://www.youtube.com/{channel.strip('/')}/videos"
-        result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+            if channel.startswith("-") or "\\" in channel or ".." in channel.split("/"):
+                return invalid_error
+            cleaned = channel.strip("/")
+            if self._BARE_CHANNEL_RE.match(cleaned):
+                direct_url = f"https://www.youtube.com/{cleaned}"
+                if not direct_url.endswith("/videos"):
+                    direct_url = f"{direct_url}/videos"
+                direct_url = self._canonical_youtube_channel_videos_url(direct_url)
+                if direct_url is None:
+                    return invalid_error
+
+        if direct_url is not None:
+            channel = direct_url
+            result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+        else:
+            result = {"success": False, "error": "channel lookup required"}
+
         if not result.get("success"):
             resolved_channel = await self._resolve_channel_from_search(original_channel)
+            resolved_channel = self._canonical_youtube_channel_videos_url(resolved_channel) if resolved_channel else None
             if resolved_channel:
                 retry = await self._ytdlp_json(
                     resolved_channel,
@@ -2208,7 +2417,10 @@ class YouTubeTool:
             return {"error": "youtube_tool latest_channel_video: no videos found", "exit_code": 1, "untrusted_content": True}
         entries = entries[:max_results]
         heading = "Latest channel video" if len(entries) == 1 else f"Latest {len(entries)} channel videos"
+        channel_name = str(data.get("channel") or data.get("uploader") or "").strip()
         lines = [f"{heading} for {channel}", ""]
+        if channel_name:
+            lines.insert(1, f"Channel: {channel_name}")
         for idx, entry in enumerate(entries, 1):
             video_id = entry.get("id") or ""
             video_url = entry.get("url") or entry.get("webpage_url") or ""
@@ -2217,9 +2429,16 @@ class YouTubeTool:
             lines.extend([
                 f"{idx}. {entry.get('title') or ''}",
                 f"   URL: {video_url}",
-                f"   Duration: {entry.get('duration_string') or entry.get('duration') or ''}",
                 f"   Video ID: {video_id}",
             ])
+            duration = self._fmt_duration(entry.get("duration_string") or entry.get("duration"))
+            if duration:
+                lines.append(f"   Duration: {duration}")
+            if entry.get("view_count") is not None:
+                lines.append(f"   Views: {self._fmt_count(entry.get('view_count'))}")
+            published = self._fmt_upload_date(entry.get("upload_date"))
+            if published:
+                lines.append(f"   Published: {published}")
         return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
 
     async def _resolve_channel_from_search(self, channel: str) -> str:
@@ -2272,10 +2491,7 @@ class YouTubeTool:
                 resolved = f"https://www.youtube.com/{uploader_id}"
         if not resolved:
             return ""
-        parsed = urllib.parse.urlparse(resolved)
-        if parsed.netloc and "/videos" not in parsed.path:
-            resolved = resolved.rstrip("/") + "/videos"
-        return resolved
+        return self._canonical_youtube_channel_videos_url(resolved) or ""
 
     @staticmethod
     def _channel_search_query(channel: str) -> str:
@@ -2438,7 +2654,7 @@ class PrivateBrowserTool:
             verdict = process_lifecycle.group_ownership_verdict(
                 identity.pid, identity.pid, identity.start_token)
             if verdict == process_lifecycle.OWNED:
-                process_lifecycle.signal_group(identity.pid, identity.pid, signal.SIGKILL)
+                process_lifecycle.signal_group(identity.pid, identity.pid, _SIGKILL)
         with contextlib.suppress(Exception):
             proc.kill()
 
@@ -2482,7 +2698,7 @@ class PrivateBrowserTool:
         if owned:
             process_lifecycle.terminate_identities(
                 sorted(owned, key=lambda identity: identity.pid, reverse=True),
-                steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                steps=((_SIGKILL, 1.0),), poll_s=0.02,
             )
 
     @staticmethod
@@ -2506,7 +2722,7 @@ class PrivateBrowserTool:
                 root, key, pid_alive=lambda pid: _process_is_alive(pid)
             ).as_dict()
             pid_files.append(root / f"{key}.pid")
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         pid_files = [
             path
             for path in _browser_pid_file_candidates(runtime_dir, namespace, session_id)
@@ -2533,7 +2749,7 @@ class PrivateBrowserTool:
                 continue
             if "agent-browser" in command_line:
                 sweep = process_lifecycle.terminate_identities(
-                    [seen.identity], steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                    [seen.identity], steps=((_SIGKILL, 1.0),), poll_s=0.02,
                 )
                 if not sweep.survivors and not sweep.unverified:
                     with contextlib.suppress(FileNotFoundError, PermissionError, OSError):
@@ -2558,7 +2774,7 @@ class PrivateBrowserTool:
             root, key, pid_alive=lambda pid: _process_is_alive(pid)
         ):
             return True
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         for pid_file in _browser_pid_file_candidates(runtime_dir, namespace, session_id):
             if pid_file == root / f"{key}.pid":
                 continue

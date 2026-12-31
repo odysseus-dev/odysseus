@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Depends
 
 from src.auth_helpers import require_user
-from src.constants import COOKBOOK_STATE_FILE
+from src.constants import COOKBOOK_STATE_FILE, DATA_DIR
 from core.optional_json import read_optional_json
 from pydantic import BaseModel
 
@@ -39,9 +40,13 @@ from core.platform_compat import (
 )
 from routes.shell_routes import TMUX_LOG_DIR
 from src.host_docker_access import (
+    container_id,
+    docker_host_command,
+    docker_host_windows_command,
     HOST_DOCKER_ACCESS_HINT,
     HOST_DOCKER_SOCKET_PATH,
     host_docker_access_enabled,
+    on_docker_desktop_for_windows,
     local_docker_available,
     running_in_container,
 )
@@ -54,32 +59,56 @@ from routes.cookbook.gpu_probe import (
 )
 from routes.cookbook.task_status import task_log, task_statuses
 
+from routes.cookbook.running_models import find_running_models
+
 logger = logging.getLogger(__name__)
 
 from routes.cookbook_helpers import (
     _SESSION_ID_RE, _validate_repo_id, _validate_serve_model_id, _validate_include, _validate_token,
     _validate_local_dir, _validate_gpus, _shell_path,
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, OLLAMA_MISSING_HINT,
-    _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
+    _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
+    _append_llama_cpp_python_check_lines, _llama_cpp_python_check_ps_lines, runs_llama_cpp_python,
+    windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT, FORGET_ON_FAILED_ACTIVATION,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, append_llama_cpp_clone_line, append_llama_gpu_layer_lines, _cached_model_scan_script,
     load_stored_hf_token,
-    _append_vllm_linux_preflight_lines, _ollama_bind_from_cmd, _pip_install_fallback_chain,
-    _pip_install_no_cache, _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
-    _diagnose_serve_output, run_ssh_command_async, run_scp_async, run_local_tmux_launch_async,
+    _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
+    run_ssh_command_async, run_scp_async, run_local_tmux_launch_async,
     _ollama_bind_from_cmd, _pip_install_fallback_chain, _pip_install_no_cache,
     _append_pip_install_runner_lines, _pip_install_command_without_break_system_packages,
     _normalize_llama_cpp_python_cache_types,
     _append_llama_server_shim_definition_lines,
     _append_llama_server_shim_reconciliation_lines,
-    _append_llama_server_finalization_lines,
+    _append_llama_server_finalization_lines, _append_llama_server_mtp_check_lines,
     ModelDownloadRequest, ServeRequest,
 )
 
+# Exits 0 when Hugging Face itself says no (private, gated or missing repo), which
+# no retry can fix. A network problem exits 1, so the download is tried again.
+_HF_REFUSED_PROBE = (
+    "import os,sys,urllib.request as u,urllib.error as e\n"
+    "h=os.environ.get('HF_HOME') or os.path.expanduser('~/.cache/huggingface')\n"
+    "t=os.environ.get('HF_TOKEN') or ''\n"
+    "try: t=t or open(os.path.join(h,'token')).read().strip()\n"
+    "except OSError: pass\n"
+    "q=u.Request('https://huggingface.co/api/models/'+sys.argv[1],headers={'Authorization':'Bearer '+t} if t else {})\n"
+    "try: u.urlopen(q,timeout=15)\n"
+    "except e.HTTPError as x: sys.exit(0 if x.code in (401,403,404) else 1)\n"
+    "except Exception: pass\n"
+    "sys.exit(1)"
+)
+
+
+def _hf_refused_line(repo_id: str, python: str) -> str:
+    probe = f"{python} -c {shlex.quote(_HF_REFUSED_PROBE)} {shlex.quote(repo_id)}"
+    return f'  if {probe}; then echo ""; echo "Hugging Face refused access to {repo_id}."; break; fi'
+
+
 _HF_TOKEN_STATUS_SNIPPET = (
     'if [ -n "$HF_TOKEN" ]; then '
-    'echo "[odysseus] HF token: applied"; '
+    'echo "[odysseus] Hugging Face sign-in: on"; '
     'else '
-    'echo "[odysseus] HF token: NOT SET — gated/private models will be denied. '
+    'echo "[odysseus] Hugging Face sign-in: off. Gated/private models will be denied. '
     'Add one in Odysseus Cookbook -> Settings -> HuggingFace Token."; '
     'fi'
 )
@@ -109,21 +138,21 @@ def _windows_local_pid_record_line(pid_path: Path, ready_path: Path) -> str:
     )
 
 
-def _append_mlx_image_server_script(runner_lines: list[str]) -> None:
-    """Write the MLX image API helper next to the tmux runner on remote hosts."""
-    script_path = Path(__file__).resolve().parents[1] / "scripts" / "mlx_image_server.py"
+def _append_server_helper_script(runner_lines: list[str], name: str = "mlx_image_server.py") -> None:
+    """Write one of our server helpers next to the tmux runner on remote hosts."""
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / name
     try:
         script = script_path.read_text(encoding="utf-8")
     except Exception as e:
-        logger.warning("Failed to read mlx_image_server.py: %s", e)
-        runner_lines.append('echo "ERROR: Odysseus could not prepare the MLX image server helper."')
+        logger.warning("Failed to read %s: %s", name, e)
+        runner_lines.append('echo "ERROR: Odysseus could not prepare the server helper."')
         runner_lines.append('ODYSSEUS_PREFLIGHT_EXIT=127')
         return
     runner_lines.append('mkdir -p scripts')
-    runner_lines.append("cat > scripts/mlx_image_server.py <<'PY'")
+    runner_lines.append(f"cat > scripts/{name} <<'PY'")
     runner_lines.extend(script.splitlines())
     runner_lines.append("PY")
-    runner_lines.append('chmod +x scripts/mlx_image_server.py 2>/dev/null || true')
+    runner_lines.append(f'chmod +x scripts/{name} 2>/dev/null || true')
 
 
 def _normalize_runtime_adapter(value: str | None) -> str:
@@ -168,6 +197,46 @@ def _append_venv_nvidia_library_path_lines(lines: list[str], *, cmd: str = "") -
 def _serve_port_from_cmd(cmd: str) -> str:
     m = re.search(r"--port(?:=|\s+)(\d+)", cmd or "")
     return m.group(1) if m else ""
+
+
+def _ajax_router_address(cmd: str, remote: str | None) -> str:
+    host = remote.rsplit("@", 1)[-1] if remote else "127.0.0.1"
+    return f"http://{host}:{_serve_port_from_cmd(cmd) or '8765'}"
+
+
+def _register_ajax_router(cmd: str, remote: str | None) -> str:
+    """Save the address of the Ajax Router launched by `cmd` and return it."""
+    from src.settings import load_settings, save_settings
+
+    url = _ajax_router_address(cmd, remote)
+    save_settings({**load_settings(), "ajax_router_url": url})
+    return url
+
+
+def _ajax_router_alive(url: str, adapter: str) -> bool:
+    """True when `url` answers as a router that has `adapter` loaded."""
+    try:
+        with urllib.request.urlopen(f"{url}/health", timeout=3) as res:
+            data = json.loads(res.read())
+        return data.get("status") == "ready" and adapter in (data.get("adapters") or {})
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _find_ajax_router(remote: str | None) -> dict:
+    """The router Ajax will use: the configured one, else one already running on the launch target."""
+    from src.spec_router import AJAX_ROUTER, router_model, router_url
+
+    url = router_url()
+    configured = os.getenv("ODYSSEUS_SPEC_ROUTER_URL") is not None
+    if url and _ajax_router_alive(url, router_model()):
+        return {"running": True, "url": url, "configured": configured}
+    if configured:
+        return {"running": False, "url": url, "configured": True}
+    host = remote.rsplit("@", 1)[-1] if remote else "127.0.0.1"
+    if _ajax_router_alive(f"http://{host}:8765", AJAX_ROUTER):
+        return {"running": True, "url": _register_ajax_router("--port 8765", remote), "configured": False}
+    return {"running": False, "url": "", "configured": False}
 
 
 def _append_openai_port_preflight_lines(lines: list[str], *, cmd: str, expected_model: str) -> None:
@@ -289,10 +358,15 @@ async def _remote_binary_available(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        await asyncio.wait_for(proc.communicate(), timeout=10)
-        return proc.returncode == 0
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
     except Exception:
         return False
+    # ssh exits 255 when it could not connect or log in, so nothing was checked.
+    if proc.returncode == 255:
+        lines = (stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        reason = lines[-1] if lines else "no response"
+        raise HTTPException(502, f"Couldn't connect to {remote} over SSH: {reason}")
+    return proc.returncode == 0
 
 
 def _remote_posix_path_prefix() -> str:
@@ -449,6 +523,9 @@ def setup_cookbook_routes() -> APIRouter:
                 if not claimed:
                     _require_admin(request)
     router = APIRouter(tags=["cookbook"], dependencies=[Depends(protect_native_control)])
+    # When this process started each session, so the orphan sweep leaves new ones alone.
+    _launched_at: dict[str, float] = {}
+    _LAUNCH_GRACE_S = 60.0
 
     def protect_local_model_producer(request, remote_host):
         # Scoped wrappers can call endpoint functions directly, without FastAPI
@@ -489,6 +566,20 @@ def setup_cookbook_routes() -> APIRouter:
                     task["payload"].pop("hf_token", None)
         return state
 
+    def _install_id() -> str:
+        """Tells a browser whether what it remembers belongs to this install."""
+        path = _cookbook_state_path.with_name("cookbook_install_id")
+        try:
+            saved = path.read_text(encoding="utf-8").strip()
+            if saved:
+                return saved
+        except OSError:
+            pass
+        created = secrets.token_hex(8)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(created, encoding="utf-8")
+        return created
+
     def _state_for_client(state):
         """Return cookbook state without raw secrets for browser clients."""
         _strip_task_secrets(state)
@@ -502,6 +593,8 @@ def setup_cookbook_routes() -> APIRouter:
             env["hfTokenConfigured"] = bool(token)
             env["hfTokenMasked"] = _mask_secret(token)
             env["hostPlatform"] = _client_host_platform()
+            env["hostContainer"] = running_in_container()
+            state["installId"] = _install_id()
         return state
 
     def _state_for_storage(state, on_disk=None):
@@ -521,6 +614,7 @@ def setup_cookbook_routes() -> APIRouter:
             env.pop("hfTokenMasked", None)
             env.pop("hfTokenConfigured", None)
             env.pop("hostPlatform", None)
+            env.pop("hostContainer", None)
         return state
 
     def _load_stored_hf_token() -> str:
@@ -856,6 +950,57 @@ def setup_cookbook_routes() -> APIRouter:
         host: str
         ssh_port: str | None = None
 
+    class AjaxRouterCheckRequest(BaseModel):
+        host: str | None = None
+
+    @router.post("/api/cookbook/ajax-router/check")
+    async def check_ajax_router(request: Request, req: AjaxRouterCheckRequest):
+        """Tell whether the Ajax Router already runs, so Launch only starts it when needed."""
+        require_admin(request)
+        return await asyncio.to_thread(_find_ajax_router, validate_remote_host(req.host))
+
+    @router.get("/api/cookbook/running-models")
+    async def running_models(request: Request, refresh: bool = False):
+        """Model servers running on this machine and on every configured server."""
+        require_admin(request)
+        state = read_optional_json(_cookbook_state_path, store="cookbook") if _cookbook_state_path.exists() else {}
+        env = state.get("env") if isinstance(state, dict) else {}
+        servers = env.get("servers") if isinstance(env, dict) else []
+        return await find_running_models(servers if isinstance(servers, list) else [], refresh=refresh)
+
+    # Written by docker/connect-this-computer.sh, which runs on the Docker host.
+    this_computer_path = Path(DATA_DIR) / "cookbook_this_computer"
+
+    @router.post("/api/cookbook/this-computer")
+    async def start_this_computer(request: Request):
+        """Return the one command that lets this container use the computer it runs on."""
+        require_admin(request)
+        container = container_id() if running_in_container() else ""
+        if not container:
+            return {"ok": False, "error": "Add it under Settings instead."}
+        key = await generate_cookbook_ssh_key(request)
+        if not key.get("ok"):
+            return key
+        this_computer_path.unlink(missing_ok=True)
+        return {
+            "ok": True, "command": docker_host_command(container, "connect-this-computer"),
+            "windows_command": docker_host_windows_command(container, "connect-this-computer"), "windows": on_docker_desktop_for_windows(),
+        }
+
+    @router.get("/api/cookbook/this-computer")
+    async def check_this_computer(request: Request):
+        """Tell whether the command has run and Odysseus can now reach the computer."""
+        require_admin(request)
+        try:
+            user, _, platform = this_computer_path.read_text(encoding="utf-8").strip().partition(" ")
+        except OSError:
+            return {"status": "waiting"}
+        host = validate_remote_host(f"{user}@host.docker.internal")
+        result = await test_cookbook_ssh(request, CookbookSshTestRequest(host=host))
+        if result["exit_code"] == 0 and result["stdout"].strip().startswith("ok"):
+            return {"status": "connected", "host": host, "platform": "windows" if platform == "windows" else ""}
+        return {"status": "failed", "host": host, "error": result["stderr"].strip()[-300:]}
+
     @router.post("/api/cookbook/test-ssh")
     async def test_cookbook_ssh(request: Request, req: CookbookSshTestRequest):
         """Test a configured Cookbook SSH target without using generic shell exec."""
@@ -971,10 +1116,12 @@ def setup_cookbook_routes() -> APIRouter:
         if is_ollama_download:
             _validate_serve_model_id(req.repo_id)
             req.include = None
+            req.exclude = None
             req.local_dir = None
         else:
             _validate_repo_id(req.repo_id)
             _validate_include(req.include)
+            _validate_include(req.exclude)
         validate_remote_host(req.remote_host)
         req.ssh_port = validate_ssh_port(req.ssh_port)
         req.local_dir = _validate_local_dir(req.local_dir)
@@ -984,6 +1131,7 @@ def setup_cookbook_routes() -> APIRouter:
             req.env_prefix = _server_env_prefix_for_download(req.remote_host)
         TMUX_LOG_DIR.mkdir(parents=True, exist_ok=True)
         session_id = f"cookbook-{uuid.uuid4().hex[:8]}"
+        _launched_at[session_id] = time.monotonic()
         wrapper_script = TMUX_LOG_DIR / f"{session_id}.sh"
 
         # Custom download dir: point the HF cache at <dir>/hub via env vars
@@ -1002,7 +1150,8 @@ def setup_cookbook_routes() -> APIRouter:
         files, note = [], ""
         patterns = [req.include] if req.include else []
         in_gguf_repo = "gguf" in req.repo_id.lower() or bool(gguf_files.wanted_quant(req.include))
-        if not is_ollama_download and in_gguf_repo and (not req.include or "*" in req.include):
+        # An exclude filter already says which files belong together.
+        if not is_ollama_download and in_gguf_repo and not req.exclude and (not req.include or "*" in req.include):
             try:
                 choice = gguf_files.choose(await gguf_files.list_files(req.repo_id, req.hf_token), req.include)
             except (httpx.HTTPError, ValueError) as e:
@@ -1018,11 +1167,15 @@ def setup_cookbook_routes() -> APIRouter:
             hf_download_args += " " + " ".join(shlex.quote(name) for name in files)
         else:
             hf_download_args += "".join(f" --include {shlex.quote(name)}" for name in files or patterns)
+        if req.exclude:
+            hf_download_args += f" --exclude {shlex.quote(req.exclude)}"
         workers = 4 if req.disable_hf_transfer else 8
         if req.disable_hf_transfer:
             hf_download_args += f" --max-workers {workers}"
         only = files or patterns
         _dl_pyarg = f", allow_patterns={only}" if only else ""
+        if req.exclude:
+            _dl_pyarg += f", ignore_patterns='{req.exclude}'"
         hf_cmd = f"hf {hf_download_args}"
         ollama_cmd = f"ollama pull {shlex.quote(req.repo_id)}"
 
@@ -1060,6 +1213,8 @@ def setup_cookbook_routes() -> APIRouter:
         else:
             lines.append(f"command -v hf >/dev/null 2>&1 || {_pip_install_fallback_chain('huggingface_hub', upgrade=True)}")
             lines.append("export HF_HUB_ENABLE_HF_TRANSFER=0")
+            if req.disable_xet:
+                lines.append("export HF_HUB_DISABLE_XET=1")
 
         remote = req.remote_host  # None for local
         is_windows = req.platform == "windows"
@@ -1081,6 +1236,8 @@ def setup_cookbook_routes() -> APIRouter:
             ps_lines = []
             ps_lines.append('$sessionDir = "$env:TEMP\\odysseus-sessions"')
             ps_lines.append('New-Item -ItemType Directory -Force -Path $sessionDir | Out-Null')
+            if req.disable_xet:
+                ps_lines.append("$env:HF_HUB_DISABLE_XET = '1'")
             if req.hf_token:
                 ps_lines.append(f"$env:HF_TOKEN = '{_ps_squote(req.hf_token)}'")
             if req.local_dir and not is_ollama_download:
@@ -1127,17 +1284,10 @@ def setup_cookbook_routes() -> APIRouter:
             runner_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8-sig", newline="\r\n")
 
             # scp the .ps1 script, then launch it as a detached process with log + pid files
-            launch_ps = (
-                '$sd = "$env:TEMP\\odysseus-sessions"; '
-                f"Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','$HOME\\{remote_runner}' "
-                f'-RedirectStandardOutput "$sd\\{session_id}.log" '
-                f'-RedirectStandardError "$sd\\{session_id}.err.log" '
-                f'-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File "$sd\\{session_id}.pid" }}'
-            )
             launch_spec = (
                 "remote",
                 [(runner_path, remote_runner)],
-                f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
+                windows_launch_command(session_id, remote_runner),
             )
 
         elif remote:
@@ -1164,8 +1314,13 @@ def setup_cookbook_routes() -> APIRouter:
                 )
             # Ensure pip-user scripts (e.g. hf CLI installed via --user) are on PATH
             runner_lines.append('export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
-            runner_lines.append('ODYSSEUS_PY="$(command -v python3 || command -v python || true)"')
-            runner_lines.append('if [ -z "$ODYSSEUS_PY" ]; then echo "ERROR: python3/python not found on this server."; exit 127; fi')
+            # Exported: the pip fallbacks below run in their own bash.
+            runner_lines.append('export ODYSSEUS_PY="$(command -v python3 || command -v python || true)"')
+            # Leave a failure marker and the shell open, so the card can show why it stopped.
+            give_up = 'echo "DOWNLOAD_FAILED"; exec "${SHELL:-/bin/bash}"'
+            runner_lines.append(f'if [ -z "$ODYSSEUS_PY" ]; then echo "ERROR: python3/python not found on this server."; {give_up}; fi')
+            # On macOS, pip --user scripts land outside every directory above.
+            runner_lines.append('export PATH="$PATH:$("$ODYSSEUS_PY" -m site --user-base 2>/dev/null)/bin"')
             # Install the hf CLI best-effort.
             # Use --break-system-packages on PEP-668 systems (Arch, newer Debian) so it doesn't bail.
             if is_ollama_download:
@@ -1177,7 +1332,7 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f'    ODYSSEUS_OLLAMA_PULL_CMD={shlex.quote("docker exec ${ODYSSEUS_OLLAMA_CONTAINER} " + ollama_cmd)}')
                 runner_lines.append('  fi')
                 runner_lines.append('fi')
-                runner_lines.append('if [ -z "$ODYSSEUS_OLLAMA_PULL_CMD" ]; then echo "ERROR: Ollama not found on this server. Install Ollama or start an ollama-rocm/ollama-test container."; exit 127; fi')
+                runner_lines.append('if [ -z "$ODYSSEUS_OLLAMA_PULL_CMD" ]; then echo "ERROR: Ollama not found on this server. Install Ollama or start an ollama-rocm/ollama-test container."; ' + give_up + '; fi')
             else:
                 hf_hub_install = _pip_install_fallback_chain(
                     "huggingface_hub",
@@ -1187,8 +1342,10 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f"command -v hf >/dev/null 2>&1 || command -v huggingface-cli >/dev/null 2>&1 || {hf_hub_install}")
                 runner_lines.append('hash -r 2>/dev/null || true')
                 runner_lines.append('ODYSSEUS_HF_CLI="$(command -v hf || command -v huggingface-cli || true)"')
-                runner_lines.append('if [ -z "$ODYSSEUS_HF_CLI" ]; then echo "ERROR: HF CLI not found after installing huggingface_hub."; exit 127; fi')
+                runner_lines.append('if [ -z "$ODYSSEUS_HF_CLI" ]; then echo "ERROR: HF CLI not found after installing huggingface_hub."; ' + give_up + '; fi')
                 runner_lines.append("export HF_HUB_ENABLE_HF_TRANSFER=0")
+                if req.disable_xet:
+                    runner_lines.append("export HF_HUB_DISABLE_XET=1")
                 # Surface whether the HF token actually reached THIS server, so a gated
                 # download's "not authorized" failure can be told apart from a missing
                 # token (the token is masked — we only print applied / not-set).
@@ -1204,6 +1361,8 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f'  "$ODYSSEUS_HF_CLI" {hf_download_args} < /dev/null')
             runner_lines.append('  _ec=$?')
             runner_lines.append('  if [ $_ec -eq 0 ]; then break; fi')
+            if not is_ollama_download:
+                runner_lines.append(_hf_refused_line(req.repo_id, '"$ODYSSEUS_PY"'))
             runner_lines.append('  if [ $_attempt -lt $_max_retries ]; then')
             runner_lines.append('    echo ""; echo "Download attempt $_attempt failed (exit $_ec) — retrying in 30s..."')
             runner_lines.append('    sleep 30')
@@ -1243,6 +1402,8 @@ def setup_cookbook_routes() -> APIRouter:
             lines.append(f'  {_hf_invoke}')
             lines.append('  _ec=$?')
             lines.append('  if [ $_ec -eq 0 ]; then break; fi')
+            if not is_ollama_download and not IS_WINDOWS:
+                lines.append(_hf_refused_line(req.repo_id, "python3"))
             lines.append('  if [ $_attempt -lt $_max_retries ]; then')
             lines.append('    echo ""; echo "Download attempt $_attempt failed (exit $_ec) — retrying in 30s..."')
             lines.append('    sleep 30')
@@ -1435,6 +1596,12 @@ def setup_cookbook_routes() -> APIRouter:
                     entry["backend"] = m.get("backend")
                 if m.get("is_ollama"):
                     entry["is_ollama"] = True
+                if m.get("bundled_adapters"):
+                    entry["bundled_adapters"] = m["bundled_adapters"]
+                if m.get("router_dir"):
+                    entry["router_dir"] = m["router_dir"]
+                if m.get("hub_dir"):
+                    entry["hub_dir"] = m["hub_dir"]
                 if isinstance(m.get("gguf_files"), list):
                     entry["gguf_files"] = m["gguf_files"]
                 models.append(entry)
@@ -1501,6 +1668,25 @@ def setup_cookbook_routes() -> APIRouter:
                     return p
         return None
 
+    async def _save_ajax_router_when_ready(
+        cmd: str, session_id: str, remote: str | None, ssh_port: str | None, is_windows: bool,
+    ) -> None:
+        """Save a launched router's address once it answers, so a failed start keeps the one that works."""
+        from src.spec_router import router_model
+
+        saved = [{"sessionId": session_id, "type": "serve", "remoteHost": remote, "sshPort": ssh_port,
+                  "platform": "windows" if is_windows else ""}]
+        url = _ajax_router_address(cmd, remote)
+        # Its first start installs packages and downloads the model.
+        for wait_s in (*[5] * 24, *[30] * 236):
+            await asyncio.sleep(wait_s)
+            log = await asyncio.to_thread(task_log, saved, session_id)
+            if log and (log.get("state") == "gone" or "=== Process exited with code" in log["output"]):
+                return
+            if await asyncio.to_thread(_ajax_router_alive, url, router_model()):
+                _register_ajax_router(cmd, remote)
+                return
+
     async def _serve_crash_watchdog(
         endpoint_id: str,
         session_id: str,
@@ -1517,12 +1703,20 @@ def setup_cookbook_routes() -> APIRouter:
         """
         saved = [{"sessionId": session_id, "type": "serve", "remoteHost": remote, "sshPort": ssh_port,
                   "platform": "windows" if is_windows else ""}]
-        # Large models need minutes to load: look after 25 s, 60 s, 2 min and 5 min.
-        for wait_s in (25, 35, 60, 180):
+        patient = False
+        # Large models need minutes to load: look after 25 s, 60 s, 2 min and 5 min. An engine
+        # installed first can take much longer: then look every minute, for up to two hours.
+        for wait_s in (25, 35, 60, 180, *[60] * 115):
             await asyncio.sleep(wait_s)
             log = await asyncio.to_thread(task_log, saved, session_id)
             exits = re.findall(r"=== Process exited with code (-?\d+) ===", log["output"]) if log else []
             if not exits:
+                if wait_s == 180:
+                    patient = True
+                # A log that cannot be read now may be a lost connection: keep looking.
+                if patient and log and (log.get("state") == "gone"
+                                        or _parse_serve_phase(log["output"]).get("status") == "ready"):
+                    break
                 continue
             exit_code = int(exits[-1])
             if exit_code == 0:
@@ -1716,6 +1910,7 @@ def setup_cookbook_routes() -> APIRouter:
             _validate_serve_model_id(req.repo_id)
         TMUX_LOG_DIR.mkdir(parents=True, exist_ok=True)
         session_id = f"serve-{uuid.uuid4().hex[:8]}"
+        _launched_at[session_id] = time.monotonic()
         remote = req.remote_host
         is_windows = req.platform == "windows"
 
@@ -1788,18 +1983,17 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('  Write-Host "Ollama not found. Please install from https://ollama.com/download/windows"')
                 ps_lines.append('  exit 1')
                 ps_lines.append('}')
-            elif "llama_cpp" in req.cmd or "llama-server" in req.cmd:
-                ps_lines.append('# Auto-install llama-cpp-python if missing')
-                ps_lines.append('try { python -c "import llama_cpp.server" 2>$null } catch {}')
-                ps_lines.append('if ($LASTEXITCODE -ne 0) {')
-                ps_lines.append('  Write-Host "Installing llama-cpp-python..."')
-                ps_lines.append('  python -m pip install llama-cpp-python[server]')
-                ps_lines.append('}')
+            elif runs_llama_cpp_python(req.cmd):
+                ps_lines.extend(_llama_cpp_python_check_ps_lines())
+            elif "llama_cpp" in req.cmd or "llama-server" in req.cmd or "llama-cpp-python" in req.cmd:
+                ps_lines.extend(_windows_llama_setup_ps_lines(install_only=is_pip_install))
             elif "vllm" in req.cmd:
-                ps_lines.append('Write-Host "ERROR: vLLM is not supported on Windows. Use Ollama or llama.cpp instead."')
+                ps_lines.append('Write-Host "ERROR: vLLM does not run on Windows. Choose llama.cpp as the engine and a GGUF version of the model instead."')
                 ps_lines.append('exit 1')
             # PowerShell must not re-parse the POSIX-validated text.
-            ps_lines.append(_powershell_serve_statement(req.cmd))
+            router_script = "scripts/ajax_router_server.py"
+            if not (is_pip_install and "llama-cpp-python" in req.cmd):
+                ps_lines.append(_powershell_serve_statement(re.sub(rf"^python3 {re.escape(router_script)}", "python .ajax_router_server.py", req.cmd)))
             if is_pip_install:
                 ps_lines.append('if ($LASTEXITCODE -eq 0) { Write-Host ""; Write-Host "DOWNLOAD_OK" }')
             ps_lines.append('Write-Host ""')
@@ -1809,17 +2003,11 @@ def setup_cookbook_routes() -> APIRouter:
             # where UTF-8 bytes can decode to quote characters. The BOM pins UTF-8.
             runner_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8-sig", newline="\r\n")
 
-            launch_ps = (
-                '$sd = "$env:TEMP\\odysseus-sessions"; '
-                f"Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','$HOME\\{remote_runner}' "
-                f'-RedirectStandardOutput "$sd\\{session_id}.log" '
-                f'-RedirectStandardError "$sd\\{session_id}.err.log" '
-                f'-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File "$sd\\{session_id}.pid" }}'
-            )
             serve_launch_spec = (
                 "remote",
-                [(runner_path, remote_runner)],
-                f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
+                [(runner_path, remote_runner)]
+                + ([(Path(__file__).resolve().parents[1] / router_script, ".ajax_router_server.py")] if router_script in req.cmd else []),
+                windows_launch_command(session_id, remote_runner),
             )
         else:
             # ── Linux/Termux: bash + tmux (existing flow) ──
@@ -1858,18 +2046,24 @@ def setup_cookbook_routes() -> APIRouter:
             # CUDA's own default is fastest first, which can pick another card.
             runner_lines.append("export CUDA_DEVICE_ORDER=PCI_BUS_ID")
             if req.env_prefix:
-                runner_lines.append(_safe_env_prefix(_local_windows_bash_env_prefix(req.env_prefix) if local_windows else req.env_prefix))
+                runner_lines.append(FORGET_ACTIVE_ENVIRONMENT)
+                activate = _safe_env_prefix(_local_windows_bash_env_prefix(req.env_prefix) if local_windows else req.env_prefix)
+                runner_lines.append(activate + FORGET_ON_FAILED_ACTIVATION)
             else:
                 runner_lines.append("deactivate 2>/dev/null; hash -r")
             _append_venv_nvidia_library_path_lines(runner_lines, cmd=req.cmd)
-            if "sglang.launch_server" in req.cmd or "mlx_lm.server" in req.cmd or re.search(r"\bvllm\s+serve\b", req.cmd or ""):
+            if "sglang.launch_server" in req.cmd or "mlx_lm.server" in req.cmd or "mlx_vlm_server.py" in req.cmd or re.search(r"\bvllm\s+serve\b", req.cmd or ""):
                 _append_openai_port_preflight_lines(runner_lines, cmd=req.cmd, expected_model=req.repo_id)
             # Show whether the HF token reached this server (masked) — a gated
             # model vLLM has to download will be denied without it.
             runner_lines.append(_HF_TOKEN_STATUS_SNIPPET)
             handled_ollama_serve = False
             # Auto-install inference engine if missing
-            local_windows_llama_cmd = local_windows and ("llama_cpp" in req.cmd or "llama-server" in req.cmd)
+            local_windows_llama_cmd = local_windows and any(name in req.cmd for name in ("llama_cpp", "llama-server", "llama-cpp-python"))
+            if local_windows_llama_cmd and runs_llama_cpp_python(req.cmd):
+                _append_llama_cpp_python_check_lines(runner_lines)
+            elif local_windows_llama_cmd:
+                _append_windows_llama_setup_lines(runner_lines, install_only=is_pip_install)
             if ("llama_cpp" in req.cmd or "llama-server" in req.cmd) and not local_windows_llama_cmd:
                 # Prefer the NATIVE llama-server binary — its minja templating
                 # renders modern GGUF chat templates that the Python bindings'
@@ -1900,6 +2094,12 @@ def setup_cookbook_routes() -> APIRouter:
                 # a prebuilt llama-server and skips this whole source build.)
                 runner_lines.append('  NPROC="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"')
                 runner_lines.append('  if [ "$(uname -s)" = "Darwin" ]; then')
+                # macOS has no cmake of its own: use a private copy rather than fail.
+                runner_lines.append('    _odysseus_cmake="$HOME/.local/share/odysseus/cmake"')
+                runner_lines.append('    if ! command -v cmake >/dev/null 2>&1; then')
+                runner_lines.append('      [ -x "$_odysseus_cmake/bin/cmake" ] || { python3 -m venv "$_odysseus_cmake" && "$_odysseus_cmake/bin/python" -m pip install -q cmake; }')
+                runner_lines.append('      export PATH="$PATH:$_odysseus_cmake/bin"')
+                runner_lines.append('    fi')
                 runner_lines.append('    command -v cmake >/dev/null 2>&1 || echo "WARNING: cmake not found — install it with: brew install cmake (or: brew install llama.cpp for a prebuilt llama-server)."')
                 append_llama_cpp_clone_line(runner_lines)
                 # Start from a clean cache: a prior failed configure (e.g. a CUDA
@@ -1939,6 +2139,8 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('  fi')
                 _append_llama_server_finalization_lines(runner_lines)
                 runner_lines.append('fi')
+                if "--spec-type draft-mtp" in req.cmd:
+                    _append_llama_server_mtp_check_lines(runner_lines)
             elif re.search(r"\bollama\s+serve\b", req.cmd):
                 handled_ollama_serve = True
                 _ollama_default_host = "0.0.0.0" if remote else "127.0.0.1"
@@ -1991,8 +2193,11 @@ def setup_cookbook_routes() -> APIRouter:
                 # there via --user and the non-login serve shell otherwise can't
                 # find the `vllm` CLI ("command not found"). Mirrors llama.cpp above.
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
-                runner_lines.append('if ! command -v vllm &>/dev/null; then')
-                runner_lines.append('  echo "ERROR: vLLM is not installed."')
+                runner_lines.append('if [ -z "$ODYSSEUS_PREFLIGHT_EXIT" ]; then')
+                _append_engine_setup_lines(runner_lines, label="vLLM", folder="vllm", module="vllm", spec="vllm", nvidia=True, configured_env=bool(req.env_prefix))
+                runner_lines.append('fi')
+                runner_lines.append('if [ -z "$ODYSSEUS_PREFLIGHT_EXIT" ] && ! command -v vllm &>/dev/null; then')
+                runner_lines.append('  echo "ERROR: vLLM is not installed, see the lines above."')
                 runner_lines.append('  ODYSSEUS_PREFLIGHT_EXIT=127')
                 runner_lines.append('fi')
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
@@ -2086,7 +2291,10 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('  echo "[odysseus] Patched vLLM internal swap_space default to 0 for this runtime."')
                 runner_lines.append('fi')
             elif "sglang.launch_server" in req.cmd:
+                # A taken port ends the launch here, before anything is installed.
+                _append_serve_preflight_exit_lines(runner_lines, keep_shell_open=not local_windows)
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
+                _append_engine_setup_lines(runner_lines, label="SGLang", folder="sglang", module="sglang", spec="sglang[all]", nvidia=True, configured_env=bool(req.env_prefix))
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
                 runner_lines.append('ODYSSEUS_SGLANG_CMD_PY="$(python3 - "$ODYSSEUS_SERVE_CMD" <<\'PY\'')
                 runner_lines.append('import shlex, sys')
@@ -2110,7 +2318,10 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('  ODYSSEUS_PREFLIGHT_EXIT=127')
                 runner_lines.append('fi')
             elif "mlx_lm.server" in req.cmd:
+                # A taken port ends the launch here, before anything is installed.
+                _append_serve_preflight_exit_lines(runner_lines, keep_shell_open=not local_windows)
                 runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
+                _append_engine_setup_lines(runner_lines, label="MLX", folder="mlx_lm.server", module="mlx_lm", spec="mlx-lm", nvidia=False, configured_env=bool(req.env_prefix))
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
                 runner_lines.append('ODYSSEUS_MLX_CMD_PY="$(python3 - "$ODYSSEUS_SERVE_CMD" <<\'PY\'')
                 runner_lines.append('import shlex, sys')
@@ -2219,6 +2430,12 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('PY')
                 runner_lines.append(')"')
                 runner_lines.append('fi')
+            elif "scripts/ajax_router_server.py" in req.cmd:
+                _append_server_helper_script(runner_lines, "ajax_router_server.py")
+                runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
+            elif "scripts/mlx_vlm_server.py" in req.cmd:
+                _append_server_helper_script(runner_lines, "mlx_vlm_server.py")
+                runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
             elif "scripts/mlx_image_server.py" in req.cmd or ".mlx_image_server.py" in req.cmd:
                 if remote:
                     # Match the hostname used by automatic endpoint registration.
@@ -2227,7 +2444,7 @@ def setup_cookbook_routes() -> APIRouter:
                     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", endpoint_host):
                         raise HTTPException(400, "Invalid MLX endpoint hostname")
                     req.cmd += " " + shlex.quote(f"--allowed-host={endpoint_host}")
-                _append_mlx_image_server_script(runner_lines)
+                _append_server_helper_script(runner_lines)
                 runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
                 runner_lines.append('ODYSSEUS_MLX_IMAGE_CMD_PY="$(python3 - "$ODYSSEUS_SERVE_CMD" <<\'PY\'')
@@ -2366,7 +2583,10 @@ def setup_cookbook_routes() -> APIRouter:
                 elif is_pip_install:
                     if not is_windows and (req.platform or "").lower() in {"darwin", "macos"}:
                         req.cmd = _pip_install_command_without_break_system_packages(req.cmd)
-                    _append_pip_install_runner_lines(runner_lines, req.cmd)
+                    if local_windows_llama_cmd:
+                        runner_lines.append('command -v llama-server')
+                    else:
+                        _append_pip_install_runner_lines(runner_lines, req.cmd)
                 else:
                     append_llama_gpu_layer_lines(runner_lines, req.cmd)
                     runner_lines.append(req.cmd)
@@ -2467,6 +2687,9 @@ def setup_cookbook_routes() -> APIRouter:
                 remote,
                 serve_session_id=session_id,
             )
+        elif "scripts/ajax_router_server.py" in req.cmd:
+            # Not a chat model: remember where it runs so Ajax can use it.
+            asyncio.create_task(_save_ajax_router_when_ready(req.cmd, session_id, remote, req.ssh_port, is_windows))
         elif not is_pip_install:
             endpoint_id = _auto_register_llm_endpoint(
                 req,
@@ -2887,7 +3110,11 @@ def setup_cookbook_routes() -> APIRouter:
         require_admin(request)
         try:
             data = await request.json()
-            return await asyncio.to_thread(_merge_state, data if isinstance(data, dict) else {})
+            if not isinstance(data, dict):
+                data = {}
+            if "installId" in data and data.pop("installId") != _install_id():
+                return {"ok": False, "otherInstall": True}
+            return await asyncio.to_thread(_merge_state, data)
         except Exception as e:
             from core.log_safety import safe_error_message
             return {"ok": False, "error": safe_error_message("Failed to save cookbook state", e, logger=logger)}
@@ -3247,6 +3474,9 @@ def setup_cookbook_routes() -> APIRouter:
                     continue
                 if sid in known_sids:
                     continue
+                # Just started from this app: the page is about to save it itself.
+                if time.monotonic() - _launched_at.get(sid, float("-inf")) < _LAUNCH_GRACE_S:
+                    continue
                 try:
                     cap = subprocess.run(
                         ssh_base + [host, _remote_tmux_command("capture-pane", "-t", sid, "-p", "-S", "-300")],
@@ -3266,7 +3496,9 @@ def setup_cookbook_routes() -> APIRouter:
                         script_text = script.stdout or ""
                     except Exception:
                         script_text = ""
-                    m_repo = re.search(r"repo_id\s*=\s*['\"]([^'\"]+/[^'\"]+)['\"]", script_text)
+                    m_repo = re.search(r"\bdownload\s+['\"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", script_text)
+                    if not m_repo:
+                        m_repo = re.search(r"repo_id\s*=\s*['\"]([^'\"]+/[^'\"]+)['\"]", script_text)
                     if not m_repo:
                         m_repo = re.search(r"snapshot_download\(\s*repo_id\s*=\s*['\"]([^'\"]+/[^'\"]+)['\"]", script_text)
                     if not m_repo:
@@ -3307,12 +3539,10 @@ def setup_cookbook_routes() -> APIRouter:
                     adopted_any = True
                     logger.info(f"auto-adopted orphan download tmux session {sid!r} on {host}")
                     continue
-                # Adopt any session whose pane is currently running a
-                # known model-server process (checked below). The earlier
-                # prefix gate (serve-/cookbook-) dropped legitimate
-                # serves whenever tmux fell back to numeric IDs, leaving
-                # them invisible in the Cookbook UI — so the user could
-                # neither see nor stop them.
+                # Only sessions Cookbook started. Other model servers are listed
+                # by /api/cookbook/running-models, without a Stop button.
+                if not sid.startswith("serve-"):
+                    continue
                 # Skip zombie / idle-shell sessions. A tmux session left
                 # over from a crashed vllm just shows a bash prompt —
                 # adopting it would pollute the UI with "running" tasks
@@ -3321,8 +3551,8 @@ def setup_cookbook_routes() -> APIRouter:
                 # real model serves leave a python/vllm/etc. process there.
                 try:
                     pc = subprocess.run(
-                        ssh_base + [host, "tmux", "list-panes", "-t", sid,
-                                    "-F", "#{pane_current_command}"],
+                        ssh_base + [host, _remote_tmux_command(
+                            "list-panes", "-t", sid, "-F", "#{pane_current_command}")],
                         timeout=4, capture_output=True, text=True,
                     )
                     cur = (pc.stdout or "").strip().splitlines()

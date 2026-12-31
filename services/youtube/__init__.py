@@ -9,6 +9,8 @@ from .youtube_handler import (
     format_transcript_for_context,
     fetch_youtube_comments,
     format_comments_for_context,
+    compute_youtube_token_budget,
+    build_youtube_context_messages,
 )
 
 __all__ = [
@@ -19,4 +21,6 @@ __all__ = [
     "format_transcript_for_context",
     "fetch_youtube_comments",
     "format_comments_for_context",
+    "compute_youtube_token_budget",
+    "build_youtube_context_messages",
 ]

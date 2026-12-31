@@ -26,11 +26,12 @@ def _request(*, api_token=False, scopes=None, owner="alice", current_user=None):
     )
 
 
-# Exhaustive capability matrix for all 60 routes in routes/email/email_routes.py.
-# Any new or modified route not listed here causes test_all_60_email_routes_explicitly_bound to fail.
+# Exhaustive capability matrix for all 66 routes in routes/email/email_routes.py.
+# Any new or modified route not listed here causes test_all_66_email_routes_explicitly_bound to fail.
 EXPECTED_EMAIL_ROUTE_DEPS = {
     ("GET", "/api/email/list"): email_helpers.require_email_read,
     ("GET", "/api/email/unread-state"): email_helpers.require_email_read,
+    ("GET", "/api/email/reply-draft"): email_helpers.require_email_read,
     ("POST", "/api/email/{uid}/unflag-spam"): email_helpers.require_email_browser_session,
     ("GET", "/api/email/unsubscribe/scan"): email_helpers.require_email_read,
     ("POST", "/api/email/unsubscribe/execute"): email_helpers.require_email_browser_session,
@@ -43,6 +44,11 @@ EXPECTED_EMAIL_ROUTE_DEPS = {
     ("GET", "/api/email/attachments-download/{uid}"): email_helpers.require_email_read,
     ("POST", "/api/email/attachments-download-bulk"): email_helpers.require_email_read,
     ("POST", "/api/email/messages-download-bulk"): email_helpers.require_email_read,
+    ("GET", "/api/email/blocked-senders"): email_helpers.require_email_browser_session,
+    ("POST", "/api/email/block-sender"): email_helpers.require_email_browser_session_owner,
+    ("DELETE", "/api/email/block-sender"): email_helpers.require_email_browser_session_owner,
+    ("POST", "/api/email/organize"): email_helpers.require_email_browser_session_owner,
+    ("POST", "/api/email/organize/undo"): email_helpers.require_email_browser_session_owner,
     ("GET", "/api/email/inline-image/{uid}"): email_helpers.require_email_read,
     ("POST", "/api/email/attachment-as-doc/{uid}/{index}"): email_helpers.require_email_browser_session_owner,
     ("POST", "/api/email/attachment-path/{uid}/{index}"): email_helpers.require_email_browser_session_owner,
@@ -102,7 +108,7 @@ def test_core_lazy_session_manager_attribute():
         getattr(core, "DoesNotExistAttribute123")
 
 
-def test_all_60_email_routes_explicitly_bound(monkeypatch):
+def test_all_66_email_routes_explicitly_bound(monkeypatch):
     monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
     router = email_routes.setup_email_routes()
     observed = {}
@@ -116,7 +122,7 @@ def test_all_60_email_routes_explicitly_bound(monkeypatch):
                     break
             observed[(method, route.path)] = owner_dep
 
-    assert len(observed) == 60
+    assert len(observed) == 66
     assert set(observed.keys()) == set(EXPECTED_EMAIL_ROUTE_DEPS.keys())
     for key, expected in EXPECTED_EMAIL_ROUTE_DEPS.items():
         assert observed[key] is expected, f"Mismatch for {key}: got {observed[key]}, expected {expected}"
@@ -363,3 +369,13 @@ def test_scheduled_email_summary_enforces_owner_isolation_and_no_settings_write(
     asyncio.run(action_summarize_emails(owner="bob", prompt="account_id=acct-alice"))
     assert seen["owner"] == "bob"
     assert seen["account_id"] == "acct-alice"
+
+
+def test_new_email_organize_and_block_routes_reject_api_tokens():
+    api_req = _request(api_token=True, scopes=["email:read", "email:send"], owner="alice")
+    with pytest.raises(HTTPException) as exc:
+        email_helpers.require_email_browser_session(api_req)
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc_owner:
+        email_helpers.require_email_browser_session_owner(api_req, account_id="acct-alice")
+    assert exc_owner.value.status_code == 403

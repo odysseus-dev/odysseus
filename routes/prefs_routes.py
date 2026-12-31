@@ -292,6 +292,65 @@ def _validate_private_style_update(request, user, updates):
         raise HTTPException(400, "style must be a string of at most 8000 characters")
 
 
+# Browser preferences affect the server-shared live browser, so only
+# administrators (or single-user installs) may modify them.
+_ADMIN_BROWSER_PREF_KEYS = frozenset({
+    "browser_block_adult",
+    "browser_block_ads",
+    "browser_home_url",
+    "browser_clear_on_close",
+})
+
+
+def _is_browser_pref_key(key: str) -> bool:
+    return key in _ADMIN_BROWSER_PREF_KEYS or key.startswith("browser_")
+
+
+def _prepare_browser_pref_updates(user: Optional[str], updates: dict, *, allow_none_delete: bool = False) -> dict:
+    browser_keys = [k for k in updates if _is_browser_pref_key(k)]
+    if not browser_keys:
+        return updates
+    from src.tool_security import owner_is_admin_or_single_user
+    if not owner_is_admin_or_single_user(user):
+        raise HTTPException(
+            403,
+            "Browser is shared by everyone on this server, so only an administrator can change its settings",
+        )
+    normalized = dict(updates)
+    for key in browser_keys:
+        val = normalized[key]
+        if allow_none_delete and val is None:
+            continue
+        if key == "browser_home_url":
+            from src.live_browser import LiveBrowserError, normalize_home_url
+            try:
+                normalized[key] = normalize_home_url(val)
+            except LiveBrowserError as exc:
+                raise HTTPException(400, str(exc)) from exc
+        elif key in {"browser_clear_on_close", "browser_block_ads"}:
+            normalized[key] = bool(val)
+    return normalized
+
+
+async def _apply_browser_pref_updates(prefs: dict, keys) -> None:
+    touched = [k for k in keys if k in _ADMIN_BROWSER_PREF_KEYS]
+    if not touched:
+        return
+    from src.live_browser import live_browser
+    for key in touched:
+        try:
+            if key == "browser_block_adult":
+                await live_browser.apply_adult_block(bool(prefs.get(key)))
+            elif key == "browser_block_ads":
+                await live_browser.apply_ad_block(bool(prefs.get(key)))
+            elif key == "browser_home_url":
+                live_browser.set_home_url(prefs.get(key) or "")
+            elif key == "browser_clear_on_close":
+                live_browser.set_clear_on_close(bool(prefs.get(key)))
+        except Exception:
+            pass
+
+
 def setup_prefs_routes():
     router = APIRouter(prefix="/api/prefs", tags=["preferences"])
 
@@ -319,9 +378,11 @@ def setup_prefs_routes():
     async def set_pref(request: Request, key: str, body: dict):
         user = get_current_user(request)
         _reject_reserved_updates((key,))
-        val = body.get("value") if isinstance(body, dict) else None
-        _validate_private_style_update(request, user, {key: val})
-        prefs = await _update_off_loop(user, {key: val})
+        value = body.get("value") if isinstance(body, dict) else None
+        updates = _prepare_browser_pref_updates(user, {key: value}, allow_none_delete=False)
+        _validate_private_style_update(request, user, updates)
+        prefs = await _update_off_loop(user, updates)
+        await _apply_browser_pref_updates(prefs, (key,))
         return {"key": key, "value": prefs.get(key)}
 
     @router.patch("")
@@ -342,8 +403,10 @@ def setup_prefs_routes():
             raise HTTPException(400, "preference keys must be non-empty strings")
         user = get_current_user(request)
         _reject_reserved_updates(values)
-        _validate_private_style_update(request, user, values)
-        prefs = await _update_off_loop(user, values)
+        updates = _prepare_browser_pref_updates(user, values, allow_none_delete=True)
+        _validate_private_style_update(request, user, updates)
+        prefs = await _update_off_loop(user, updates)
+        await _apply_browser_pref_updates(prefs, updates.keys())
         return {"values": {key: prefs.get(key) for key in values}}
 
     return router

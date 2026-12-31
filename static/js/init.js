@@ -368,18 +368,46 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
     const root = document.documentElement;
     // iOS overlays the keyboard without resizing the layout viewport and scrolls
     // the page to reveal the field, leaving it shifted after the keyboard closes.
+    // No top inset in a home-screen app: iOS placed the page below the status bar, so it is shorter than the screen
+    const _startsBelowStatusBar = () => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;visibility:hidden;height:env(safe-area-inset-top, 0px)';
+      root.appendChild(probe);
+      const inset = probe.offsetHeight;
+      probe.remove();
+      return inset === 0;
+    };
     const _syncKeyboardViewport = function() {
       const vv = window.visualViewport;
-      if (vv.scale > 1.01) return;
-      const keyboardOpen = window.innerHeight - vv.height > 120;
+      if (vv.scale > 1.01) {
+        // A zoomed viewport says nothing about the shell; leave it to the stylesheet
+        root.style.removeProperty('--app-height');
+        return;
+      }
+      // In home-screen apps innerHeight shrinks together with the visible area; clientHeight does not
+      const keyboardOpen = Math.max(window.innerHeight, root.clientHeight) - vv.height > 120;
       root.classList.toggle('keyboard-open', keyboardOpen);
       // offsetTop: how far iOS has panned the visible area down the page to show the caret
       if (keyboardOpen) {
         root.style.setProperty('--keyboard-viewport-height', vv.height + 'px');
         root.style.setProperty('--keyboard-viewport-top', vv.offsetTop + 'px');
+        if (window.scrollY) { try { window.scrollTo(0, 0); } catch (_) {} }
       } else {
+        if (root.style.getPropertyValue('--keyboard-viewport-height') && window.scrollY) window.scrollTo(0, 0);
         root.style.removeProperty('--keyboard-viewport-height');
         root.style.removeProperty('--keyboard-viewport-top');
+      }
+      // Track Safari's dynamic toolbar too. Without this the full-height shell
+      // keeps its pre-toolbar-collapse height until the user scrolls, leaving
+      // the splash/composer mispositioned on first load.
+      // Not while the keyboard is open: bottom sheets keep their dvh height, so a
+      // shorter overlay would push their top off the screen.
+      const standalone = window.matchMedia?.('(display-mode: standalone)')?.matches;
+      if (standalone) root.classList.toggle('below-status-bar', _startsBelowStatusBar());
+      if (keyboardOpen) {
+        root.style.removeProperty('--app-height');
+      } else if (!standalone && vv.height) {
+        root.style.setProperty('--app-height', vv.height + 'px');
       }
     };
     // iOS fires visualViewport resize only once, mid-animation, and no focusin when
@@ -393,6 +421,8 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
     window.visualViewport.addEventListener('scroll', _syncKeyboardViewport);
     document.addEventListener('focusin', _syncThroughKeyboardAnimation);
     document.addEventListener('focusout', _syncThroughKeyboardAnimation);
+    window.addEventListener('pageshow', _syncThroughKeyboardAnimation);
+    window.addEventListener('orientationchange', _syncThroughKeyboardAnimation);
 
     let _lastVVHeight = window.visualViewport.height;
     window.visualViewport.addEventListener('resize', function() {

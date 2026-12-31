@@ -32,6 +32,18 @@ PAGE = "web page: https://news.example/a"
 ENGINES = pytest.mark.parametrize("entry", ["main", "wrapped"])
 
 
+@pytest.fixture(autouse=True)
+def _external_context_gate_enabled(monkeypatch):
+    """Keep dev's prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 def _answer(*sources, tools=(), text="answer"):
     metadata = {**context_record(sources), "tool_events": [_event(tool, {"content": "x"}, i) for i, tool in enumerate(tools)]}
     return ChatMessage("assistant", text, metadata=metadata)

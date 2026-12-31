@@ -1,7 +1,13 @@
 // ── Phase detection (mirrors Python _parse_serve_phase in cookbook_helpers.py) ──
 // Both run the cases in tests/fixtures/serve_phase_cases.json.
+// First lines llama-server writes while it reads the model.
+const MODEL_LOADING = /load_model:|llama_model_loader|llama_adapter_lora|build_info:/;
+// Once llama.cpp is in place, the lines about getting it no longer describe the server.
+const LLAMA_CPP_IN_PLACE = /Installed\s+the\s+official\s+llama\.cpp\s+build|Using\s+the\s+llama\.cpp\s+build/;
+
 export function _parseServePhase(snapshot) {
   if (!snapshot) return {};
+  snapshot = snapshot.split(LLAMA_CPP_IN_PLACE).pop();
   // Strip newlines so tmux line-wrapping doesn't break regex matching
   const flat = snapshot.replace(/\s+/g, ' ');
   // Cookbook only checked this model: the Ollama container keeps serving it.
@@ -42,7 +48,7 @@ export function _parseServePhase(snapshot) {
     return { phase: 'idle', status: 'ready' };
   }
   // llama.cpp logs "slot" lines for each request, and its speed while it writes.
-  if (flat.includes(' slot ')) {
+  if (flat.includes(' slot ') || flat.includes('all slots are idle')) {
     const speeds = [...flat.matchAll(/\btg = ([\d.]+) t\/s/g)];
     const speed = speeds[speeds.length - 1];
     if (speed && speed.index > flat.lastIndexOf(' slot release:')) {
@@ -93,5 +99,10 @@ export function _parseServePhase(snapshot) {
     const pct = parseInt(dlMatches[dlMatches.length - 1][1]);
     return { phase: `downloading ${pct}%`, status: 'running', pct };
   }
+  const setup = [...snapshot.matchAll(/\[odysseus\] (?:Installing (\S+)|Found prebuilt llama-server|Downloading (?:cudart-)?llama-)/g)].pop();
+  if (setup && !MODEL_LOADING.test(snapshot.slice(setup.index + setup[0].length))) {
+    return { phase: `installing ${setup[1] || 'llama.cpp'}`, status: 'running' };
+  }
+  if (MODEL_LOADING.test(snapshot)) return { phase: 'loading model', status: 'running' };
   return {};
 }

@@ -3,15 +3,15 @@
 // ES6 module — entry point, no exports (wires all modules together)
 // ============================================
 import Storage from './js/storage.js';
-import uiModule from './js/ui.js?v=20260916largetoolscroll1';
-import workspaceModule from './js/workspace.js';
+import uiModule from './js/ui.js?v=20261231release104';
+import workspaceModule from './js/workspace.js?v=20261231release104';
 import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedit1';
 import modelsModule from './js/models.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20260917toolttft1';
-import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
-import documentModule from './js/document.js?v=20260916docctx2';
+import chatModule from './js/chat.js?v=20261231release104';
+import compareModule from './js/compare/index.js?v=20261231release104';
+import documentModule from './js/document.js?v=20261231release104';
 import searchChatModule from './js/search-chat.js';
 import { makeWindowDraggable } from './js/windowDrag.js';
 import {
@@ -20,30 +20,32 @@ import {
   deferRouteOpener,
   settleSessionHydration
 } from './js/startupShell.js';
-import markdownModule from './js/markdown.js';
-import chatRenderer from './js/chatRenderer.js?v=20260914metricssummary1';
+import markdownModule from './js/markdown.js?v=20261231release104';
+import chatRenderer from './js/chatRenderer.js?v=20261231release104';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate
 // current-session state, so the picker can display one model while chat sends
 // through another session.
 import sessionModule from './js/sessions.js';
+import { buildChatDebugInfo } from './js/chatDebugInfo.js';
 import { startBackgroundToolJobs } from './js/backgroundToolJobs.js';
 import memoryModule from './js/memory.js';
 import censorModule from './js/censor.js';
-import galleryModule from './js/gallery.js?v=20260910promptcopy1';
-import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20260829chatstyle12';
-import tasksModule from './js/tasks.js?v=20260914taskmodel1';
-import calendarModule from './js/calendar.js?v=20260914emailsource11';
-import notesModule from './js/notes.js?v=20260911notesselectioncancel1';
-import adminModule from './js/admin.js?v=20261028notesfixes';
-import settingsModule from './js/settings.js?v=20260912writingstyle3';
+import galleryModule from './js/gallery.js?v=20261231release104';
+import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20261231ajax1';
+import tasksModule from './js/tasks.js?v=20261231release104';
+import calendarModule from './js/calendar.js?v=20261231release104';
+import notesModule from './js/notes.js?v=20261216inlinenotes37';
+import adminModule from './js/admin.js?v=20261231release104';
+import settingsModule from './js/settings.js?v=20261231release104';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import { isRegistered as isManagedModal } from './js/modalManager.js';
+import './js/linkPreview.js';
 import './js/chipScroll.js?v=20260903calendarchips1';
 import './js/mobileBulkSelect.js?v=20260910selecthold1';
 // Desktop window tiling — drag a modal near an edge/corner to snap.
 import './js/tileManager.js?v=20260910responsivebounds1';
-import themeModule from './js/theme.js?v=20260911organsrain1';
+import themeModule from './js/theme.js?v=20261231release104';
 // IMPORTANT: import cookbook.js with NO ?v= query — the same plain specifier
 // every other importer (cookbook-hwfit.js / cookbook-diagnosis.js) uses. A query
 // mismatch makes the browser load cookbook.js twice as separate modules (two
@@ -51,11 +53,13 @@ import themeModule from './js/theme.js?v=20260911organsrain1';
 // unversioned so this can't recur.
 import cookbookModule from './js/cookbook.js';
 import groupModule from './js/group.js';
-import * as researchPanelModule from './js/research/panel.js?v=20260913researchrailerrors1';
+import * as researchPanelModule from './js/research/panel.js?v=20261231release104';
+import './js/tts-ai.js?v=20261231release104';
 import spinnerModule from './js/spinner.js';
-import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js?v=20260829chatstyle12';
+import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js?v=20261231release104';
 import { getSettings } from './js/appConfig.js';
 import { loadAuthStatus, settingsAccessFromStatus } from './js/authStatus.js';
+import { syncCommandsOffNotice } from './js/commandsOffNotice.js';
 import { initSidebarLayout, syncRailSide } from './js/sidebar-layout.js?v=20260910sidebarbounce1';
 import { initSectionCollapse, initSectionDrag } from './js/section-management.js';
 
@@ -67,6 +71,15 @@ window.adminModule = adminModule;
 window.settingsModule = settingsModule;
 window.presetsModule = presetsModule;
 window.cookbookModule = cookbookModule;
+document.addEventListener('click', (event) => {
+  if (event.target.closest?.('[data-open-add-models]')) {
+    settingsModule.open('services');
+    return;
+  }
+  if (!event.target.closest?.('[data-open-cookbook]')) return;
+  if (event.target.closest('#settings-modal')) settingsModule.close();
+  cookbookModule.open({ tab: 'Search' });
+});
 
 function _isMobileChatInput() {
   return window.innerWidth <= 768;
@@ -165,7 +178,8 @@ function initForegroundActivityHeartbeat() {
   ['pointerdown', 'keydown', 'touchstart', 'scroll'].forEach(type => {
     window.addEventListener(type, () => send(false), { passive: true, capture: true });
   });
-  setInterval(() => send(false), 15000);
+  // Do not send on a timer: a visible-but-idle tab is not foreground activity,
+  // and periodic heartbeats keep scheduler tasks permanently blocked.
 }
 initForegroundActivityHeartbeat();
 
@@ -338,34 +352,81 @@ function initializeEventListeners() {
   }
 
   // Scrolling
+  const _chatHistoryEl = el('chat-history');
+  // Explicit user-intent window for scrollbar drags (which have no wheel or
+  // touch event).  A scroll event caused by collapse/layout/auto-scroll must
+  // never disable follow on its own.
+  let _userScrollIntentUntil = 0;
+  const _noteUserScrollIntent = (ms = 600) => {
+    _userScrollIntentUntil = Math.max(_userScrollIntentUntil, performance.now() + ms);
+  };
+
   el('chat-history').addEventListener('scroll', uiModule.debounce(() => {
-    const box = el('chat-history');
-    // scrollHistory() advances in several animation frames.  Its early frames
-    // are intentionally not at the bottom yet, so treating those events as a
-    // user scroll cancels the animation before a synthesis below a large tool
-    // trace can become visible.  Wheel/touch handlers still disable follow
-    // mode immediately for real user input.
-    if (uiModule.isAutoScrolling?.()) return;
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    uiModule.setAutoScroll(atBottom);
+    const box = _chatHistoryEl;
+    // scrollHistory(), scrollHistoryInstant(), restoreHistoryScroll() and the
+    // thinking-drawer collapse all change scrollTop without asking the user.
+    // Ignore those events so a working agent keeps the viewport pinned.
+    if (uiModule.isAutoScrolling?.() || uiModule.isProgrammaticScroll?.()) return;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    if (atBottom) {
+      // Resume follow once the user returns to the near-bottom zone. Unlike
+      // the old unconditional call, a not-at-bottom event only disables follow
+      // after a real wheel/touch/scrollbar/keyboard gesture above.
+      uiModule.setAutoScroll(atBottom);
+    } else if (performance.now() < _userScrollIntentUntil) {
+      uiModule.setAutoScroll(false);
+    }
   }, 100));
   // Close all footer popups immediately on any scroll
-  el('chat-history').addEventListener('scroll', () => {
+  _chatHistoryEl.addEventListener('scroll', () => {
     document.querySelectorAll('.ctx-popup, .memory-used-detail, .msg-overflow-menu').forEach(p => p.remove());
     document.querySelectorAll('.memory-used-pill').forEach(p => { p._openDetail = null; });
   }, { passive: true });
 
-  el('chat-history').addEventListener('wheel', (e) => {
+  _chatHistoryEl.addEventListener('wheel', (e) => {
     // Only disable auto-scroll when user scrolls UP (deltaY < 0)
-    if (e.deltaY < 0) uiModule.setAutoScroll(false);
-  });
-  let _touchThrottled = false;
-  el('chat-history').addEventListener('touchmove', () => {
-    if (_touchThrottled) return;
-    _touchThrottled = true;
-    uiModule.setAutoScroll(false);
-    requestAnimationFrame(() => { _touchThrottled = false; });
+    if (e.deltaY < 0) {
+      _noteUserScrollIntent(600);
+      uiModule.setAutoScroll(false);
+    }
   }, { passive: true });
+  let _touchStartY = null;
+  _chatHistoryEl.addEventListener('touchstart', (e) => {
+    _touchStartY = e.touches && e.touches[0] ? e.touches[0].clientY : null;
+  }, { passive: true });
+  _chatHistoryEl.addEventListener('touchmove', (e) => {
+    const y = e.touches && e.touches[0] ? e.touches[0].clientY : null;
+    if (_touchStartY == null || y == null) return;
+    const dy = y - _touchStartY;
+    const box = _chatHistoryEl;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    // Once the finger moves meaningfully, stop fighting the user immediately:
+    // downward drag scrolls back into history, upward drag only counts when
+    // there is room to scroll further down.
+    if (Math.abs(dy) > 4 && (!atBottom || dy > 0)) {
+      _noteUserScrollIntent(1200);
+      uiModule.setAutoScroll(false);
+    }
+  }, { passive: true });
+  _chatHistoryEl.addEventListener('touchend', () => { _touchStartY = null; }, { passive: true });
+  _chatHistoryEl.addEventListener('touchcancel', () => { _touchStartY = null; }, { passive: true });
+  _chatHistoryEl.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') return;
+    const rect = _chatHistoryEl.getBoundingClientRect();
+    const scrollbarWidth = _chatHistoryEl.offsetWidth - _chatHistoryEl.clientWidth;
+    if (scrollbarWidth > 0 && e.clientX >= rect.left + _chatHistoryEl.clientWidth) {
+      // A scrollbar drag has no wheel/touch event. Disable follow immediately
+      // so an in-flight smooth pin cannot fight the drag while we wait for the
+      // debounced scroll event.
+      _noteUserScrollIntent(2500);
+      uiModule.setAutoScroll(false);
+    }
+  }, { passive: true });
+  _chatHistoryEl.addEventListener('keydown', (e) => {
+    if (!['ArrowUp', 'PageUp', 'Home', 'ArrowDown', 'PageDown', 'End'].includes(e.key)) return;
+    _noteUserScrollIntent(600);
+    if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) uiModule.setAutoScroll(false);
+  });
 
   // Internal #session-id links from AI search results
   el('chat-history').addEventListener('click', (e) => {
@@ -552,7 +613,12 @@ function initializeEventListeners() {
       // A new/empty chat has nothing to copy — don't write an empty string and
       // falsely report "Copied".
       if (!transcript.trim()) { uiModule.showToast('Nothing to copy yet'); return; }
-      await uiModule.copyToClipboard(transcript);
+      let text = transcript;
+      try {
+        const dbg = await buildChatDebugInfo(sessionModule.getCurrentSessionId && sessionModule.getCurrentSessionId());
+        text = dbg.header + '\n\n' + transcript + (dbg.turns ? '\n\n' + dbg.turns : '');
+      } catch (err) { console.warn('copy chat debug info failed', err); }
+      await uiModule.copyToClipboard(text);
     });
   }
 
@@ -1283,6 +1349,9 @@ function initializeEventListeners() {
       // is_admin, this is true for the operator of an AUTH_ENABLED=false
       // install, whom the server treats as an administrator.
       window._canManageSettings = settingsAccessFromStatus(d).canManage;
+      // All users share one Browser, so only an administrator gets it.
+      if (!window._canManageSettings) el('tool-live-browser-btn')?.remove();
+      modelsModule.updateStartHint();
       if (typeof settingsModule.syncAdminVisibility === 'function') settingsModule.syncAdminVisibility();
       const userBarName = el('user-bar-name');
       const userBarAvatar = el('user-bar-avatar');
@@ -1656,13 +1725,11 @@ function initializeEventListeners() {
   function syncPlanToggle(active) {
     const chk = el('plan-toggle');
     const status = el('plan-mode-status');
-    const statusToggle = el('plan-mode-status-toggle');
     if (chk) chk.checked = !!active;
     document.body.classList.toggle('plan-mode-active', !!active);
-    if (status) status.hidden = !active;
-    if (statusToggle) {
-      statusToggle.setAttribute('aria-pressed', String(!!active));
-      statusToggle.setAttribute('aria-label', active ? 'Turn off plan mode' : 'Turn on plan mode');
+    if (status) {
+      status.hidden = !active;
+      status.title = active ? 'Plan mode - type /plan off to disable' : '';
     }
   }
 
@@ -1731,6 +1798,7 @@ function initializeEventListeners() {
       if (toggle) toggle.classList.toggle('mode-chat', mode === 'chat');
       // Workspace pill + overflow entry are agent-only - hide immediately (no flash).
       try { workspaceModule.applyMode(mode); } catch (_) {}
+      syncCommandsOffNotice();
       // Tool state is request authority, so synchronize it immediately. A
       // delayed callback could overwrite a user's fast toggle click and send
       // a different allow_bash/allow_web_search value than the UI showed.
@@ -1751,47 +1819,6 @@ function initializeEventListeners() {
     const state = loadToggleState();
     syncPlanToggle(!!state.plan_mode);
     window.__odysseusSetPlanMode = (active) => setPlanMode(active, { silent: true });
-    const statusToggle = el('plan-mode-status-toggle');
-    if (statusToggle) {
-      statusToggle.addEventListener('click', () => setPlanMode(false));
-    }
-    const msgInput = el('message');
-    if (msgInput && !msgInput._odysseusPlanTabToggle) {
-      msgInput._odysseusPlanTabToggle = true;
-      msgInput.addEventListener('keydown', (e) => {
-        if (e.key !== 'Tab' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const st = loadToggleState();
-        setPlanMode(!st.plan_mode);
-      });
-    }
-    const chatBar = document.querySelector('.chat-input-bar');
-    if (chatBar && !chatBar._odysseusPlanSwipeToggle) {
-      chatBar._odysseusPlanSwipeToggle = true;
-      let touchStartX = 0;
-      let touchStartY = 0;
-      let touchStartAt = 0;
-      chatBar.addEventListener('touchstart', (e) => {
-        if (!e.touches || e.touches.length !== 1) return;
-        const t = e.touches[0];
-        touchStartX = t.clientX;
-        touchStartY = t.clientY;
-        touchStartAt = Date.now();
-      }, { passive: true });
-      chatBar.addEventListener('touchend', (e) => {
-        if (!touchStartAt || !e.changedTouches || e.changedTouches.length !== 1) return;
-        if (!window.matchMedia || !window.matchMedia('(max-width: 768px)').matches) return;
-        const t = e.changedTouches[0];
-        const dx = t.clientX - touchStartX;
-        const dy = t.clientY - touchStartY;
-        const dt = Date.now() - touchStartAt;
-        touchStartAt = 0;
-        if (dt > 700 || Math.abs(dx) < 56 || Math.abs(dy) > 28 || Math.abs(dx) < Math.abs(dy) * 2) return;
-        const st = loadToggleState();
-        setPlanMode(!st.plan_mode);
-      }, { passive: true });
-    }
   })();
 
   // ── Tool splash explainer messages (shown first 2 times per tool) ──
@@ -1935,9 +1962,9 @@ function initializeEventListeners() {
   function updatePlusDot() {
     const plusBtn = el('overflow-plus-btn');
     if (!plusBtn) return;
-    const menu = el('overflow-menu');
-    const anyActive = menu ? Array.from(menu.querySelectorAll('.overflow-menu-item.active')).some(item => item.style.display !== 'none') : false;
-    plusBtn.classList.toggle('has-active', anyActive);
+    // The "+" badge was noise: the menu itself already shows which entries
+    // are active. Keep the button clean regardless of tool/workspace state.
+    plusBtn.classList.remove('has-active');
   }
   // External modules (compare) dispatch this when their overflow state changes
   document.addEventListener('overflow-state-change', () => updatePlusDot());
@@ -2279,18 +2306,24 @@ function initializeEventListeners() {
 	    const textarea = el('message');
 	    const inputBottom = document.querySelector('.chat-input-bottom');
 	    const _isMobile = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+	    const _searchModeExitHint = _isMobile ? 'Swipe to swap mode' : 'Tab to swap mode';
 	    let _placeholderHintOn = false;
 
 	    function setComposerPlaceholder(width) {
 	      if (!textarea) return;
+	      if (document.body.classList.contains('search-mode-active')) {
+	        textarea.setAttribute('placeholder', _placeholderHintOn ? _searchModeExitHint : 'Search with SearXNG...');
+	        return;
+	      }
 	      if (_isMobile && _placeholderHintOn) {
-	        textarea.setAttribute('placeholder', 'Swipe to toggle plan');
+	        textarea.setAttribute('placeholder', 'Swipe for search mode');
 	        return;
 	      }
 	      textarea.setAttribute('placeholder', width < PLACEHOLDER_COMPACT_WIDTH ? 'Message...' : 'Message Odysseus...');
 	    }
+	    window._syncComposerPlaceholder = () => setComposerPlaceholder(inputTop.clientWidth || window.innerWidth || 0);
 
-	    if (_isMobile && textarea && !textarea._odysseusPlanPlaceholderHint) {
+	    if (textarea && !textarea._odysseusPlanPlaceholderHint) {
 	      textarea._odysseusPlanPlaceholderHint = true;
 	      setInterval(() => {
 	        _placeholderHintOn = !_placeholderHintOn;
@@ -3121,6 +3154,11 @@ function initializeEventListeners() {
 
   async function _handleNewChatAction({ preferModel = true, focus = true } = {}) {
       if (!sessionModule) return;
+      const _mobileUi = window.innerWidth <= 768 && (window.matchMedia?.('(hover: none)')?.matches || 'ontouchstart' in window);
+      if (_mobileUi) {
+        document.getElementById('welcome-screen')?.classList.remove('kb-hidden');
+        try { document.activeElement?.blur?.(); } catch (_) {}
+      }
       if (_closeCompareIfActive()) return;
       const hasOpenDocument = !!(
         documentModule
@@ -3161,11 +3199,14 @@ function initializeEventListeners() {
       const docBtn3 = el('overflow-doc-btn');
       if (docBtn3) docBtn3.classList.remove('active', 'has-docs');
       document.querySelectorAll('.session-item.active').forEach(s => s.classList.remove('active'));
-      if (focus) {
+      if (focus && !_mobileUi) {
         const input = el('message');
         if (input) { try { input.focus(); } catch (_) {} }
       }
   }
+  // Reviewed email flows (agent unsubscribe) need a fresh chat and agent
+  // authority before they submit a prompt programmatically.
+  window.__odysseusStartNewChat = (options = {}) => _handleNewChatAction(options);
 
   // New session button on icon rail
   const railNewSession = el('rail-new-session');
@@ -3733,6 +3774,19 @@ function startOdysseusApp() {
       _updateStreamingSubmitButton();
       return;
     }
+    // Don't override if recording
+    if (sendBtn.dataset.mode === 'recording') return;
+    // An inline message edit owns the button: it submits the edit, not a chat.
+    if (window.__odysseusMessageEdit) {
+      clearTimeout(sendBtn._collapseTimer);
+      clearTimeout(sendBtn._expandTimer);
+      sendBtn.innerHTML = _sendIcon;
+      sendBtn.title = 'Send edited message';
+      sendBtn.setAttribute('aria-label', 'Send edited message');
+      sendBtn.classList.remove('mic-mode', 'newchat-mode', 'newchat-expanded', 'recording');
+      sendBtn.dataset.mode = 'send';
+      return;
+    }
     const prevMode = sendBtn.dataset.mode || '';
     const hasText = messageInput && messageInput.value.trim().length > 0;
     const hasFiles = _hasAttachments();
@@ -3802,6 +3856,9 @@ function startOdysseusApp() {
       }
     }
     sendBtn.dataset.mode = newMode;
+    if (newMode === 'newchat') sendBtn.setAttribute('aria-label', 'New chat');
+    else if (newMode === 'mic') sendBtn.setAttribute('aria-label', 'Record voice');
+    else sendBtn.setAttribute('aria-label', 'Send message');
   }
 
   if (sendBtn) {
@@ -3817,7 +3874,14 @@ function startOdysseusApp() {
         return;
       }
 
-	      // New chat mode — empty input, no attachments
+      // While a message is being edited inline, the send button submits the
+      // edit instead of opening a new chat.
+      if (window.__odysseusMessageEdit) {
+        window.__odysseusMessageEdit.submit();
+        return;
+      }
+
+	      // New chat mode - empty input, no attachments
 	      if (!hasText && !hasFiles && sendBtn.dataset.mode === 'newchat') {
 	        const isAlreadyNewChat = document.getElementById('chat-container')?.classList.contains('welcome-active');
 	        if (isAlreadyNewChat) {
@@ -3921,8 +3985,9 @@ function startOdysseusApp() {
   // Initial icon state
   _updateSendBtnIcon();
 
-  // Auto-focus input on load
-  if (messageInput) {
+  // Auto-focus input on load (desktop only — on phones it opens the keyboard
+  // and hides the welcome splash before the user has even seen it).
+  if (messageInput && !(window.innerWidth <= 768 && (window.matchMedia?.('(hover: none)')?.matches || 'ontouchstart' in window))) {
     setTimeout(() => messageInput.focus(), 100);
   }
 

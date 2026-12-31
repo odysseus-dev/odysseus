@@ -115,3 +115,20 @@ def test_real_identity_still_reconnects_after_launch():
     result = run_case({'kind':'reconnect','task':task('cookbook-owned')})
     assert len(result['calls']) == 1
     assert 'capture-pane -t cookbook-owned ' in result['calls'][0]
+
+
+def serve():
+    return {**SERVER, 'output': 'Application startup complete', '_serveReady': True}
+
+
+@pytest.mark.parametrize('remembered', ['', 'removed-install'])
+def test_models_of_a_replaced_install_are_forgotten(remembered):
+    state = {'installId': 'this-install', 'env': {'servers': [{'host': ''}]}, 'tasks': []}
+    result = run_case({'tasks': [serve()], 'installId': remembered, 'state': state})
+    assert result['tasks'] == []
+
+
+def test_models_of_this_install_are_kept():
+    state = {'installId': 'this-install', 'env': {'servers': [{'host': ''}]}, 'tasks': []}
+    result = run_case({'tasks': [serve()], 'installId': 'this-install', 'state': state})
+    assert [item['sessionId'] for item in result['tasks']] == ['serve-owned']

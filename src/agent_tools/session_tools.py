@@ -24,18 +24,15 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
 
     Content format:
       Line 1: session name
-      Line 2: model_name (or model_name@endpoint_name)
+      Line 2: model_name (or model_name@endpoint_name); the current chat's model when left out
     """
     _session_manager = get_session_manager()
     if not _session_manager:
         return {"error": "Session manager not available"}
 
     lines = content.strip().split("\n")
-    if len(lines) < 2:
-        return {"error": "Need 2 lines: session name, then model spec"}
-
     name = lines[0].strip()
-    model_spec = lines[1].strip()
+    model_spec = lines[1].strip() if len(lines) > 1 else ""
 
     if not name:
         return {"error": "Session name cannot be empty"}
@@ -43,7 +40,9 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
     source = _session_manager.get_session(session_id) if session_id else None
     source_owner_ok = not owner or (source and getattr(source, "owner", None) == owner)
     source_model = str(getattr(source, "model", "") or "") if source_owner_ok else ""
-    if source_model and source_model.lower() == model_spec.lower():
+    if not model_spec and not source_model:
+        return {"error": "Name a model for the new chat"}
+    if source_model and (not model_spec or source_model.lower() == model_spec.lower()):
         # A child chat using the current model should inherit the exact working
         # runtime. Re-resolving through stored endpoints can select a stale key
         # even while the parent request is successfully using an override.
@@ -83,7 +82,8 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
         except Exception:
             logger.debug("session_created event dispatch failed", exc_info=True)
 
-        return {"session_id": sid, "name": name, "model": model, "endpoint_url": url}
+        return {"session_id": sid, "name": name, "model": model, "endpoint_url": url, "exit_code": 0,
+                "response": f"Created the new chat [{name}](#{sid}). It is ready; do not create it again."}
     except Exception as e:
         logger.error(f"create_session failed: {e}")
         return {"error": f"Failed to create session: {e}"}

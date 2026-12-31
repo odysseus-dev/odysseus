@@ -33,8 +33,9 @@ import {
   // importer uses. A query mismatch loads cookbook.js twice as two separate modules
   // (two _envState objects), which silently sent downloads to the wrong server.
 } from './cookbook.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
+import { isAjaxModel } from './cookbookAjax.js';
 import { _loadTasks, _tmuxGracefulKill, _nextAvailablePort, _taskPort } from './cookbookRunning.js';
 import { openCookbookDependencies } from './cookbook-diagnosis.js';
 import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
@@ -132,8 +133,8 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     if (host) {
       params.set('host', host);
       if (port) params.set('ssh_port', String(port));
-      if (envPath) params.set('venv', envPath);
     }
+    if (envPath) params.set('venv', envPath);
     const r = await _fetchHwfitWithTimeout('/api/cookbook/packages' + (params.toString() ? '?' + params : ''));
     if (!r.ok) return true; // An unavailable probe must not falsely block launch.
     const d = await r.json();
@@ -375,7 +376,7 @@ export function _renderGpuToggles(system) {
 // service restart, and a reload still shows a spinner while it re-fetches. Cache
 // the last successful /models result per param-signature in localStorage so a
 // reload paints instantly, then we refresh in the background and swap.
-const _SCAN_CACHE_KEY = 'hwfit_scan_cache_v1';
+const _SCAN_CACHE_KEY = 'hwfit_scan_cache_v3';
 const _MANUAL_HW_KEY = 'hwfit_manual_hardware_v1';
 const _CTX_KEY = 'hwfit_target_context_v1';
 const _CTX_PRESETS = [8192, 16384, 32768, 50000, 131072, 0]; // 0 = model max
@@ -556,6 +557,18 @@ function _writeScanCache(sig, data) {
   } catch {}
 }
 
+/** Open the Settings tab at one server's entry. An empty host is this machine. */
+export function openServerSettings(host = '') {
+  document.querySelector('#cookbook-modal .cookbook-tab[data-backend="Settings"]')?.click();
+  const entry = [...document.querySelectorAll('.cookbook-server-entry')]
+    .find(row => (row.querySelector('.cookbook-srv-host')?.value?.trim() || '') === (host || ''));
+  if (!entry) return;
+  requestAnimationFrame(() => {
+    entry.scrollIntoView({ block: 'center' });
+    entry.querySelector('.cookbook-srv-host')?.focus({ preventScroll: true });
+  });
+}
+
 // Render a clear scan-failure card into the model list: which server failed, the
 // underlying reason (small), and a Retry button that forces a fresh probe. Used
 // for both the backend-reported error (SSH/probe failure) and network failures,
@@ -568,9 +581,11 @@ function _hwfitShowError(list, host, detail, title = `Couldn't scan ${host || 't
   div.innerHTML =
     `<div style="color:var(--red);font-weight:600;">${esc(title)}</div>`
     + (detail ? `<div style="opacity:0.6;font-size:11px;max-width:340px;line-height:1.4;">${esc(detail)}</div>` : '')
-    + `<button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="margin-top:2px;height:26px;">↻ Retry</button>`;
+    + `<div style="display:flex;gap:8px;margin-top:2px;"><button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="height:26px;">↻ Retry</button>`
+    + `<button type="button" class="hwfit-gpu-btn cookbook-scan-settings" style="height:26px;">Server settings</button></div>`;
   list.innerHTML = '';
   list.appendChild(div);
+  div.querySelector('.cookbook-scan-settings').addEventListener('click', () => openServerSettings(host));
   const rb = div.querySelector('#hwfit-retry');
   if (rb) rb.addEventListener('click', () => { _resetGpuToggleState(); _hwfitFetch(true); });
 }
@@ -783,7 +798,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
   if (_cached) {
     // Tag the restored cache with its host too (scan-sig keys cache per
     // host, so a hit here is always for the current remoteHost).
-    _hwfitCache = { ..._cached, _scannedHost: remoteHost || '' };
+    _hwfitCache = { ..._cached, _scannedHost: remoteHost || '', _saved: true };
     _hwfitRenderHw(hw, _cached.system);
     if (!remoteHost && _cached.system && _cached.system.platform) {
       _envState.platform = _cached.system.platform;
@@ -865,8 +880,9 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
         if (_cacheFetchToken !== _hwfitFetchToken) return;
         if (d && d.error) throw new Error(d.error);
         // Exclude stalled (download-shell) entries — a 12 KB README-only
-        // folder shouldn't count as "downloaded" in the Scan/Download list.
-        _cachedModelIds = new Set((d.models || []).filter(m => m.status !== 'stalled').map(m => m.repo_id));
+        // folder shouldn't count as "downloaded" in the Scan/Download list, nor
+        // should a running download or an empty leftover folder (0 MB).
+        _cachedModelIds = new Set((d.models || []).filter(m => !['stalled', 'downloading'].includes(m.status) && m.size !== '0 MB').map(m => m.repo_id));
         _setLastCacheHost(remoteKey);
         // Re-mark rows if already rendered
         list.querySelectorAll('.hwfit-row[data-model]').forEach(row => {
@@ -1746,16 +1762,21 @@ export function _expandModelRow(row, modelData) {
       // the Running tab while nothing is actually served (and llama.cpp just
       // errors "No GGUF found"). The Configure button and the Serve tab already
       // gate on the cached-model list — mirror that here. When the model isn't
-      // present, honor the button's "Download" half by kicking off the download
-      // instead, then the user can Run again to serve once it finishes.
+      // present, download it first; it launches by itself once that finishes.
       const _short = modelData.name.split('/').pop();
       const _downloaded = _cachedModelIds && (
         _cachedModelIds.has(modelData.name)
         || [..._cachedModelIds].some(id => id === modelData.name || id.endsWith('/' + _short))
       );
       if (_cachedModelIds && !_downloaded) {
-        uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
-        _runModelDownload(modelData, backend, _currentServerValue());
+        if (backend === 'ollama') uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
+        await _runModelDownload(modelData, backend, _currentServerValue(), { runAfter: backend !== 'ollama' });
+        return;
+      }
+      // Ajax needs its adapter and tested settings, which the Launch panel fills in.
+      if (isAjaxModel(modelData.name)) {
+        const { launchDownloadedRepo } = await import('./cookbookServe.js');
+        await launchDownloadedRepo(modelData.name);
         return;
       }
       // Detect backend and port now — the pre-launch guard below needs them.

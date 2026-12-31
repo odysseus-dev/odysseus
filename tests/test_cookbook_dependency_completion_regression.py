@@ -978,8 +978,8 @@ def test_python_server_readiness_requires_llama_cpp_server_module():
     routes_source = _read("routes/cookbook_routes.py")
     helpers_source = _read("routes/cookbook_helpers.py")
 
-    # Windows fallback readiness check requires .server
-    assert 'try { python -c "import llama_cpp.server" 2>$null } catch {}' in routes_source
+    # Windows uses the native llama-server, never the Python package
+    assert "python -m pip install llama-cpp-python" not in routes_source
     # Termux fallback readiness check requires .server
     assert 'if ! python3 -c "import llama_cpp.server" 2>/dev/null; then' in routes_source
     # Build-failure fallback pip check requires .server
@@ -1030,6 +1030,8 @@ async def test_generated_runner_preflight_retires_stale_shim_before_backend_sele
     tmux_log_dir = tmp_path / "tmux_logs"
     tmux_log_dir.mkdir(parents=True)
     monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmux_log_dir)
+    # On Windows the start script would run for real, and install llama.cpp on this machine.
+    monkeypatch.setattr(cookbook_routes, "IS_WINDOWS", False)
     monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
     monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
     monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
@@ -1251,6 +1253,8 @@ async def test_generated_runner_broken_first_healthy_second_e2e(monkeypatch, tmp
     tmux_log_dir = tmp_path / "tmux_logs"
     tmux_log_dir.mkdir(parents=True)
     monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmux_log_dir)
+    # On Windows the start script would run for real, and install llama.cpp on this machine.
+    monkeypatch.setattr(cookbook_routes, "IS_WINDOWS", False)
     monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
     monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
     monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
@@ -1312,6 +1316,8 @@ async def _generate_linux_llama_runner(monkeypatch, tmp_path) -> str:
     tmux_log_dir = tmp_path / "tmux_logs"
     tmux_log_dir.mkdir(parents=True)
     monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmux_log_dir)
+    # On Windows the start script would run for real, and install llama.cpp on this machine.
+    monkeypatch.setattr(cookbook_routes, "IS_WINDOWS", False)
     monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
     monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
     monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")

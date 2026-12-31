@@ -17,7 +17,7 @@ from src.auth_helpers import owner_filter
 from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
 from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
-from src.interactive_gate import wait_for_interactive_quiet
+from src.interactive_gate import foreground_gate_bypassed, wait_for_interactive_quiet
 
 logger = logging.getLogger(__name__)
 
@@ -1974,7 +1974,8 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
             ],
             "started": _time.time(), "cancel": False,
         }
-        await _run_audit_all_job(key, sm, names, url, model, headers, teacher, owner, workload="background")
+        audit_workload = "manual" if foreground_gate_bypassed() else "background"
+        await _run_audit_all_job(key, sm, names, url, model, headers, teacher, owner, workload=audit_workload)
         job = _skill_audit_jobs.get(key, {})
         if job.get("unavailable"):
             raise TaskDeferred("Skill audit model unavailable; retrying later", delay_seconds=20 * 60)
@@ -2149,22 +2150,22 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
 
 
 async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict | None:
-    """Classify one email's urgency with the trained jeff ``triage`` adapter.
+    """Classify one email's urgency with the trained Ajax_jev ``triage`` adapter.
 
     Returns an email-urgency verdict (same shape as the LLM path) or None when
     the per-job flag is off or the adapter is unavailable, so the caller falls
     through to the LLM candidate chain. Only the ``urgency`` question is sent:
-    jeff scores each question in its own forward pass, and that is the question
+    Ajax_jev scores each question in its own forward pass, and that is the question
     this adapter was trained on.
     """
-    from src.jeff_decision import jeff_job_enabled, jeff_systemone, score_value
+    from src.ajax_jev_decision import ajax_jev_job_enabled, ajax_jev_systemone, score_value
 
-    if not jeff_job_enabled("EMAIL_URGENCY"):
+    if not ajax_jev_job_enabled("EMAIL_URGENCY"):
         return None
     message = f"Subject: {item.get('subject','')}\n\n{item.get('body','')}".strip()
     if not message:
         return None
-    answers = await jeff_systemone(
+    answers = await ajax_jev_systemone(
         "triage",
         {"channel": "email", "message": message[:8000]},
         {"urgency": {
@@ -2622,7 +2623,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     continue
                 # ── Spec decision adapter (triage): a calibrated urgency score
                 # with no generated-text prompt. Enabled per-job via
-                # ODYSSEUS_JEFF_EMAIL_URGENCY; any failure returns None and the
+                # ODYSSEUS_AJAX_JEV_EMAIL_URGENCY; any failure returns None and the
                 # LLM candidate chain below still runs.
                 _tri = await _spec_triage_email_urgency(item, triage_version=TRIAGE_VERSION)
                 if _tri is not None:

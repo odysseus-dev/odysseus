@@ -1,6 +1,6 @@
 // static/js/codeRunner.js
 
-import * as uiModule from './ui.js?v=20260916largetoolscroll1';
+import * as uiModule from './ui.js?v=20261231release104';
 
 /**
  * In-browser code runner for Python (Pyodide), JavaScript, and HTML
@@ -225,29 +225,34 @@ export function runHTML(code, panel) {
 }
 
 /**
- * Main entry point — called when a Run button is clicked
+ * Main entry point — called when a trusted Run button is clicked
  */
-export function run(btn) {
+export function run(btn, opts = {}) {
+  if (!opts || opts.trusted !== true) return;
+  if (!btn || btn.tagName !== 'BUTTON') return;
+  if (btn.closest?.('.email-bubble-body, .email-reader-body, .email-bubbles')) return;
   const pre = btn.closest('pre');
   if (!pre) return;
+  // Always execute the visible <code> element — never fall back to a hidden data-code attribute.
   const codeEl = pre.querySelector('code');
-  const code = codeEl ? codeEl.textContent : btn.getAttribute('data-code');
+  if (!codeEl) return;
+  const code = codeEl.textContent;
   const lang = (btn.getAttribute('data-lang') || '').toLowerCase();
 
-  const panel = getOrCreatePanel(pre);
   if (!code || !code.trim()) {
+    const panel = getOrCreatePanel(pre);
     showEmpty(panel);
     return;
   }
 
   if (lang === 'bash' || lang === 'sh' || lang === 'shell' || lang === 'zsh') {
-    runServer(code, panel, 'bash');
+    runServer(code, getOrCreatePanel(pre), 'bash');
   } else if (lang === 'python' || lang === 'py') {
-    runServer(code, panel, 'python');
+    runServer(code, getOrCreatePanel(pre), 'python');
   } else if (lang === 'javascript' || lang === 'js') {
-    runJavaScript(code, panel);
+    runJavaScript(code, getOrCreatePanel(pre));
   } else if (lang === 'html') {
-    runHTML(code, panel);
+    runHTML(code, getOrCreatePanel(pre));
   }
 }
 

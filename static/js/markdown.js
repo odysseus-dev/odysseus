@@ -4,7 +4,7 @@
  * Markdown rendering and content processing utilities
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import { splitTableRow } from './markdown/tableRow.js';
 import { replaceEmojiShortcodes, hasEmojiShortcode } from './emojiShortcodes.js';
 import { escapeHtmlText } from './shared/domain/html.js';
@@ -313,6 +313,28 @@ function flattenLegacyNoteMoreDetails(src) {
 }
 
 const _moreListPayloads = new Map();
+
+// Per-page runtime provenance token stamped on mdToHtml-generated .run-code
+// buttons so untrusted/injected HTML cannot invoke codeRunner.run().
+const _UNTRUSTED_EMAIL_CONTAINER_SELECTOR = '.email-bubble-body, .email-reader-body, .email-bubbles';
+const _CODE_RUN_PROVENANCE = (() => {
+  try {
+    const bytes = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch (_) {
+    return Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+})();
+
+export function isTrustedCodeRunButton(btn) {
+  if (!btn || btn.tagName !== 'BUTTON' || !btn.classList?.contains('run-code')) return false;
+  if (btn.getAttribute('data-code-runner-token') !== _CODE_RUN_PROVENANCE) return false;
+  if (btn.closest?.(_UNTRUSTED_EMAIL_CONTAINER_SELECTOR)) return false;
+  const pre = btn.closest?.('pre');
+  if (!pre || btn.parentElement !== pre) return false;
+  return !!pre.querySelector('code');
+}
 
 function extractMoreListPayloads(src) {
   let lastByKind = {};
@@ -717,7 +739,12 @@ export function hasUnclosedThinkTag(text) {
 }
 
 export function startsWithReasoningPrefix(text) {
-  return /^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |i need |i should |i will |i'll |i am going |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|they are |the question |i can )/i.test(text || '');
+  // Only explicit reasoning/planning markers count here. Conversational
+  // answer openers ("I'll …", "I will …", "I can …", "I am going …") are how
+  // normal replies often begin; treating them as untagged reasoning hid a
+  // complete saved answer (e.g. "I'll open Google Maps …") inside the
+  // collapsed thinking drawer.
+  return /^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |i need |i should |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|they are |the question )/i.test(text || '');
 }
 
 export function normalizeThinkingMarkup(text) {
@@ -788,7 +815,7 @@ function normalizePlainThinking(text) {
     }
   }
 
-  if (/^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|i need to |i should |i will |i'll |i am going )/i.test(trimmed)) {
+  if (startsWithReasoningPrefix(trimmed)) {
     const thinkBlock = withoutPrefix.trim();
     if (thinkBlock) return `<think>${thinkBlock}</think>`;
   }
@@ -1616,7 +1643,7 @@ export function mdToHtml(src, opts) {
     const langClass = lang ? ` class="language-${lang}"` : '';
     const runnableLangs = ['python','py','javascript','js','html','bash','sh','shell','zsh'];
     const runBtn = (lang && runnableLangs.includes(lang.toLowerCase()))
-      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" data-run-key="${RUN_KEY}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
+      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" data-run-key="${RUN_KEY}" data-code-runner-token="${_CODE_RUN_PROVENANCE}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
       : '';
     const editBtn = `<button type="button" class="edit-code" title="Edit"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>`;
     const fenceStamp = sourceMap && fence
@@ -1710,7 +1737,7 @@ export function mdToHtml(src, opts) {
   // right but slip into other formats when listing many in a table.
   // These regexes upgrade the broken forms to proper markdown links so
   // the standard `[text](url)` handler below picks them up.
-  const ANCHOR_KIND = '(?:session|document|note|image|email|event|task|skill|research|cookbook)';
+  const ANCHOR_KIND = '(?:session|document|note|image|email|event|task|skill|research|cookbook|settings)';
   // Case A: `[Name] [#kind-id]` — agent put the URL in brackets, often
   // in a table cell next to the label. Pair them.
   s = s.replace(
@@ -1943,7 +1970,6 @@ export function mdToHtml(src, opts) {
         const align = aligns[col] || '';
         html += `<${tag}${align ? ` data-align="${align}"` : ''} style="padding: 8px; text-align: ${align || 'left'}; border-bottom: 1px solid var(--border);">${cell.trim()}</${tag}>`;
       });
-
       html += '</tr>';
     });
 
@@ -2023,7 +2049,7 @@ export function mdToHtml(src, opts) {
     `<blockquote>${m.trim().replace(/<\/?bq>/g, (t) => t === '<bq>' ? '<p>' : '</p>')}</blockquote>`);
 
   // Paragraphs - but NOT for code block placeholders or allowed HTML
-  s = s.replace(/^(?!<h\d|<ul>|<ol>|<li|<oli>|<\/li>|<pre>|<blockquote>|<bq>|<hr>|___CODE_BLOCK_|___ALLOWED_HTML_|___MATH_BLOCK_|___MERMAID_BLOCK_|___SVG_BLOCK_)([^\n]+)$/gm, '<p>$1</p>');
+  s = s.replace(/^(?!<h\d|<ul>|<ol>|<li|<oli>|<\/li>|<pre>|<blockquote>|<bq>|<hr>|<div|<table|___CODE_BLOCK_|___ALLOWED_HTML_|___MATH_BLOCK_|___MERMAID_BLOCK_|___SVG_BLOCK_)([^\n]+)$/gm, '<p>$1</p>');
 
   // Line breaks within paragraphs
   s = s.replace(/<p>([\s\S]*?)<\/p>/g, (match, content) => {
@@ -2202,7 +2228,8 @@ const markdownModule = {
   renderMermaid,
   renderMath,
   ensureMermaid,
-  ensureKatex
+  ensureKatex,
+  isTrustedCodeRunButton
 };
 
 export default markdownModule;
@@ -2235,6 +2262,13 @@ function _hashThinkingContent(el) {
   }
   return String(h);
 }
+// One sticky choice for every thinking drawer: the last time the user opened
+// or folded one decides how all later ones appear ('1' open, '0' folded).
+const THINK_OPEN_PREF_KEY = 'odysseus.thinkingOpenPref';
+function _thinkingOpenPref() {
+  try { return localStorage.getItem(THINK_OPEN_PREF_KEY); } catch { return null; }
+}
+window.__odysseusThinkingPrefOpen = () => _thinkingOpenPref() === '1';
 function _setThinkingExpanded(content, toggle, header, expanded) {
   if (!content || !toggle) return;
   content.classList.toggle('expanded', expanded);
@@ -2246,9 +2280,13 @@ function _setThinkingExpanded(content, toggle, header, expanded) {
   }
 }
 
-// Delegated click handler for thinking toggle (CSP-safe, no inline onclick)
+// Delegated click handler for thinking toggle (CSP-safe, no inline onclick).
+// Guard the binding: app.js and chatRenderer can load this module under two
+// cache-bust tokens, and a second listener toggles the drawer straight back.
+if (!window.__odysseusThinkingClickBound) {
+window.__odysseusThinkingClickBound = true;
 document.addEventListener('click', function(e) {
-  const listMore = e.target.closest?.('a.chat-link[href^="#notes-more-"], a.chat-link[href^="#skills-more-"], a.chat-link[href^="#memories-more-"], a.chat-link[href^="#events-more-"], a.chat-link[href^="#sessions-more-"]');
+  const listMore = e.target.closest?.('a.chat-link[href^="#notes-more-"], a.chat-link[href^="#skills-more-"], a.chat-link[href^="#memories-more-"], a.chat-link[href^="#sessions-more-"]');
   if (listMore) {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -2305,7 +2343,19 @@ document.addEventListener('click', function(e) {
   if (!content || !toggle) return;
 
   const willExpand = !content.classList.contains('expanded');
-  _setThinkingExpanded(content, toggle, header, willExpand);
+  const liveLabel = header.querySelector('.live-think-header-text');
+  if (liveLabel) {
+    // Live drawer: while the model is still thinking its header is the running
+    // status, so only flip classes; once done, swap View/Hide like the others.
+    content.classList.toggle('expanded', willExpand);
+    toggle.classList.toggle('expanded', willExpand);
+    if (/^(View|Hide) thinking process$/.test(liveLabel.textContent || '')) {
+      liveLabel.textContent = (willExpand ? 'Hide' : 'View') + ' thinking process';
+    }
+  } else {
+    _setThinkingExpanded(content, toggle, header, willExpand);
+  }
+  try { localStorage.setItem(THINK_OPEN_PREF_KEY, willExpand ? '1' : '0'); } catch {}
 
   // Persist by content hash so the choice survives a refresh.
   const hash = _hashThinkingContent(content);
@@ -2315,6 +2365,7 @@ document.addEventListener('click', function(e) {
   else set.delete(hash);
   _saveExpandedSet(set);
 });
+}
 
 // Watch the chat history; whenever a thinking section appears, expand it if
 // its hash matches one the user previously expanded.
@@ -2327,14 +2378,19 @@ document.addEventListener('click', function(e) {
       ? [root]
       : [...root.querySelectorAll('.thinking-section')];
     if (!sections.length) return;
+    const pref = _thinkingOpenPref();
+    if (pref === '0') return;
     const set = _loadExpandedSet();
-    if (!set.size) return;
+    if (pref !== '1' && !set.size) return;
     for (const sec of sections) {
       const content = sec.querySelector('.thinking-content');
       if (!content) continue;
       if (content.classList.contains('expanded')) continue;
-      const hash = _hashThinkingContent(content);
-      if (!hash || !set.has(hash)) continue;
+      if (sec.querySelector('.live-think-header-text')) continue;
+      if (pref !== '1') {
+        const hash = _hashThinkingContent(content);
+        if (!hash || !set.has(hash)) continue;
+      }
       const header = sec.querySelector('.thinking-header[data-thinking-id]');
       const id = header?.dataset.thinkingId;
       const toggle = id ? document.getElementById(id + '-toggle') : null;
@@ -2369,13 +2425,14 @@ function _endpointNameFromUrl(url) {
   }
 }
 
-const _ownEndpointAddButtons = new WeakSet();
+const _trustedEndpointAddButtons = new WeakSet();
 let _modelEndpointLinkWatcherWired = false;
 const _UNTRUSTED_ENDPOINT_CONTAINERS =
   'label, .email-bubbles, .email-bubble-body, .email-body, .email-reader-body, #email-reader-body, .doc-rich-preview, #doc-preview, #doc-email-richbody, .doc-preview-content, [contenteditable="true"]';
 
 function _appendEndpointAddButtons(root) {
   if (!root || !root.querySelectorAll) return;
+  if (root.closest?.(_UNTRUSTED_EMAIL_CONTAINER_SELECTOR)) return;
   const anchors = root.matches?.('a[href]')
     ? [root]
     : [...root.querySelectorAll('a[href]')];
@@ -2393,7 +2450,7 @@ function _appendEndpointAddButtons(root) {
     btn.dataset.endpointUrl = new URL(href, window.location.origin).href.replace(/\/+$/, '');
     btn.title = 'Add this OpenAI-compatible endpoint to the model picker';
     btn.innerHTML = '<span aria-hidden="true">+</span><span>Add to model picker</span>';
-    _ownEndpointAddButtons.add(btn);
+    _trustedEndpointAddButtons.add(btn);
     anchor.insertAdjacentElement('afterend', btn);
   }
 }
@@ -2466,7 +2523,8 @@ async function _registerEndpointFromButton(btn) {
   document.addEventListener('click', (e) => {
     const btn = e.target.closest?.('.model-endpoint-add-btn');
     // Only a button that this page added itself, not HTML from a document.
-    if (!btn || !_ownEndpointAddButtons.has(btn)) return;
+    if (!btn || !_trustedEndpointAddButtons.has(btn)) return;
+    if (btn.closest?.(_UNTRUSTED_ENDPOINT_CONTAINERS)) return;
     e.preventDefault();
     e.stopPropagation();
     _registerEndpointFromButton(btn);
