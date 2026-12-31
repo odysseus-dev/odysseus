@@ -145,6 +145,14 @@ def _assert_cookbook_moved(app):
     assert (app / ".cache/huggingface/hub/model").read_text(encoding="utf-8") == "model"
 
 
+@pytest.mark.parametrize("place", [".ssh", ".local", ".cache/huggingface"])
+def test_compose_upgrade_after_interrupted_access_check(old_install, place):
+    setup, app = old_install
+    (app / place / ".odysseus-access-test").write_bytes(b"odysseus")
+    setup.move_cookbook_storage()
+    _assert_cookbook_moved(app)
+
+
 @pytest.mark.parametrize("state", ["moving", "done"])
 def test_compose_upgrade_interrupted_marker_write(old_install, state):
     setup, app = old_install
@@ -348,11 +356,13 @@ def test_files_put_in_the_data_folder_later_are_not_taken_over(old_install):
 @pytest.mark.parametrize("name, place", [("ssh", ".ssh"), ("local", ".local"), ("huggingface", ".cache/huggingface")])
 def test_compose_upgrade_never_overwrites_files(old_install, name, place):
     setup, app = old_install
+    (app / place / ".odysseus-access-test").touch()
     (app / place / "existing").write_text("keep", encoding="utf-8")
     with pytest.raises(setup.StartupError, match="both hold files"):
         setup.move_cookbook_storage()
     assert (app / place / "existing").read_text(encoding="utf-8") == "keep"
     assert (app / "data/ssh/id_ed25519").is_file()
+    assert not (app / ".local/.odysseus-storage").exists()
 
 
 def test_direct_docker_launches_are_left_alone(old_install, monkeypatch):

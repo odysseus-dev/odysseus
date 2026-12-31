@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 APP = Path("/app")
+ACCESS_TEMP_PREFIX = ".odysseus-access-"
 MARKER_TEMP_PREFIX = ".odysseus-storage.tmp-"
 
 
@@ -25,7 +26,7 @@ def check_writable_directory(directory):
     try:
         # A named temporary file exercises creation and unlink, including on
         # storage servers where mode bits alone do not describe access.
-        with tempfile.NamedTemporaryFile(dir=directory, prefix=".odysseus-access-") as probe:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=ACCESS_TEMP_PREFIX) as probe:
             probe.write(b"odysseus")
             probe.flush()
             probe.seek(0)
@@ -82,12 +83,10 @@ def move_cookbook_storage():
             if _names(legacy):
                 old[name] = legacy
         if state is None:
+            # A kill can leave an access probe or a temporary marker on the new mounts.
+            temporary = (ACCESS_TEMP_PREFIX, MARKER_TEMP_PREFIX)
             for name, legacy in old.items():
-                entries = _names(places[name])
-                if name == "local":
-                    # A kill before replace can leave the temporary marker behind.
-                    entries = [entry for entry in entries if not entry.startswith(MARKER_TEMP_PREFIX)]
-                if entries:
+                if any(not entry.startswith(temporary) for entry in _names(places[name])):
                     advice = "Keep one of them."
                     if name == "huggingface":
                         advice = f"Do not empty {legacy}. The new folder may contain only links to your models there."
