@@ -102,7 +102,13 @@ function makeDom() {
     register('.note-form-attachments', 'div');
     register('.note-attach-input[data-kind="image"]', 'input');
     const seg = register('.note-form-type-seg', 'div');
-    seg.querySelectorAll = () => [];
+    const pills = ['note', 'todo', 'draw'].map(t => {
+      const b = makeEl('button');
+      b.dataset.type = t;
+      return b;
+    });
+    seg.querySelectorAll = (s) => (s === '.note-form-type-pill' ? pills : []);
+    seg.querySelector = (s) => pills.find(p => s.includes(`"${p.dataset.type}"`)) || null;
     register('.note-form-remind-btn', 'button');
     register('.note-form-due', 'input');
     register('.note-form-repeat', 'input');
@@ -129,6 +135,8 @@ function makeDom() {
       if (map.has(sel)) return map.get(sel);
       if (sel === '.note-form-content') return bodyEl.children.find(c => c.className === 'note-form-content') || null;
       if (sel === '.note-form-conflict') return form.children.find(c => c.className === 'note-form-conflict') || null;
+      if (sel === '.note-form-draft-notice') return form.children.find(c => c.className === 'note-form-draft-notice') || null;
+      if (sel.startsWith('.note-form-type-pill')) return seg.querySelector(sel);
       return null;
     };
     form.querySelectorAll = (sel) => {
@@ -179,6 +187,11 @@ function makeDom() {
             const parts={'.note-todo-input':makeEl('input'),'.note-todo-check':check,'.note-todo-remove':makeEl('button')};
             el.querySelector=k=>parts[k]||null;
           }
+          if (el.className === 'note-form-draft-notice') {
+            const copyBtn = makeEl('button');
+            const discardBtn = makeEl('button');
+            el.querySelector = (s) => (s.includes('copy') ? copyBtn : s.includes('discard') ? discardBtn : null);
+          }
           if (el.className === 'note-form-conflict') {
             const reloadBtn = makeEl('button');
             const keepBtn = makeEl('button');
@@ -204,6 +217,8 @@ function makeDom() {
 function makeStorage() {
   const map = new Map();
   return {
+    get length() { return map.size; },
+    key: (i) => [...map.keys()][i] ?? null,
     getItem: (k) => (map.has(k) ? map.get(k) : null),
     setItem: (k, v) => { map.set(k, String(v)); },
     removeItem: (k) => { map.delete(k); },
@@ -286,4 +301,63 @@ test('G ticking or removing a todo item is backed up across Escape', async()=>{
   assert.equal(rows2.length,1);
   assert.equal(rows2[0].querySelector('.note-todo-input').value,'Pack');
   assert.equal(rows2[0].querySelector('.note-todo-check').getAttribute('aria-pressed'),'true');
+});
+test('H clicking Note then Todo preserves headings and edits made in Note mode', async()=>{
+  const md='## Monday\n- [ ] a1\n- [ ] a2\n## Tuesday\n- [ ] b1';
+  const n={...base,note_type:'checklist',content:md};
+  const {S,qa}=setup(n); const f=qa._openInlineForm('note','',{...S.note});
+  f.querySelector('.note-form-type-pill[data-type="note"]').click();
+  assert.equal(f.querySelector('.note-form-content').value,md);
+  f.querySelector('.note-form-content').value='## Monday\n- [ ] a1 edited\n- [ ] a2\n## Tuesday\n- [ ] b1';
+  f.querySelector('.note-form-content').dispatch('input');
+  f.querySelector('.note-form-type-pill[data-type="todo"]').click();
+  f.querySelector('.note-form-save').click(); await wait();
+  assert.equal(S.note.content,'## Monday\n- [ ] a1 edited\n- [ ] a2\n## Tuesday\n- [ ] b1');
+});
+test('I removing a task keeps remaining tasks under their original headings', async()=>{
+  const md='## Monday\n- [ ] a1\n- [ ] a2\n## Tuesday\n- [ ] b1';
+  const n={...base,note_type:'checklist',content:md};
+  const {S,qa}=setup(n); const f=qa._openInlineForm('note','',{...S.note});
+  f.querySelectorAll('.note-todo-row')[1].querySelector('.note-todo-remove').click();
+  f.querySelector('.note-form-save').click(); await wait();
+  assert.equal(S.note.content,'## Monday\n- [ ] a1\n## Tuesday\n- [ ] b1');
+});
+test('J checklist with plain text and no task lines does not duplicate text on title edit', async()=>{
+  const n={...base,note_type:'checklist',content:'milk\neggs'};
+  const {S,qa}=setup(n); const f=qa._openInlineForm('note','',{...S.note});
+  f.querySelector('.note-form-title').value='Groceries'; f.dispatch('input');
+  f.querySelector('.note-form-save').click(); await wait();
+  assert.equal(S.note.content,'- [ ] milk\n- [ ] eggs');
+});
+test('K stale draft remains recoverable across typing and saving until explicitly discarded', async()=>{
+  const {S,qa,storage}=setup({...base});
+  const f1=qa._openInlineForm('note','',{...S.note});
+  f1.querySelector('.note-form-content').value='stale draft text'; f1.dispatch('input');
+  f1.dispatch('keydown',{key:'Escape'});
+  S.note={...S.note,content:'theirs',body_revision:'rev-2',updated_at:'u2'};
+  const f2=qa._openInlineForm('note','',{...S.note});
+  assert.ok(f2.querySelector('.note-form-draft-notice'),'stale draft notice should show');
+  f2.querySelector('.note-form-content').value='fresh save text'; f2.dispatch('input');
+  f2.querySelector('.note-form-save').click(); await wait();
+  assert.equal(S.note.content,'fresh save text');
+  const f3=qa._openInlineForm('note','',{...S.note});
+  const notice3=f3.querySelector('.note-form-draft-notice');
+  assert.ok(notice3,'stale draft notice must still appear after saving new edit');
+  assert.ok(String(storage.getItem('odysseus-note-recovery-n1')||'').includes('stale draft text'));
+  notice3.querySelector('.note-form-draft-discard').click();
+  assert.equal(storage.getItem('odysseus-note-recovery-n1'),null);
+});
+test('L saved new note does not reappear in the next new note', async()=>{
+  const {qa,storage}=setup({...base});
+  const f1=qa._openInlineForm('note');
+  f1.querySelector('.note-form-content').value='Buy bread'; f1.dispatch('input');
+  f1.dispatch('keydown',{key:'Escape'});
+  const f2=qa._openInlineForm('note');
+  assert.equal(f2.querySelector('.note-form-content').value,'Buy bread');
+  f2.querySelector('.note-form-save').click(); await wait();
+  const f3=qa._openInlineForm('note');
+  assert.equal(f3.querySelector('.note-form-content').value,'');
+  for (let i=0; i<storage.length; i++) {
+    assert.ok(!storage.key(i).includes('__new__'), `leftover key: ${storage.key(i)}`);
+  }
 });
