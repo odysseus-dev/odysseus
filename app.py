@@ -111,6 +111,7 @@ from core.middleware import (
     SecurityHeadersMiddleware,
     get_application_route_path,
     is_cors_preflight,
+    require_admin,
     path_is_route_or_child,
     with_asgi_root_path,
 )
@@ -398,7 +399,6 @@ if AUTH_ENABLED:
         "/api/version",
         "/login",
         "/opensearch.xml",
-        "/logo",
     }
     AUTH_EXEMPT_PREFIXES = ["/static"]
     # Dynamic paths whose own handler proves identity via a path-embedded
@@ -915,9 +915,6 @@ async def activity_heartbeat(request: Request):
         maybe_stop_background_tasks_for_heartbeat,
     )
 
-    # A heartbeat is presence, not foreground work. It may keep the quiet gate
-    # closed briefly, but must never abort scheduler tasks; clicking Run now
-    # itself produces browser activity and used to kill the run it just queued.
     await mark_browser_activity()
     asyncio.create_task(maybe_stop_background_tasks_for_heartbeat(partial(_stop_own_background_tasks, request)))
     return {"ok": True}
@@ -1163,15 +1160,6 @@ app.include_router(setup_companion_routes())
 
 # ========= ROUTES (kept in app.py) =========
 
-@app.get("/logo")
-async def logo_preview():
-    """Standalone logo studies page (Viking mark + wordmark trials)."""
-    return FileResponse(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "logo.html"),
-        headers={"Cache-Control": "no-store, max-age=0"},
-    )
-
-
 @app.get("/opensearch.xml")
 async def opensearch_description(request: Request):
     """OpenSearch descriptor so Firefox can add Odysseus as a search engine."""
@@ -1261,8 +1249,11 @@ _DEBUG_INFO_GIT = None
 
 
 @app.get("/api/debug-info")
-async def get_debug_info():
-    """Non-secret runtime details for the "Copy chat" debug block (key presence only)."""
+async def get_debug_info(request: Request):
+    """Non-secret runtime details for the "Copy chat" debug block (key presence only).
+
+    The server's search setup and environment are for administrators.
+    """
     global _DEBUG_INFO_GIT
     import os
     import subprocess
@@ -1273,13 +1264,23 @@ async def get_debug_info():
     root = os.path.dirname(os.path.abspath(__file__))
     if _DEBUG_INFO_GIT is None:
         try:
-            out = subprocess.run(
+            out = await asyncio.to_thread(
+                subprocess.run,
                 ["git", "-C", root, "status", "--porcelain", "--untracked-files=no"],
                 capture_output=True, text=True, timeout=5,
             )
             _DEBUG_INFO_GIT = bool(out.stdout.strip()) if out.returncode == 0 else None
         except Exception:
             _DEBUG_INFO_GIT = None
+
+    app_info = {
+        "version": APP_VERSION, "build": APP_BUILD_VERSION,
+        "source_commit": APP_SOURCE_COMMIT, "local_changes": _DEBUG_INFO_GIT,
+    }
+    try:
+        require_admin(request)
+    except HTTPException:
+        return {"app": app_info}
 
     def _mtime(rel):
         try:
@@ -1304,10 +1305,7 @@ async def get_debug_info():
         "ODYSSEUS_AJAX_REQUIRED_SEARCH",
     )
     return {
-        "app": {
-            "version": APP_VERSION, "build": APP_BUILD_VERSION,
-            "source_commit": APP_SOURCE_COMMIT, "local_changes": _DEBUG_INFO_GIT,
-        },
+        "app": app_info,
         "search": {
             "provider": os.environ.get("ODYSSEUS_SEARCH_PROVIDER", "").strip().lower()
             or s.get("search_provider") or "searxng",
@@ -1842,6 +1840,12 @@ async def _shutdown_application(application):
     except Exception as e:
         completed = False
         logger.warning(f"Private browser shutdown error: {e}")
+    try:
+        from src.live_browser import live_browser
+        completed = await shutdown.close_resource(live_browser.shutdown()) and completed
+    except Exception as e:
+        completed = False
+        logger.warning(f"Browser panel shutdown error: {e}")
     # Close webhook manager
     try:
         completed = await shutdown.close_resource(webhook_manager.close()) and completed

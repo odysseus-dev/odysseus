@@ -1395,6 +1395,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Same for an instance that had the retired "Off" approval mode
             # stored: it used to skip the cards, and no longer does.
             settings["tool_approval_mode_off_retired"] = _load_settings().get("tool_approval_mode") == "off"
+            settings["agent_sandbox_available"] = containment._platform_has_sandbox()
             return settings
         return project_user_settings(settings)
 

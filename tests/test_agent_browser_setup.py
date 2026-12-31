@@ -38,7 +38,7 @@ def test_same_version_everywhere_and_a_writable_home_in_docker():
 
 
 def test_browser_tools_load_without_posix_only_modules():
-    code = ("import sys, os, signal\nsys.modules['pwd'] = None\ndel signal.SIGKILL, os.getuid\n"
+    code = ("import sys, os, signal\nsys.modules['pwd'] = None\nfor module, name in ((signal, 'SIGKILL'), (os, 'getuid')):\n    if hasattr(module, name): delattr(module, name)\n"
             "from src.agent_tools import web_tools, web_tools_prewave3 as old\nold._user_runtime_dir(); web_tools._user_runtime_dir(); print('ok')")
     done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.stdout.strip().endswith("ok"), done.stderr[-1500:]
@@ -48,8 +48,8 @@ def test_a_stuck_browser_is_stopped_where_there_are_no_process_groups(monkeypatc
     from src import process_lifecycle as lifecycle
     killed = []
     monkeypatch.setattr(lifecycle, "IS_WINDOWS", True)
-    monkeypatch.delattr(lifecycle.os, "killpg")
-    monkeypatch.delattr(lifecycle.signal, "SIGKILL")
+    monkeypatch.delattr(lifecycle.os, "killpg", raising=False)
+    monkeypatch.delattr(lifecycle.signal, "SIGKILL", raising=False)
     monkeypatch.setattr(lifecycle.os, "kill", lambda pid, sig: killed.append(pid))
     assert len(lifecycle.term_kill_steps(1)) == 2
     assert lifecycle.signal_group(4321, 4321, lifecycle.signal.SIGTERM) and killed == [4321]
