@@ -38,6 +38,7 @@ except ModuleNotFoundError:
         except Exception:
             return "<endpoint>"
 from core.middleware import require_admin
+from src.ajax_model import hide_bare_model
 from src.constants import COOKBOOK_STATE_FILE
 from src.image_model_ids import looks_like_video_generation_model
 from src.llm_core import _detect_provider, _host_match, ANTHROPIC_MODELS
@@ -949,8 +950,8 @@ def _openai_model_ids(data: Any) -> List[str]:
         items = data.get("data")
     else:
         items = None
-    return [m["id"] for m in (items or [])
-            if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
+    return hide_bare_model([m["id"] for m in (items or [])
+                            if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]])
 
 
 def _ollama_model_names(data: Any) -> List[str]:
