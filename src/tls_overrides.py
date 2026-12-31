@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 _extra_bundle_path: Optional[str] = (os.environ.get("LLM_CA_BUNDLE") or "").strip() or None
 
 
-def system_ssl_context() -> ssl.SSLContext:
+def ssl_context_with_bundled_roots() -> ssl.SSLContext:
     """Verify against the computer's certificates plus the bundled ones.
 
     Windows only downloads a root certificate once its own software has needed

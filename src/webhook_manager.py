@@ -15,7 +15,7 @@ import httpcore
 import httpx
 
 from src.database import SessionLocal, Webhook
-from src.tls_overrides import system_ssl_context
+from src.tls_overrides import ssl_context_with_bundled_roots
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +215,7 @@ class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
 
     def __init__(self, ip: ipaddress._BaseAddress):
         self._pool = httpcore.AsyncConnectionPool(
-            ssl_context=system_ssl_context(),
+            ssl_context=ssl_context_with_bundled_roots(),
             http1=True,
             http2=False,
             network_backend=_PinnedAsyncBackend(ip),

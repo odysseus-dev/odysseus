@@ -23,7 +23,7 @@ def test_bundled_certificates_fill_the_gaps(monkeypatch):
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     _empty_system(monkeypatch)
-    ctx = tls_overrides.system_ssl_context()
+    ctx = tls_overrides.ssl_context_with_bundled_roots()
     assert _roots(ctx) == bundled
     assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
 
@@ -31,4 +31,4 @@ def test_bundled_certificates_fill_the_gaps(monkeypatch):
 def test_an_operators_own_list_is_not_widened(monkeypatch):
     monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
     _empty_system(monkeypatch)
-    assert not _roots(tls_overrides.system_ssl_context())
+    assert not _roots(tls_overrides.ssl_context_with_bundled_roots())
