@@ -98,6 +98,16 @@ Bundled in `static/fonts/`:
 | [Fira Code](https://github.com/tonsky/FiraCode) 6.2 | SIL Open Font License 1.1 ([full notice](licenses/FiraCode-OFL-1.1.txt)) | Nikita Prokopov & contributors |
 | [Inter](https://github.com/rsms/inter) 4.1 (hinted WOFF2) | SIL Open Font License 1.1 ([full notice](licenses/Inter-OFL-1.1.txt)) | Rasmus Andersson |
 | [OpenDyslexic](https://opendyslexic.org/) (`fonts/OpenDyslexic-{Regular,Bold}.woff2`) | SIL Open Font License 1.1 ([`licenses/OpenDyslexic-OFL.txt`](licenses/OpenDyslexic-OFL.txt)) | Abbie Gonzalez |
+| [Bebas Neue](https://github.com/dharmatype/Bebas-Neue) | SIL Open Font License 1.1 ([full notice](licenses/BebasNeue-OFL-1.1.txt)) | Ryoichi Tsunekawa (Dharma Type) |
+| [Bungee](https://github.com/djrrb/Bungee) | SIL Open Font License 1.1 ([full notice](licenses/Bungee-OFL-1.1.txt)) | David Jonathan Ross |
+| [Fraunces](https://github.com/undercasetype/Fraunces) | SIL Open Font License 1.1 ([full notice](licenses/Fraunces-OFL-1.1.txt)) | Undercase Type, Phaedra Charles, Flavia Zimbardi |
+| [Instrument Serif](https://github.com/Instrument/instrument-serif) | SIL Open Font License 1.1 ([full notice](licenses/InstrumentSerif-OFL-1.1.txt)) | Rodrigo Fuenzalida, Jordan Egstad |
+| [Lobster](https://github.com/impallari/The-Lobster-Font) | SIL Open Font License 1.1 ([full notice](licenses/Lobster-OFL-1.1.txt)) | Impallari Type |
+| [Playfair Display](https://github.com/clauseggers/Playfair-Display) | SIL Open Font License 1.1 ([full notice](licenses/PlayfairDisplay-OFL-1.1.txt)) | Claus Eggers Sørensen |
+| [Roboto](https://github.com/googlefonts/roboto-classic) | SIL Open Font License 1.1 ([full notice](licenses/Roboto-OFL-1.1.txt)) | Christian Robertson, ParaType, Font Bureau |
+| [Roboto Mono](https://github.com/googlefonts/robotomono) | SIL Open Font License 1.1 ([full notice](licenses/RobotoMono-OFL-1.1.txt)) | Christian Robertson |
+| [Space Grotesk](https://github.com/floriankarsten/space-grotesk) | SIL Open Font License 1.1 ([full notice](licenses/SpaceGrotesk-OFL-1.1.txt)) | Florian Karsten |
+| [Syne](https://gitlab.com/bonjour-monde/fonderie/syne-typeface) | SIL Open Font License 1.1 ([full notice](licenses/Syne-OFL-1.1.txt)) | Bonjour Monde, Lucas Descroix, George Triantafyllakos |
 
 ## Python dependencies
 
@@ -128,7 +138,26 @@ Core (`requirements.txt`) and optional (`requirements-optional.txt`):
 | qrcode\[pil] | BSD-3-Clause |
 | croniter | MIT |
 | pytest / pytest-asyncio | MIT / Apache-2.0 |
-| duckduckgo-search (optional) | MIT |
+| ddgs | MIT |
+| aiohttp | Apache-2.0 AND MIT |
+| certifi | MPL-2.0 |
+| httpcore | BSD-3-Clause |
+| pypdfium2 | BSD-3-Clause / Apache-2.0, plus the licenses of the bundled PDFium and its dependencies |
+| Pillow | MIT-CMU |
+| pdfplumber | MIT |
+| soupsieve | MIT |
+| grpcio | Apache-2.0 |
+| yt-dlp | Unlicense |
+| nh3 | MIT |
+| python-dateutil | BSD-3-Clause |
+| psycopg2-binary | LGPL-3.0-or-later with OpenSSL exception |
+| rapidocr (optional) | Apache-2.0 |
+| onnxruntime (optional) | MIT |
+| faster-whisper (optional) | MIT |
+| av / PyAV (optional) | BSD-3-Clause (the binary wheels also bundle FFmpeg, under its own licenses) |
+| kokoro (optional) | Apache-2.0 |
+| soundfile (optional) | BSD-3-Clause |
+| psd-tools (optional) | MIT |
 | markitdown (optional — Office/EPUB text extraction) | MIT |
 | **PyMuPDF** *(optional — form-filling only)* | **AGPL-3.0** — see note below |
 
@@ -150,8 +179,8 @@ credit:
 
 ### License-compatibility notes (for the repo's own LICENSE choice)
 
-The **core ships fully permissive** (MIT-compatible), so the two copyleft
-concerns from earlier are resolved:
+Odysseus is licensed under **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)).
+The third-party components credited here keep their own licenses.
 
 - **PDF text extraction** now uses **`pypdf`** (BSD-3-Clause) and **encoding
   detection** uses **`charset-normalizer`** (MIT). chardet (LGPL-2.1) has been
@@ -159,15 +188,16 @@ concerns from earlier are resolved:
 - **PyMuPDF (AGPL-3.0)** is no longer a core dependency. It is **optional** and
   used *only* by the PDF form-filling feature (`src/pdf_forms.py` and the form
   endpoints in `routes/document_routes.py`), lazy-imported and listed in
-  `requirements-optional.txt`. The MIT core runs without it. If you choose to
-  install it, AGPL's network clause then applies to *that feature* for your
-  deployment (Artifex also sells a commercial PyMuPDF license that lifts this).
+  `requirements-optional.txt`. Odysseus runs without it. If you install it,
+  PyMuPDF's own AGPL-3.0 terms apply to it, including the network clause. A
+  commercial PyMuPDF license from Artifex covers PyMuPDF only; it does not
+  change the AGPL-3.0-or-later license of Odysseus.
 - **`caldav`** (Python lib) is **dual-licensed GPL-3.0-or-later OR Apache-2.0**.
-  Odysseus uses it under **Apache-2.0**, which is permissive and MIT-compatible.
+  Odysseus uses it under **Apache-2.0**, which is compatible with AGPL-3.0.
 - **`dompurify`** (vendored frontend library) is **dual-licensed MPL-2.0 OR Apache-2.0**.
-  Odysseus uses it under **Apache-2.0**, which is permissive and MIT-compatible.
+  Odysseus uses it under **Apache-2.0**, which is compatible with AGPL-3.0.
 - **`markitdown`** (Microsoft) is **MIT** and used only as an *optional* dependency for Office/EPUB text
-  extraction (`src/markitdown_runtime.py`), lazy-imported with graceful fallback — the MIT core runs without
+  extraction (`src/markitdown_runtime.py`), lazy-imported with graceful fallback — Odysseus runs without
   it. The cloud `az-doc-intel` extra is deliberately **not** installed, keeping extraction fully local.
 
 ---

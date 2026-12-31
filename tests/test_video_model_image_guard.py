@@ -83,3 +83,17 @@ def test_video_models_stay_selectable():
     assert _is_chat_model("grok-imagine-video-1.5")
     assert _is_chat_model("grok-imagine-image-2.0")
     assert _is_chat_model("grok-4-fast")
+
+
+def test_chat_image_edit_only_reuses_the_chat_model_when_it_is_an_image_model():
+    routes = (ROOT / "routes" / "chat_routes.py").read_text(encoding="utf-8")
+    assert "looks_like_image_generation_model(sess.model)" in routes
+    assert "model_spec=_edit_model_spec" in routes
+    assert "model_spec=sess.model," not in routes
+
+
+def test_video_models_route_to_video_generation():
+    routes = (ROOT / "routes" / "chat_routes.py").read_text(encoding="utf-8")
+    assert "looks_like_video_generation_model(model)" in routes
+    assert "_session_video_model" in routes
+    assert "image_path=(" in routes

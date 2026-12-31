@@ -180,7 +180,8 @@ def test_direct_image_dispatch_preserves_permissions(monkeypatch, editing, restr
         _image_attachments=lambda *args, **kwargs: [{'path': '/test.png'}] if editing else [],
         message='A thumbnail', session='test-session', sess=_session(model='gpt-5-image'),
         incognito=True, _active_streams=active_streams,
-        asyncio=asyncio, time=time, json=json, Dict=dict, Any=object,
+        asyncio=asyncio, time=time, json=json, re=__import__("re"), Dict=dict, Any=object,
+        looks_like_video_generation_model=getattr(chat_routes, "looks_like_video_generation_model"),
         _request_authority=SimpleNamespace(owner_is_current=lambda: True),
     )
     exec(compile(module, '<image route>', 'exec'), namespace)

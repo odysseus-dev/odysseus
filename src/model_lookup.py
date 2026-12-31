@@ -37,7 +37,7 @@ class _Endpoint:
 
     def __init__(self, row: Any, owner: Optional[str], model_type: Optional[str]):
         self._row, self._owner, self._model_type = row, owner, model_type
-        self._anthropic = self._list_is_a_guess = False
+        self._anthropic = self._list_is_a_guess = self._has_image_api = False
 
     def route(self, model: str) -> Route:
         return build_chat_url(self._base), model, self._headers
@@ -62,8 +62,11 @@ class _Endpoint:
         return list(dict.fromkeys(saved)) or list(ANTHROPIC_MODELS)
 
     def _served_models(self) -> List[str]:
+        from src.custom_image_api import config_model_id, parse_config
         from src.llm_core import httpx_get_kimi_aware
 
+        image_api_cfg = parse_config(getattr(self._row, "image_api", None))
+        self._has_image_api = image_api_cfg is not None
         try:
             url = build_models_url(self._base)
             if url:
@@ -78,8 +81,16 @@ class _Endpoint:
             else:
                 models = json.loads(self._row.cached_models or "[]")
         except Exception:
-            # Saved names of an endpoint that does not answer are of no use.
-            return []
+            if not image_api_cfg:
+                # Saved names of an endpoint that does not answer are of no use.
+                return []
+            # Custom image API servers often do not implement OpenAI /models.
+            models = _id_list(getattr(self._row, "cached_models", None))
+        if image_api_cfg:
+            api_model = config_model_id(image_api_cfg)
+            if api_model:
+                models.append(api_model)
+            models += _id_list(getattr(self._row, "cached_models", None))
         # Manual and local image endpoints often have pinned model ids, while the
         # server lists a runtime alias or only its internal id. A gateway can keep
         # its image models in another catalogue, so pinned ids count everywhere.
@@ -95,12 +106,15 @@ class _Endpoint:
                 return model
         if self._anthropic:
             return self._find_claude(wanted)
+        image_wanted = _names_an_image_model(name)
         for model in self.models:
             if wanted in model.lower() or model.lower() in wanted:
+                if image_wanted and not _names_an_image_model(model) and not self._has_image_api:
+                    continue
                 return model
         # An alias that does not match must not block image generation on a local
         # endpoint: use its first model.
-        if self._model_type == "image" and self.models and _names_an_image_model(name):
+        if self._model_type == "image" and self.models and image_wanted:
             return self.models[0]
         return None
 

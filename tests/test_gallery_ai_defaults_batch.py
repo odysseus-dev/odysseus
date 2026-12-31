@@ -7,6 +7,20 @@ def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
+def test_ai_defaults_selects_get_searchable_control():
+    settings = _read("static/js/settings.js")
+    css = _read("static/css/11-tasks.css")
+
+    assert "function _enhanceSearchableSelect(select)" in settings
+    assert "function enhanceAiDefaultSelects(panel)" in settings
+    assert "select.settings-select:not([data-searchable-ready])" in settings
+    assert "enhanceAiDefaultSelects(panel)" in settings
+    assert "searchable-select-search" in settings
+    assert ".searchable-select-btn" in css
+    assert ".searchable-select-menu" in css
+    assert ".searchable-select-option" in css
+
+
 def test_gallery_image_model_is_read_only_and_links_to_settings():
     gallery = _read("static/js/gallery.js")
 

@@ -64,8 +64,8 @@ def test_mixed_provider_accepts_image_models_missing_from_chat_catalog():
 
 def test_image_slug_never_partial_matches_a_chat_model_prefix():
     """`openai/gpt-5.4-image-2` must not snap to the chat model `gpt-5.4`."""
-    block = AI[AI.index("Partial match. An image-model spec"):]
-    block = block[:block.index("# Last resort for local image endpoints")]
-    assert "if _image_like(model_name):" in block
-    assert "partial = [mid for mid in partial if _image_like(mid)]" in block
-    assert "return build_chat_url(base), partial[0], headers" in block
+    lookup = (ROOT / "src" / "model_lookup.py").read_text(encoding="utf-8")
+    assert "from src.model_lookup import resolve_model as _resolve_model" in AI
+    block = lookup[lookup.index("def find(self, name: str)"):lookup.index("def _find_claude")]
+    assert "image_wanted = _names_an_image_model(name)" in block
+    assert "if image_wanted and not _names_an_image_model(model) and not self._has_image_api:" in block

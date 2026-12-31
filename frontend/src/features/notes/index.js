@@ -420,6 +420,7 @@ const quickAdd = createQuickAdd({
     const idx = state.notes.findIndex(n => n.id === reloadedNote.id);
     if (idx >= 0) app.replaceNoteAt(idx, reloadedNote);
   },
+  openFullNote: id => noteWindow.open(id),
   getDrawing: () => drawing,
   getColors: () => colors,
   archiveNote: id => _archiveNoteById(id),
@@ -586,6 +587,7 @@ const drawing = createDrawing({
 const clipboard = createClipboard({
   _agentSolveNote,
   _leaveNote: id => deletion.leaveNote(id),
+  openFullNote: id => noteWindow.open(id),
   duplicateNote: id => _duplicateNote(id),
   deleteNote: id => deletion.deleteNow(id),
   bindMenuDismiss,

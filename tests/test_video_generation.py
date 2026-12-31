@@ -11,6 +11,38 @@ def _read(rel):
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
+def test_video_generation_tool_is_wired_everywhere():
+    schema = _read("src/tool_schemas.py")
+    index = _read("src/tool_index.py")
+    execution = _read("src/tool_execution.py")
+    policy = _read("src/tool_policy.py")
+    security = _read("src/tool_security.py")
+
+    assert '"name": "generate_video"' in schema
+    assert '"generate_video":' in index
+    assert 'elif tool == "generate_video":' in execution
+    assert "do_generate_video(content, owner=owner, session_id=session_id" in execution
+    assert "from src.tools.image import do_edit_image, do_generate_video" in _read("src/tool_implementations.py")
+    assert '"generate_video"' in policy
+    assert '"generate_video"' in security
+
+
+def test_video_generation_tool_resolves_images_and_forwards_options():
+    tools = _read("src/tools/image.py")
+    assert "async def do_generate_video(" in tools
+    assert "def _resolve_video_source_path(" in tools
+    assert 'args.get("duration", 8)' in tools
+    assert 'args.get("aspect_ratio")' in tools
+    assert 'args.get("resolution")' in tools
+
+
+def test_chat_upload_turns_animation_prompts_into_video_generation():
+    routes = _read("routes/chat_routes.py")
+    assert "do_generate_video" in routes
+    assert "_video_intent" in routes
+    assert "generate_video" in routes
+
+
 def test_video_provider_call_uses_the_xai_videos_api():
     ai = _read("src/ai_interaction.py")
     assert "async def do_generate_video(" in ai
