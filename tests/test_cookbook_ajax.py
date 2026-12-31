@@ -162,7 +162,7 @@ def test_panel_builds_the_ajax_command(tmp_path):
     folder = cmd.split("--slot-save-path", 1)[1].split(" --")[0]
     assert "Ajax-GGUF" in folder and ".gguf" not in folder, cmd
     assert "mmproj-ajax-f16.gguf" in cmd.split("--mmproj", 1)[1]
-    assert " -ngl 99 " in cmd
+    assert " -ngl " not in cmd  # llama.cpp decides how many layers fit
     assert " -c 65536" in cmd and ajax["context"] == "65536"
     assert "--spec-type draft-mtp" in cmd and "--spec-draft-n-max 3" in cmd
     assert "--alias Ajax" in cmd
@@ -758,8 +758,9 @@ def test_two_machines_checked_at_once_keep_their_own_hardware(monkeypatch):
     from services.hwfit import hardware
     def slow_ram():
         time.sleep(0.02)
-        return float(hardware._remote_host[-1])
+        return float(hardware._scan.get().host[-1])
     monkeypatch.setattr(hardware, "_cache_by_host", {})
+    monkeypatch.setattr(hardware.remote_facts, "gather", lambda host, port: {})
     monkeypatch.setattr(hardware, "_run", lambda cmd: None)
     monkeypatch.setattr(hardware, "_get_ram_gb", slow_ram)
     monkeypatch.setattr(hardware, "_get_available_ram_gb", slow_ram)
@@ -936,7 +937,7 @@ def test_gguf_context_uses_what_ajax_really_needs(tmp_path):
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
         ajax = json.loads(proc.stdout)["org/Ajax-9B-GGUF"]
-        assert " -ngl 99 " in ajax["cmd"]
+        assert " -ngl " not in ajax["cmd"]
         found.append(int(re.search(r" -c (\d+) ", ajax["cmd"]).group(1)))
     assert 8192 <= found[0] < 65536 < found[1] <= 262144, found
 
@@ -981,7 +982,7 @@ def test_launch_checks_the_hardware_again_instead_of_trusting_an_old_scan():
     proc = subprocess.run(["node", "--input-type=module", "--eval", OLD_SCAN], cwd=ROOT, capture_output=True, text=True, timeout=40)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     unpicked, picked = json.loads(proc.stdout)
-    assert " -ngl 99 " in unpicked, unpicked
+    assert " -ngl " not in unpicked, unpicked
     assert " -ngl 0 " in picked, picked
 
 
@@ -998,7 +999,9 @@ def test_a_launch_that_installs_vllm_uses_the_newest_versions_mtp():
 def test_stop_all_includes_models_that_finished_loading():
     source = (ROOT / "static/js/cookbookRunning.js").read_text(encoding="utf-8")
     handler = source[source.index("querySelectorAll('[data-stop-server]')"):][:900]
-    assert "'running', 'ready'" in handler
+    assert "_isLiveTask(t)" in handler
+    live = (ROOT / "static/js/cookbook/domain/running/taskPresentation.js").read_text(encoding="utf-8")
+    assert "['running', 'ready'," in live[live.index("function _isLiveTask("):][:200]
 
 
 def test_engine_and_router_wait_for_each_others_downloads():

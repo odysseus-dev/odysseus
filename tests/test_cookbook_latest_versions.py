@@ -28,14 +28,14 @@ def test_unknown_versions_and_odd_names_are_not_looked_up(monkeypatch):
 
 
 def test_version_is_read_from_the_environment_that_owns_the_command(tmp_path):
-    from routes.shell_routes import _cli_dist_version
+    from routes.cookbook.package_probe import command_version
 
     cli = tmp_path / "bin" / "vllm"
     cli.parent.mkdir()
     cli.touch()
-    assert _cli_dist_version(str(cli), "vllm") == _cli_dist_version(None, "vllm") == ""
+    assert command_version(str(cli), "vllm") == command_version(None, "vllm") == ""
     (tmp_path / "lib/python3.12/site-packages/vllm-0.22.0.dist-info").mkdir(parents=True)
-    assert _cli_dist_version(str(cli), "vllm") == "0.22.0"
+    assert command_version(str(cli), "vllm") == "0.22.0"
 
 
 def test_command_is_looked_up_in_the_chosen_environment(tmp_path):
