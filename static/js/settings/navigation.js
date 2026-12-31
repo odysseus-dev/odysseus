@@ -50,7 +50,6 @@ export function isSettingsSectionAvailable(sectionEl, options = {}) {
       if (node.style && node.style.display === 'none') return false;
     }
     if (!isAdmin && node.classList?.contains('admin-only')) return false;
-    if (!isAdmin && node.classList?.contains('settings-scope-locked')) return false;
     node = node.parentElement;
   }
   return Boolean(node);

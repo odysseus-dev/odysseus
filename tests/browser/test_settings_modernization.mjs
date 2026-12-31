@@ -2028,15 +2028,17 @@ async function testIntegrationForms(instance, cookies) {
   await admin.page.waitForFunction(() => document.querySelector('#uf-api-msg')?.textContent === 'Saved', null, { timeout: 8000 });
   check('saving API integration displays Saved confirmation', true);
 
-  await admin.page.waitForSelector('.intg-card[data-intg-type="api"]');
-  const createdCard = await admin.page.$eval('.intg-card[data-intg-type="api"]', card => card.textContent);
+  const createdApiCard = admin.page.locator('.intg-card[data-intg-id][data-intg-type="api"]')
+    .filter({ hasText: serviceName });
+  await createdApiCard.waitFor({ state: 'visible', timeout: 8000 });
+  const createdCard = await createdApiCard.textContent();
   check('saved API integration appears in integrations list', createdCard.includes(serviceName));
 
   await admin.page.click('#uf-api-cancel');
 
   // Test clicking the card to open edit view and verify populated values.
   // Cancelling above removed the create form, so this input is the edit form's.
-  await admin.page.click('.intg-card[data-intg-type="api"]');
+  await createdApiCard.click();
   await admin.page.waitForSelector('#uf-api-name');
   await admin.page.waitForFunction(
     ({ name, url }) => document.querySelector('#uf-api-name')?.value === name
