@@ -21,7 +21,7 @@ def _unpack_bpf(raw: bytes):
 
 
 @pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
-def test_landlock_seccomp_blocks_memory_probes_and_world_chmod(machine):
+def test_landlock_seccomp_blocks_memory_probes_and_keeps_ordinary_chmod(machine):
     from src import landlock_launcher as ll
 
     _, numbers = ll.ARCHES[machine]
@@ -30,9 +30,9 @@ def test_landlock_seccomp_blocks_memory_probes_and_world_chmod(machine):
         assert syscall_name in numbers
         # Each blocked syscall must appear in an equality check guarding a return-EPERM rule.
         assert any(code == 0x15 and k == numbers[syscall_name] for code, _, _, k in insns)
-    # chmod rule must mask group/other bits (0o677) and require 0o600 rather than 0o600 only.
-    assert any(code == 0x54 and k == 0o677 for code, _, _, k in insns)
-    assert "os.umask(0o077)" in (ROOT / "src/landlock_launcher.py").read_text(encoding="utf-8")
+    # Only the owner's own access is protected; 0644 and 0755 stay allowed for pip, venv and shutil.copy.
+    assert any(code == 0x54 and k == 0o600 for code, _, _, k in insns)
+    assert not any(code == 0x54 and k == 0o677 for code, _, _, k in insns)
 
 
 def test_model_policy_fails_closed_on_lookup_errors(monkeypatch):

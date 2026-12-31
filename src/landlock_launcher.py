@@ -136,9 +136,10 @@ def seccomp_filter(machine, abi, supervisor):
     for name in ("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_open", "prlimit64"):
         rule(name, 0, (equal, 3, 0, 0), (at_least, 1, 0, 2 ** 32 - supervisor), (at_least, 1, 0, supervisor + 1),
              refuse(errno.EPERM))
-    # Landlock leaves chmod alone. Keep owner rw and forbid granting group/other access.
+    # Landlock leaves chmod alone. Never let it take the app's own access to a file away.
+    # Ordinary modes such as 0644 and 0755 must work: pip, venv and shutil.copy set them.
     for name, argument in (("chmod", 1), ("fchmodat", 2), ("fchmodat2", 2)):
-        rule(name, argument, (masked, 0, 0, 0o677), (equal, 1, 0, 0o600), refuse(errno.EPERM))
+        rule(name, argument, (masked, 0, 0, 0o600), (equal, 1, 0, 0o600), refuse(errno.EPERM))
     code.append((give, 0, 0, allow))
     return b"".join(struct.pack("HBBI", *step) for step in code)
 
@@ -163,7 +164,6 @@ def refused(attempt):
 
 def become_command(boundary, command, scratch, supervisor):
     os.setsid()  # a command signalling its own group must not reach the supervisor
-    os.umask(0o077)
     for name in (signal.SIGPIPE, signal.SIGXFSZ):
         signal.signal(name, signal.SIG_DFL)
     os.closerange(3, 4096)
