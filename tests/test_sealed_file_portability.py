@@ -39,9 +39,17 @@ def refuse_tmpfile(monkeypatch, code):
     monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
 
 
-@pytest.fixture(params=["missing", "unsupported"])
+def hide_dir_fds(monkeypatch):
+    for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC", "O_TMPFILE", "fchmod"):
+        monkeypatch.delattr(os, name, raising=False)
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+
+
+@pytest.fixture(params=["missing", "unsupported", "windows"])
 def filesystem(request, monkeypatch):
-    if request.param == "missing":
+    if request.param == "windows":
+        hide_dir_fds(monkeypatch)
+    elif request.param == "missing":
         monkeypatch.delattr(os, "O_TMPFILE", raising=False)
     else:
         refuse_tmpfile(monkeypatch, errno.EOPNOTSUPP)
@@ -112,3 +120,141 @@ async def test_failed_stage_write_leaves_no_files(tmp_path, monkeypatch, filesys
     result = await run_tool(tmp_path, "write_file", path=str(tmp_path / "note.txt"), content="interrupted")
     assert result["exit_code"] == 1
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["pdf_extract", "read_file"])
+async def test_bound_document_read_without_dir_fds(tmp_path, monkeypatch, tool):
+    from src.agent_tools.web_tools import PdfExtractTool
+
+    hide_dir_fds(monkeypatch)
+    target = tmp_path / ("doc.pdf" if tool == "pdf_extract" else "doc.docx")
+    target.write_bytes(b"fixture\r\n")
+
+    def pdf(source, query):
+        with PdfExtractTool._open_local_pdf(Path(source)) as stream:
+            return stream.read().decode()
+
+    def office(source, **options):
+        assert Path(source) != target
+        return Path(source).read_bytes().decode()
+
+    monkeypatch.setattr(PdfExtractTool, "_positioned_table_evidence", staticmethod(pdf))
+    monkeypatch.setattr("src.document_processor.extract_local_document", office)
+    result = await run_tool(tmp_path, tool, path=str(target), query="fixture")
+    assert result["exit_code"] == 0, result
+    assert "fixture\r\n" in result["output"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["write_file", "edit_file", "apply_patch"])
+async def test_substituted_handle_is_refused(tmp_path, monkeypatch, operation):
+    hide_dir_fds(monkeypatch)
+    target = tmp_path / "note.txt"
+    target.write_bytes(b"before\n")
+    other = tmp_path / "other.txt"
+    other.write_bytes(b"before\n")
+    real_open = os.open
+    opened = []
+
+    def substitute(path, flags, *args, **kwargs):
+        if os.fspath(path) == str(target):
+            opened.append(path)
+            return real_open(other, flags, *args, **kwargs)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", substitute)
+    args = {
+        "write_file": dict(path=str(target), content="after"),
+        "edit_file": dict(path=str(target), old_string="before", new_string="after"),
+        "apply_patch": dict(patch_text="*** Begin Patch\n*** Update File: note.txt\n@@\n-before\n+after\n*** End Patch"),
+    }
+    result = await run_tool(tmp_path, operation, **args[operation])
+    assert opened and result["exit_code"] == 1, result
+    assert target.read_bytes() == other.read_bytes() == b"before\n"
+
+
+@pytest.mark.asyncio
+async def test_swapped_parent_with_same_leaf_is_refused(tmp_path, monkeypatch):
+    hide_dir_fds(monkeypatch)
+    parent = tmp_path / "sub"
+    parent.mkdir()
+    target = parent / "note.txt"
+    target.write_bytes(b"before")
+    real_open = os.open
+    moved = tmp_path / "moved"
+
+    def swap(path, *args, **kwargs):
+        if os.fspath(path) == str(target):
+            parent.rename(moved)
+            parent.mkdir()
+            (moved / target.name).rename(target)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap)
+    result = await run_tool(tmp_path, "write_file", path=str(target), content="after")
+    assert moved.exists() and result["exit_code"] == 1, result
+    assert target.read_bytes() == b"before"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["outside", "inside", "leaf", "hardlink"])
+async def test_write_refuses_links_without_dir_fds(tmp_path, monkeypatch, kind):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    directory = (workspace if kind == "inside" else tmp_path) / "data"
+    directory.mkdir()
+    sentinel = directory / "note.txt"
+    sentinel.write_bytes(b"before")
+    target = workspace / "note.txt"
+    try:
+        if kind == "hardlink":
+            os.link(sentinel, target)
+        elif kind == "leaf":
+            target.symlink_to(sentinel)
+        else:
+            alias = workspace / "alias"
+            alias.symlink_to(directory, target_is_directory=True)
+            target = alias / sentinel.name
+    except OSError as error:
+        pytest.skip(f"host cannot create test link: {error}")
+    hide_dir_fds(monkeypatch)
+    result = await run_tool(workspace, "write_file", path=str(target), content="after")
+    assert result["exit_code"] == 1, result
+    assert sentinel.read_bytes() == b"before"
+
+
+@pytest.mark.asyncio
+async def test_patch_shares_new_directories_and_deletes_without_dir_fds(tmp_path, monkeypatch):
+    hide_dir_fds(monkeypatch)
+    old = tmp_path / "old.txt"
+    old.write_bytes(b"old")
+    patch = ("*** Begin Patch\n*** Add File: folder/a.txt\n+one\n"
+             "*** Add File: folder/b.txt\n+two\n*** Delete File: old.txt\n*** End Patch")
+    result = await run_tool(tmp_path, "apply_patch", patch_text=patch)
+    assert result["exit_code"] == 0, result
+    assert list(tmp_path.iterdir()) == [tmp_path / "folder"]
+    assert {p.name: p.read_text().strip() for p in (tmp_path / "folder").iterdir()} == {
+        "a.txt": "one", "b.txt": "two",
+    }
+
+
+@pytest.mark.asyncio
+async def test_stage_handle_checked_before_writing_without_dir_fds(tmp_path, monkeypatch):
+    hide_dir_fds(monkeypatch)
+    real_open = os.open
+    other = tmp_path / "other.txt"
+    other.write_bytes(b"untouched")
+    opened = []
+
+    def substitute(path, flags, *args, **kwargs):
+        if flags & os.O_EXCL and Path(path).parent == tmp_path:
+            opened.append(path)
+            return real_open(other, os.O_WRONLY)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", substitute)
+    result = await run_tool(tmp_path, "write_file", path=str(tmp_path / "note.txt"), content="after")
+    assert opened and result["exit_code"] == 1, result
+    assert other.read_bytes() == b"untouched"
+    assert list(tmp_path.iterdir()) == [other]
