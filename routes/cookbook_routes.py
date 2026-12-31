@@ -199,12 +199,16 @@ def _serve_port_from_cmd(cmd: str) -> str:
     return m.group(1) if m else ""
 
 
+def _ajax_router_address(cmd: str, remote: str | None) -> str:
+    host = remote.rsplit("@", 1)[-1] if remote else "127.0.0.1"
+    return f"http://{host}:{_serve_port_from_cmd(cmd) or '8765'}"
+
+
 def _register_ajax_router(cmd: str, remote: str | None) -> str:
     """Save the address of the Ajax Router launched by `cmd` and return it."""
     from src.settings import load_settings, save_settings
 
-    host = remote.rsplit("@", 1)[-1] if remote else "127.0.0.1"
-    url = f"http://{host}:{_serve_port_from_cmd(cmd) or '8765'}"
+    url = _ajax_router_address(cmd, remote)
     save_settings({**load_settings(), "ajax_router_url": url})
     return url
 
@@ -1664,6 +1668,25 @@ def setup_cookbook_routes() -> APIRouter:
                     return p
         return None
 
+    async def _save_ajax_router_when_ready(
+        cmd: str, session_id: str, remote: str | None, ssh_port: str | None, is_windows: bool,
+    ) -> None:
+        """Save a launched router's address once it answers, so a failed start keeps the one that works."""
+        from src.spec_router import router_model
+
+        saved = [{"sessionId": session_id, "type": "serve", "remoteHost": remote, "sshPort": ssh_port,
+                  "platform": "windows" if is_windows else ""}]
+        url = _ajax_router_address(cmd, remote)
+        # Its first start installs packages and downloads the model.
+        for wait_s in (*[5] * 24, *[30] * 236):
+            await asyncio.sleep(wait_s)
+            log = await asyncio.to_thread(task_log, saved, session_id)
+            if log and (log.get("state") == "gone" or "=== Process exited with code" in log["output"]):
+                return
+            if await asyncio.to_thread(_ajax_router_alive, url, router_model()):
+                _register_ajax_router(cmd, remote)
+                return
+
     async def _serve_crash_watchdog(
         endpoint_id: str,
         session_id: str,
@@ -2665,7 +2688,7 @@ def setup_cookbook_routes() -> APIRouter:
             )
         elif "scripts/ajax_router_server.py" in req.cmd:
             # Not a chat model: remember where it runs so Ajax can use it.
-            _register_ajax_router(req.cmd, remote)
+            asyncio.create_task(_save_ajax_router_when_ready(req.cmd, session_id, remote, req.ssh_port, is_windows))
         elif not is_pip_install:
             endpoint_id = _auto_register_llm_endpoint(
                 req,
