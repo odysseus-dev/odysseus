@@ -276,7 +276,7 @@ def test_top_search_cross_user_isolation_end_to_end(monkeypatch):
             for rid, doc, meta in zip(ids, documents, metadatas):
                 self.rows[rid] = (doc, dict(meta))
 
-        def query(self, query_embeddings, n_results, include):
+        def query(self, query_embeddings, n_results, include, where=None):
             items = list(self.rows.items())[:n_results]
             return {
                 "ids": [[m[0] for m in items]],
@@ -469,3 +469,75 @@ def test_top_search_no_save_skips_learning_in_nobody_mode_while_keeping_lookup(m
     assert "if (noSave) body.no_save = true;" in slash_src
     assert "{ noSave: !shouldPersist }" in slash_src
     assert "{ noSave: _isIncognitoActive() }" in slash_src
+
+
+def test_domain_lookup_filters_by_owner_inside_chroma_query(monkeypatch):
+    monkeypatch.setattr(url_guard, "check_outbound_url", lambda url, **kwargs: (True, "ok"))
+
+    def _matches_where(meta, where):
+        if not where:
+            return True
+        if "$or" in where:
+            return any(_matches_where(meta, sub) for sub in where["$or"])
+        if "$and" in where:
+            return all(_matches_where(meta, sub) for sub in where["$and"])
+        return all(meta.get(k) == v for k, v in where.items())
+
+    class _WhereHonoringCollection:
+        def __init__(self):
+            self.rows = {}
+            self.last_where = None
+
+        def count(self):
+            return len(self.rows)
+
+        def get(self, ids=None, where=None, include=None):
+            matched = [
+                (rid, doc, meta)
+                for rid, (doc, meta) in self.rows.items()
+                if (ids is None or rid in ids) and _matches_where(meta, where)
+            ]
+            return {
+                "ids": [m[0] for m in matched],
+                "documents": [m[1] for m in matched],
+                "metadatas": [m[2] for m in matched],
+            }
+
+        def upsert(self, ids, documents, embeddings, metadatas):
+            for rid, doc, meta in zip(ids, documents, metadatas):
+                self.rows[rid] = (doc, dict(meta))
+
+        def query(self, query_embeddings, n_results, include, where=None):
+            self.last_where = where
+            matched = [
+                (rid, doc, meta)
+                for rid, (doc, meta) in self.rows.items()
+                if _matches_where(meta, where)
+            ][:n_results]
+            return {
+                "ids": [[m[0] for m in matched]],
+                "distances": [[0.1 for _ in matched]],
+                "documents": [[m[1] for m in matched]],
+                "metadatas": [[m[2] for m in matched]],
+            }
+
+    col = _WhereHonoringCollection()
+    store = _store_with_lanes(_FakeLane(col))
+
+    # 12 different users save the same query (> n_results=8 for lookup).
+    for i in range(12):
+        user = f"p{i}"
+        assert store.remember("shared portal", f"https://{user}.example.com/", f"{user} portal", owner=user)
+
+    # Every user (including p8..p11 past the top-8 cutoff) must find their own entry.
+    for i in range(12):
+        user = f"p{i}"
+        match = store.lookup("shared portal", owner=user)
+        assert match is not None, f"{user} lost their entry"
+        assert match["url"] == f"https://{user}.example.com/"
+        assert col.last_where == {
+            "$or": [
+                {"source": "seed"},
+                {"$and": [{"source": "learned"}, {"owner": user}]},
+            ]
+        }
