@@ -1901,6 +1901,9 @@ class YouTubeTool:
     """YouTube-specific read tool for videos, transcripts, comments, channels."""
 
     _ACTIONS = {"comments", "transcript", "metadata", "latest_channel_video"}
+    # The agent keeps the first 8000 characters of a tool result. A page has to
+    # fit with its header and continuation note, or the next offset is cut off.
+    _TRANSCRIPT_PAGE_CHARS = 7000
 
     async def execute(self, content: str, ctx: dict) -> dict:
         from services.youtube.youtube_handler import (
@@ -2096,10 +2099,10 @@ class YouTubeTool:
         except (TypeError, ValueError):
             start = 0
         try:
-            limit = int(max_chars) if max_chars else (MAX_OUTPUT_CHARS - 1000)
+            limit = int(max_chars) if max_chars else self._TRANSCRIPT_PAGE_CHARS
         except (TypeError, ValueError):
-            limit = MAX_OUTPUT_CHARS - 1000
-        limit = max(1000, min(limit, MAX_OUTPUT_CHARS - 1000))
+            limit = self._TRANSCRIPT_PAGE_CHARS
+        limit = max(1000, min(limit, self._TRANSCRIPT_PAGE_CHARS))
         start = min(start, total)
         end = min(total, start + limit)
         chunk = body[start:end]

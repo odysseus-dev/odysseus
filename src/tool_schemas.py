@@ -584,7 +584,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "handle": {"type": "string", "description": "YouTube handle, e.g. @OpenAI"},
                     "max_results": {"type": "integer", "description": "Maximum comments, uploads, or results to return, capped at 50"},
                     "offset": {"type": "integer", "description": "Transcript character offset to continue from (default 0); use the next offset shown at the end of a transcript chunk"},
-                    "max_chars": {"type": "integer", "description": "Maximum transcript characters to return in this chunk (default ~9000)"}
+                    "max_chars": {"type": "integer", "description": "Maximum transcript characters to return in this chunk (default and maximum 7000)"}
                 },
                 "required": ["action"]
             }

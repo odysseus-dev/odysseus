@@ -1,5 +1,6 @@
 """YouTube transcripts should be paginated instead of hard-truncated."""
 
+import json
 import re
 
 from src.agent_tools.web_tools import YouTubeTool
@@ -33,3 +34,38 @@ def test_transcript_returns_continuation_offset_and_reads_every_chunk():
     joined = "\n".join(seen)
     assert "segment-000" in joined and "segment-119" in joined
     assert "segment-000" not in seen[-1]
+
+
+async def test_every_page_reaches_the_model_whole(monkeypatch):
+    """Follow the offsets in the text the agent keeps, not in the raw output."""
+    from backend.agent.compact_responses import preview_tool_result_text
+    from services.youtube import youtube_handler
+
+    data = _long_transcript()
+    data["segments"] = [
+        {"timestamp": f"{i//60:02d}:{i%60:02d}", "text": f"segment-{i:04d} some spoken words"}
+        for i in range(2000)
+    ]
+
+    async def transcript(url, video_id):
+        return data
+
+    monkeypatch.setattr(youtube_handler, "init_youtube", lambda: None)
+    monkeypatch.setattr(youtube_handler, "extract_transcript_async", transcript)
+
+    body, offset, calls = "", 0, 0
+    while offset is not None:
+        # An oversized max_chars must not push the page past the cap either.
+        args = {"action": "transcript", "video_id": "abcdefghijk", "offset": offset, "max_chars": 50000}
+        result = await YouTubeTool().execute(json.dumps(args), {})
+        seen = preview_tool_result_text(result, "youtube_tool", args)
+        assert "[Tool result truncated" not in seen
+        page = seen.split("\n\n[...transcript continues", 1)[0]
+        body += re.split(r"Transcript characters: .*\n", page, maxsplit=1)[1]
+        following = re.search(r"offset=(\d+) to read more\]$", seen)
+        offset = int(following.group(1)) if following else None
+        calls += 1
+        assert calls < 50
+
+    assert calls > 1
+    assert re.findall(r"segment-\d{4}", body) == [f"segment-{i:04d}" for i in range(2000)]
