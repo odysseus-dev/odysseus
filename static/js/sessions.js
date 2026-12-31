@@ -456,7 +456,7 @@ async function _cleanupIncognitoSessions() {
   const keep = ids.filter(sid => sid === currentSessionId);
   sessionStorage.setItem(_INCOGNITO_SESSIONS_KEY, JSON.stringify(keep));
   await Promise.all(toDelete.map(sid =>
-    fetch(_sessionDeletionUrl(sid), { method: 'DELETE' }).catch(() => {})
+    _deleteSession(sid).catch(() => {})
   ));
 }
 
@@ -1270,7 +1270,7 @@ function createSessionItem(s) {
     }
     // Await API deletion, then reload the authoritative list from the server
     try {
-      await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' });
+      await _deleteSession(s.id);
     } catch (e) { /* network error — session may still exist server-side */ }
     await loadSessions();
   });
@@ -1616,7 +1616,7 @@ function _renderSessionListImpl() {
       if (!await _confirmSessionDeletion(folders[folderName].map(s => s.id), `Delete folder "${folderName}" and all ${count} chats inside it?`)) return;
       for (const s of folders[folderName]) {
         try {
-          await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' });
+          await _deleteSession(s.id);
           _deselectCurrentSession(s.id);
         } catch (err) {
           console.error('Failed to delete session:', s.id, err);
@@ -1728,7 +1728,7 @@ function _renderSessionListImpl() {
       if (!await _confirmSessionDeletion(unfiled.map(s => s.id), `Delete all ${unfiled.length} unsorted chats?`)) return;
       for (const s of unfiled) {
         try {
-          await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' });
+          await _deleteSession(s.id);
           _deselectCurrentSession(s.id);
         } catch (err) {
           console.error('Failed to delete session:', s.id, err);
@@ -1996,7 +1996,7 @@ function _initBulkSelect() {
       const deletedIds = [];
       for (const sid of _selectedIds) {
         try {
-          const res = await fetch(_sessionDeletionUrl(sid), { method: 'DELETE' });
+          const res = await _deleteSession(sid);
           if (res.ok) deletedIds.push(sid);
         } catch (_) {}
       }
@@ -2831,6 +2831,18 @@ async function _confirmSessionDeletion(ids, message = 'Delete this chat?') {
   return true;
 }
 
+function _broadcastInlineCompareSignal(payload) {
+  try {
+    const key = 'odysseus-inline-compare-signal';
+    localStorage.setItem(key, JSON.stringify({
+      ...payload,
+      ts: Date.now(),
+      nonce: Math.random().toString(36).slice(2),
+    }));
+    localStorage.removeItem(key);
+  } catch (_) {}
+}
+
 export function notifySessionDeleted(id) {
   if (!id) return;
   const sid = String(id);
@@ -2853,6 +2865,7 @@ export function notifySessionDeleted(id) {
       }
     }
   } catch (_) {}
+  _broadcastInlineCompareSignal({ type: 'session-deleted', sessionId: sid });
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent('odysseus:session-deleted', { detail: { sessionId: sid } }));
   }
@@ -2883,16 +2896,22 @@ export function notifyMessagesDeleted(sessionId, msgIds) {
       }
     }
   } catch (_) {}
+  _broadcastInlineCompareSignal({ type: 'messages-deleted', sessionId: sid, msgIds: ids });
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent('odysseus:messages-deleted', { detail: { sessionId: sid, msgIds: ids } }));
   }
 }
 
 function _sessionDeletionUrl(id) {
-  notifySessionDeleted(id);
   const deleteImages = _sessionImageDeletionChoices.get(String(id)) === true;
   _sessionImageDeletionChoices.delete(String(id));
   return `${API_BASE}/api/session/${encodeURIComponent(id)}?delete_images=${deleteImages}`;
+}
+
+async function _deleteSession(id) {
+  const res = await fetch(_sessionDeletionUrl(id), { method: 'DELETE' });
+  if (res.ok) notifySessionDeleted(id);
+  return res;
 }
 
 export async function deleteCurrentSessionFromTopMenu() {
@@ -2920,7 +2939,7 @@ export async function deleteCurrentSessionFromTopMenu() {
     if (pm.removePersistentChat) pm.removePersistentChat(sid);
   } catch (e) {}
   try {
-    const res = await fetch(_sessionDeletionUrl(sid), { method: 'DELETE' });
+    const res = await _deleteSession(sid);
     if (!res.ok) throw new Error('Failed');
     uiModule.showToast('Session deleted');
   } catch (e) {
@@ -2964,7 +2983,7 @@ async function _onSessionListKeydown(e) {
     if (!ok) return;
     _sessionListFocused = true;
     (async () => {
-      await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' });
+      await _deleteSession(s.id);
       _deselectCurrentSession(s.id);
       await loadSessions();
     })();
@@ -3544,7 +3563,7 @@ export function openLibrary(defaultTab) {
       : await uiModule.styledConfirm(`Delete ${_lib.selected.size} items?`, { confirmText: 'Delete', danger: true });
     if (!confirmed) return;
     if (_lib.tab === 'chats' || _lib.tab === 'archive') {
-      for (const sid of _lib.selected) await fetch(_sessionDeletionUrl(sid), { method: 'DELETE' });
+      for (const sid of _lib.selected) await _deleteSession(sid);
     } else if (_lib.tab === 'documents') {
       for (const did of _lib.selected) await fetch(`${API_BASE}/api/document/${did}`, { method: 'DELETE' });
     } else if (_lib.tab === 'research') {
@@ -3609,7 +3628,7 @@ function _renderLibChats(grid) {
       _showDropdown(e.currentTarget, [
         { label: 'Open', action: () => { closeLibrary(); selectSession(s.id); } },
         { label: 'Archive', action: async () => { await fetch(`${API_BASE}/api/session/${s.id}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' } }); await loadSessions(); _renderLibGrid(); } },
-        { label: 'Delete', action: async () => { if (!await _confirmSessionDeletion([s.id])) return; await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' }); await loadSessions(); _renderLibGrid(); }, danger: true },
+        { label: 'Delete', action: async () => { if (!await _confirmSessionDeletion([s.id])) return; await _deleteSession(s.id); await loadSessions(); _renderLibGrid(); }, danger: true },
       ]);
     });
     grid.appendChild(card);

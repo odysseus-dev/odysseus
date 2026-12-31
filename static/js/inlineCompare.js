@@ -9,6 +9,7 @@ import { SESSION_ENDED_EVENT } from './authStatus.js';
 
 const STYLE_ID = 'inline-compare-styles';
 export const STORE_KEY = 'odysseus-inline-compares-v1';
+export const SIGNAL_KEY = 'odysseus-inline-compare-signal';
 export const SESSION_DELETED_EVENT = 'odysseus:session-deleted';
 export const MESSAGES_DELETED_EVENT = 'odysseus:messages-deleted';
 const AUTH_USER_KEY = 'odysseus-auth-user';
@@ -40,7 +41,22 @@ function _writeStore(all) {
 }
 function _storeKey(sessionId, dbId) { return `${sessionId}::${dbId}`; }
 function _isStale(state) {
-  return !state || state.cancelled || Boolean(state.abort?.signal?.aborted) || _sessionEnded || _active !== state;
+  if (!state || state.cancelled || Boolean(state.abort?.signal?.aborted) || _sessionEnded || _active !== state) {
+    return true;
+  }
+  if (typeof state.owner === 'string' && _currentAuthUser() !== state.owner) {
+    return true;
+  }
+  return false;
+}
+function _pickOriginalStats(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  const out = {};
+  for (const field of ['response_time', 'output_tokens', 'tokens_per_second', 'cost_usd']) {
+    const n = Number(meta[field]);
+    if (Number.isFinite(n)) out[field] = n;
+  }
+  return Object.keys(out).length ? out : null;
 }
 function _deleteTempSession(sid) {
   if (!sid) return;
@@ -57,14 +73,17 @@ function _persist(state) {
   const sid = state?.chatSessionId;
   const dbId = state?.reply?.dataset?.compareFor || state?.targetDbId;
   if (!sid || !dbId || !state.text) return;
+  const owner = typeof state.owner === 'string' ? state.owner : _currentAuthUser();
+  if (_currentAuthUser() !== owner) return;
   const all = _storeAll();
   all[_storeKey(sid, dbId)] = {
     sessionId: String(sid),
     targetDbId: String(dbId),
-    owner: _currentAuthUser(),
+    owner,
     model: state.model,
     text: state.text,
     metrics: state.metrics || null,
+    originalMeta: _pickOriginalStats(state.originalMeta),
     baseline: state.baseline || null,
     ttft: state.ttft ?? null,
     originalModelName: state.originalModelName || '',
@@ -143,8 +162,27 @@ function _handleSessionEnded() {
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener(SESSION_ENDED_EVENT, _handleSessionEnded);
   window.addEventListener('storage', (event) => {
-    if (event && event.key === SESSION_ENDED_EVENT && event.newValue !== null) {
+    if (!event) return;
+    if (event.key === SESSION_ENDED_EVENT && event.newValue !== null) {
       _handleSessionEnded();
+      return;
+    }
+    if (event.key === AUTH_USER_KEY || event.key === null) {
+      if (_active && _currentAuthUser() !== _active.owner) {
+        _closePicker();
+        _cancelActive();
+      }
+      return;
+    }
+    if (event.key === SIGNAL_KEY && event.newValue) {
+      try {
+        const msg = JSON.parse(event.newValue);
+        if (msg?.type === 'session-deleted' && msg.sessionId) {
+          clearInlineComparesForSession(msg.sessionId);
+        } else if (msg?.type === 'messages-deleted' && msg.sessionId && Array.isArray(msg.msgIds)) {
+          msg.msgIds.forEach((id) => clearInlineCompare(msg.sessionId, id));
+        }
+      } catch (_) {}
     }
   });
   window.addEventListener(SESSION_DELETED_EVENT, (event) => {
@@ -228,17 +266,46 @@ async function _fetchModels(signal) {
 function _modelKey(v) { return String(v || '').split('/').pop().toLowerCase(); }
 
 export function _matchOriginalModel(models, meta) {
-  const wanted = [meta?.model, meta?.requested_model, meta?.answered_by]
+  if (!Array.isArray(models) || !models.length || !meta || typeof meta !== 'object') return null;
+
+  const actualWanted = [meta.model, meta.actual_model, meta.answered_by]
     .filter(Boolean).map(String);
+  const requestedWanted = [meta.requested_model, meta.selected_model]
+    .filter(Boolean).map(String);
+  const wanted = actualWanted.length ? actualWanted : requestedWanted;
   if (!wanted.length) return null;
+
+  const actualEndpointId = meta.endpoint_id ? String(meta.endpoint_id) : '';
+  const requestedEndpointId = meta.requested_endpoint_id ? String(meta.requested_endpoint_id) : '';
+
+  // Prefer the recorded actual endpoint. Use requested_endpoint_id only when
+  // no actual endpoint was recorded and the answering model did not switch
+  // away from the requested model.
+  let targetEndpointId = actualEndpointId;
+  if (!targetEndpointId && requestedEndpointId) {
+    const modelSwitched = actualWanted.length > 0
+      && requestedWanted.length > 0
+      && _modelKey(actualWanted[0]) !== _modelKey(requestedWanted[0]);
+    if (!modelSwitched) {
+      targetEndpointId = requestedEndpointId;
+    }
+  }
+
+  const pool = targetEndpointId
+    ? models.filter(m => String(m.endpointId || '') === targetEndpointId)
+    : models;
+  if (!pool.length) return null;
+
   for (const w of wanted) {
-    const exact = models.find(m => m.id === w || m.name === w);
-    if (exact) return exact;
+    const exact = pool.filter(m => m.id === w || m.name === w);
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) return null;
   }
   const keys = wanted.map(_modelKey);
   for (const k of keys) {
-    const loose = models.find(m => _modelKey(m.id) === k || _modelKey(m.name) === k);
-    if (loose) return loose;
+    const loose = pool.filter(m => _modelKey(m.id) === k || _modelKey(m.name) === k);
+    if (loose.length === 1) return loose[0];
+    if (loose.length > 1) return null;
   }
   return null;
 }
@@ -340,6 +407,7 @@ function _pickModel(anchor) {
     const settingsBtn = box.querySelector('.model-picker-action-btn');
     let models = [];
     let filtered = [];
+    let dupNames = new Set();
 
     const finish = (m) => { const r = _pickerResolve; _pickerResolve = null; _closePicker(); (r || resolve)(m); };
     const syncSearchState = () => box.querySelector('.model-picker-search-row').classList.toggle('searching', !!input.value.trim());
@@ -356,7 +424,8 @@ function _pickModel(anchor) {
       row.appendChild(name);
       const ep = document.createElement('span');
       ep.className = 'model-switch-ep';
-      ep.textContent = (!inGroup && m.endpointName) ? m.endpointName : '';
+      const showEp = (!inGroup || dupNames.has(String(m.name || '').toLowerCase())) && m.endpointName;
+      ep.textContent = showEp ? m.endpointName : '';
       row.appendChild(ep);
       const favs = _loadFavs();
       const fav = document.createElement('button');
@@ -419,6 +488,12 @@ function _pickModel(anchor) {
       syncSearchState();
       const q = input.value.trim().toLowerCase();
       filtered = q ? models.filter(m => `${m.name} ${m.id} ${m.endpointName}`.toLowerCase().includes(q)) : models;
+      const nameCounts = new Map();
+      for (const m of models) {
+        const k = String(m.name || '').toLowerCase();
+        nameCounts.set(k, (nameCounts.get(k) || 0) + 1);
+      }
+      dupNames = new Set([...nameCounts.entries()].filter(([, c]) => c > 1).map(([k]) => k));
       list.innerHTML = '';
       if (!filtered.length) {
         const empty = document.createElement('div');
@@ -569,6 +644,30 @@ export function _copyableText(rawText) {
     return content || stripped || raw;
   }
   return stripped || raw;
+}
+
+export function _cleanStreamingText(rawText) {
+  let s = String(rawText || '');
+  if (typeof chatRenderer.stripToolBlocks === 'function') {
+    s = chatRenderer.stripToolBlocks(s);
+  }
+  // Hide incomplete / unclosed tool blocks while streaming so raw tool markup
+  // never flashes inside the bubble before the closing tag arrives.
+  s = s
+    .replace(/<(?:[\w]+:)?(?:tool_call|function_call)\b[\s\S]*$/i, '')
+    .replace(/<invoke\b[\s\S]*$/i, '')
+    .replace(/\[TOOL_CALL\][\s\S]*$/i, '')
+    .replace(/<\s*[｜|]+\s*DSML\s*[｜|]+\s*tool_calls[\s\S]*$/i, '');
+  const jsonStarts = ['[{"function"', '[\n{"function"', '{"function"'];
+  let idx = -1;
+  for (const marker of jsonStarts) idx = Math.max(idx, s.lastIndexOf(marker));
+  if (idx >= 0) {
+    const tail = s.slice(idx);
+    if (!/"type"\s*:\s*"function"/.test(tail) || !/\}\s*\]?\s*(?:<\/?\|(?:assistant|assistan|user|system|tool)\|>?)?\s*$/i.test(tail)) {
+      s = s.slice(0, idx);
+    }
+  }
+  return s.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function _renderModelBody(body, rawText) {
@@ -846,10 +945,13 @@ async function _run(state, userText, seed) {
         const delta = d.delta || d.content || '';
         if (delta) {
           if (state.ttft == null) state.ttft = (performance.now() - state.startedAt) / 1000;
-          if (state.spinner) { _stopSpinner(state); body.textContent = ''; }
           text += delta;
           state.text = text;
-          body.textContent = text;
+          const visible = _cleanStreamingText(text);
+          if (visible) {
+            if (state.spinner) { _stopSpinner(state); body.textContent = ''; }
+            body.textContent = visible;
+          }
         }
       });
     }
@@ -899,10 +1001,10 @@ function _buildStoredReply(target, entry) {
 
   target.insertAdjacentElement('afterend', reply);
   const state = {
-    reply, role, body, model, originalMeta: {}, baseline: entry.baseline || null,
+    reply, role, body, model, originalMeta: entry.originalMeta || {}, baseline: entry.baseline || null,
     spinner: null, originalModelName: entry.originalModelName || '', text: entry.text || '',
     metrics: entry.metrics || null, tempSessionId: '', chatSessionId: entry.sessionId,
-    targetDbId: entry.targetDbId, abort: null, cancelled: false,
+    targetDbId: entry.targetDbId, owner: entry.owner || '', abort: null, cancelled: false,
     startedAt: 0, ttft: entry.ttft ?? null, restored: true,
   };
   _appendStats(state);
@@ -955,12 +1057,13 @@ export async function compareMessage(msgElement) {
     const sessionId = sessionModule?.getCurrentSessionId?.();
     if (!dbId || !sessionId) { uiModule.showToast('Wait for the message to finish saving'); return; }
 
+    const startOwner = _currentAuthUser();
     const anchor = msgElement.querySelector('[data-action="compare"]')
       || msgElement.querySelector('.msg-more-btn')
       || msgElement;
     if (_openPicker && _openPickerAnchor === anchor) { _closePicker(); return; }
     const model = await _pickModel(anchor);
-    if (!model || _sessionEnded) return;
+    if (!model || _sessionEnded || _currentAuthUser() !== startOwner) return;
 
     // Cancel any prior in-flight compare without touching completed bubbles.
     _cancelActive();
@@ -978,6 +1081,7 @@ export async function compareMessage(msgElement) {
       tempSessionId: '',
       chatSessionId: String(sessionId),
       targetDbId: String(dbId),
+      owner: startOwner,
       abort: new AbortController(),
       cancelled: false,
       startedAt: 0,

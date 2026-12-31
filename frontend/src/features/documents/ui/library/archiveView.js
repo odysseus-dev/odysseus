@@ -75,6 +75,16 @@ export function createArchiveView(deps) {
         }
       }
     } catch (_) {}
+    try {
+      const key = 'odysseus-inline-compare-signal';
+      localStorage.setItem(key, JSON.stringify({
+        type: 'session-deleted',
+        sessionId: sid,
+        ts: Date.now(),
+        nonce: Math.random().toString(36).slice(2),
+      }));
+      localStorage.removeItem(key);
+    } catch (_) {}
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new CustomEvent('odysseus:session-deleted', { detail: { sessionId: sid } }));
     }

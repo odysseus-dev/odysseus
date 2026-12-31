@@ -1031,6 +1031,222 @@ def test_disallowed_original_model_falls_back_to_stored_meta_copy_strips_thinkin
     assert out["storedModel"] == "cheap-mini"
 
 
+def test_account_switch_cross_tab_delete_endpoint_matching_streaming_clean_and_restore_fallback(node_available):
+    """Regressions for Codex review Findings 1, 2, 3, 5, and 6."""
+    out = _run_inline_compare_node(
+        """
+        // Finding 2: endpoint-aware matching and ambiguity refusal
+        const dupModels = mod._chatModels([
+          { endpoint_id: 'remote', endpoint_name: 'Remote', url: 'http://remote/v1/chat/completions', models: ['same'] },
+          { endpoint_id: 'local', endpoint_name: 'Local', url: 'http://local/v1/chat/completions', models: ['same', 'chosen'] },
+        ]);
+        const matchActualLocal = mod._matchOriginalModel(dupModels, {
+          model: 'same', endpoint_id: 'local', requested_endpoint_id: 'remote',
+        });
+        const matchRequestedWhenUnswitched = mod._matchOriginalModel(dupModels, {
+          model: 'same', requested_model: 'same', requested_endpoint_id: 'local',
+        });
+        const refuseRequestedWhenSwitched = mod._matchOriginalModel(dupModels, {
+          model: 'same', requested_model: 'other', requested_endpoint_id: 'local',
+        });
+        const refuseAmbiguousNoEndpoint = mod._matchOriginalModel(dupModels, { model: 'same' });
+        const refuseMissingEndpoint = mod._matchOriginalModel(dupModels, { model: 'same', endpoint_id: 'gone' });
+
+        // Finding 5: streaming tool-block cleaning (complete + partial)
+        const streamCleaned = [
+          mod._cleanStreamingText('<tool_call>test</tool_call>Visible'),
+          mod._cleanStreamingText('Hello <tool_call>{"name":"ba'),
+          mod._cleanStreamingText('Hi [TOOL_CALL]partial'),
+          mod._cleanStreamingText('Hi <invoke name="bash">partial'),
+          mod._cleanStreamingText('Hi {"function":{"name":"bash"'),
+        ];
+
+        // Finding 2 (UI): duplicate model names show endpoint names inside provider group
+        localStorage.setItem('odysseus-auth-user', 'alice');
+        globalThis.__CURRENT_SESSION_ID__ = 'chat-dup';
+        const mDup = makeAiMsg('ai-dup');
+
+        const createdSessions = [];
+        let pauseResolve = null;
+        let mode = 'normal';
+
+        globalThis.fetch = async (url, opts = {}) => {
+          const u = String(url);
+          if (u.startsWith('/api/models')) {
+            return {
+              ok: true, status: 200,
+              async json() {
+                return {
+                  items: [
+                    { endpoint_id: 'remote', endpoint_name: 'Remote', url: 'http://remote/v1/chat/completions', models: ['same'] },
+                    { endpoint_id: 'local', endpoint_name: 'Local', url: 'http://local/v1/chat/completions', models: ['same', 'chosen'] },
+                  ],
+                };
+              },
+            };
+          }
+          if (u === '/api/history/chat-dup') {
+            return {
+              ok: true, status: 200,
+              async json() {
+                return {
+                  history: [
+                    { role: 'user', content: 'Question' },
+                    {
+                      role: 'assistant', content: 'Answer',
+                      metadata: {
+                        _db_id: 'ai-dup',
+                        model: mode === 'fallback' ? 'gone' : 'same',
+                        endpoint_id: 'local',
+                        requested_endpoint_id: 'local',
+                        response_time: 3,
+                      },
+                    },
+                  ],
+                };
+              },
+            };
+          }
+          if (u === '/api/session' && opts.method === 'POST') {
+            createdSessions.push([opts.body.get('endpoint_id'), opts.body.get('model')]);
+            return { ok: true, status: 200, async json() { return { id: `tmp-${createdSessions.length}` }; } };
+          }
+          if (u === '/api/chat_stream') {
+            if (mode === 'pause-stream' && createdSessions.at(-1)[1] === 'chosen') {
+              await new Promise((r) => { pauseResolve = r; });
+            }
+            if (mode === 'stream-chunk' && createdSessions.at(-1)[1] === 'chosen') {
+              const enc = new TextEncoder();
+              let step = 0;
+              return {
+                ok: true, status: 200,
+                body: {
+                  getReader() {
+                    return {
+                      async read() {
+                        if (step === 0) {
+                          step = 1;
+                          return { done: false, value: enc.encode('data: {"delta":"<tool_call>test</tool_call>Visible"}\\n\\n') };
+                        }
+                        if (step === 1) {
+                          step = 2;
+                          await new Promise((r) => { pauseResolve = r; });
+                          return { done: false, value: enc.encode('data: {"type":"metrics","data":{"response_time":1}}\\n\\ndata: [DONE]\\n\\n') };
+                        }
+                        return { done: true, value: undefined };
+                      },
+                    };
+                  },
+                },
+              };
+            }
+            return sseResponse([
+              { delta: 'Alice answer' },
+              { type: 'metrics', data: { response_time: 1 } },
+              '[DONE]',
+            ]);
+          }
+          if (opts.method === 'DELETE') return { ok: true, status: 200, async json() { return { ok: true }; } };
+          throw new Error('Unexpected fetch: ' + u);
+        };
+
+        // 1. Picker renders endpoint labels for duplicate names + baseline routes to local/same
+        const pDup = mod.compareMessage(mDup);
+        await new Promise(r => setTimeout(r, 20));
+        const sameEpLabels = document.body.querySelectorAll('.model-switch-item')
+          .filter(el => el.querySelector('.mp-model-name')?.textContent === 'same')
+          .map(el => el.querySelector('.model-switch-ep')?.textContent);
+        document.body.querySelectorAll('.model-switch-item').find(el => el.textContent.includes('chosen')).click();
+        await pDup;
+
+        // 2. Live streaming cleans tool blocks before completion (Finding 5)
+        mode = 'stream-chunk';
+        pauseResolve = null;
+        const pStream = mod.compareMessage(mDup);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item').find(el => el.textContent.includes('chosen')).click();
+        await new Promise(r => setTimeout(r, 30));
+        const liveBodyText = mDup.nextElementSibling?.querySelector('.body')?.textContent;
+        pauseResolve();
+        await pStream;
+        const finalBodyText = mDup.nextElementSibling?.querySelector('.body')?.textContent;
+
+        // 3. Fallback stats preserved across restore (Finding 6)
+        mode = 'fallback';
+        const pFb = mod.compareMessage(mDup);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item').find(el => el.textContent.includes('chosen')).click();
+        await pFb;
+        const liveFallbackStats = mDup.nextElementSibling?.querySelector('.inline-compare-stats')?.innerHTML || '';
+        mDup.nextElementSibling.remove();
+        mod.restoreInlineCompares('chat-dup');
+        const restoredFallbackStats = mDup.nextElementSibling?.querySelector('.inline-compare-stats')?.innerHTML || '';
+
+        // 4. Cross-tab delete signal cancels pending stream even when store key is empty (Finding 3)
+        localStorage.removeItem(mod.STORE_KEY);
+        mode = 'pause-stream';
+        pauseResolve = null;
+        const pCrossDel = mod.compareMessage(mDup);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item').find(el => el.textContent.includes('chosen')).click();
+        await new Promise(r => setTimeout(r, 30));
+        window.dispatchEvent({
+          type: 'storage',
+          key: mod.SIGNAL_KEY,
+          newValue: JSON.stringify({ type: 'session-deleted', sessionId: 'chat-dup', ts: Date.now() }),
+        });
+        pauseResolve();
+        await pCrossDel;
+        const storeAfterCrossDelete = localStorage.getItem(mod.STORE_KEY);
+
+        // 5. Implicit account switch in another tab cancels Alice's run and never writes under Bob (Finding 1)
+        localStorage.setItem('odysseus-auth-user', 'alice');
+        pauseResolve = null;
+        const pSwitch = mod.compareMessage(mDup);
+        await new Promise(r => setTimeout(r, 20));
+        document.body.querySelectorAll('.model-switch-item').find(el => el.textContent.includes('chosen')).click();
+        await new Promise(r => setTimeout(r, 30));
+        localStorage.removeItem(mod.STORE_KEY);
+        localStorage.setItem('odysseus-auth-user', 'bob');
+        window.dispatchEvent({ type: 'storage', key: 'odysseus-auth-user', newValue: 'bob' });
+        pauseResolve();
+        await pSwitch;
+        const storeAfterUserSwitch = localStorage.getItem(mod.STORE_KEY);
+
+        console.log(JSON.stringify({
+          matchActualLocal: matchActualLocal ? [matchActualLocal.endpointId, matchActualLocal.id] : null,
+          matchRequestedWhenUnswitched: matchRequestedWhenUnswitched ? [matchRequestedWhenUnswitched.endpointId, matchRequestedWhenUnswitched.id] : null,
+          refuseRequestedWhenSwitched,
+          refuseAmbiguousNoEndpoint,
+          refuseMissingEndpoint,
+          streamCleaned,
+          sameEpLabels,
+          firstTwoSessions: createdSessions.slice(0, 2),
+          liveBodyText,
+          finalBodyText,
+          liveFallbackHasComparison: liveFallbackStats.includes('1.00s vs 3.00s') && liveFallbackStats.includes('3.0× faster'),
+          restoredFallbackHasComparison: restoredFallbackStats.includes('1.00s vs 3.00s') && restoredFallbackStats.includes('3.0× faster'),
+          storeAfterCrossDelete,
+          storeAfterUserSwitch,
+        }));
+        """
+    )
+    assert out["matchActualLocal"] == ["local", "same"]
+    assert out["matchRequestedWhenUnswitched"] == ["local", "same"]
+    assert out["refuseRequestedWhenSwitched"] is None
+    assert out["refuseAmbiguousNoEndpoint"] is None
+    assert out["refuseMissingEndpoint"] is None
+    assert out["streamCleaned"] == ["Visible", "Hello", "Hi", "Hi", "Hi"]
+    assert out["sameEpLabels"] == ["Remote", "Local"]
+    assert out["firstTwoSessions"] == [["local", "same"], ["local", "chosen"]]
+    assert out["liveBodyText"] == "Visible"
+    assert out["finalBodyText"] == "Visible"
+    assert out["liveFallbackHasComparison"] is True
+    assert out["restoredFallbackHasComparison"] is True
+    assert out["storeAfterCrossDelete"] is None
+    assert out["storeAfterUserSwitch"] is None
+
+
 def test_source_wiring_and_no_version_query_or_unsanitized_markdown():
     inline_src = (_REPO / "static/js/inlineCompare.js").read_text(encoding="utf-8")
     renderer_src = (_REPO / "static/js/chatRenderer.js").read_text(encoding="utf-8")
@@ -1049,6 +1265,7 @@ def test_source_wiring_and_no_version_query_or_unsanitized_markdown():
     assert "stripToolBlocks" in inline_src
     assert "extractThinkingBlocks" in inline_src
     assert "keepalive: true" in inline_src
+    assert "odysseus-inline-compare-signal" in inline_src
 
     # Keep dev's exact existing module specifiers and no ?v= on inlineCompare.js
     assert "import uiModule from './ui.js?v=20260916largetoolscroll1';" in inline_src
@@ -1063,11 +1280,17 @@ def test_source_wiring_and_no_version_query_or_unsanitized_markdown():
     assert "id: 'compare'" in renderer_src
     assert "const defaults = ['copy', 'compare', 'delete', 'fork'];" in renderer_src
 
-    # Restore and delete cleanup wired across every session and message delete path
+    # Restore and delete cleanup wired across every session and message delete path;
+    # purge runs only after DELETE succeeds (_deleteSession checks res.ok)
     assert "restoreInlineCompares" in sessions_src
     assert "notifySessionDeleted" in sessions_src
     assert "notifyMessagesDeleted" in sessions_src
-    assert "notifyMessagesDeleted" in chat_src
+    assert "odysseus-inline-compare-signal" in sessions_src
+    assert "async function _deleteSession(id)" in sessions_src
+    assert "if (res.ok) notifySessionDeleted(id);" in sessions_src
+    del_url_block = re.search(r"function _sessionDeletionUrl\(id\)\s*\{[^}]+\}", sessions_src)
+    assert del_url_block and "notifySessionDeleted" not in del_url_block.group(0)
+    assert chat_src.count("notifyMessagesDeleted") >= 4
     assert "notifySessionDeleted" in kb_src
     assert "notifySessionDeleted" in slash_src
     assert "_notifySessionDeleted" in chats_view_static
