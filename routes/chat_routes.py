@@ -4366,7 +4366,6 @@ def setup_chat_routes(
                 active_document=bool(active_doc),
                 image_attachment=any(str(a.get('mime') or '').startswith('image/')
                                      for a in (ctx.preprocessed.attachment_meta or [])),
-                spec_surface=_spec_surface,
                 capabilities=(({"photo_editor"} if _photo_editor_active else set()) | ({'search_browser'} if (
                     _explicit_browser_intent or _external_discovery_intent
                 ) else set())),
@@ -4667,14 +4666,10 @@ def setup_chat_routes(
             _turn_contract = constrain_contract(_turn_contract, _request_authority)
             # Every recovery path receives the same scope denial. The central
             # dispatcher also checks the immutable contract after rewrites.
-            # The strict router (spec) surface picks its tools in
-            # src/spec_router.py after this point, so applying the compact
-            # contract's scope denial here would empty the router menu.
-            if not _spec_surface:
-                disabled_tools.update(
-                    s["function"]["name"] for s in _contract_schemas
-                    if not _turn_contract.permits(s["function"]["name"])
-                )
+            disabled_tools.update(
+                s["function"]["name"] for s in _contract_schemas
+                if not _turn_contract.permits(s["function"]["name"])
+            )
             # Contract resolution is the final policy-and-routing authority.
             # Some legacy/API-model paths arrive with a stale disabled snapshot
             # assembled before routing.  The scope-denial pass above may retain
