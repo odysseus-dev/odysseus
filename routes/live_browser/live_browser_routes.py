@@ -23,8 +23,10 @@ from src.shutdown import is_shutting_down
 from src.live_browser import (
     AUDIO_MONITOR,
     LiveBrowserError,
+    check_address,
     live_browser,
 )
+from src.url_safety import OutboundAddressBlocked, SafeAsyncTransport
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +79,10 @@ async def _fetch_favicon(target: str, origin: tuple[str, str, int]) -> tuple[byt
         "User-Agent": "Mozilla/5.0 (compatible; OdysseusLiveBrowser/1.0)",
     }
     try:
-        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(
+            timeout=5.0, follow_redirects=False, trust_env=False,
+            transport=SafeAsyncTransport(block_private=True),
+        ) as client:
             response = await client.get(target, headers=headers)
             if response.status_code in {301, 302, 303, 307, 308}:
                 location = response.headers.get("location") or ""
@@ -87,7 +92,7 @@ async def _fetch_favicon(target: str, origin: tuple[str, str, int]) -> tuple[byt
                 if _origin_key(redirected) != origin:
                     return None
                 response = await client.get(redirected, headers=headers)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OutboundAddressBlocked):
         return None
     if response.status_code != 200:
         return None
@@ -122,7 +127,9 @@ def setup_live_browser_routes() -> APIRouter:
         await live_browser.ensure_custom_blocklist()
         return enabled
 
-    def _reject_blocked(url) -> None:
+    async def _reject_blocked(url) -> None:
+        if str(url or "").strip():
+            await asyncio.to_thread(check_address, url)
         if live_browser.is_url_blocked(url):
             raise HTTPException(403, detail=live_browser.block_message_for(url))
 
@@ -192,7 +199,7 @@ def setup_live_browser_routes() -> APIRouter:
         url = (body or {}).get("url")
         try:
             await _apply_browser_prefs(request)
-            _reject_blocked(url)
+            await _reject_blocked(url)
             return await live_browser.start(url)
         except LiveBrowserError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -373,7 +380,7 @@ def setup_live_browser_routes() -> APIRouter:
         try:
             await _apply_browser_prefs(request)
             if action == "new":
-                _reject_blocked(url)
+                await _reject_blocked(url)
             result = await live_browser.tab_action(
                 action,
                 str(body.get("id") or "") or None,
@@ -392,7 +399,7 @@ def setup_live_browser_routes() -> APIRouter:
             body = {}
         try:
             await _apply_browser_prefs(request)
-            _reject_blocked((body or {}).get("url"))
+            await _reject_blocked((body or {}).get("url"))
             return await live_browser.navigate(
                 (body or {}).get("action") or "", (body or {}).get("url")
             )

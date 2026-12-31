@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from src.url_safety import check_outbound_url
+from src.url_safety import OutboundAddressBlocked, SafeAsyncTransport, check_outbound_url
 
 MAX_DOMAINS = 1000
 MAX_BYTES = 2_000_000
@@ -104,12 +104,19 @@ async def fetch_blocklist(url: str, *, force: bool = False) -> frozenset[str]:
 
 async def _download_blocklist(url: str) -> frozenset[str]:
     current = url
-    async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
+    # The transport checks the address again at connect time, after the name lookup.
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(8.0, connect=5.0), trust_env=False,
+        transport=SafeAsyncTransport(block_private=True),
+    ) as client:
         for _ in range(4):
             ok, reason = check_outbound_url(current, block_private=True)
             if not ok:
                 raise BlocklistError(f"Blocklist URL is not allowed: {reason}")
-            response = await client.get(current, follow_redirects=False)
+            try:
+                response = await client.get(current, follow_redirects=False)
+            except OutboundAddressBlocked as exc:
+                raise BlocklistError(f"Blocklist URL is not allowed: {exc}") from exc
             if response.status_code in {301, 302, 303, 307, 308}:
                 location = response.headers.get("location") or ""
                 if not location:
