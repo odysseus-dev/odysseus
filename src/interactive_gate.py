@@ -39,6 +39,16 @@ def bypass_foreground_gate():
         _FOREGROUND_GATE_BYPASS.reset(token)
 
 
+@contextmanager
+def clear_foreground_gate_bypass():
+    """Ensure foreground idle gating is active within this scope or spawned task."""
+    token = _FOREGROUND_GATE_BYPASS.set(False)
+    try:
+        yield
+    finally:
+        _FOREGROUND_GATE_BYPASS.reset(token)
+
+
 def _enabled() -> bool:
     return os.getenv("BACKGROUND_TASK_FOREGROUND_GATE", "true").lower() not in {"0", "false", "no", "off"}
 

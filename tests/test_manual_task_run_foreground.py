@@ -103,6 +103,25 @@ async def _wait_for_stub(timeout=10.0):
     return True
 
 
+async def _wait_for_db_run_terminal(task_id, expected_count, timeout=10.0):
+    """Poll TaskRun rows directly so polling does not trigger interactive activity."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        with SessionLocal() as db:
+            rows = (
+                db.query(TaskRun)
+                .filter_by(task_id=task_id)
+                .order_by(TaskRun.started_at.desc())
+                .all()
+            )
+            runs = [{"status": r.status, "result": r.result, "error": r.error} for r in rows]
+        if len(runs) >= expected_count and runs[0]["status"] not in ("queued", "running"):
+            return runs
+        if asyncio.get_running_loop().time() >= deadline:
+            return runs
+        await asyncio.sleep(0.05)
+
+
 async def _wait_for_run_terminal(client, task_id, expected_count, timeout=10.0):
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
@@ -290,6 +309,83 @@ async def main():
         "error_after_alice": after_alice[0]["error"] if after_alice else None,
     }
 
+    # 5. Chained automatic successor of a manual run must NOT inherit the bypass
+    #    and must NOT hold _run_semaphore while waiting for idle.
+    stub_calls.clear(); stub_entered.clear(); stub_release.set()
+    with SessionLocal() as db:
+        db.query(TaskRun).delete()
+        db.get(ScheduledTask, "manual-task").then_task_id = "scheduled-task"
+        db.get(ScheduledTask, "scheduled-task").next_run = task_scheduler._utcnow() + timedelta(hours=12)
+        db.commit()
+    os.environ["BACKGROUND_TASK_QUIET_MS"] = "1500"
+    assert (await alice.post("/api/activity/heartbeat")).status_code == 200
+    r_chain_manual = await alice.post("/api/tasks/manual-task/run")
+    manual_chain_runs = await _wait_for_run_terminal(alice, "manual-task", 1)
+    # Keep heartbeat active while observing chained child
+    await asyncio.sleep(0.25)
+    assert (await alice.post("/api/activity/heartbeat")).status_code == 200
+    await asyncio.sleep(0.25)
+    child_while_active = (await alice.get("/api/tasks/scheduled-task/runs")).json()["runs"]
+    chain_calls_while_active = len(stub_calls)
+    chain_slot_locked_while_active = app.task_scheduler._run_semaphore.locked()
+    # Now go quiet and confirm the chained child wakes up and completes once
+    interactive_gate._LAST_BROWSER_ACTIVITY = 0.0
+    interactive_gate._LAST_ACTIVITY = 0.0
+    os.environ["BACKGROUND_TASK_QUIET_MS"] = "0"
+    child_after_quiet = await _wait_for_db_run_terminal("scheduled-task", 1)
+    chain_calls_after_quiet = len(stub_calls)
+    with SessionLocal() as db:
+        db.get(ScheduledTask, "manual-task").then_task_id = None
+        db.commit()
+    results["manual_chain"] = {
+        "trigger_status": r_chain_manual.status_code,
+        "manual_status": manual_chain_runs[0]["status"] if manual_chain_runs else None,
+        "child_status_while_active": child_while_active[0]["status"] if child_while_active else None,
+        "calls_while_active": chain_calls_while_active,
+        "slot_locked_while_active": chain_slot_locked_while_active,
+        "child_status_after_quiet": child_after_quiet[0]["status"] if child_after_quiet else None,
+        "calls_after_quiet": chain_calls_after_quiet,
+    }
+
+    # 6. An idle-waiting webhook must NOT hold _run_semaphore or stall Run now.
+    stub_calls.clear(); stub_entered.clear(); stub_release.set()
+    with SessionLocal() as db:
+        db.query(TaskRun).delete()
+        db.get(ScheduledTask, "scheduled-task").webhook_token = "fixture-tok"
+        db.get(ScheduledTask, "scheduled-task").next_run = task_scheduler._utcnow() + timedelta(hours=12)
+        db.commit()
+    os.environ["BACKGROUND_TASK_QUIET_MS"] = "1500"
+    assert (await alice.post("/api/activity/heartbeat")).status_code == 200
+    r_wh = await alice.post("/api/tasks/scheduled-task/webhook/fixture-tok")
+    await asyncio.sleep(0.25)
+    wh_slot_locked = app.task_scheduler._run_semaphore.locked()
+    wh_calls_before_manual = len(stub_calls)
+    wh_runs_before_manual = (await alice.get("/api/tasks/scheduled-task/runs")).json()["runs"]
+    # Manual Run now (default force=false) must proceed immediately while webhook waits for idle
+    r_man_after_wh = await alice.post("/api/tasks/manual-task/run")
+    man_after_wh_runs = await _wait_for_run_terminal(alice, "manual-task", 1)
+    assert (await alice.post("/api/activity/heartbeat")).status_code == 200
+    await asyncio.sleep(0.2)
+    wh_runs_after_manual = (await alice.get("/api/tasks/scheduled-task/runs")).json()["runs"]
+    wh_calls_after_manual = len(stub_calls)
+    wh_slot_locked_after_manual = app.task_scheduler._run_semaphore.locked()
+    r_wh_stop = await alice.post("/api/tasks/scheduled-task/stop")
+    wh_runs_after_stop = await _wait_for_run_terminal(alice, "scheduled-task", 1)
+    results["webhook_does_not_stall_manual"] = {
+        "webhook_status": r_wh.status_code,
+        "slot_locked_after_webhook": wh_slot_locked,
+        "calls_before_manual": wh_calls_before_manual,
+        "webhook_run_before_manual": wh_runs_before_manual[0]["status"] if wh_runs_before_manual else None,
+        "manual_status": r_man_after_wh.status_code,
+        "manual_run_status": man_after_wh_runs[0]["status"] if man_after_wh_runs else None,
+        "webhook_run_after_manual": wh_runs_after_manual[0]["status"] if wh_runs_after_manual else None,
+        "calls_after_manual": wh_calls_after_manual,
+        "slot_locked_after_manual": wh_slot_locked_after_manual,
+        "stop_status": r_wh_stop.status_code,
+        "webhook_run_after_stop": wh_runs_after_stop[0]["status"] if wh_runs_after_stop else None,
+        "webhook_error_after_stop": wh_runs_after_stop[0]["error"] if wh_runs_after_stop else None,
+    }
+
     server.shutdown()
     print("RESULT " + json.dumps(results))
     sys.stdout.flush()
@@ -372,6 +468,33 @@ def test_live_scheduled_job_remains_gated_and_per_owner_interruptible(live_resul
     assert interrupted["status_after_bob"] == "running"
     assert interrupted["status_after_alice"] == "aborted"
     assert interrupted["error_after_alice"] == "Interrupted because you started using Odysseus"
+
+
+def test_live_manual_chain_does_not_inherit_bypass(live_results):
+    res = live_results["manual_chain"]
+    assert res["trigger_status"] == 200
+    assert res["manual_status"] == "success"
+    assert res["child_status_while_active"] == "queued"
+    assert res["calls_while_active"] == 1
+    assert res["slot_locked_while_active"] is False
+    assert res["child_status_after_quiet"] == "success"
+    assert res["calls_after_quiet"] == 2
+
+
+def test_live_waiting_webhook_does_not_hold_slot_or_stall_manual_run(live_results):
+    res = live_results["webhook_does_not_stall_manual"]
+    assert res["webhook_status"] == 200
+    assert res["slot_locked_after_webhook"] is False
+    assert res["calls_before_manual"] == 0
+    assert res["webhook_run_before_manual"] == "queued"
+    assert res["manual_status"] == 200
+    assert res["manual_run_status"] == "success"
+    assert res["webhook_run_after_manual"] == "queued"
+    assert res["calls_after_manual"] == 1
+    assert res["slot_locked_after_manual"] is False
+    assert res["stop_status"] == 200
+    assert res["webhook_run_after_stop"] == "aborted"
+    assert res["webhook_error_after_stop"] == "Stopped by user"
 
 
 # --- Focused unit tests for task-scoped gate bypass and workload routing ---
@@ -558,3 +681,113 @@ async def test_route_flags_manual_on_explicit_run_only(monkeypatch, tmp_path):
         ("task-1", False, True),
         ("task-1", False, False),
     ]
+
+
+@pytest.mark.asyncio
+async def test_clear_foreground_gate_bypass_prevents_child_inheritance(monkeypatch):
+    monkeypatch.setenv("BACKGROUND_TASK_FOREGROUND_GATE", "true")
+    monkeypatch.setenv("BACKGROUND_TASK_BROWSER_ACTIVE_SECONDS", "60")
+    await interactive_gate.mark_browser_activity()
+
+    child_saw_bypass = None
+
+    async def child():
+        nonlocal child_saw_bypass
+        child_saw_bypass = interactive_gate.foreground_gate_bypassed()
+
+    try:
+        with interactive_gate.bypass_foreground_gate():
+            assert interactive_gate.foreground_gate_bypassed() is True
+            with interactive_gate.clear_foreground_gate_bypass():
+                assert interactive_gate.foreground_gate_bypassed() is False
+                task = asyncio.create_task(child())
+            assert interactive_gate.foreground_gate_bypassed() is True
+            await task
+        assert child_saw_bypass is False
+        assert interactive_gate.foreground_gate_bypassed() is False
+    finally:
+        interactive_gate._LAST_BROWSER_ACTIVITY = 0.0
+
+
+@pytest.mark.asyncio
+async def test_slot_waiter_yields_when_foreground_resumes_and_lets_manual_run(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setenv("BACKGROUND_TASK_FOREGROUND_GATE", "true")
+    monkeypatch.setenv("BACKGROUND_TASK_QUIET_MS", "0")
+    monkeypatch.setenv("BACKGROUND_TASK_BROWSER_ACTIVE_SECONDS", "60")
+    interactive_gate._LAST_BROWSER_ACTIVITY = 0.0
+    interactive_gate._LAST_ACTIVITY = 0.0
+
+    executed = []
+    t1_started = asyncio.Event()
+    t1_release = asyncio.Event()
+
+    async def fake_stream_llm(url, model, messages, **kwargs):
+        text = str(messages[-1].get("content", "")) if messages else ""
+        executed.append((text, kwargs.get("workload")))
+        if "manual-1" in text:
+            t1_started.set()
+            await t1_release.wait()
+        yield 'data: {"delta": "done"}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr("src.llm_core.stream_llm", fake_stream_llm)
+    monkeypatch.setattr("src.llm_core.get_context_length", lambda *args: 128_000)
+    monkeypatch.setattr("src.endpoint_resolver.resolve_owner_registered_endpoint", lambda db, url, owner: SimpleNamespace())
+    monkeypatch.setattr("src.endpoint_resolver.resolve_endpoint_runtime", lambda ep, owner=None: ("http://127.0.0.1:9999/v1", ""))
+    monkeypatch.setattr("src.task_endpoint.resolve_task_candidates", lambda **kwargs: [])
+    monkeypatch.setattr("src.tool_index.get_tool_index", lambda: None)
+
+    try:
+        with isolated_session_database(tmp_path):
+            with database.SessionLocal() as db:
+                for tid, prompt in (
+                    ("t-man-1", "manual-1"),
+                    ("t-auto", "auto-bg"),
+                    ("t-man-2", "manual-2"),
+                ):
+                    db.add(ScheduledTask(
+                        id=tid,
+                        owner="alice",
+                        name=tid,
+                        task_type="llm",
+                        prompt=prompt,
+                        endpoint_url="http://127.0.0.1:9999/v1",
+                        model="stub-model",
+                        status="active",
+                        trigger_type="schedule",
+                        schedule="daily",
+                        scheduled_time="23:59",
+                        request_authority_json=seal_task_authority(prompt, "llm", None, owner="alice"),
+                    ))
+                db.commit()
+
+            scheduler = task_scheduler.TaskScheduler(session_manager=None)
+            # Manual task 1 occupies the single model slot while app is quiet.
+            assert await scheduler.run_task_now("t-man-1", manual=True) is True
+            await asyncio.wait_for(t1_started.wait(), 5)
+            # Automatic task queues on _run_semaphore while quiet.
+            assert await scheduler.run_task_now("t-auto", manual=False) is True
+            await asyncio.sleep(0.05)
+            # Foreground activity resumes before t-man-1 releases the slot; manual task 2 also queues.
+            await interactive_gate.mark_browser_activity()
+            assert await scheduler.run_task_now("t-man-2", manual=True) is True
+            await asyncio.sleep(0.05)
+            # Releasing t-man-1: t-auto must release the slot on recheck, allowing t-man-2 to run.
+            t1_release.set()
+            await asyncio.wait_for(scheduler._task_handles["t-man-1"], 5)
+            await asyncio.wait_for(scheduler._task_handles["t-man-2"], 5)
+            await asyncio.sleep(0.1)
+            assert executed == [("manual-1", "manual"), ("manual-2", "manual")]
+            assert scheduler._run_semaphore.locked() is False
+            # Once quiet again, t-auto acquires the slot and finishes as a background workload.
+            interactive_gate._LAST_BROWSER_ACTIVITY = 0.0
+            await asyncio.wait_for(scheduler._task_handles["t-auto"], 5)
+            assert executed == [
+                ("manual-1", "manual"),
+                ("manual-2", "manual"),
+                ("auto-bg", "background"),
+            ]
+    finally:
+        interactive_gate._LAST_BROWSER_ACTIVITY = 0.0
+        interactive_gate._LAST_ACTIVITY = 0.0
