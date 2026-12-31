@@ -2674,19 +2674,22 @@ body.theme-frosted .modal {
 
 
 
-/* Mobile tool drawers: leave a visible strip of the workspace above tall
-   sheets so they read as draggable drawers rather than full-screen routes.
-   Content-sized windows remain shorter; only tall content is capped at 95dvh.
-   Keep the theme popup's intentionally shorter 65vh treatment unchanged. */
+/* Mobile tool drawers: tall sheets all reach the same height as Notes.
+   Content-sized windows remain shorter; only tall content is capped. */
 @media (max-width: 768px) {
   .modal:not(#theme-modal):not(#styled-confirm-overlay) > .modal-content,
   .modal:not(#theme-modal):not(#styled-confirm-overlay) > .memory-modal-content,
   .modal:not(#theme-modal):not(#styled-confirm-overlay) > .settings-modal-content {
     height: auto !important;
-    max-height: 95dvh !important;
+    max-height: var(--sheet-height) !important;
     align-self: flex-end;
-    margin-bottom: calc(-1 * env(safe-area-inset-bottom, 0px)) !important;
+    margin-bottom: 0 !important;
   }
+  .settings-modal-content .modal-header { padding-top: 0; }
+  #settings-modal .settings-modal-content { display: flex; flex-direction: column; }
+  #settings-modal .settings-layout { flex: 1 1 0; min-height: 0; max-height: none; }
+  /* The sheet itself reaches the screen edge and pads its own content */
+  .modal:not(#theme-modal):not(#styled-confirm-overlay) { padding-bottom: 0 !important; }
 
   /* Tabbed tools need a definite flex height when their active panel changes;
      otherwise the content-sized drawer can collapse and hide the tab strip. */
@@ -2702,9 +2705,9 @@ body.theme-frosted .modal {
   #research-overlay .research-pane,
   #compare-model-overlay .modal-content,
   #custom-preset-modal .preset-modal-content {
-    height: 95dvh !important;
-    min-height: 95dvh !important;
-    max-height: 95dvh !important;
+    height: var(--sheet-height) !important;
+    min-height: var(--sheet-height) !important;
+    max-height: var(--sheet-height) !important;
   }
 
   /* Explicit fullscreen states still behave as bottom drawers on phones. */
@@ -2712,14 +2715,14 @@ body.theme-frosted .modal {
   #doclib-modal.doclib-fullscreen:not(.modal-right-docked) .doclib-modal-content {
     top: auto !important;
     bottom: 0 !important;
-    height: 95dvh !important;
-    max-height: 95dvh !important;
+    height: var(--sheet-height) !important;
+    max-height: var(--sheet-height) !important;
     border-radius: 14px 14px 0 0 !important;
   }
 
   .cal-modal-container {
     height: auto !important;
-    max-height: 95dvh !important;
+    max-height: var(--sheet-height) !important;
   }
 
   /* Notes and Documents must respect the same viewport and safe-area
