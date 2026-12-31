@@ -2771,6 +2771,32 @@ def _format_selected_notes_context(notes, focus_task: str = "") -> str:
     return "\n\n".join(sections)
 
 
+async def _done_after_stream_closes(stream):
+    """Relay ``stream``, but hand over ``[DONE]`` only once it has closed.
+
+    A local model stream holds the endpoint's single slot until it closes. The
+    route asks the same model for follow-up suggestions when it sees ``[DONE]``,
+    so it must not see it while the answer still occupies the slot.
+    """
+    done = None
+    late_error = None
+    async with aclosing(stream):
+        try:
+            async for chunk in stream:
+                if chunk == "data: [DONE]\n\n":
+                    done = chunk
+                else:
+                    yield chunk
+        except Exception as error:
+            if done is None:
+                raise
+            late_error = error
+    if done is not None:
+        yield done
+    if late_error is not None:
+        raise late_error
+
+
 def setup_chat_routes(
     session_manager,
     chat_handler,
@@ -5216,7 +5242,7 @@ def setup_chat_routes(
 
                 # ── Chat mode: call stream_llm directly, NO tools, NO document access ──
                 try:
-                    async for chunk in stream_llm_with_fallback(
+                    async for chunk in _done_after_stream_closes(stream_llm_with_fallback(
                         _foreground_candidates,
                         messages,
                         temperature=temperature_override,
@@ -5235,7 +5261,7 @@ def setup_chat_routes(
                         candidate_route_descriptors=_foreground_route_descriptors,
                         thinking_mode=thinking_mode,
                         reasoning_effort=reasoning_effort,
-                    ):
+                    )):
                         _require_stream_session()
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
@@ -5528,6 +5554,7 @@ def setup_chat_routes(
                                     do_research=effective_do_research,
                                     incognito=incognito,
                                 )
+                                _chat_terminal_saved = True
                                 if _saved_id:
                                     yield f'data: {json.dumps({"type": "message_saved", "id": _saved_id})}\n\n'
                                 _require_stream_session()
@@ -5585,7 +5612,7 @@ def setup_chat_routes(
                             _stream_set(session, status="done")
                             yield chunk
                 except (asyncio.CancelledError, GeneratorExit):
-                    if full_response and not incognito and _stream_session_current():
+                    if full_response and not _chat_terminal_saved and not incognito and _stream_session_current():
                         logger.info("Client disconnected mid-stream (chat mode) for session %s, saving partial (%d chars)", session, len(full_response))
                         _stopped_content, _stopped_md = clean_thinking_for_save(
                             full_response,

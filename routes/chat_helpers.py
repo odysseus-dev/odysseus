@@ -1896,16 +1896,19 @@ async def _generate_followup_lines(sess, system_prompt, user_prompt, limit=3):
     try:
         from src.llm_core import llm_call_async
 
-        raw = await llm_call_async(
-            url,
-            model,
-            messages,
-            temperature=0.6,
-            max_tokens=600,
-            headers=headers,
-            timeout=timeout,
-            thinking_mode="off",
-        )
+        # The request timeout starts only once a local model is free, so bound the
+        # wait for it too: the turn cannot finish before the suggestions do.
+        async with asyncio.timeout(timeout):
+            raw = await llm_call_async(
+                url,
+                model,
+                messages,
+                temperature=0.6,
+                max_tokens=600,
+                headers=headers,
+                timeout=timeout,
+                thinking_mode="off",
+            )
         return [{"text": q} for q in _parse_followup_questions(raw, limit)]
     except asyncio.CancelledError:
         raise
