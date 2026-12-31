@@ -16,7 +16,7 @@ from typing import Dict, Any, Optional
 from fastapi import HTTPException, UploadFile
 
 from src.owner_identity import auth_disabled
-from src.path_confinement import is_inside
+from src.path_confinement import confine, is_inside
 from src.upload_deletion import (
     DeletionPaths, UploadCleanupSafetyError, legacy_reference_at, unlink_confined_upload,
 )
@@ -1486,10 +1486,17 @@ class UploadHandler:
         if not self.validate_upload_id(upload_id):
             return None
 
+        def confined_file(path: str) -> Optional[str]:
+            try:
+                real_path = confine(self.upload_dir, path, allow_root=False)
+            except (ValueError, OSError):
+                return None
+            return real_path if os.path.isfile(real_path) else None
+
         candidates: list[str] = []
-        direct = os.path.join(self.upload_dir, upload_id)
-        if os.path.isfile(direct) and self._inside_upload_dir(direct):
-            candidates.append(os.path.realpath(direct))
+        direct = confined_file(upload_id)
+        if direct:
+            candidates.append(direct)
 
         base_depth = os.path.normpath(self.upload_dir).count(os.sep)
         for root, dirs, files in os.walk(self.upload_dir, followlinks=False):
@@ -1506,17 +1513,15 @@ class UploadHandler:
                     and not is_junction(os.path.join(root, directory))
                 ]
             if upload_id in files:
-                path = os.path.join(root, upload_id)
-                if os.path.isfile(path) and self._inside_upload_dir(path):
-                    real_path = os.path.realpath(path)
-                    if real_path not in candidates:
-                        candidates.append(real_path)
-                        if len(candidates) > 1:
-                            logger.warning(
-                                "Upload ID %s resolves to multiple physical files",
-                                upload_id,
-                            )
-                            return None
+                real_path = confined_file(os.path.join(root, upload_id))
+                if real_path and real_path not in candidates:
+                    candidates.append(real_path)
+                    if len(candidates) > 1:
+                        logger.warning(
+                            "Upload ID %s resolves to multiple physical files",
+                            upload_id,
+                        )
+                        return None
         return candidates[0] if candidates else None
 
     def resolve_upload(
