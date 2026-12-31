@@ -8,6 +8,7 @@ import spinnerModule from './spinner.js';
 import { attachColorPicker } from './colorPicker.js?v=20261118swatchremove1';
 import modalManager from './modalManager.js';
 import { canvasCoords as _canvasCoords } from './editor/canvas-coords.js';
+import { isLayerEmpty as _isLayerEmpty } from './editor/layer-helpers.js';
 import { dilateMask as _dilateMask, applyInpaintFeather as _applyInpaintFeather } from './editor/mask-utils.js';
 import {
   computeTransformSnap as _computeTransformSnapImpl, cursorForHandle as _cursorForHandle,
@@ -159,7 +160,7 @@ import { createShortcutsPopover } from './editor/shortcuts-popover.js';
 import { wireKeyboardShortcuts } from './editor/keyboard-shortcuts.js';
 import { installControlKit as _installControlKit, initControlKit as _initControlKit } from './editor/control-kit.js';
 import { wireClipboardAndDrop } from './editor/clipboard-and-drop.js';
-import { wireAIModelSelectors, resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from './editor/ai-models.js?v=20261119customapi2';
+import { wireAIModelSelectors } from './editor/ai-models.js?v=20261119customapi2';
 import { createAiSettings } from './editor/ai-settings.js?v=20261125adultblock2';
 import { wireInpaintButtons } from './editor/ai-inpaint.js?v=20260708match1';
 import { wireAIToolsMisc } from './editor/ai-tools-misc.js';
