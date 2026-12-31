@@ -2130,6 +2130,8 @@ async function _fetchSearchPayload(query, limit = 3, timeoutMs = 8000, options =
     const body = { query, limit };
     if (options.skipDomain) body.skip_domain = true;
     if (options.requireDomain) body.require_domain = true;
+    const noSave = options.noSave !== undefined ? !!options.noSave : _isIncognitoActive();
+    if (noSave) body.no_save = true;
     const res = await fetch(`${API_BASE}/api/search/top`, {
       method: 'POST',
       credentials: 'same-origin',
@@ -2616,7 +2618,7 @@ function _wireQuickLookupMore(reply, query, top) {
         const data = await res.json().catch(() => null);
         results = Array.isArray(data?.results) ? data.results : [];
       } else {
-        const data = await _fetchSearchPayload(query, 10, 8000);
+        const data = await _fetchSearchPayload(query, 10, 8000, { noSave: _isIncognitoActive() });
         results = Array.isArray(data?.results) ? data.results : [];
       }
       const extra = results.map(item => ({ item, url: _safeHttpUrl(item?.url) }))
@@ -2763,7 +2765,7 @@ async function _cmdGo(args, ctx) {
   let top = null;
   let abortedForSwitch = false;
   try {
-    const data = await _fetchSearchPayload(query, 10, 8000);
+    const data = await _fetchSearchPayload(query, 10, 8000, { noSave: !shouldPersist });
     const currentSessionId = sessionModule.getCurrentSessionId();
     if (!pending.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
       abortedForSwitch = true;

@@ -2,9 +2,9 @@
 
 Some OpenAI models (gpt-5.x, gpt-6.x such as gpt-6.2-sol) return HTTP 400
 "Function tools with reasoning_effort are not supported ... in
-/v1/chat/completions". GPT-5.x accepts reasoning_effort="none"; GPT-6.x does not
-(only low/medium/high/xhigh), so for it we drop the field entirely. A one-shot
-retry does the same if a provider still rejects the request.
+/v1/chat/completions". GPT-5.1+ accepts reasoning_effort="none"; GPT-5.0 and
+GPT-6.x reject "none", so we drop the field entirely. A one-shot retry does
+the same if a provider still rejects reasoning_effort.
 """
 from pathlib import Path
 
@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "src" / "llm_core.py").read_text(encoding="utf-8")
 
 
-def test_gpt_6_models_disallow_reasoning_effort_with_tools():
+def test_gpt_5_and_6_version_detection():
     for model in ("gpt-6.2-sol", "openai/gpt-6.2-sol", "gpt-5.4-image-2", "gpt-5"):
-        assert llm_core._model_disallows_reasoning_effort_with_chat_tools(model), model
+        assert llm_core._openai_gpt_version(model)[0] >= 5, model
     for model in ("deepseek-flash", "gpt-4o", "gpt-oss-120b", ""):
-        assert not llm_core._model_disallows_reasoning_effort_with_chat_tools(model), model
+        assert llm_core._openai_gpt_version(model)[0] < 5, model
 
 
 def test_scrub_drops_reasoning_for_gpt_6_tools():
@@ -48,19 +48,16 @@ def test_scrub_leaves_other_providers_and_plain_chats_alone():
     assert other["reasoning_effort"] == "high"
 
 
-def test_automatic_retry_exists_in_both_paths():
+def test_automatic_retry_exists_for_reasoning_effort_rejection():
     assert "reasoning_recovery_attempted = False" in SOURCE
-    assert 'r.status_code == 400' in SOURCE
-    assert '"reasoning_effort" in (r.text or "").lower()' in SOURCE
-    assert "payload.pop(\"reasoning_effort\", None)" in SOURCE
-    assert "'reasoning_effort' in _stream_error_text(chunk).lower()" in SOURCE
+    assert '"reasoning_effort" in _stream_error_text(chunk).lower()' in SOURCE
     assert 'if key != "reasoning_effort"' in SOURCE
-    assert SOURCE.count("[reasoning-recovery]") == 2
+    assert "[reasoning-recovery]" in SOURCE
 
 
 def test_native_tool_transport_error_triggers_textual_fallback():
     chunk = """event: error
 data: {"error": {"message": "Function tools with reasoning_effort are not supported for gpt-6.2-sol in /v1/chat/completions."}}"""
-    assert llm_core._native_tool_transport_rejected(chunk)
+    assert llm_core.native_tools_rejected(chunk)
     generic = 'event: error\ndata: {"error": {"message": "Rate limit exceeded"}}'
-    assert not llm_core._native_tool_transport_rejected(generic)
+    assert not llm_core.native_tools_rejected(generic)

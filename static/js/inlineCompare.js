@@ -1010,6 +1010,45 @@ function _buildStoredReply(target, entry) {
   _appendStats(state);
 }
 
+export function pruneInlineComparesForSessions(existingSessionIds) {
+  if (!Array.isArray(existingSessionIds) && !(existingSessionIds instanceof Set)) return 0;
+  const liveIds = new Set(Array.from(existingSessionIds, id => String(id)));
+  if (_active && _active.chatSessionId && !liveIds.has(String(_active.chatSessionId))) {
+    _cancelActive();
+  }
+  const all = _storeAll();
+  const currentUser = _currentAuthUser();
+  let removed = 0;
+  let dirty = false;
+  for (const [key, entry] of Object.entries(all)) {
+    if (!entry || !entry.sessionId || !entry.targetDbId) {
+      delete all[key];
+      removed++;
+      dirty = true;
+      continue;
+    }
+    const entryOwner = typeof entry.owner === 'string' ? entry.owner : '';
+    if ((currentUser && entryOwner !== currentUser) || (!currentUser && entryOwner)) {
+      delete all[key];
+      removed++;
+      dirty = true;
+      continue;
+    }
+    if (!liveIds.has(String(entry.sessionId))) {
+      delete all[key];
+      removed++;
+      dirty = true;
+    }
+  }
+  if (dirty) _writeStore(all);
+  const currentSid = sessionModule?.getCurrentSessionId?.();
+  if (currentSid && !liveIds.has(String(currentSid))) {
+    const box = document.getElementById('chat-history');
+    box?.querySelectorAll('.inline-compare-reply').forEach(el => el.remove());
+  }
+  return removed;
+}
+
 export function restoreInlineCompares(sessionId, { allLoaded = false } = {}) {
   if (!sessionId || _sessionEnded) return 0;
   _ensureStyles();
@@ -1150,6 +1189,7 @@ export async function compareMessage(msgElement) {
 export default {
   compareMessage,
   restoreInlineCompares,
+  pruneInlineComparesForSessions,
   clearInlineComparesForSession,
   clearInlineCompare,
 };
