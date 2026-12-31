@@ -589,12 +589,8 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             # Tool policy and safeguards are not general settings, even if a
             # future default is added: the agent must never weaken them itself.
             return (
-                key not in {
-                    "disabled_tools",
-                    "agent_unsandboxed_commands",
-                    "preview_full_access",
-                    "external_untrusted_context_gate",
-                }
+                key not in {"disabled_tools", "agent_unsandboxed_commands"}
+                and key not in {"preview_full_access", "external_untrusted_context_gate"}
                 and key in DEFAULT_SETTINGS
                 and key not in RETIRED_SETTING_KEYS
             )

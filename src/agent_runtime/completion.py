@@ -503,13 +503,6 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                         requirements = journal.completion_requirements
                         user_commands = (requirements.required_commands, requirements.unresolved_commands)
                     kind = data.get('type')
-                    if kind in {'generated_image', 'editor_progress',
-                                'doc_stream_open', 'doc_stream_delta'}:
-                        # Alternate render owners replace the prose stream.
-                        # Plain tool lifecycle events (tool_start/tool_output/...)
-                        # must NOT freeze the stream: the browser/web answer that
-                        # follows a tool result should start streaming live.
-                        stream_live = False
                     if kind == 'completion_decision':
                         existing = data.get('data') or {}
                         awaiting |= existing.get('status') == 'awaiting_user'
