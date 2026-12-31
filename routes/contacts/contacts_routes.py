@@ -167,6 +167,28 @@ def _vunesc(value: str) -> str:
     return "".join(out)
 
 
+def _split_vcard_unescaped(raw: str, sep: str = ";") -> List[str]:
+    """Split a structured vCard value on unescaped separators."""
+    parts = []
+    buf = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and i + 1 < len(raw):
+            buf.append(ch)
+            buf.append(raw[i + 1])
+            i += 2
+        elif ch == sep:
+            parts.append("".join(buf))
+            buf = []
+            i += 1
+        else:
+            buf.append(ch)
+            i += 1
+    parts.append("".join(buf))
+    return parts
+
+
 def _parse_vcards(text: str) -> List[Dict]:
     """Parse a stream of vCards into dicts with name, email, phone."""
     # Unfold RFC 6350 3.2 line folding first: a CRLF/LF followed by a single
@@ -211,7 +233,7 @@ def _parse_vcards(text: str) -> List[Dict]:
                 # components with ", ".
                 if ":" in name_part:
                     raw = name_part.split(":", 1)[1]
-                    parts = [_vunesc(p).strip() for p in raw.split(";")]
+                    parts = [_vunesc(p).strip() for p in _split_vcard_unescaped(raw, ";")]
                     contact["address"] = ", ".join(p for p in parts if p)
             elif name_part.startswith("UID:"):
                 contact["uid"] = _vunesc(name_part[4:])
@@ -239,9 +261,8 @@ def _build_vcard(name: str, email: str, uid: Optional[str] = None,
                  emails: Optional[List[str]] = None,
                  phones: Optional[List[str]] = None,
                  address: Optional[str] = None) -> str:
-    """Build a vCard. Accepts either a single `email` (legacy callers) or
-    full `emails`/`phones` lists (edit path). The first email is marked
-    PREF=1. All values are RFC-6350-escaped."""
+    """Build a vCard 3.0 entry. Accepts either a single `email` (legacy callers)
+    or full `emails`/`phones` lists (edit path). All values are RFC-escaped."""
     if not uid:
         uid = str(uuid.uuid4())
     # Normalize email lists — `email` arg is a convenience for single-email
@@ -261,16 +282,17 @@ def _build_vcard(name: str, email: str, uid: Optional[str] = None,
     n_field = f"{_vesc(last)};{_vesc(first)};;;"
     lines = [
         "BEGIN:VCARD",
-        "VERSION:4.0",
+        # iOS Contacts imports vCard 3.0 most reliably; 4.0 is accepted by
+        # newer phones but some importers stop after the first card.
+        "VERSION:3.0",
         f"UID:{_vesc(uid)}",
         f"FN:{_vesc(name)}",
         f"N:{n_field}",
     ]
-    for i, em in enumerate(email_list):
-        # First email is the preferred one.
-        lines.append(f"EMAIL;PREF=1:{_vesc(em)}" if i == 0 else f"EMAIL:{_vesc(em)}")
+    for em in email_list:
+        lines.append(f"EMAIL;TYPE=INTERNET:{_vesc(em)}")
     for ph in phone_list:
-        lines.append(f"TEL:{_vesc(ph)}")
+        lines.append(f"TEL;TYPE=CELL:{_vesc(ph)}")
     # Address: stuff the whole human-readable string into the street
     # component of ADR. vCard ADR has 7 semicolon-separated components:
     # post-office-box;extended-address;street;locality;region;postal-code;country.
@@ -765,16 +787,22 @@ def _import_csv_contacts(text: str) -> Dict:
 
 
 def _contacts_to_vcf(contacts: List[Dict]) -> str:
-    return "".join(
-        _build_vcard(
-            c.get("name") or ((c.get("emails") or [""])[0].split("@")[0] if c.get("emails") else "Contact"),
-            "",
-            uid=c.get("uid") or str(uuid.uuid4()),
-            emails=c.get("emails") or [],
-            phones=c.get("phones") or [],
+    cards = []
+    for c in contacts:
+        cards.append(
+            _build_vcard(
+                c.get("name") or ((c.get("emails") or [""])[0].split("@")[0] if c.get("emails") else "Contact"),
+                "",
+                uid=c.get("uid") or str(uuid.uuid4()),
+                emails=c.get("emails") or [],
+                phones=c.get("phones") or [],
+                address=c.get("address") or "",
+            ).rstrip("\r\n")
         )
-        for c in contacts
-    )
+    # Concatenate cards directly: RFC 6350 does not put an empty line
+    # between vCards, and Apple Contacts stops after the first card when it
+    # encounters one. VERSION:3.0 above is the format iOS imports reliably.
+    return "\r\n".join(cards) + "\r\n" if cards else ""
 
 
 def _contacts_to_csv(contacts: List[Dict]) -> str:
@@ -1009,6 +1037,7 @@ def setup_contacts_routes():
     async def export_contacts(
         request: Request,
         format: str = Query("vcf", pattern="^(vcf|csv)$"),
+        inline: bool = Query(False),
         _admin: str = Depends(require_admin),
     ):
         """Export all contacts as vCard or CSV."""
@@ -1017,18 +1046,52 @@ def setup_contacts_routes():
             force=True,
             owner=effective_user(request),
         )
+        stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
         if format == "csv":
             content = _contacts_to_csv(contacts)
             media_type = "text/csv; charset=utf-8"
-            filename = "odysseus-contacts.csv"
+            filename = f"odysseus-contacts-{stamp}.csv"
         else:
             content = _contacts_to_vcf(contacts)
             media_type = "text/vcard; charset=utf-8"
-            filename = "odysseus-contacts.vcf"
+            filename = f"odysseus-contacts-{stamp}.vcf"
+        # iOS Safari opens a text/vcard response inline in the Contacts
+        # importer; an attachment disposition only saves the file. Desktop
+        # keeps the normal download behaviour.
+        disposition = "inline" if (inline and format == "vcf") else "attachment"
         return Response(
             content=content,
             media_type=media_type,
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={
+                "Content-Disposition": f'{disposition}; filename="{filename}"',
+                "Cache-Control": "no-store, max-age=0",
+                # Avoid gzip for downloads. iOS Safari's Files preview/save
+                # path is unreliable with a compressed attachment.
+                "Content-Encoding": "identity",
+            },
+        )
+
+    @router.get("/export.vcf")
+    async def export_contacts_vcf(request: Request, _admin: str = Depends(require_admin)):
+        """A real .vcf URL (not just a query parameter). iOS saves/imports
+        this far more reliably than an API URL with no file extension."""
+        contacts = await asyncio.to_thread(
+            _fetch_contacts,
+            force=True,
+            owner=effective_user(request),
+        )
+        # Serve as a binary download, not text/vcard. Safari's text/vcard
+        # handler opens Quick Look and only shows/imports the first card;
+        # a downloaded .vcf opened from Files goes through Contacts' full
+        # importer (Add All Contacts).
+        return Response(
+            content=_contacts_to_vcf(contacts),
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": 'attachment; filename="odysseus-contacts.vcf"',
+                "Cache-Control": "no-store, max-age=0",
+                "Content-Encoding": "identity",
+            },
         )
 
     @router.get("/config")
