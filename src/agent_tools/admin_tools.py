@@ -458,6 +458,7 @@ async def do_manage_webhooks(content: str, owner: Optional[str] = None) -> Dict:
 
 async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
     """Manage API tokens: list, create, delete."""
+    from core.auth import invalidate_token_cache
     from core.database import SessionLocal, ApiToken
     try:
         args = _parse_tool_args(content)
@@ -495,6 +496,8 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
             name = t.name
             db.delete(t)
             db.commit()
+            # The app keeps accepted tokens in memory until it is told of a change.
+            invalidate_token_cache()
             return {"response": f"Deleted token '{name}'", "exit_code": 0}
 
         else:

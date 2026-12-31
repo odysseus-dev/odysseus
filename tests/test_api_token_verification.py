@@ -121,3 +121,33 @@ async def test_a_change_made_by_another_process_is_noticed(api, monkeypatch, tmp
     core.auth.invalidate_token_cache()
 
     assert await api.match() is None
+
+
+async def test_a_token_that_the_agent_deletes_is_refused_on_the_next_request(api, monkeypatch, tmp_path):
+    import json
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import core.database
+    from src.agent_tools.admin_tools import do_manage_tokens
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'tokens.db'}")
+    core.database.ApiToken.__table__.create(engine)
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr(core.database, "SessionLocal", sessions)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    with sessions() as db:
+        db.add(core.database.ApiToken(id="t1", owner="alice", name="phone", token_hash=HASH,
+                                      token_prefix=TOKEN[:8], is_active=True))
+        db.commit()
+    assert await api.match() == "t1"
+
+    _seed(api.app, [])  # what the app reads once the row is gone
+    missing = await do_manage_tokens(json.dumps({"action": "delete", "token_id": "other"}))
+    assert missing["exit_code"] == 1
+    assert await api.match() == "t1"
+    deleted = await do_manage_tokens(json.dumps({"action": "delete", "token_id": "t1"}))
+
+    assert deleted["exit_code"] == 0
+    assert await api.match() is None
