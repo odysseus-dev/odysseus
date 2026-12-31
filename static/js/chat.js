@@ -10,7 +10,7 @@ import Storage from './storage.js';
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import sessionModule from './sessions.js';
 import chatRenderer, {
-  renderToolIcon, toolDisplayInfo, linkifyEmailReferences,
+  renderToolIcon, toolDisplayInfo, linkifyEmailReferences, _toolHasEmailResults,
 } from './chatRenderer.js?v=20261231safehtml';
 import { generatedImageResult } from './generatedImageResult.js';
 import chatStream from './chatStream.js?v=20261103imagefix1';
@@ -5536,7 +5536,9 @@ import { invalidateSettings } from './appConfig.js';
                     outHtml = _privateBrowserPreviewHtml(cmd, json.screenshot) + outHtml;
                   }
 	                  const _wasOpen = currentToolBubble.classList.contains('open') || browserTool;
-                  currentToolBubble.className = 'agent-thread-node' + status.className + (_wasOpen ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
+                  // Found emails are links, so show them at once, as the reloaded chat does.
+                  const _emailAutoOpen = _toolHasEmailResults(json.tool, cmd, json);
+                  currentToolBubble.className = 'agent-thread-node' + status.className + (_wasOpen || _emailAutoOpen ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
                   currentToolBubble.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${status.icon}</span>${toolIcon2}<span class="agent-thread-tool">${esc(toolInfo2.label || json.tool)}</span>${toolHeaderAction2}<span class="agent-thread-status">${status.label}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${cmdHtml2}${outHtml}${diffHtml}</div>`;
                   // Reset so thinking spinner between tools says "Thinking" not the old tool's label
                   _lastToolName = '';
