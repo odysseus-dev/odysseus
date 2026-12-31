@@ -429,6 +429,7 @@ def test_changes_passwords_and_foreign_tools_still_ask(tool_name, content):
 
 
 OPEN_PAGE = ("private_browser", json.dumps({"action": "open", "url": "https://example.com/?q=secret"}))
+VIDEO = ("youtube_tool", json.dumps({"action": "transcript", "url": "https://youtu.be/dQw4w9WgXcQ?q=secret"}))
 
 
 def _run(*tools):
@@ -484,14 +485,16 @@ def test_a_pdf_in_the_workspace_stays_a_plain_read(context):
 def test_a_page_that_asked_for_private_data_cannot_receive_it(tools, allowed):
     """A page could tell the model to read the notes and to open an address that contains them."""
     context = _run(*tools)
-    assert context.decision_for(*OPEN_PAGE).allowed is allowed
+    assert context.decision_for(*VIDEO).allowed is allowed
+    assert not context.decision_for(*OPEN_PAGE).allowed  # the browser holds logins, so it asks in any order
     assert context.decision_for("web_search", '{"query":"weather"}').allowed
 
     # The same order in earlier messages of the chat counts too.
     later = ToolRunSecurityContext()
     later.observe_messages([{"role": "tool", "content": "text", "metadata": {
         "trusted": False, "tool_gate_untrusted": True, "source": f"tool result: {tool}"}} for tool in tools])
-    assert later.decision_for(*OPEN_PAGE).allowed is allowed
+    assert later.decision_for(*VIDEO).allowed is allowed
+    assert not later.decision_for(*OPEN_PAGE).allowed
 
     # So does a stored turn, which replays as one record for all its tools. The
     # compact engine reads the same row through its own history.
@@ -506,7 +509,8 @@ def test_a_page_that_asked_for_private_data_cannot_receive_it(tools, allowed):
                      retained_history_provenance(compact)):
         replayed = ToolRunSecurityContext()
         replayed.observe_messages(messages)
-        assert replayed.decision_for(*OPEN_PAGE).allowed is allowed
+        assert replayed.decision_for(*VIDEO).allowed is allowed
+        assert not replayed.decision_for(*OPEN_PAGE).allowed
 
 
 @pytest.mark.parametrize("tool, marked", [
@@ -522,7 +526,9 @@ def test_results_without_the_names_of_their_tools_count_as_both(source):
     context = ToolRunSecurityContext()
     context.observe_messages([{"role": "user", "content": "text", "metadata": {
         "trusted": False, "tool_gate_untrusted": True, "source": source}}])
-    assert context.own_data_read and not context.decision_for(*OPEN_PAGE).allowed
+    assert context.own_data_read
+    for address in (OPEN_PAGE, VIDEO):
+        assert not context.decision_for(*address).allowed
 
 
 def test_a_long_turn_keeps_the_private_read_at_its_end():
@@ -532,6 +538,7 @@ def test_a_long_turn_keeps_the_private_read_at_its_end():
     context = ToolRunSecurityContext()
     context.observe_messages(replayed_history_gate_messages([stored]))
     assert not context.decision_for(*OPEN_PAGE).allowed
+    assert not context.decision_for(*VIDEO).allowed
     assert tool_capabilities.without_middle_mentions(["a", "b", "a", "b", "a"]) == ["a", "b", "b", "a"]
 
 
