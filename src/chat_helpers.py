@@ -102,6 +102,12 @@ def is_vision_model(model_name: str) -> bool:
         return False
     if _named_in_vision_override(m):
         return True
+    try:
+        from src.ajax_model import is_ajax_model
+        if is_ajax_model(m):
+            return True
+    except Exception:
+        pass
     if any(kw in m for kw in _VISION_MODEL_KEYWORDS):
         return True
     return bool(_VISION_VL_RE.search(m) or _VISION_GPT_RE.search(m))

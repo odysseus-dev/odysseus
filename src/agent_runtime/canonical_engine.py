@@ -1563,12 +1563,15 @@ async def stream_execution(options, profile):
                     async with provider_round as provider:
                         finish = finish_event if editor_saved else None
                         while (payload := await provider.next_progress(finish=finish)) is not None:
+                            _prev_gen = (len(result.text), len(result.reasoning), len(result.calls))
                             for chunk in result.observe(payload['chunk'], hold_answer=bool(
                                                             spec_answer_mode or recovering_answer
                                                             or answer_before_reminder is not None),
                                                         round_number=state.rounds,
                                                         hide_text_calls=bool(round_schemas)):
                                 yield chunk
+                            if (len(result.text), len(result.reasoning), len(result.calls)) != _prev_gen:
+                                state.usage.note_delta(perf_counter())
                         provider.generation_failed = bool(result.error)
                         if finish is not None and finish.is_set() and not result.error:
                             finished_editor = True
