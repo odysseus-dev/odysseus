@@ -326,12 +326,6 @@ export function runHTML(code, panel) {
   showOutput(panel, 'Opened in new window', false);
 }
 
-function confirmServerExec(code, lang) {
-  if (typeof window === 'undefined' || typeof window.confirm !== 'function') return false;
-  const preview = code.length > 300 ? code.slice(0, 300) + '\n…' : code;
-  return window.confirm(`Run this ${lang} code on the server?\n\n${preview}`);
-}
-
 /**
  * Main entry point — called when a trusted Run button is clicked
  */
@@ -354,10 +348,8 @@ export function run(btn, opts = {}) {
   }
 
   if (lang === 'bash' || lang === 'sh' || lang === 'shell' || lang === 'zsh') {
-    if (!confirmServerExec(code, 'bash')) return;
     runServer(code, getOrCreatePanel(pre), 'bash');
   } else if (lang === 'python' || lang === 'py') {
-    if (!confirmServerExec(code, 'python')) return;
     runServer(code, getOrCreatePanel(pre), 'python');
   } else if (lang === 'javascript' || lang === 'js') {
     runJavaScript(code, getOrCreatePanel(pre));

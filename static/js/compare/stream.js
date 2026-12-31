@@ -2,8 +2,8 @@
 import state from './state.js';
 import { consumeCompareEvents } from './sse.js';
 import { addFinishBadge } from './vote.js?v=20260828resendcaldrag1';
-import { getModelCost, renderAskUserCard, safeDisplayImageSrc } from '../chatRenderer.js?v=20261231settingslink1';
-import markdownModule from '../markdown.js?v=20261231settingslink1';
+import { getModelCost, renderAskUserCard, safeDisplayImageSrc } from '../chatRenderer.js?v=20261231safehtml';
+import markdownModule from '../markdown.js?v=20261231safehtml';
 import spinnerModule from '../spinner.js';
 import uiModule from '../ui.js?v=20261221smoothscroll1';
 import presetsModule from '../presets.js?v=20260908personaname1';

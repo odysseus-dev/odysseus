@@ -4,13 +4,13 @@
 // ============================================
 import Storage from './js/storage.js';
 import uiModule from './js/ui.js?v=20261221smoothscroll1';
-import workspaceModule from './js/workspace.js?v=20261231onename';
+import workspaceModule from './js/workspace.js?v=20261231safehtml';
 import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedit1';
 import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20261231onename';
+import chatModule from './js/chat.js?v=20261231safehtml';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
 import documentModule from './js/document.js?v=20261202recipientdraft2';
 import searchChatModule from './js/search-chat.js';
@@ -21,8 +21,8 @@ import {
   deferRouteOpener,
   settleSessionHydration
 } from './js/startupShell.js';
-import markdownModule from './js/markdown.js?v=20261231settingslink1';
-import chatRenderer from './js/chatRenderer.js?v=20261231settingslink1';
+import markdownModule from './js/markdown.js?v=20261231safehtml';
+import chatRenderer from './js/chatRenderer.js?v=20261231safehtml';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate
 // current-session state, so the picker can display one model while chat sends
@@ -38,8 +38,8 @@ import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=2
 import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20261211emailsource1';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
-import adminModule from './js/admin.js?v=20261231onename';
-import settingsModule from './js/settings.js?v=20261231onename';
+import adminModule from './js/admin.js?v=20261231safehtml';
+import settingsModule from './js/settings.js?v=20261231safehtml';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
 import './js/linkPreview.js?v=20261204preloadlinks1';

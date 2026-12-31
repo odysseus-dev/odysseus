@@ -2,12 +2,12 @@
 // Extracted from chat.js — message rendering, sources, images, metrics
 
 import uiModule from './ui.js?v=20261221smoothscroll1';
-import markdownModule from './markdown.js?v=20261231settingslink1';
+import markdownModule from './markdown.js?v=20261231safehtml';
 import { generatedImageResult } from './generatedImageResult.js';
-import { svgifyEmoji } from './markdown.js?v=20261231settingslink1';
+import { svgifyEmoji } from './markdown.js?v=20261231safehtml';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
 import { providerLogo, providerLabel } from './providers.js';
-import settingsModule from './settings.js?v=20261231onename';
+import settingsModule from './settings.js?v=20261231safehtml';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
