@@ -40,6 +40,7 @@ def test_research_model_and_endpoint_pickers_support_search():
     assert "searchInput.addEventListener('input'" in panel
     assert ".toLowerCase().includes(q)" in panel
     assert '<div class="research-picker-empty">No matches</div>' in panel
+    assert "if (hadQuery) refresh();" in panel
     assert ".research-picker-search-row" in style
     assert ".research-picker-search" in style
     assert ".research-picker-empty" in style

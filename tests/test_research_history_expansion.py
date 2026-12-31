@@ -74,6 +74,8 @@ def test_history_report_renders_inline_in_the_sidebar():
     assert "_renderResult(job)" in panel
     assert "function _renderResult(job)" in panel
     assert "function _safeSourceHref(raw)" in panel
+    assert "_markdownModule.withImagesAsLinks(true, () => _markdownModule.mdToHtml(resultText))" in panel
+    assert "${_markdownModule.renderContent(job.result)}" not in panel
     assert "card.classList.add('doclib-card-expanded')" in panel
     assert "card.addEventListener('click'" in panel
     assert "flex-direction: column;" in css

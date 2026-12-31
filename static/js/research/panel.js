@@ -1564,11 +1564,13 @@ function _setupResearchPickers(pane) {
     let query = '';
     let unregister = () => {};
     const close = () => {
+      const hadQuery = query !== '' || searchInput.value !== '';
       menu.hidden = true;
       picker.classList.remove('open');
       button.setAttribute('aria-expanded', 'false');
       query = '';
       searchInput.value = '';
+      if (hadQuery) refresh();
       unregister();
       unregister = () => {};
     };
@@ -1580,10 +1582,14 @@ function _setupResearchPickers(pane) {
     };
     const open = () => {
       _closeResearchPickers(id);
+      if (searchable) {
+        query = searchInput.value;
+        refresh();
+      }
       menu.hidden = false;
       picker.classList.add('open');
       button.setAttribute('aria-expanded', 'true');
-      unregister = bindMenuDismiss(menu, close, e => picker.contains(e.target));
+      unregister = bindMenuDismiss(menu, close, e => !picker.contains(e.target));
       if (searchable && window.innerWidth >= 768) searchInput.focus();
       else menu.querySelector('.active')?.focus();
     };
@@ -1732,10 +1738,15 @@ function _renderResult(job) {
   }
 
   const bodyCls = `research-job-report-body${cat ? ' research-body-' + cat : ''}`;
-  if (_markdownModule) {
-    html += `<div class="${bodyCls}">${_markdownModule.renderContent(job.result)}</div>`;
+  const rawResult = _markdownModule?.renderContent ? _markdownModule.renderContent(job.result) : job.result;
+  const resultText = rawResult == null ? '' : String(rawResult);
+  if (_markdownModule?.mdToHtml) {
+    const rendered = typeof _markdownModule.withImagesAsLinks === 'function'
+      ? _markdownModule.withImagesAsLinks(true, () => _markdownModule.mdToHtml(resultText))
+      : _markdownModule.mdToHtml(resultText);
+    html += `<div class="${bodyCls}">${rendered}</div>`;
   } else {
-    html += `<div class="${bodyCls}"><pre>${_esc(job.result)}</pre></div>`;
+    html += `<div class="${bodyCls}"><pre>${_esc(resultText)}</pre></div>`;
   }
   return html;
 }

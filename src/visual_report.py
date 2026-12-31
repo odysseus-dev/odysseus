@@ -836,8 +836,36 @@ _STORY_JS = r"""
     coverHtml += '<div class="story-hint">Use ← → or Space to move · Esc to exit</div>';
     slides.push(makeSlide(coverHtml, 'story-cover body'));
 
+    var content = document.querySelector('.content');
     var sections = document.querySelectorAll('.content > .report-section');
+    function collectContentHtml(stopNode) {
+      if (!content) return '';
+      var wrap = document.createElement('div');
+      var node = content.firstChild;
+      while (node && node !== stopNode) {
+        if (node.nodeType === 1) {
+          if (!node.classList.contains('sources-panel') && !node.classList.contains('chat-cta')) {
+            wrap.appendChild(node.cloneNode(true));
+          }
+        } else if (node.nodeType === 3 && node.textContent && node.textContent.trim()) {
+          var p = document.createElement('p');
+          p.textContent = node.textContent.trim();
+          wrap.appendChild(p);
+        }
+        node = node.nextSibling;
+      }
+      var hasContent = wrap.textContent.trim().length > 0 ||
+        Boolean(wrap.querySelector('img, svg, table, pre, figure, iframe'));
+      return hasContent ? wrap.innerHTML : '';
+    }
     if (sections.length) {
+      var introHtml = collectContentHtml(sections[0]);
+      if (introHtml) {
+        slides.push(makeSlide(
+          '<div class="story-slide-kicker">Overview</div>' +
+          '<div class="story-slide-body body">' + introHtml + '</div>'
+        ));
+      }
       sections.forEach(function(section, sectionIndex) {
         var html = '<div class="story-slide-kicker">Part ' +
           (sectionIndex + 1) + ' of ' + sections.length + '</div>';
@@ -845,10 +873,10 @@ _STORY_JS = r"""
         slides.push(makeSlide(html));
       });
     } else {
-      var content = document.querySelector('.content');
-      if (content) {
+      var bodyHtml = collectContentHtml(null);
+      if (bodyHtml) {
         slides.push(makeSlide(
-          '<div class="story-slide-body body">' + content.innerHTML + '</div>'
+          '<div class="story-slide-body body">' + bodyHtml + '</div>'
         ));
       }
     }
