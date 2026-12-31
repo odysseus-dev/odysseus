@@ -62,11 +62,25 @@ ICS_MAX_BYTES = read_byte_limit_env(
 
 
 async def read_upload_limited(upload: UploadFile, limit: int, label: str = "Upload") -> bytes:
-    """Read an UploadFile with a hard byte cap."""
-    data = await upload.read(limit + 1)
-    if len(data) > limit:
+    """Read an UploadFile with a hard byte cap.
+
+    Loops until EOF or one byte past the cap: a single ``read(limit + 1)``
+    may legally return fewer bytes than requested (short read), which
+    silently truncated the upload and let oversized files under the cap.
+    """
+    if limit < 0:
+        raise ValueError("upload byte limit must not be negative")
+    chunks = []
+    total = 0
+    while total <= limit:
+        chunk = await upload.read(limit + 1 - total)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    if total > limit:
         raise HTTPException(
             status_code=413,
             detail=f"{label} exceeds {format_byte_limit(limit)} limit",
         )
-    return data
+    return b"".join(chunks)

@@ -241,7 +241,10 @@ def internal_api_base() -> str:
     call. Without this, loopback tools fail with "All connection attempts
     failed" whenever the server is not on port 7000.
     """
-    override = os.environ.get("ODYSSEUS_INTERNAL_BASE")
+    override = (os.environ.get("ODYSSEUS_INTERNAL_BASE") or "").strip()
     if override:
         return override.rstrip("/")
-    return f"http://127.0.0.1:{os.environ.get('APP_PORT', '7011')}"
+    # Blank APP_PORT (compose passthrough) means the bind default, as in
+    # src.app_cli.server_settings; "http://127.0.0.1:" reaches nothing.
+    port = (os.environ.get("APP_PORT") or "").strip() or "7011"
+    return f"http://127.0.0.1:{port}"

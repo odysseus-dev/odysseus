@@ -56,3 +56,26 @@ def test_direct_upload_routes_use_bounded_reads():
         text = _source(path)
         for needle in needles:
             assert needle in text
+
+
+class _ShortReadUpload:
+    """Upload whose read() returns at most two bytes per call."""
+
+    def __init__(self, data: bytes):
+        self._data = data
+        self._pos = 0
+
+    async def read(self, size: int = -1) -> bytes:
+        chunk = self._data[self._pos : self._pos + 2]
+        self._pos += len(chunk)
+        return chunk
+
+
+async def test_read_upload_limited_loops_over_short_reads():
+    assert await read_upload_limited(_ShortReadUpload(b"abcdef"), 10) == b"abcdef"
+
+
+async def test_read_upload_limited_short_reads_still_enforce_limit():
+    with pytest.raises(HTTPException) as exc:
+        await read_upload_limited(_ShortReadUpload(b"abcdef"), 4)
+    assert exc.value.status_code == 413
