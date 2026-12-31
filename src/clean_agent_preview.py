@@ -198,7 +198,7 @@ READ_TOOLS = frozenset({
     'search_chats', 'resolve_contact', 'list_email_accounts', 'list_emails',
     'search_emails', 'read_email', 'download_attachment', 'scan_spam', 'scan_email_unsubscribes',
     'manage_email_state',
-    'web_search', 'web_fetch', 'youtube_tool',
+    'web_search', 'web_fetch', 'get_weather', 'youtube_tool',
     'search_hf_models', 'pdf_extract', 'private_browser', 'list_cookbook_servers', 'list_models',
     'list_served_models', 'list_cached_models', 'list_serve_presets', 'list_downloads',
     'tail_serve_output',
@@ -1108,6 +1108,20 @@ def calendar_terminal_response(raw, *, user_text='', max_items=8):
     return _bounded_structured_list(summary, user_text=user_text)
 
 
+_CHANGE_LISTED_ITEM = re.compile(
+    r"^\W*(?:(?:please|now|ok(?:ay)?|and|then|just|also)\W+|(?:can|could|would|will)\s+you\s+)*"
+    r"(?:delete|remove|erase|clear|cancel|get\s+rid\s+of|rename|edit|update|change|move|reschedule|"
+    r"archive|unarchive|pin|unpin|mark|check\s+off|tick|complete|pause|resume|forget)\b", re.I)
+_LISTING_TOOLS = frozenset({
+    'manage_notes', 'manage_calendar', 'manage_documents', 'manage_tasks', 'manage_memory',
+})
+
+
+def listing_leaves_change_open(tool, user_text):
+    """True when a list was only the way to find what the user wants changed."""
+    return canonical(tool) in _LISTING_TOOLS and bool(_CHANGE_LISTED_ITEM.match(str(user_text or '')))
+
+
 def notes_terminal_response(raw, *, user_text='', max_items=20):
     """Render linked note locator evidence without a lossy model paraphrase."""
     from src.ajax_loop import _note_list_summary_from_tool_output
@@ -1735,11 +1749,13 @@ def think_after_web_enabled():
 
 def today_line(now=None):
     """The date where the user is, or on the server when their time zone is unknown."""
-    from src.user_time import now_user_local
+    from src.user_time import get_user_tz_name, now_user_local
     today = now_user_local(now).date()
+    zone = get_user_tz_name()
+    area = f' (time zone {zone})' if zone else ''
     # Small models miscount weekdays, so the coming week is written out.
     week = ', '.join(f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(1, 8)))
-    return f'Today is {today:%A} {today.isoformat()} for the user. The next days, from tomorrow: {week}.'
+    return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
 
 
 def split_local_times(name, args):
@@ -3426,21 +3442,23 @@ def normalize_preview_entity_anchor_args(name, args):
     }.get(canonical(name))
     if anchor_identifier:
         field, prefix = anchor_identifier
-        value = args.get(field)
-        if isinstance(value, str) and value.startswith(prefix):
-            args[field] = value[len(prefix):]
-    if canonical(name) == 'manage_notes':
-        # Some models copy the rendered note href without its leading '#'.
-        # Decode only a complete UUID; partial selectors retain the existing
-        # owner-bound resolution policy instead of gaining a new alias.
-        value = args.get('note_id')
-        if isinstance(value, str):
-            match = re.fullmatch(
-                r'note-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})',
-                value, re.I,
-            )
+        # Only a complete UUID may lose a prefix without '#': partial selectors
+        # keep the owner-bound resolution policy.
+        copied = re.compile(r'(?:\[[^\]]*\]\()?#?' + re.escape(prefix[1:])
+                            + r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)?', re.I)
+        for key in dict.fromkeys((field, 'id', 'note_id', 'noteId', 'uid', 'path')):
+            value = args.get(key)
+            if not isinstance(value, str):
+                continue
+            match = copied.fullmatch(value.strip())
             if match:
-                args['note_id'] = match.group(1)
+                args[key] = match.group(1)
+                if key == 'path':
+                    args.setdefault(field, args.pop(key))
+            elif key == field and value.startswith(prefix):
+                args[key] = value[len(prefix):]
+    if canonical(name) == 'manage_notes' and str(args.get('action') or '').strip().lower() == 'remove':
+        args['action'] = 'delete'
     return args
 
 
@@ -9991,6 +10009,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             "I couldn't check the inbox because one or more email accounts are "
                             "currently unavailable. No reliable empty-inbox result was returned."
                         )
+                    if (
+                        structured_terminal_response and block is not None
+                        and round_number < round_limit
+                        and listing_leaves_change_open(block.tool_type, latest_user)
+                    ):
+                        structured_terminal_response = ''
                     if policy_denied:
                         refused_calls += 1
                         # The refused call never ran. Ajax sees the error and may try another way, as in its benchmark.

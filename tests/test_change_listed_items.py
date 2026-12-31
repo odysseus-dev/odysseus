@@ -1,0 +1,41 @@
+"""Changing something found in a list, with the id the list's link shows."""
+
+import pytest
+
+from src import clean_agent_preview as preview
+from src.agent_runtime.owned_resources import _which_note
+from types import SimpleNamespace
+
+NOTE = "d400db8f-fca8-4ec3-8a82-f4e37ffce2f6"
+
+
+@pytest.mark.parametrize("args", [
+    {"id": f"note-{NOTE}"}, {"id": f"#note-{NOTE}"}, {"path": f"note-{NOTE}"},
+    {"id": f"[Today](#note-{NOTE})"}, {"id": NOTE},
+])
+def test_an_id_copied_from_a_link_is_understood(args):
+    fixed = preview.normalize_preview_entity_anchor_args("manage_notes", {"action": "remove", **args})
+    assert fixed == {"action": "delete", "id": NOTE}
+
+
+def test_other_links_and_partial_ids():
+    normal = preview.normalize_preview_entity_anchor_args
+    assert normal("manage_calendar", {"uid": f"event-{NOTE}"})["uid"] == NOTE
+    assert normal("manage_tasks", {"task_id": f"task-{NOTE}"})["task_id"] == NOTE
+    assert normal("manage_notes", {"id": "note-one"})["id"] == "note-one"
+
+
+def test_several_matches_are_named_so_the_next_call_can_choose():
+    rows = [SimpleNamespace(id="a1", title="", content="milk and  eggs"), SimpleNamespace(id="b2", title=None, content=None)]
+    text = _which_note(rows)
+    assert "2 notes match" in text and "id=a1" in text and "milk and eggs" in text and "id=b2" in text
+    assert "action=list" in _which_note([])
+
+
+@pytest.mark.parametrize("text, change", [
+    ("remove untitled", True), ("please delete the gym event", True), ("can you move my dentist appointment", True),
+    ("whats my notes", False), ("show my notes", False), ("which notes did I delete", False),
+])
+def test_a_list_does_not_finish_a_change(text, change):
+    assert preview.listing_leaves_change_open("manage_notes", text) is change
+    assert not preview.listing_leaves_change_open("bash", text)

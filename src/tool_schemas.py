@@ -31,7 +31,6 @@ _BINARY_VISUAL_MEDIA_SUFFIXES = {
 
 _REQUIRED_NATIVE_TOOL_ARGS = {
     "web_search": ("query", "queries"),
-    "get_weather": ("location",),
     "web_fetch": ("url", "urls"),
     "pdf_extract": ("url", "path"),
     "private_browser": ("action",),
@@ -429,8 +428,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "description": "Get current conditions and a three-day forecast for a location from Open-Meteo. No API key. Prefer this over web_search for weather questions.",
             "parameters": {
                 "type": "object",
-                "properties": {"location": {"type": "string", "description": "City or place, optionally with region/country"}},
-                "required": ["location"]
+                "properties": {"location": {"type": "string", "description": "City or place the user named, optionally with region/country. Leave out when they named none: the user's own area is used."}},
+                "required": []
             }
         }
     },
