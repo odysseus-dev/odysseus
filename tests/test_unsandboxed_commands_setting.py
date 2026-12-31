@@ -99,6 +99,22 @@ def test_non_live_scheduled_and_untrusted_stay_enforcing_by_default(host, monkey
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_no_login_explains_command_refusal_with_default_settings(host, monkeypatch, tmp_path, platform):
+    from src import tool_security
+
+    host(platform)
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    with pytest.raises(containment.ContainmentUnavailable) as refused:
+        containment.acquire(_spec(tmp_path), owner="chat")
+    for tool in ("bash", "python"):
+        help_text = tool_security.turned_off_tool_help(tool, None)
+        assert "signed-in administrator" in help_text and "Full Access" in help_text
+        error = containment.unavailable_tool_result(refused.value, tool=tool)["error"]
+        assert help_text in error and "not executed" in error
+        assert "#settings-tools--agent-limits" not in error
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_turned_off_refuses_and_names_the_setting(host, tmp_path, platform):
     host(platform, allowed=False)
     with pytest.raises(containment.ContainmentUnavailable) as refused:
