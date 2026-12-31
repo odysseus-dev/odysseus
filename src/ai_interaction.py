@@ -586,6 +586,10 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
             pass
         all_known = set(known_presets) | set(custom_themes.keys())
         if theme_name not in all_known:
+            theme_name = theme_name.removeprefix('the-').removesuffix('-theme')
+        if theme_name in ('default', 'original', 'standard') and theme_name not in all_known:
+            theme_name = 'dark'  # DEFAULT_THEME in static/js/theme.js
+        if theme_name not in all_known:
             custom_label = f" | Custom: {', '.join(sorted(custom_themes.keys()))}" if custom_themes else ""
             return {"error": f"Unknown theme '{theme_name}'. Available: {', '.join(sorted(known_presets))}{custom_label}"}
         try:
@@ -1042,7 +1046,7 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
     # The administrator's global image-generation disable switch is authoritative.
     # Non-admin preferences cannot re-enable generation when disabled globally.
     if not _settings.get("image_gen_enabled", True):
-        return {"error": "Image generation is disabled by the administrator."}
+        return {"error": "Image generation is switched off. To turn it on: [Open Image Generation settings](#settings-ai--image-generation)"}
     if not get_user_setting("image_gen_enabled", owner=owner or "", default=True):
         return {"error": "Image generation is disabled by user preference."}
 

@@ -22,18 +22,26 @@ second copy of `local`. If it is interrupted, it goes on at the next start. If
 the start stops with a message, fix the cause and start this version again. Do
 not start the older version in between: it no longer finds what has already moved.
 
-The entrypoint stops without changing anything when an old folder is a link, or
-when both the old and the new folder hold files before the move has begun: stop
-the stack, keep the one you need and empty the other.
+The entrypoint stops before the move if an old folder is a link or if both
+folders already hold files. Stop the stack and back up both locations before
+making changes. If both folders hold files:
+
+- For `ssh` or `local`, keep the files you need in one folder and empty the other.
+- For `huggingface`, **do not empty `APP_DATA_DIR/huggingface`**. The entries in
+  `APP_COOKBOOK_DIR/huggingface` may be links to the only copies of your models.
+  Move the entries in `APP_COOKBOOK_DIR/huggingface` aside, including any
+  downloaded models, without following links. Start again to recreate the links.
+  Check for name conflicts before restoring any additional models.
 
 When the move goes on after an interruption, it deletes an old file or folder
 only if the new one holds the same content. Otherwise it stops, names the path
 and leaves both copies as they are. In that message, `/app/data` is
 `APP_DATA_DIR`, and `/app/.ssh` and `/app/.local` are `ssh` and `local` in
-`APP_COOKBOOK_DIR`. Stop the stack, keep a copy of both, then:
+`APP_COOKBOOK_DIR`. Stop the stack and copy both versions somewhere safe. Then:
 
-- to keep the version in the data directory, copy it over the one in
-  `APP_COOKBOOK_DIR` with `cp -a`;
+- to keep the version in the data directory, first delete the corresponding
+  entry in `APP_COOKBOOK_DIR`. If it is a link, remove only the link. Then use
+  `cp -a` to copy the version from the data directory to that now vacant path.
 - to keep the version in `APP_COOKBOOK_DIR`, delete the one in the data directory.
 
 Start again. An SSH key is a pair: make the same choice for `id_ed25519` and

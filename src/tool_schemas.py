@@ -31,7 +31,6 @@ _BINARY_VISUAL_MEDIA_SUFFIXES = {
 
 _REQUIRED_NATIVE_TOOL_ARGS = {
     "web_search": ("query", "queries"),
-    "get_weather": ("location",),
     "web_fetch": ("url", "urls"),
     "pdf_extract": ("url", "path"),
     "private_browser": ("action",),
@@ -429,8 +428,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "description": "Get current conditions and a three-day forecast for a location from Open-Meteo. No API key. Prefer this over web_search for weather questions.",
             "parameters": {
                 "type": "object",
-                "properties": {"location": {"type": "string", "description": "City or place, optionally with region/country"}},
-                "required": ["location"]
+                "properties": {"location": {"type": "string", "description": "City or place the user named, optionally with region/country. Leave out when they named none: the user's own area is used."}},
+                "required": []
             }
         }
     },
@@ -511,7 +510,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "duration": {"type": "string", "description": "Optional range length from start, in seconds or a compact duration such as 2m30s. Prefer explicit start/end when exact absolute boundaries matter; ignored when end is supplied."},
                     "frames": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Number of video observations. Requests up to 8 return individual frames; denser requests up to 64 preserve the chosen strategy and are packed into bounded timestamped contact sheets. A uniform request above 8 is normalized to overview."},
                     "sampling": {"type": "string", "enum": ["uniform", "scene", "motion", "overview"], "description": "Video frame strategy. uniform covers the timeline evenly; scene finds visual cuts; motion ranks visually active moments; overview packs uniform observations into timestamped row-major contact sheets for coarse navigation. Any strategy requesting more than 8 observations uses contact-sheet transport. Refine candidate intervals afterward for event verification."},
-                    "max_dimension": {"type": "integer", "minimum": 256, "maximum": 1024, "description": "Optional maximum width/height of transient preview images sent to the model; default 512. Increase to 768 or 1024 only for small visual details. Saved exports keep source quality."},
+                    "max_dimension": {"type": "integer", "minimum": 256, "maximum": 1024, "description": "Optional maximum width/height of transient preview images sent to the model; default 768. Increase to 1024 only for small visual details. Saved exports keep source quality."},
                     "query": {"type": "string", "description": "Label describing what to inspect in the returned visuals; it does not search for or filter video events"},
                     "page": {"type": "integer", "minimum": 1, "description": "For PDF only, optional first 1-based page to render"},
                     "pages": {"oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": True, "items": {"type": "integer", "minimum": 1}}], "description": "For PDF only, either the number of consecutive/relevant pages to return (default 2, maximum 4) or an ordered list of up to 12 exact 1-based page numbers"},
@@ -1108,6 +1107,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "day_of_month": {"type": "integer", "minimum": 1, "maximum": 31,
                                      "description": "Day of month for a monthly task. For weekly tasks use weekdays instead."},
                     "scheduled_date": {"type": "string", "description": "ISO datetime for one-off tasks when schedule is 'once', e.g. 2026-08-23T14:30:00Z."},
+                    "timezone": {"type": "string", "description": "IANA zone, e.g. Europe/Paris. With it, every time in this call is that zone's clock time and must not be converted to UTC."},
                     "trigger_event": {"type": "string", "enum": ["session_created", "message_sent", "document_created", "memory_added", "research_completed", "email_received", "skill_added"],
                                       "description": "Event name (for trigger_type=event)"},
                     "trigger_count": {"type": "integer", "description": "Fire every N events (for trigger_type=event)"},

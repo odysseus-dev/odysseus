@@ -14,7 +14,7 @@ import time
 from contextlib import asynccontextmanager
 from collections import OrderedDict
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
@@ -31,7 +31,9 @@ from src import agent_runs
 from src.first_prompt_warm_up import wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
 from src.ajax_loop import command_has_mutation_effect, workspace_artifact_is_usable
+from core.models import Session
 from src.agent_runtime.authority import active_request_authority
+from src.agent_runtime.runtime_selection import unattended_native_runtime
 from src.tool_capabilities import ToolEffect, ToolRunSecurityContext, capabilities_for_action
 from src.tool_execution import execute_tool_block
 from src.tool_schemas import (
@@ -198,7 +200,7 @@ READ_TOOLS = frozenset({
     'search_chats', 'resolve_contact', 'list_email_accounts', 'list_emails',
     'search_emails', 'read_email', 'download_attachment', 'scan_spam', 'scan_email_unsubscribes',
     'manage_email_state',
-    'web_search', 'web_fetch', 'youtube_tool',
+    'web_search', 'web_fetch', 'get_weather', 'youtube_tool',
     'search_hf_models', 'pdf_extract', 'private_browser', 'list_cookbook_servers', 'list_models',
     'list_served_models', 'list_cached_models', 'list_serve_presets', 'list_downloads',
     'tail_serve_output',
@@ -217,7 +219,9 @@ EXPLICIT_EXECUTE_TOOLS = frozenset({'bash', 'python'})
 SAFE_UI_TOOLS = frozenset({'ui_control'})
 BROKERED_JOB_TOOLS = frozenset({'trigger_research'})
 CONTRACT_REQUIRED_TOOLS = frozenset({
-    'send_email', 'reply_to_email',
+    'send_email', 'reply_to_email', 'ai_draft_email_reply',
+    'delete_email', 'archive_email', 'mark_email_read', 'bulk_email',
+    'unsubscribe_email', 'block_sender',
     'create_session', 'send_to_session', 'manage_session',
     'chat_with_model', 'pipeline',
     'serve_preset', 'stop_served_model',
@@ -1108,6 +1112,32 @@ def calendar_terminal_response(raw, *, user_text='', max_items=8):
     return _bounded_structured_list(summary, user_text=user_text)
 
 
+_CHANGE_LISTED_ITEM = re.compile(
+    r"^\W*(?:(?:please|now|ok(?:ay)?|and|then|just|also)\W+|(?:can|could|would|will)\s+you\s+)*"
+    r"(?:delete|remove|erase|clear|cancel|get\s+rid\s+of|rename|edit|update|change|move|reschedule|"
+    r"archive|unarchive|pin|unpin|mark|check\s+off|tick|complete|pause|resume|forget)\b", re.I)
+_LISTING_TOOLS = frozenset({
+    'manage_notes', 'manage_calendar', 'manage_documents', 'manage_tasks', 'manage_memory',
+})
+
+
+_ADD_ITEM = re.compile(
+    r"^\W*(?:(?:please|now|ok(?:ay)?|and|then|just|also)\W+|(?:can|could|would|will)\s+you\s+)*"
+    r"(?:add|create|make|schedule|book|plan|put|set\s+up|save|write|remind)\b", re.I)
+
+
+def panel_leaves_request_open(tool, args, user_text):
+    """True when a panel was opened although the user asked for something to be done."""
+    text = str(user_text or '')
+    return (canonical(tool) == 'ui_control' and (args or {}).get('action') == 'open_panel'
+            and bool(_ADD_ITEM.match(text) or _CHANGE_LISTED_ITEM.match(text)))
+
+
+def listing_leaves_change_open(tool, user_text):
+    """True when a list was only the way to find what the user wants changed."""
+    return canonical(tool) in _LISTING_TOOLS and bool(_CHANGE_LISTED_ITEM.match(str(user_text or '')))
+
+
 def notes_terminal_response(raw, *, user_text='', max_items=20):
     """Render linked note locator evidence without a lossy model paraphrase."""
     from src.ajax_loop import _note_list_summary_from_tool_output
@@ -1631,6 +1661,7 @@ def action_promise_response(content):
     without_code = re.sub(
         r'\s+', ' ', re.sub(r'```.*?```', ' ', str(content or ''), flags=re.DOTALL)
     ).strip()
+    without_code = re.sub(r'^the user (?:wants?|asked|is asking|needs?)\b[^.!?]*[.!?]\s+', '', without_code, flags=re.I)
     if not without_code or len(without_code.split()) > 48:
         return False
     if re.search(r'\b(?:answer|result|score|served|created|saved)\s*:', without_code, re.I):
@@ -1782,24 +1813,82 @@ def think_after_web_enabled():
 
 def today_line(now=None):
     """The date where the user is, or on the server when their time zone is unknown."""
-    from src.user_time import now_user_local
+    from src.user_time import get_user_tz_name, now_user_local
     today = now_user_local(now).date()
+    zone = get_user_tz_name()
+    area = f' (time zone {zone})' if zone else ''
     # Small models miscount weekdays, so the coming week is written out.
     week = ', '.join(f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(1, 8)))
-    return f'Today is {today:%A} {today.isoformat()} for the user. The next days, from tomorrow: {week}.'
+    return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
 
 
-def split_local_times(name, args):
-    """Accept a calendar start or end written as one text, "2027-01-14T15:00"."""
-    if canonical(name) != 'manage_calendar':
+def fit_preview_size(name, args, schema):
+    """Use the nearest allowed preview size instead of refusing the whole call."""
+    size = args.get('max_dimension')
+    if canonical(name) != 'inspect_media' or type(size) not in (int, float):
         return
-    for key in ('local_start', 'local_end'):
+    limits = schema['function']['parameters'].get('properties', {}).get('max_dimension', {})
+    args['max_dimension'] = int(min(max(size, limits.get('minimum', size)), limits.get('maximum', size)))
+
+
+LOCAL_TASK_TIMES = {
+    'scheduled_time': "HH:MM on the user's clock, exactly as they said it. The app converts it.",
+    'scheduled_date': "Day and time on the user's clock for schedule=once, e.g. 2026-08-23T14:30. The app converts it.",
+    'weekdays': 'Days for one recurring task, with scheduled_time. The server builds the schedule.',
+    'cron_expression': "Five-field cron on the user's clock, for schedules the other fields cannot express.",
+}
+
+
+def split_local_times(name, args, user_text=''):
+    """Read calendar and task times on the user's clock."""
+    tool = canonical(name)
+    if tool == 'manage_calendar':
+        from src.tools.calendar import split_local_time_text
+        split_local_time_text(args)
+        match_named_weekday(args, user_text)
+    elif tool == 'manage_tasks' and any(args.get(key) for key in LOCAL_TASK_TIMES):
+        from src.user_time import get_user_tz_name
+        if get_user_tz_name():
+            args['timezone'] = get_user_tz_name()
+
+
+_WEEKDAY = re.compile(r'\b(mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b', re.I)
+_WRITTEN_DATE = re.compile(
+    r'\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,4}[/-]\d{1,2}\b|\b(?:today|tomorrow|tonight|yesterday)\b|'
+    r'\b(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d', re.I)
+
+
+def match_named_weekday(args, user_text):
+    """Small models miscount weekdays: move a date to the nearest one the user named."""
+    text = str(user_text or '')
+    named = [day.lower()[:3] for day in _WEEKDAY.findall(text)]
+    moved_to = re.search(r'\bto\s+(?:next\s+|this\s+)?' + _WEEKDAY.pattern, text, re.I)
+    if args.get('action') == 'update_event' and moved_to:
+        named = [moved_to[1].lower()[:3]]
+    if len(set(named)) != 1 or _WRITTEN_DATE.search(text):
+        return
+    wanted = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun').index(named[0])
+
+    def day_of(key):
         value = args.get(key)
-        if not isinstance(value, str):
-            continue
-        parts = re.fullmatch(r'\s*(\d{4}-\d{2}-\d{2})(?:[T ](\d{1,2}:\d{2}(?::\d{2})?))?\s*', value)
-        if parts:
-            args[key] = {'date': parts[1], **({'time': parts[2].zfill(len('00:00') if parts[2].count(':') == 1 else len('00:00:00'))} if parts[2] else {})}
+        value = value.get('date') if isinstance(value, dict) else value
+        try:
+            return date.fromisoformat(str(value or '')[:10])
+        except ValueError:
+            return None
+
+    first, last = (('start', 'end') if args.get('action') in (None, 'list_events') else ('local_start', 'local_end'))
+    start, end = day_of(first), day_of(last)
+    if start is None or (first == 'start' and (end is None or (end - start).days > 1)):
+        return
+    from src.user_time import now_user_local
+    shift = (wanted - start.weekday() + 3) % 7 - 3
+    if start + timedelta(days=shift) < now_user_local().date():
+        shift += 7
+    for key, day in ((first, start), (last, end)):
+        if shift and day is not None:
+            moved = (day + timedelta(days=shift)).isoformat()
+            args[key] = {**args[key], 'date': moved} if isinstance(args[key], dict) else moved + str(args[key])[10:]
 
 
 def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_user_text):
@@ -1825,6 +1914,15 @@ def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_us
 
 _STEADY_MENUS = OrderedDict()
 _STEADY_MENU_CHATS = 500
+
+
+def whole_email_family(picked, available):
+    """All available email tools when one is picked: finding a message is rarely the whole request."""
+    family = FAMILY_TOOLS['email']
+    if not any(name.startswith('mcp__email__') or canonical(name) in family - {'manage_contact', 'resolve_contact'}
+               for name in picked):
+        return set()
+    return {name for name in available if canonical(name) in family}
 
 
 async def spec_router_narrow_round(
@@ -1900,9 +1998,7 @@ async def spec_router_narrow_round(
         keep |= (set(_COMPACT_AGENT_CORE_TOOLS) | required) & set(names)
         if chat and shown:
             keep = set(shown) | set(picks) | required | {name for name, p in ranked[:3] if p >= 0.15}
-        if {'list_emails', 'search_emails'} & {canonical(name) for name in keep & set(names)}:
-            # Lists show subjects only; the message is behind these two.
-            keep |= {name for name in names if canonical(name) in {'read_email', 'download_attachment'}}
+        keep |= whole_email_family(keep & set(names), names)
         if chat:
             core = [name for name in names if name in _COMPACT_AGENT_CORE_TOOLS]
             menu = list(dict.fromkeys([*core, *shown, *(name for name in names if name in keep)]))
@@ -3173,6 +3269,12 @@ def compact_schemas(schemas, *, model=None):
                     properties[key]['description'] = original_properties[key]['description']
                     if key in {'weekdays', 'day_of_month'}:
                         properties[key] = copy.deepcopy(original_properties[key])
+            properties.pop('timezone', None)
+            if is_odysseus_tool_profile_model(model):
+                from src.user_time import get_user_tz_name
+                for key, text in LOCAL_TASK_TIMES.items():
+                    if get_user_tz_name() and key in properties:
+                        properties[key] = {**properties[key], 'description': text}
         elif function.get('name') == 'generate_image':
             properties.pop('model', None)
             function['description'] = (
@@ -3473,21 +3575,23 @@ def normalize_preview_entity_anchor_args(name, args):
     }.get(canonical(name))
     if anchor_identifier:
         field, prefix = anchor_identifier
-        value = args.get(field)
-        if isinstance(value, str) and value.startswith(prefix):
-            args[field] = value[len(prefix):]
-    if canonical(name) == 'manage_notes':
-        # Some models copy the rendered note href without its leading '#'.
-        # Decode only a complete UUID; partial selectors retain the existing
-        # owner-bound resolution policy instead of gaining a new alias.
-        value = args.get('note_id')
-        if isinstance(value, str):
-            match = re.fullmatch(
-                r'note-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})',
-                value, re.I,
-            )
+        # Only a complete UUID may lose a prefix without '#': partial selectors
+        # keep the owner-bound resolution policy.
+        copied = re.compile(r'(?:\[[^\]]*\]\()?#?' + re.escape(prefix[1:])
+                            + r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)?', re.I)
+        for key in dict.fromkeys((field, 'id', 'note_id', 'noteId', 'uid', 'path')):
+            value = args.get(key)
+            if not isinstance(value, str):
+                continue
+            match = copied.fullmatch(value.strip())
             if match:
-                args['note_id'] = match.group(1)
+                args[key] = match.group(1)
+                if key == 'path':
+                    args.setdefault(field, args.pop(key))
+            elif key == field and value.startswith(prefix):
+                args[key] = value[len(prefix):]
+    if canonical(name) == 'manage_notes' and str(args.get('action') or '').strip().lower() == 'remove':
+        args['action'] = 'delete'
     return args
 
 
@@ -3984,6 +4088,7 @@ def sealed_read_arguments(turn_contract, name, args, *, calls=0, user_text='', h
 EMAIL_EXISTING_MESSAGE_TOOLS = frozenset({
     'read_email', 'download_attachment', 'draft_email_reply', 'reply_to_email',
     'manage_email_state', 'delete_email', 'archive_email', 'mark_email_read',
+    'bulk_email', 'unsubscribe_email',
 })
 
 
@@ -4113,8 +4218,11 @@ def email_identifier_error(name, args, *, user_text='', history=()):
     if canonical(name) not in EMAIL_EXISTING_MESSAGE_TOOLS:
         return None
     known = _successful_email_identifiers(history)
-    for kind in ('uid', 'message_id'):
-        identifier = str(args.get(kind) or '').strip()
+    many = args.get('uids')
+    identifiers = [('uid', args.get('uid')), ('message_id', args.get('message_id'))]
+    identifiers += [('uid', value) for value in (many if isinstance(many, list) else [many])]
+    for kind, identifier in identifiers:
+        identifier = str(identifier or '').strip()
         if not identifier:
             continue
         placeholder = bool(
@@ -4125,7 +4233,7 @@ def email_identifier_error(name, args, *, user_text='', history=()):
             }
         )
         supplied_by_user = identifier in str(user_text or '')
-        if placeholder and not supplied_by_user:
+        if placeholder and not supplied_by_user and identifier not in known[kind]:
             return f'{kind} must be an exact identifier from a successful email result; placeholders are not executable.'
         if identifier not in known[kind] and not supplied_by_user:
             return f'{kind} {identifier!r} was not returned by a successful email result or supplied by the user.'
@@ -4307,7 +4415,8 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
                           model_choice_private_tools=frozenset(),
                           experiment_fixture_ids=frozenset(),
                           experiment_skip_action_gate=False,
-                          external_runtime_tools=frozenset()):
+                          external_runtime_tools=frozenset(),
+                          authority_contract=None):
     """Return a sanitized, reasoned policy decision for one proposed call."""
     bare = canonical(name)
     family = tool_family(name)
@@ -4322,6 +4431,11 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
     def decision(allowed, reason):
         return PreviewPolicyDecision(allowed, reason, bare, family, effects)
 
+    if (not admin_full_access and getattr(authority_contract, 'authority_resolved', False)
+            and authority_contract.permits(name)):
+        # The request authority runs, asks about or refuses the call when it is
+        # dispatched, as for every other model. A refusal here would hide the question.
+        return decision(True, 'decided_by_request_authority')
     runtime_tools = PREVIEW_TOOLS | (
         NATIVE_WORKSPACE_TOOLS if allow_native_workspace else frozenset()
     ) | ({canonical(tool) for tool in external_runtime_tools} if allow_native_workspace else set())
@@ -4552,12 +4666,77 @@ def preview_call_allowed(name, args, user_text='', *, allow_execute_code=False,
 
 
 def preview_admin_full_access_enabled(owner):
-    """Leave the decision to the request authority, which checks every call when it runs."""
-    try:
-        from src.tool_security import owner_is_admin_or_single_user
-        return bool(owner_is_admin_or_single_user(owner))
-    except Exception:
+    """Full Access as the main engine grants it: a signed-in admin's own live chat, with the setting on.
+
+    API tokens, unattended runs, plan mode and installs without login never get it.
+    """
+    authority = active_request_authority()
+    if authority is None or authority.inherited or not authority.full_access_granted:
         return False
+    from src.tool_security import trusted_full_access
+    return trusted_full_access(owner)
+
+
+def observe_conversation(security, messages, history_session):
+    """Arm the outside-content guard from the request and from the stored turns Ajax replays."""
+    from src.agent_runtime.canonical_history import retained_history_provenance
+    security.observe_messages(retained_history_provenance(messages))
+    stored = [item if isinstance(item, dict) else item.to_dict()
+              for item in getattr(history_session, 'history', None) or ()]
+    replayed = ToolRunSecurityContext(provenance_owner=security.provenance_owner,
+                                      provenance_workspace=security.provenance_workspace)
+    replayed.observe_messages(retained_history_provenance(stored))
+    # The route can trim a turn from the request that conversation() still replays.
+    if not set(replayed.external_sources) <= set(security.external_sources):
+        security.observe_messages(retained_history_provenance(stored))
+
+
+def document_draft_allowed(security):
+    """Whether a new document would be saved without a question, so its draft may open while it streams.
+
+    A draft opened before the question would cover it and stay open after a refusal.
+    """
+    from src.agent_runtime.authority import ExactOperation
+    content = '{"title": "", "content": ""}'
+    authority = active_request_authority()
+    return (authority is not None
+            and authority.permits(ExactOperation.normalize('create_document', content),
+                                  allow_autonomy=not security.delegated_credential)
+            and security.decision_for('create_document', content).allowed)
+
+
+def question_events(card, *, run_id, call=None, proposed=(), settled=(), content='', reasoning='',
+                    route=()):
+    """End the turn on a question to the user, with the events and saved state of the main engine."""
+    from src.agent_runtime.canonical_engine import _DEFERRED_NOTICE
+    from src.agent_runtime.invocation import current_invocation
+
+    def wire(item):
+        return {'id': item['id'], 'name': item['function']['name'], 'arguments': item['function']['arguments']}
+
+    calls = [wire(item) for item in proposed]
+    position = next((index for index, item in enumerate(proposed) if item is call), len(calls))
+    deferred = calls[position + 1:]
+    invocation = current_invocation()
+    identified = all(item['id'] for item in calls) and len({item['id'] for item in calls}) == len(calls)
+    if card.get('kind') == 'tool_approval' and call is not None and invocation is not None and identified:
+        from src.tool_approvals import tool_approval_store
+        tool_approval_store.record_continuation(
+            card.get('approval_id'), authority=invocation.authority, origin_run_id=run_id,
+            continuation={
+                'evidence': invocation.journal.pause_evidence(), 'call_id': call['id'], 'native': True,
+                'calls': calls, 'settled': list(settled), 'deferred': deferred, 'route': tuple(route),
+                'text': content, 'reasoning': reasoning, 'recovered_failures': 0,
+            })
+    events = [event({'type': 'tool_output', 'tool': item['name'], 'output': _DEFERRED_NOTICE,
+                     'execution_attempted': False, 'deferred': True, 'tool_call_id': item['id']})
+              for item in deferred]
+    trace = [{'role': 'tool', 'tool_call_id': item['id'], 'content': _DEFERRED_NOTICE} for item in deferred]
+    question = str(card.get('question') or '').strip()
+    if question:
+        trace.append({'role': 'assistant', 'content': question})
+        events.append(event({'delta': ('\n\n' if content else '') + question}))
+    return [*events, event({'type': 'ask_user', 'data': card})], trace
 
 
 def ajax_workspace_files(model, workspace, turn_contract):
@@ -4960,6 +5139,12 @@ _EMAIL_WRITE_TOOL_NAMES = frozenset({
     'send_email', 'reply_to_email', 'draft_email', 'draft_email_reply',
     'ai_draft_email_reply',
 })
+
+
+def router_picked_email():
+    """Whether the tool router opened this turn with an email tool."""
+    from src.spec_router import latest_decision
+    return bool(whole_email_family((latest_decision() or {}).get('tools') or (), ('read_email',)))
 
 
 def without_email_write_schemas(offered):
@@ -6305,12 +6490,13 @@ from src.agent_runtime.authority import MISSING_AUTHORITY, with_request_authorit
 async def stream_preview(*, endpoint_url, model, messages, headers, turn_contract,
                          session_id, owner, disabled_tools, tool_policy,
                          history_session=None, external_untrusted_context_seen=False,
-                         delegated_credential=False,
+                         external_origin_seen=None, inherited_sources=(), own_data_read=False,
+                         delegated_credential=False, workload='foreground',
                          active_document=None, active_email=None, workspace=None,
                          client_runtime_context=None, max_tokens=768, max_rounds=8,
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
-                         context_resolution=None, uploaded_files=None,
+                         context_resolution=None, uploaded_files=None, files_attached=False,
                          request_authority=MISSING_AUTHORITY, **ignored):
     if spec_driver_active(endpoint_url, model, owner, headers):
         yield event({'delta': 'Spec driver mode is unavailable because its authority and completion checks are not supported. No action was performed.'})
@@ -6372,6 +6558,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     disabled_tools = set(disabled_tools or ())
     if delegated_credential:
         disabled_tools.update(delegated_credential_blocked_tools())
+    if unattended_native_runtime(client_runtime_context):
+        disabled_tools.add('ask_user')  # nobody is there to answer
     hard_disabled = disabled_tools | (set(tool_policy.all_disabled_names()) if tool_policy else set())
     def permitted_schema(schema):
         name = schema['function']['name']
@@ -6536,7 +6724,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         active_email=active_email,
         required_tools=getattr(turn_contract, 'required', ()) or (),
     )
-    if not email_drafting:
+    if not email_drafting and not router_picked_email():
         offered = without_email_write_schemas(offered)
     if email_drafting and not native_workspace_enabled:
         from src.email_task_intent import EMAIL_COMPOSITION_GUIDANCE, email_style_context, email_composition_schemas
@@ -6596,14 +6784,32 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     initial_length = len(history)
     security = ToolRunSecurityContext(
         external_untrusted_context_seen=bool(external_untrusted_context_seen),
+        external_origin_seen=external_origin_seen,
+        inherited_sources=tuple(inherited_sources or ()),
+        own_data_read=bool(own_data_read),
         delegated_credential=bool(delegated_credential),
+        unattended=bool(native_workspace_enabled or workload == 'background'
+                        or unattended_native_runtime(client_runtime_context)),
+        # "Allow for this chat", as signed by the server in the stored history.
+        approval_gate_bypassed=bool(
+            not delegated_credential and isinstance(history_session, Session)
+            and not getattr(active_request_authority(), 'inherited', True)
+            and history_session.has_chat_session_approval()),
         unattended_tools=(
             NATIVE_WORKSPACE_TOOLS if native_workspace_enabled else frozenset()
         ),
         provenance_owner=str(getattr(active_request_authority(), 'owner', '') or ''),
         provenance_workspace=str(getattr(active_request_authority(), 'workspace', '') or ''),
     )
-    security.observe_messages(messages)
+    observe_conversation(security, messages, history_session)
+    # Text added for this turn only. A file can be in the message without a workspace copy.
+    context_notes = [note for note in (
+        editor_context, email_context,
+        untrusted_context_message('current chat uploaded files', '') if files_attached or uploaded_files else None,
+    ) if note is not None]
+    security.observe_messages(context_notes)
+    from src.tool_history import context_sources
+    turn_sources = context_sources(context_notes)
     executions, policy_decisions, calls, first_token = [], [], 0, None
     # Generation-only speed: time between streamed deltas inside each model
     # round, so tool execution, search, routing and prompt reading between
@@ -7023,6 +7229,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         required_artifacts and not successful_artifact_write
                     ),
                     'artifact_write_phase': artifact_write_phase,
+                    # The route stores these names, so later turns stay guarded.
+                    **({'_turn_sources': turn_sources} if round_number == 1 and turn_sources else {}),
                 })
                 # Preserve the final model round for an actual user-facing
                 # answer once tools have returned evidence. Previously the
@@ -7517,7 +7725,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 can_preview_document = any(
                     schema.get('function', {}).get('name') == 'create_document'
                     for schema in request.get('tools', [])
-                )
+                ) and document_draft_allowed(security)
                 streamed_round_text = False
                 request = search_tool_choice_request(request)
                 tool_call_requested = request.get('tool_choice') not in (None, 'auto', 'none')
@@ -8269,6 +8477,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 allow_native_workspace=workspace_files_enabled,
                                 external_runtime_tools=external_runtime_tools,
                                 admin_full_access=admin_full_access,
+                                authority_contract=turn_contract,
                             )
                             block = function_call_to_tool_block('write_file', arguments)
                             if decision.allowed and block is not None and calls < tool_call_limit:
@@ -8293,6 +8502,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     workspace=workspace,
                                     client_runtime_context=client_runtime_context,
                                 )
+                                security.observe_tool_result(block.tool_type, result, block.content)
                                 failed = bool(
                                     result.get('error')
                                     or result.get('exit_code') not in (None, 0)
@@ -8308,8 +8518,16 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     'exit_code': result.get('exit_code', 1 if failed else 0),
                                     'error': failed, 'desc': desc, 'round': round_number,
                                 }
+                                if isinstance(result.get('ask_user'), dict):
+                                    tool_event.update(blocked=bool(result.get('blocked')), ask_user=result['ask_user'])
                                 executions.append(tool_event)
                                 yield event(tool_event)
+                                if isinstance(result.get('ask_user'), dict):
+                                    chunks, trace = question_events(result['ask_user'], run_id=security.run_id)
+                                    history[-1:] = trace
+                                    for chunk in chunks:
+                                        yield chunk
+                                    break
                                 if not failed:
                                     successful_write = True
                                     successful_artifact_write = True
@@ -8595,6 +8813,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             allow_native_workspace=workspace_files_enabled,
                             external_runtime_tools=external_runtime_tools,
                             admin_full_access=admin_full_access,
+                            authority_contract=turn_contract,
                         )
                         if not decision.allowed:
                             policy_decisions.append({'round': round_number, **decision.audit()})
@@ -8628,6 +8847,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 # request with HTTP 400.  Collect visual evidence while the
                 # batch executes and append it only after every tool result.
                 round_visual_blocks = []
+                settled_calls = []
+                awaiting_user = False
                 for call in proposed:
                     name = offered_tool_alias(call['function']['name'], round_offered)
                     arguments = call['function']['arguments']
@@ -9065,7 +9286,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             str(args.get('url') or '').strip() or args.get('urls')
                         ):
                             raise ValueError('web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.')
-                        split_local_times(name, args)
+                        asked = copy.deepcopy(args)
+                        split_local_times(name, args, latest_user)
+                        fit_preview_size(name, args, schema)
+                        if args != asked:
+                            arguments = json.dumps(args, ensure_ascii=False)
                         jsonschema.validate(args, schema['function']['parameters'])
                         if (
                             artifact_write_phase
@@ -9091,6 +9316,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             allow_native_workspace=workspace_files_enabled,
                             external_runtime_tools=external_runtime_tools,
                             admin_full_access=admin_full_access,
+                            authority_contract=turn_contract,
                         )
                         if not decision.allowed:
                             policy_denied = True
@@ -9141,6 +9367,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     active_document_id=getattr(active_document, 'id', None),
                                     workspace=workspace,
                                     client_runtime_context=client_runtime_context)
+                                security.observe_tool_result(block.tool_type, result, block.content)
                                 if (
                                     canonical(block.tool_type) == 'ui_control'
                                     and str(args.get('action') or '').casefold() == 'get_toggles'
@@ -9224,6 +9451,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     refreshed = active_document_context_message(
                                         active_document, content_override=result.get('content'))
                                     editor_context['content'] = refreshed['content']
+                                    security.observe_messages([editor_context])
                             # An identical execution command is not a duplicate
                             # after the workspace has changed. A repair loop may
                             # write corrected source and rerun the same command.
@@ -9298,6 +9526,30 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'error_category': 'tool_execution_error' if execution_attempted else 'invalid_tool_arguments',
                             'exit_code': 1,
                         }
+                    if isinstance(result.get('ask_user'), dict):
+                        # Nothing more runs until the user answers, and the model
+                        # does not get the pending question as a tool result.
+                        output = preview_tool_result_text(result, block.tool_type, args)
+                        tool_event = {
+                            'type': 'tool_output', 'tool': block.tool_type, 'command': arguments,
+                            'output': output, 'exit_code': result.get('exit_code'),
+                            'execution_attempted': not result.get('approval_required'),
+                            'blocked': bool(result.get('blocked')), 'desc': desc, 'round': round_number,
+                            'tool_call_id': call['id'], 'ask_user': result['ask_user'],
+                            **{key: result[key] for key in ('approval_required', 'policy') if key in result},
+                        }
+                        record_tool_execution(executions, tool_event)
+                        yield event(tool_event)
+                        history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                        chunks, trace = question_events(
+                            result['ask_user'], run_id=security.run_id, call=call, proposed=proposed,
+                            settled=settled_calls, content=content, reasoning=round_reasoning,
+                            route=(endpoint_url, model))
+                        history.extend(trace)
+                        for chunk in chunks:
+                            yield chunk
+                        awaiting_user = True
+                        break
                     if (canonical(block.tool_type if block is not None else name) == 'youtube_tool'
                             and result.get('exit_code') not in (None, 0)):
                         round_recovery_messages.append(
@@ -9804,6 +10056,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
                     history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                    settled_calls.append({
+                        'call': {'id': call['id'], 'name': call['function']['name'],
+                                 'arguments': call['function']['arguments']},
+                        'result': result, 'text': output,
+                        'record': {'tool_name': actual_tool, 'result': result,
+                                   'content': block.content if block is not None else arguments}})
                     if (not failed and block is not None and block.tool_type == 'web_fetch'
                             and len(proposed) == 1 and result.get('page_entries')
                             and set(turn_contract.required) <= {'web_fetch', 'web_search', 'extract_text'}):
@@ -10038,6 +10296,22 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             "I couldn't check the inbox because one or more email accounts are "
                             "currently unavailable. No reliable empty-inbox result was returned."
                         )
+                    if (
+                        structured_terminal_response and block is not None
+                        and round_number < round_limit
+                        and listing_leaves_change_open(block.tool_type, latest_user)
+                    ):
+                        structured_terminal_response = ''
+                    if (
+                        structured_terminal_response and block is not None
+                        and round_number < round_limit
+                        and panel_leaves_request_open(block.tool_type, args, latest_user)
+                    ):
+                        structured_terminal_response = ''
+                        suppressed_tool_until_round['ui_control'] = round_limit + 1
+                        round_recovery_messages.append(
+                            'The panel is open, but the request itself is not done. '
+                            'Do it now with the tool that adds or changes the item.')
                     if policy_denied:
                         refused_calls += 1
                         # The refused call never ran. Ajax sees the error and may try another way, as in its benchmark.
@@ -10045,6 +10319,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             not is_ajax_model(model) or terminal_guard_block
                             or refused_calls > 3 or round_number >= round_limit
                         )
+                if awaiting_user:
+                    break
                 if round_visual_blocks:
                     visual_message = untrusted_context_message(
                         'tool visual evidence',

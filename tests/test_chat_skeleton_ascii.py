@@ -29,4 +29,4 @@ def test_chat_skeleton_ascii_css_and_cache_tokens():
     assert "@media (prefers-reduced-motion: reduce)" in css
     assert f"01-agent-chat.css?v={token}" in index
     assert f"01-agent-chat.css?v={token}" in sw
-    assert "odysseus-v1220-release-104" in sw
+    assert "odysseus-v1222-release-104" in sw

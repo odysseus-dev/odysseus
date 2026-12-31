@@ -93,7 +93,7 @@ The source tree reads **162** `ODYSSEUS_*` variables: 93 an operator may want to
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_BROWSER_AUTO_INSTALL` | `'1'` | `src/browser_tool.py` | Odysseus downloads the browser tool and a Chrome (about 200 MB) when they are missing. Set to 0 to turn that off. |
+| `ODYSSEUS_BROWSER_AUTO_INSTALL` | `'1'` | `src/browser_tool.py` | Odysseus downloads the browser tool and a Chrome (about 200 MB) when they are missing. Set to 0, false, no, off or empty to turn that off. |
 | `ODYSSEUS_BROWSER_EXECUTABLE` | `''` | `src/builtin_mcp.py` | Absolute path to the Chrome or Chromium binary. Empty searches the usual names, then lets Playwright MCP pick its own browser. |
 | `ODYSSEUS_BROWSER_ISOLATED` | `'1'` | `src/builtin_mcp.py` | Security-relevant. On by default, adding `--isolated` so each browser session starts clean. Set 0, false or no to keep a persistent profile. |
 | `ODYSSEUS_BROWSER_MCP_CACHE` | `os.path.join(DATA_DIR, 'local', 'playwright-mcp-cache')` | `src/builtin_mcp.py` | Cache directory handed to the browser MCP server, so its npm download survives a container rebuild. |
@@ -131,7 +131,7 @@ The source tree reads **162** `ODYSSEUS_*` variables: 93 an operator may want to
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_CHAT_UPLOAD_MAX_BYTES` | `10 * 1024 * 1024` | `src/upload_limits.py` | Maximum bytes accepted for a chat attachment. |
+| `ODYSSEUS_CHAT_UPLOAD_MAX_BYTES` | `100 * 1024 * 1024` | `src/upload_limits.py` | Maximum bytes accepted for a chat attachment. |
 | `ODYSSEUS_EDITOR_DRAFT_MAX_BYTES` | `256 * 1024 * 1024` | `src/upload_limits.py` | Maximum bytes accepted for a saved editor draft. |
 | `ODYSSEUS_EMAIL_COMPOSE_UPLOAD_MAX_BYTES` | `25 * 1024 * 1024` | `src/upload_limits.py` | Maximum bytes accepted for an attachment added while composing mail. |
 | `ODYSSEUS_GALLERY_TRANSFORM_UPLOAD_MAX_BYTES` | `25 * 1024 * 1024` | `src/upload_limits.py` (+1 more) | Maximum bytes accepted for an image handed to a gallery transform. |
@@ -242,7 +242,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_SPEC_THINK_MODEL` | `''` | `src/spec_router.py` | Optional thinking decision adapter model, falling back to the tool router model. |
 | `ODYSSEUS_SPEC_THINK_QUESTION` | `''` | `src/spec_router.py` | Thinking classifier question format: binary or kind5. |
 | `ODYSSEUS_SPEC_THINK_ROUTER` | `''` | `src/spec_router.py` | Enable router thinking decisions for explicitly configured Spec models. |
-| `ODYSSEUS_SPEC_TOOL_FORMAT` | `''` | `src/spec_router.py` | Use names for compact router tool signatures, otherwise include descriptions. |
+| `ODYSSEUS_SPEC_TOOL_FORMAT` | `'names'` | `src/spec_router.py` | Use names for compact router tool signatures, otherwise include descriptions. |
 | `ODYSSEUS_SPEC_TOPK` | `'8'` | `src/clean_agent_preview.py` | How many router-ranked tools a step keeps when routing runs before every step. |
 | `ODYSSEUS_THINK_AFTER_WEB` | `'1'` | `src/clean_agent_preview.py` | Default on; enable reasoning on rounds after a web tool has run. |
 | `ODYSSEUS_THINK_MIN_TEMP` | `'0'` | `src/clean_agent_preview.py` | Minimum temperature for reasoning rounds; zero disables the floor. |

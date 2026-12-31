@@ -280,13 +280,18 @@ def _list_accounts_raw() -> list:
     return _filter_accounts_for_owner(_read_accounts_from_db())
 
 
+def _account_label(row: dict) -> str:
+    return f"{row.get('name') or row.get('imap_user')} <{row.get('imap_user') or row.get('from_address') or '?'}>"
+
+
 def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict | None:
     """Given a selector (None = default, or a name/user/id string), return the
     matching row or None. Matching is case-insensitive substring on name +
     imap_user + from_address, plus exact id match."""
     if not rows:
         return None
-    if not selector:
+    if not selector or selector.strip().lower() == "default" and not any(
+            (r.get("name") or "").strip().lower() == "default" for r in rows):
         for r in rows:
             if r.get("is_default"):
                 return r
@@ -296,6 +301,9 @@ def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict |
     # Exact id match first
     for r in rows:
         if r["id"] == selector:
+            return r
+    for r in rows:
+        if sel == _account_label(r).lower():
             return r
     for r in rows:
         fields = [r.get("name") or "", r.get("imap_user") or "", r.get("from_address") or ""]
@@ -365,10 +373,7 @@ def _load_config(account: str | None = None) -> dict:
     if (_current_owner() or raw_rows) and not rows:
         raise ValueError("No email account is configured for the authenticated owner")
     if account and not row:
-        available = ", ".join(
-            f"{r.get('name') or r.get('imap_user')} <{r.get('imap_user') or r.get('from_address') or '?'}>"
-            for r in rows
-        )
+        available = ", ".join(_account_label(r) for r in rows)
         raise ValueError(f"Email account not found for selector {account!r}. Available accounts: {available}")
     if row:
         # A scoped row never inherits another mailbox's global credentials.
@@ -3244,7 +3249,7 @@ def _set_flag(uid, folder, flag, add=True, account=None):
             if status != "OK" or not _uid_fetch_rows(data):
                 return False
             return delete_uids(conn, [uid])
-        status, data = conn.uid("STORE", _b(uid), op, flag)
+        status, data = conn.uid("STORE", _b(uid), op, f"({flag})")
         return status == "OK" and bool(data and data[0])
     except Exception:
         return False
@@ -3291,7 +3296,7 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None):
         confirmed = sorted(present, key=int)
         if add and flag == "\\Deleted":
             return len(confirmed) if delete_uids(conn, confirmed) else 0
-        status, _ = conn.uid("STORE", _b(",".join(confirmed)), op, flag)
+        status, _ = conn.uid("STORE", _b(",".join(confirmed)), op, f"({flag})")
         return len(confirmed) if status == "OK" else 0
     finally:
         conn.logout()
@@ -4066,6 +4071,19 @@ async def list_tools() -> list[Tool]:
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+    result = await _run_email_tool(name, arguments)
+    # Callers recognise a failure by the "Error:" prefix; without it a refused change reads as done.
+    if result and _UNMARKED_FAILURE.match(result[0].text):
+        result[0].text = f"Error: {result[0].text}"
+    return result
+
+
+_UNMARKED_FAILURE = re.compile(
+    r"(?:Failed to |No matching UIDs |Unknown (?:bulk|email state) action|Unknown tool"
+    r"|(?:Unsubscribe|Unblock sender|Block sender|Spam scan|Unsubscribe scan|Bulk \w*) failed\b)")
+
+
+async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
     arguments = dict(arguments) if isinstance(arguments, dict) else {}
     owner = str(arguments.pop(_MCP_OWNER_ARG, "") or "").strip()
     session_id = str(arguments.pop(_MCP_SESSION_ARG, "") or "").strip()
@@ -4645,10 +4663,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             folder = arguments.get("folder", "INBOX")
             all_unread = bool(arguments.get("all_unread", False))
             uids = arguments.get("uids") or []
-            if all_unread:
+            if all_unread or (action == "mark_read" and not uids):
                 uids = _search_uids(folder, "UNSEEN", account=acct)
+                if not uids:
+                    return [TextContent(type="text", text=f"There are no unread emails in {folder}; nothing to change.")]
             if not uids:
-                return [TextContent(type="text", text="No messages selected (pass uids or all_unread=true).")]
+                return [TextContent(type="text", text=(
+                    "Error: no emails were selected, so nothing changed. "
+                    "Pass uids from list_emails or search_emails, or all_unread=true."))]
             requested_n = len(uids)
             changed_n = 0
             try:

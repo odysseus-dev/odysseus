@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -130,6 +131,11 @@ def old_install(monkeypatch, tmp_path):
 def test_compose_upgrade_takes_over_the_old_cookbook_folders(old_install):
     setup, app = old_install
     setup.move_cookbook_storage()
+    _assert_cookbook_moved(app)
+
+
+def _assert_cookbook_moved(app):
+    assert (app / ".local/.odysseus-storage").read_text(encoding="utf-8") == "done"
     assert (app / ".ssh/id_ed25519").read_text(encoding="utf-8") == "key"
     assert (app / ".ssh/id_ed25519").stat().st_mode & 0o777 == 0o600
     assert (app / ".local/bin/tool").read_text(encoding="utf-8") == "tool"
@@ -137,6 +143,87 @@ def test_compose_upgrade_takes_over_the_old_cookbook_folders(old_install):
     # Models can be hundreds of GB, so they are linked, not copied.
     assert (app / ".cache/huggingface/hub").is_symlink()
     assert (app / ".cache/huggingface/hub/model").read_text(encoding="utf-8") == "model"
+
+
+@pytest.mark.parametrize("place", [".ssh", ".local", ".cache/huggingface"])
+def test_compose_upgrade_after_interrupted_access_check(old_install, place):
+    setup, app = old_install
+    (app / place / ".odysseus-access-test").write_bytes(b"odysseus")
+    setup.move_cookbook_storage()
+    _assert_cookbook_moved(app)
+
+
+@pytest.mark.parametrize("state", ["moving", "done"])
+def test_compose_upgrade_interrupted_marker_write(old_install, state):
+    setup, app = old_install
+    # Exit without cleanup after the flush, leaving the temporary file on disk.
+    script = """
+import os
+import sys
+from pathlib import Path
+
+import container_setup as setup
+
+setup.APP = Path(sys.argv[1])
+fsync = os.fsync
+
+def interrupt(fd):
+    fsync(fd)
+    os.lseek(fd, 0, os.SEEK_SET)
+    if os.read(fd, 64) == sys.argv[2].encode():
+        os._exit(42)
+
+os.fsync = interrupt
+setup.move_cookbook_storage()
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(app), state], cwd=ROOT / "docker")
+    assert result.returncode == 42
+    marker = app / ".local/.odysseus-storage"
+    if state == "moving":
+        assert not marker.exists()
+    else:
+        assert marker.read_text(encoding="utf-8") == "moving"
+    setup.move_cookbook_storage()
+    _assert_cookbook_moved(app)
+
+
+@pytest.mark.parametrize("stage", ["before", "partial", "complete"])
+def test_compose_upgrade_resumes_empty_marker(old_install, monkeypatch, stage):
+    setup, app = old_install
+    if stage == "partial":
+        _stop_the_move_in_local(setup, monkeypatch)
+    elif stage == "complete":
+        setup.move_cookbook_storage()
+    (app / ".local/.odysseus-storage").write_bytes(b"")
+    setup.move_cookbook_storage()
+    _assert_cookbook_moved(app)
+
+
+def test_compose_upgrade_empty_marker_keeps_both_keys(old_install, monkeypatch):
+    setup, app = old_install
+    _stop_the_move_in_local(setup, monkeypatch)
+    (app / ".local/.odysseus-storage").write_bytes(b"")
+    old = app / "data/ssh/id_ed25519"
+    old.write_text("new", encoding="utf-8")
+    with pytest.raises(setup.StartupError, match="id_ed25519 is not the same"):
+        setup.move_cookbook_storage()
+    assert old.read_text(encoding="utf-8") == "new"
+    assert (app / ".ssh/id_ed25519").read_text(encoding="utf-8") == "key"
+
+
+def test_compose_upgrade_huggingface_conflict_without_marker(old_install):
+    setup, app = old_install
+    new = app / ".cache/huggingface/hub"
+    new.mkdir()
+    (new / "model").write_text("other", encoding="utf-8")
+    with pytest.raises(setup.StartupError, match="huggingface.*both hold files") as error:
+        setup.move_cookbook_storage()
+    assert "Do not empty" in str(error.value)
+    assert "links" in str(error.value)
+    assert (new / "model").read_text(encoding="utf-8") == "other"
+    assert (app / "data/huggingface/hub/model").read_text(encoding="utf-8") == "model"
+    assert (app / "data/ssh/id_ed25519").is_file() and (app / "data/local/bin/tool").is_file()
+    assert not list((app / ".local").iterdir()) and not list((app / ".ssh").iterdir())
 
 
 def test_compose_upgrade_goes_on_after_an_interruption(old_install, monkeypatch):
@@ -269,11 +356,13 @@ def test_files_put_in_the_data_folder_later_are_not_taken_over(old_install):
 @pytest.mark.parametrize("name, place", [("ssh", ".ssh"), ("local", ".local"), ("huggingface", ".cache/huggingface")])
 def test_compose_upgrade_never_overwrites_files(old_install, name, place):
     setup, app = old_install
+    (app / place / ".odysseus-access-test").touch()
     (app / place / "existing").write_text("keep", encoding="utf-8")
     with pytest.raises(setup.StartupError, match="both hold files"):
         setup.move_cookbook_storage()
     assert (app / place / "existing").read_text(encoding="utf-8") == "keep"
     assert (app / "data/ssh/id_ed25519").is_file()
+    assert not (app / ".local/.odysseus-storage").exists()
 
 
 def test_direct_docker_launches_are_left_alone(old_install, monkeypatch):
