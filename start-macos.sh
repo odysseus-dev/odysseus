@@ -233,6 +233,12 @@ elif [ -x "$CHROMA_BIN" ]; then
     echo "  logging to $CHROMA_LOG"
     nohup "$CHROMA_BIN" run --host "$CHROMA_BIND" --port "$CHROMA_PORT" --path "$PWD/data/chroma" >"$CHROMA_LOG" 2>&1 &
     CHROMA_PID=$!
+    # Odysseus connects to it once, at startup.
+    for _ in $(seq 30); do
+        (exec 3<>"/dev/tcp/127.0.0.1/$CHROMA_PORT") 2>/dev/null && break
+        kill -0 "$CHROMA_PID" 2>/dev/null || break
+        sleep 1
+    done
 else
     echo "▶ ChromaDB CLI not found in venv; skipping (tool index will be degraded)."
 fi
