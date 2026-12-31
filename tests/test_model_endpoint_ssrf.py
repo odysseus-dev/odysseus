@@ -10,7 +10,6 @@ A stub resolver is injected so the loopback tests never touch real DNS.
 """
 import os
 import sys
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -221,8 +220,12 @@ class TestModelEndpointPatchSSRF:
 
     def _install_fake_endpoint(self, monkeypatch, base_url="http://localhost:9999/v1"):
         import routes.model_routes as mr
+        from core.database import ModelEndpoint
 
-        ep = SimpleNamespace(
+        # A real mapped instance: `flag_modified` (used to force the inventory
+        # invalidation into the UPDATE) needs SQLAlchemy instance state.
+        ep = ModelEndpoint()
+        for key, value in dict(
             id="ep1",
             name="EP",
             base_url=base_url,
@@ -240,7 +243,8 @@ class TestModelEndpointPatchSSRF:
             model_refresh_timeout=None,
             created_at=None,
             updated_at=None,
-        )
+        ).items():
+            setattr(ep, key, value)
 
         class _FakeDb:
             def query(self, _model):

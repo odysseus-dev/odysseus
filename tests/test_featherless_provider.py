@@ -221,8 +221,13 @@ async def test_featherless_catalog_search_validation():
 
 
 class _FakeQuery:
-    def __init__(self, ep):
+    def __init__(self, ep, multi=False):
         self.ep = ep
+        self.multi = multi
+
+    def _project(self, row):
+        # `_identity_query` selects the entity plus the stored credential.
+        return (row, getattr(row, "api_key", None)) if self.multi else row
 
     def filter(self, *args, **kwargs):
         return self
@@ -230,11 +235,14 @@ class _FakeQuery:
     def order_by(self, *args, **kwargs):
         return self
 
+    def populate_existing(self):
+        return self
+
     def all(self):
-        return [self.ep] if self.ep else []
+        return [self._project(self.ep)] if self.ep else []
 
     def first(self):
-        return self.ep
+        return self._project(self.ep) if self.ep else None
 
 
 class _FakeDb:
@@ -242,7 +250,7 @@ class _FakeDb:
         self.ep = ep
 
     def query(self, *args, **kwargs):
-        return _FakeQuery(self.ep)
+        return _FakeQuery(self.ep, multi=len(args) > 1)
 
     def close(self):
         pass

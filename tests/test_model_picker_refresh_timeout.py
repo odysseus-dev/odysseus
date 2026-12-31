@@ -85,18 +85,32 @@ def test_recent_failure_is_not_reprobed_even_when_forced():
 
 
 class _FakeQuery:
-    def __init__(self, rows, first_value):
+    def __init__(self, rows, first_value, multi=False):
         self._rows = rows
         self._first = first_value
+        self._multi = multi
+
+    def _project(self, row):
+        # `_identity_query` selects the entity plus the stored credential.
+        return (row, getattr(row, "api_key", None)) if self._multi else row
 
     def filter(self, *args, **kwargs):
         return self
 
+    def populate_existing(self):
+        return self
+
     def all(self):
-        return list(self._rows)
+        return [self._project(row) for row in self._rows]
 
     def first(self):
-        return self._first
+        return self._project(self._first) if self._first is not None else None
+
+    def update(self, values, synchronize_session=False):
+        for row in self._rows:
+            for key, value in values.items():
+                setattr(row, key, value)
+        return len(self._rows)
 
 
 class _FakeDB:
@@ -105,8 +119,8 @@ class _FakeDB:
         self._first = first_value
         self.committed = False
 
-    def query(self, model):
-        return _FakeQuery(self._rows, self._first)
+    def query(self, *entities):
+        return _FakeQuery(self._rows, self._first, multi=len(entities) > 1)
 
     def commit(self):
         self.committed = True
