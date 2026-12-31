@@ -50,3 +50,18 @@ def test_a_chat_that_teaches_something_is_read_again_at_once():
     assert _say(chat, "I live in Porto.")
     memory_extractor._readings["chat"].empty = 0
     assert _say(chat, "I have two cats.")
+
+
+@pytest.mark.parametrize("read, kept", [(10, 2), (3, 2), (4, 4)])
+def test_a_new_message_is_read_after_the_history_was_replaced(read, kept):
+    """A summary takes the place of old messages, so the number that was read no longer fits."""
+    chat = _chat()
+    chat.history = [{"role": "user", "content": f"I like song number {number}."} for number in range(read)]
+    assert learning_is_due(chat)
+
+    chat.history = [{"role": "system", "content": "[Conversation summary] Songs."}, *chat.history[-kept:]]
+    if kept == read:
+        chat.history[1] = {"role": "user", "content": "I like silence."}
+        chat.history[-1] = {"role": "user", "content": "I like the sea."}
+    assert _say(chat, "I have two cats.")
+    assert not learning_is_due(chat)

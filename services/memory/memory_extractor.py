@@ -238,6 +238,7 @@ class _Fact:
 class _Reading:
     messages: int = 0  # user messages read so far
     empty: int = 0  # readings in a row that taught nothing
+    last: int = 0  # the hash of the newest message that was read
 
 
 # Kept in memory only. After a restart the last messages of a chat are read once
@@ -261,12 +262,15 @@ def learning_is_due(session) -> bool:
     texts = [_message_text(message) for message in getattr(session, "history", None) or []
              if _message_role(message) == "user"]
     reading = _readings.get(_chat_key(session))
+    if reading and [hash(text) for text in texts[reading.messages - 1:reading.messages]] != [reading.last]:
+        # The history was replaced, for example by a summary, so the count points elsewhere.
+        reading = None
     # Of a chat not seen before, older messages were read before the restart.
     new = texts[reading.messages:] if reading else texts[-2:]
     reading = reading or _Reading()
     if len(new) < min(1 + reading.empty, _LONGEST_WAIT) or not any(map(says_something_personal, new)):
         return False
-    _readings[_chat_key(session)] = _Reading(len(texts), reading.empty + 1)
+    _readings[_chat_key(session)] = _Reading(len(texts), reading.empty + 1, hash(texts[-1]))
     _readings.move_to_end(_chat_key(session))
     while len(_readings) > _READ_CHATS:
         _readings.popitem(last=False)

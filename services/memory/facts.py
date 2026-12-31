@@ -35,6 +35,12 @@ _NEGATION = frozenset(
     "not no never don't doesn't didn't isn't aren't wasn't longer without stopped quit "
     "não nunca já jamais ya nunca pas plus jamais nicht kein keine nie mehr non più".split()
 )
+# "No" negates in English, Spanish and Italian. In Portuguese it means "in the",
+# and one of these words shows that a statement is Portuguese.
+_PORTUGUESE = frozenset(
+    "o os um uma em na nas com ao aos não é seu sua meu minha utilizador utilizadora usuário usuária "
+    "moro mora trabalho trabalha estudo estuda nasci nasceu".split()
+)
 
 _CHANGE = re.compile(
     r"\b(?:now|moved|changed|switched|no longer|not any ?more|any ?more|instead|replaced|upgraded|quit|"
@@ -99,10 +105,17 @@ def shared_words(first: object, second: object) -> int:
     return len(left) - len(_only_in(left, content_words(second)))
 
 
+def _negations(text: object) -> set[str]:
+    """The words that turn a statement into its opposite. ``content_words`` leaves "no" out."""
+    found = set(words(text))
+    return found & (_NEGATION - {"no"} if found & _PORTUGUESE else _NEGATION)
+
+
 def same_fact(first: str, second: str) -> bool:
     """Whether two statements say the same thing in slightly different words."""
     left, right = content_words(first), content_words(second)
-    return bool(left and right) and not _only_in(left, right) and not _only_in(right, left)
+    return (bool(left and right) and not _only_in(left, right) and not _only_in(right, left)
+            and bool(_negations(first)) == bool(_negations(second)))
 
 
 def covers(text: object, other: object) -> bool:
@@ -118,7 +131,7 @@ def adds_detail(newer: str, older: str) -> bool:
     """
     new, old = content_words(newer), content_words(older)
     return (len(old) >= 3 and not _only_in(old, new) and bool(_only_in(new, old))
-            and new & _NEGATION == old & _NEGATION)
+            and _negations(newer) == _negations(older))
 
 
 def _one_value_key(text: str) -> str | None:

@@ -23,6 +23,10 @@ def _add(manager, text, owner="alex", **kwargs):
     ("User is vegetarian", "User eats fish and is no longer vegetarian"),
     ("Name is Alex", "Name is Alex Morgan"),
     ("I live in Lisbon", "I live in Porto"),
+    ("User has a car", "User has no car"),
+    ("User has no car", "User has a car"),
+    ("User owns a red sports car", "User owns no red sports car"),
+    ("El usuario tiene coche", "El usuario no tiene coche"),
 ])
 def test_the_new_value_replaces_the_old_one_and_keeps_it(manager, older, newer):
     first = _add(manager, older).entry
@@ -55,6 +59,10 @@ def test_different_facts_are_both_kept(manager, first, second):
     ("User likes hiking", "The user likes hiking."),
     ("Name is Alex Morgan", "User's name is Alex."),
     ("User has a dog named Rex who barks", "User has a dog named Rex"),
+    ("User has no car", "The user has no car."),
+    # "No" means "in the" in Portuguese.
+    ("O utilizador trabalha no Google", "O utilizador trabalha na Google"),
+    ("O utilizador trabalha no Google de Lisboa", "O utilizador trabalha na Google"),
 ])
 def test_a_repeated_fact_is_stored_once(manager, stored, again):
     _add(manager, stored)
@@ -79,3 +87,14 @@ def test_the_history_does_not_grow_for_ever(manager):
     [entry] = manager.load(owner="alex")
     assert len(entry["history"]) == HISTORY_LIMIT
     assert entry["history"][-1]["text"] == f"User lives in Town{HISTORY_LIMIT + 3}"
+
+
+@pytest.mark.parametrize("detailed,opposite", [
+    ("User owns a red sports car with a sunroof", "User owns no red sports car"),
+    ("User owns no red sports car with a sunroof", "User owns a red sports car"),
+])
+def test_a_detailed_fact_does_not_hide_its_opposite(manager, detailed, opposite):
+    _add(manager, detailed)
+
+    assert _add(manager, opposite).outcome != "known"
+    assert opposite in [entry["text"] for entry in manager.load(owner="alex")]
