@@ -167,6 +167,28 @@ def _vunesc(value: str) -> str:
     return "".join(out)
 
 
+def _split_vcard_unescaped(raw: str, sep: str = ";") -> List[str]:
+    """Split a structured vCard value on unescaped separators."""
+    parts = []
+    buf = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and i + 1 < len(raw):
+            buf.append(ch)
+            buf.append(raw[i + 1])
+            i += 2
+        elif ch == sep:
+            parts.append("".join(buf))
+            buf = []
+            i += 1
+        else:
+            buf.append(ch)
+            i += 1
+    parts.append("".join(buf))
+    return parts
+
+
 def _parse_vcards(text: str) -> List[Dict]:
     """Parse a stream of vCards into dicts with name, email, phone."""
     # Unfold RFC 6350 3.2 line folding first: a CRLF/LF followed by a single
@@ -211,7 +233,7 @@ def _parse_vcards(text: str) -> List[Dict]:
                 # components with ", ".
                 if ":" in name_part:
                     raw = name_part.split(":", 1)[1]
-                    parts = [_vunesc(p).strip() for p in raw.split(";")]
+                    parts = [_vunesc(p).strip() for p in _split_vcard_unescaped(raw, ";")]
                     contact["address"] = ", ".join(p for p in parts if p)
             elif name_part.startswith("UID:"):
                 contact["uid"] = _vunesc(name_part[4:])
@@ -239,9 +261,8 @@ def _build_vcard(name: str, email: str, uid: Optional[str] = None,
                  emails: Optional[List[str]] = None,
                  phones: Optional[List[str]] = None,
                  address: Optional[str] = None) -> str:
-    """Build a vCard. Accepts either a single `email` (legacy callers) or
-    full `emails`/`phones` lists (edit path). The first email is marked
-    PREF=1. All values are RFC-6350-escaped."""
+    """Build a vCard 3.0 entry. Accepts either a single `email` (legacy callers)
+    or full `emails`/`phones` lists (edit path). All values are RFC-escaped."""
     if not uid:
         uid = str(uuid.uuid4())
     # Normalize email lists — `email` arg is a convenience for single-email
@@ -286,7 +307,13 @@ def _build_vcard(name: str, email: str, uid: Optional[str] = None,
 
 _CONTACT_CACHE_TTL_SECONDS = 60
 _CONTACT_FAILURE_BACKOFF_SECONDS = 120
+_CONTACT_EXPORT_WAIT_TIMEOUT_SECONDS = 15.0
+_CONTACT_EXPORT_RETRY_AFTER_SECONDS = 5
 _CARDDAV_TIMEOUT = httpx.Timeout(5.0, connect=2.0)
+
+
+class _ContactsExportUnavailableError(RuntimeError):
+    """Raised when CardDAV contacts cannot be loaded freshly for an export."""
 
 # CardDAV can be unavailable for a while. Keep the UI responsive by serving
 # the last known result (or an empty list on first use) while a single worker
@@ -430,6 +457,13 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
             if age < _CONTACT_CACHE_TTL_SECONDS:
                 return cached.get("contacts") or []
 
+    # SFT users must not see the operator's personal/CardDAV contact book,
+    # including during the two-minute backoff after a CardDAV failure.
+    if owner_key.startswith("sft_"):
+        contacts = _load_local_contacts(owner_key)
+        by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+        return contacts
+
     if not owner_key and not force and _contact_cache["fetched_at"]:
         age = (datetime.utcnow() - _contact_cache["fetched_at"]).total_seconds()
         if age < _CONTACT_CACHE_TTL_SECONDS:
@@ -440,13 +474,6 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
         failure_age = (datetime.utcnow() - failed_at).total_seconds()
         if failure_age < _CONTACT_FAILURE_BACKOFF_SECONDS:
             return _cached_contacts(owner_key)
-
-    # SFT users must not see the operator's personal/CardDAV contact book.
-    # Their training contacts are seeded as owner-scoped local rows.
-    if owner_key.startswith("sft_"):
-        contacts = _load_local_contacts(owner_key)
-        by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
-        return contacts
 
     cfg = _get_carddav_config()
     if not _carddav_configured(cfg):
@@ -496,6 +523,81 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
     except Exception as e:
         logger.error(f"Failed to fetch contacts: {e}")
         return _mark_contact_fetch_failure(owner_key)
+    finally:
+        _contact_fetch_lock.release()
+
+
+def _fetch_contacts_for_export(owner: Optional[str] = None) -> List[Dict]:
+    """Load a complete, fresh contact list for export.
+
+    Local contacts and sft_* users read directly from local storage. When
+    CardDAV is configured, wait for any running load to finish, read CardDAV
+    settings after the wait, and load fresh contacts from CardDAV. Raises
+    _ContactsExportUnavailableError on wait timeout or CardDAV failure so
+    exports never return HTTP 200 with stale or missing contacts.
+    """
+    owner_key = str(owner or "").strip()
+    by_owner = _contact_cache.setdefault("by_owner", {})
+    if owner_key.startswith("sft_"):
+        contacts = _load_local_contacts(owner_key)
+        by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+        return contacts
+
+    if not _carddav_configured():
+        contacts = _load_local_contacts(owner_key or None)
+        if owner_key:
+            by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+        else:
+            _contact_cache["contacts"] = contacts
+            _contact_cache["fetched_at"] = datetime.utcnow()
+        return contacts
+
+    if not _contact_fetch_lock.acquire(timeout=_CONTACT_EXPORT_WAIT_TIMEOUT_SECONDS):
+        raise _ContactsExportUnavailableError("Contacts sync is busy; please retry.")
+
+    try:
+        cfg = _get_carddav_config()
+        if not _carddav_configured(cfg):
+            contacts = _load_local_contacts(owner_key or None)
+            if owner_key:
+                by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+            else:
+                _contact_cache["contacts"] = contacts
+                _contact_cache["fetched_at"] = datetime.utcnow()
+            return contacts
+
+        cfg["url"] = _carddav_base_url(cfg)
+        auth = (cfg["username"], cfg["password"]) if cfg["username"] else None
+        contacts = _fetch_via_report(cfg, auth)
+        if contacts is None:
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "GET",
+                cfg["url"],
+                block_private=_carddav_block_private(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                auth=auth,
+                timeout=_CARDDAV_TIMEOUT,
+            )
+            if r.status_code != 200:
+                logger.warning(f"CardDAV export fetch returned {r.status_code}")
+                _mark_contact_fetch_failure(owner_key)
+                raise _ContactsExportUnavailableError("Contacts sync is unavailable; please retry.")
+            contacts = _parse_vcards(r.text)
+        fetched_at = datetime.utcnow()
+        _contact_cache["contacts"] = contacts
+        _contact_cache["fetched_at"] = fetched_at
+        _contact_cache["failed_at"] = None
+        if owner_key:
+            by_owner[owner_key] = {"contacts": contacts, "fetched_at": fetched_at}
+        return contacts
+    except _ContactsExportUnavailableError:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch contacts for export: {e}")
+        _mark_contact_fetch_failure(owner_key)
+        raise _ContactsExportUnavailableError("Contacts sync is unavailable; please retry.") from e
     finally:
         _contact_fetch_lock.release()
 
@@ -918,31 +1020,9 @@ def setup_contacts_routes():
     router = APIRouter(prefix="/api/contacts", tags=["contacts"])
 
     @router.get("/list")
-    async def list_contacts(
-        request: Request,
-        cached: bool = Query(True),
-        _admin: str = Depends(require_admin),
-    ):
-        """List all contacts. Serves the last good snapshot immediately and
-        refreshes CardDAV in the background so a slow/unreachable server does
-        not leave the Contacts manager stuck on "Loading…"."""
-        owner = effective_user(request)
-        if cached:
-            snapshot = _cached_contacts(owner)
-            if snapshot:
-                if not _contact_fetch_lock.locked():
-                    threading.Thread(
-                        target=_fetch_contacts,
-                        kwargs={"force": True, "owner": owner},
-                        daemon=True,
-                    ).start()
-                return {
-                    "contacts": snapshot,
-                    "count": len(snapshot),
-                    "sync": _contact_sync_status(),
-                    "cached": True,
-                }
-        contacts = await asyncio.to_thread(_fetch_contacts, owner=owner)
+    async def list_contacts(request: Request, _admin: str = Depends(require_admin)):
+        """List all contacts."""
+        contacts = await asyncio.to_thread(_fetch_contacts, owner=effective_user(request))
         return {"contacts": contacts, "count": len(contacts), "sync": _contact_sync_status()}
 
     @router.get("/search")
@@ -1034,6 +1114,19 @@ def setup_contacts_routes():
         result["success"] = result.get("imported", 0) > 0
         return result
 
+    async def _load_export_contacts(request: Request) -> List[Dict]:
+        try:
+            return await asyncio.to_thread(
+                _fetch_contacts_for_export,
+                owner=effective_user(request),
+            )
+        except _ContactsExportUnavailableError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Retry-After": str(_CONTACT_EXPORT_RETRY_AFTER_SECONDS)},
+            ) from exc
+
     @router.get("/export")
     async def export_contacts(
         request: Request,
@@ -1042,11 +1135,7 @@ def setup_contacts_routes():
         _admin: str = Depends(require_admin),
     ):
         """Export all contacts as vCard or CSV."""
-        contacts = await asyncio.to_thread(
-            _fetch_contacts,
-            force=True,
-            owner=effective_user(request),
-        )
+        contacts = await _load_export_contacts(request)
         stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
         if format == "csv":
             content = _contacts_to_csv(contacts)
@@ -1076,11 +1165,7 @@ def setup_contacts_routes():
     async def export_contacts_vcf(request: Request, _admin: str = Depends(require_admin)):
         """A real .vcf URL (not just a query parameter). iOS saves/imports
         this far more reliably than an API URL with no file extension."""
-        contacts = await asyncio.to_thread(
-            _fetch_contacts,
-            force=True,
-            owner=effective_user(request),
-        )
+        contacts = await _load_export_contacts(request)
         # Serve as a binary download, not text/vcard. Safari's text/vcard
         # handler opens Quick Look and only shows/imports the first card;
         # a downloaded .vcf opened from Files goes through Contacts' full
