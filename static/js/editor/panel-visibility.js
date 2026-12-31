@@ -167,8 +167,3 @@ export function subscribe(fn) {
   subscribers.add(fn);
   return () => subscribers.delete(fn);
 }
-
-// Test seam: drop the in-memory cache so the next read re-loads localStorage.
-export function _resetCache() {
-  hidden = null;
-}

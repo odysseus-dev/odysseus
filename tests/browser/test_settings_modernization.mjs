@@ -334,7 +334,7 @@ async function testFinder(instance, cookies) {
   // Programmatic deep link through the public Settings API (same module
   // instance the app uses, located through its own script tag).
   const deepLink = await member.page.evaluate(async () => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     const settings = await import(src);
     settings.close();
     settings.open('search', { section: 'deep-research' });
@@ -744,7 +744,7 @@ async function mobileFinderAction(page) {
 // Calls the app's own Settings module, the way other modules deep-link into it.
 async function openViaModule(page, tab, section, via = 'settings', minObservationMs = 250) {
   return page.evaluate(async ({ tab, section, via, minObservationMs }) => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     const settings = await import(src);
     if (via === 'admin' && window.adminModule) window.adminModule.open(tab);
     else settings.open(tab, section ? { section } : undefined);
@@ -1143,7 +1143,7 @@ async function testAdminLoadFailure(instance, cookies) {
   await openSettings(admin.page, 'ai');
   await admin.page.waitForSelector('[data-settings-section="default-chat"] .settings-model-default-retry', { timeout: 15000 });
   await admin.page.evaluate(async () => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     const settings = await import(src);
     await settings.refreshAiModelEndpoints();
   });
@@ -1716,7 +1716,7 @@ async function testEarlyEndpointRefreshAndRepeatedOpen(instance, cookies) {
 
   // 1. Invoke refreshAiModelEndpoints() BEFORE Settings is opened or initialized.
   const earlyRefreshResult = await session.page.evaluate(async () => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     const settings = await import(src);
     try {
       await settings.refreshAiModelEndpoints();
@@ -1735,7 +1735,7 @@ async function testEarlyEndpointRefreshAndRepeatedOpen(instance, cookies) {
 
   // 3. Close Settings and reopen repeatedly (lifecycle preservation).
   await session.page.evaluate(async () => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     const settings = await import(src);
     settings.close();
   });
@@ -2066,7 +2066,7 @@ async function testIntegrationForms(instance, cookies) {
 async function testUnknownTabAndRepeatedOpen(instance, cookies) {
   const member = await pageAs(instance, cookies.memberCookie);
   await member.page.evaluate(async () => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     (await import(src)).open('completely-unknown-panel-xyz');
   });
   await member.page.waitForSelector('#settings-modal:not(.hidden)');
@@ -2074,14 +2074,14 @@ async function testUnknownTabAndRepeatedOpen(instance, cookies) {
   check('member open with unknown panel id lands safely on an offered panel', memberLanding === 'ai', memberLanding);
 
   await member.page.evaluate(async () => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     (await import(src)).close();
   });
   await member.page.waitForSelector('#settings-modal.hidden', { state: 'attached' });
   check('closing Settings with close() adds hidden class', true);
 
   await member.page.evaluate(async () => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     (await import(src)).open('appearance');
   });
   await member.page.waitForSelector('#settings-modal:not(.hidden)');
@@ -2089,7 +2089,7 @@ async function testUnknownTabAndRepeatedOpen(instance, cookies) {
   check('opening appearance panel activates appearance-open on body', appearanceOpen);
 
   await member.page.evaluate(async () => {
-    const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+    const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
     (await import(src)).close();
   });
   await member.page.waitForSelector('#settings-modal.hidden', { state: 'attached' });
@@ -2098,7 +2098,7 @@ async function testUnknownTabAndRepeatedOpen(instance, cookies) {
 
   for (let i = 0; i < 5; i++) {
     await member.page.evaluate(async () => {
-      const src = document.querySelector('script[src*="/static/js/settings.js"]').getAttribute('src');
+      const src = document.querySelector('script[src*="/js/settings.js"]').getAttribute('src');
       const mod = await import(src);
       mod.open('account');
       mod.close();

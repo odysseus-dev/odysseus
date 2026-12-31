@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from typing import Dict, Optional
 
+from src.owner_identity import auth_disabled
 from src.tools._common import _parse_tool_args
 
 
@@ -57,8 +58,11 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
             GalleryImage.is_active == True,  # noqa: E712
         )
         # A tool call without an owner must never fall through to another
-        # user's gallery row.
-        q = q.filter(GalleryImage.owner == owner) if owner else q.filter(False)
+        # user's gallery row. Without sign-in there are no other users.
+        if owner:
+            q = q.filter(GalleryImage.owner == owner)
+        elif not auth_disabled():
+            q = q.filter(False)
         source = q.first()
         if not source:
             return {"error": "Image not found", "exit_code": 1}

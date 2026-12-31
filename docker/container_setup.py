@@ -32,6 +32,27 @@ def check_writable_directory(directory):
         raise StartupError(f"{directory} failed the service UID/GID access probe") from error
 
 
+def check_cookbook_storage():
+    """Do not boot with empty Cookbook mounts in place of existing state."""
+    if os.environ.get("ODYSSEUS_COMPOSE_SPLIT_STORAGE") != "1":
+        return
+    for name in ("ssh", "huggingface", "local"):
+        legacy = APP / "data" / name
+        try:
+            if not legacy.is_symlink():
+                with os.scandir(legacy) as entries:
+                    if next(entries, None) is None:
+                        continue
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise StartupError(f"Check {legacy} before migrating to APP_COOKBOOK_DIR") from error
+        raise StartupError(
+            f"Review {legacy} and migrate existing Cookbook storage to APP_COOKBOOK_DIR "
+            "before starting. See docs/container-startup.md."
+        )
+
+
 def initialize_gpu_caches():
     """Initialize only image-provided cache defaults, after dropping root."""
     for name, relative in (
@@ -56,6 +77,7 @@ def main():
         ".config", "llama.cpp", "services/cache/search",
     ):
         check_writable_directory(APP / path)
+    check_cookbook_storage()
     models = APP / ".cache/huggingface"
     if models.is_symlink():
         raise StartupError(f"{models} must be a non-symlink directory")

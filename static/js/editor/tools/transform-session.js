@@ -252,24 +252,6 @@ export function createTransformSession({
 
   let mobileBoundsHandler = null;
 
-  // On phones the Transform popup docks at the TOP of the viewport
-  // (see the mobile stylesheet), where its full content height would
-  // otherwise reach down over the transform frame and swallow the
-  // touch targets for the top/left/right grab handles. Cap its height
-  // so its bottom edge stays clear of the canvas top; the body then
-  // scrolls. Desktop keeps the anchored layout untouched.
-  function applyMobileTransformBounds(pop) {
-    if (!pop || !window.matchMedia('(max-width: 820px)').matches) return;
-    const canvas = state.mainCanvas;
-    if (!canvas) return;
-    const POP_TOP = 32; // keep in sync with the mobile stylesheet
-    const GAP = 12;
-    const canvasTop = canvas.getBoundingClientRect().top;
-    const available = Math.round(canvasTop - POP_TOP - GAP);
-    const cap = available > 140 ? available : Math.round(window.innerHeight * 0.42);
-    pop.style.setProperty('min-height', '0', 'important');
-    pop.style.setProperty('max-height', cap + 'px', 'important');
-  }
 
   // Floating Transform popup — horizontal layout, draggable via its
   // header, anchored over the right panel (layers area) by default
@@ -452,103 +434,6 @@ export function createTransformSession({
     attachSpinRepeat(pop);
   }
 
-  // Header-drag for the Transform popup. Default position: over the
-  // right panel (layers area). Mobile pins via stylesheet so we use
-  // setProperty 'important' to override during drag.
-  function wireTransformDrag(pop) {
-    const isMobile = window.matchMedia('(max-width: 820px)').matches;
-    const defaultRight = 20;
-    const defaultTop = 60;
-    if (isMobile) {
-      pop.style.setProperty('position', 'fixed', 'important');
-    } else {
-      pop.style.position = 'absolute';
-      pop.style.right = defaultRight + 'px';
-      pop.style.top = defaultTop + 'px';
-      pop.style.left = 'auto';
-    }
-    const dragSource = pop.querySelector('[data-transform-drag]') || pop;
-    let dragging = false;
-    let startX = 0, startY = 0, originLeft = 0, originTop = 0;
-    const NON_DRAG = 'input,button,select,textarea,a,[contenteditable]';
-
-    const setPos = (x, y) => {
-      if (isMobile) {
-        pop.style.setProperty('left', x + 'px', 'important');
-        pop.style.setProperty('top', y + 'px', 'important');
-        pop.style.setProperty('right', 'auto', 'important');
-        pop.style.setProperty('bottom', 'auto', 'important');
-        pop.style.setProperty('width', 'auto', 'important');
-        pop.style.setProperty('max-width', 'calc(100vw - 16px)', 'important');
-      } else {
-        pop.style.left = x + 'px';
-        pop.style.top = y + 'px';
-        pop.style.right = 'auto';
-      }
-    };
-
-    const beginDrag = (clientX, clientY) => {
-      dragging = true;
-      const rect = pop.getBoundingClientRect();
-      if (isMobile) {
-        originLeft = rect.left;
-        originTop = rect.top;
-      } else {
-        const parentRect = state.container.getBoundingClientRect();
-        originLeft = rect.left - parentRect.left;
-        originTop = rect.top - parentRect.top;
-      }
-      startX = clientX;
-      startY = clientY;
-      setPos(originLeft, originTop);
-      pop.classList.add('ge-transform-popup-dragging');
-      document.body.style.userSelect = 'none';
-    };
-
-    const moveDrag = (clientX, clientY) => {
-      if (!dragging) return;
-      const dx = clientX - startX;
-      const dy = clientY - startY;
-      let nx = originLeft + dx;
-      let ny = originTop + dy;
-      if (isMobile) {
-        const rect = pop.getBoundingClientRect();
-        nx = Math.max(0, Math.min(window.innerWidth - rect.width, nx));
-        ny = Math.max(0, Math.min(window.innerHeight - rect.height, ny));
-      }
-      setPos(nx, ny);
-    };
-
-    const endDrag = () => {
-      if (!dragging) return;
-      dragging = false;
-      document.body.style.userSelect = '';
-      pop.classList.remove('ge-transform-popup-dragging');
-    };
-
-    dragSource.addEventListener('mousedown', (e) => {
-      if (e.target.closest(NON_DRAG)) return;
-      e.preventDefault();
-      beginDrag(e.clientX, e.clientY);
-    });
-    document.addEventListener('mousemove', (e) => moveDrag(e.clientX, e.clientY));
-    document.addEventListener('mouseup', endDrag);
-
-    dragSource.addEventListener('touchstart', (e) => {
-      if (e.target.closest(NON_DRAG)) return;
-      if (!e.touches || e.touches.length !== 1) return;
-      e.preventDefault();
-      beginDrag(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: false });
-    document.addEventListener('touchmove', (e) => {
-      if (!dragging) return;
-      if (!e.touches || e.touches.length !== 1) return;
-      e.preventDefault();
-      moveDrag(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: false });
-    document.addEventListener('touchend', endDrag);
-    document.addEventListener('touchcancel', endDrag);
-  }
 
   function renderSnapshot(source, snapshot, geometry) {
     const canvas = document.createElement('canvas');

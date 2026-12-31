@@ -116,9 +116,9 @@ async def test_gate_consumes_effective_authority_and_preserves_legacy_events(sec
         max_tokens=0, max_rounds=None, max_tool_calls=0, context_length=0)
     frames = [json.loads(chunk[6:]) for chunk in chunks if chunk != DONE]
     assert [frame.get('type', 'delta') for frame in frames] == [
-        'tool_start', 'completion_decision', 'delta', 'metrics']
+        'tool_start', 'delta', 'completion_decision', 'metrics']
     assert frames[0] == {'type': 'tool_start', 'tool': 'read_file'}
-    assert frames[2] == {'delta': 'A safe explanation.'}
+    assert frames[1] == {'delta': 'A safe explanation.'}
     assert frames[3]['data']['custom'] == 'preserved'
     assert frames[3]['data']['run_id'] == invocation.journal_invocation_id
     assert frames[3]['data']['parent_run_id'] is None

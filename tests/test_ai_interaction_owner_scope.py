@@ -10,14 +10,6 @@ def _source(fn) -> str:
     return inspect.getsource(fn)
 
 
-def test_model_resolver_applies_owner_filter():
-    body = _source(ai_interaction._resolve_model)
-
-    assert "owner: Optional[str] = None" in body
-    assert "from src.auth_helpers import owner_filter" in body
-    assert "owner_filter(query, ModelEndpoint, owner)" in body
-
-
 def test_model_listing_and_image_fallback_are_owner_scoped():
     # list_models moved to agent_tools.model_interaction_tools (#3629).
     list_body = _source(model_interaction_tools.list_models)
@@ -59,6 +51,6 @@ async def test_dispatch_passes_owner_to_model_tools(monkeypatch, tool, content):
 
     _desc, result = await ai_interaction.dispatch_ai_tool(tool, content, session_id="sid1", owner="alice")
 
-    assert result == {"ok": True}
+    assert result == {"ok": True, "exit_code": 0}
     assert seen[tool]["owner"] == "alice"
     assert seen[tool]["session_id"] == "sid1"

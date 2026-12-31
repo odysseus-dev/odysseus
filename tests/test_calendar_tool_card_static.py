@@ -32,7 +32,6 @@ def test_calendar_chat_event_links_fetch_uid_and_show_title_time():
     routes_src = (ROOT / "routes/calendar_routes.py").read_text()
     app_src = (ROOT / "static/app.js").read_text()
     renderer_src = (ROOT / "static/js/chatRenderer.js").read_text()
-    inbox_src = (ROOT / "static/js/emailInbox.js").read_text()
     library_src = email_library_source()
 
     assert '@router.get("/events/{uid}")' in routes_src
@@ -44,13 +43,12 @@ def test_calendar_chat_event_links_fetch_uid_and_show_title_time():
     assert "_selectedDay = _ds(dt);" in calendar_src
     assert "_selectedDay = new Date(dt.getFullYear()" not in calendar_src
     assert "function _parseTitleTime" in calendar_src
-    assert "function _fmtTimeSeconds" in calendar_src
     assert "function _applyPendingEventHighlight" in calendar_src
     assert "cal-event-link-target" in calendar_src
     assert "scrollIntoView({ behavior: 'smooth', block: 'center'" in calendar_src
     assert "cal-event-link-target-flash" in style_src
     versions = []
-    for src in (app_src, renderer_src, inbox_src, library_src):
+    for src in (app_src, renderer_src, library_src):
         match = re.search(r"calendar\.js\?v=([A-Za-z0-9_-]+)", src)
         assert match
         versions.append(match.group(1))

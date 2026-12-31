@@ -135,7 +135,7 @@ function documentFunction(name, text) {
     await page.setContent('<!doctype html><textarea id="doc-editor-textarea"></textarea>');
 
     const ledger = await page.evaluate(async () => {
-      const { recordSessionMetricsCost, getSessionCost, resetSessionCost } = await import('/static/js/chatRenderer.js');
+      const { recordSessionMetricsCost, getSessionCost } = await import('/static/js/chatRenderer.js');
       const metrics = id => ({ model: 'gpt-4o', input_tokens: 100, output_tokens: 10,
         endpoint_cost_tracked: true, _costRecordId: id });
       const before = Object.getOwnPropertyDescriptors(Object.prototype);
@@ -185,22 +185,14 @@ function documentFunction(name, text) {
         && !Array.isArray(runWire['overflow-session']);
 
       // A persisted legacy/reserved key must remain data rather than becoming
-      // prototype state. Reading and removing it must also be side-effect free.
+      // prototype state. Reading it must also be side-effect free.
       localStorage.setItem('ody-session-cost', '{"__proto__":1}');
       localStorage.setItem('ody-session-cost-runs', '{"__proto__":{"legacy-run":2}}');
       const legacyReservedCost = getSessionCost('__proto__');
-      resetSessionCost('__proto__');
-      const clearedReserved = !Object.hasOwn(
-        JSON.parse(localStorage.getItem('ody-session-cost') || '{}'),
-        '__proto__',
-      ) && !Object.hasOwn(
-        JSON.parse(localStorage.getItem('ody-session-cost-runs') || '{}'),
-        '__proto__',
-      );
 
       const after = Object.getOwnPropertyDescriptors(Object.prototype);
       return { cost, replayCost, legacyCost, dottedCost,
-        overflowCost, retainedRuns, wireShape, legacyReservedCost, clearedReserved,
+        overflowCost, retainedRuns, wireShape, legacyReservedCost,
         unchanged: Reflect.ownKeys(before).length === Reflect.ownKeys(after).length
           && Reflect.ownKeys(before).every(key => Reflect.ownKeys(before[key]).every(field => before[key][field] === after[key]?.[field])) };
     });
@@ -213,7 +205,6 @@ function documentFunction(name, text) {
     assert.equal(ledger.retainedRuns, 256);
     assert.equal(ledger.wireShape, true);
     assert.equal(ledger.legacyReservedCost, 3);
-    assert.equal(ledger.clearedReserved, true);
 
     const names = ['_aiReply',
       '_loadOdysseusAttachItems', '_odysseusAttachLabel', '_escHtml',

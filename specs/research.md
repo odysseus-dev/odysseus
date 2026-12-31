@@ -74,7 +74,7 @@ Chat-stream runtime behavior:
 - progress, sources, raw findings, and `research_done` are emitted as SSE events;
 - `/api/research/result/{id}` is destructive for chat consumption and marks/clears consumed in-memory results.
 
-Spinoff/Discuss creates a new chat session from a saved report. It seeds the report text as a system primer with `research_spinoff_from` metadata, uses the source session owner/endpoint context where available, disables RAG by default for the new session, and keeps source details out of the chat context to avoid fabricated citations.
+Spinoff/Discuss creates a new chat session from a saved report. It seeds the report text as a system primer with `research_spinoff_from` metadata (the model gets it as untrusted source data, see `src.llm_core._sanitize_llm_messages`), uses the source session owner/endpoint context where available, disables RAG by default for the new session, and keeps source details out of the chat context to avoid fabricated citations.
 
 ## Reports And Persistence
 
@@ -99,7 +99,7 @@ Research library thumbnails prefer visible source/report images and Open Graph i
 - `/api/research*` is exempt from the app-level hard request timeout.
 - `ResearchHandler.start_research()` applies `research_run_timeout_seconds`; `0` means unlimited and bounded settings protect accidental extremes. User-selected round count is threaded into `DeepResearcher`; `max_rounds=0` means automatic mode capped by the route/handler rather than unbounded research.
 - Deep extraction has separate timeout and concurrency controls.
-- Scheduled research currently uses its own fixed max-time behavior.
+- No further search round starts after `search_time_limit()`: 300 seconds for hosted models, three quarters of the run limit for self-hosted ones, so the report has time left. The caller of `/api/research/start` can choose another value with `max_time`. Scheduled research uses the same rule with at least 600 seconds.
 - Probe failures are formatted before long jobs start.
 - Search provider failure records `_last_search_error` and degrades through provider chains or empty results.
 - Fetch/extraction failures skip individual sources when possible.

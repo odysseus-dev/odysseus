@@ -275,27 +275,6 @@
   position: relative;
   margin: 0;
 }
-.cookbook-output-kill {
-  position: absolute;
-  top: 4px;
-  right: 34px;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  color: var(--fg-muted);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity .15s, color .15s;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.cookbook-output-kill:hover { color: var(--color-error, var(--warn)); border-color: var(--border); }
 .cookbook-output-wrap .copy-code {
   position: absolute;
   top: 6px;
@@ -315,7 +294,6 @@
   max-height: 180px;
   overflow-y: auto;
 }
-.cookbook-output-error { color: var(--color-error); }
 
 /* Downloaded/cached models */
 .hwfit-cached-item {
@@ -4047,21 +4025,6 @@
   display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 6px 0;
 }
 .hwfit-cb input[type="checkbox"] { margin: 0 2px 0 0; }
-.hwfit-panel-advanced, .hwfit-panel-settings {
-  font-size: 10px;
-}
-.hwfit-panel-advanced summary, .hwfit-panel-settings summary {
-  cursor: pointer; color: var(--fg-muted); font-size: 10px;
-  user-select: none; padding: 2px 0;
-}
-.hwfit-panel-advanced summary:hover, .hwfit-panel-settings summary:hover { color: var(--fg); }
-.hwfit-panel-cmd {
-  font-family: 'Berkeley Mono', 'SF Mono', 'Fira Code', monospace;
-  font-size: 10px; padding: 6px 8px; border-radius: 4px;
-  background: var(--bg); border: 1px solid var(--border);
-  white-space: pre-wrap; word-break: break-all; max-height: 60px; overflow-y: auto;
-  color: var(--fg-muted);
-}
 .hwfit-panel-actions {
   display: flex; gap: 4px; flex-wrap: wrap;
 }

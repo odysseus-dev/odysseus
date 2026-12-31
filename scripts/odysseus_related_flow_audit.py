@@ -155,10 +155,9 @@ def flow_matrix() -> list[Flow]:
             ("downloads", "Check whether any model downloads are active or recently completed.", ("list_downloads",), True),
             ("presets", "List the saved serve presets I could use later, but do not launch one.", ("list_serve_presets",), True),
         ]),
-        _flow("cookbook_preset_adoption_preview", "cookbook", "Preset and adoption dry-run", [
+        _flow("cookbook_preset_preview", "cookbook", "Preset dry-run", [
             ("presets", "List my saved Cookbook serve presets and identify the first valid preset without launching anything.", ("list_serve_presets",), True),
             ("preview_preset", "Use the serve preset tool in dry-run mode to preview launching that first preset. Do not start a server.", ("serve_preset",), True),
-            ("preview_adopt", "Use the adopt served model tool in dry-run mode to preview registering tmux session audit-external-{marker} for model audit/tiny-model on local port 18092, without checking tmux or changing state.", ("adopt_served_model",), True),
         ]),
         _flow("cookbook_failed_server_cleanup", "cookbook", "Failed server inspection and cleanup", [
             ("list", "List Cookbook model servers and confirm whether tracked session serve-734ca165 is already in an error state.", ("list_served_models",), True),

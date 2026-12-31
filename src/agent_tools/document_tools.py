@@ -6,6 +6,7 @@ import difflib
 import logging
 import re
 from src.constants import MAX_OUTPUT_CHARS, MAX_READ_CHARS
+from src.owner_identity import auth_disabled
 from src.tool_approvals import document_content_digest
 from src.tool_utils import _parse_tool_args, get_upload_handler
 from src.upload_handler import reserve_upload_references
@@ -92,6 +93,8 @@ def clear_active_document(doc_id: Optional[str] = None) -> bool:
 
 
 def _owned_document_query(query, Document, owner: Optional[str]):
+    if owner is None and auth_disabled():
+        return query  # No sign-in: one operator, who reaches every document.
     if owner is None:
         # A bare Python `False` is not a valid SQL expression — SQLAlchemy 1.4
         # deprecates it and 2.0 raises ArgumentError. Use the SQL `false()`

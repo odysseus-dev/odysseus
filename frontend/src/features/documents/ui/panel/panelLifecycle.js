@@ -334,9 +334,9 @@ if (desktopEntrance && (_hasMountedPanel || isStartupMount)) {
 
     bindHeaderActionsPrimary({ pane, divider, paneLifetime, isRight });
 
-    bindLanguagePicker({ pane, paneLifetime });
+    bindLanguagePicker();
 
-    bindComposerWiring({ pane, paneLifetime });
+    bindComposerWiring({ paneLifetime });
 
     bindHeaderActionsSecondary({ pane, divider, paneLifetime, isRight });
 

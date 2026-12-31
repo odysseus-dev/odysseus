@@ -1193,7 +1193,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "api_call",
-            "description": "Call a registered API integration (RSS reader, git forge, bookmark manager, smart home, etc.). Check the system context for available integrations and their endpoints.",
+            "description": "Call a service that the user connected as an integration (RSS reader, git forge, bookmark manager, smart home, etc.). They are listed below with their endpoints.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1382,7 +1382,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "repo_id": {"type": "string", "description": "HuggingFace repo (e.g. 'Qwen/Qwen3-8B')"},
                     "host": {"type": "string", "description": "Target server — use the friendly NAME from list_cookbook_servers (e.g. 'gpu-box', 'workstation') or a raw user@host. Omit to use the cookbook's selected default server."},
                     "local": {"type": "boolean", "description": "Force download to THIS machine (localhost) instead of the default remote server."},
-                    "include": {"type": "string", "description": "Glob filter for specific files (e.g. '*Q4_K_M*')"},
+                    "include": {"type": "string", "description": "Which files to download. For a GGUF repo, the quant as '*Q4_K_M*': one version of the model is downloaded, with its vision file if it has one. Otherwise a glob."},
                 },
                 "required": ["repo_id"]
             }
@@ -1417,7 +1417,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "stop_served_model",
-            "description": "Stop a running model server.",
+            "description": "Stop a model server that Odysseus started. Call list_served_models first to get its session ID.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1496,26 +1496,6 @@ FUNCTION_TOOL_SCHEMAS = [
             "name": "list_serve_presets",
             "description": "List saved Cookbook serve presets. Each preset is a launch template (name, model, host, port, tmux cmd) the user previously saved from the UI. Call this BEFORE raw serve_model when the user asks to launch a model by name manually.",
             "parameters": {"type": "object", "properties": {}}
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "adopt_served_model",
-            "description": "Register an existing tmux model server (started manually or outside the cookbook flow) into Cookbook tracking, AND add it as a chat endpoint. Use when the user (or you) launched something via ssh+tmux and now want it visible in the UI / stoppable via stop_served_model / usable in the model picker. Verifies the tmux session + port respond before adding.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "host": {"type": "string", "description": "Remote host in user@host form (e.g. 'user@192.0.2.10'). Omit for localhost."},
-                    "tmux_session": {"type": "string", "description": "Existing tmux session name (e.g. 'minimax-m27')"},
-                    "model": {"type": "string", "description": "Model repo_id or display name (e.g. 'cyankiwi/MiniMax-M2.7-AWQ-4bit')"},
-                    "port": {"type": "integer", "description": "Port the server is listening on (default 8000)"},
-                    "name": {"type": "string", "description": "Optional display name (defaults to model basename)"},
-                    "add_endpoint": {"type": "boolean", "description": "Also register as a chat endpoint (default true)"},
-                    "dry_run": {"type": "boolean", "description": "Preview validation and registration without checking tmux or changing state"}
-                },
-                "required": ["tmux_session", "model"]
-            }
         }
     },
     {

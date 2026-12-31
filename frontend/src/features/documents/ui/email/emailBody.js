@@ -283,24 +283,6 @@ export function _splitEmailReplyQuote(text) {
     return { body, quote, stripped: true };
   }
 
-async function _streamEmailBodyText(textarea, value) {
-    if (!textarea) return;
-    const finalText = String(value || '');
-    const maxFrames = 90;
-    const chunk = Math.max(8, Math.ceil(finalText.length / maxFrames));
-    textarea.value = '';
-    const rich = _emailRichbodyActive();
-    if (rich) rich.innerHTML = '';
-    for (let i = 0; i < finalText.length; i += chunk) {
-      const next = finalText.slice(0, i + chunk);
-      textarea.value = next;
-      if (rich) rich.innerHTML = _emailBodyToHtml(next);
-      _persistEmailLocalDraftSoon();
-      await new Promise(resolve => requestAnimationFrame(resolve));
-    }
-    _setEmailBodyText(textarea, finalText);
-  }
-
 function _stripEmailReplyQuoteText(text) {
     const split = _splitEmailReplyQuote(text);
     return { body: split.body, stripped: split.stripped };

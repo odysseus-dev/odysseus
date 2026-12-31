@@ -11,6 +11,18 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _wait_in_page(page, condition):
+    """Wait for the editor's state: wait_for_function does not wait for async conditions."""
+    page.evaluate("""async () => {
+      const {state}=await import('/static/js/editor/state.js');
+      const done=()=>%s;
+      for(const end=Date.now()+15000; !done();) {
+        if(Date.now()>end) throw new Error('The editor never got there');
+        await new Promise(r=>setTimeout(r,20));
+      }
+    }""" % condition)
+
+
 @pytest.fixture(scope="module")
 def browser_instance():
     if sync_playwright is None:
@@ -158,10 +170,7 @@ def test_cut_placed_image_rasterizes_once_without_confirmation(page):
       document.activeElement?.blur();
       document.dispatchEvent(new KeyboardEvent('keydown',{key:'x',code:'KeyX',ctrlKey:true,bubbles:true,cancelable:true}));
     }""")
-    page.wait_for_function("""async () => {
-      const {state}=await import('/static/js/editor/state.js');
-      return !!state.internalClipboard && state.layers.at(-1).ctx.getImageData(0,0,1,1).data[3]===0;
-    }""")
+    _wait_in_page(page, "!!state.internalClipboard && state.layers.at(-1).ctx.getImageData(0,0,1,1).data[3]===0")
     result=page.evaluate("""async () => {
       const {state}=await import('/static/js/editor/state.js');
       return {kind:state.layers.at(-1).kind,placed:state.layers.at(-1).placed,
@@ -185,10 +194,7 @@ def test_drop_shadow_dialog_inside_and_direction_apply(page):
     page.locator('.ge-filter-overlay input[data-key="angle"]').evaluate("el=>{el.value='90';el.dispatchEvent(new Event('input',{bubbles:true}));}")
     page.screenshot(path='/tmp/editor-shadow-inside-direction.png')
     page.locator('.ge-filter-overlay [data-action="apply"]').click()
-    page.wait_for_function("""async () => {
-      const {state}=await import('/static/js/editor/state.js');
-      return state.layers.at(-1).effects.length===1;
-    }""")
+    _wait_in_page(page, "state.layers.at(-1).effects.length===1")
     result=page.evaluate("""async () => {
       const {state}=await import('/static/js/editor/state.js');
       const {inside,x,y}=state.layers.at(-1).effects[0].params;

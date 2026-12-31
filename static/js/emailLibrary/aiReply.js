@@ -10,7 +10,6 @@
 
 import spinnerModule from '../spinner.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
-import { showToast } from '../ui.js?v=20260916largetoolscroll1';
 import { state } from './state.js';
 import { _esc, _extractName } from './utils.js';
 import { _snapEmailModalToLeftSidebar, _translateEmail } from './index.js';

@@ -56,7 +56,6 @@ logger = logging.getLogger(__name__)
 
 _SPEECH_ENDPOINT_SETTINGS = (
     ("tts_provider", "tts_model", "tts-1", "Text to Speech"),
-    ("stt_provider", "stt_model", "base", "Speech to Text"),
 )
 
 _ENDPOINT_SETTING_FIELDS = {
@@ -347,13 +346,13 @@ def _rewrite_loopback_for_docker(base_url: str, *, container_local: bool = False
 # A model ID matches if it starts with or equals a curated entry.
 _PROVIDER_CURATED = {
     "openai": [
-        "gpt-5.2", "gpt-5.2-pro", "gpt-5", "gpt-5-pro", "gpt-5-mini", "gpt-5-nano",
+        "gpt-5.2", "gpt-5.2-pro", "gpt-6", "gpt-5", "gpt-5-pro", "gpt-5-mini", "gpt-5-nano",
         "gpt-4o", "gpt-4o-mini", "o3", "o4-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano",
         "gpt-image-1.5", "gpt-image-1", "dall-e-3", "tts-1", "whisper-1",
     ],
     "anthropic": [
+        "claude-sonnet-5-6", "claude-sonnet-5", "claude-opus-5", "claude-haiku-5", "claude-fable-5",
         "claude-sonnet-4", "claude-opus-4", "claude-haiku-4",
-        "claude-sonnet-4-5", "claude-haiku-3-5",
     ],
     "zai": [
         "glm-5", "glm-5.1", "glm-5v-turbo", "glm-4.7", "glm-4.7-flash",
@@ -1074,7 +1073,10 @@ def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, p
 
 def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> List[str]:
     """Probe a base URL's /models endpoint and return list of model IDs.
-    For Anthropic, queries their /v1/models API, falling back to hardcoded list."""
+    For Anthropic, queries their /v1/models API, falling back to hardcoded list.
+
+    Only for a stored endpoint or an address that an administrator sent: the host
+    may lead to a private address before it is saved."""
     from src.endpoint_resolver import resolve_url
     from src.llm_core import httpx_get_kimi_aware
     base = resolve_url(_normalize_base(base_url))
@@ -1135,7 +1137,7 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
     url = _safe_build_models_url(base)
     headers = _safe_build_headers(api_key, base)
     try:
-        r = httpx_get_kimi_aware(url, headers, timeout=timeout, verify=llm_verify())
+        r = httpx_get_kimi_aware(url, headers, timeout=timeout, verify=llm_verify(), host_named_by_admin=True)
         r.raise_for_status()
         data = r.json()
         # OpenAI format: {"data": [{"id": "model-name"}]}
@@ -3100,7 +3102,7 @@ def setup_model_routes(model_discovery):
 
     @router.get("/default-chat")
     def get_default_chat(request: Request):
-        from src.auth_helpers import is_delegated_credential, require_chat_api_token_scope
+        from src.auth_helpers import effective_user, is_delegated_credential, require_chat_api_token_scope
         if is_delegated_credential(request):
             require_chat_api_token_scope(request)
         # SECURITY: resolve the default endpoint + model from the CALLER's
@@ -3110,12 +3112,9 @@ def setup_model_routes(model_discovery):
         # admin's pick into every new account's composer. If the user has
         # no per-user default yet, we resolve via the owner-scoped endpoint
         # lookup below (last-resort: first enabled endpoint THIS user owns).
-        # Unauthenticated single-user mode keeps the old behavior.
-        from src.auth_helpers import get_current_user as _gcu
-        try:
-            _user = _gcu(request) or ""
-        except Exception:
-            _user = ""
+        # Unauthenticated single-user mode keeps the old behavior. An API token
+        # acts for its owner: treating it as "no user" would skip the filter.
+        _user = effective_user(request) or ""
         # Admins resolve via the global defaults (they own them, and the
         # scoped resolution was making the picker disappear for them).
         # Regular users get per-user prefs with NO global fallback for the
@@ -3125,7 +3124,7 @@ def setup_model_routes(model_discovery):
         _is_admin = False
         try:
             auth_mgr = getattr(request.app.state, "auth_manager", None)
-            if _user and auth_mgr is not None and getattr(auth_mgr, "is_admin", None):
+            if _user and not is_delegated_credential(request) and auth_mgr is not None and getattr(auth_mgr, "is_admin", None):
                 _is_admin = bool(auth_mgr.is_admin(_user))
         except Exception:
             _is_admin = False

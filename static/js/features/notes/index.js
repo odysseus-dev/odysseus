@@ -429,7 +429,6 @@ const cardChecklist = createCardChecklist({
   checklistOperations,
   _openNoteWindow,
   _renderNotes,
-  app,
   spawnConfetti,
   state
 });
@@ -599,7 +598,6 @@ const noteWindow = createNoteWindow({
   state,
   Modals,
   makeWindowDraggable,
-  bindMenuDismiss,
   dismissOrRemove,
   richBody,
   noteTags,
@@ -623,7 +621,6 @@ const noteWindow = createNoteWindow({
   drawing,
   colors,
   esc: _esc,
-  attrEsc: (...args) => text._attrEsc(...args),
   isMobile: _isNotesMobileMode,
   isLocalVersion: noteVersions.isLocal,
   navigation: {

@@ -24,14 +24,6 @@
  *   openCookbookForImg2img: () => void,
  * }} deps
  */
-import { state } from './state.js';
-import { sortModelIds } from '../modelSort.js';
-
-// Last result of loadAIModels() — consumed by the editor setup checklist
-// (static/js/editor/preflight.js) to decide whether an image provider is
-// reachable and which image models are available.
-let _aiModelsStatus = { ready: false, models: [], error: null, at: 0 };
-export function getAIModelsStatus() { return _aiModelsStatus; }
 
 export function resolveInpaintModel(select) {
   const options = Array.from(select?.options || []).filter(option =>
@@ -376,9 +368,7 @@ export function wireAIModelSelectors({ container, apiBase = '', openCookbookForI
           try { localStorage.setItem(key, ts.value); } catch {}
         });
       }
-      _aiModelsStatus = { ready: true, models: loaded, error: null, at: Date.now() };
       container.dispatchEvent(new Event('ge-image-models-ready'));
-      try { window.dispatchEvent(new CustomEvent('ge:ai-models-status')); } catch {}
     } catch (e) {
       if (listeners.signal.aborted || !root.isConnected) return;
       // Fetch failed — still give the user the affordance to set up
@@ -391,8 +381,6 @@ export function wireAIModelSelectors({ container, apiBase = '', openCookbookForI
       document.querySelectorAll('select.ge-tool-model').forEach(ts => { ts.innerHTML = fallback; });
       void populateAgentSelect();
       updateFooterEditModel();
-      _aiModelsStatus = { ready: false, models: [], error: String(e?.message || e), at: Date.now() };
-      try { window.dispatchEvent(new CustomEvent('ge:ai-models-status')); } catch {}
     }
   }
   loadAIModels();

@@ -1198,16 +1198,15 @@ def test_a_list_search_or_find_before_an_edit_makes_the_edit_ask(monkeypatch, db
 @pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
 @pytest.mark.parametrize("name", list(_READ_BEYOND_NOTE))
 def test_a_list_carrying_the_own_id_after_a_view_is_not_read_as_a_view(monkeypatch, db, name, native):
-    # Once the run holds a tool result, the list keeps the usual read rule
-    # (it used to pass as a read of the note when it carried the note's id).
+    # A list that carries the note's id still returns other notes.
     rounds = [("manage_notes", {"action": "view", "id": MINE}), ("manage_notes", _READ_BEYOND_NOTE[name]), _UPDATE]
     prompts, content, events = _loop_run(monkeypatch, db, rounds, native=native)
     if _outside_schema(_READ_BEYOND_NOTE[name]):
         _assert_refused_before_dispatch(events, native=native)
         return
-    # The binder may name a list with a query a search: either way the read is what asks.
-    assert prompts and _prompted_action(prompts[0]) in {"list", "search", "find"}, prompts
-    assert not any("Groceries" in json.dumps(e) for e in events), events
+    # The read itself never asks. It brought in another note, so the edit does.
+    assert any("Groceries" in json.dumps(e) for e in events), events
+    assert [_prompted_action(p) for p in prompts] == ["update"], prompts
     assert "LOOP" not in content
 
 

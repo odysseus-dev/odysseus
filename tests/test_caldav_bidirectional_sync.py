@@ -9,6 +9,8 @@ import importlib.util
 from pathlib import Path
 import sys
 
+import pytest
+
 from src.caldav_writeback import build_event_ical
 
 
@@ -30,6 +32,19 @@ def test_event_to_ical_serializes_core_fields_and_rrule():
     assert "DESCRIPTION:Bring notes" in ical
     assert "LOCATION:HQ" in ical
     assert "RRULE:FREQ=WEEKLY;COUNT=2" in ical
+
+
+@pytest.mark.parametrize("kind, expected", [
+    ({"all_day": True}, "EXDATE;VALUE=DATE:20260612"),
+    ({"is_utc": True}, "EXDATE:20260612T090000Z"),
+    ({}, "EXDATE:20260612T090000"),
+])
+def test_a_deleted_date_of_a_repeating_event_reaches_the_server(kind, expected):
+    ical = build_event_ical({
+        "uid": "evt-1", "summary": "Planning", "dtstart": datetime(2026, 6, 5, 9, 0),
+        "dtend": datetime(2026, 6, 5, 10, 0), "rrule": "FREQ=WEEKLY", "recurrence_exdates": ["2026-06-12T09:00"], **kind,
+    })
+    assert expected in ical.splitlines()
 
 
 def test_caldav_pull_prune_skips_unsynced_or_pending_local_rows():

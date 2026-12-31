@@ -78,7 +78,6 @@ NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
     "serve_preset",
     "stop_served_model",
     "cancel_download",
-    "adopt_served_model",
     # Read-only Cookbook inspection tools. They look harmless, but every one
     # of them calls a require_admin route over the internal loopback with the
     # process-wide INTERNAL_TOOL_TOKEN and never checks the session owner, so
@@ -166,7 +165,7 @@ _PLAN_MODE_KNOWN_MUTATORS = {
     "draft_email", "draft_email_reply", "ai_draft_email_reply",
     "download_attachment",
     "download_model", "serve_model",
-    "stop_served_model", "cancel_download", "adopt_served_model", "serve_preset",
+    "stop_served_model", "cancel_download", "serve_preset",
     "generate_image", "edit_image", "trigger_research", "manage_research",
     "plan_edit", "run_editor_command", "ai_edit_image",
     # Shell is never read-only-safe; block it explicitly so it stays out of plan

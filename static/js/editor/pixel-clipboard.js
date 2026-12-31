@@ -33,14 +33,6 @@ export function createPixelClipboard({
   _buildLassoMask,
   uiModule,
 }) {
-  function _hasMaskPixels() {
-    if (!state.maskCanvas || !state.maskCtx) return false;
-    try {
-      const d = state.maskCtx.getImageData(0, 0, state.maskCanvas.width, state.maskCanvas.height).data;
-      for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true;
-    } catch (_) {}
-    return false;
-  }
 
   async function _canMutateLayerPixels(layer, action = 'editing pixels') {
     if (!layer) return false;

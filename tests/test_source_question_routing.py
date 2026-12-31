@@ -2,7 +2,6 @@
 
 import pytest
 
-from src.email_task_intent import EmailTaskIntent, scope_email_tools
 from src.tool_policy import ToolPolicy
 
 
@@ -16,13 +15,6 @@ def schema(name):
 def test_look_in_named_source_does_not_fall_back_to_files(prompt):
     from src.turn_contract import _clause_capabilities
     assert _clause_capabilities(prompt) == ({'notes'} if 'notes' in prompt else {'email'})
-
-
-def test_read_scope_only_narrows_existing_tools():
-    intent = EmailTaskIntent('read', ('email',), 'Answer from inbox')
-    tools = [schema(n) for n in ['web_search', 'read_email', 'send_email', 'list_email_accounts']]
-    assert scope_email_tools(tools, intent) == [tools[1], tools[3]]
-    assert scope_email_tools([], intent) == []
 
 
 @pytest.mark.parametrize('disabled', [False, True])

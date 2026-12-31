@@ -1,5 +1,6 @@
 """CRUD routes for scheduled tasks."""
 
+import hashlib
 import json
 import logging
 import secrets
@@ -17,10 +18,12 @@ from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
 from src.task_action_policy import (
     ADMIN_ONLY_TASK_ACTIONS,
-    is_admin_only_task_action,
+    admin_only_task_reason,
     owner_has_admin_task_privileges,
 )
-from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS
+from src.task_scheduler import (
+    HOUSEKEEPING_DEFAULTS, _resolve_task_timezone, compute_next_run, is_valid_cron, paused_for_permission,
+)
 from routes.prefs_routes import _load_for_user, _update_off_loop
 
 logger = logging.getLogger(__name__)
@@ -196,6 +199,24 @@ def _display_task_name(t: ScheduledTask) -> str:
     return t.name
 
 
+# Written when an event is counted or a run ends. They do not say what the task does.
+_ROUTINE_TASK_FIELDS = frozenset({"trigger_counter", "last_run", "run_count", "updated_at"})
+
+
+def _permission_revision(task: ScheduledTask) -> str:
+    """Bind the owner confirmation to the whole persisted row, including its scope.
+
+    Only the bookkeeping of runs and events is left out, so that activity does
+    not make a shown task look edited. A column that is added later counts.
+    """
+    routine = _ROUTINE_TASK_FIELDS
+    if (task.trigger_type or "schedule") != "schedule":
+        routine = routine | {"next_run"}  # when the last event fired; a schedule's next run stays bound
+    values = {column.name: getattr(task, column.name) for column in ScheduledTask.__table__.columns
+              if column.name not in routine}
+    return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> dict:
     defs = HOUSEKEEPING_DEFAULTS.get(t.action) if t.action else None
     d = {
@@ -229,6 +250,11 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
         "created_at": t.created_at.isoformat() + "Z" if t.created_at else None,
         "updated_at": t.updated_at.isoformat() + "Z" if t.updated_at else None,
     }
+    from src.agent_runtime.authority import task_needs_permission
+    d["needs_permission"] = t.status != "completed" and task_needs_permission(
+        t.request_authority_json, t.prompt, t.task_type, t.action, owner=t.owner)
+    if d["needs_permission"]:
+        d.update(permission_revision=_permission_revision(t), max_steps=t.max_steps, email_results=t.email_results)
     # Built-in housekeeping tasks (identified by their action) are flagged so
     # the UI can mark them and offer "revert to default" once altered.
     d["is_builtin"] = defs is not None
@@ -260,6 +286,7 @@ def _run_to_dict(r: TaskRun) -> dict:
         "error": r.error,
         "tokens_used": r.tokens_used,
         "model": r.model,
+        "images_as_links": '"images_as_links"' in (r.steps or ""),
     }
 
 
@@ -338,6 +365,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 headers = recent.headers or {}
             finally:
                 db.close()
+            from src.model_policy import require_model_allowed_for_owner
+            require_model_allowed_for_owner(owner, model)
 
             result = await llm_call_async(
                 url=url, model=model,
@@ -450,9 +479,12 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     def _is_admin(user: str | None) -> bool:
         return owner_has_admin_task_privileges(user)
 
-    def _require_admin_for_task_action(user: str | None, task_type: str | None, action: str | None) -> None:
-        if is_admin_only_task_action(task_type, action) and not _is_admin(user):
-            raise HTTPException(403, f"Action '{action}' requires admin privileges")
+    def _require_admin_for_task_action(
+        user: str | None, task_type: str | None, action: str | None, output_target: str | None,
+    ) -> None:
+        reason = admin_only_task_reason(task_type, action, output_target)
+        if reason and not _is_admin(user):
+            raise HTTPException(403, reason)
 
     def _validate_then_task_id(db, then_task_id: Optional[str], user: Optional[str], current_task_id: Optional[str] = None) -> Optional[str]:
         target_id = (then_task_id or "").strip()
@@ -480,7 +512,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         # Block shell-executing action types for non-admins. action_run_local
         # uses subprocess.run(shell=True) and ssh_command / run_script run
         # arbitrary commands.
-        _require_admin_for_task_action(user, req.task_type, req.action)
+        _require_admin_for_task_action(user, req.task_type, req.action, req.output_target)
         if req.model:
             from src.model_policy import require_model_allowed_for_owner
             require_model_allowed_for_owner(
@@ -774,7 +806,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
 
             next_task_type = req.task_type if req.task_type is not None else task.task_type
             next_action = req.action if req.action is not None else task.action
-            _require_admin_for_task_action(user, next_task_type, next_action)
+            next_target = req.output_target if req.output_target is not None else task.output_target
+            _require_admin_for_task_action(user, next_task_type, next_action, next_target)
 
             if req.name is not None:
                 task.name = req.name
@@ -904,6 +937,16 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         finally:
             db.close()
 
+    def _activate(db, task):
+        task.status = "active"
+        if (task.trigger_type or "schedule") == "schedule":
+            task.next_run = compute_next_run(
+                task.schedule, task.scheduled_time,
+                task.scheduled_day, task.scheduled_date,
+                cron_expression=task.cron_expression,
+                tz_name=_resolve_task_timezone(db, task),
+            )
+
     @router.post("/{task_id}/resume")
     async def resume_task(request: Request, task_id: str):
         user = _owner(request)
@@ -914,16 +957,52 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
-            _require_admin_for_task_action(user, task.task_type, task.action)
-            task.status = "active"
-            if (task.trigger_type or "schedule") == "schedule":
-                task.next_run = compute_next_run(
-                    task.schedule, task.scheduled_time,
-                    task.scheduled_day, task.scheduled_date,
-                    cron_expression=task.cron_expression,
-                )
+            _require_admin_for_task_action(user, task.task_type, task.action, task.output_target)
+            _activate(db, task)
             db.commit()
             return {"ok": True, "status": "active", "next_run": task.next_run.isoformat() + "Z" if task.next_run else None}
+        finally:
+            db.close()
+
+    @router.post("/{task_id}/allow")
+    async def allow_task(request: Request, task_id: str):
+        """The owner permits a task that has no usable permission of its own.
+
+        It seals what saving the same task again would seal, and resumes a
+        task that was paused only for want of it. A tool of the agent cannot
+        call it.
+        """
+        from src.agent_runtime.authority import require_user_approval_request, task_needs_permission
+
+        require_user_approval_request(request)
+        user = _owner(request)
+        db = SessionLocal()
+        try:
+            # Hold the row through sealing. SQLite has no SELECT FOR UPDATE.
+            if db.get_bind().dialect.name == "sqlite":
+                connection = db.connection()
+                if not connection.connection.driver_connection.in_transaction:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).with_for_update().first()
+            if not task:
+                raise HTTPException(404, "Task not found")
+            if user and task.owner != user:
+                raise HTTPException(403, "Access denied")
+            _require_admin_for_task_action(user, task.task_type, task.action, task.output_target)
+            pending = task_needs_permission(task.request_authority_json, task.prompt, task.task_type,
+                                            task.action, owner=task.owner)
+            revision = request.headers.get("if-match")
+            if (pending or revision is not None) and (
+                    task.status == "completed" or revision != f'"{_permission_revision(task)}"'):
+                raise HTTPException(412, "Reload the task and review its current settings before allowing it.")
+            if pending:
+                task.request_authority_json = _seal_request_task_authority(
+                    request, task.prompt, task.task_type, task.action, user)
+                if paused_for_permission(db, task):
+                    _activate(db, task)
+                db.commit()
+                db.refresh(task)
+            return {"ok": True, "task": _task_to_dict(task)}
         finally:
             db.close()
 
@@ -977,7 +1056,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
-            _require_admin_for_task_action(user, task.task_type, task.action)
+            _require_admin_for_task_action(user, task.task_type, task.action, task.output_target)
         finally:
             db.close()
         started = await task_scheduler.run_task_now(task_id, force=force)
@@ -1095,7 +1174,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     @router.get("/meta/output-targets")
     async def list_output_targets(request: Request):
         """List available output targets — only delivery/send tools, not all MCP tools."""
-        _owner(request)
+        user = _owner(request)
         targets = [
             {"value": "session", "label": "Session", "description": "Save result to a chat session"},
             {"value": "notification", "label": "Notification", "description": "Push a browser notification with the result (also saved to the session for history)"},
@@ -1114,7 +1193,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         try:
             from src.tool_utils import get_mcp_manager
             mcp = get_mcp_manager()
-            if mcp:
+            if mcp and _is_admin(user):
                 for tool in mcp.get_all_tools():
                     name_lower = tool.get("name", "").lower()
                     if any(x in name_lower for x in _NON_DELIVERY):
@@ -1167,14 +1246,12 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             ).first()
             if not task:
                 raise HTTPException(404, "Not found")
-            if (
-                is_admin_only_task_action(task.task_type, task.action)
-                and not owner_has_admin_task_privileges(task.owner)
-            ):
+            reason = admin_only_task_reason(task.task_type, task.action, task.output_target)
+            if reason and not owner_has_admin_task_privileges(task.owner):
                 task.status = "paused"
                 task.next_run = None
                 db.commit()
-                raise HTTPException(403, f"Action '{task.action}' requires admin privileges")
+                raise HTTPException(403, reason)
         finally:
             db.close()
         started = await task_scheduler.run_task_now(task_id)

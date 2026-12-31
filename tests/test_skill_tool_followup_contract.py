@@ -95,3 +95,16 @@ def test_view_does_not_substitute_skill_body_for_requested_reference(tmp_path, m
     assert "results" not in wrong_action
     assert call("view_ref", name="owned-fixture", path="references/details.md")["results"] == "Reference-only value: violet-72"
     assert call("view", name="owned-fixture") == before
+
+
+def test_opening_a_skill_counts_as_using_it(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    manager = SkillsManager(str(tmp_path))
+    manager.add_skill(name="owned-fixture", description="Owned fixture", procedure=["Report a value"],
+                      owner="sft_skill_fixture")
+    uses = lambda: next(s["uses"] for s in manager.load(owner="sft_skill_fixture") if s["name"] == "owned-fixture")
+
+    call("list")
+    assert uses() == 0
+    call("view", name="owned-fixture")
+    assert uses() == 1

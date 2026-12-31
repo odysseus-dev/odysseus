@@ -8,7 +8,7 @@ const source = await readFile(new URL('../static/js/turnRendering.js', import.me
 before(async () => { browser = await chromium.launch({ headless: true }); });
 after(async () => { await browser?.close(); });
 
-async function run(html, action) {
+async function run(html, action, argument) {
   const page = await browser.newPage();
   try {
     await page.setContent(`<style>.agent-thread-content { display:none } .agent-thread-node.open .agent-thread-content { display:block }</style><main id="history">${html}</main>`);
@@ -21,7 +21,7 @@ async function run(html, action) {
       root.prepend(start);
       window.owner = createTurnRendering({ root, start });
     }, source);
-    return await page.evaluate(action);
+    return await page.evaluate(action, argument);
   } finally { await page.close(); }
 }
 
@@ -277,6 +277,18 @@ test('corrected research replaces earlier prose while preserving tools and markd
     return {bubbles: document.querySelectorAll('.msg-ai').length, sameThread: thread === document.querySelector('.agent-thread'), heading: body.querySelector('h3')?.textContent, bold: body.querySelector('strong')?.textContent, link: body.querySelector('a')?.getAttribute('href'), oldDraft: document.body.textContent.includes('Unfinished news draft')};
   });
   assert.deepEqual(result, {bubbles: 1, sameThread: true, heading: 'Politics', bold: 'Cabinet changes', link: 'https://example.org', oldDraft: false});
+});
+
+test('a replaced answer keeps its reasoning unless the server rejected that too', async () => {
+  const round = (id, reasoning, answer) => `<div class="msg-ai"><div class="body" id="${id}"><div class="thinking-section">${reasoning}</div><p>${answer}</p></div></div>`;
+  const page = round('first', 'Early thought', 'Early draft') + round('final', 'Late thought', 'Unsupported claim');
+  const shown = drop => run(page, drop_reasoning => {
+    const body = document.getElementById('final');
+    owner.render({ body, html: '<p>Checked answer</p>', raw: 'Checked answer', render_owner: 'structured', replacement_scope: 'turn', drop_reasoning });
+    return [...document.querySelectorAll('.thinking-section, p')].map(el => el.innerText);
+  }, drop);
+  assert.deepEqual(await shown(false), ['Early thought', 'Late thought', 'Checked answer']);
+  assert.deepEqual(await shown(true), ['Checked answer']);
 });
 
 test('a scoped streamed final can replace structured content but thinking cannot transfer ownership', async () => {

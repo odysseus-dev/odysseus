@@ -119,7 +119,7 @@ def test_image_model_bypasses_text_agent_inventory_only():
         for image_session in (True, False):
             assert eval(expression, dict(chat_mode='agent', image_generation_session=image_session,
                                          _spec_surface=True, _photo_editor_active=False,
-                                         _attached_read_ids=(), _selected_mailbox_read=False)) is not image_session
+                                         _selected_mailbox_read=False)) is not image_session
 
 
 @pytest.mark.parametrize('editing', [False, True])

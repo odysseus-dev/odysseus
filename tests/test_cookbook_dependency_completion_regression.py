@@ -20,14 +20,6 @@ def _read(rel_path: str) -> str:
     return (ROOT / rel_path).read_text(encoding="utf-8")
 
 
-def test_backend_status_treats_download_exit_zero_as_completed():
-    source = _read("routes/cookbook_routes.py")
-
-    assert "exit_match = re.search(r\"=== process exited with code\\s+(-?\\d+)\"" in source
-    assert "elif has_exit and task_type == \"download\":" in source
-    assert "status = \"completed\" if exit_code == 0 else \"error\"" in source
-
-
 def test_background_status_poll_reconciles_into_local_tasks():
     source = _read("static/js/cookbookRunning.js")
 
@@ -40,17 +32,6 @@ def test_background_status_poll_reconciles_into_local_tasks():
     assert "? 'error'" in source
     assert "_saveTasks(localTasks);" in source
     assert "completedDeps.forEach(t => _refreshDepsAfterInstall(t));" in source
-
-
-def test_windows_session_commands_use_shared_powershell_wrapper_and_local_log_dir():
-    source = _read("static/js/cookbookRunning.js")
-
-    assert "const host = task.remoteHost;" in source
-    assert "host ? '$env:TEMP\\\\odysseus-sessions' : '$env:TEMP\\\\odysseus-tmux'" in source
-    assert "function _winPowerShellCmd(task, ps)" in source
-    assert "const command = `powershell -Command \"${ps}\"`;" in source
-    assert "if (!host) return command;" in source
-    assert "return `ssh ${_sshPrefix(_getPort(task))}${host} ${_shQuote(command)}`;" in source
 
 
 def test_dep_install_success_recognized_from_exit_sentinel():
@@ -174,14 +155,6 @@ def test_dependency_probe_cache_is_scoped_and_invalidated_after_install():
     assert "_PACKAGE_STATUS_CACHE_MAX = 64" in source
     assert "oldest_key = min(_PACKAGE_STATUS_CACHE" in source
     assert "_PACKAGE_STATUS_CACHE.clear()" in source
-
-
-def test_terminal_download_status_skips_remote_cache_probes():
-    source = _read("routes/cookbook_routes.py")
-
-    assert "_persisted_terminal = _task_status in" in source
-    assert "or (not _persisted_terminal and _download_cache_incomplete(" in source
-    assert "and not _persisted_terminal\n                    and not download_has_incomplete_evidence" in source
 
 
 def test_download_start_has_concurrent_click_guard():
@@ -489,14 +462,13 @@ def test_serve_gpu_and_context_actions_use_bounded_requests():
     assert "await fetch(" not in source
 
 
-def test_download_control_requests_are_bounded_but_sse_stream_remains_cancellable():
+def test_download_control_requests_are_bounded():
     source = _read("static/js/cookbookDownload.js")
 
     assert "function _fetchDownloadControlWithTimeout(input, init = {}, timeoutMs = 20000)" in source
     assert "setTimeout(() => controller.abort(), timeoutMs)" in source
     assert "_fetchDownloadControlWithTimeout('/api/shell/exec'" in source
     assert "_fetchDownloadControlWithTimeout('/api/model/download'" in source
-    assert "const res = await fetch('/api/shell/stream'" in source
     assert "signal: controller.signal" in source
 
 
@@ -506,7 +478,6 @@ def test_main_cookbook_catalog_lookups_surface_http_failures_and_timeout():
     assert "function _fetchCookbookUiWithTimeout(input, init = {}, timeoutMs = 20000)" in source
     assert "_fetchCookbookUiWithTimeout(`/api/hwfit/system?${qp}`, {}, 20000)" in source
     assert "_fetchCookbookUiWithTimeout(`/api/cookbook/hf-latest?${params}`, {}, 30000)" in source
-    assert "_fetchCookbookUiWithTimeout(`/api/cookbook/ollama/library${refresh ? '?refresh=1' : ''}`, {}, 30000)" in source
     assert "if (!res.ok) throw new Error(`HTTP ${res.status}`);" in source
 
 
@@ -612,19 +583,6 @@ def test_dependency_install_payload_keeps_env_path_for_refresh():
     source = _read("static/js/cookbook.js")
 
     assert "env_path: targetEnvPath || ''" in source
-
-
-def test_local_dependency_probe_refreshes_user_site_visibility():
-    source = _read("routes/shell_routes.py")
-
-    assert "importlib.invalidate_caches()" in source
-    assert "user_site = site.getusersitepackages()" in source
-    # addsitedir (not a bare sys.path.append) so user-site `.pth` hooks are
-    # replayed when a package is installed into an already-running process —
-    # otherwise setuptools' distutils shim never activates and basicsr-based
-    # deps (realesrgan) probe as not-installed until a restart. See #4810.
-    assert "if user_site and os.path.isdir(user_site):" in source
-    assert "site.addsitedir(user_site)" in source
 
 
 def test_llama_runner_path_preserves_standard_user_bin_order():
@@ -1127,7 +1085,7 @@ async def test_generated_runner_preflight_retires_stale_shim_before_backend_sele
     assert res.returncode == 0
     assert not stale_shim.exists(), "Stale ~/bin/llama-server must have been retired by the generated preflight"
     assert "RUN_NATIVE: -m /dummy/model.gguf --port 8085" in res.stdout
-    assert "Native llama-server not found — building from source" not in res.stdout
+    assert "Native llama-server not found" not in res.stdout
 
 
 def test_broken_first_native_candidate_healthy_second_candidate_executes_healthy(tmp_path):
@@ -1341,7 +1299,7 @@ async def test_generated_runner_broken_first_healthy_second_e2e(monkeypatch, tmp
     assert not stale_shim.exists(), "Stale shim must have been retired"
     assert "RUN_NATIVE: -m /dummy/model.gguf --port 8090" in res.stdout
     assert "error: missing libllama.so" not in res.stdout
-    assert "Native llama-server not found — building from source" not in res.stdout
+    assert "Native llama-server not found" not in res.stdout
 
 
 async def _generate_linux_llama_runner(monkeypatch, tmp_path) -> str:
@@ -1406,7 +1364,9 @@ async def test_generated_runner_clones_llama_cpp_into_missing_or_empty_dir(
         line.strip() for line in runner.splitlines()
         if "git clone --depth 1 https://github.com/ggml-org/llama.cpp" in line
     ]
-    assert len(clone_lines) == 1
+    # One for macOS and one for Linux, where an official build is tried first.
+    assert len(clone_lines) == 2 and len(set(clone_lines)) == 1
+    clone_lines = clone_lines[:1]
 
     fake_home = tmp_path / "fake_home"
     fake_home.mkdir()

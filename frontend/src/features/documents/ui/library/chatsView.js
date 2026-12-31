@@ -153,7 +153,7 @@ export function createChatsView(deps) {
               .trim();
             let body;
             try {
-              body = markdownModule.mdToHtml(cleaned);
+              body = markdownModule.withImagesAsLinks(m.metadata?.images_as_links, () => markdownModule.mdToHtml(cleaned));
             } catch { body = esc(cleaned); }
             const msgModel = (m.metadata && (m.metadata.model || m.metadata.model_name)) || '';
             const modelTag = !isUser && (msgModel || sessionModel)

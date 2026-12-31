@@ -1203,96 +1203,11 @@ body.ge-editor-open .ge-stepper button:focus-visible {
 }
 
 /* ---------------------------------------------------------------------------
-   Editor theme alignment (part 3): the setup / preflight checklist and the
+   Editor theme alignment (part 3): the
    remaining checkbox list-row / badge chrome mapped onto the app's shared
    design tokens. Existing tokens only — no new colours, and no geometry beyond
    colour / border / radius / focus. Scoped to body.ge-editor-open.
 --------------------------------------------------------------------------- */
-
-/* Checklist card + rows → the app's panel / border / muted tokens. */
-body.ge-editor-open .ge-preflight-card {
-  background: var(--panel);
-  color: var(--fg);
-  border-color: var(--border);
-}
-body.ge-editor-open .ge-preflight-head p,
-body.ge-editor-open .ge-preflight-hint,
-body.ge-editor-open .ge-preflight-detail,
-body.ge-editor-open .ge-preflight-remember,
-body.ge-editor-open .ge-preflight-close {
-  color: var(--color-muted);
-}
-body.ge-editor-open .ge-preflight-close:hover {
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-  color: var(--fg);
-}
-body.ge-editor-open .ge-preflight-row {
-  background: color-mix(in srgb, var(--panel) 92%, var(--fg) 4%);
-  border-color: var(--border);
-}
-body.ge-editor-open .ge-preflight-row.is-done {
-  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
-}
-body.ge-editor-open .ge-preflight-row.is-todo {
-  border-color: var(--red);
-}
-body.ge-editor-open .ge-preflight-row.is-optional {
-  border-color: color-mix(in srgb, var(--accent-warm) 45%, var(--border));
-}
-
-/* Row badges → the semantic tokens (done = green, todo = red, optional = warm). */
-body.ge-editor-open .ge-preflight-badge {
-  background: color-mix(in srgb, var(--fg) 10%, transparent);
-  color: var(--fg);
-}
-body.ge-editor-open .ge-preflight-row.is-done .ge-preflight-badge {
-  background: color-mix(in srgb, var(--green) 20%, transparent);
-  color: var(--green);
-}
-body.ge-editor-open .ge-preflight-row.is-todo .ge-preflight-badge {
-  background: color-mix(in srgb, var(--red) 18%, transparent);
-  color: var(--red);
-}
-body.ge-editor-open .ge-preflight-row.is-optional .ge-preflight-badge {
-  background: color-mix(in srgb, var(--accent-warm) 16%, transparent);
-  color: var(--accent-warm);
-}
-body.ge-editor-open .ge-preflight-opt {
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-  color: var(--color-muted);
-}
-
-/* Checklist actions / footer → token buttons and borders. */
-body.ge-editor-open .ge-preflight-act {
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-  border-color: var(--border);
-  color: var(--fg);
-}
-body.ge-editor-open .ge-preflight-act:hover {
-  background: color-mix(in srgb, var(--fg) 16%, transparent);
-}
-body.ge-editor-open .ge-preflight-foot {
-  border-top-color: var(--border);
-}
-body.ge-editor-open .ge-preflight-summary {
-  color: var(--green);
-}
-body.ge-editor-open .ge-preflight-start {
-  background: var(--accent, var(--red));
-  color: var(--bg);
-}
-body.ge-editor-open .ge-preflight-start:hover {
-  background: var(--accent, var(--red));
-  opacity: 0.9;
-}
-body.ge-editor-open .ge-setup-btn {
-  border-color: var(--border);
-  color: var(--color-muted);
-}
-body.ge-editor-open .ge-setup-btn:hover {
-  background: color-mix(in srgb, var(--fg) 10%, transparent);
-  color: var(--fg);
-}
 
 /* The options-bar checkbox overrode the shared dot with a square + a drawn
    ::after tick; force it back to the app's 14px circular dot, filled with the

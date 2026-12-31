@@ -8,7 +8,6 @@ from typing import Dict, List, Optional, Any
 from fastapi import HTTPException
 
 from src.constants import (
-    MAX_CONTEXT_MESSAGES,
     DEFAULT_TEMPERATURE,
     DEFAULT_MAX_TOKENS,
     UPLOAD_DIR,
@@ -116,10 +115,6 @@ class ChatHandler:
 
         logger.info(f"Preset {preset_id}: temp={temperature}, max_tokens={max_tokens}")
         return temperature, max_tokens, preset_system_prompt, character_name, persona_memory, persona_memory_schema
-
-    def enhance_message_if_needed(self, message: str) -> str:
-        """CoT enhancement disabled — modern models reason natively."""
-        return message
 
     # ------------------------------------------------------------------
     # Preprocessing — shared between /api/chat and /api/chat_stream
@@ -339,21 +334,14 @@ class ChatHandler:
             derived = " ".join(message.split()[:5])
             session.name = "Chat: " + derived if derived else "Chat"
 
-    def trim_history_if_needed(self, session):
-        if len(session.history) > MAX_CONTEXT_MESSAGES:
-            session.history = session.history[-MAX_CONTEXT_MESSAGES:]
-
     async def handle_memory_command(self, session, message: str) -> Optional[str]:
         """Process inline memory commands. Returns response string or None."""
         is_memory_cmd, memory_text = self.memory_manager.process_inline_memory_command(
             message
         )
         if is_memory_cmd and memory_text:
-            mem = self.memory_manager.load()
-            if not self.memory_manager.find_duplicates(memory_text, mem):
-                new_entry = self.memory_manager.add_entry(memory_text)
-                mem.append(new_entry)
-                self.memory_manager.save(mem)
+            from services.memory.remember import remember
+            remember(self.memory_manager, None, memory_text, owner=getattr(session, "owner", None))
 
             session.add_message(ChatMessage("user", message))
             session.add_message(

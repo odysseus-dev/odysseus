@@ -55,7 +55,7 @@ REMAINING_TOOLS = (
     "ask_user", "update_plan",
     "trigger_research", "manage_research", "chat_with_model", "ask_teacher",
     "pipeline", "list_models", "create_session", "send_to_session",
-    "download_model", "serve_model", "serve_preset", "adopt_served_model",
+    "download_model", "serve_model", "serve_preset",
     "stop_served_model", "tail_serve_output", "list_served_models",
     "list_downloads", "list_cached_models", "list_cookbook_servers",
     "list_serve_presets", "cancel_download",
@@ -125,7 +125,6 @@ def _tool_prompts(tool: str, marker: str) -> list[str]:
         "download_model": ["Preview a download of Qwen/Qwen3-0.6B; do not start it", "Explain which server would receive a model download without starting one"],
         "serve_model": ["Preview serving a tiny local model; do not launch a server", "Explain the safe arguments for a model server dry run without launching it"],
         "serve_preset": ["Preview launching a saved serve preset; do not launch it", "List what a serve preset would do without starting it"],
-        "adopt_served_model": ["Preview adopting an existing model server; do not change tracking", "Explain how an existing server would be adopted without registering it"],
         "stop_served_model": ["Preview stopping a model server; do not stop anything", "Explain how to identify a model server before stopping it"],
         "tail_serve_output": ["List model servers before reading any logs", "Explain how to inspect serve output without changing a server"],
         "list_served_models": ["List currently running Cookbook model servers", "Show what is serving in Cookbook right now"],
@@ -185,7 +184,7 @@ def tool_matrix() -> dict[str, list[Case]]:
         prompts = _tool_prompts(tool, "{marker}")
         expected_tools = EXPECTED_TOOL_ALIASES.get(tool, (tool,))
         matrix[tool] = [Case(f"{tool}_{i:02d}", prompt, expected_tools, "", False,
-                       tool in {"download_model", "serve_model", "serve_preset", "adopt_served_model", "stop_served_model", "cancel_download", "bulk_email"})
+                       tool in {"download_model", "serve_model", "serve_preset", "stop_served_model", "cancel_download", "bulk_email"})
                         for i, prompt in enumerate(prompts, 1)]
     return matrix
 

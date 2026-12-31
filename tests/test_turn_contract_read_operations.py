@@ -351,6 +351,15 @@ def test_unseen_safe_inventory_wording_is_sealed(message, expected):
     assert requested_capabilities(message)
 
 
+@pytest.mark.parametrize("message, asks", [
+    ("Ask a stronger model about this.", True),
+    ("Can you ask another, or ask the smarter model to check it?", True),
+    ("What better model can I run for reviews?", False),
+])
+def test_asking_for_a_stronger_model_uses_the_teacher(message, asks):
+    assert (selected_tools_for_request(message) == {"ask_teacher"}) is asks
+
+
 def test_explicit_teacher_review_uses_teacher_tool():
     message = "teacher review pls, check this for tool-grouding: the action worked"
     assert selected_tools_for_request(message) == {"ask_teacher"}

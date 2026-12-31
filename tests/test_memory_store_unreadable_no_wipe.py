@@ -243,7 +243,7 @@ def test_native_provider_remember_does_not_overwrite_unreadable_store(tmp_path):
 
 # ── the legacy memory.txt migration is preserved ──────────────────────────
 
-def test_corrupt_store_still_migrates_from_legacy_txt(tmp_path):
+def test_existing_corrupt_store_prevents_legacy_txt_migration(tmp_path):
     m = _seeded(tmp_path)
     with open(m.memory_file, "w", encoding="utf-8") as f:
         f.write("{ not json")
@@ -251,5 +251,15 @@ def test_corrupt_store_still_migrates_from_legacy_txt(tmp_path):
     with open(legacy, "w", encoding="utf-8") as f:
         f.write("recovered fact one\nrecovered fact two\n")
 
-    entries = m.load_all_for_update()
-    assert [e["text"] for e in entries] == ["recovered fact one", "recovered fact two"]
+    reopened = MemoryManager(str(tmp_path))
+    with pytest.raises(MemoryStoreUnreadable):
+        reopened.load_all_for_update()
+    assert reopened.load_all() == []
+    assert (tmp_path / "memory.json").read_text() == "{ not json"
+
+
+def test_legacy_migration_only_when_json_missing(tmp_path):
+    (tmp_path / "memory.txt").write_text("first fact")
+    assert MemoryManager(str(tmp_path)).load_all_for_update()[0]["text"] == "first fact"
+    (tmp_path / "memory.txt").write_text("other fact")
+    assert MemoryManager(str(tmp_path)).load_all_for_update()[0]["text"] == "first fact"

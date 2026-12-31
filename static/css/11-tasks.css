@@ -2077,3 +2077,27 @@ details.hwfit-serve-advanced > .hwfit-serve-checks:last-of-type {
 .adm-mc-card .settings-row { gap: 16px; min-height: 30px; }
 .adm-mc-card .settings-label { flex: 0 0 140px; }
 .adm-mc-card .settings-row .settings-select { flex: 1 1 0; width: auto; min-width: 200px; }
+
+/* Tasks saved by an earlier version wait for their owner's permission. */
+.tasks-permission-note:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--orange, #ff9800) 40%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--orange, #ff9800) 10%, transparent);
+}
+.tasks-permission-note p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.tasks-permission-note button {
+  flex-shrink: 0;
+  color: var(--fg);
+  opacity: 1;
+}

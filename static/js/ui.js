@@ -4,7 +4,6 @@
  * UI utilities for toasts, modals, scrolling, and user feedback
  */
 
-import themeModule from './theme.js?v=20260911organsrain1';
 import * as Modals from './modalManager.js';
 import spinnerModule from './spinner.js';
 import { registerMenuDismiss, dismissTopEscapeLayer, dismissOrRemove } from './escMenuStack.js';
@@ -689,13 +688,6 @@ export function setAutoScroll(enabled) {
   autoScrollEnabled = enabled;
 }
 
-/**
- * Get auto-scroll state
- */
-export function getAutoScroll() {
-  return autoScrollEnabled;
-}
-
 /** True while scrollHistory() is actively moving the chat viewport. */
 export function isAutoScrolling() {
   return !!_scrollRafId;
@@ -759,7 +751,7 @@ export function el(id) {
  * receive true/false; callers that pass alternateText can detect the third
  * action via the string 'alternate'.
  */
-export function styledConfirm(message, { confirmText = 'Confirm', cancelText = 'Cancel', alternateText = '', title = 'Confirm', danger = false } = {}) {
+export function styledConfirm(message, { confirmText = 'Confirm', cancelText = 'Cancel', alternateText = '', title = 'Confirm', danger = false, details = false } = {}) {
   return new Promise(resolve => {
     // Reuse or create the modal
     let overlay = document.getElementById('styled-confirm-overlay');
@@ -792,6 +784,7 @@ export function styledConfirm(message, { confirmText = 'Confirm', cancelText = '
     }
 
     if (titleEl) titleEl.textContent = title || 'Confirm';
+    msgEl.classList.toggle('confirm-details', details);
     msgEl.textContent = message;
     // Labels sit in spans so CSS can nudge the text without moving the button.
     const btnLabel = (text) => Object.assign(document.createElement('span'), { className: 'styled-confirm-btn-label', textContent: text });
@@ -1052,7 +1045,6 @@ const uiModule = {
   captureHistoryScroll,
   restoreHistoryScroll,
   setAutoScroll,
-  getAutoScroll,
   isAutoScrolling,
   autoResize,
   debounce,

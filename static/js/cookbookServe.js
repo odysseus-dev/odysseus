@@ -26,12 +26,15 @@ import {
   _ggufFilesForModel, _runnableGgufFiles, _selectedGgufSizeGb, _projectorGgufFiles, _ggufFileLabel,
   _serveTaskDisplayName,
 } from './cookbook/domain/serve/ggufFiles.js';
+import { contextGbPerToken } from './cookbook/domain/serve/contextMemory.js';
+import { sshCommand, sshScript } from './cookbook/domain/server/remoteCommand.js';
+import { formatServeCommand, serveCommandToRun } from './cookbook/domain/serve/commandText.js';
+import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
 
 // Shared state/functions injected by init()
 let _envState;
 let _sshCmd;
 let _getPort;
-let _sshPrefix;
 let _serverByVal;
 let _serverKey;
 let _getPlatform;
@@ -72,7 +75,7 @@ function _fetchCookbookWithTimeout(input, init = {}, timeoutMs = 20000) {
 
 // Storage keys
 const SERVE_STATE_KEY = 'cookbook-serve-state';
-const SERVE_FAVORITES_KEY = 'cookbook-serve-favorite-models';
+export const SERVE_FAVORITES_KEY = 'cookbook-serve-favorite-models';
 
 let _cachedAllModels = [];
 const _CACHED_MODELS_SCAN_KEY = 'cookbook_cached_models_scan_v3_ltx_video';
@@ -112,7 +115,7 @@ function _nextServeLaunchPort(currentPort, runningMod, host, serverKey) {
   try {
     for (const t of (runningMod?._loadTasks ? runningMod._loadTasks() : [])) {
       if (!t || t.type !== 'serve') continue;
-      if (!(t.status === 'queued' || t.status === 'running' || t.status === 'ready' || t._serveReady)) continue;
+      if (t.status !== 'queued' && !_isLiveTask(t)) continue;
       const sameTarget = ((t.remoteHost || '') === (host || ''))
         || ((t.remoteServerKey || '') === (serverKey || ''));
       if (!sameTarget) continue;
@@ -252,142 +255,16 @@ function _allGpuIds(count) {
   return Array.from({ length: Math.floor(n) }, (_, i) => String(i)).join(',');
 }
 
-function _shellSplitForPreview(cmd) {
-  const s = String(cmd || '');
-  const out = [];
-  let cur = '';
-  let quote = '';
-  let escNext = false;
-  for (const ch of s) {
-    if (escNext) {
-      cur += ch;
-      escNext = false;
-      continue;
-    }
-    if (ch === '\\') {
-      cur += ch;
-      escNext = true;
-      continue;
-    }
-    if (quote) {
-      cur += ch;
-      if (ch === quote) quote = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (cur) {
-        out.push(cur);
-        cur = '';
-      }
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur) out.push(cur);
-  return out;
-}
+const _LLAMA_GPU_BACKENDS = new Set(['cuda', 'rocm', 'vulkan', 'metal', 'mps', 'apple']);
 
-function _formatServeCmdPreview(cmd) {
-  let raw = String(cmd || '');
-  const mlxDeepSeekV4Compat = /\bmlx_lm\.server\b/i.test(raw)
-    && /--model\s+['"]?mlx-community\/[^'"\s]*deepseek-v4/i.test(raw);
-  if (mlxDeepSeekV4Compat) {
-    const modelMatch = raw.match(/--model\s+(['"]?)(mlx-community\/[^'"\s]*deepseek-v4[^'"\s]*)\1/i);
-    const homeMatch = raw.match(/((?:\/Users|\/home)\/[^/\s'"]+)/);
-    const shortName = modelMatch?.[2]?.split('/').pop();
-    if (homeMatch && shortName) {
-      const shimPath = `${homeMatch[1]}/.cache/odysseus/mlx-shims/${shortName}`;
-      raw = raw.replace(
-        /--model\s+(['"]?)mlx-community\/[^'"\s]*deepseek-v4[^'"\s]*\1/i,
-        `--model '${shimPath}'`
-      );
-    }
-  }
-  if (raw.startsWith('MODEL_FILE=$({')) {
-    const marker = /&&\s+([A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)?(?:llama-server|python3?\s+-m\s+llama_cpp\.server)\b/;
-    const match = raw.match(marker);
-    if (match && match.index > 0) {
-      const prelude = raw.slice(0, match.index).replace(/\s+/g, ' ').trim();
-      const rest = raw.slice(match.index).replace(/^\s*&&\s*/, '');
-      return `${prelude}\n&&\n${_formatServeCmdPreview(rest)}`;
-    }
-  }
-  const tokens = _shellSplitForPreview(cmd);
-  if (tokens.length <= 4) return String(cmd || '');
-  const lines = [];
-  let i = 0;
-  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
-    lines.push(`export ${tokens[i]}`);
-    i++;
-  }
-  if (tokens[i]) {
-    const head = [tokens[i++]];
-    if (tokens[i] && !tokens[i].startsWith('--') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) head.push(tokens[i++]);
-    if (tokens[i] && !tokens[i].startsWith('--') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) head.push(tokens[i++]);
-    lines.push(head.join(' '));
-  }
-  while (i < tokens.length) {
-    const t = tokens[i++];
-    if (t.startsWith('--')) {
-      const vals = [];
-      while (i < tokens.length && !tokens[i].startsWith('--') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
-        vals.push(tokens[i++]);
-      }
-      lines.push([t, ...vals].join(' '));
-    } else {
-      lines.push(t);
-    }
-  }
-  const envCount = lines.findIndex(line => !line.startsWith('export '));
-  const firstCmdLine = envCount < 0 ? lines.length : envCount;
-  const formatted = lines.map((line, idx) => {
-    const isCommandPart = idx >= firstCmdLine;
-    const hasNextCommandPart = lines.slice(idx + 1).some(next => !next.startsWith('export '));
-    return isCommandPart && hasNextCommandPart ? `${line} \\` : line;
-  }).join('\n');
-  if (mlxDeepSeekV4Compat) {
-    return [
-      '# Odysseus runtime compatibility: using sanitized MLX DeepSeek-V4 shim.',
-      formatted,
-    ].join('\n');
-  }
-  return formatted;
-}
-
-function _normalizeServeCmdForLaunch(cmd) {
-  let raw = String(cmd || '');
-  const lines = raw.split(/\r?\n/)
-    .map(s => s.trim().replace(/\s*\\$/, '').trim())
-    .filter(s => s && !s.startsWith('#'));
-  if (lines.some(line => /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=/.test(line))) {
-    const env = [];
-    const body = [];
-    for (const line of lines) {
-      const m = line.match(/^export\s+([A-Za-z_][A-Za-z0-9_]*=.*)$/);
-      if (m) {
-        env.push(m[1]);
-      } else if (/^[A-Za-z_][A-Za-z0-9_]*=\S+$/.test(line)) {
-        env.push(line);
-      } else {
-        body.push(line);
-      }
-    }
-    raw = [...env, ...body].join(' ');
-  }
-  return raw
-    .replace(/MODEL_FILE=\$\(\{\s+/g, 'MODEL_FILE=$({ ')
-    .replace(/\s+\}\s+\|\s+head\s+-1\)/g, ' } | head -1)')
-    .replace(/\s*;\s*/g, '; ')
-    .replace(/\s*\|\|\s*/g, ' __ODY_OR__ ')
-    .replace(/\s*\|\s*/g, ' | ')
-    .replace(/\s+__ODY_OR__\s+/g, ' || ')
-    .replace(/\s+/g, ' ')
-    .trim();
+// Parameters used per token, for models whose attention layout is unknown.
+function _activeParamsB(model, modelGb) {
+  const name = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`;
+  const lower = name.toLowerCase();
+  const total = _parseParamsB(name) || Math.max(1, modelGb / 0.58);
+  const active = parseFloat(lower.match(/\ba(\d+(?:\.\d+)?)b\b/)?.[1]) || 0;
+  if (active) return active;
+  return /\bmoe\b|a\d+b|minimax|deepseek|mixtral|kimi-k2|glm-4\.5/.test(lower) ? Math.min(total, 32) : total;
 }
 
 function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null) {
@@ -438,20 +315,11 @@ function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0,
     };
   }
 
-  const name = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`;
-  const lower = name.toLowerCase();
-  const isMoE = /\bmoe\b|a\d+b|minimax|deepseek|mixtral|kimi-k2|glm-4\.5/.test(lower);
-  const totalParams = _parseParamsB(name) || Math.max(1, modelGb / 0.58);
-  const activeFromName = (() => {
-    const m = lower.match(/\ba(\d+(?:\.\d+)?)b\b/);
-    return m ? parseFloat(m[1]) : 0;
-  })();
-  const activeParams = activeFromName || (isMoE ? Math.min(totalParams, 32) : totalParams);
+  const lower = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`.toLowerCase();
+  const activeParams = _activeParamsB(model, modelGb);
   const effectiveActiveParams = (/minimax/.test(lower) && /\bm3\b/.test(lower)) ? 23 : activeParams;
   const kvDtype = String(fields.vllm_kv_cache_dtype || '').toLowerCase();
-  const kvFactor = kvDtype === 'fp8' ? 0.55 : 1;
-  const kvGbPerTokenTotal = Math.max(0.00002, 0.000008 * effectiveActiveParams * kvFactor);
-  const kvGbPerToken = kvGbPerTokenTotal / Math.max(1, tp);
+  const kvGbPerToken = contextGbPerToken(model, effectiveActiveParams, kvDtype) / Math.max(1, tp);
   const perGpuBudgetGb = perGpuGb * gpuUtil;
   const modelShardGb = modelGb / Math.max(1, tp);
   const fixedOverheadGb = Math.max(1.5, perGpuBudgetGb * 0.035);
@@ -477,20 +345,8 @@ function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0,
   };
 }
 
-function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null, profileData = null) {
-  const profiles = Array.isArray(profileData?.profiles) ? profileData.profiles : [];
-  const preferred = profiles.find(p => String(p?.key || '').toLowerCase() === 'balanced')
-    || profiles.find(p => Number(p?.ctx) > 0)
-    || null;
+function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null) {
   const modelMax = Math.max(1024, _modelContextMaxForServe(model, modelCtxMax));
-  if (preferred && Number(preferred.ctx) > 0) {
-    const ctx = Math.min(modelMax, Number(preferred.ctx));
-    return {
-      ctx,
-      reason: `profile ${preferred.label || preferred.key || 'fit'} fits scanned hardware`,
-    };
-  }
-
   const sys = fitSystem || _hwfitCache?.system || {};
   const modelGb = _modelSizeGb(model, modelWeightsGb);
   const backend = String(fields.backend || '').toLowerCase();
@@ -542,9 +398,7 @@ function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0
     ? Math.max(1, unifiedPoolGb - Math.max(2.0, unifiedPoolGb * 0.08))
     : Math.max(1, totalVramGb - Math.max(1.0, selectedCount * 0.6));
   const freeForKv = usableGb - modelGb;
-  const kv = String(fields.cache_type || '').toLowerCase();
-  const kvFactor = kv === 'q4_0' ? 0.55 : (kv === 'q8_0' ? 1 : (kv === 'f16' ? 1.9 : 1));
-  const kvGbPerToken = Math.max(0.00008, (modelGb / 7.5) * 0.0007 * kvFactor);
+  const kvGbPerToken = contextGbPerToken(model, _activeParamsB(model, modelGb), fields.cache_type);
   if (freeForKv <= 0) {
     return {
       ctx: Math.min(modelMax, 8192),
@@ -615,13 +469,9 @@ function _estimateMlxContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, 
 
   const usableGb = Math.max(1, unifiedPoolGb - Math.max(4.0, unifiedPoolGb * 0.10));
   const freeForKv = usableGb - modelGb;
-  const name = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`.toLowerCase();
-  const totalParams = _parseParamsB(name) || Math.max(1, modelGb / 0.58);
-  const activeMatch = name.match(/\ba(\d+(?:\.\d+)?)b\b/);
-  const activeParams = activeMatch ? parseFloat(activeMatch[1]) : (/moe|minimax|deepseek|mixtral|kimi-k2/.test(name) ? Math.min(totalParams, 32) : totalParams);
   // MLX uses unified memory. This is intentionally conservative because the
   // server exposes max generation tokens, not a hard prefill context length.
-  const kvGbPerToken = Math.max(0.00002, 0.0000065 * activeParams);
+  const kvGbPerToken = contextGbPerToken(model, _activeParamsB(model, modelGb));
   if (freeForKv <= 0) {
     return {
       ctx: Math.min(modelMax, 2048),
@@ -711,16 +561,6 @@ function _dependencyPkgForServeBackend(backend, modelName = '') {
   return packageByBackend[backend];
 }
 
-function _looksLikeAdapterModel(m) {
-  const repo = String(m?.repo_id || '');
-  const n = repo.toLowerCase();
-  return !!(
-    m?.is_adapter
-    || /\b(lora|adapter|peft|qlora)\b/i.test(n)
-    || /(?:^|[-_/])(lora|adapter|peft|qlora)(?:[-_/]|$)/i.test(repo)
-    || /control[-_]?lora|diffusion[-_]?lora/i.test(repo)
-  );
-}
 
 function _cachedAdapterModels(currentRepo = '') {
   const current = String(currentRepo || '');
@@ -772,6 +612,7 @@ async function _fetchServeRuntimePackage(panel, backend) {
     if (target.venv) params.set('venv', target.venv);
   }
   if (repo) params.set('model_hint', repo);
+  params.set('only', packageName);
   const res = await _fetchCookbookWithTimeout('/api/cookbook/packages' + (params.toString() ? '?' + params.toString() : ''), { credentials: 'same-origin' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
@@ -835,7 +676,7 @@ function _isActivelyServing(repoId) {
   try {
     const tasks = JSON.parse(localStorage.getItem('cookbook-tasks')) || [];
     const short = (repoId || '').split('/').pop();
-    return tasks.some(t => t.type === 'serve' && t.status === 'running'
+    return tasks.some(t => t.type === 'serve' && _isLiveTask(t)
       && (t.payload?.repo_id === repoId || t.name === repoId || t.name === short
           || (t.payload?.repo_id || '').split('/').pop() === short));
   } catch { return false; }
@@ -1411,11 +1252,11 @@ function _rerenderCachedModels() {
         // (cpu_x86 / generic / unscanned) or the cache is stale.
         const _hwBackend = String(_hwfitCache?.system?.backend || '').toLowerCase();
         const _hwScanMatch = String(_hwfitCache?._scannedHost || '') === String(_envState.remoteHost || '');
-        const _llamaModeDefault = (_hwScanMatch && ['cuda', 'rocm', 'vulkan', 'metal', 'mps', 'apple'].includes(_hwBackend)) ? 'gpu' : 'cpu';
+        const _llamaModeDefault = (_hwScanMatch && _LLAMA_GPU_BACKENDS.has(_hwBackend)) ? 'gpu' : 'cpu';
         const _savedUnified = !!sv('unified_mem', false);
         const _llamaModeRaw = sv('llama_mode', _llamaModeDefault);
         const _llamaMode = _savedUnified && _llamaModeRaw !== 'cpu' ? 'unified' : _llamaModeRaw;
-        panelHtml += `<label class="hwfit-backend-llamacpp">${_l('Inference','CPU = -ngl 0. GPU = -ngl 99. Unified = GPU offload plus GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 for unified-memory CUDA systems.')}<div class="mode-toggle mode-toggle-three${_llamaMode === 'gpu' ? ' mode-mid' : (_llamaMode === 'unified' ? ' mode-third' : '')}" data-llama-mode-toggle style="display:flex;width:100%;height:32px;position:relative;top:2px;"><button type="button" class="mode-toggle-btn${_llamaMode === 'cpu' ? ' active' : ''}" data-llama-mode="cpu" aria-pressed="${_llamaMode === 'cpu'}" style="flex:1;"><span style="position:relative;top:-7px;">CPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'gpu' ? ' active' : ''}" data-llama-mode="gpu" aria-pressed="${_llamaMode === 'gpu'}" style="flex:1;"><span style="position:relative;top:-7px;">GPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'unified' ? ' active' : ''}" data-llama-mode="unified" aria-pressed="${_llamaMode === 'unified'}" style="flex:1;"><span style="position:relative;top:-7px;">Unified</span></button></div><input type="hidden" class="hwfit-sf" data-field="llama_mode" value="${esc(_llamaMode)}" /><input type="hidden" class="hwfit-sf" data-field="unified_mem" value="${_llamaMode === 'unified' ? '1' : ''}" /></label>`;
+        panelHtml += `<label class="hwfit-backend-llamacpp">${_l('Inference','CPU = -ngl 0. GPU = llama.cpp puts as many layers on the GPU as fit. Unified = all layers (-ngl 99) plus GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 for unified-memory CUDA systems.')}<div class="mode-toggle mode-toggle-three${_llamaMode === 'gpu' ? ' mode-mid' : (_llamaMode === 'unified' ? ' mode-third' : '')}" data-llama-mode-toggle style="display:flex;width:100%;height:32px;position:relative;top:2px;"><button type="button" class="mode-toggle-btn${_llamaMode === 'cpu' ? ' active' : ''}" data-llama-mode="cpu" aria-pressed="${_llamaMode === 'cpu'}" style="flex:1;"><span style="position:relative;top:-7px;">CPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'gpu' ? ' active' : ''}" data-llama-mode="gpu" aria-pressed="${_llamaMode === 'gpu'}" style="flex:1;"><span style="position:relative;top:-7px;">GPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'unified' ? ' active' : ''}" data-llama-mode="unified" aria-pressed="${_llamaMode === 'unified'}" style="flex:1;"><span style="position:relative;top:-7px;">Unified</span></button></div><input type="hidden" class="hwfit-sf" data-field="llama_mode" value="${esc(_llamaMode)}" /><input type="hidden" class="hwfit-sf" data-field="unified_mem" value="${_llamaMode === 'unified' ? '1' : ''}" /></label>`;
       }
       panelHtml += `<label>${_l('venv / conda','Path to a Python venv, or a Conda env name/path when the selected server uses Conda.')}<input type="text" class="hwfit-sf hwfit-sf-wide" data-field="venv" value="${esc(sv('venv', _es.envPath || _srvVenv || ''))}" placeholder="~/venv or conda-env" /></label>`;
       const defaultPort = defaultBackend === 'ollama' ? '11434' : _nextAvailablePort();
@@ -1461,10 +1302,10 @@ function _rerenderCachedModels() {
       // follows Context per the "request-shape" cluster.
       panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang hwfit-backend-llamacpp">${_l('Dtype','Data type for weights. auto picks best for GPU')}<select class="hwfit-sf" data-field="dtype">${dtypeOpts}</select></label>`;
       panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang">${_l('TP','Tensor Parallelism — split model across N GPUs')}<select class="hwfit-sf" data-field="tp">${tpOpts}</select></label>`;
-      // ctx resets to the model's max on every panel open (the real ctx slider
-      // lives in the Scan/Download toolbar — see cookbook.js .hwfit-ctx-control).
+      // Room for a long chat without reserving memory for the model's full limit,
+      // which can be a million tokens. "Calculate" suggests what the GPU can hold.
       const _knownCtxDefault = _knownModelContextMax({ ...m, repo_id: repo });
-      const _ctxDefault = _knownCtxDefault ? String(_knownCtxDefault) : (m.context_length || m.context || '20000');
+      const _ctxDefault = String(_knownCtxDefault || Math.min(20000, m.context_length || m.context || 20000));
       const _ctxSavedValue = sv('ctx', _ctxDefault);
       const _ctxValue = _isMiniMaxMSeries && ['20000', '32768'].includes(String(_ctxSavedValue)) ? _ctxDefault : _ctxSavedValue;
       panelHtml += `<label class="hwfit-context-label">${_l('Context','Max tokens per request. Calculate suggests a value from model limit + selected GPU VRAM; edit manually to override.')}<span class="hwfit-context-control"><input type="text" class="hwfit-sf" data-field="ctx" value="${esc(_ctxValue)}" /><button type="button" class="hwfit-context-calc-btn cookbook-btn" title="Calculate and use suggested context from scanned hardware">Auto</button></span><span class="hwfit-auto-ctx-note"></span></label>`;
@@ -1649,7 +1490,7 @@ function _rerenderCachedModels() {
       // and is the widest item.
       panelHtml += `<div class="hwfit-serve-checks hwfit-backend-llamacpp hwfit-llama-checks-row">`;
       panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="flash_attn"${sv('flash_attn',false)?' checked':''} /> Flash Attn${_h('--flash-attn on: faster attention + needed for quantized KV cache. Auto by default.')}</label>`;
-      panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="llama_cpu_overflow"${sv('llama_cpu_overflow',false)?' checked':''} /> Allow CPU overflow${_h('OFF (default): cookbook blocks launches that would overflow GPU VRAM. ON: layers/KV cache that do not fit get pushed to CPU (slow).')}</label>`;
+      panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="llama_cpu_overflow"${sv('llama_cpu_overflow',false)?' checked':''} /> Allow CPU overflow${_h('OFF (default): Cookbook asks first when a model does not fit in GPU memory. ON: it starts at once, and the layers that do not fit run on the CPU (slow).')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="vision"${sv('vision',false)?' checked':''} /> Vision${_h('Serve with the vision encoder so the model can read images. Auto-finds an mmproj-*.gguf next to the model. Adds ~1 GB VRAM.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="llama_no_mmap"${sv('llama_no_mmap',false)?' checked':''} /> No mmap${_h('Adds --no-mmap. Useful for some high-context/local-storage setups.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="llama_no_warmup"${sv('llama_no_warmup',false)?' checked':''} /> Skip warmup${_h('Adds --no-warmup. Reduces startup memory spikes; llama.cpp defaults to warming up.')}</label>`;
@@ -1799,7 +1640,7 @@ function _rerenderCachedModels() {
         panel._visionMissingProjector = missingVisionProjector;
         const _visionWarn = panel.querySelector('.hwfit-serve-vision-warn');
         if (_visionWarn) _visionWarn.style.display = missingVisionProjector ? 'flex' : 'none';
-        const _ce2 = panel.querySelector('.hwfit-serve-cmd'); _ce2.value = _formatServeCmdPreview(cmd); _ce2.style.height = 'auto'; _ce2.style.height = _ce2.scrollHeight + 'px';
+        const _ce2 = panel.querySelector('.hwfit-serve-cmd'); _ce2.value = formatServeCommand(cmd); _ce2.style.height = 'auto'; _ce2.style.height = _ce2.scrollHeight + 'px';
         panel._cmd = cmd;
         panel._host = f.host || '';
         return cmd;
@@ -1814,14 +1655,13 @@ function _rerenderCachedModels() {
       //  - panel._modelCtxMax: the model's actual trained limit (set by the
       //    profiles fetch below) — a tighter, model-specific cap when known.
       const ABSOLUTE_CTX_MAX = 1048576;   // 1M tokens — above any real n_ctx_train
-      panel._modelCtxMax = panel._modelCtxMax || _knownModelContextMax(m) || 0;
+      panel._modelCtxMax = panel._modelCtxMax || _knownModelContextMax(m) || Number(m.context_length) || 0;
       panel._modelWeightsGb = panel._modelWeightsGb || 0;
       panel._fitSystem = panel._fitSystem || null;
       const _ctxEl0 = panel.querySelector('[data-field="ctx"]');
       const _ctxAutoNote = panel.querySelector('.hwfit-auto-ctx-note');
       const _ctxCalcBtn = panel.querySelector('.hwfit-context-calc-btn');
       if (_ctxEl0) _ctxEl0.dataset.autoCtx = '0';
-      panel._contextProfileData = panel._contextProfileData || null;
       function _collectServeFields() {
         const f = {};
         panel.querySelectorAll('.hwfit-sf').forEach(el => {
@@ -1841,7 +1681,7 @@ function _rerenderCachedModels() {
           fit = _estimateMlxContextFit(m, f, panel._modelCtxMax, panel._modelWeightsGb, panel._fitSystem);
         } else if (backend === 'llamacpp' || backend === 'ollama') {
           const ggufGb = _selectedGgufSizeGb(m, f.gguf_file);
-          fit = _estimateLlamaContextFit(m, f, panel._modelCtxMax, ggufGb || panel._modelWeightsGb, panel._fitSystem, panel._contextProfileData);
+          fit = _estimateLlamaContextFit(m, f, panel._modelCtxMax, ggufGb || panel._modelWeightsGb, panel._fitSystem);
         } else {
           if (_ctxAutoNote) _ctxAutoNote.textContent = '';
           return;
@@ -1857,6 +1697,7 @@ function _rerenderCachedModels() {
           }
           return;
         }
+        panel._ctxThatFits = fit.ctx;
         if (_ctxAutoNote) {
           _ctxAutoNote.textContent = `Auto ${fit.ctx.toLocaleString()} · ${fit.reason}`;
           const _llamaMemoryLabel = String(f.llama_mode || '').toLowerCase() === 'unified' || f.unified_mem
@@ -1889,12 +1730,12 @@ function _rerenderCachedModels() {
         }
         const res = await _fetchCookbookWithTimeout(`/api/hwfit/profiles?${params}`, {}, 30000);
         const data = await res.json();
-        const ctxMax = Number(data && data.model_ctx_max) || 0;
+        // The model's own file knows its limit better than the catalog does.
+        const ctxMax = Number(m.context_length) || Number(data && data.model_ctx_max) || 0;
         const weightsGb = Number(data && data.model_weights_gb) || 0;
         if (data && data.system && typeof data.system === 'object' && !data.system.error) {
           panel._fitSystem = data.system;
         }
-        panel._contextProfileData = data || null;
         if (weightsGb > 0) panel._modelWeightsGb = weightsGb;
         if (ctxMax > 0) {
           panel._modelCtxMax = Math.max(ctxMax, _knownModelContextMax(m) || 0);
@@ -1979,8 +1820,20 @@ function _rerenderCachedModels() {
       // the rest of the serve panel was off — but this clamp is essential.
       (async () => {
         try {
-          const { ctxMax, weightsGb } = await _loadContextProfile();
+          const { ctxMax, weightsGb, data } = await _loadContextProfile();
+          // The panel can open before the hardware scan ends and then starts in
+          // CPU mode. Move to the GPU once one is known to be there.
+          const mode = panel.querySelector('[data-field="llama_mode"]');
+          if (mode?.value === 'cpu' && sv('llama_mode', '') === '' && !panel._llamaModeChosen
+              && _LLAMA_GPU_BACKENDS.has(String(data?.system?.backend || '').toLowerCase())) {
+            panel.querySelector('[data-llama-mode="gpu"]')?.click();
+          }
           if (ctxMax > 0 || weightsGb > 0) _updateRecommendedCtx(false);
+          // Nobody chose this value yet, so do not start with one that cannot fit.
+          if (_ctxEl0 && sv('ctx', '') === '' && _ctxEl0.value === _ctxDefault && panel._ctxThatFits < Number(_ctxDefault)) {
+            _ctxEl0.value = String(panel._ctxThatFits);
+            updateCmd();
+          }
         } catch { /* clamp falls back to the static default */ }
       })();
 
@@ -2387,7 +2240,7 @@ function _rerenderCachedModels() {
         // Compute the current launch command first so we can detect a no-op save.
         if (!_cmdManuallyEdited) updateCmd();
         const cmdBox = panel.querySelector('.hwfit-serve-cmd');
-        const cmd = _normalizeServeCmdForLaunch((_cmdManuallyEdited && cmdBox) ? cmdBox.value : panel._cmd);
+        const cmd = serveCommandToRun((_cmdManuallyEdited && cmdBox) ? cmdBox.value : panel._cmd);
         // Already saved? If an existing preset for this model has the identical
         // launch command, don't make a duplicate — tell the user via a popup.
         const _norm = s => String(s || '').replace(/\s+/g, ' ').trim();
@@ -2621,7 +2474,7 @@ function _rerenderCachedModels() {
             const cmdBox = panel.querySelector('.hwfit-serve-cmd');
             const cmd = (_cmdManuallyEdited && cmdBox)
               ? cmdBox.value
-              : _formatServeCmdPreview(panel._cmd || cmdBox?.value || '');
+              : formatServeCommand(panel._cmd || cmdBox?.value || '');
             _copyText(cmd).then(() => uiModule.showToast('Launch command copied'));
           }));
           menu.appendChild(mk('Schedule', '', () => {
@@ -3080,13 +2933,14 @@ function _rerenderCachedModels() {
       // flips the .active classes + marker class (so the sliding
       // pill matches Agent/Chat), updates the hidden data-field input,
       // and fires a change event so the existing field-change handler
-      // rebuilds the serve cmd (sets -ngl 99 vs -ngl 0 and unified env).
+      // rebuilds the serve cmd (sets -ngl 0 for CPU and the unified env).
       panel.querySelectorAll('[data-llama-mode-toggle]').forEach(group => {
         group.querySelectorAll('.mode-toggle-btn').forEach(btn => {
           btn.addEventListener('click', (e) => {
             e.preventDefault(); e.stopPropagation();
             const want = btn.dataset.llamaMode;
             if (!want) return;
+            if (e.isTrusted) panel._llamaModeChosen = true;
             group.querySelectorAll('.mode-toggle-btn').forEach(b => {
               const isActive = b.dataset.llamaMode === want;
               b.classList.toggle('active', isActive);
@@ -3157,7 +3011,7 @@ function _rerenderCachedModels() {
       const _savedManualCmd = String(svm('_manual_cmd', '') || '').trim();
       if (_cmdTextarea && _savedManualCmd) {
         panel._cmd = _savedManualCmd;
-        _cmdTextarea.value = _formatServeCmdPreview(_savedManualCmd);
+        _cmdTextarea.value = formatServeCommand(_savedManualCmd);
         _cmdTextarea.style.height = 'auto';
         _cmdTextarea.style.height = _cmdTextarea.scrollHeight + 'px';
         _cmdManuallyEdited = true;
@@ -3264,7 +3118,7 @@ function _rerenderCachedModels() {
         // all whitespace to single spaces before launch — same effect as the
         // user manually re-flowing the textarea, no behavior change.
         const _rawLaunchCmd = (_cmdManuallyEdited && _cmdTextarea) ? _cmdTextarea.value : panel._cmd;
-        let launchCmd = _normalizeServeCmdForLaunch(_rawLaunchCmd);
+        let launchCmd = serveCommandToRun(_rawLaunchCmd);
         const serveState = {};
         let launchAnyway = false;
         panel.querySelectorAll('.hwfit-sf').forEach(el => {
@@ -3295,7 +3149,7 @@ function _rerenderCachedModels() {
           const _active = (_runningMod._loadTasks ? _runningMod._loadTasks() : []).filter(t =>
             t && t.type === 'serve'
             && ((t.remoteHost || '') === _hostStr || (t.remoteServerKey || '') === _serverKeyStr)
-            && (t.status === 'running' || t.status === 'ready' || t._serveReady)
+            && _isLiveTask(t)
           );
           // Only block when the new model's port genuinely collides with
           // a running serve. Different ports coexist fine (issue #4507).
@@ -3362,8 +3216,8 @@ function _rerenderCachedModels() {
         }
         // llama.cpp VRAM-fit preflight. Catches the silent-CPU-fallback
         // trap: when the model + KV cache exceed the selected GPUs' free
-        // VRAM, llama-cpp-python doesn't error — it pushes layers/KV to
-        // CPU and inference crawls at sub-1 tok/s. Off by default; can
+        // VRAM, llama.cpp keeps the rest on the CPU and inference can
+        // crawl at sub-1 tok/s. Off by default; can
         // be bypassed per-launch via the dialog's "Allow CPU overflow"
         // action, OR persistently by ticking the same-named checkbox.
         if (serveState.backend === 'llamacpp'
@@ -3371,14 +3225,9 @@ function _rerenderCachedModels() {
             && !serveState.llama_cpu_overflow) {
           try {
             const _ctx = Math.max(1, parseInt(serveState.ctx, 10) || 8192);
-            // Model size on disk — close enough for GPU footprint of a GGUF.
-            const _modelBytes = Number(m?.size_bytes || 0) || Math.round((Number(m?.size_gb || 0)) * 1024 * 1024 * 1024);
-            const _modelGb = _modelBytes / (1024 ** 3);
-            // KV cache heuristic. ~0.7MB / token / 7.5GB-of-model at fp16
-            // KV, scaled linearly by model size. Imperfect but covers
-            // the common 7B–70B range within ~20% — good enough to catch
-            // overflow before it silently happens.
-            const _kvGbPerToken = _modelGb > 0 ? (_modelGb / 7.5) * 0.0007 : 0.0007;
+            // Size on disk of the chosen file: close enough for its GPU footprint.
+            const _modelGb = _selectedGgufSizeGb(m, serveState.gguf_file) || _modelSizeGb(m);
+            const _kvGbPerToken = contextGbPerToken(m, _activeParamsB(m, _modelGb), serveState.cache_type);
             const _kvGb = _ctx * _kvGbPerToken;
             const _needGb = _modelGb + _kvGb;
             const _selStr = (serveState.gpus || '').trim();
@@ -3446,7 +3295,7 @@ function _rerenderCachedModels() {
                 ov.innerHTML = '<div class="modal-content" style="max-width:480px;">'
                   + '<div class="modal-header"><h4>Will not fit on selected GPU' + (_selIdx.length > 1 ? 's' : '') + '</h4></div>'
                   + '<div class="modal-body" style="font-size:12px;line-height:1.5;">'
-                  +   '<p>Model + KV cache would overflow VRAM on the selected GPU' + (_selIdx.length > 1 ? 's' : '') + '. llama-cpp-python will silently spill to CPU → very slow inference.</p>'
+                  +   '<p>Model + KV cache would overflow VRAM on the selected GPU' + (_selIdx.length > 1 ? 's' : '') + '. The layers that do not fit will run on the CPU, which is much slower.</p>'
                   +   '<ul style="opacity:0.75;padding-left:18px;">'
                   +     '<li>Model: ~' + _modelGb.toFixed(1) + ' GB</li>'
                   +     '<li>KV cache (ctx ' + _ctx.toLocaleString() + '): ~' + _kvGb.toFixed(1) + ' GB</li>'
@@ -3542,7 +3391,7 @@ function _rerenderCachedModels() {
             const _portHost = (launchTarget.host || '').trim();
             const _checkInner = `ss -tlnp 2>/dev/null | awk '$4 ~ /:${_port}$/ {print; exit}' || netstat -tlnp 2>/dev/null | awk '$4 ~ /:${_port}$/ {print; exit}'`;
             const _cmd = _portHost
-              ? `ssh -o ConnectTimeout=4 -o StrictHostKeyChecking=no ${_sshPrefix(launchTarget.port)}${_portHost} ${JSON.stringify(_checkInner)}`
+              ? sshScript(_portHost, _checkInner, { port: launchTarget.port, options: '-o ConnectTimeout=4 -o StrictHostKeyChecking=no' })
               : _checkInner;
             const _res = await _fetchCookbookWithTimeout('/api/shell/exec', {
               method: 'POST', credentials: 'same-origin',
@@ -3667,7 +3516,7 @@ function _rerenderCachedModels() {
         // copying collapses the whole serve panel mid-flight.
         e.preventDefault();
         e.stopPropagation();
-        const cmd = _cmdManuallyEdited ? panel.querySelector('.hwfit-serve-cmd').value : _formatServeCmdPreview(panel._cmd);
+        const cmd = _cmdManuallyEdited ? panel.querySelector('.hwfit-serve-cmd').value : formatServeCommand(panel._cmd);
         _copyText(cmd).then(() => {
           const btn = panel.querySelector('.hwfit-serve-copy');
           const origHtml = btn.innerHTML;
@@ -3755,23 +3604,23 @@ async function _deleteCachedModel(repo, itemEl, skipConfirm = false, model = nul
   let cmd;
   if (_isWindows()) {
     const _psSingleQuote = (value) => `'${String(value || '').replace(/'/g, "''")}'`;
-    const winTarget = target.startsWith('~')
-      ? target.replace(/^~/, '$env:USERPROFILE').replace(/\//g, '\\')
-      : target.replace(/\//g, '\\');
+    const winTarget = target.replace(/\//g, '\\');
+    // PowerShell does not expand a variable inside single quotes.
+    const _psPath = path => (path.startsWith('~\\')
+      ? `(Join-Path $env:USERPROFILE ${_psSingleQuote(path.slice(2))})`
+      : _psSingleQuote(path));
     if (deleteChoice.mode === 'files') {
       const targets = deleteChoice.files
         .map(f => _safeGgufRelPath(f.rel_path))
         .filter(Boolean)
         .map(rel => `${winTarget}\\${rel.replace(/\//g, '\\')}`);
       if (!targets.length) return;
-      cmd = targets.map(p => `Remove-Item -Force ${_psSingleQuote(p)} -ErrorAction SilentlyContinue`).join('; ');
+      cmd = targets.map(p => `Remove-Item -Force ${_psPath(p)} -ErrorAction SilentlyContinue`).join('; ');
     } else {
-      cmd = `Remove-Item -Recurse -Force ${_psSingleQuote(winTarget)} -ErrorAction SilentlyContinue`;
+      cmd = `Remove-Item -Recurse -Force ${_psPath(winTarget)} -ErrorAction SilentlyContinue`;
     }
-    if (host) {
-      const pf = _sshPrefix(_getPort(host));
-      cmd = `ssh ${pf}${host} "powershell -Command \\"${cmd}\\""`;
-    }
+    cmd = `powershell -Command "${cmd}"`;
+    if (host) cmd = sshCommand(host, cmd, { port: _getPort(host) });
   } else {
     // $HOME expands inside double quotes; ~ would not, so normalize the
     // fallback. Quoting also handles spaces in custom model-dir paths.
@@ -4257,7 +4106,6 @@ export function initServe(shared) {
   _envState = shared._envState;
   _sshCmd = shared._sshCmd;
   _getPort = shared._getPort;
-  _sshPrefix = shared._sshPrefix;
   _serverByVal = shared._serverByVal;
   _serverKey = shared._serverKey;
   _getPlatform = shared._getPlatform;

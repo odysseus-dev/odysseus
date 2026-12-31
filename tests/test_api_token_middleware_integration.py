@@ -101,6 +101,8 @@ def test_production_auth_middleware_enforces_api_token_capabilities(tmp_path):
         ):
             app_module.LOCALHOST_BYPASS = localhost_bypass
             app_module._token_cache.clear()
+            app_module._verified_tokens.clear()
+            app_module.app.state._token_cache_sources = app_module._token_sources()
             app_module._token_cache[RAW_TOKEN[:8]] = [
                 ("token-1", "unused-hash", "alice", scopes, "generation-1"),
             ]

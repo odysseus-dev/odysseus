@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Tuple
@@ -15,15 +16,32 @@ from typing import Any, Awaitable, Callable, Dict, Tuple
 from core.auth import RESERVED_USERNAMES
 from src.owner_identity import REQUEST_SENTINEL_OWNERS, auth_disabled
 from src.task_action_policy import (
-    is_admin_only_task_action,
+    admin_only_task_reason,
     owner_has_admin_task_privileges,
 )
+from src.tool_history import CONTEXT_SOURCES_KEY, context_sources
 
 logger = logging.getLogger(__name__)
 
 
 class TaskEndpointAuthorityError(RuntimeError):
     """A scheduled task's endpoint or its credentials cannot be authorized."""
+
+
+TASK_NEEDS_PERMISSION = ("This task was saved by an earlier version and needs your permission. "
+                         "Open Tasks and choose Allow.")
+# What a run says when it paused its task for that reason, also in earlier versions.
+PERMISSION_PAUSE_ERRORS = frozenset({
+    TASK_NEEDS_PERMISSION, "Scheduled task needs authorization for the current account."})
+
+
+def paused_for_permission(db, task) -> bool:
+    """Whether a task is paused only because its last run had no permission."""
+    from core.database import TaskRun
+    if task.status != "paused":
+        return False
+    last = db.query(TaskRun).filter(TaskRun.task_id == task.id).order_by(TaskRun.started_at.desc()).first()
+    return last is not None and last.status == "skipped" and last.error in PERMISSION_PAUSE_ERRORS
 
 
 def _require_task_owner(owner):
@@ -312,6 +330,34 @@ RETIRED_HOUSEKEEPING_ACTIONS = frozenset({
 })
 
 
+# Planned for a certain time by the user and done in moments, so they do not wait
+# until nobody uses the app, and using it does not stop them.
+ON_TIME_ACTIONS = frozenset({"cookbook_serve"})
+
+
+def _runs_on_time(task) -> bool:
+    return (task.task_type or "") == "action" and (task.action or "") in ON_TIME_ACTIONS
+
+
+# Why a run ended early. Its owner reads this in Activity.
+STOPPED_BY_OWNER = "Stopped by user"
+INTERRUPTED_BY_OWNER = "Interrupted because you started using Odysseus"
+INTERRUPTED = "Interrupted before it finished, for example because a chat needed the model"
+
+
+def _end_run_early(run, reason: str) -> None:
+    """Record why a run ended early, before anything that it had reported."""
+    if run.status == "aborted":
+        return
+    reported = (run.result or "").strip()
+    if run.status == "queued" or reported == "Starting…":
+        reported = ""
+    run.status = "aborted"
+    run.error = reason
+    run.result = f"{reason}\n\n{reported}" if reported else reason
+    run.finished_at = _utcnow()
+
+
 def _digest_windows(now):
     """(label, start, end) buckets for the calendar check-in digest.
 
@@ -428,6 +474,10 @@ class TaskScheduler:
         self._executing_lock = threading.RLock()
         self._pending_notifications = []  # completed task notifications
         self._task_defer_counts = {}
+        # The background runs that have started, and whose they are. The activity
+        # of that person stops them; a run that still waits just waits longer.
+        self._interruptible = {}
+        self._end_reasons = weakref.WeakKeyDictionary()  # why a run was cancelled, when somebody did it on purpose
         # Strict serial execution — exactly one task runs at a time. Anything
         # else (manual trigger, scheduled dispatch, task chain) waits behind
         # the semaphore as "queued" and starts when the current run finishes.
@@ -475,7 +525,13 @@ class TaskScheduler:
         except Exception:
             logger.debug("Task progress update failed", exc_info=True)
 
-    def _mark_run_aborted(self, task_id: str, run_id: str | None = None, message: str = "Stopped by user") -> bool:
+    def _end_reason(self) -> str:
+        """Why the current run was cancelled."""
+        if getattr(self, '_stopping', False):
+            return "Stopped for application shutdown"
+        return self._end_reasons.get(asyncio.current_task(), INTERRUPTED)
+
+    def _mark_run_aborted(self, task_id: str, run_id: str | None = None, message: str = STOPPED_BY_OWNER) -> bool:
         """Mark an active run as aborted. Used by stop/cancel paths."""
         try:
             from core.database import SessionLocal, TaskRun
@@ -492,10 +548,7 @@ class TaskScheduler:
                 run = q.first()
                 if not run or run.status not in ("queued", "running"):
                     return False
-                run.status = "aborted"
-                run.error = message
-                run.result = run.result or message
-                run.finished_at = _utcnow()
+                _end_run_early(run, message)
                 db.commit()
                 return True
             finally:
@@ -504,22 +557,23 @@ class TaskScheduler:
             logger.debug("Task abort marker failed for %s", task_id, exc_info=True)
             return False
 
-    def _finish_cancelled_run(self, task_id: str, run_id: str, message: str, foreground: bool):
-        """Persist running-task cancellation using a worker-owned DB session."""
+    def _finish_cancelled_run(self, task_id: str, run_id: str, message: str):
+        """Record the end of a run that had started, in a worker-owned DB session.
+
+        The run is not repeated: part of its work may already be done. Its
+        owner is told and can run the task again. A recurring task continues
+        at its next regular time.
+        """
         from core.database import SessionLocal, ScheduledTask, TaskRun
+        tell = None
         with SessionLocal() as db:
             run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
             if run:
-                run.status = 'aborted'
-                run.error = message
-                run.result = run.result or message
-                run.finished_at = _utcnow()
+                _end_run_early(run, message)
             task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
             if task:
                 task.last_run = _utcnow()
-                if foreground:
-                    task.next_run = _utcnow() + timedelta(minutes=15)
-                elif (task.trigger_type or 'schedule') == 'schedule':
+                if (task.trigger_type or 'schedule') == 'schedule':
                     task.next_run = compute_next_run(
                         task.schedule, task.scheduled_time, task.scheduled_day,
                         task.scheduled_date, after=_utcnow(),
@@ -528,7 +582,13 @@ class TaskScheduler:
                     )
                 else:
                     task.next_run = None
+                # Housekeeping looks at everything again on its next run.
+                repeats = task.action in self._SILENT_ACTIONS and task.schedule != "once"
+                if message != STOPPED_BY_OWNER and not repeats and getattr(task, "notifications_enabled", True):
+                    tell = task.name, task.owner
             db.commit()
+        if tell:
+            self.add_notification(tell[0], "aborted", task_id, owner=tell[1], body=message)
 
     def add_notification(self, task_name: str, status: str, task_id: str = None, owner: str = None, body: str = None):
         """Store a notification about a completed task run. Tagged with the
@@ -621,13 +681,15 @@ class TaskScheduler:
                     TaskRun.status.in_(("running", "queued"))
                 ).all()
                 if stale:
-                    now = _utcnow()
+                    # A run that had started is not repeated. One that only
+                    # waited did nothing yet, so its task stays due.
+                    started = [(r.task_id, r.id) for r in stale if r.status == "running"]
                     for r in stale:
-                        old_status = r.status or "running"
-                        r.status = "aborted"
-                        r.error = "Server restarted while task was " + old_status
-                        r.finished_at = now
+                        if r.status == "queued":
+                            _end_run_early(r, "Server restarted while task was queued")
                     db.commit()
+                    for task_id, run_id in started:
+                        self._finish_cancelled_run(task_id, run_id, "Server restarted while task was running")
                     logger.info(f"Cleared {len(stale)} stale task_runs from previous run")
             finally:
                 db.close()
@@ -813,26 +875,6 @@ class TaskScheduler:
                     logger.warning(f"ping_notes background scanner errored for owner={ow!r}: {e}")
             await asyncio.sleep(60)  # 1 min
 
-    async def _event_pings_loop(self):
-        """Built-in calendar-event scanner — same recipe as note pings. Runs
-        every 10 min, fires reminders via dispatch_reminder. Not a user task.
-        Iterates per-owner so each user only gets their own calendar pings
-        (passing owner="" globally would email User B's events to User A's
-        configured SMTP "from" address — see review C3).
-        """
-        await asyncio.sleep(90)
-        from src.builtin_actions import action_ping_events, TaskNoop
-        while self._running:
-            owners = self._known_task_owners()
-            for ow in (owners or [""]):
-                try:
-                    await action_ping_events(owner=ow)
-                except TaskNoop:
-                    pass
-                except Exception as e:
-                    logger.warning(f"ping_events background scanner errored for owner={ow!r}: {e}")
-            await asyncio.sleep(600)  # 10 min
-
     def _known_task_owners(self) -> list:
         """Distinct non-empty owners that background scanners should visit.
 
@@ -918,7 +960,7 @@ class TaskScheduler:
                 for task in due:
                     if task.id in self._executing:
                         continue
-                    if foreground_active:
+                    if foreground_active and not _runs_on_time(task):
                         task.next_run = now + timedelta(minutes=15)
                         continue
                     self._executing.add(task.id)
@@ -980,7 +1022,7 @@ class TaskScheduler:
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
             # _execute_task_locked never runs and cannot update the Activity row.
-            await asyncio.to_thread(self._mark_run_aborted, task_id, run_id)
+            await asyncio.to_thread(self._mark_run_aborted, task_id, run_id, self._end_reason())
             await asyncio.to_thread(
                 self._defer_immediately_due_task, task_id, delay=timedelta(minutes=15),
             )
@@ -1051,17 +1093,14 @@ class TaskScheduler:
                 if blocked is not None:
                     blocked.status = "skipped"
                     blocked.finished_at = _utcnow()
-                    blocked.error = "Scheduled task needs authorization for the current account."
+                    blocked.error = TASK_NEEDS_PERMISSION
                 task.status = "paused"
                 task.next_run = None
                 db.commit()
                 return
 
-            if (
-                is_admin_only_task_action(task.task_type, task.action)
-                and not owner_has_admin_task_privileges(task.owner)
-            ):
-                msg = f"Action '{task.action}' requires admin privileges"
+            msg = admin_only_task_reason(task.task_type, task.action, task.output_target)
+            if msg and not owner_has_admin_task_privileges(task.owner):
                 blocked = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if blocked:
                     blocked.status = "error"
@@ -1079,6 +1118,8 @@ class TaskScheduler:
                 db.commit()
                 return
 
+            if _runs_on_time(task):
+                gate_foreground = False
             if gate_foreground:
                 waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if waiting and waiting.status == "queued":
@@ -1120,27 +1161,8 @@ class TaskScheduler:
             # previous llm/research run's model. The executors set it once the
             # model is resolved.
             self._last_run_model = None
-            foreground_cancel = {"hit": False}
-            foreground_monitor = None
             if gate_foreground:
-                current_task = asyncio.current_task()
-
-                async def _cancel_if_foreground_active():
-                    # Give the just-finished quiet gate a tiny grace window,
-                    # then keep enforcing "background means background" while
-                    # a long email/LLM action is already running.
-                    await asyncio.sleep(0.1)
-                    from src.interactive_gate import has_foreground_activity
-                    while True:
-                        await asyncio.sleep(0.25)
-                        if has_foreground_activity():
-                            foreground_cancel["hit"] = True
-                            logger.info("Task '%s' interrupted because Odysseus became active", task.name)
-                            if current_task and not current_task.cancelling():
-                                current_task.cancel()
-                            return
-
-                foreground_monitor = asyncio.create_task(_cancel_if_foreground_active())
+                self._interruptible[asyncio.current_task()] = task.owner
             try:
                 admission.enter_context(admitted_account_operation(task.owner))
                 if not authority.owner_is_current():
@@ -1163,14 +1185,19 @@ class TaskScheduler:
                     actual_model = outcome.actual_model if outcome is not None else None
                     run.status = outcome.scheduler_status if outcome is not None else "success"
                     run.result = str(result)
-                    if outcome is not None and outcome.completion is not None:
-                        # Retain the gate's reason and unverified distinction in
-                        # the existing log column without changing run statuses.
-                        run.steps = json.dumps([{
-                            "type": "completion_decision", "data": outcome.completion,
-                        }])
+                    # Retain the gate's reason and unverified distinction in
+                    # the existing log column without changing run statuses.
+                    steps = [] if outcome is None else [
+                        *([{"type": "completion_decision", "data": outcome.completion}]
+                          if outcome.completion is not None else []),
+                        *([{"type": "images_as_links"}] if outcome.images_as_links else [])]
+                    if steps:
+                        run.steps = json.dumps(steps)
                     if outcome is not None and run.status != "success":
                         run.error = outcome.scheduler_error
+                if task_type in {"action", "research"}:
+                    # These do not say what they read. It can hold pages, mails or logs.
+                    run.steps = json.dumps([{"type": "images_as_links"}])
                 if not authority.owner_is_current():
                     db.rollback()
                     return
@@ -1205,20 +1232,12 @@ class TaskScheduler:
                 db.commit()
                 return
             except asyncio.CancelledError:
-                msg = (
-                    "Paused because Odysseus became active"
-                    if foreground_cancel.get("hit")
-                    else ("Stopped for application shutdown" if getattr(self, '_stopping', False)
-                          else "Stopped by user")
-                )
+                msg = self._end_reason()
                 logger.info("Task '%s' %s", task.name, msg)
                 # Release the loop-owned transaction before the worker writes.
                 # Do not move a live ORM session/objects across threads.
                 db.close()
-                await asyncio.to_thread(
-                    self._finish_cancelled_run, task_id, run_id, msg,
-                    bool(foreground_cancel.get('hit')),
-                )
+                await asyncio.to_thread(self._finish_cancelled_run, task_id, run_id, msg)
                 return
             except (TaskNoop, AccountBusy) as noop:
                 if not authority.owner_is_current():
@@ -1246,13 +1265,6 @@ class TaskScheduler:
                     task.next_run = None
                 db.commit()
                 return
-            finally:
-                if foreground_monitor and not foreground_monitor.done():
-                    foreground_monitor.cancel()
-                    try:
-                        await foreground_monitor
-                    except asyncio.CancelledError:
-                        pass
 
             if not authority.owner_is_current():
                 db.rollback()
@@ -1412,13 +1424,13 @@ class TaskScheduler:
         finally:
             admission.close()
             db.close()
+            self._interruptible.pop(asyncio.current_task(), None)
             handle = self._task_handles.get(task_id)
             if handle is asyncio.current_task():
                 self._task_handles.pop(task_id, None)
             if release_executing:
                 async with self._executing_guard():
                     self._executing.discard(task_id)
-
 
 
     # Built-in housekeeping actions whose output is pure infra (no user-facing
@@ -1499,6 +1511,10 @@ class TaskScheduler:
         authority = authority.restrict(disabled_tools=get_setting("disabled_tools", []) or ())
         operation = task_operation(task.task_type, task.action, task.prompt)
         if operation is None or not authority.owner_is_current() or not authority.permits(operation):
+            from src.agent_runtime.authority import task_needs_permission
+            if task_needs_permission(getattr(task, "request_authority_json", None), task.prompt,
+                                     task.task_type, task.action, owner=task.owner):
+                return TASK_NEEDS_PERMISSION, False
             return "Scheduled action has no matching server request authority.", False
 
         action_fn = BUILTIN_ACTIONS.get(task.action)
@@ -1661,11 +1677,15 @@ class TaskScheduler:
         except Exception as e:
             raw["notes_tasks"] = f"Error: {e}"
 
+        # Administrators set up the integrations and the MCP servers, which hold
+        # their mail, messages and feeds. Nobody else's check-in reads them.
+        reads_servers = owner_has_admin_task_privileges(task.owner)
+
         # Auto-discover API integrations (Miniflux RSS, etc.).
         try:
             import httpx
             from src.integrations import load_integrations
-            for integ in load_integrations():
+            for integ in load_integrations() if reads_servers else ():
                 if not integ.get("enabled"):
                     continue
                 preset = integ.get("preset", "")
@@ -1725,7 +1745,7 @@ class TaskScheduler:
             logger.warning(f"Integrations discovery failed: {e}")
 
         # Auto-discover MCP sources
-        mcp = get_mcp_manager()
+        mcp = get_mcp_manager() if reads_servers else None
         if mcp:
             discovered = set()
             for server_id, tools in mcp._tools.items():
@@ -2065,11 +2085,26 @@ class TaskScheduler:
                 except Exception:
                     pass
 
+        # RunText also carries the outcome of the run. It cannot be copied, and the
+        # next Agent turn of the chat copies its messages.
+        text = str(result or "")
         meta = {}
         if model_name:
             meta["model"] = model_name
         if crew and crew.is_default_assistant:
             meta.update({"source": "cron", "task_id": task.id, "task_name": task.name})
+        # The chat stores only the text, so the message names what the run had read.
+        # Research and built-in actions have no outcome and do not say it.
+        outcome = getattr(result, "outcome", None)
+        if outcome is not None:
+            sources = outcome.sources
+        elif getattr(task, "task_type", None) == "research":
+            sources = ["research report"]
+        else:
+            sources = ["prior tool results"]
+        if outcome is None or outcome.images_as_links:
+            meta["images_as_links"] = True
+        answer_meta = {**meta, **({CONTEXT_SOURCES_KEY: sources} if sources else {})}
 
         # Use SessionManager for persistence so in-memory cache stays in sync
         if self._session_manager and session_id:
@@ -2086,30 +2121,29 @@ class TaskScheduler:
                     session_id,
                     MemChatMessage(
                         "assistant",
-                        result or "",
-                        metadata=dict(meta),
+                        text,
+                        metadata=answer_meta,
                     ),
                 )
             except Exception:
                 logger.exception("Failed to deliver task %s through SessionManager", task.id)
         else:
             # Fallback: raw DB write (no session manager available)
-            msg_meta = json.dumps(meta)
             user_msg = ChatMessage(
                 id=str(uuid.uuid4()),
                 session_id=session_id,
                 role="user",
                 content=task.prompt or f"[Task] {task.name}",
                 timestamp=_utcnow(),
-                meta_data=msg_meta,
+                meta_data=json.dumps(meta),
             )
             assistant_msg = ChatMessage(
                 id=str(uuid.uuid4()),
                 session_id=session_id,
                 role="assistant",
-                content=result or "",
+                content=text,
                 timestamp=_utcnow(),
-                meta_data=msg_meta,
+                meta_data=json.dumps(answer_meta),
             )
             db.add(user_msg)
             db.add(assistant_msg)
@@ -2220,6 +2254,7 @@ class TaskScheduler:
             raise TaskEndpointAuthorityError("Scheduled task endpoint is unavailable or unauthorized") from exc
         from src.agent_runtime.outcome import OutcomeReader, RunText
         reader = OutcomeReader()
+        reader.outcome.context_sources.extend(context_sources(messages))
         approval_pause = None
 
         # Honor per-task max_steps (defense against runaway agent loops).
@@ -2326,6 +2361,10 @@ class TaskScheduler:
         if not authority.owner_is_current() or not authority.permits(
             task_operation(task.task_type, getattr(task, "action", None), task.prompt)
         ):
+            from src.agent_runtime.authority import task_needs_permission
+            if task_needs_permission(getattr(task, "request_authority_json", None), task.prompt,
+                                     task.task_type, task.action, owner=task.owner):
+                raise PermissionError(TASK_NEEDS_PERMISSION)
             raise PermissionError("Scheduled research has no matching server request authority.")
         from core.database import Session as DbSession, ChatMessage
         from src.deep_research import DeepResearcher
@@ -2390,12 +2429,13 @@ class TaskScheduler:
             _resolve_research_settings(get_setting)
         )
 
+        from src.research_handler import run_time_limit, search_time_limit
         researcher = DeepResearcher(
             llm_endpoint=endpoint_url,
             llm_model=model,
             llm_headers=headers,
             max_rounds=8,
-            max_time=600,  # 10 min for scheduled research
+            max_time=max(600, search_time_limit(endpoint_url, run_time_limit())),
             max_report_tokens=max_tokens,
             extraction_timeout=extraction_timeout,
             extraction_concurrency=extraction_concurrency,
@@ -2603,6 +2643,7 @@ class TaskScheduler:
             # A second cancel interrupts the first cancellation's async DB
             # cleanup, potentially leaving an overdue task immediately due.
             if not handle.cancelling():
+                self._end_reasons[handle] = STOPPED_BY_OWNER
                 handle.cancel()
             stopped = True
         async with self._executing_guard():
@@ -2613,28 +2654,20 @@ class TaskScheduler:
         stopped = await asyncio.to_thread(self._mark_run_aborted, task_id) or stopped
         return stopped
 
-    async def stop_background_tasks_for_foreground(self, *, reason: str = "Odysseus became active") -> int:
-        """Cancel all in-process scheduler tasks because the user is active.
+    async def stop_background_tasks_for_foreground(self, *, owner: str | None = None,
+                                                   reason: str = "Odysseus became active") -> int:
+        """Stop the background runs of a person who starts to use Odysseus.
 
-        This is intentionally blunt for scheduled/background work: when the
-        user opens or uses Odysseus, foreground interaction wins immediately.
-        Manual force-runs can be restarted by the user; automatic jobs will be
-        deferred by their cancellation path instead of stealing the app.
+        ``owner`` is the account of that person, and the runs of other accounts
+        go on. None means that there are no accounts: every run belongs to the
+        one user. Each run records its own end, so this does not wait for the
+        database.
         """
-        async with self._executing_guard():
-            task_ids = list(self._executing)
         stopped = 0
-        for task_id in task_ids:
-            handle = self._task_handles.get(task_id)
-            if handle and not handle.done():
-                if not handle.cancelling():
-                    handle.cancel()
-                stopped += 1
-        # Cancel every handle before waiting on persistence. A contended SQLite
-        # writer must not stall the foreground request's event loop, or delay
-        # cancellation of the remaining background work.
-        for task_id in task_ids:
-            if await asyncio.to_thread(self._mark_run_aborted, task_id):
+        for run, run_owner in list(self._interruptible.items()):
+            if (owner is None or run_owner == owner) and not run.done() and not run.cancelling():
+                self._end_reasons[run] = INTERRUPTED_BY_OWNER
+                run.cancel()
                 stopped += 1
         if stopped:
             logger.info("Stopped %d background scheduler task(s): %s", stopped, reason)
@@ -2643,6 +2676,7 @@ class TaskScheduler:
     async def ensure_defaults(self, owner: str):
         """Create default housekeeping tasks for this owner (idempotent per action)."""
         from core.database import SessionLocal, ScheduledTask
+        from src.agent_runtime.authority import seal_task_authority
         try:
             from routes.prefs_routes import _load_for_user
             _prefs = _load_for_user(owner) or {}
@@ -2828,8 +2862,22 @@ class TaskScheduler:
                 task.notifications_enabled = False
                 if (task.output_target or "session") == "session":
                     task.output_target = defs.get("output_target", "none")
+                if not task.request_authority_json and not task.prompt:
+                    # Saved before permissions were stored. The app made this
+                    # task itself and it holds no text, so it gets what a new
+                    # one gets. Every other task waits for its owner.
+                    task.request_authority_json = seal_task_authority(
+                        task.prompt, "action", task.action, owner=owner)
+                    if paused_for_permission(db, task):
+                        task.status = "active"
+                        if (task.trigger_type or "schedule") == "schedule":
+                            task.next_run = compute_next_run(
+                                task.schedule, task.scheduled_time,
+                                task.scheduled_day, task.scheduled_date,
+                                after=_utcnow(), cron_expression=task.cron_expression,
+                                tz_name=_resolve_task_timezone(db, task),
+                            )
             seeded = []
-            from src.agent_runtime.authority import seal_task_authority
             for action, defs in HOUSEKEEPING_DEFAULTS.items():
                 if action in existing_actions:
                     continue

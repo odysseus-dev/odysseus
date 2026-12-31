@@ -4,22 +4,10 @@
 // ============================================
 
 import {
-  _envState,
-  _loadTasks,
-  _removeTask,
-  _launchServeTask,
-  _buildEnvPrefix,
-  _sshCmd,
-  _setPanelField,
-  _setPanelCheckbox,
-  _copyText,
-  _persistEnvState,
-  _tmuxCmd,
-  _serveAutoRetry,
-  _serveAutoRetryReplace,
-  _serveAutoRetryRemove,
+  _envState, _loadTasks, _launchServeTask, _sshCmd, _setPanelField, _setPanelCheckbox, _copyText,
+  _persistEnvState, _serveAutoRetry, _serveAutoRetryReplace, _serveAutoRetryRemove,
   _serveAutoFix,
-  // Plain specifier (no ?v=) — must match every other cookbook.js importer so the
+  // Plain specifier (no ?v=): it must match every other cookbook.js importer so the
   // browser loads it once. See cookbook-hwfit.js.
 } from './cookbook.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
@@ -344,6 +332,16 @@ export const ERROR_PATTERNS = [
     fixes: [
       { label: 'Disable decode graph', action: (panel) => _serveAutoRetryReplace(panel, '--cuda-graph-backend-decode', 'disabled') },
       { label: 'Retry mem 0.80', action: (panel) => _serveAutoRetryReplace(panel, '--mem-fraction-static', '0.80') },
+      { label: 'Edit serve', action: (panel) => _openServeEditFromDiagnosis(panel) },
+    ],
+  },
+  {
+    pattern: /(?:failed|unable) to allocate (?:compute|(?:CUDA|Vulkan|ROCm|SYCL|MTL|Metal)\w*) |ggml_vulkan: Device memory allocation/i,
+    message: 'The model and its context do not fit in GPU memory.',
+    suggestion: 'Suggested action: let llama.cpp keep the layers that do not fit on the CPU, or use a shorter context. Other programs may be using the GPU too.',
+    fixes: [
+      { label: 'Retry with the layers that fit', action: (panel) => _serveAutoRetryRemove(panel, '-ngl') },
+      { label: 'Retry with context 4096', action: (panel) => _serveAutoRetryReplace(panel, '-c', '4096') },
       { label: 'Edit serve', action: (panel) => _openServeEditFromDiagnosis(panel) },
     ],
   },
@@ -843,7 +841,7 @@ export const ERROR_PATTERNS = [
       const TAIL = text.slice(-6000);
       // A serve script can run a fallback build and then start serving fine —
       // don't flag a stale build error once the server is up.
-      if (/Application startup complete|"(?:GET|POST)\s+\/v1\/[^"]+ HTTP\/[\d.]+"\s*2\d\d|Uvicorn running on|server is listening on https?:\/\//i.test(TAIL)) return false;
+      if (/Application startup complete|"(?:GET|POST)\s+\/v1\/[^"]+ HTTP\/[\d.]+"\s*2\d\d|Uvicorn running on|listening on https?:\/\//i.test(TAIL)) return false;
       return /Failed to build\b|subprocess-exited-with-error|Could not build wheels|metadata-generation-failed/i.test(TAIL);
     },
     message: 'A dependency failed to build during install — usually an older package whose build breaks on this Python version, not a server problem. The install did not finish.',
@@ -858,7 +856,7 @@ export const ERROR_PATTERNS = [
     match: (text) => {
       const TAIL = text.slice(-4096);
       if (!/Traceback \(most recent call last\)/i.test(TAIL)) return false;
-      if (/Application startup complete|"GET \/v1\/[^"]+ HTTP\/[\d.]+" 2\d\d|Uvicorn running on/i.test(TAIL)) return false;
+      if (/Application startup complete|"GET \/v1\/[^"]+ HTTP\/[\d.]+" 2\d\d|Uvicorn running on|listening on https?:\/\//i.test(TAIL)) return false;
       return /vllm/i.test(TAIL);
     },
     message: 'A vLLM process hit a Python traceback and may be wedged.',
@@ -872,7 +870,7 @@ export const ERROR_PATTERNS = [
     match: (text) => {
       const TAIL = text.slice(-4096);
       if (!/Traceback \(most recent call last\)/i.test(TAIL)) return false;
-      if (/Application startup complete|"GET \/v1\/[^"]+ HTTP\/[\d.]+" 2\d\d|Uvicorn running on/i.test(TAIL)) return false;
+      if (/Application startup complete|"GET \/v1\/[^"]+ HTTP\/[\d.]+" 2\d\d|Uvicorn running on|listening on https?:\/\//i.test(TAIL)) return false;
       return true;
     },
     message: 'Python traceback detected — check the captured output below for the underlying error.',

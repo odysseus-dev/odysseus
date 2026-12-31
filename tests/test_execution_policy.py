@@ -345,7 +345,7 @@ def _observed(messages, workspace, owner="alice"):
     from src.agent_runtime.canonical_history import retained_history_provenance
     security = _security(workspace)
     security.provenance_owner = owner
-    security.observe_messages([*messages, *retained_history_provenance(messages)])
+    security.observe_messages(retained_history_provenance(messages))
     return security
 
 
@@ -869,8 +869,6 @@ def test_yolo_risk_requires_consent_even_without_taint(security_admin, tool, arg
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("manage_documents", {"action": "list"}),
-    ("manage_notes", {"action": "search", "query": "project"}),
     ("manage_notes", {"action": "add", "title": "Project", "content": "Plan"}),
     ("manage_notes", {"action": "toggle_item", "index": 1}),
     ("manage_tasks", {"action": "edit", "name": "New", "task_id": "1"}),

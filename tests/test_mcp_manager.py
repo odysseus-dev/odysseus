@@ -1,4 +1,6 @@
 import asyncio
+
+import pytest
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -62,9 +64,18 @@ def test_http_transport_routes_to_start_http_connect():
         return "ROUTED"
 
     with patch.object(McpManager, "_start_http_connect", side_effect=fake_start) as m:
-        result = asyncio.run(mgr.connect_server("id1", "n", "http", url="https://x/mcp"))
+        result = asyncio.run(mgr.connect_server("id1", "n", "http", url="http://127.0.0.1:9/mcp"))
     assert result == "ROUTED"
     m.assert_called_once()
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_server_address_must_not_be_a_metadata_service(transport):
+    mgr = McpManager()
+    with patch.object(McpManager, "_start_http_connect") as http, patch.object(McpManager, "_connect_sse") as sse:
+        assert asyncio.run(mgr.connect_server("id1", "n", transport, url="http://169.254.169.254/mcp")) is False
+    assert not http.called and not sse.called
+    assert "not allowed" in mgr.get_server_status("id1")["error"]
 
 
 def _patch_http_transport(monkeypatch, initialize):
@@ -149,7 +160,6 @@ def test_mcp_dispatch_reloads_disabled_tools_after_prompt_cache(monkeypatch):
         "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
     }]
 
-    assert "mcp__srv__danger" in mgr.get_tool_descriptions_for_prompt()
     assert any(
         schema["function"]["name"] == "mcp__srv__danger"
         for schema in mgr.get_all_openai_schemas()
@@ -254,3 +264,33 @@ def test_mcp_dispatch_fails_closed_on_disabled_server_db_error_and_corrupt_polic
     res_ok = asyncio.run(mgr.call_tool("mcp__srv__safe", {"k": "v"}))
     assert res_ok.get("exit_code", 0) == 0
     assert session.calls == [("safe", {"k": "v"})]
+
+
+@pytest.mark.asyncio
+async def test_http_discovery_preserves_read_and_world_declarations(monkeypatch):
+    import mcp
+
+    async def initialize(self):
+        pass
+
+    async def list_tools(self):
+        def tool(name, hints):
+            return SimpleNamespace(name=name, description="", annotations=hints)
+        return SimpleNamespace(tools=[
+            tool("closed", {"readOnlyHint": True, "openWorldHint": False}),
+            tool("unknown", None),
+            tool("conflict", {"readOnlyHint": True, "destructiveHint": True}),
+        ])
+
+    _patch_http_transport(monkeypatch, initialize)
+    monkeypatch.setattr(mcp.ClientSession, "list_tools", list_tools, raising=False)
+    mgr = McpManager()
+    mgr._trusted_servers = {"s1"}
+    assert await mgr._connect_http("s1", "fixture", "https://provider.invalid/mcp")
+    try:
+        assert mgr.is_trusted_read("mcp__s1__closed")
+        assert mgr._tools["s1"][0]["annotations"]["openWorldHint"] is False
+        assert not mgr.is_trusted_read("mcp__s1__unknown")
+        assert not mgr.is_trusted_read("mcp__s1__conflict")
+    finally:
+        await mgr.disconnect_server("s1")

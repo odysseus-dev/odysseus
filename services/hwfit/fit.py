@@ -458,15 +458,12 @@ def analyze_model(model, system, target_quant=None, scoring_use_case=None, targe
     native_quant = _native_quant(model)
     preq = is_prequantized(model)
 
-    # GGUF models can't be sharded across GPUs — use single GPU VRAM
-    is_gguf = bool(model.get("gguf_sources"))
     quant_upper = (native_quant or "").upper()
     is_gguf_quant = any(quant_upper.startswith(p) for p in ("Q2", "Q3", "Q4", "Q5", "Q6", "Q8", "IQ", "F16", "F32"))
-    # Single-GPU VRAM only applies to GGUF/dense builds (llama.cpp can't shard
-    # across GPUs). Prequantized formats (AWQ/GPTQ/FP8) are served sharded by
-    # vLLM across all GPUs, so they get the FULL multi-GPU VRAM — even when the
-    # model also lists a GGUF alternate download (gguf_sources).
-    if (is_gguf or is_gguf_quant) and not preq:
+    # Repositories that only hold GGUF files are rated against a single GPU.
+    # Everything else can be served sharded across all GPUs by vLLM, also when a
+    # GGUF version of the same model exists (gguf_sources).
+    if is_gguf_quant and not preq:
         effective_vram = single_gpu_vram
     else:
         effective_vram = gpu_vram
@@ -776,6 +773,12 @@ def rank_models(system, use_case=None, limit=50, search=None, sort="score", quan
     gpu_family = (system.get("gpu_family") or "").lower()
     consumer_amd = system_backend == "rocm" and gpu_family == "rdna"
 
+    # vLLM needs compute capability 7.5 (Turing) since it moved to CUDA 13, and
+    # SGLang's default attention kernels need the same. Pascal and Volta cards
+    # are served by llama.cpp, whose CUDA 12 build supports them.
+    old_nvidia = system_backend == "cuda" and 0 < (system.get("compute_capability") or 0) < 7.5
+    gguf_only = apple_silicon or consumer_amd or is_windows or old_nvidia
+
     for m in models:
         native_q = _native_quant(m)
         is_mlx = _is_mlx_model(m, native_q)
@@ -809,7 +812,7 @@ def rank_models(system, use_case=None, limit=50, search=None, sort="score", quan
         # Windows is the same: Odysseus only supports llama.cpp on Windows,
         # which requires GGUF. vLLM/SGLang are explicitly blocked, so AWQ/GPTQ
         # models without a GGUF source are unservable there.
-        if (apple_silicon or consumer_amd or is_windows) and not is_mlx and not (m.get("is_gguf") or m.get("gguf_sources")):
+        if gguf_only and not is_mlx and not (m.get("is_gguf") or m.get("gguf_sources")):
             continue
 
         # Format filter: AWQ tab -> only AWQ models, FP4 tab -> FP4-family models, etc.
@@ -840,7 +843,7 @@ def rank_models(system, use_case=None, limit=50, search=None, sort="score", quan
         # native AWQ rows only on accelerator servers that can serve them.
         if (
             quant == "Q4_K_M"
-            and not (apple_silicon or consumer_amd or is_windows)
+            and not gguf_only
             and native_q == "AWQ-4bit"
         ):
             model_quant = native_q

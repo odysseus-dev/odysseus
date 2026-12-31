@@ -98,7 +98,7 @@ export function wireToolbar({
       // single click always paints — never a dialog at tool select.
       if (!_pixelPaintTools.has(toolId)) void _offerRasterizeForTool(toolId);
       state.hoveredHandle = null;
-      const controls = document.getElementById('ge-controls') || document.querySelector('.ge-controls');
+      const controls = document.querySelector('.ge-controls');
       if (controls) {
         if (reactivated && window.innerWidth <= 820) controls.classList.toggle('dismissed');
         else controls.classList.remove('dismissed');
@@ -304,8 +304,6 @@ export function wireToolbar({
           }
         }
       }
-      const eraserSection = document.getElementById('ge-eraser-section');
-      if (eraserSection) eraserSection.style.display = state.tool === 'eraser' ? '' : 'none';
       const sharpenSection = document.getElementById('ge-sharpen-section');
       if (sharpenSection) sharpenSection.style.display = state.tool === 'sharpen' ? '' : 'none';
       const rembgSection = document.getElementById('ge-rembg-section');
@@ -318,8 +316,6 @@ export function wireToolbar({
       if (importSection) importSection.style.display = state.tool === 'import' ? '' : 'none';
       const harmonizeSection = document.getElementById('ge-harmonize-section');
       if (harmonizeSection) harmonizeSection.style.display = state.tool === 'harmonize' ? '' : 'none';
-      const upscaleSection = document.getElementById('ge-upscale-section');
-      if (upscaleSection) upscaleSection.style.display = state.tool === 'upscale' ? '' : 'none';
       const styleSection = document.getElementById('ge-style-section');
       if (styleSection) styleSection.style.display = state.tool === 'style' ? '' : 'none';
       // Toggle cursor — hide native cursor for tools that draw via our

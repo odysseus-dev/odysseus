@@ -84,6 +84,7 @@ load_dotenv(encoding="utf-8-sig")
 
 import asyncio
 import logging
+import hashlib
 import secrets
 from datetime import datetime, timezone
 from typing import Dict
@@ -92,7 +93,6 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
@@ -118,6 +118,7 @@ from core.exceptions import (
 import bcrypt as _bcrypt
 
 from src.app_helpers import abs_join, serve_html_with_nonce
+from src.static_assets import CachedStaticFiles
 from src.api_token_capabilities import authorize_api_token_request, check_selected_token_route
 from src.generated_images import GENERATED_IMAGE_HEADERS, resolve_generated_image_path
 from src.owner_identity import auth_disabled
@@ -270,19 +271,40 @@ class _RequestTimeoutMiddleware(_BaseHTTPMiddleware):
             )
 
 
+async def _stop_own_background_tasks(request, *, reason):
+    """Whoever uses Odysseus comes first: stop the background tasks that run for this person.
+
+    Only the person at the browser does that, and only to their own tasks. An
+    API token has no access to tasks, and a call of the agent itself is not its
+    user. Without accounts every task belongs to the one user. With accounts, a
+    request that names nobody (LOCALHOST_BYPASS) stops nothing.
+    """
+    from src.agent_runtime.authority import is_internal_tool_request
+    from src.auth_helpers import is_delegated_credential
+
+    owner = getattr(request.state, "current_user", None) or None
+    if is_delegated_credential(request) or is_internal_tool_request(request) or (AUTH_ENABLED and not owner):
+        return
+    try:
+        await task_scheduler.stop_background_tasks_for_foreground(owner=owner, reason=reason)
+    except Exception:
+        logging.getLogger("app.foreground_gate").debug("foreground task stop failed", exc_info=True)
+
+
 class _InteractiveActivityMiddleware(_BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
+        from src.agent_runtime.authority import is_internal_tool_request
         from src.interactive_gate import should_track_interactive_request, track_interactive_request
 
         path = request.url.path or ""
-        if not should_track_interactive_request(path, request.method):
+        # A visitor who is not signed in and a call of the agent itself neither
+        # stop nor delay the work of an account.
+        if getattr(request.state, "skipped_login", False) or not should_track_interactive_request(path, request.method):
             return await call_next(request)
-        async def _stop_background():
-            try:
-                await task_scheduler.stop_background_tasks_for_foreground(reason=f"foreground request {request.method} {path}")
-            except Exception:
-                logging.getLogger("app.foreground_gate").debug("foreground task stop failed", exc_info=True)
-        asyncio.create_task(_stop_background())
+        if is_internal_tool_request(request):
+            return await call_next(request)
+        asyncio.create_task(_stop_own_background_tasks(
+            request, reason=f"foreground request {request.method} {path}"))
         async with track_interactive_request(path, request.method):
             return await call_next(request)
 
@@ -395,19 +417,26 @@ if AUTH_ENABLED:
     _token_cache: dict = {}
     _token_cache_lock = _asyncio.Lock()
     _token_cache_dirty = True
+    # SHA-256 of a presented token → its cache entry, once bcrypt has accepted it.
+    # Tokens are 256-bit random strings, so a fast digest is safe to look up. The
+    # map is replaced with the token cache, so any invalidation forgets it.
+    _verified_tokens: dict = {}
+    # bcrypt releases the GIL; bound it so bad tokens cannot occupy every core.
+    _token_check_slots = _asyncio.Semaphore(2)
 
     def _token_cache_invalidate():
-        nonlocal_dict = app.state.__dict__
-        nonlocal_dict["_token_cache_dirty"] = True
-    app.state.invalidate_token_cache = _token_cache_invalidate
+        # Assign through State: writing to its __dict__ would shadow the attribute
+        # and leave the cache dirty for good.
+        app.state._token_cache_dirty = True
     app.state._token_cache = _token_cache
     app.state._token_cache_dirty = True
-    from core.auth import register_token_cache_invalidator
+    from core.auth import invalidate_token_cache, register_token_cache_invalidator, token_change_marker
     register_token_cache_invalidator(_token_cache_invalidate)
+    app.state.invalidate_token_cache = invalidate_token_cache
 
     def _refresh_token_cache():
         """Rebuild the prefix→[(id,hash)] map from the DB."""
-        global _token_cache
+        global _token_cache, _verified_tokens
         from collections import defaultdict
         new_map = defaultdict(list)
         db = SessionLocal()
@@ -432,8 +461,57 @@ if AUTH_ENABLED:
         finally:
             db.close()
         _token_cache = dict(new_map)
+        _verified_tokens = {}
         app.state._token_cache = _token_cache
         app.state._token_cache_dirty = False
+
+    def _token_sources():
+        """Changes when another process changed the tokens or the accounts."""
+        try:
+            marker = token_change_marker().stat().st_mtime_ns
+        except OSError:
+            marker = 0
+        return marker, getattr(getattr(app.state, "auth_manager", None), "_last_loaded_mtime", None)
+
+    async def _refresh_token_cache_if_stale():
+        sources = _token_sources()
+        if getattr(app.state, "_token_cache_sources", None) != sources:
+            app.state._token_cache_dirty = True
+        if app.state._token_cache_dirty:
+            async with _token_cache_lock:
+                if app.state._token_cache_dirty:
+                    await _asyncio.to_thread(_refresh_token_cache)
+                    # As read before loading, so a change meanwhile is noticed next time.
+                    app.state._token_cache_sources = sources
+
+    async def _match_api_token(raw_token: str):
+        """Return the active (id, hash, owner, scopes, generation) for a token, or None.
+
+        bcrypt takes about 200 ms, so it runs off the event loop and only until a
+        token is first accepted. Tokens can be revoked meanwhile, so a match
+        counts only if the cache it came from is still current afterwards.
+        """
+        digest = hashlib.sha256(raw_token.encode()).digest()
+        for _ in range(3):
+            await _refresh_token_cache_if_stale()
+            cache, verified = _token_cache, _verified_tokens
+            if digest in verified:
+                return verified[digest]
+            match = None
+            for entry in cache.get(raw_token[:8], ()):
+                async with _token_check_slots:
+                    accepted = await _asyncio.to_thread(
+                        _bcrypt.checkpw, raw_token.encode(), entry[1].encode(),
+                    )
+                if accepted:
+                    match = entry
+                    break
+            await _refresh_token_cache_if_stale()
+            if cache is _token_cache:
+                if match:
+                    verified[digest] = match
+                return match
+        return None
 
     # Headers that prove a request was forwarded by a proxy/tunnel (cloudflared,
     # nginx, Caddy, Tailscale Funnel, …). cloudflared connects to the app FROM
@@ -473,6 +551,7 @@ if AUTH_ENABLED:
             if is_cors_preflight(request.method, request.headers):
                 return await call_next(request)
             if _is_auth_exempt(path):
+                request.state.skipped_login = True
                 return await call_next(request)
             # In-process internal-tool token bypass. Used by the agent
             # tool layer when it HTTP-loopbacks to admin-gated routes
@@ -532,38 +611,11 @@ if AUTH_ENABLED:
                 # Sanity check: tokens are "ody_" + 43 chars of base64
                 if len(raw_token) < 12 or len(raw_token) > 100:
                     return JSONResponse(status_code=401, content={"error": "Invalid API token"})
-                prefix = raw_token[:8]
                 try:
-                    dirty_marker = Path(DATA_DIR) / "tokens.dirty"
-                    if dirty_marker.exists():
-                        try:
-                            if dirty_marker.stat().st_mtime > getattr(app.state, "_token_cache_mtime", 0.0):
-                                app.state._token_cache_dirty = True
-                        except Exception:
-                            pass
-                    auth_mgr = getattr(app.state, "auth_manager", None)
-                    if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
-                        if getattr(app.state, "_token_cache_auth_mtime", 0.0) != auth_mgr._last_loaded_mtime:
-                            app.state._token_cache_dirty = True
-
-                    if app.state._token_cache_dirty:
-                        async with _token_cache_lock:
-                            if app.state._token_cache_dirty:
-                                await _asyncio.to_thread(_refresh_token_cache)
-                                app.state._token_cache_mtime = time.time()
-                                if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
-                                    app.state._token_cache_auth_mtime = auth_mgr._last_loaded_mtime
-                    candidates = list(_token_cache.get(prefix, ()))
-                    matched_id = None
-                    matched_owner = None
-                    matched_scopes = []
-                    for tid, thash, owner, scopes, generation in candidates:
-                        if _bcrypt.checkpw(raw_token.encode(), thash.encode()):
-                            matched_id = tid
-                            matched_owner = owner
-                            matched_scopes = scopes or []
-                            break
-                    if matched_id:
+                    match = await _match_api_token(raw_token)
+                    if match:
+                        matched_id, _hash, matched_owner, scopes, generation = match
+                        matched_scopes = scopes or []
                         auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
                         if auth_mgr.get_user_created_stamp(matched_owner) != generation:
                             app.state._token_cache_dirty = True
@@ -635,23 +687,8 @@ else:
 os.makedirs(STATIC_DIR, exist_ok=True)
 
 
-class _RevalidatingStatic(StaticFiles):
-    """Serve static assets normally, but force the browser to REVALIDATE
-    source files (.js/.mjs/.css/.html) on every load instead of serving a stale
-    copy from disk cache. The app ships raw ES modules with no build step or
-    versioned URLs, so browsers were caching modules across deploys — a code
-    change wouldn't appear without a manual hard-refresh. `no-cache` keeps the
-    cached bytes but requires a conditional request; unchanged files still
-    return a cheap 304 (ETag/Last-Modified are preserved)."""
-
-    async def get_response(self, path, scope):
-        resp = await super().get_response(path, scope)
-        if path.endswith((".js", ".mjs", ".css", ".html")):
-            resp.headers["Cache-Control"] = "no-cache"
-        return resp
-
-
-app.mount("/static", _RevalidatingStatic(directory=STATIC_DIR), name="static")
+_static_files = CachedStaticFiles(directory=STATIC_DIR)
+app.mount("/static", _static_files, name="static")
 
 # ========= GENERATED IMAGES =========
 @app.get("/api/generated-image/{filename}")
@@ -833,26 +870,15 @@ app.include_router(auth_router)
 
 
 @app.post("/api/activity/heartbeat")
-async def activity_heartbeat():
+async def activity_heartbeat(request: Request):
+    from functools import partial
     from src.interactive_gate import (
         mark_browser_activity,
         maybe_stop_background_tasks_for_heartbeat,
     )
 
     await mark_browser_activity()
-
-    async def _stop_background():
-        try:
-            await maybe_stop_background_tasks_for_heartbeat(
-                task_scheduler.stop_background_tasks_for_foreground
-            )
-        except Exception:
-            logging.getLogger("app.foreground_gate").debug(
-                "heartbeat task stop failed",
-                exc_info=True,
-            )
-
-    asyncio.create_task(_stop_background())
+    asyncio.create_task(maybe_stop_background_tasks_for_heartbeat(partial(_stop_own_background_tasks, request)))
     return {"ok": True}
 
 
@@ -884,7 +910,7 @@ app.include_router(execution_policy_router)
 
 # Admin Danger Zone wipes (Settings → System → Danger Zone)
 from routes.admin_wipe.admin_wipe_routes import setup_admin_wipe_routes
-app.include_router(setup_admin_wipe_routes(session_manager))
+app.include_router(setup_admin_wipe_routes(session_manager, memory_vector))
 
 # Memory
 from routes.memory.memory_routes import setup_memory_routes
@@ -951,13 +977,6 @@ app.include_router(setup_chatgpt_subscription_routes())
 # TTS
 from routes.tts_routes import setup_tts_routes
 app.include_router(setup_tts_routes(tts_service))
-
-# STT
-from services.stt import get_stt_service
-stt_service = get_stt_service()
-from routes.stt_routes import setup_stt_routes
-app.include_router(setup_stt_routes(stt_service))
-logger.info("STT service initialized (provider managed via settings)")
 
 # Documents (artifacts/canvas)
 from routes.document.document_routes import setup_document_routes
@@ -1098,7 +1117,7 @@ app.include_router(setup_companion_routes())
 async def serve_index(request: Request):
     static_path = abs_join(BASE_DIR, "static/index.html")
     if os.path.exists(static_path):
-        return serve_html_with_nonce(request, static_path)
+        return serve_html_with_nonce(request, static_path, _static_files.version)
     # No static bundle — fall back to a root-level index.html if one is shipped.
     # If neither exists, serve_html_with_nonce logs it and returns a generic 500:
     # a missing index.html is a broken deployment (server fault), not a client

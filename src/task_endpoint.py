@@ -6,6 +6,7 @@ from src.endpoint_resolver import (
     same_endpoint_base as _same_endpoint_base,
 )
 from src.llm_core import llm_call_async_with_fallback
+from src.model_policy import allowed_models_for_owner, is_model_allowed
 from src.interactive_gate import wait_for_interactive_quiet
 
 
@@ -35,6 +36,8 @@ def resolve_task_candidates(
     2. Utility endpoint/model
     3. Default endpoint/model
     4. Utility fallback chain
+
+    A stored model that the owner may not use does not count.
     """
     candidates = []
 
@@ -46,7 +49,7 @@ def resolve_task_candidates(
             return
         candidates.append((url, model, headers or {}))
 
-    if override_url and override_model:
+    if override_url and override_model and is_model_allowed(override_model, allowed_models_for_owner(owner)):
         try:
             from src.database import SessionLocal
             from src.endpoint_resolver import (

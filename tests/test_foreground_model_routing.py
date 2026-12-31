@@ -132,7 +132,7 @@ class _RouteRequest:
 )
 def test_stream_failure_status_uses_exact_http_statuses(status, expected):
     chunk = f'event: error\ndata: {json.dumps({"status": status})}\n\n'
-    assert chat_routes._stream_failure_status(chunk) == expected
+    assert chat_routes.parse_provider_failure(chunk).status == expected
 
 
 def _chat_stream_endpoint(
@@ -320,6 +320,50 @@ async def test_chat_stream_route_keeps_selected_model_strict_with_legacy_data(mo
         assert captured == {"chat": [selected]}
     else:
         assert captured == {"agent": {"primary": selected, "fallbacks": [], "thinking_mode": "off"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "agent"])
+async def test_chat_stream_relays_how_much_of_the_prompt_was_read(monkeypatch, mode):
+    reading = 'data: {"type": "prompt_progress", "processed": 1, "total": 4}\n\n'
+    chunks = [reading, 'data: {"delta": "done"}\n\n', "data: [DONE]\n\n"]
+    endpoint = _chat_stream_endpoint(monkeypatch, mode, {}, chat_chunks=chunks, agent_chunks=chunks)
+
+    response = await endpoint(_RouteRequest(mode))
+    received = [chunk async for chunk in response.body_iterator]
+
+    assert reading in received
+    assert received.index(reading) < next(i for i, chunk in enumerate(received) if '"done"' in chunk)
+
+
+@pytest.mark.asyncio
+async def test_a_teacher_takeover_saves_both_answers_under_their_own_model(monkeypatch):
+    def chunk(data):
+        return f"data: {json.dumps(data)}\n\n"
+
+    def metrics(model, **extra):
+        return chunk({"type": "metrics", "data": {"model": model, "requested_model": model}, **extra})
+
+    takeover = {"type": "teacher_takeover", "teacher_model": "big@Cloud", "model": "big",
+                "student_failure": "it said that it could not do this"}
+    captured = {}
+    endpoint = _chat_stream_endpoint(monkeypatch, "agent", captured, capture_completion=True, agent_chunks=[
+        chunk({"delta": "I can't do this."}), metrics("selected-model"), chunk(takeover),
+        chunk({"type": "model_actual", "model": "big", "teacher": True}),
+        chunk({"delta": "You have one note: Trip.", "teacher": True}), metrics("big", teacher=True),
+        "data: [DONE]\n\n"])
+
+    response = await endpoint(_RouteRequest("agent"))
+    stream = "".join([part async for part in response.body_iterator])
+
+    assert chunk(takeover) in stream
+    assert '"requested_model": "big"' in stream  # not "selected-model -> big"
+    saved = [(args[3], args[4]) for args, _ in captured["saved"]]
+    assert [text for text, _ in saved] == ["I can't do this.", "You have one note: Trip."]
+    assert [metadata["model"] for _, metadata in saved] == ["selected-model", "big"]
+    assert "takeover" not in saved[0][1]
+    assert saved[1][1]["takeover"] == {key: takeover[key] for key in ("model", "student_failure")}
+    assert len(captured["post_processed"]) == 1
 
 
 @pytest.mark.asyncio
@@ -880,6 +924,33 @@ async def test_note_chat_saves_the_answer_the_loop_recovers_after_the_error(monk
         "[Agent stopped: Model request failed (HTTP 504)]"
     )
     assert "post_processed" not in captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("note_chat", [False, True])
+@pytest.mark.parametrize("answer, saved", [
+    ("The task is incomplete: Model request failed.", ""),
+    ("The task is incomplete: Model request failed.\n\nHalf an answer", "Half an answer\n\n"),
+    ("The task is incomplete: Model request failed. Affected paths: a.md.",
+     "The task is incomplete: Model request failed. Affected paths: a.md.\n\n"),
+])
+async def test_a_failed_request_is_explained_once(monkeypatch, note_chat, answer, saved):
+    captured = {}
+    final = 'data: ' + json.dumps({"type": "final_response", "content": answer}) + '\n\n'
+    terminal = 'data: {"type": "agent_terminal", "data": {"failed": true, "failure": {"status": 502}}}\n\n'
+    error_chunk = 'event: error\ndata: {"status": 502, "error": "boom"}\n\n'
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, "agent", captured, capture_completion=True,
+        agent_chunks=[final, error_chunk] if note_chat else [final, terminal, error_chunk],
+    )
+    if note_chat:
+        _note_scoped(monkeypatch)
+
+    response = await endpoint(_RouteRequest("agent"))
+    [chunk async for chunk in response.body_iterator]
+
+    [(saved_args, _)] = captured["saved"]
+    assert saved_args[3] == saved + "[Agent stopped: Model request failed (HTTP 502)]"
 
 
 @pytest.mark.asyncio

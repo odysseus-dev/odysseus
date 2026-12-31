@@ -59,13 +59,13 @@ def privileges(monkeypatch):
     return admins
 
 
-def _seed(task_id, owner, task_type="llm", action=None, status="active"):
+def _seed(task_id, owner, task_type="llm", action=None, status="active", output_target="session"):
     db = _TS()
     try:
         db.add(ScheduledTask(
             id=task_id, owner=owner, name=task_id, prompt="original",
             task_type=task_type, action=action, trigger_type="webhook",
-            status=status, output_target="session",
+            status=status, output_target=output_target,
         ))
         db.commit()
     finally:
@@ -226,10 +226,30 @@ async def test_run_admin_only_task_allowed_for_admin(privileges, monkeypatch):
 def test_policy_helper_uses_shared_constants(privileges):
     # The tool must consult the shared policy module, not a private copy of
     # the action names, so a new admin-only action is covered everywhere.
-    assert system_mod._admin_task_action_denied("alice", "action", "run_local") is not None
-    assert system_mod._admin_task_action_denied("root", "action", "run_local") is None
-    assert system_mod._admin_task_action_denied("alice", "action", "tidy_sessions") is None
-    assert system_mod._admin_task_action_denied("alice", "llm", "run_local") is None
+    assert system_mod._admin_task_action_denied("alice", "action", "run_local", None) is not None
+    assert system_mod._admin_task_action_denied("root", "action", "run_local", None) is None
+    assert system_mod._admin_task_action_denied("alice", "action", "tidy_sessions", "email") is None
+    assert system_mod._admin_task_action_denied("alice", "llm", "run_local", None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_member_cannot_send_a_result_through_an_mcp_server(privileges):
+    target = "mcp__team_chat__send_message"
+    create = {"action": "create", "task_type": "llm", "prompt": "summarize",
+              "schedule": "daily", "scheduled_time": "09:00", "output_target": target}
+    _seed("alice-own", "alice")
+    _seed("alice-sends", "alice", status="paused", output_target=target)
+    before = _count("alice")
+
+    for args in (create, {"action": "edit", "task_id": "alice-own", "output_target": target},
+                 {"action": "resume", "task_id": "alice-sends"}, {"action": "run", "task_id": "alice-sends"}):
+        out = await do_manage_tasks(json.dumps(args), owner="alice")
+        assert out["exit_code"] == 1 and "MCP server requires admin privileges" in out["error"], (args, out)
+
+    assert _count("alice") == before
+    assert _get("alice-own").output_target == "session" and _get("alice-sends").status == "paused"
+    out = await do_manage_tasks(json.dumps(create), owner="root")
+    assert _get(out["task_id"]).output_target == target
 
 
 @pytest.mark.asyncio

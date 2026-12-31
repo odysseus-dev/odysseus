@@ -28,6 +28,8 @@ _CONTEXT_LIMIT_PATTERNS = (
     r"maximum context(?: length| window| size)?\s*\(([\d,]+)\)",
     r"context(?: length| window| size)(?: is(?: only)?| of|:|=)\s*([\d,]+)",
     r"max(?:imum)?[_ ]model[_ ]len(?: is| of|:|=)?\s*([\d,]+)",
+    # llama.cpp: request (909 tokens) exceeds the available context size (512 tokens)
+    r"context (?:length|window|size)\s*\(([\d,]+)(?: tokens)?\)",
 )
 
 _INPUT_TOKEN_PATTERNS = (
@@ -35,6 +37,7 @@ _INPUT_TOKEN_PATTERNS = (
     r"(?:request has|resulted in|contains?)\s*([\d,]+)\s*(?:input|prompt)?\s*tokens",
     r"([\d,]+)\s*(?:input|prompt)\s*tokens",
     r"([\d,]+)\s*in (?:the )?messages",
+    r"request\s*\(([\d,]+) tokens\)",
 )
 
 # Local multimodal servers tokenize an image into visual patch tokens after the
@@ -152,6 +155,17 @@ def fit_output_token_budget(
     return max(1, min(requested, available))
 
 
+def estimate_shortfall(observed_tokens: Optional[int], messages: List[Dict], tools=None) -> float:
+    """How much of the provider's token count our estimate sees, at most 1.0.
+
+    Digits, code and some languages take far more tokens than estimated, so a
+    history trimmed by the estimate alone would overflow again.
+    """
+    if not observed_tokens or observed_tokens <= 0:
+        return 1.0
+    return min(1.0, max(1, estimate_request_tokens(messages, tools)) / observed_tokens)
+
+
 def parse_context_error(text: str) -> Optional[ContextErrorDetails]:
     """Extract provider-reported context and input counts from an error."""
 
@@ -190,8 +204,15 @@ def plan_context_recovery(
     failed_max_tokens: int,
     messages: List[Dict],
     tools: Optional[List[Dict]] = None,
+    *,
+    requested_max_tokens: Optional[int] = None,
 ) -> Optional[ContextRecoveryPlan]:
-    """Plan a retry that reduces output or trims provider-proven input overflow."""
+    """Plan a retry that reduces output or trims provider-proven input overflow.
+
+    ``failed_max_tokens`` is what the rejected request asked for;
+    ``requested_max_tokens`` what the caller wanted before it was fitted to the
+    estimated room.
+    """
 
     details = parse_context_error(error_text)
     try:
@@ -201,39 +222,25 @@ def plan_context_recovery(
     if details is None:
         return None
 
-    # Local OpenAI-compatible servers commonly interpret ``0`` as "use the
-    # provider default".  An input-only overflow can therefore arrive without
-    # a positive client-side output allowance.  It is still recoverable when
-    # the server supplied both the observed prompt size and its context cap:
-    # reserve a bounded tool-call-sized continuation and let the caller trim
-    # the message history before retrying.
-    if failed <= 0:
-        if (
-            details.context_limit is None
-            or details.input_tokens is None
-            or details.input_tokens < details.context_limit
-        ):
-            return None
+    if (
+        details.context_limit
+        and details.input_tokens
+        and details.input_tokens >= details.context_limit
+    ):
+        # The prompt alone is too long, so the caller trims the history. That
+        # makes room for an answer: ask for a bounded one, never for the single
+        # token that was left while the prompt still filled the window. ``0``
+        # means "provider default" and gets the same bounded allowance.
+        allowance = min(1024, max(1, details.context_limit // 4))
+        wanted = failed if requested_max_tokens is None else int(requested_max_tokens or 0)
         return ContextRecoveryPlan(
-            max_tokens=1024,
+            max_tokens=min(allowance, wanted) if wanted > 0 else allowance,
             context_limit=details.context_limit,
             observed_input_tokens=details.input_tokens,
         )
-
-    if failed == 1:
-        # At the minimum generation allowance, only a provider-proven prompt
-        # overflow can recover. The stream wrapper bounds this deeper trim.
-        if (
-            details.context_limit is None
-            or details.input_tokens is None
-            or details.input_tokens < details.context_limit
-        ):
-            return None
-        return ContextRecoveryPlan(
-            max_tokens=1,
-            context_limit=details.context_limit,
-            observed_input_tokens=details.input_tokens,
-        )
+    if failed <= 1:
+        # No output to give up, and no proof that the prompt is the problem.
+        return None
 
     reduced = min(failed - 1, max(1, failed // 2))
     if details.input_tokens_is_lower_bound:

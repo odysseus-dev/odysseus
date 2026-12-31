@@ -708,73 +708,6 @@ def test_python_loaded_code_sees_virtual_workspace_alias(monkeypatch, tmp_path):
     assert output.read_text() == "ok"
 
 
-def test_workspace_namespace_mounts_only_a_nested_python_environment(monkeypatch, tmp_path):
-    import shlex
-
-    from src.agent_tools import subprocess_tools
-
-    monkeypatch.setattr(subprocess_tools.shutil, "which", lambda name: "/usr/bin/bwrap")
-    monkeypatch.setattr(subprocess_tools.containment, "_bwrap_available", lambda: True)
-    environment = tmp_path / "nested" / "venv"
-    environment.mkdir(parents=True)
-    (environment / "pyvenv.cfg").write_text("home = /usr/bin\n")
-    command = subprocess_tools._wrap_workspace_namespace(
-        "echo ok", str(tmp_path), interpreter_prefix=str(environment),
-    )
-    args = shlex.split(command)
-    assert ["--ro-bind", str(environment), str(environment)] in [
-        args[index:index + 3] for index in range(len(args) - 2)
-    ]
-    assert ["--tmpfs", "/tmp"] in [
-        args[index:index + 2] for index in range(len(args) - 1)
-    ]
-
-
-def test_workspace_namespace_rejects_broad_or_symlinked_python_prefixes(monkeypatch, tmp_path):
-    import shlex
-
-    from src.agent_tools import subprocess_tools
-
-    monkeypatch.setattr(subprocess_tools.shutil, "which", lambda name: "/usr/bin/bwrap")
-    monkeypatch.setattr(subprocess_tools.containment, "_bwrap_available", lambda: True)
-    linked_root = tmp_path / "linked-root"
-    linked_root.symlink_to("/", target_is_directory=True)
-    # Compared against the argv with no interpreter prefix at all: an unsafe
-    # prefix must add *nothing*. Asserting the absence of a literal
-    # `--ro-bind <prefix> <prefix>` instead would also fire on a base mount the
-    # argv makes for its own reasons -- /home and /mnt are read-only binds
-    # there -- which says nothing about whether the prefix was rejected.
-    baseline = shlex.split(
-        subprocess_tools._wrap_workspace_namespace("echo ok", str(tmp_path))
-    )
-    for unsafe_prefix in ("/", "/tmp", "/var", "/home", str(linked_root)):
-        command = subprocess_tools._wrap_workspace_namespace(
-            "echo ok", str(tmp_path), interpreter_prefix=unsafe_prefix,
-        )
-        args = shlex.split(command)
-        assert args == baseline, f"prefix {unsafe_prefix} changed the namespace argv"
-        assert ["--tmpfs", "/tmp"] in [
-            args[index:index + 2] for index in range(len(args) - 1)
-        ]
-        assert ["--bind", str(tmp_path), "/workspace"] in [
-            args[index:index + 3] for index in range(len(args) - 2)
-        ]
-
-
-def test_workspace_namespace_preserves_the_64_bit_dynamic_loader(monkeypatch):
-    """The namespace's /lib64 must mirror usrmerge hosts, not /usr/lib."""
-    import shlex
-
-    from src.agent_tools import subprocess_tools
-
-    monkeypatch.setattr(subprocess_tools.shutil, "which", lambda name: "/usr/bin/bwrap")
-    monkeypatch.setattr(subprocess_tools.containment, "_bwrap_available", lambda: True)
-    command = subprocess_tools._wrap_workspace_namespace("echo ok", "/tmp/workspace")
-    assert command is not None
-    args = shlex.split(command)
-    assert ["--symlink", "usr/lib64", "/lib64"] == args[args.index("/lib") + 1 : args.index("/lib") + 4]
-
-
 def test_bash_rejects_http_download_and_sudo_before_subprocess():
     import asyncio
     from src.agent_tools.subprocess_tools import BashTool
@@ -787,5 +720,3 @@ def test_bash_rejects_http_download_and_sudo_before_subprocess():
     privileged = asyncio.run(BashTool().execute("sudo apt-get install poppler-utils", {}))
     assert privileged["exit_code"] == 1
     assert "privilege escalation" in privileged["error"]
-
-

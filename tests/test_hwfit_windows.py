@@ -6,6 +6,8 @@ FP8 safetensors repos — must be filtered out on Windows so the Cookbook does
 not recommend models the user cannot actually serve.
 """
 
+from contextvars import ContextVar
+
 import pytest
 
 from services.hwfit.fit import rank_models
@@ -85,8 +87,7 @@ def test_remote_windows_probe_uses_encoded_command(monkeypatch):
     from services.hwfit import hardware
 
     calls = []
-    monkeypatch.setattr(hardware, "_remote_host", "user@winpc")
-    monkeypatch.setattr(hardware, "_remote_port", None)
+    monkeypatch.setattr(hardware, "_scan", ContextVar("scan", default=hardware.Scan(host="user@winpc")))
 
     def fake_run(cmd):
         calls.append(cmd)
@@ -109,7 +110,7 @@ def test_remote_windows_probe_uses_encoded_command(monkeypatch):
 def test_probe_remote_platform_detects_windows(monkeypatch):
     from services.hwfit import hardware
 
-    monkeypatch.setattr(hardware, "_run", lambda cmd: "Windows_NT\n")
+    monkeypatch.setattr(hardware, "_run", lambda cmd: "Windows_NT" if cmd == "echo %OS%" else None)
     assert hardware._probe_remote_platform() == "windows"
 
 

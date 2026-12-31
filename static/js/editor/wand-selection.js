@@ -115,31 +115,6 @@ function _showWandLoading() {
   };
 }
 
-// Draw the wand selection as a translucent red overlay, mirroring the
-// inpaint-mask visual so users know what's selected.
-function _drawWandOverlay() {
-  if (!state.wandMask || !state.mainCtx) return;
-  const layer = state.layers.find(l => l.id === state.wandLayerId);
-  if (!layer) return;
-  const off = state.wandMaskSpace === 'document'
-    ? { x: 0, y: 0 }
-    : (state.layerOffsets.get(layer.id) || { x: 0, y: 0 });
-  // Tint the white mask red, draw at the layer's offset on the main canvas.
-  const tint = document.createElement('canvas');
-  tint.width = state.wandMask.width;
-  tint.height = state.wandMask.height;
-  const tc = tint.getContext('2d');
-  tc.drawImage(state.wandMask, 0, 0);
-  tc.globalCompositeOperation = 'source-in';
-  tc.fillStyle = 'rgba(255, 60, 60, 1)';
-  tc.fillRect(0, 0, tint.width, tint.height);
-  state.mainCtx.save();
-  state.mainCtx.globalAlpha = 0.4;
-  state.mainCtx.drawImage(tint, off.x, off.y);
-  state.mainCtx.globalAlpha = 1;
-  state.mainCtx.restore();
-}
-
 export function createWandSelection({
   _saveState,
   composite,
@@ -215,5 +190,4 @@ export {
   _getWandSource as getWandSource,
   _wandHits as wandHits,
   _showWandLoading as showWandLoading,
-  _drawWandOverlay as drawWandOverlay,
 };

@@ -2,6 +2,30 @@
 
 The Odysseus image starts its entrypoint as root by default to select the service account and align dedicated directory roots. The entrypoint runs setup and the server under the service UID/GID. The host Docker socket overlay grants access to the host daemon and requires a separate deployment decision.
 
+## Upgrade existing Compose storage
+
+The CPU and standalone GPU configurations use `APP_COOKBOOK_DIR` (default
+`./cookbook-data`) for SSH keys, model downloads and installed tools. Use a
+dedicated host directory outside `APP_DATA_DIR`, logs and every other writable
+container mount. Only its three subdirectories are mounted. Keep a custom
+location outside the checkout and Docker build context.
+
+1. Stop the old stack before changing the Compose file. Back up the data
+   directory, including hidden files, and keep the backup outside the mounts.
+2. Check the old `ssh`, `huggingface` and `local` entries under `APP_DATA_DIR`
+   on the host. Inspect unexpected links or non-directories separately.
+   Move each existing directory to the same name under `APP_COOKBOOK_DIR`,
+   preserving its contents, ownership and permissions. Do not overwrite
+   existing destinations. New installations need no move.
+3. Use the matching image and Compose file. Check the resolved mount sources
+   with `docker compose config` locally, then start the stack and verify the
+   original SSH public key, model list and installed serving tools.
+
+The entrypoint stops if it finds populated or ambiguous legacy paths. It
+does not move or remove data. The in-container paths remain `/app/.ssh`,
+`/app/.cache/huggingface` and `/app/.local`. Direct Docker launches with
+independent mounts are unchanged.
+
 ## Prepare application volumes
 
 Compose defaults to `PUID=1000` and `PGID=1000`. Set both to the desired positive numeric IDs in the deployment environment. Use dedicated locations for data, logs, SSH state, Cookbook-installed packages and Hugging Face model content. Dedicated mounts at the fixed writable directory roots `/app/.cache`, `/app/.npm`, `/app/.config`, `/app/bin`, `/app/llama.cpp`, and `/app/services/cache/search` are also supported. A custom mount over the application source or over a protected image-owned parent directory is unsupported. The runtime treats `/app/.env` as image-provided defaults. Set operator-specific configuration through Compose or an explicit configuration mount.

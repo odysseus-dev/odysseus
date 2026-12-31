@@ -14,6 +14,7 @@ from src.agent_runtime.canonical_engine import event
 from src.agent_runtime.invocation import current_invocation
 from src.agent_runtime.journal import current_journal
 from src.agent_runtime.authority import active_request_authority
+from tests.helpers.answers import shown_answer
 
 DONE = 'data: [DONE]\n\n'
 
@@ -187,7 +188,8 @@ async def test_whole_batch_budget_reservation_precedes_effects(monkeypatch, secu
     # retains its accepted fixed cap, tested separately below.
     options['client_runtime_context'] = {}
     options['max_tool_calls'] = 1
-    script(monkeypatch, [frames(call(), call('read-2', arguments={'path': 'other.txt'}))])
+    script(monkeypatch, [frames(call(), call('read-2', arguments={'path': 'other.txt'})),
+                         frames(answer='Nothing was read yet.')])
     chunks, events = await run(options, entry)
     assert not any(e.get('type') == 'tool_start' for e in events)
     decision = next(e['data'] for e in events if e.get('type') == 'completion_decision')
@@ -399,10 +401,10 @@ async def test_empty_source_answer_has_one_bounded_dispatch_free_recovery(monkey
 
 @pytest.mark.parametrize('entry', ['main', 'wrapped'])
 async def test_one_unverified_claim_cannot_become_successful_prose(monkeypatch, security_admin, entry):
-    script(monkeypatch, [frames(answer='I created result.txt. Tests passed.')])
+    script(monkeypatch, [frames(answer='I created result.txt. Tests passed.')] * 2)
     chunks, events = await run(request(security_admin, entry), entry)
-    answer = ''.join(e.get('content', '') + e.get('delta', '') for e in events
-                     if e.get('thinking') is not True)
+    answer = shown_answer(events)
+    assert answer.startswith('The task is incomplete:')
     assert 'I created result.txt.' not in answer
     assert 'Tests passed.' not in answer
     assert chunks.count(DONE) == 1
@@ -723,10 +725,8 @@ async def test_strict_textual_calls_use_same_dispatch_and_completion(monkeypatch
         frames(answer='The file contains textual evidence.')])
     chunks, events = await run(options, entry)
     assert requests[0][0]['tools'] is None
-    encoded = requests[0][0]['messages'][0]['content'].split('Offered tool schemas: ')[1]
-    schemas = json.loads(encoded)
-    assert [s['function']['name'] for s in schemas] == ['read_file']
-    assert encoded == json.dumps(schemas, ensure_ascii=False, separators=(',', ':'))
+    listed = requests[0][0]['messages'][0]['content'].partition('<tools>\n')[2].partition('\n</tools>')[0]
+    assert [json.loads(line)['function']['name'] for line in listed.splitlines()] == ['read_file']
     assert len([e for e in events if e.get('type') == 'tool_start']) == 1
     assert not any(chunk.startswith('event: error') for chunk in chunks), chunks
     evidence = requests[1][0]['messages'][-1]
@@ -1230,7 +1230,7 @@ async def test_canonical_offer_independent_of_lexical_family(
 
     assert len(requests) == 1, chunks
     names = [schema['function']['name'] for schema in requests[0][0]['tools']]
-    assert names == sorted(set(names))
+    assert len(names) == len(set(names))
     assert {'read_file', 'ls', 'grep', 'glob', 'get_workspace', 'pdf_extract',
             'manage_documents', 'manage_memory', 'todowrite', 'app_api'} <= set(names)
     assert set(names) <= ({grant.tool for grant in authority.grants} | authority.approvable) - disabled

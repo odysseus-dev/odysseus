@@ -6,7 +6,6 @@ These handle the actual execution logic for each tool type.
 """
 
 import logging
-from typing import Dict, Optional
 
 from src.tool_utils import get_mcp_manager  # re-exported: tests patch src.tool_implementations.get_mcp_manager
 
@@ -45,15 +44,15 @@ def __getattr__(name):
 from src.tools.cookbook import (  # noqa: F401
     do_download_model, do_serve_model, do_list_served_models,
     do_stop_served_model, do_tail_serve_output, do_list_downloads,
-    do_cancel_download, do_search_hf_models, do_adopt_served_model,
+    do_cancel_download, do_search_hf_models,
     do_list_cookbook_servers, do_list_serve_presets, do_serve_preset,
     do_list_cached_models,
     _cookbook_servers, _resolve_cookbook_host, _cookbook_env_for_host,
     _infer_serve_port, _infer_serve_host, _ensure_served_endpoint,
-    _cookbook_register_task, _cookbook_apply_retry_suggestion,
-    _scan_running_model_processes, _cookbook_kill_session,
+    _cookbook_apply_retry_suggestion,
+    _scan_running_model_processes,
     _MODEL_PROCESS_PATTERNS,
-    _string_arg, _validate_cookbook_ssh_target,
+    _string_arg,
 )
 # Search domain extracted to src/tools/search.py (slice 1, #4082/#4071).
 # Re-imported here so this module stays a working facade.
@@ -79,37 +78,3 @@ from src.tools.vault import (  # noqa: F401
 from src.tools._common import _parse_tool_args, _INTERNAL_BASE, _internal_headers  # noqa: F401
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Active email state
-# ---------------------------------------------------------------------------
-
-# When the user has an email reader window open, the frontend tells the
-# backend about it on each chat submit. Email tools can resolve "this email"
-# without guessing a UID. Cleared between requests by chat_routes.
-_active_email_ref: Optional[Dict[str, str]] = None
-
-
-def set_active_email(uid: Optional[str], folder: Optional[str] = None, account: Optional[str] = None,
-                     subject: Optional[str] = None, sender: Optional[str] = None) -> None:
-    """Stash the email currently open in the UI. None clears it."""
-    global _active_email_ref
-    if not uid:
-        _active_email_ref = None
-        return
-    _active_email_ref = {
-        "uid": str(uid),
-        "folder": str(folder or "INBOX"),
-        "account": str(account or ""),
-        "subject": str(subject or ""),
-        "from": str(sender or ""),
-    }
-
-
-def get_active_email() -> Optional[Dict[str, str]]:
-    return _active_email_ref
-
-
-def clear_active_email() -> None:
-    global _active_email_ref
-    _active_email_ref = None

@@ -28,10 +28,8 @@ async def test_canonical_teacher_handoff(monkeypatch, security_admin, workload, 
         lambda spec, owner: ('http://teacher.invalid/v1', spec, {}),
     )
 
-    def evaluate(_events, answer):
-        return ('failure', 'synthetic student failure') if answer == 'student failed' else ('ok', '')
-
-    monkeypatch.setattr(teacher_escalation, 'evaluate_turn_regex', evaluate)
+    monkeypatch.setattr(teacher_escalation, 'failure_reason', lambda _events, answer, *_:
+                        'synthetic student failure' if answer == 'student failed' else None)
     distill = AsyncMock(return_value='NO_SKILL')
     monkeypatch.setattr(teacher_escalation, '_call_teacher', distill)
     expected_takeover = workload == 'foreground' and not degraded

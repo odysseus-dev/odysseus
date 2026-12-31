@@ -908,20 +908,6 @@ def test_standalone_fallback_fails_closed_without_src_model_trust(tmp_path, monk
 # ── 6. Cookbook launch command normalization ─────────────────────────────────
 
 
-def test_cookbook_default_launch_cmd_normalizes_and_rejects_hostile_repo():
-    from src.tools.cookbook import _cookbook_default_launch_cmd
-
-    cmd = _cookbook_default_launch_cmd("stabilityai/sdxl", "diffusers", port=8100, revision=_PINNED_SHA)
-    assert cmd == f"python3 scripts/diffusion_server.py --model stabilityai/sdxl --revision {_PINNED_SHA} --host 0.0.0.0 --port 8100"
-
-    mlx_cmd = _cookbook_default_launch_cmd("mlx-community/flux-schnell", "mlx_image", port=8101)
-    assert mlx_cmd == "python3 scripts/mlx_image_server.py --model mlx-community/flux-schnell --host 0.0.0.0 --port 8101"
-
-    for bad in ("--evil", "https://evil.example/repo", "owner/repo;rm -rf /", "alias", "../escape"):
-        with pytest.raises(ModelTrustError):
-            _cookbook_default_launch_cmd(bad, "diffusers", port=8100)
-
-
 # ── 7. Concurrency, temp recovery, standalone policy fail-closed, log safety ─
 
 

@@ -73,6 +73,9 @@ def _apply_manual_hardware(system, manual_mode="", manual_gpu_count="", manual_v
         system["available_ram_gb"] = round(override_ram_gb, 1)
         system["total_ram_gb"] = round(override_ram_gb, 1)
     system["manual_hardware"] = True
+    # These describe the card that is really installed.
+    for fact in ("gpu_arch", "gpu_family", "compute_capability"):
+        system.pop(fact, None)
 
     if manual_mode == "ram":
         # RAM-only simulation — wipe GPU entirely so the ranker uses
@@ -177,6 +180,9 @@ def _inspect_model_path(model_path: str, host: str = "", ssh_port: str = "") -> 
             cfg = json.loads(raw_config)
         except Exception:
             cfg = {}
+        if isinstance(cfg.get("text_config"), dict):
+            # Vision models describe their language half separately.
+            cfg = {**cfg, **cfg["text_config"]}
         for key in ("context_length", "max_position_embeddings", "n_ctx_train", "model_max_length", "max_seq_len"):
             value = cfg.get(key)
             if isinstance(value, (int, float)) and value > 0:
@@ -242,6 +248,7 @@ def setup_hwfit_routes():
             return {
                 "system": system,
                 "models": [],
+                "catalog_empty": True,
                 "error": "Model catalog is empty. Use Rescan in Cookbook while online to populate runtime model data; offline recommendations require a previously populated cache.",
                 **({"catalog_refresh": catalog_refresh} if catalog_refresh is not None else {}),
             }

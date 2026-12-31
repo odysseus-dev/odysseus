@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import importlib
 import json
 import logging
 import os
@@ -17,14 +16,14 @@ import time
 from collections import namedtuple
 from pathlib import Path
 from typing import Dict, Any
-from core.platform_compat import IS_APPLE_SILICON, which_tool
+from core.platform_compat import IS_APPLE_SILICON, posix_shell_command, which_tool
 from core.middleware import INTERNAL_TOOL_USER
 from src.host_docker_access import (
     HOST_DOCKER_ACCESS_HINT,
     host_docker_access_enabled as _host_docker_access_enabled,
     running_in_container as _running_in_container,
 )
-from src.optional_deps import prepare_optional_dependency_import
+from routes.cookbook import package_status
 from src.auth_helpers import _auth_disabled
 from src import process_lifecycle
 from src import shutdown as _shutdown
@@ -113,6 +112,10 @@ def _ssh_base_argv(host: str, ssh_port: str | None) -> list[str]:
     return argv
 
 
+def _ssh_script_argv(host: str, ssh_port: str | None, script: str) -> list[str]:
+    return [*_ssh_base_argv(host, ssh_port), posix_shell_command(script)]
+
+
 def _venv_activate_prefix(venv: str | None) -> str:
     """Return a remote activation prefix while preserving shell expansion of ~."""
     if not venv:
@@ -142,215 +145,6 @@ def _docker_row_status(
     if local_docker_unavailable:
         return DockerRowStatus(applicable=False, install_hint=DOCKER_IN_CONTAINER_HINT)
     return DockerRowStatus(applicable=True, install_hint=default_hint)
-
-
-def _pip_dist_name(pkg: dict) -> str:
-    """Distribution name for importlib.metadata lookups.
-
-    The Cookbook package catalog carries both the import name (``name``, e.g.
-    ``llama_cpp``) and the pip spec (``pip``, e.g. ``llama-cpp-python[server]``).
-    The distribution is NOT always the import name with underscores swapped for
-    dashes — ``llama_cpp`` ships in the ``llama-cpp-python`` distribution — so
-    derive it from the pip spec (stripping any ``[extras]`` and version markers)
-    and fall back to the munged import name only when no pip spec is declared.
-    """
-    pip = (pkg.get("pip") or "").strip()
-    if pip:
-        base = re.split(r"[\[<>=!~;\s]", pip, maxsplit=1)[0].strip()
-        if base:
-            return base
-    return (pkg.get("name") or "").replace("_", "-")
-
-
-def _import_optional_dependency_for_status(name: str):
-    prepare_optional_dependency_import(name)
-    return importlib.import_module(name)
-
-
-def _package_installed_from_probe(name: str, probe: dict) -> bool:
-    """Return whether an optional dependency is usable by Cookbook.
-
-    A Python import alone is not enough: namespace packages can be created by a
-    same-named directory, and vLLM serving needs the CLI on PATH. Keep this
-    aligned with the actual serve command each backend launches.
-    """
-    binaries = probe.get("binaries") if isinstance(probe.get("binaries"), dict) else {}
-    dists = probe.get("dists") if isinstance(probe.get("dists"), dict) else {}
-    modules = probe.get("modules") if isinstance(probe.get("modules"), dict) else {}
-    files = probe.get("files") if isinstance(probe.get("files"), dict) else {}
-
-    if name == "vllm":
-        return bool(binaries.get("vllm"))
-    if name == "llama_cpp":
-        return bool(binaries.get("llama-server") or dists.get("llama-cpp-python"))
-    if name == "sglang":
-        return bool(dists.get("sglang") or modules.get("sglang", {}).get("real_module"))
-    if name == "mlx_lm":
-        return bool(dists.get("mlx-lm") or modules.get("mlx_lm", {}).get("real_module"))
-    if name == "mflux":
-        return bool(
-            dists.get("mflux")
-            or modules.get("mflux", {}).get("real_module")
-            or binaries.get("mflux-generate-qwen")
-            or binaries.get("mflux-generate")
-        )
-    if name == "boogu_image_mlx":
-        return bool(
-            dists.get("boogu-image-mlx")
-            or modules.get("boogu_image_mlx", {}).get("real_module")
-        )
-    if name == "mlx_lama_swift":
-        return bool(
-            (binaries.get("odysseus-mlx-inpaint") or binaries.get("mlx-lama-serve"))
-            and (files.get("mlx.metallib") or files.get("default.metallib"))
-        )
-    if name == "mlx_ddcolor_swift":
-        return bool(
-            (binaries.get("odysseus-mlx-colorize") or binaries.get("mlx-ddcolor-serve"))
-            and (files.get("mlx.metallib") or files.get("default.metallib"))
-        )
-    if name == "diffusers":
-        return bool(
-            (dists.get("diffusers") or modules.get("diffusers", {}).get("real_module"))
-            and (dists.get("torch") or modules.get("torch", {}).get("real_module"))
-        )
-    if name == "krea_diffusers":
-        return bool(
-            (dists.get("diffusers") or modules.get("diffusers", {}).get("real_module"))
-            and (dists.get("torch") or modules.get("torch", {}).get("real_module"))
-        )
-    if name == "sam_mask":
-        return bool(
-            (dists.get("transformers") or modules.get("transformers", {}).get("real_module"))
-            and (dists.get("torch") or modules.get("torch", {}).get("real_module"))
-        )
-    if name == "office_docs":
-        return bool(
-            dists.get("markitdown")
-            or modules.get("markitdown", {}).get("real_module")
-            or dists.get("python-docx")
-            or modules.get("docx", {}).get("real_module")
-        )
-    if name == "psd_tools":
-        return bool(dists.get("psd-tools") or modules.get("psd_tools", {}).get("real_module"))
-    if name == "pymupdf":
-        return bool(dists.get("PyMuPDF") or modules.get("fitz", {}).get("real_module"))
-    if name == "libreoffice":
-        return bool(binaries.get("soffice") or binaries.get("libreoffice"))
-    if name == "hf_transfer":
-        return bool(
-            dists.get("hf-transfer")
-            or modules.get("hf_transfer", {}).get("real_module")
-        )
-    return bool(dists.get(name) or modules.get(name, {}).get("real_module"))
-
-
-def _package_status_note(name: str, probe: dict) -> str:
-    binaries = probe.get("binaries") if isinstance(probe.get("binaries"), dict) else {}
-    modules = probe.get("modules") if isinstance(probe.get("modules"), dict) else {}
-    dists = probe.get("dists") if isinstance(probe.get("dists"), dict) else {}
-    files = probe.get("files") if isinstance(probe.get("files"), dict) else {}
-    module = modules.get(name) if isinstance(modules.get(name), dict) else {}
-    locations = module.get("locations") or []
-    if name == "vllm":
-        if binaries.get("vllm"):
-            parts = [f"vLLM CLI: {binaries['vllm']}"]
-            if dists.get("vllm"):
-                parts.append(f"python package: vllm {dists['vllm']}")
-            return "; ".join(parts)
-        if module.get("found") and not dists.get("vllm"):
-            loc = locations[0] if locations else module.get("origin") or "unknown path"
-            return f"Python sees a vllm namespace at {loc}, but no vLLM CLI is on PATH."
-        return "vLLM CLI not found on PATH."
-    if name == "llama_cpp":
-        parts = []
-        if binaries.get("llama-server"):
-            parts.append(f"native llama-server: {binaries['llama-server']}")
-        if dists.get("llama-cpp-python"):
-            parts.append(
-                f"python package: llama-cpp-python {dists['llama-cpp-python']}"
-            )
-        return (
-            "; ".join(parts)
-            if parts
-            else "No native llama-server or llama-cpp-python server package found."
-        )
-    if name == "diffusers":
-        if _package_installed_from_probe(name, probe):
-            return f"diffusers {dists.get('diffusers', 'available')} with torch {dists.get('torch', 'available')}"
-        return "Diffusers serving needs both diffusers and torch."
-    if name == "krea_diffusers":
-        if _package_installed_from_probe(name, probe):
-            return f"Latest Diffusers runtime: diffusers {dists.get('diffusers', 'available')} with torch {dists.get('torch', 'available')}. Use Update/Reinstall to pull latest Diffusers from Git."
-        return "Some newer image models need torch plus latest Diffusers from Git."
-    if name == "sam_mask":
-        if _package_installed_from_probe(name, probe):
-            return f"SAM object masks: transformers {dists.get('transformers', 'available')} with torch {dists.get('torch', 'available')}"
-        return "SAM click/object mask selection needs transformers and torch."
-    if name == "office_docs":
-        if _package_installed_from_probe(name, probe):
-            if dists.get("markitdown"):
-                return f"Office document extraction: markitdown {dists['markitdown']}"
-            if dists.get("python-docx"):
-                return f"Word document extraction: python-docx {dists['python-docx']}"
-            return "Office document extraction available"
-        return "Office attachments need MarkItDown for full fidelity; DOCX has a basic built-in fallback."
-    if name == "psd_tools":
-        if _package_installed_from_probe(name, probe):
-            return f"PSD support: psd-tools {dists.get('psd-tools', 'available')}"
-        return "PSD files need psd-tools for layer/image parsing."
-    if name == "pymupdf":
-        if _package_installed_from_probe(name, probe):
-            return f"PDF forms/rendering: PyMuPDF {dists.get('PyMuPDF', 'available')}"
-        return "Advanced PDF open/render/form features need PyMuPDF."
-    if name == "libreoffice":
-        if binaries.get("soffice"):
-            return f"DOCX signable preview converter: {binaries['soffice']}"
-        if binaries.get("libreoffice"):
-            return f"DOCX signable preview converter: {binaries['libreoffice']}"
-        return "DOCX signing preview needs LibreOffice/soffice to convert Word files to PDF."
-    if name == "mlx_lm":
-        if _package_installed_from_probe(name, probe):
-            return f"MLX LM {dists.get('mlx-lm', 'available')}"
-        return "MLX serving needs mlx-lm on an Apple Silicon Mac."
-    if name == "mflux":
-        if _package_installed_from_probe(name, probe):
-            parts = []
-            if dists.get("mflux"):
-                parts.append(f"mflux {dists['mflux']}")
-            if binaries.get("mflux-generate-qwen"):
-                parts.append(f"Qwen CLI: {binaries['mflux-generate-qwen']}")
-            if binaries.get("mflux-generate"):
-                parts.append(f"Flux CLI: {binaries['mflux-generate']}")
-            return "; ".join(parts) if parts else "mflux available"
-        return "MLX image serving needs mflux on an Apple Silicon Mac."
-    if name == "boogu_image_mlx":
-        if _package_installed_from_probe(name, probe):
-            return f"Boogu MLX pipeline {dists.get('boogu-image-mlx', 'available')}"
-        return "Boogu image models need boogu-image-mlx on an Apple Silicon Mac."
-    if name == "mlx_lama_swift":
-        if _package_installed_from_probe(name, probe):
-            found = [
-                binaries.get("odysseus-mlx-inpaint"),
-                binaries.get("mlx-lama-serve"),
-            ]
-            return f"LaMa/MI-GAN Swift MLX runner: {next((p for p in found if p), 'available')}"
-        if binaries.get("odysseus-mlx-inpaint") or binaries.get("mlx-lama-serve"):
-            return "LaMa/MI-GAN Swift runner is installed, but mlx.metallib is missing next to the runner."
-        return "LaMa/MI-GAN inpainting models need an Odysseus-compatible mlx-lama-swift bridge on an Apple Silicon Mac."
-    if name == "mlx_ddcolor_swift":
-        if _package_installed_from_probe(name, probe):
-            found = [
-                binaries.get("odysseus-mlx-colorize"),
-                binaries.get("mlx-ddcolor-serve"),
-            ]
-            return f"DDColor Swift MLX runner: {next((p for p in found if p), 'available')}"
-        if binaries.get("odysseus-mlx-colorize") or binaries.get("mlx-ddcolor-serve"):
-            return "DDColor Swift runner is installed, but mlx.metallib is missing next to the runner."
-        return "DDColor colorization models need an Odysseus-compatible mlx-ddcolor-swift bridge on an Apple Silicon Mac."
-    if name in dists:
-        return f"{name} {dists[name]}"
-    return ""
 
 
 def _package_pip_update_status(
@@ -428,120 +222,6 @@ def _prepend_user_install_bins_to_path() -> None:
             changed = True
     if changed:
         os.environ["PATH"] = os.pathsep.join(parts)
-
-
-def _package_probe_script(names: list[str]) -> str:
-    names_lit = ",".join(repr(n) for n in names)
-    return f"""
-import importlib.util
-import importlib.metadata as md
-import json
-import os
-import shutil
-import site
-
-names=[{names_lit}]
-dist_names={{
-    'vllm':['vllm'],
-    'llama_cpp':['llama-cpp-python'],
-    'sglang':['sglang'],
-    'mlx_lm':['mlx-lm'],
-    'mlx_vlm':['mlx-vlm'],
-    'mflux':['mflux'],
-    'boogu_image_mlx':['boogu-image-mlx'],
-    'mlx_lama_swift':[],
-    'mlx_ddcolor_swift':[],
-    'diffusers':['diffusers','torch'],
-    'krea_diffusers':['diffusers','torch'],
-    'sam_mask':['transformers','torch'],
-    'office_docs':['markitdown','python-docx'],
-	    'psd_tools':['psd-tools'],
-	    'pymupdf':['PyMuPDF'],
-	    'libreoffice':[],
-	    'hf_transfer':['hf-transfer','hf_transfer'],
-	}}
-	bin_names={{
-    'vllm':['vllm'],
-    'llama_cpp':['llama-server'],
-    'mflux':['mflux-generate-qwen', 'mflux-generate'],
-	    'mlx_lama_swift':['odysseus-mlx-inpaint', 'mlx-lama-serve'],
-	    'mlx_ddcolor_swift':['odysseus-mlx-colorize', 'mlx-ddcolor-serve'],
-	    'libreoffice':['soffice', 'libreoffice'],
-	    'tmux':['tmux'],
-	}}
-
-def add_user_install_bins_to_path():
-    candidates = []
-    try:
-        candidates.append(os.path.join(site.USER_BASE, 'bin'))
-    except Exception:
-        pass
-    candidates.append(os.path.expanduser('~/bin'))
-    candidates.append(os.path.expanduser('~/llama.cpp/build/bin'))
-    candidates.append(os.path.expanduser('~/llama.cpp/build-vulkan/bin'))
-    candidates.append(os.path.expanduser('~/.local/bin'))
-    candidates.append('/opt/homebrew/bin')
-    candidates.append('/usr/local/bin')
-    parts = os.environ.get('PATH', '').split(os.pathsep) if os.environ.get('PATH') else []
-    changed = False
-    for path in reversed([p for p in candidates if p]):
-        if path not in parts:
-            parts.insert(0, path)
-            changed = True
-    if changed:
-        os.environ['PATH'] = os.pathsep.join(parts)
-
-add_user_install_bins_to_path()
-
-def mod_status(n):
-    spec = importlib.util.find_spec(n)
-    loader = getattr(spec, 'loader', None) if spec else None
-    return {{
-        'found': bool(spec),
-        'origin': getattr(spec, 'origin', None) if spec else None,
-        'loader': type(loader).__name__ if loader else None,
-        'locations': list(getattr(spec, 'submodule_search_locations', []) or []),
-        'real_module': bool(spec and loader),
-    }}
-
-def dist_status(ds):
-    out = {{}}
-    for d in ds:
-        try:
-            out[d] = md.version(d)
-        except Exception:
-            pass
-    return out
-
-def probe(n):
-    mods = {{n: mod_status(n)}}
-    if n == 'diffusers':
-        mods['torch'] = mod_status('torch')
-    if n == 'office_docs':
-        mods['markitdown'] = mod_status('markitdown')
-        mods['docx'] = mod_status('docx')
-    if n == 'psd_tools':
-        mods['psd_tools'] = mod_status('psd_tools')
-    if n == 'pymupdf':
-        mods['fitz'] = mod_status('fitz')
-    dists = dist_status(dist_names.get(n, [n]))
-    bins = {{b: shutil.which(b) for b in bin_names.get(n, [])}}
-    files = {{}}
-    if n in ('mlx_lama_swift', 'mlx_ddcolor_swift'):
-        for key in ('mlx.metallib', 'default.metallib'):
-            found = None
-            for b in bins.values():
-                if not b:
-                    continue
-                p = os.path.join(os.path.dirname(b), key)
-                if os.path.exists(p):
-                    found = p
-                    break
-            files[key] = found
-    return {{'modules': mods, 'dists': dists, 'binaries': bins, 'files': files}}
-
-print(json.dumps({{n: probe(n) for n in names}}))
-"""
 
 
 def _find_line_break(buf):
@@ -1428,20 +1108,17 @@ def setup_shell_routes() -> APIRouter:
         backend: str | None = None,
         platform: str | None = None,
         model_hint: str | None = None,
+        only: str | None = None,
     ):
-        """Check which optional packages are installed.
+        """Check which optional packages are installed, or one of them (``only``).
 
-        Local-target packages are checked in-process. Remote-target packages
-        (vllm, sglang, llama_cpp, diffusers, hf_transfer) are checked on the SELECTED
-        server over SSH, inside its venv — otherwise installing on a remote box
-        never reflected because the check only ever looked at the local host.
+        Remote-target packages (vllm, sglang, llama_cpp, diffusers) are checked
+        on the SELECTED server over SSH, inside its venv. The rest are checked
+        on this server.
         """
         _require_admin(request)
         _reject_cross_site(request)
-        import importlib.metadata as importlib_metadata
         import shlex
-        import json as _json
-        import site
         import sys
 
         platform_l = (platform or "").strip().lower()
@@ -1451,29 +1128,13 @@ def setup_shell_routes() -> APIRouter:
             (venv or "").strip(),
             (backend or "").strip().lower(),
             platform_l,
+            (only or "").strip(),
         )
         cached_status = _PACKAGE_STATUS_CACHE.get(package_cache_key)
         if cached_status and time.monotonic() - cached_status[0] < _PACKAGE_STATUS_CACHE_TTL:
             return cached_status[1]
         _prepend_user_install_bins_to_path()
-        importlib.invalidate_caches()
-        try:
-            user_site = site.getusersitepackages()
-            if user_site and os.path.isdir(user_site):
-                # Use addsitedir(), NOT a bare sys.path.append(). When a package
-                # is `pip install --user`'d at runtime (Cookbook → Install) the
-                # long-lived server process started before the user-site existed,
-                # so site never processed it — including its `.pth` hooks. On
-                # Python 3.12+ `distutils` is gone from stdlib and is only
-                # restored by setuptools' `distutils-precedence.pth`, which ships
-                # in user-site. basicsr (a realesrgan dep) does `import distutils`
-                # at import time, so a plain append left the package importable
-                # but `import distutils` failing → realesrgan probed as
-                # not-installed until a full process restart. addsitedir() replays
-                # the `.pth` files so the shim is active.
-                site.addsitedir(user_site)
-        except Exception:
-            pass
+        package_status.use_new_installs()
         if ssh_port and str(ssh_port).strip() not in ("", "22"):
             _port = str(ssh_port).strip()
             if not _SSH_PORT_RE.match(_port) or not (1 <= int(_port) <= 65535):
@@ -1505,13 +1166,6 @@ def setup_shell_routes() -> APIRouter:
             # cluttering the panel with raw OS package names that aren't
             # meaningful product-level dependencies on their own.
             # ── LLM ── installs on GPU servers for model serving/downloading
-            {
-                "name": "hf_transfer",
-                "pip": "hf_transfer",
-                "desc": "Fast model downloads from HuggingFace",
-                "category": "Tools",
-                "target": "remote",
-            },
             {
                 "name": "llama_cpp",
                 "pip": "llama-cpp-python[server]",
@@ -1689,6 +1343,8 @@ def setup_shell_routes() -> APIRouter:
         # capability decision, not a substring test against a model id. Model
         # catalogs may declare an explicit runtime package, while the generic
         # backend preflight handles ordinary models.
+        if only:
+            packages = [pkg for pkg in packages if pkg["name"] == only]
         # Remote check: for remote-target packages, probe the selected server's
         # venv over SSH so a remote `pip install` actually reflects here.
         remote_status: dict = {}
@@ -1706,30 +1362,27 @@ def setup_shell_routes() -> APIRouter:
         ]
         if host and remote_names:
             try:
-                py = _package_probe_script(remote_names)
                 # `venv` is validated but left unquoted so leading ~ expands on
                 # the remote; quoting it breaks ~/venv activation.
                 src = _venv_activate_prefix(venv)
-                inner = f"{src}python3 -c {shlex.quote(py)}"
-                argv = _ssh_base_argv(host, ssh_port) + [inner]
+                inner = src + package_status.probe_command(remote_names)
+                argv = _ssh_script_argv(host, ssh_port, inner)
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
                 out, _err = await asyncio.wait_for(proc.communicate(), timeout=12)
-                txt = out.decode("utf-8", errors="replace").strip()
-                # The activate script can emit noise — take the last JSON line.
-                for line in reversed(txt.splitlines()):
-                    line = line.strip()
-                    if line.startswith("{"):
-                        remote_details = _json.loads(line)
-                        remote_status = {
-                            name: _package_installed_from_probe(name, probe)
-                            for name, probe in remote_details.items()
-                            if isinstance(probe, dict)
-                        }
-                        break
+                try:
+                    remote_details = package_status.read_report(out.decode("utf-8", errors="replace"))
+                except ValueError as e:
+                    # Without an answer, nothing may be called missing.
+                    reason = _err.decode("utf-8", errors="replace").strip().splitlines()
+                    raise RuntimeError(reason[-1] if reason else str(e))
+                remote_status = {
+                    name: package_status.is_installed(name, probe)
+                    for name, probe in remote_details.items()
+                }
             except ValueError as e:
                 raise HTTPException(400, str(e))
             except Exception as e:
@@ -1742,7 +1395,7 @@ def setup_shell_routes() -> APIRouter:
                         '$HOME/llama.cpp/build/bin:$HOME/llama.cpp/build-vulkan/bin:$PATH"; '
                         "command -v llama-server 2>/dev/null || true"
                     )
-                    argv = _ssh_base_argv(host, ssh_port) + [inner]
+                    argv = _ssh_script_argv(host, ssh_port, inner)
                     proc = await asyncio.create_subprocess_exec(
                         *argv,
                         stdout=asyncio.subprocess.PIPE,
@@ -1783,7 +1436,7 @@ def setup_shell_routes() -> APIRouter:
                     )
                 checks.append("echo '---OSREL---'; cat /etc/os-release 2>/dev/null || { [ \"$(uname -s 2>/dev/null)\" = \"Darwin\" ] && echo ID=macos; } || true")
                 inner = " ; ".join(checks)
-                argv = _ssh_base_argv(host, ssh_port) + [inner]
+                argv = _ssh_script_argv(host, ssh_port, inner)
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
                     stdout=asyncio.subprocess.PIPE,
@@ -1822,6 +1475,15 @@ def setup_shell_routes() -> APIRouter:
         if not target_os_id and platform_l in {"darwin", "macos", "mac"}:
             target_os_id = "macos"
 
+        try:
+            local_details = await package_status.local_report([
+                pkg["name"] for pkg in packages
+                if pkg.get("kind") != "system" and not (host and pkg.get("target") == "remote")
+            ])
+        except (OSError, ValueError, asyncio.TimeoutError) as e:
+            logger.warning("Could not check the packages of this server: %s", e)
+            local_details = {}
+
         for pkg in packages:
             if pkg.get("name") in {"mflux", "boogu_image_mlx", "mlx_vlm", "mlx_lama_swift", "mlx_ddcolor_swift"}:
                 is_apple_target = target_os_id == "macos" or (
@@ -1847,7 +1509,7 @@ def setup_shell_routes() -> APIRouter:
                 probe = remote_details.get(pkg["name"])
                 if isinstance(probe, dict):
                     pkg["details"] = probe
-                    note = _package_status_note(pkg["name"], probe)
+                    note = package_status.status_note(pkg["name"], probe)
                     if note:
                         pkg["status_note"] = note
             elif pkg.get("kind") == "system":
@@ -1869,110 +1531,16 @@ def setup_shell_routes() -> APIRouter:
                     )
                 else:
                     pkg["installed"] = shutil.which(pkg["name"]) is not None
-            elif pkg["name"] == "llama_cpp" and shutil.which("llama-server"):
-                pkg["installed"] = True
-                pkg["status_note"] = (
-                    f"native llama-server: {shutil.which('llama-server')}"
-                )
-                probe = {
-                    "binaries": {"llama-server": shutil.which("llama-server")},
-                    "dists": {},
-                }
-            elif pkg["name"] == "vllm":
-                _vllm_cli = shutil.which("vllm")
-                pkg["installed"] = _vllm_cli is not None
-                if pkg["installed"]:
-                    try:
-                        _vllm_version = importlib_metadata.version(_pip_dist_name(pkg))
-                    except importlib_metadata.PackageNotFoundError:
-                        _vllm_version = None
-                    probe = {
-                        "binaries": {"vllm": _vllm_cli},
-                        "dists": {"vllm": _vllm_version} if _vllm_version else {},
-                    }
-                    pkg["status_note"] = _package_status_note("vllm", probe)
             else:
-                try:
-                    _import_optional_dependency_for_status(pkg["name"])
-                    importlib_metadata.version(_pip_dist_name(pkg))
-                    pkg["installed"] = True
-                except ImportError:
-                    pkg["installed"] = False
-                except importlib_metadata.PackageNotFoundError:
-                    pkg["installed"] = False
-                except (Exception, SystemExit):
-                    # Installed but crashes on import — e.g. a CUDA build of
-                    # llama-cpp-python raising FileNotFoundError when the CUDA
-                    # toolkit dir is absent, or rembg calling sys.exit(1) when no
-                    # onnxruntime backend can be loaded. SystemExit is a
-                    # BaseException, not Exception, so without catching it here a
-                    # single sys.exit-on-import package escapes and takes down the
-                    # whole packages panel / worker (the panel hangs forever). One
-                    # broken optional package must not 500 — or hang — the entire
-                    # panel; report it as not usable.
-                    pkg["installed"] = False
-
-            # llama_cpp partial-state probe: when the package is installed
-            # but the wheel was built CPU-only AND the target has NVIDIA
-            # hardware, mark the row as partial (yellow/orange) with a
-            # one-click upgrade to the CUDA wheel. Without this the row
-            # reads "ready" green while inference runs at 3 tok/s on GPU
-            # silicon — actively misleading.
-            if pkg["name"] == "llama_cpp" and pkg.get("installed"):
-                _native_llama_server = bool(
-                    isinstance(probe, dict)
-                    and isinstance(probe.get("binaries"), dict)
-                    and probe["binaries"].get("llama-server")
-                )
-                _gpu_capable = False
-                _has_nvidia_target = False
-                if _native_llama_server:
-                    # Native llama-server is the launcher path Cookbook now
-                    # prefers. Do not mark this as a CPU-only Python wheel just
-                    # because llama-cpp-python is absent from the selected venv.
-                    _gpu_capable = True
-                elif on_remote and host:
-                    try:
-                        # Activate the configured venv FIRST so the probe
-                        # runs against the same python the launch script
-                        # would activate. Without this prefix, bare
-                        # `python3` was checked — which can disagree with
-                        # the venv's wheel (e.g. user-site has CUDA wheel
-                        # but venv has CPU-only), and the dep panel then
-                        # showed "ready" green while every launch fell to
-                        # CPU.
-                        _vp = _venv_activate_prefix(venv)
-                        probe = (
-                            f'{_vp}python3 -c "import llama_cpp; import sys; '
-                            'sys.exit(0 if llama_cpp.llama_supports_gpu_offload() else 1)" '
-                            '&& echo llama_cpp_gpu=1 || echo llama_cpp_gpu=0; '
-                            'command -v nvidia-smi >/dev/null 2>&1 '
-                            '&& nvidia-smi -L 2>/dev/null | grep -q "GPU " '
-                            '&& echo nvidia=1 || echo nvidia=0'
-                        )
-                        argv = _ssh_base_argv(host, ssh_port) + [probe]
-                        proc = await asyncio.create_subprocess_exec(
-                            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                        )
-                        out, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
-                        txt = out.decode("utf-8", errors="replace")
-                        if "llama_cpp_gpu=1" in txt:
-                            _gpu_capable = True
-                        if "nvidia=1" in txt:
-                            _has_nvidia_target = True
-                    except Exception:
-                        pass
+                probe = local_details.get(pkg["name"])
+                if probe is None:
+                    pkg["installed"] = None
+                    pkg["status_note"] = pkg["probe_error"] = "The packages of this server could not be checked."
                 else:
-                    try:
-                        import llama_cpp as _lcp  # type: ignore
-                        _gpu_capable = bool(_lcp.llama_supports_gpu_offload())
-                    except Exception:
-                        _gpu_capable = False
-                    _has_nvidia_target = shutil.which("nvidia-smi") is not None
-                if (not _gpu_capable) and _has_nvidia_target:
-                    pkg["partial"] = True
-                    pkg["partial_reason"] = "Installed but CPU-only wheel — GPU detected on this target. Upgrade to a CUDA wheel for ~10× faster inference."
-                    pkg["partial_action"] = "reinstall_llama_cpp_cuda"
+                    pkg["details"] = probe
+                    pkg["installed"] = package_status.is_installed(pkg["name"], probe)
+                    pkg["status_note"] = package_status.status_note(pkg["name"], probe) or None
+
             # Attach per-package system_prereqs status. We probed each
             # prereq name above; surface "Missing build deps: …" ONLY
             # when the package itself is not installed — if the package
@@ -2049,7 +1617,6 @@ def setup_shell_routes() -> APIRouter:
         # Validate against known packages to prevent arbitrary pip install
         known = {
             "rembg[gpu]",
-            "hf_transfer",
             "llama-cpp-python[server]",
             "sglang[all]",
             "diffusers",
@@ -2089,6 +1656,7 @@ def setup_shell_routes() -> APIRouter:
         )
         stdout, stderr = await proc.communicate()
         _PACKAGE_STATUS_CACHE.clear()
+        package_status.forget_local_checks()
         if proc.returncode == 0:
             return {"ok": True, "output": stdout.decode()[-200:]}
         return {"ok": False, "error": stderr.decode()[-300:]}
@@ -2190,7 +1758,7 @@ def setup_shell_routes() -> APIRouter:
         )
         try:
             if host:
-                argv = _ssh_base_argv(host, ssh_port) + [script]
+                argv = _ssh_script_argv(host, ssh_port, script)
             else:
                 argv = ["bash", "-lc", script]
         except ValueError as e:
@@ -2216,6 +1784,7 @@ def setup_shell_routes() -> APIRouter:
         else:
             combined = None
         _PACKAGE_STATUS_CACHE.clear()
+        package_status.forget_local_checks()
         return {
             "ok": ok,
             "exit_code": proc.returncode,
@@ -2248,7 +1817,7 @@ def setup_shell_routes() -> APIRouter:
         cmd = _llama_cpp_rebuild_cmd(update_source=update_source)
         try:
             argv = (
-                (_ssh_base_argv(host, ssh_port) + [cmd])
+                _ssh_script_argv(host, ssh_port, cmd)
                 if host
                 else ["bash", "-lc", cmd]
             )

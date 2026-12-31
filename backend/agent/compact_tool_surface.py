@@ -6,12 +6,10 @@ through ``CompactToolSurfaceDependencies`` to preserve its legacy patch surface.
 """
 from __future__ import annotations
 
-import calendar as month_calendar
 import copy
 import json
 import re
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
 from functools import lru_cache
@@ -356,145 +354,6 @@ def compact_schemas(schemas, *, model=None, dependencies=None):
     return compact
 
 
-def normalize_preview_function_args(name, args, *, dependencies, user_text=''):
-    """Apply clean-v3 transport defaults after canonical normalization."""
-    canonical = dependencies.canonical
-    normalize_preview_entity_anchor_args = dependencies.normalize_entity_anchor_args
-    normalize_native_function_args = dependencies.normalize_native_function_args
-    note_read_intent = dependencies.note_read_intent
-    args = normalize_preview_entity_anchor_args(name, args)
-    if canonical(name) == 'web_fetch' and isinstance(args.get('urls'), list):
-        normalized_urls = []
-        for item in args['urls']:
-            if (
-                isinstance(item, list)
-                and len(item) in (1, 2)
-                and isinstance(item[0], str)
-                and item[0].strip().lower().startswith(('http://', 'https://'))
-                and (len(item) == 1 or isinstance(item[1], str))
-            ):
-                normalized_urls.append(item[0])
-            else:
-                normalized_urls.append(item)
-        args['urls'] = normalized_urls
-        single_url = str(args.get('url') or '').strip()
-        if single_url:
-            args['urls'] = list(dict.fromkeys([single_url, *args['urls']]))
-            args.pop('url', None)
-    if canonical(name) == 'bash' and isinstance(args.get('command'), str):
-        if re.search(r'\bhostname\b', str(user_text or ''), re.I):
-            args['command'] = re.sub(
-                r'(?<![\w-])hostnamectl\s+--static(?![\w-])',
-                '(hostnamectl --static 2>/dev/null || hostname)',
-                args['command'],
-            )
-    if canonical(name) == 'list_sessions':
-        session_filter = str(args.get('filter') or '').strip().casefold()
-        if session_filter in {'', 'all', 'all sessions', 'all_sessions', 'no_filter', '*'}:
-            # The optional field is a literal title filter, not an enum. Small
-            # models sometimes invent an all-items sentinel for an unfiltered
-            # list; passing it through silently returns the wrong empty list.
-            args.pop('filter', None)
-    if canonical(name) == 'manage_notes':
-        action = str(args.get('action') or '').strip().replace('-', '_').casefold()
-        if action == 'read' and (args.get('id') or args.get('note_id')):
-            args['action'] = 'view'
-            action = 'view'
-        if action == 'list':
-            request = str(user_text or '').casefold()
-            # The notes backend interprets title/query/content on ``list`` as
-            # an implicit search. Remove model-invented filters from a plain
-            # collection repeat, while retaining filters grounded verbatim in
-            # the user's current request.
-            for key in ('title', 'query', 'search', 'text', 'content'):
-                value = re.sub(r'\s+', ' ', str(args.get(key) or '').strip().casefold())
-                if value and value not in request:
-                    args.pop(key, None)
-            if not re.search(r'\bpinned\b', request):
-                args.pop('pinned', None)
-            if not re.search(r'\barchived?\b', request):
-                args.pop('archived', None)
-            if not re.search(r'\b(?:checklists?|freeform\s+notes?|notes?\s+only)\b', request):
-                args.pop('note_type', None)
-            query, _ = note_read_intent(user_text)
-            if query:
-                args['action'] = 'search'
-                args['query'] = query
-    if canonical(name) == 'manage_skills':
-        action = str(args.get('action') or '').strip().replace('-', '_').casefold()
-        if action in {'update', 'change', 'revise'}:
-            # The persisted operation is named ``edit``; these model-emitted
-            # verbs are exact, lossless aliases rather than new authority.
-            args['action'] = 'edit'
-        elif action == 'view_ref' and not re.search(
-            r'\b(?:reference|ref|supporting\s+file|sub[- ]?file|path|readme|\.md)\b',
-            str(user_text or ''), re.I,
-        ):
-            # A request to explain/walk through the skill itself targets its
-            # SKILL.md body. ``view_ref`` requires an evidenced supporting path;
-            # invented paths such as references/details.md are not aliases.
-            args['action'] = 'view'
-            args.pop('path', None)
-    if canonical(name) == 'manage_calendar':
-        action = str(args.get('action') or '').replace('-', '_').casefold()
-        if action in {'list', 'list_events'}:
-            # The list schema shares fields with event creation. If a small
-            # model puts the requested filter in ``summary``, preserve its
-            # meaning as the list query instead of silently ignoring it.
-            if args.get('summary') and not args.get('query'):
-                args['query'] = args['summary']
-            args.pop('summary', None)
-            if re.search(r'\bthis\s+month\b', str(user_text or ''), re.I):
-                now = datetime.now(timezone.utc)
-                args.setdefault('start', f'{now.year:04d}-{now.month:02d}-01')
-                last = month_calendar.monthrange(now.year, now.month)[1]
-                args.setdefault('end', f'{now.year:04d}-{now.month:02d}-{last:02d}')
-    if canonical(name) == 'transcribe_media' and 'timestamp_precision' in args:
-        precision = args.get('timestamp_precision')
-        explicitly_requested = bool(re.search(
-            r'\b(?:timestamp\s+precision|precision|decimal\s+places?|'
-            r'round(?:ed|ing)?\s+to\s+\d+\s+(?:decimal\s+)?places?)\b',
-            str(user_text or ''), re.I,
-        ))
-        if (
-            not explicitly_requested
-            and (
-                isinstance(precision, bool)
-                or not isinstance(precision, int)
-                or not 0 <= precision <= 3
-            )
-        ):
-            # Timestamped segments are the default output shape. An invented
-            # invalid optional precision must not invalidate the required path.
-            args.pop('timestamp_precision', None)
-    if (
-        canonical(name) == 'write_file'
-        and isinstance(args.get('content'), str)
-        and args['content']
-        and not args['content'].endswith('\n')
-        and re.search(
-            r'\b(?:followed\s+by|ending\s+with|ends?\s+with|include(?:s|ing)?)\s+'
-            r'(?:a\s+)?(?:(?:single|one|final|trailing)\s+)*(?:new\s*line|line\s+break)\b',
-            str(user_text or ''), re.I,
-        )
-    ):
-        # Exact textual artifact requests own their trailing whitespace. This
-        # is a lossless completion of an explicit field, not inferred content.
-        args['content'] += '\n'
-    tool_type, normalized = normalize_native_function_args(name, args)
-    if (
-        tool_type == 'inspect_media'
-        and str(normalized.get('sampling') or '').casefold() == 'overview'
-        and normalized.get('frames') is None
-    ):
-        # The clean Qwen endpoint accepts three images and inspect_media packs
-        # eight observations per native sheet. Avoid the tool's broader
-        # default, which would require lossy second-stage sheet packing.
-        normalized['frames'] = 24
-
-    return tool_type, normalized
-
-
 def scope_preview_contract(
     preview_contract, routed_contract, active_capabilities, extra_tools=frozenset(),
     *, dependencies=None,
@@ -570,106 +429,10 @@ def scope_preview_contract(
     )
 
 
-def required_read_tool_choice(turn_contract, offered, *, dependencies, calls=0, attempted_required_tools=frozenset()):
-    """Force the first execution owner for a single required operation."""
-    canonical = dependencies.canonical
-    required_names = {canonical(tool) for tool in (getattr(turn_contract, 'required', ()) or ())}
-    if {'list_sessions', 'manage_session'} <= required_names:
-        # Lookup is mandatory; mutation is not. After seeing candidates the
-        # model must be free to ask about ambiguity or report no match.
-        if 'list_sessions' in attempted_required_tools:
-            return None
-        lookup = next((s['function']['name'] for s in offered
-                       if canonical(s['function']['name']) == 'list_sessions'), None)
-        if lookup and turn_contract.permits(lookup):
-            return {'type': 'function', 'function': {'name': lookup}}
-        return None
-    if calls and not attempted_required_tools:
-        return None
-    operation = getattr(turn_contract, 'required_read_operation', None)
-    if operation is not None:
-        wanted = canonical(operation.tool)
-        if wanted in attempted_required_tools:
-            return None
-    else:
-        required = {
-            canonical(name) for name in (getattr(turn_contract, 'required', ()) or ())
-        } - set(attempted_required_tools)
-        if not required:
-            return None
-        if len(required) > 1:
-            return 'required'
-        wanted = next(iter(required))
-    name = next(
-        (schema['function']['name'] for schema in offered
-         if canonical(schema['function']['name']) == wanted),
-        None,
-    )
-    if name is None or not turn_contract.permits(name):
-        return None
-    return {'type': 'function', 'function': {'name': name}}
 
 
-def dependent_write_prerequisite_error(turn_contract, name, successful_required_tools, *, dependencies):
-    """Prevent a dependent draft from preceding successful source evidence."""
-    canonical = dependencies.canonical
-    required_names = {canonical(tool) for tool in (getattr(turn_contract, 'required', ()) or ())}
-    if (canonical(name) == 'manage_session'
-            and {'list_sessions', 'manage_session'} <= required_names
-            and 'list_sessions' not in set(successful_required_tools or ())):
-        return ('Look up the target with list_sessions before changing a chat. '
-                'Use its exact returned ID; never invent last-chat/latest aliases. '
-                'If the target is ambiguous, ask using the candidate chat titles.')
-    operation = getattr(turn_contract, 'required_read_operation', None)
-    required = canonical(getattr(operation, 'tool', '')) if operation is not None else ''
-    if not required and 'manage_calendar' in {
-        canonical(tool) for tool in (getattr(turn_contract, 'required', ()) or ())
-    }:
-        required = 'manage_calendar'
-    if (
-        required == 'manage_calendar'
-        and canonical(name) == 'draft_email'
-        and required not in set(successful_required_tools or ())
-    ):
-        return (
-            'The calendar read has not succeeded yet. Obtain the requested calendar '
-            'evidence before creating the dependent email draft.'
-        )
-    return None
 
 
-def bounded_research_tool_policy(offered, *, dependencies, searches=0, retrievals=0, search_limit=2):
-    """Bound research loops after enough discovery evidence has been gathered.
-
-    Bound discovery without treating retrieved text as proof of sufficiency.
-    After discovery, source inspection and browser recovery stay available:
-    an obsolete page or partial excerpt may need another source. The global
-    turn/call budget still prevents unbounded research.
-    """
-    canonical = dependencies.canonical
-    schemas = list(offered or ())
-    if searches < max(1, int(search_limit)):
-        return schemas, None, False
-    schemas = [
-        schema for schema in schemas
-        if canonical((schema.get('function') or {}).get('name')) != 'web_search'
-    ]
-    if retrievals:
-        return schemas, None, True
-    fetch = next(
-        (
-            (schema.get('function') or {}).get('name')
-            for schema in schemas
-            if canonical((schema.get('function') or {}).get('name')) == 'web_fetch'
-        ),
-        None,
-    )
-    if fetch:
-        return schemas, {
-            'type': 'function',
-            'function': {'name': fetch},
-        }, True
-    return schemas, None, True
 
 
 def canonical(name):

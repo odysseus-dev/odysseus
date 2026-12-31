@@ -91,6 +91,57 @@ def test_compose_forwards_background_task_settings(path):
         assert values == [f"{key}=${{{key}:-{default}}}"]
 
 
+@pytest.mark.parametrize("path", COMPOSE_FILES, ids=lambda path: path.name)
+def test_compose_uses_independent_storage_roots(path):
+    service = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["odysseus"]
+    mounts = {target: source for source, target, _ in
+              (entry.rsplit(":", 2) for entry in service["volumes"])}
+    assert mounts["/app/data"] == "${APP_DATA_DIR:-./data}"
+    for child, target in (("ssh", "/app/.ssh"), ("local", "/app/.local"),
+                          ("huggingface", "/app/.cache/huggingface")):
+        assert mounts[target] == "${APP_COOKBOOK_DIR:-./cookbook-data}/" + child
+    assert all(not source.startswith(mounts["/app/data"] + "/") for source in mounts.values())
+    assert "ODYSSEUS_COMPOSE_SPLIT_STORAGE=1" in service["environment"]
+    assert "ODYSSEUS_BROWSER_MCP_CACHE=/app/.local/playwright-mcp-cache" in service["environment"]
+    for ignore in (".gitignore", ".dockerignore"):
+        assert "/cookbook-data/" in (ROOT / ignore).read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("legacy", ["ssh", "huggingface", "local"])
+def test_compose_upgrade_never_silently_replaces_existing_storage(monkeypatch, tmp_path, legacy):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("container_setup", ROOT / "docker/container_setup.py")
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    monkeypatch.setattr(setup, "APP", tmp_path)
+    monkeypatch.setenv("ODYSSEUS_SKIP_ADMIN_PROMPT", "1")
+    monkeypatch.setenv("ODYSSEUS_COMPOSE_SPLIT_STORAGE", "1")
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 1000, raising=False)
+    monkeypatch.setattr(setup, "check_writable_directory", lambda path: None)
+
+    class ReachedInitialization(Exception):
+        pass
+
+    def begin():
+        raise ReachedInitialization
+
+    monkeypatch.setattr(setup, "initialize_gpu_caches", begin)
+    root = tmp_path / "data" / legacy
+    root.mkdir(parents=True)
+    with pytest.raises(ReachedInitialization):
+        setup.main()
+    marker = root / "existing"
+    marker.write_text("keep", encoding="utf-8")
+    with pytest.raises(setup.StartupError, match="APP_COOKBOOK_DIR"):
+        setup.main()
+    assert marker.read_text(encoding="utf-8") == "keep"
+    monkeypatch.delenv("ODYSSEUS_COMPOSE_SPLIT_STORAGE")
+    with pytest.raises(ReachedInitialization):
+        setup.main()
+
+
 def test_default_compose_files_do_not_mount_host_docker_socket():
     for path in COMPOSE_FILES:
         text = path.read_text(encoding="utf-8")
@@ -215,7 +266,7 @@ def test_docker_entrypoint_gates_socket_group_plumbing_on_explicit_opt_in():
 
 def test_docker_entrypoint_does_not_resolve_root_commands_from_app_local_path():
     script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
-    path_export = script.index('export PATH="/app/.local/bin:$PATH"')
+    path_export = script.index('export PATH="$USER_PATH"')
     gosu_capture = script.index('GOSU_BIN="$(command -v gosu)"')
     python_capture = script.index('PYTHON_BIN="$(command -v python)"')
     repair_call = script.index('"$PYTHON_BIN" -I /usr/local/bin/repair-ownership.py')
@@ -225,6 +276,35 @@ def test_docker_entrypoint_does_not_resolve_root_commands_from_app_local_path():
     assert gosu_capture < repair_call < path_export < setup_call
     assert python_capture < repair_call < path_export < setup_call
     assert final_exec > path_export
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="needs a POSIX host")
+@pytest.mark.parametrize("uid", ["0", "1000"])
+def test_docker_entrypoint_runs_no_command_of_the_service_user_as_root(tmp_path, uid):
+    """The service user can write /app/.local/bin and could leave a command there."""
+    system, personal, log = tmp_path / "system", tmp_path / "personal", tmp_path / "log"
+    script = tmp_path / "entrypoint.sh"
+    script.write_text((ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+                      .replace("/app/.local/bin", str(personal)), encoding="utf-8")
+
+    def command(folder, name, body):
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(f"#!{shutil.which('sh')}\n{body}\n", encoding="utf-8")
+        (folder / name).chmod(0o755)
+
+    command(system, "id", f'[ "$1" = -u ] && echo {uid} || echo 1000')
+    command(system, "getent", 'echo "odysseus:x:1000:1000::/app:/bin/sh"')
+    command(system, "cut", f'exec {shutil.which("cut")} "$@"')
+    command(system, "python", "exit 0")
+    command(system, "gosu", 'shift; SERVICE_USER=yes exec "$@"')
+    started_by = "${SERVICE_USER:-root}" if uid == "0" else "yes"
+    for name in ("id", "getent", "cut", "python", "gosu", "usermod", "stat", "uvicorn"):
+        command(personal, name, f'echo "{name} {started_by}" >> "{log}"')
+
+    done = subprocess.run([shutil.which("sh"), str(script), "uvicorn"], env={"PATH": str(system)},
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == ["uvicorn yes"]
 
 
 def _load_repair_ownership_module():

@@ -412,31 +412,31 @@ def _load_vl_settings() -> dict:
         return {}
 
 
+# Models that describe images, tried in this order when none is chosen in Settings.
+_VISION_MODELS = (
+    "gpt-6-luna", "gpt-5.6-luna", "gpt-5.4-mini", "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini",
+    "claude-sonnet-5-6", "claude-sonnet-5", "claude-sonnet-4", "claude-opus-5", "claude-opus-4",
+    "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro",
+    "qwen3-vl", "qwen3vl", "qwen2.5-vl", "qwen2.5vl", "qwen2-vl", "qwen3.5", "gemma4", "gemma-4", "gemma3", "gemma-3",
+    "pixtral", "mistral-small3.2", "mistral-small-3.2", "internvl", "minicpm-v", "llama4", "llama-4",
+    "llava", "moondream",
+)
+
+
 def _resolve_vl_model(configured: str, owner: str | None = None) -> tuple:
     """Resolve the vision model to (url, model_id, headers).
 
-    Uses admin-configured model if set, otherwise tries auto-detection
-    of known vision-capable models across configured endpoints.
+    Uses the model chosen in Settings, otherwise the first known one that a
+    configured endpoint has.
     """
-    from src.ai_interaction import _resolve_model
+    from src import ai_interaction, model_lookup
 
     if configured:
-        return _resolve_model(configured, owner=owner)
-
-    # Auto-detect: try known vision-capable models in priority order
-    candidates = [
-        "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini",
-        "claude-sonnet-4-5-20250929", "claude-opus-4-20250514",
-        "gemini-2.0-flash", "gemini-2.5-pro",
-        "llava", "pixtral", "qwen2-vl",
-    ]
-    for candidate in candidates:
-        try:
-            return _resolve_model(candidate, owner=owner)
-        except (ValueError, Exception):
-            continue
-
-    raise ValueError("No vision model available")
+        return ai_interaction._resolve_model(configured, owner=owner)
+    try:
+        return model_lookup.resolve_first_model(_VISION_MODELS, owner=owner)
+    except ValueError:
+        raise ValueError("No vision model available") from None
 
 
 def analyze_image_with_vl_result(image_path: str, owner: str | None = None) -> dict:

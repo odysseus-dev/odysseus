@@ -5,6 +5,11 @@ function _isFinishedDownload(status, type) {
   return type === 'download' && (status === 'done' || status === 'completed');
 }
 
+// A server is "ready" once it answers. It is still running then.
+function _isLiveTask(task) {
+  return ['running', 'ready', 'loading', 'warming', 'starting'].includes(task?.status || '');
+}
+
 function _statusLabel(status, type) {
   if (status === 'running' && type === 'download') return 'downloading';
   if (_isFinishedDownload(status, type)) return 'finished';
@@ -31,7 +36,7 @@ function _downloadBadgeText(progress) {
 // every re-render. Returns { text, cls } where cls is appended after
 // "cookbook-task-status" ('' = the neutral loading style).
 function _taskBadge(task) {
-  if (task._unreachable && task.status === 'running') return { text: 'unreachable', cls: 'cookbook-task-error' };
+  if (task._unreachable && _isLiveTask(task)) return { text: 'unreachable', cls: 'cookbook-task-error' };
   if (task.type === 'download' && task.status === 'running') {
     return { text: _downloadBadgeText(task.progress), cls: 'cookbook-task-downloading' };
   }
@@ -40,6 +45,7 @@ function _taskBadge(task) {
     // read as a different status while the server is coming up.
     return { text: task.progress, cls: 'cookbook-task-running' };
   }
+  if (task.status === 'ready') return { text: 'ready', cls: 'cookbook-task-running' };
   return { text: _statusLabel(task.status, task.type), cls: 'cookbook-task-' + task.status };
 }
 
@@ -88,4 +94,4 @@ function _taskDisplayName(task) {
   return part ? `${name} · ${part}` : name;
 }
 
-export { _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName };
+export { _isFinishedDownload, _isLiveTask, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName };

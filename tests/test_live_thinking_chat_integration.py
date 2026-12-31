@@ -74,7 +74,7 @@ def test_terminal_paths_use_one_authoritative_rich_round_render():
 
     agent_path = _between(
         "} else if (json.type === 'agent_step') {",
-        "} else if (json.type === 'budget_exceeded') {",
+        "} else if (json.type === 'teacher_takeover') {",
     )
     assert "_endLiveThinkingSection({ rich: false });" in agent_path
     assert agent_path.count("_finalizeRoundRender();") == 1

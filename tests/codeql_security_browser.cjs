@@ -133,31 +133,29 @@ const { extractThemeBootstrap } = require('./helpers/theme_bootstrap.cjs');
         button.addEventListener('click', () => clicks++);
         reader.appendChild(button);
       }
-      // A remote HTML body can preserve action-like CSS classes and escaped
-      // label text, even though the email sanitizer removes its SVG/handlers.
-      const remoteLabel = '<img src=x onerror="window.executed++">';
+      // A mail cannot add entries to the page's own menu: its text stays, the
+      // classes, the SVG and the handlers do not.
       const remoteBody = document.createElement('div');
       remoteBody.className = 'email-reader-body';
       remoteBody.innerHTML = _safeRenderEmailBody({ body_html:
         '<button class="reader-action-overflowed"><svg onload="window.executed++"></svg><span class="reader-btn-label">&lt;img src=x onerror=&quot;window.executed++&quot;&gt;</span></button>' });
-      if (!remoteBody.querySelector('.reader-action-overflowed')) throw new Error('Remote label fixture was lost');
-      if (remoteBody.querySelector('svg, [onload], [onerror]')) throw new Error('Email body sanitizer failed');
+      if (!remoteBody.textContent.includes('onerror')) throw new Error('The text of the mail was lost');
+      if (remoteBody.querySelector('svg, [onload], [onerror], .reader-action-overflowed')) throw new Error('Email body sanitizer failed');
       reader.appendChild(remoteBody);
-      labels.push(remoteLabel);
       _showReaderMoreMenu({ uid: 'fixture' }, document.createElement('div'), reader, anchor, {});
       const menu = document.querySelector('.email-card-dropdown');
       const items = [...menu.querySelectorAll('.dropdown-item-compact')].slice(0, labels.length);
       items[0].click();
       return { labels, actual: items.map(item => item.children[1].textContent), clicks,
-        icons: items.slice(0, -1).every(item => item.querySelector('.dropdown-icon svg path')),
-        remoteIconRemoved: !items.at(-1).querySelector('svg'),
+        icons: items.every(item => item.querySelector('.dropdown-icon svg path')),
+        fromMail: menu.textContent.split('onerror').length - 1,
         arrows: [...menu.querySelectorAll('.dropdown-item-compact')].filter(item => item.lastChild.textContent === '›').length,
         unsafe: menu.querySelectorAll('script, img, [onload], [onerror]').length };
     });
     assert.deepEqual(menus.actual, menus.labels);
     assert.equal(menus.clicks, 1);
     assert.equal(menus.icons, true);
-    assert.equal(menus.remoteIconRemoved, true);
+    assert.equal(menus.fromMail, 1); // the page's own first label, not the mail's
     assert(menus.arrows >= 2);
     assert.equal(menus.unsafe, 0);
 

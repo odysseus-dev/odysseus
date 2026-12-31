@@ -511,17 +511,6 @@
               </span>
             </div>
           </div>
-          <div class="admin-card" data-memory-scope="skills">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px">
-              <h2 style="margin:0;display:inline-flex;align-items:center;gap:6px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent, var(--red))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><polyline points="6 11 12 17 18 11"/><path d="M5 20h14"/></svg>Inject Skills</h2>
-            </div>
-            <span class="admin-toggle-sub" style="display:block;margin-top:6px;opacity:0.6">Controls how many relevant published or approved skills are added to each agent request.</span>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px">
-              <span class="admin-toggle-sub" style="margin:0">Max skills per request</span>
-              <input type="number" id="skill-max-input" min="0" max="12" step="1" value="3" aria-label="Max skills to inject" style="flex-shrink:0;width:72px;background:var(--input-bg,var(--panel));color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:4px 6px;font-size:12px;text-align:right;font-variant-numeric:tabular-nums" />
-            </div>
-            <span class="admin-toggle-sub" style="display:block;margin-top:6px;opacity:0.5">Set to 0 to disable skill injection.</span>
-          </div>
         </div>
       </div>
     </div>
@@ -1757,6 +1746,21 @@
               <div id="set-researchMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);margin-top:2px;"></div>
             </div>
           </div>
+          <div data-settings-section="teacher-model" class="admin-card">
+            <h2 style="display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:1px;opacity:0.6;flex-shrink:0"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>Teacher Model<span style="flex:1"></span><label class="admin-switch"><input type="checkbox" id="set-teacherEnabledToggle" aria-label="Use a teacher model"><span class="admin-slider"></span></label></h2>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">When the chosen model fails in Agent mode, this stronger model answers instead and writes down how, as a skill for you to approve. It gets the chat and the same permissions.</div>
+            <div class="settings-col">
+              <div class="settings-row">
+                <label class="settings-label" for="set-teacherEpSelect">Endpoint</label>
+                <select id="set-teacherEpSelect" class="settings-select"><option value="">None</option></select>
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-teacherModelSelect">Model</label>
+                <select id="set-teacherModelSelect" class="settings-select"><option value="">None</option></select>
+              </div>
+              <div id="set-teacherChatMsg" role="status" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
+            </div>
+          </div>
           <!-- Agent card moved to the Agent Tools tab. -->
           <div data-settings-section="image-generation" class="admin-card">
             <h2 style="display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:1px;opacity:0.6;flex-shrink:0"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>Image Generation<span style="flex:1"></span><label class="admin-switch"><input type="checkbox" id="set-imgEnabledToggle"><span class="admin-slider"></span></label></h2>
@@ -1835,12 +1839,6 @@
               <div id="set-ttsSettingsMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
-          <!-- Teacher Model settings card hidden as part of the 2.0
-               "harden the core" pass. The escalation flow is dormant when
-               `teacher_model` is unset (its default), so the backend keeps
-               working for anyone who wired it via `manage_settings` /
-               settings backup. Re-add this card to surface the toggle
-               again once the core experience is faster. -->
           <div data-settings-section="writing-style" class="admin-card">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>Writing Style</h2>
             <div class="admin-toggle-sub" style="margin-bottom:8px">Your general voice for normal documents. Email greetings and sign-offs remain under Email → Writing Style.</div>
@@ -1948,6 +1946,7 @@
                   <option value="you_com" data-search-logo="you_com">You.com</option>
                 </select>
               </div>
+              <div id="set-researchSearchMsg" role="status" style="font-size:11px;"></div>
               <div class="settings-row">
                 <label class="settings-label">Max Tokens</label>
                 <input id="set-researchMaxTokens" type="text" inputmode="numeric" placeholder="8192 (default)" class="settings-select" style="width:382.5px;flex:0 0 auto;margin-left:auto;">
@@ -2743,7 +2742,7 @@
           </div>
           <div data-settings-section="backup" class="admin-card">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Data Backup</h2>
-            <div class="admin-toggle-sub" style="margin-bottom:8px">Export or import your user data (memories, presets, settings, skills, preferences) as a JSON file.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">Export or import your user data (memories, presets, settings, skills, preferences) as a JSON file. The file holds the API keys from Settings in plain text, so keep it as safe as a password.</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="admin-btn-add" id="adm-exportDataBtn">Export Data</button>
               <button class="admin-btn-add" id="adm-importDataBtn">Import Data</button>
@@ -2858,11 +2857,8 @@
 <script type="module" src="/static/js/memory.js"></script>
 <script type="module" src="/static/js/skills.js?v=20260909kebabconsistency1"></script>
 <script type="module" src="/static/js/tourHints.js"></script>
-<script type="module" src="/static/js/tourAutoplay.js"></script>
 <script type="module" src="/static/js/fileHandler.js?v=20260909mobileattachmentedit1"></script>
-<script type="module" src="/static/js/voiceRecorder.js"></script>
 <script type="module" src="/static/js/models.js"></script>  <!-- This must come BEFORE app.js -->
-<script type="module" src="/static/js/rag.js"></script>
 <script type="module" src="/static/js/presets.js?v=20260908personaname1"></script>
 <script type="module" src="/static/js/search.js"></script>
 <script type="module" src="/static/js/spinner.js"></script>
@@ -2880,7 +2876,6 @@
 <script type="module" src="/static/js/theme.js?v=20260911organsrain1"></script>
 <script type="module" src="/static/js/censor.js"></script>
 <script type="module" src="/static/js/settings.js?v=20260912writingstyle3"></script>
-<script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
 <script type="module" src="/static/app.js?v=20261214policy"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>

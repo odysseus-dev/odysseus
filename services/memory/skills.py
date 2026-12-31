@@ -56,7 +56,7 @@ def _to_float(x, default: float = 0.0) -> float:
         return default
 
 
-def _approval_policy(owner: Optional[str]) -> tuple[bool, float]:
+def approval_policy(owner: Optional[str]) -> tuple[bool, float]:
     """Read the user's automatic skill-approval gate without breaking retrieval."""
     try:
         from routes.prefs_routes import _load_for_user
@@ -700,7 +700,7 @@ class SkillsManager:
         ``published`` flag is not sufficient: a changed threshold or a legacy
         record must not make an unaudited skill eligible for prompt injection.
         """
-        auto_approve, min_confidence = _approval_policy(owner)
+        auto_approve, min_confidence = approval_policy(owner)
         out = []
         for s in self.load(owner=owner):
             status = s.get("status")

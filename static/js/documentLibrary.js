@@ -465,9 +465,6 @@ export function openLibrary(opts) {
   };
   document.addEventListener('keydown', _libraryEscHandler);
 
-  const btn = document.getElementById('tool-doclib-btn');
-  if (btn) btn.classList.add('active');
-
   documentsView.fetchDocuments(false);
   const searchInput = document.getElementById('doclib-search');
   if (window.innerWidth >= 768 && searchInput) searchInput.focus();
@@ -496,8 +493,6 @@ export function closeLibrary() {
     _libraryEscHandler = null;
   }
 
-  const btn = document.getElementById('tool-doclib-btn');
-  if (btn) btn.classList.remove('active');
 }
 
 export function isLibraryOpen() {

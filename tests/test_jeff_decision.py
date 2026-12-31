@@ -29,12 +29,10 @@ def _enable(monkeypatch, score):
     monkeypatch.setattr(jd, "jeff_systemone", fake)
 
 
-def test_score_value_and_choice_of():
+def test_score_value():
     assert jd.score_value(_answer(2.5)["urgency"]) == 2.5
     assert jd.score_value({"type": "choice", "probabilities": {"a": 0.25, "b": 0.75}}) == 0.75
-    assert jd.choice_of({"type": "choice", "choice": "b"}) == "b"
     assert jd.score_value(None) is None
-    assert jd.choice_of(None) is None
 
 
 def test_non_finite_score_falls_back(monkeypatch):

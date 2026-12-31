@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, Optional
 from fastapi import HTTPException, UploadFile
 
+from src.owner_identity import auth_disabled
 from src.path_confinement import is_inside
 from src.upload_deletion import (
     DeletionPaths, UploadCleanupSafetyError, legacy_reference_at, unlink_confined_upload,
@@ -300,18 +301,6 @@ def _build_upload_id(safe_filename: str) -> str:
     return uuid.uuid4().hex + (("." + ext) if ext else "")
 
 
-def count_recent_uploads(timestamps, now: float, window: float = 10.0) -> int:
-    """Number of upload events in *timestamps* within the last *window* seconds.
-
-    Used by the per-IP concurrency guard. The count is of genuine prior upload
-    events — it must NOT scale with how many files are in the *current* request,
-    or a single multi-file batch would reject itself (issue #1346)."""
-    if not timestamps:
-        return 0
-    cutoff = now - window
-    return sum(1 for t in timestamps if t > cutoff)
-
-
 class UploadHandler:
     def __init__(self, base_dir: str, upload_dir: str):
         self.base_dir = base_dir
@@ -322,15 +311,15 @@ class UploadHandler:
         # Per-IP per-minute cap. save_upload() counts EACH file, and the chat
         # composer lets a user attach up to MAX_FILES (10, static/js/fileHandler.js)
         # in one batch — so this must comfortably exceed 10, or a single 6+ file
-        # attach is rejected mid-batch (issue #1346: "5 work, 6 fail"). Burst abuse
-        # is separately bounded by max_concurrent_uploads. Headroom for a few full
-        # batches per minute.
+        # attach is rejected mid-batch (issue #1346: "5 work, 6 fail"). Headroom for
+        # a few full batches per minute.
         self.upload_rate_limit = 60  # max 60 file-uploads per minute per IP
         self.upload_rate_window = 60  # 60 seconds
         
         # Track upload rates
         self.upload_rate_log: Dict[str, list] = {}
         self._upload_rate_lock = threading.Lock()
+        self._running_uploads: Dict[str, int] = {}
         self._upload_rate_counter = 0
         self._upload_rate_max_entries = 1000
         # Serialise the read-modify-write of uploads.json within one
@@ -1020,10 +1009,14 @@ class UploadHandler:
 
             now = datetime.now()
             current_info = matching_rows[0]
-            if owner and not is_admin and current_info.get("owner") != owner:
-                return None
-            if not owner and current_info.get("owner") is not None:
-                return None
+            # Without sign-in there is one operator, who reaches every upload,
+            # as in the upload routes. A chat and its files can then be stored
+            # under different owners: the startup sweep claims only the chat.
+            if not auth_disabled():
+                if owner and not is_admin and current_info.get("owner") != owner:
+                    return None
+                if not owner and current_info.get("owner") is not None:
+                    return None
 
             existing_paths: set[str] = set()
             for row in matching_rows:
@@ -1627,6 +1620,22 @@ class UploadHandler:
                 yield
             finally:
                 self._upload_guard_state.owners = active
+
+    @contextlib.contextmanager
+    def upload_slot(self, client_ip: str):
+        """Hold one of the few uploads that an address may have running at the same time."""
+        with self._upload_rate_lock:
+            running = self._running_uploads.get(client_ip, 0)
+            if running >= self.max_concurrent_uploads:
+                raise HTTPException(429, f"Maximum concurrent uploads ({self.max_concurrent_uploads}) exceeded")
+            self._running_uploads[client_ip] = running + 1
+        try:
+            yield
+        finally:
+            with self._upload_rate_lock:
+                self._running_uploads[client_ip] -= 1
+                if not self._running_uploads[client_ip]:
+                    del self._running_uploads[client_ip]
 
     def save_upload(self, u: UploadFile, client_ip: str, owner: str = None) -> dict:
         """Save uploaded bytes and index together under the reference fence."""

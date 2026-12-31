@@ -14,7 +14,6 @@ from PIL import Image
 
 from src import chat_helpers as ch
 from src import document_processor as dp
-from src.context_compactor import keep_recent_image_turns
 
 
 def _png_bytes(width: int, height: int) -> bytes:
@@ -107,66 +106,6 @@ def test_encode_image_data_url_small_image_ok(tmp_path):
 
 
 # --- keep last N image turns ------------------------------------------------
-
-def _user_with_image(caption: str, text: str) -> dict:
-    return {
-        "role": "user",
-        "content": [
-            {"type": "text", "text": text},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-        ],
-        "_caption": caption,
-    }
-
-
-def test_keep_recent_image_turns_labels_old_images():
-    msgs = [
-        {"role": "user", "content": "hello"},
-        _user_with_image("a.png", "[Image attached: a.png]\nlook at a"),
-        {"role": "assistant", "content": "sure"},
-        _user_with_image("b.png", "[Image attached: b.png]\nlook at b"),
-        _user_with_image("c.png", "[Image attached: c.png]\nlook at c"),
-    ]
-    out = keep_recent_image_turns(msgs, keep=2)
-
-    def _img_count(m):
-        c = m.get("content")
-        return sum(1 for b in c if isinstance(b, dict) and b.get("type") == "image_url") if isinstance(c, list) else 0
-
-    # first (oldest) image turn lost its image part, gained the label
-    assert _img_count(out[1]) == 0
-    assert "[Image: a.png]" in "".join(
-        b.get("text", "") for b in out[1]["content"] if isinstance(b, dict)
-    )
-    # two most recent image turns keep their image parts
-    assert _img_count(out[3]) == 1
-    assert _img_count(out[4]) == 1
-    # non-image message untouched (identity preserved for strings)
-    assert out[0]["content"] == "hello"
-
-
-def test_keep_recent_image_turns_noop_when_few_images():
-    msgs = [_user_with_image("a.png", "[Image attached: a.png]")]
-    out = keep_recent_image_turns(msgs, keep=2)
-    assert out == msgs
-
-
-def test_keep_recent_image_turns_does_not_mutate_original_history():
-    import copy
-    messages = [_user_with_image('a.png', 'hello'), _user_with_image('b.png', 'later')]
-    original = copy.deepcopy(messages)
-    result = keep_recent_image_turns(messages, keep=1)
-    assert messages == original
-    assert '[Image]' in str(result[0]['content'])
-
-
-def test_old_image_with_string_url_does_not_break_history_compaction():
-    messages = [
-        {'role': 'user', 'content': [{'type': 'image_url', 'image_url': 'data:image/png;base64,AAAA'}]},
-        _user_with_image('later.png', 'later'),
-    ]
-    result = keep_recent_image_turns(messages, keep=1)
-    assert result[0]['content'] == [{'type': 'text', 'text': '[Image]'}]
 
 
 # --- vision probe security & authorization regressions -----------------------

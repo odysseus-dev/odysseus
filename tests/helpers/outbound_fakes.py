@@ -20,8 +20,9 @@ _ORIGINALS = {name: getattr(httpx, name) for name in _METHODS}
 def route_safe_requests_to_patched_httpx(monkeypatch) -> None:
     from src import url_safety
 
-    def dispatch(method, url, *, block_private=False, verify=True, follow_redirects=False,
-                 httpx_module=None, **kwargs):
+    def dispatch(method, url, *, block_private=False, private_hosts=None, verify=True,
+                 follow_redirects=False, httpx_module=None, **kwargs):
+        del private_hosts
         cleaned = url_safety.validate_outbound_url(url, block_private=block_private)
         name = str(method or "get").strip().lower()
         target = getattr(httpx_module or httpx, name, None)

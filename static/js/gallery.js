@@ -1339,17 +1339,11 @@ function _renderEditorLanding() {
     });
   });
   document.getElementById('gallery-editor-new')?.addEventListener('click', async () => {
-    // openEditor() now returns a Promise — it's async because the size
-    // prompt is a styled modal. Await it before checking whether the
-    // editor actually opened (the user may have cancelled).
     try {
       await openEditor(null, null, null, 'New canvas');
     } catch (error) {
       // openEditor reports the initialization error and tears down its shell.
       console.error('[gallery] New canvas failed', error);
-    }
-    if (!document.querySelector('#gallery-editor-container .gallery-editor')) {
-      _renderEditorLanding();
     }
   });
   document.getElementById('gallery-editor-pick')?.addEventListener('click', () => {
@@ -1944,7 +1938,6 @@ function _openDetail(img) {
       if (uiModule) uiModule.showError('Failed to open editor: ' + (e?.message || 'unknown'));
     }
   };
-  document.getElementById('gallery-edit-btn')?.addEventListener('click', _openInEditor);
   document.getElementById('gallery-edit-direct-btn')?.addEventListener('click', _openInEditor);
 
   // Rotate — server-side image rotation. Forces a fresh URL afterwards
@@ -2708,29 +2701,12 @@ export function openGallery() {
     });
   }
 
-  // ── Toolbar overflow (⋮) ──
-  const moreBtn = document.getElementById('gallery-toolbar-more-btn');
-  const moreMenu = document.getElementById('gallery-toolbar-more-menu');
-  if (moreBtn && moreMenu) {
-    // `.dropdown { display:none }` isn't tied to [hidden], so toggling the
-    // attribute alone won't reveal it — set inline display too (inline wins).
-    const _setMore = (show) => { moreMenu.hidden = !show; moreMenu.style.display = show ? 'block' : 'none'; };
-    _setMore(false);
-    moreBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _setMore(moreMenu.hidden);
-    });
-    document.addEventListener('click', (e) => {
-      if (!moreMenu.hidden && !moreMenu.contains(e.target) && e.target !== moreBtn) _setMore(false);
-    });
-  }
 
   // ── Clear AI Tags ──
   const clearAiTagsBtn = document.getElementById('gallery-clear-ai-tags-btn');
   if (clearAiTagsBtn) {
     clearAiTagsBtn.addEventListener('click', async () => {
       if (clearAiTagsBtn.disabled) return;
-      if (moreMenu) { moreMenu.hidden = true; moreMenu.style.display = 'none'; }
       if (!await uiModule.styledConfirm(
         'Remove all AI-generated tags from every photo? Your own tags are kept.',
         { confirmText: 'Clear AI Tags', danger: true }
