@@ -1569,6 +1569,8 @@ def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: s
         f'    python3 -m pip install "{spec}"',
         '  else',
         f'    echo "[odysseus] Installing {label} in $_ody_engine. This happens once and can take several minutes."',
+        # The tool router installs at the same time and shares large downloads; uv gives up on the other after 5 minutes.
+        '    export UV_LOCK_TIMEOUT="${UV_LOCK_TIMEOUT:-7200}"',
         '    _ody_uv="$HOME/.local/share/odysseus/engines/uv"',
         '    { [ -x "$_ody_uv/bin/uv" ] || { python3 -m venv "$_ody_uv" && "$_ody_uv/bin/python" -m pip install -q uv; }; } \\',
         '      && "$_ody_uv/bin/uv" venv --quiet --clear --seed --python 3.12 "$_ody_engine" \\',

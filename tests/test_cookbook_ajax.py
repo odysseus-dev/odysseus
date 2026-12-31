@@ -997,3 +997,11 @@ def test_stop_all_includes_models_that_finished_loading():
     source = (ROOT / "static/js/cookbookRunning.js").read_text(encoding="utf-8")
     handler = source[source.index("querySelectorAll('[data-stop-server]')"):][:900]
     assert "'running', 'ready'" in handler
+
+
+def test_engine_and_router_wait_for_each_others_downloads():
+    from routes import cookbook_helpers
+    lines = Path(cookbook_helpers.__file__).read_text(encoding="utf-8")
+    router = (ROOT / "scripts/ajax_router_server.py").read_text(encoding="utf-8")
+    assert lines.index("UV_LOCK_TIMEOUT") < lines.index('uv" pip install --prerelease=allow')
+    assert router.index("UV_LOCK_TIMEOUT") < router.index('run(uv, "sync"')

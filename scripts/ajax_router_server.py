@@ -78,6 +78,8 @@ def install(home):
         extras += ["--extra", "mac"]
     elif shutil.which("nvidia-smi"):
         extras += ["--extra", "cuda"]
+    # The model's engine installs at the same time and shares large downloads; uv gives up on the other after 5 minutes.
+    os.environ.setdefault("UV_LOCK_TIMEOUT", "7200")
     run(uv, "sync", "--no-default-groups", *extras, cwd=code)
     # Quick when complete, and it finishes a download that was cut off.
     run(program(code / ".venv", "hf"), "download", BASE_REPO, "--revision", BASE_COMMIT, "--local-dir", base)
