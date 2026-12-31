@@ -37,13 +37,20 @@ _NEGATION = frozenset(
     "não nunca já jamais ya nunca pas plus jamais nicht kein keine nie mehr non più".split()
 )
 # "No" negates in English, Spanish and Italian. In Portuguese it means "in the",
-# and one of these words shows that a statement is Portuguese. Words that also occur
-# in other languages or as names, such as "o", "OS", "na", "nas" and "está", would hide a real "no".
+# and these words show that a statement is Portuguese. Words that also occur in
+# other languages, place names or abbreviations (such as "o", "OS", "na", "nas",
+# "está", "são" and "num") are excluded, and English/Spanish/Italian function
+# words override a stray Portuguese match.
 _PORTUGUESE = frozenset(
-    "um uma uns umas em com ao aos num numa não é são estão tenho tem têm sou estou "
-    "gosto gosta prefiro também seu sua seus suas meu minha meus minhas "
+    "um uma aos não é estão tenho têm estou gosto gosta prefiro também "
+    "seu sua seus suas meu minha meus minhas "
     "utilizador utilizadora usuário usuária "
     "moro mora trabalho trabalha estudo estuda nasci nasceu".split()
+)
+_OTHER_NO_LANG = frozenset(
+    "the user users user's has have had is are was were an and in on at of to for with from "
+    "el la los las un una y en con su sus tiene tienen usuario usuaria "
+    "il lo gli del della utente".split()
 )
 
 _CHANGE = re.compile(
@@ -112,7 +119,8 @@ def shared_words(first: object, second: object) -> int:
 def _negations(text: object) -> set[str]:
     """The words that turn a statement into its opposite. ``content_words`` leaves "no" out."""
     found = set(words(text))
-    return found & (_NEGATION - {"no"} if found & _PORTUGUESE else _NEGATION)
+    is_portuguese = len(found & _PORTUGUESE) > len(found & _OTHER_NO_LANG)
+    return found & (_NEGATION - {"no"} if is_portuguese else _NEGATION)
 
 
 def same_fact(first: str, second: str) -> bool:
