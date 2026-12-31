@@ -1,8 +1,13 @@
 /** Quick-add bar and the inline (full-screen on mobile) note editor. */
+import { itemsToMarkdown, parseTaskLines } from '../domain/markdownTasks.js';
+
 export function createQuickAdd({
   openPanel,
   state,
   createNote,
+  createSession,
+  canEditNote,
+  onNoteSaved,
   getDrawing,
   getColors,
   archiveNote,
@@ -27,17 +32,26 @@ export function createQuickAdd({
     const typeOf = t => t === 'todo' || t === 'checklist' ? 'todo' : t === 'draw' ? 'draw' : 'note';
     let currentType = typeOf(editNote?.note_type || initialType);
     const note = editNote || null;
+    const isReadOnly = !!(note && canEditNote && !canEditNote(note));
     let noteText = '';
     let todoRows = [];
+    const loadTodoRowsFromNote = (srcNote) => {
+      const items = Array.isArray(srcNote?.items) ? srcNote.items : [];
+      if (items.length) {
+        return items.map(item => ({ id: _uid(), text: String(item?.text ?? item ?? ''), done: !!item?.done }));
+      }
+      const parsed = parseTaskLines(String(srcNote?.content || ''));
+      if (parsed.length) {
+        return parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done }));
+      }
+      return String(srcNote?.content || '').split('\n')
+        .map(line => line.replace(/^\s*[-*]\s*(?:\[[ xX]\]\s*)?/, '').trim())
+        .filter(Boolean)
+        .map(text => ({ id: _uid(), text, done: false }));
+    };
     if (note) {
       if (currentType === 'todo') {
-        const items = Array.isArray(note.items) ? note.items : [];
-        todoRows = items.length
-          ? items.map(item => ({ id: _uid(), text: String(item?.text ?? item ?? ''), done: !!item?.done }))
-          : String(note.content || '').split('\n')
-            .map(line => line.replace(/^\s*[-*]\s*(?:\[[ xX]\]\s*)?/, '').trim())
-            .filter(Boolean)
-            .map(text => ({ id: _uid(), text, done: false }));
+        todoRows = loadTodoRowsFromNote(note);
       } else if (currentType === 'note') {
         noteText = String(note.content || '');
       }
@@ -49,20 +63,15 @@ export function createQuickAdd({
     let color = note?.color || '';
     let imageUrl = note?.image_url || '';
 
-    const draftKey = note ? `odysseus.noteDraft.edit.${note.id}` : 'odysseus.noteDraft.new';
-    let draft = null;
-    try { draft = JSON.parse(localStorage.getItem(draftKey) || 'null'); } catch (_) {}
-    if (draft && typeof draft === 'object') {
-      if (typeof draft.type === 'string') currentType = typeOf(draft.type);
-      if (typeof draft.text === 'string') noteText = draft.text;
-      if (Array.isArray(draft.rows)) todoRows = draft.rows.map(r => ({ id: r?.id || _uid(), text: String(r?.text || ''), done: !!r?.done }));
-      if (Object.prototype.hasOwnProperty.call(draft, 'color')) color = draft.color || '';
-      if (Object.prototype.hasOwnProperty.call(draft, 'imageUrl')) imageUrl = draft.imageUrl || '';
-      if (typeof draft.pinned === 'boolean') pinned = draft.pinned;
-      if (typeof draft.archived === 'boolean') archived = draft.archived;
-      if (Object.prototype.hasOwnProperty.call(draft, 'reminder')) reminder = draft.reminder || '';
-      if (typeof draft.repeat === 'string') repeat = draft.repeat;
-    }
+    const initialMeta = {
+      note_type: currentType === 'todo' ? 'checklist' : currentType,
+      color: color || null,
+      image_url: imageUrl || null,
+      pinned,
+      archived,
+      due_date: reminder || null,
+      repeat: repeat || 'none',
+    };
 
     const isMobile = isMobileView;
     let originalCard = null;
@@ -181,8 +190,113 @@ export function createQuickAdd({
     const moreBtn = form.querySelector('.note-form-more-btn');
     const moreMenu = form.querySelector('.note-form-more-menu');
     titleEl.value = String(note ? (note.title || '') : (initialText || '')).trimStart();
-    if (draft && typeof draft.title === 'string') titleEl.value = draft.title;
     form.dataset.noteType = currentType;
+    if (isReadOnly) {
+      titleEl.readOnly = true;
+      saveBtn.hidden = true;
+    }
+
+    const collectSessionDraft = () => {
+      if (currentType === 'todo') {
+        captureTodoRows();
+        const items = todoRows
+          .map(r => ({ id: r.id || _uid(), text: String(r.text || '').trim(), done: !!r.done }))
+          .filter(r => r.text);
+        return { title: titleEl.value.trim(), content: itemsToMarkdown(items) };
+      }
+      if (currentType === 'draw') {
+        return { title: titleEl.value.trim(), content: '' };
+      }
+      captureText();
+      return { title: titleEl.value.trim(), content: noteText };
+    };
+
+    const initialSessionContent = currentType === 'todo'
+      ? itemsToMarkdown(todoRows.map(r => ({ text: String(r.text || '').trim(), done: !!r.done })).filter(r => r.text))
+      : (currentType === 'draw' ? '' : noteText);
+
+    let lastSessionError = null;
+    let lastSavedNote = null;
+    let conflictBar = null;
+    const clearConflictBar = () => {
+      conflictBar?.remove();
+      conflictBar = null;
+    };
+    const applyServerCopy = (serverNote) => {
+      if (!serverNote) return;
+      titleEl.value = String(serverNote.title || '');
+      currentType = typeOf(serverNote.note_type || currentType);
+      form.dataset.noteType = currentType;
+      if (currentType === 'todo') {
+        todoRows = loadTodoRowsFromNote(serverNote);
+      } else {
+        noteText = String(serverNote.content || '');
+      }
+      renderBody();
+      onNoteSaved?.(serverNote, true);
+    };
+    const showConflictBanner = (conflict) => {
+      clearConflictBar();
+      const bar = document.createElement('div');
+      bar.className = 'note-form-conflict';
+      bar.setAttribute('role', 'alert');
+      bar.innerHTML = `
+        <span>This note changed elsewhere.</span>
+        <button type="button" class="note-form-conflict-reload note-form-text-btn">Reload</button>
+        <button type="button" class="note-form-conflict-keep note-form-text-btn">Keep mine</button>
+      `;
+      bar.querySelector('.note-form-conflict-reload').addEventListener('click', async () => {
+        clearConflictBar();
+        await session?.resolveConflict('reload');
+      });
+      bar.querySelector('.note-form-conflict-keep').addEventListener('click', async () => {
+        clearConflictBar();
+        lastSessionError = null;
+        await session?.resolveConflict('keep');
+        if (!session?.conflict && !lastSessionError) {
+          form.remove();
+          cleanupForm();
+        }
+      });
+      form.insertBefore(bar, bodyEl);
+      conflictBar = bar;
+    };
+
+    const sessionNote = note ? { ...note, content: initialSessionContent } : null;
+    const session = createSession ? createSession({
+      note: sessionNote,
+      collect: collectSessionDraft,
+      meta: { note_type: currentType === 'todo' ? 'checklist' : currentType },
+      readOnly: () => isReadOnly,
+      effects: {
+        created: (created) => { lastSavedNote = created; onNoteSaved?.(created, false); },
+        saved: (savedNote) => { lastSavedNote = savedNote; onNoteSaved?.(savedNote, true); },
+        reloaded: (serverNote) => { lastSavedNote = serverNote; applyServerCopy(serverNote); },
+        conflict: (c) => { showConflictBanner(c); },
+        failed: (err) => { lastSessionError = err; },
+        viewOnly: (err) => { lastSessionError = err || new Error('This note is view only'); },
+        gone: () => { lastSessionError = new Error('This note was deleted'); },
+      },
+    }) : null;
+
+    if (session && !isReadOnly) {
+      const stored = session.storedDraft();
+      if (stored && !stored.stale && typeof stored.content === 'string') {
+        if (typeof stored.title === 'string') titleEl.value = stored.title;
+        if (currentType === 'todo') {
+          const parsed = parseTaskLines(stored.content);
+          todoRows = parsed.length
+            ? parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done }))
+            : stored.content.split('\n').map(t => ({ id: _uid(), text: t, done: false }));
+        } else if (currentType === 'note') {
+          noteText = stored.content;
+        }
+        session.restoreDraft();
+        session.markDirty();
+      } else if (stored && stored.stale) {
+        session.discardDraft();
+      }
+    }
 
     const syncToggles = () => {
       remindBtn.classList.toggle('active', !!reminder);
@@ -341,6 +455,7 @@ export function createQuickAdd({
       if (ta) noteText = ta.value;
     };
     const captureTodoRows = () => {
+      if (!bodyEl.querySelector('.note-todo-rows')) return;
       todoRows = [...bodyEl.querySelectorAll('.note-todo-row')].map(row => ({
         id: row.dataset.id || _uid(),
         text: row.querySelector('.note-todo-input')?.value || '',
@@ -351,26 +466,23 @@ export function createQuickAdd({
     const writeDraftNow = () => {
       clearTimeout(draftTimer);
       draftTimer = null;
-      if (currentType === 'todo') captureTodoRows();
-      else captureText();
-      const payload = { title: titleEl.value, type: currentType, text: noteText, rows: todoRows, color, imageUrl, pinned, archived, reminder, repeat, updatedAt: Date.now() };
-      const hasContent = !!(String(payload.title || '').trim()
-        || (currentType !== 'draw' && String(payload.text || '').trim())
-        || (currentType === 'todo' && payload.rows.some(r => String(r.text || '').trim()))
-        || payload.imageUrl || payload.color || payload.reminder || payload.pinned || payload.archived);
-      try {
-        if (hasContent) localStorage.setItem(draftKey, JSON.stringify(payload));
-        else localStorage.removeItem(draftKey);
-      } catch (_) {}
+      if (isReadOnly) return;
+      if (session) {
+        session.flushBackup();
+      }
     };
     const scheduleDraftSave = () => {
-      clearTimeout(draftTimer);
-      draftTimer = setTimeout(writeDraftNow, 150);
+      if (isReadOnly) return;
+      if (session) {
+        session.markDirty();
+      }
     };
     const clearDraft = () => {
       clearTimeout(draftTimer);
       draftTimer = null;
-      try { localStorage.removeItem(draftKey); } catch (_) {}
+      if (session) {
+        session.discardDraft();
+      }
     };
 
     const insertMarkdown = (markdown) => {
@@ -536,7 +648,6 @@ export function createQuickAdd({
     wireAttach();
     form.addEventListener('input', scheduleDraftSave);
     form.addEventListener('change', scheduleDraftSave);
-    form.addEventListener('click', () => scheduleDraftSave());
     window.addEventListener('pagehide', writeDraftNow);
 
     const visualViewport = window.visualViewport;
@@ -582,7 +693,7 @@ export function createQuickAdd({
 
     let saving = false;
     async function save() {
-      if (saving) return;
+      if (saving || isReadOnly) return;
       captureText();
       if (currentType === 'todo') captureTodoRows();
       const title = titleEl.value.trim();
@@ -593,15 +704,98 @@ export function createQuickAdd({
       cancelBtn.disabled = true;
       saveBtn.textContent = 'Saving…';
       try {
-        if (!createNote) throw new Error('Notes are unavailable');
-        let payload;
         if (currentType === 'draw') {
+          if (!createNote) throw new Error('Notes are unavailable');
           const drawing = getDrawing?.();
           const upload = await drawing?._uploadCanvasAsPng(bodyEl.querySelector('.note-form-canvas'));
           if (!upload?.url) throw new Error('Failed to save drawing');
-          payload = { title, note_type: 'draw', content: '', image_url: upload.url };
+          const payload = { title, note_type: 'draw', content: '', image_url: upload.url };
           if (upload.galleryId) payload.gallery_id = upload.galleryId;
-        } else if (currentType === 'todo') {
+          payload.color = color || null;
+          if (pinned) payload.pinned = true;
+          if (reminder) payload.due_date = reminder;
+          if (reminder && repeat && repeat !== 'none') payload.repeat = repeat;
+          if (archived) payload.archived = true;
+          if (note) {
+            payload.id = note.id;
+            payload.body_revision = session?.revision || note.body_revision;
+            payload.base_updated_at = session?.base || note.updated_at;
+          }
+          await createNote(payload);
+          clearDraft();
+          form.remove();
+          cleanupForm();
+          return;
+        }
+
+        if (session) {
+          lastSessionError = null;
+          lastSavedNote = null;
+          const desiredType = currentType === 'todo' ? 'checklist' : 'note';
+          const metaPatch = {};
+          if (!note) {
+            metaPatch.note_type = desiredType;
+            metaPatch.color = color || null;
+            if (imageUrl) metaPatch.image_url = imageUrl;
+            if (pinned) metaPatch.pinned = true;
+            if (reminder) metaPatch.due_date = reminder;
+            if (reminder && repeat && repeat !== 'none') metaPatch.repeat = repeat;
+            await session.patchMeta(metaPatch);
+            session.markDirty();
+            await session.flush();
+            if (lastSessionError) throw lastSessionError;
+            if (archived && session.id) {
+              try {
+                const archivedNote = await session.patchMeta({ archived: true });
+                if (archivedNote) onNoteSaved?.(archivedNote, true);
+              } catch (_) {}
+            }
+            clearDraft();
+            form.remove();
+            cleanupForm();
+            return;
+          }
+
+          const draftNow = collectSessionDraft();
+          const bodyChanged = draftNow.title !== session.saved.title || draftNow.content !== session.saved.content;
+          if (bodyChanged) {
+            session.markDirty();
+            await session.flush();
+            if (session.conflict) {
+              saving = false; saveBtn.disabled = false; cancelBtn.disabled = false; saveBtn.textContent = 'Save';
+              return;
+            }
+            if (lastSessionError) throw lastSessionError;
+          }
+
+          if (desiredType !== initialMeta.note_type) metaPatch.note_type = desiredType;
+          if ((color || null) !== initialMeta.color) metaPatch.color = color || null;
+          if ((imageUrl || null) !== initialMeta.image_url) metaPatch.image_url = imageUrl || null;
+          if (pinned !== initialMeta.pinned) metaPatch.pinned = pinned;
+          if ((reminder || null) !== initialMeta.due_date) metaPatch.due_date = reminder || null;
+          if (reminder && (repeat || 'none') !== initialMeta.repeat) metaPatch.repeat = repeat || 'none';
+          if (archived !== initialMeta.archived) metaPatch.archived = archived;
+          if (bodyChanged && imageUrl && !Object.prototype.hasOwnProperty.call(metaPatch, 'image_url')) {
+            metaPatch.image_url = imageUrl;
+          }
+          if (Object.keys(metaPatch).length) {
+            if (Object.prototype.hasOwnProperty.call(metaPatch, 'note_type') || Object.prototype.hasOwnProperty.call(metaPatch, 'image_url')) {
+              if (session.revision) metaPatch.body_revision = session.revision;
+              if (session.base) metaPatch.base_updated_at = session.base;
+            }
+            const updated = await session.patchMeta(metaPatch);
+            if (updated) onNoteSaved?.(updated, true);
+          }
+
+          clearDraft();
+          form.remove();
+          cleanupForm();
+          return;
+        }
+
+        if (!createNote) throw new Error('Notes are unavailable');
+        let payload;
+        if (currentType === 'todo') {
           const items = todoRows.map(r => ({ id: r.id || _uid(), text: String(r.text || '').trim(), done: !!r.done })).filter(r => r.text);
           payload = { title, note_type: 'checklist', content: '', items };
         } else {
