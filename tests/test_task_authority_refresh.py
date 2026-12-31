@@ -90,13 +90,14 @@ def test_refresh_rejects_resource_owned_by_someone_else(monkeypatch):
     assert refreshed.backend_resources[0].incarnation == "sealed-incarnation"
 
 
-def test_heartbeat_route_does_not_stop_scheduler_tasks():
+def test_heartbeat_route_stops_only_the_tasks_of_its_own_user():
     src = open("app.py", encoding="utf-8").read()
     start = src.index("async def activity_heartbeat")
     block = src[start:start + 1200]
 
     assert "mark_browser_activity()" in block
-    assert "maybe_stop_background_tasks_for_heartbeat" not in block
+    # Whoever uses the app comes first, but only their own tasks make way.
+    assert "maybe_stop_background_tasks_for_heartbeat(partial(_stop_own_background_tasks, request))" in block
     assert "stop_background_tasks_for_foreground" not in block
 
 
