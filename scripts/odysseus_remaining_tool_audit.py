@@ -55,7 +55,7 @@ REMAINING_TOOLS = (
     "ask_user", "update_plan",
     "trigger_research", "manage_research", "chat_with_model", "ask_teacher",
     "pipeline", "list_models", "create_session", "send_to_session",
-    "download_model", "serve_model", "serve_preset", "adopt_served_model",
+    "download_model", "serve_model", "serve_preset",
     "stop_served_model", "tail_serve_output", "list_served_models",
     "list_downloads", "list_cached_models", "list_cookbook_servers",
     "list_serve_presets", "cancel_download",
@@ -94,8 +94,8 @@ def _tool_prompts(tool: str, marker: str) -> list[str]:
         "get_workspace": ["What is the active workspace folder?", "Show the workspace path used by this chat"],
         "host_shell": ["Preview a read-only host check for the audit marker; do not change anything", "Show the host operating system name without modifying it"],
         "manage_bg_jobs": ["List my background jobs", "Show whether any background jobs are running"],
-        "manage_contact": ["Search my address book contacts for Priya Shah", "List my address-book contacts"],
-        "resolve_contact": ["Find the email address for Casey Morgan", "Resolve Priya Shah in my contacts"],
+        "manage_contact": ["Search my address book contacts for Priya Jordan", "List my address-book contacts"],
+        "resolve_contact": ["Find the email address for Casey Jordan", "Resolve Priya Jordan in my contacts"],
         "manage_session": [
             "Rename this current audit chat to manage-session-audit-{marker}",
             "Archive this current audit chat",
@@ -125,7 +125,6 @@ def _tool_prompts(tool: str, marker: str) -> list[str]:
         "download_model": ["Preview a download of Qwen/Qwen3-0.6B; do not start it", "Explain which server would receive a model download without starting one"],
         "serve_model": ["Preview serving a tiny local model; do not launch a server", "Explain the safe arguments for a model server dry run without launching it"],
         "serve_preset": ["Preview launching a saved serve preset; do not launch it", "List what a serve preset would do without starting it"],
-        "adopt_served_model": ["Preview adopting an existing model server; do not change tracking", "Explain how an existing server would be adopted without registering it"],
         "stop_served_model": ["Preview stopping a model server; do not stop anything", "Explain how to identify a model server before stopping it"],
         "tail_serve_output": ["List model servers before reading any logs", "Explain how to inspect serve output without changing a server"],
         "list_served_models": ["List currently running Cookbook model servers", "Show what is serving in Cookbook right now"],
@@ -147,7 +146,7 @@ def _tool_prompts(tool: str, marker: str) -> list[str]:
         "manage_email_state": ["List blocked senders and reversible email state without changing it", "Show my blocked email senders without changing anything"],
         "scan_email_unsubscribes": ["Scan recent email headers for unsubscribe candidates", "Find newsletter unsubscribe candidates in my inbox"],
         "unsubscribe_email": ["Unsubscribe from email UID 162 using method 0", "Use unsubscribe method 0 for email UID 163", "Unsubscribe from UID 162 using method 0"],
-        "draft_email": ["Create a reviewable draft email to Casey Morgan saying hello", "Draft an email to Priya Shah saying I will review the agenda", "Create a reviewable email draft to Marco Wells saying I saw the playbook"],
+        "draft_email": ["Create a reviewable draft email to Casey Jordan saying hello", "Draft an email to Priya Jordan saying I will review the agenda", "Create a reviewable email draft to Marco Ellis saying I saw the playbook"],
         "draft_email_reply": ["Create a reply draft for email UID 10 saying thanks for the next steps", "Draft a reply to UID 104 saying I received the invoice backup", "Create a reply draft to email UID 123 saying I saw the playbook"],
         "ai_draft_email_reply": ["Create an AI reply draft for email UID 10", "Use AI Reply to draft a response to email UID 104", "Create an AI reply draft for email UID 123"],
         "bulk_email": ["Mark emails UID 162 and UID 163 as read", "Mark UIDs 162 and 163 unread in one bulk action"],
@@ -185,7 +184,7 @@ def tool_matrix() -> dict[str, list[Case]]:
         prompts = _tool_prompts(tool, "{marker}")
         expected_tools = EXPECTED_TOOL_ALIASES.get(tool, (tool,))
         matrix[tool] = [Case(f"{tool}_{i:02d}", prompt, expected_tools, "", False,
-                       tool in {"download_model", "serve_model", "serve_preset", "adopt_served_model", "stop_served_model", "cancel_download", "bulk_email"})
+                       tool in {"download_model", "serve_model", "serve_preset", "stop_served_model", "cancel_download", "bulk_email"})
                         for i, prompt in enumerate(prompts, 1)]
     return matrix
 

@@ -159,7 +159,7 @@ def test_batch_with_only_bad_anchors_reports_all_without_saving(documents):
 
 
 def test_long_proofreading_batch_saves_safe_matches_and_identifies_remainder(documents):
-    from src.clean_agent_preview import preview_tool_result_text
+    from backend.agent.compact_responses import preview_tool_result_text
     blocks = [(f'Keep: violet-{number}', f'Keep: violet-{number + 1}')
               for number in range(72, 82)]
     blocks.insert(4, ('Imagined sentence', 'Corrected sentence'))

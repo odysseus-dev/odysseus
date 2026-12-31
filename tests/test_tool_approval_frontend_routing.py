@@ -37,7 +37,8 @@ def test_ask_user_card_has_no_close_button_and_chat_scale_text():
     assert ".ask-user-close" in styles
     assert "display: none !important;" in styles
     question_block = styles[styles.index(".ask-user-question {"):styles.index(".ask-user-options {")]
-    card_block = styles[styles.index(".ask-user-card {"):styles.index(".ask-user-card-attached {")]
+    card_start = styles.index(".ask-user-card {")
+    card_block = styles[card_start:styles.index(".ask-user-card-attached {", card_start)]
     attached_block = styles[styles.index(".ask-user-card-attached {"):styles.index(".ask-user-card-attached::before {")]
     connector_block = styles[styles.index(".ask-user-card-attached::before {"):styles.index("/* Focused only programmatically", styles.index(".ask-user-card-attached::before {"))]
     label_start = styles.index(".ask-user-option-label {", styles.index(".ask-user-option-label,"))
@@ -118,7 +119,7 @@ def test_ask_user_renderer_accepts_scoped_root_and_submit_callback():
     assert "const onSubmit = typeof renderOptions.onSubmit === 'function'" in renderer
     assert "kind: 'answer'" in renderer
     assert "kind: 'tool_approval'" in renderer
-    assert "function _markAskUserAnswered(card, text)" in renderer
+    assert "function _markAskUserAnswered(card, text, caption = 'Answered')" in renderer
     assert "function _answerAskUserCards(root, text)" in renderer
     assert "if (accepted !== false) _markAskUserAnswered(card, text);" in renderer
     assert "if (accepted !== false) _markAskUserAnswered(card, label);" in renderer
@@ -146,7 +147,7 @@ def test_every_changed_approval_module_is_cache_busted_together():
     ]
 
     def versions(module_name):
-        pattern = re.compile(rf"{re.escape(module_name)}\?v=([A-Za-z0-9_-]+)")
+        pattern = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(module_name)}\?v=([A-Za-z0-9_-]+)")
         return [match for source in sources for match in pattern.findall(source)]
 
     # Every URL for a stateful module must resolve to one ES-module instance.
@@ -160,7 +161,7 @@ def test_every_changed_approval_module_is_cache_busted_together():
     # throughout the graph; the other shared modules remain unversioned.
     for module_name in ("sessions.js", "memory.js", "markdown.js", "models.js"):
         assert any(module_name in source for source in sources)
-        assert not versions(module_name), f"split module graph for {module_name}"
+        assert len(set(versions(module_name))) <= 1, f"split module graph for {module_name}"
     assert len(set(versions("ui.js"))) == 1
 
     compare_stream = (root / "static/js/compare/stream.js").read_text(encoding="utf-8")

@@ -1,9 +1,9 @@
-"""Task CRUD must not let non-admins schedule Cookbook serve actions."""
+"""Task CRUD must not let non-admins schedule Cookbook serve actions or send a result through an MCP server."""
 
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -20,6 +20,7 @@ import core.database as cdb
 import routes.task_routes as task_routes
 from core.database import ScheduledTask
 from core.database import TaskRun
+from src.agent_runtime.authority import seal_task_authority
 from src.task_scheduler import TaskScheduler
 
 _REAL_DATABASE_ATTRS = {
@@ -65,10 +66,17 @@ def configured_auth(monkeypatch):
     class FakeAuthManager:
         is_configured = True
 
+        def __init__(self, *args):
+            pass
+
         def is_admin(self, user):
             return user == "admin"
 
+        def get_user_created_stamp(self, user):
+            return 1.0
+
     monkeypatch.setattr(core_auth, "AuthManager", FakeAuthManager)
+    monkeypatch.setattr(core_auth, "_DEFAULT_AUTH_MANAGER", None)
 
 
 @pytest.fixture()
@@ -85,6 +93,26 @@ def builtin_action_info(monkeypatch):
         },
         raising=False,
     )
+
+
+_MCP_TARGET = "mcp__team_chat__send_message"
+_MCP_REASON = "Sending the result through an MCP server requires admin privileges"
+
+# Stored tasks that another account may not run.
+_admin_only_tasks = pytest.mark.parametrize(("action", "output_target", "reason"), [
+    ("cookbook_serve", "session", "Action 'cookbook_serve' requires admin privileges"),
+    ("summarize_emails", _MCP_TARGET, _MCP_REASON),
+])
+
+
+@pytest.fixture()
+def mcp_manager(monkeypatch):
+    manager = SimpleNamespace(
+        call_tool=AsyncMock(return_value={"exit_code": 0, "stdout": "ok"}),
+        get_all_tools=lambda: [{"name": "send_message", "qualified_name": _MCP_TARGET, "server_name": "Team chat"}],
+    )
+    monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: manager)
+    return manager
 
 
 def _req(user):
@@ -118,6 +146,7 @@ def _seed_action_task(
     task_type="action",
     webhook_token=None,
     next_run=None,
+    output_target="session",
 ):
     db = session_factory()
     try:
@@ -130,7 +159,7 @@ def _seed_action_task(
             action=action,
             trigger_type="webhook",
             status="active",
-            output_target="session",
+            output_target=output_target,
             webhook_token=webhook_token,
             next_run=next_run,
         )
@@ -207,10 +236,11 @@ async def test_non_admin_cannot_update_task_type_to_activate_existing_cookbook_s
 
 
 @pytest.mark.asyncio
-async def test_non_admin_cannot_manually_run_existing_cookbook_serve_task(
-    task_db, configured_auth
+@_admin_only_tasks
+async def test_non_admin_cannot_manually_run_existing_admin_only_task(
+    task_db, configured_auth, action, output_target, reason
 ):
-    _seed_action_task(task_db, "alice-task", "alice", action="cookbook_serve")
+    _seed_action_task(task_db, "alice-task", "alice", action=action, output_target=output_target)
     scheduler = SimpleNamespace(run_task_now=MagicMock())
     router = task_routes.setup_task_routes(scheduler)
     for route in router.routes:
@@ -223,27 +253,29 @@ async def test_non_admin_cannot_manually_run_existing_cookbook_serve_task(
     with pytest.raises(HTTPException) as exc:
         await run_task(_req("alice"), "alice-task")
 
-    assert exc.value.status_code == 403
+    assert (exc.value.status_code, exc.value.detail) == (403, reason)
     scheduler.run_task_now.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_webhook_rejects_stale_non_admin_cookbook_serve_task(
-    task_db, configured_auth
+@_admin_only_tasks
+async def test_webhook_rejects_stale_non_admin_task(
+    task_db, configured_auth, action, output_target, reason
 ):
     _seed_action_task(
         task_db,
         "alice-task",
         "alice",
-        action="cookbook_serve",
+        action=action,
         webhook_token="secret",
+        output_target=output_target,
     )
     webhook_trigger = _endpoint("POST", "/api/tasks/{task_id}/webhook/{token}")
 
     with pytest.raises(HTTPException) as exc:
         await webhook_trigger("alice-task", "secret")
 
-    assert exc.value.status_code == 403
+    assert (exc.value.status_code, exc.value.detail) == (403, reason)
     db = task_db()
     try:
         task = db.query(ScheduledTask).filter(ScheduledTask.id == "alice-task").first()
@@ -254,19 +286,23 @@ async def test_webhook_rejects_stale_non_admin_cookbook_serve_task(
 
 
 @pytest.mark.asyncio
-async def test_scheduler_pauses_stale_non_admin_cookbook_serve_task(
-    task_db, configured_auth
+@_admin_only_tasks
+async def test_scheduler_pauses_stale_non_admin_task(
+    task_db, configured_auth, mcp_manager, action, output_target, reason
 ):
     due = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
     _seed_action_task(
         task_db,
         "alice-task",
         "alice",
-        action="cookbook_serve",
+        action=action,
         next_run=due,
+        output_target=output_target,
     )
     db = task_db()
     try:
+        db.get(ScheduledTask, "alice-task").request_authority_json = seal_task_authority(
+            "{}", "action", action, owner="alice")
         db.add(TaskRun(id="run-1", task_id="alice-task", status="queued"))
         db.commit()
     finally:
@@ -274,6 +310,7 @@ async def test_scheduler_pauses_stale_non_admin_cookbook_serve_task(
 
     scheduler = TaskScheduler.__new__(TaskScheduler)
     scheduler._task_handles = {}
+    scheduler._interruptible = {}
     await scheduler._execute_task_locked(
         "alice-task",
         "run-1",
@@ -288,9 +325,52 @@ async def test_scheduler_pauses_stale_non_admin_cookbook_serve_task(
         assert task.status == "paused"
         assert task.next_run is None
         assert run.status == "error"
-        assert run.error == "Action 'cookbook_serve' requires admin privileges"
+        assert run.error == reason
     finally:
         db.close()
+    mcp_manager.call_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_non_admin_cannot_choose_an_mcp_server_for_the_result(task_db, configured_auth):
+    _seed_action_task(task_db, "alice-task", "alice")
+    create_task = _endpoint("POST", "/api/tasks")
+    update_task = _endpoint("PUT", "/api/tasks/{task_id}")
+    create = task_routes.TaskCreate(
+        name="Digest", prompt="Summarize my notes", trigger_type="webhook", output_target=_MCP_TARGET)
+    update = task_routes.TaskUpdate(output_target=_MCP_TARGET)
+
+    for call in (create_task(_req("alice"), create), update_task(_req("alice"), "alice-task", update)):
+        with pytest.raises(HTTPException) as exc:
+            await call
+        assert (exc.value.status_code, exc.value.detail) == (403, _MCP_REASON)
+
+    db = task_db()
+    try:
+        assert [t.output_target for t in db.query(ScheduledTask)] == ["session"]
+    finally:
+        db.close()
+    assert (await create_task(_req("admin"), create))["output_target"] == _MCP_TARGET
+
+
+@pytest.mark.asyncio
+async def test_non_admin_can_move_a_stored_task_off_an_mcp_server(task_db, configured_auth):
+    _seed_action_task(task_db, "alice-task", "alice", output_target=_MCP_TARGET)
+
+    out = await _endpoint("PUT", "/api/tasks/{task_id}")(
+        _req("alice"), "alice-task", task_routes.TaskUpdate(output_target="email"))
+
+    assert out["output_target"] == "email"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("user", "offered"), [("alice", False), ("admin", True)])
+async def test_only_an_admin_is_offered_an_mcp_server_for_the_result(configured_auth, mcp_manager, user, offered):
+    out = await _endpoint("GET", "/api/tasks/meta/output-targets")(_req(user))
+
+    values = [target["value"] for target in out["targets"]]
+    assert values[:3] == ["session", "notification", "email"]
+    assert (_MCP_TARGET in values) is offered
 
 
 @pytest.mark.asyncio

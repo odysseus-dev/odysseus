@@ -114,6 +114,7 @@ def test_legacy_cleanup_against_a_private_real_tmux_server(tmp_path, monkeypatch
     import shlex
     import shutil
     import subprocess
+    import time
     real_tmux = shutil.which("tmux")
     if os.name == "nt" or not real_tmux:
         pytest.skip("requires POSIX tmux")
@@ -123,6 +124,13 @@ def test_legacy_cleanup_against_a_private_real_tmux_server(tmp_path, monkeypatch
     wrapper.chmod(0o700)
     subprocess.run([real_tmux, "-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "ody-agent-real",
                     "env", f"HOME={DATA_DIR}", "TERM=xterm-256color", "/bin/bash", "--noprofile", "--norc"], check=True)
+    # The session starts as `env ...` and only then becomes the agent shell.
+    for _ in range(100):
+        current = subprocess.run([real_tmux, "-S", socket, "display-message", "-p", "-t", "ody-agent-real",
+                                  "#{pane_current_command}"], capture_output=True, text=True).stdout.strip()
+        if current == "bash":
+            break
+        time.sleep(0.05)
     original = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name: str(wrapper) if name == "tmux" else original(name))
     monkeypatch.setattr(containment, "_store_path", lambda: tmp_path / "grants.json")

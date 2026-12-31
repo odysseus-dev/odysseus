@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import shlex
@@ -11,6 +12,8 @@ from core.middleware import require_admin
 from core.platform_compat import run_ssh_command
 from routes._validators import validate_remote_host, validate_ssh_port
 
+logger = logging.getLogger(__name__)
+
 
 # Backends the manual hardware simulator accepts. Must stay a subset of what
 # services.hwfit.fit understands so a simulated box ranks like a real one:
@@ -20,7 +23,7 @@ _MANUAL_BACKENDS = {"cuda", "rocm", "metal", "cpu_x86", "cpu_arm"}
 _OFFICIAL_NAMESPACES = {
     "apple", "allenai", "black-forest-labs", "cohere", "deepseek-ai",
     "google", "ibm", "lightricks", "meta-llama", "microsoft", "mistralai",
-    "nvidia", "openai", "qwen", "stabilityai", "tencent", "tiiuae",
+    "nvidia", "openai", "pewdsiepie", "qwen", "stabilityai", "tencent", "tiiuae",
     "upstage", "zai-org", "runwayml",
 }
 
@@ -70,6 +73,9 @@ def _apply_manual_hardware(system, manual_mode="", manual_gpu_count="", manual_v
         system["available_ram_gb"] = round(override_ram_gb, 1)
         system["total_ram_gb"] = round(override_ram_gb, 1)
     system["manual_hardware"] = True
+    # These describe the card that is really installed.
+    for fact in ("gpu_arch", "gpu_family", "compute_capability"):
+        system.pop(fact, None)
 
     if manual_mode == "ram":
         # RAM-only simulation — wipe GPU entirely so the ranker uses
@@ -174,6 +180,9 @@ def _inspect_model_path(model_path: str, host: str = "", ssh_port: str = "") -> 
             cfg = json.loads(raw_config)
         except Exception:
             cfg = {}
+        if isinstance(cfg.get("text_config"), dict):
+            # Vision models describe their language half separately.
+            cfg = {**cfg, **cfg["text_config"]}
         for key in ("context_length", "max_position_embeddings", "n_ctx_train", "model_max_length", "max_seq_len"):
             value = cfg.get(key)
             if isinstance(value, (int, float)) and value > 0:
@@ -233,11 +242,13 @@ def setup_hwfit_routes():
             try:
                 catalog_refresh = refresh_dynamic_catalogs(force=True)
             except Exception as e:
-                catalog_refresh = {"error": str(e)}
+                logger.warning("Dynamic catalog refresh failed: %s", e)
+                catalog_refresh = {"error": f"Catalog refresh failed ({type(e).__name__})"}
         if not get_models():
             return {
                 "system": system,
                 "models": [],
+                "catalog_empty": True,
                 "error": "Model catalog is empty. Use Rescan in Cookbook while online to populate runtime model data; offline recommendations require a previously populated cache.",
                 **({"catalog_refresh": catalog_refresh} if catalog_refresh is not None else {}),
             }

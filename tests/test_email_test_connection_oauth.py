@@ -333,7 +333,7 @@ async def test_test_connection_verifies_imap_tls_before_loading_oauth_token(
     )
     with mock.patch("core.database.SessionLocal", Factory), \
          mock.patch(
-             "routes.email_routes.ssl.create_default_context",
+             "src.tls_overrides.ssl.create_default_context",
              return_value=context,
          ), mock.patch(
              "routes.email_helpers._PolicyIMAP4",
@@ -409,7 +409,7 @@ async def test_test_connection_verifies_smtp_tls_before_loading_oauth_token(
     )
     with mock.patch("core.database.SessionLocal", Factory), \
          mock.patch(
-             "routes.email_routes.ssl.create_default_context",
+             "src.tls_overrides.ssl.create_default_context",
              return_value=context,
          ), mock.patch(
              "routes.email_routes._PolicySMTP",

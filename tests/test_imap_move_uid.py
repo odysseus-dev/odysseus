@@ -50,7 +50,30 @@ def test_move_uses_uid_commands_not_seqnum(email_helpers, monkeypatch):
     assert ok is True
     verbs = [c[0] for c in fake.calls]
     uid_ops = [c[1] for c in fake.calls if c[0] == "uid"]
-    assert "COPY" in uid_ops and "STORE" in uid_ops
+    assert uid_ops == ["MOVE"]
     # the sequence-number commands must NOT be used to address a UID
     assert "copy" not in verbs
     assert "store" not in verbs
+    assert "expunge" not in verbs
+
+
+class _NoMoveIMAP(_FakeIMAP):
+    def uid(self, *a):
+        self.calls.append(("uid",) + a)
+        if a[0] == "MOVE":
+            return ("NO", [b"MOVE unsupported"])
+        if a[0] == "FETCH":
+            return ("OK", [b"1 (UID 90521 FLAGS ())"])
+        return ("OK", [b""])
+
+
+def test_copy_fallback_expunges_only_the_moved_uid(email_helpers, monkeypatch):
+    fake = _NoMoveIMAP()
+    monkeypatch.setattr(email_helpers, "_imap_connect", lambda *a, **k: fake)
+    assert email_helpers._imap_move(b"90521", "Spam", src="INBOX") is True
+    uid_ops = [(c[1], c[2]) for c in fake.calls if c[0] == "uid"]
+    assert ("COPY", b"90521") in uid_ops
+    assert ("STORE", b"90521") in uid_ops
+    assert ("EXPUNGE", b"90521") in uid_ops
+    # a mailbox-wide EXPUNGE would destroy unrelated \\Deleted messages
+    assert ("expunge",) not in fake.calls

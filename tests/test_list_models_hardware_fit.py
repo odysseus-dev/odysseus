@@ -27,6 +27,7 @@ async def test_recommended_model_filter_uses_hardware_fit_backend(monkeypatch):
             "exit_code": 0,
         }
 
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: owner == "pewds")
     monkeypatch.setattr("src.tools.system.do_app_api", fake_app_api)
 
     result = await list_models("recommended", owner="pewds")

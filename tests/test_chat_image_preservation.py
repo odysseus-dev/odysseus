@@ -17,6 +17,9 @@ def test_chat_deletion_respects_image_choice(tmp_path, monkeypatch, delete_image
     monkeypatch.setattr(session_image_cleanup, 'GENERATED_IMAGES_DIR', str(tmp_path))
     image_path = tmp_path / 'picture.png'
     image_path.write_bytes(b'image fixture')
+    preview = tmp_path / '.thumbs' / 'picture_600.webp'
+    preview.parent.mkdir()
+    preview.write_bytes(b'preview fixture')
     with factory() as db:
         db.add(Session(id='chat', name='Test', endpoint_url='http://example.test', model='test', owner='alice'))
         db.add(ChatMessage(id='message', session_id='chat', role='assistant', content='An image'))
@@ -37,6 +40,7 @@ def test_chat_deletion_respects_image_choice(tmp_path, monkeypatch, delete_image
         if not delete_images:
             assert image.session_id is None
     assert image_path.exists() is (not delete_images)
+    assert preview.exists() is (not delete_images)
     engine.dispose()
 
 

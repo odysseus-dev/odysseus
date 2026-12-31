@@ -12,6 +12,7 @@ The export route reads that pointer to find the source PDF + sidecar JSON,
 then asks an LLM to map markdown values back to AcroForm field names.
 """
 
+import html
 import json
 import logging
 import os
@@ -102,8 +103,10 @@ _PLAIN_FRONT_MATTER_RE = re.compile(
 #   - **label:** value <!-- field=NAME-ENC type=text -->
 #   - **label** [opts]: value <!-- field=NAME-ENC type=choice -->
 #   - [x] **label** <!-- field=NAME-ENC type=checkbox -->
+# Accept Unicode word characters for older saved markers, whose encoder left
+# non-ASCII letters/numbers literal. Newly rendered names are ASCII-safe.
 _FIELD_BULLET_RE = re.compile(
-    r'^\s*-\s+(?P<body>.*?)\s*<!--\s*field=(?P<name>[A-Za-z0-9_.%-]+)\s+type=(?P<type>\w+)\s*-->\s*$'
+    r'^\s*-\s+(?P<body>.*?)\s*<!--\s*field=(?P<name>[\w.%-]+)\s+type=(?P<type>\w+)\s*-->\s*$'
 )
 
 
@@ -115,7 +118,7 @@ def _encode_name(name: str) -> str:
     """
     out = []
     for ch in name or "":
-        if ch.isalnum() or ch in ("_", ".", "-"):
+        if (ch.isascii() and ch.isalnum()) or ch in ("_", ".", "-"):
             out.append(ch)
         else:
             for b in ch.encode("utf-8"):
@@ -177,7 +180,11 @@ def find_source_upload_id(content: str) -> Optional[str]:
     """
     from src.upload_handler import is_valid_upload_id
 
-    m = _FRONT_MATTER_RE.search(content or "") or _PLAIN_FRONT_MATTER_RE.search(content or "")
+    # Older imports could pass the front matter through rich-text/HTML
+    # rendering, storing it as `&lt;!-- pdf_source ... --&gt;`. Decode entities
+    # so those documents keep their PDF source instead of looking orphaned.
+    text = html.unescape(content or "")
+    m = _FRONT_MATTER_RE.search(text) or _PLAIN_FRONT_MATTER_RE.search(text)
     if not m:
         return None
     upload_id = m.group("upload_id")
@@ -212,6 +219,7 @@ def create_plain_pdf_document(
     upload_id: str,
     title: str,
     body_text: Optional[str] = None,
+    owner: Optional[str] = None,
 ) -> Optional[str]:
     """Create a markdown Document for a non-form PDF and set it active.
 
@@ -236,7 +244,7 @@ def create_plain_pdf_document(
             current_content=content,
             version_count=1,
             is_active=True,
-            owner=_sess.owner if _sess else None,
+            owner=_sess.owner if _sess else owner,
         )
         ver = DocumentVersion(
             id=ver_id,
@@ -395,6 +403,7 @@ def create_form_markdown_document(
     upload_id: str,
     title: str,
     intro_text: Optional[str] = None,
+    owner: Optional[str] = None,
 ) -> Optional[str]:
     """Create a markdown Document for an editable form and set it active.
 
@@ -419,7 +428,7 @@ def create_form_markdown_document(
             current_content=content,
             version_count=1,
             is_active=True,
-            owner=_sess.owner if _sess else None,
+            owner=_sess.owner if _sess else owner,
         )
         ver = DocumentVersion(
             id=ver_id,

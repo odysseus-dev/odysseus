@@ -9,7 +9,7 @@ from src.constants import (
     DATA_DIR, PERSONAL_DIR, RUNBOOK_DIR, UPLOAD_DIR, AGENT_WORKSPACE_DIR,
     SESSIONS_FILE, DEFAULT_HOST, OPENAI_API_KEY
 )
-from src.memory import MemoryManager
+from src.memory import MemoryManager, MemoryStoreUnreadable
 from src.memory_provider import MemoryProviderRegistry, NativeMemoryProvider
 from services.memory.skills import SkillsManager
 from core.session_manager import SessionManager
@@ -92,12 +92,13 @@ def initialize_managers(base_dir: str, rag_manager=None) -> Dict[str, Any]:
         embedding_model = getattr(rag_manager, '_model', None) if rag_manager else None
         memory_vector = MemoryVectorStore(DATA_DIR, embedding_model=embedding_model)
         if memory_vector.healthy:
-            # Rebuild index from existing memories if empty
+            # Startup can race another worker's edits. Use the same guarded
+            # publication as a live repair, without dropping any collections.
             if memory_vector.count() == 0:
-                existing = memory_manager.load()
-                if existing:
-                    memory_vector.rebuild(existing)
-                    logger.info(f"Rebuilt memory vector index from {len(existing)} existing entries")
+                try:
+                    memory_vector.repair(memory_manager.load_all_for_update)
+                except MemoryStoreUnreadable as error:
+                    logger.warning("Skipping memory index repair until the store is readable: %s", error)
             logger.info("MemoryVectorStore initialized")
         else:
             # Keep the unhealthy object (do NOT reset to None): consumers gate on

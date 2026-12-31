@@ -107,6 +107,39 @@ def test_fallback_emits_indicator_when_primary_fails(monkeypatch):
     assert any('"delta": "hello"' in c for c in chunks)
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_reading_progress_is_passed_on_at_once_and_does_not_commit_a_candidate(monkeypatch, strict):
+    reading = 'data: {"type": "prompt_progress", "processed": 1, "total": 4}\n\n'
+    arrived = []
+
+    def per_model(model):
+        if model == "primary":
+            yield reading
+            arrived.append("primary still silent")
+            yield 'event: error\ndata: {"error": "down", "status": 503}\n\n'
+        else:
+            yield 'data: {"delta": "answer"}\n\n'
+            yield "data: [DONE]\n\n"
+
+    async def fake_stream(url, model, messages, **kwargs):
+        for chunk in per_model(model):
+            yield chunk
+
+    monkeypatch.setattr(llm_core, "stream_llm", fake_stream)
+
+    async def run():
+        async for chunk in llm_core.stream_llm_with_fallback(
+                [("u1", "primary", {}), ("u2", "backup", {})], [{"role": "user", "content": "hi"}],
+                strict_settlement=strict):
+            arrived.append(chunk)
+
+    asyncio.run(run())
+
+    assert arrived[:2] == [reading, "primary still silent"]
+    assert any('"fallback"' in chunk for chunk in arrived)
+    assert 'data: {"delta": "answer"}\n\n' in arrived
+
+
 def test_no_fallback_event_when_primary_succeeds(monkeypatch):
     def per_model(model):
         return ['data: {"delta": "ok"}\n\n', "data: [DONE]\n\n"]
@@ -534,6 +567,9 @@ def test_response_cache_is_partitioned_by_non_secret_header_identity(monkeypatch
             json={"choices": [{"message": {"content": f"answer from {credential}"}}]},
         )
 
+    from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+    route_safe_requests_to_patched_httpx(monkeypatch)
     monkeypatch.setattr(llm_core.httpx, "post", fake_post)
     messages = [{"role": "user", "content": "same prompt"}]
     try:
@@ -931,6 +967,7 @@ _ABSURD_USAGE_COUNT = 10**1000
                 }),
                 'data: ' + json.dumps({
                     "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn"},
                     "usage": {"output_tokens": 1},
                 }),
                 'data: ' + json.dumps({"type": "message_stop"}),
@@ -1003,6 +1040,7 @@ def test_provider_adapters_ignore_absurd_usage_without_losing_output(
                 }),
                 "data: " + json.dumps({
                     "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn"},
                     "usage": {"output_tokens": 1},
                 }),
                 "data: " + json.dumps({"type": "message_stop"}),
@@ -1089,6 +1127,121 @@ def test_degenerate_stream_guard_allows_long_rows_with_changing_values():
     )
 
     assert guard.check(rows) is None
+
+
+def _latex_matrix(cell):
+    rows = (" & ".join(cell(i, j) for j in range(8)) for i in range(8))
+    return "$$\\begin{pmatrix}\n" + " \\\\\n".join(rows) + "\n\\end{pmatrix}$$\n"
+
+
+@pytest.mark.parametrize("text", [
+    _latex_matrix(lambda i, j: "0"),
+    _latex_matrix(lambda i, j: "1" if i == j else "0"),
+    _latex_matrix(lambda i, j: "2e10"),
+    _latex_matrix(lambda i, j: "1e-5"),
+    _latex_matrix(lambda i, j: "1.25e-3"),
+    _latex_matrix(lambda i, j: "-0.125"),
+    _latex_matrix(lambda i, j: "0.0"),
+    _latex_matrix(lambda i, j: "3.14"),
+    "buf = [" + ", ".join("0" for _ in range(64)) + "]\n",
+    "buf = [" + ", ".join("1.25e-3" for _ in range(64)) + "]\n",
+    "buf = [" + ", ".join("-0.125" for _ in range(64)) + "]\n",
+    "t,v1,v2,v3\n" + "\n".join(f"{i},1.25e-3,-0.125,2e10" for i in range(25)) + "\n",
+    "\n".join(f"{i}. Solve: $\\frac{{{i}}}{{{i+1}}}x + \\frac{{1}}{{{i+2}}} = \\frac{{{i+3}}}{{{i+4}}}$" for i in range(1, 20)) + "\n",
+    "<svg>" + "".join(f'<rect x="{i*10}" y="{j*10}" width="10" height="10" fill="#abc"/>' for i in range(4) for j in range(4)) + "</svg>\n",
+    "{" + ", ".join(f'"key_{i}": "translation_{i}"' for i in range(40)) + "}\n",
+])
+@pytest.mark.parametrize("chunk", [1, 3, 6, 8, 16, 32, 64, 128])
+def test_degenerate_stream_guard_allows_numeric_data(text, chunk):
+    """#5560: legitimate matrices, scientific numbers, tables, and structured data
+    repeat values or formatting by design; they are not token collapse."""
+    guard = llm_core._DegenerateStreamGuard("math-model")
+
+    assert all(guard.check(text[i:i + chunk]) is None for i in range(0, len(text), chunk))
+
+
+@pytest.mark.parametrize("chunk", [1, 6, 64, 3000])
+def test_degenerate_stream_guard_allows_numeric_data_full_and_char_stream(chunk):
+    text = _latex_matrix(lambda i, j: "1.25e-3")
+    guard = llm_core._DegenerateStreamGuard("math-model")
+
+    assert all(guard.check(text[i:i + chunk]) is None for i in range(0, len(text), chunk))
+
+
+@pytest.mark.parametrize("loop_text", [
+    "0 " * 3000,
+    "1.25e-3 " * 3000,
+    "1 2 " * 1500,
+])
+@pytest.mark.parametrize("chunk", [1, 6, 32, 64, 3000])
+def test_degenerate_stream_guard_still_stops_an_endless_number_run(loop_text, chunk):
+    guard = llm_core._DegenerateStreamGuard("looping-model")
+
+    stopped = False
+    for i in range(0, len(loop_text), chunk):
+        res = guard.check(loop_text[i:i + chunk])
+        if res is not None:
+            assert "numbers in a row" in res
+            stopped = True
+            break
+    assert stopped
+
+
+@pytest.mark.parametrize("loop_text", [
+    "row 0 0 0 0 " * 300,
+    "Step 1 2 3 " * 200,
+])
+@pytest.mark.parametrize("chunk", [1, 6, 32, 64, 1500])
+def test_degenerate_stream_guard_still_stops_a_mixed_word_number_loop(loop_text, chunk):
+    guard = llm_core._DegenerateStreamGuard("looping-model")
+
+    stopped = False
+    for i in range(0, len(loop_text), chunk):
+        res = guard.check(loop_text[i:i + chunk])
+        if res is not None:
+            assert "repeated" in res
+            stopped = True
+            break
+    assert stopped
+
+
+@pytest.mark.parametrize("loop_text", [
+    "Summer " * 80,
+    "also be a software developer mode " * 30,
+])
+@pytest.mark.parametrize("chunk", [1, 6, 32, 64, 500])
+def test_degenerate_stream_guard_still_stops_repeated_words_and_phrases(loop_text, chunk):
+    guard = llm_core._DegenerateStreamGuard("looping-model")
+
+    stopped = False
+    for i in range(0, len(loop_text), chunk):
+        res = guard.check(loop_text[i:i + chunk])
+        if res is not None:
+            assert "repeated" in res
+            stopped = True
+            break
+    assert stopped
+
+
+@pytest.mark.parametrize("bad_token", [
+    "1face ",
+    "1e ",
+    "25e ",
+    "0x12 ",
+])
+@pytest.mark.parametrize("chunk", [1, 6, 32, 64, 250])
+def test_degenerate_stream_guard_stops_alphanumeric_repetition_resembling_numbers(bad_token, chunk):
+    guard = llm_core._DegenerateStreamGuard("looping-model")
+    text = bad_token * 50
+
+    stopped = False
+    for i in range(0, len(text), chunk):
+        res = guard.check(text[i:i + chunk])
+        if res is not None:
+            assert "repeated" in res
+            stopped = True
+            break
+    assert stopped
 
 
 def test_terminal_stream_retries_degenerate_generation_before_emitting(monkeypatch):
@@ -1632,52 +1785,3 @@ def test_summarize_stream_error():
     assert "400" in llm_core._summarize_stream_error('event: error\ndata: {"status": 400, "text": "nope"}\n\n')
     assert llm_core._summarize_stream_error(None) == "primary model failed"
     assert llm_core._summarize_stream_error("garbage") == "primary model failed"
-
-
-def test_native_tool_rejection_rebuilds_and_retries_same_candidate(monkeypatch):
-    requests = []
-    recoveries = []
-
-    async def fake_stream(url, model, messages, **kwargs):
-        requests.append({"messages": messages, "tools": kwargs.get("tools")})
-        if len(requests) == 1:
-            yield (
-                'event: error\ndata: {"status": 400, "text": '
-                '"\\\"auto\\\" tool choice requires --enable-auto-tool-choice '
-                'and --tool-call-parser to be set"}\n\n'
-            )
-            return
-        yield 'data: {"delta": "```bash\\nprintf ok\\n```"}\n\n'
-        yield "data: [DONE]\n\n"
-
-    async def recover(index, url, model, headers, error_chunk):
-        recoveries.append((index, url, model, error_chunk))
-        return {
-            "messages": [{"role": "system", "content": "Use fenced tools."}],
-            "kwargs": {"tools": None},
-        }
-
-    monkeypatch.setattr(llm_core, "stream_llm", fake_stream)
-
-    async def run():
-        return [
-            chunk
-            async for chunk in llm_core.stream_llm_with_fallback(
-                [("http://local.example/v1", "qwen3", {})],
-                [{"role": "user", "content": "act"}],
-                tools=[{"type": "function", "function": {"name": "bash"}}],
-                candidate_capability_recovery_factory=recover,
-            )
-        ]
-
-    chunks = asyncio.run(run())
-
-    assert len(recoveries) == 1
-    assert len(requests) == 2
-    assert requests[0]["tools"]
-    assert requests[1] == {
-        "messages": [{"role": "system", "content": "Use fenced tools."}],
-        "tools": None,
-    }
-    assert not any(chunk.startswith("event: error") for chunk in chunks)
-    assert any("```bash" in chunk for chunk in chunks)

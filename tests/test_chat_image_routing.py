@@ -8,6 +8,7 @@ import json
 import ast
 import asyncio
 import inspect
+import re
 import time
 from types import SimpleNamespace
 
@@ -77,6 +78,18 @@ def test_namespaced_gpt_image_model_routes_to_image_generation_without_endpoint_
     assert chat_routes._is_image_generation_session(_session(model="openai/gpt-5-image"))
 
 
+@pytest.mark.parametrize("model, is_image", [
+    ("YeungNLP/firefly-llama2-13b-chat", False),
+    ("YeungNLP/firefly-llama2-7b-chat", False),
+    ("firefly-image-4", True),
+])
+def test_firefly_chat_models_on_an_llm_endpoint_stay_in_chat(monkeypatch, model, is_image):
+    endpoint = _endpoint("http://localhost:11434/v1", model_type="llm", models=[model])
+    monkeypatch.setattr(chat_routes, "SessionLocal", lambda: _FakeDb([endpoint]))
+
+    assert chat_routes._is_image_generation_session(_session(model=model)) is is_image
+
+
 def test_image_endpoint_does_not_catch_text_model_on_different_path(monkeypatch):
     db = _FakeDb([
         _endpoint("http://localhost:11434/v1/images", models=["sdxl-local"]),
@@ -107,13 +120,19 @@ def test_matching_image_endpoint_routes_selected_image_model(monkeypatch):
 
 def test_image_model_bypasses_text_agent_inventory_only():
     tree = ast.parse(inspect.getsource(chat_routes))
-    guard = next(node.test for node in ast.walk(tree)
-                 if isinstance(node, ast.If)
-                 and ast.unparse(node.test).startswith('_use_turn_contract and chat_mode'))
-    expression = compile(ast.Expression(guard), '<route guard>', 'eval')
-    for image_session in (True, False):
-        assert eval(expression, dict(_use_turn_contract=True, chat_mode='agent',
-                                     image_generation_session=image_session)) is not image_session
+    inventories = {"FUNCTION_TOOL_SCHEMAS", "registered_schemas"}
+    guards = {
+        name.name: node.test for node in ast.walk(tree) if isinstance(node, ast.If)
+        for statement in node.body if isinstance(statement, ast.ImportFrom)
+        for name in statement.names if name.name in inventories
+    }
+    assert guards.keys() == inventories
+    for guard in guards.values():
+        expression = compile(ast.Expression(guard), '<route guard>', 'eval')
+        for image_session in (True, False):
+            assert eval(expression, dict(chat_mode='agent', image_generation_session=image_session,
+                                         _spec_surface=True, _photo_editor_active=False,
+                                         _selected_mailbox_read=False)) is not image_session
 
 
 @pytest.mark.parametrize('editing', [False, True])
@@ -146,12 +165,24 @@ def test_direct_image_dispatch_preserves_permissions(monkeypatch, editing, restr
         disabled_tools={restriction} if restriction.endswith('_image') else set(),
         last_user_message='Do not use tools' if restriction == 'guide' else 'A thumbnail',
     )
+    active_streams = {'test-session': object()}
+    stream_record = active_streams['test-session']
+
+    def clear_stream_record():
+        # Mirrors chat_stream's closure: only the record this run registered is removed.
+        if active_streams.get('test-session') is stream_record:
+            active_streams.pop('test-session', None)
+
     namespace = dict(
         tool_policy=policy, chat_handler=None, att_ids=[], _user='test',
+        _require_stream_session=lambda: None, _clear_stream_record=clear_stream_record,
         _first_image_attachment=lambda *args, **kwargs: {'path': '/test.png'} if editing else None,
+        _image_attachments=lambda *args, **kwargs: [{'path': '/test.png'}] if editing else [],
         message='A thumbnail', session='test-session', sess=_session(model='gpt-5-image'),
-        incognito=True, _active_streams={'test-session': object()},
-        asyncio=asyncio, time=time, json=json, Dict=dict, Any=object,
+        incognito=True, _active_streams=active_streams,
+        asyncio=asyncio, time=time, json=json, re=__import__("re"), Dict=dict, Any=object,
+        looks_like_video_generation_model=getattr(chat_routes, "looks_like_video_generation_model"),
+        _request_authority=SimpleNamespace(owner_is_current=lambda: True),
     )
     exec(compile(module, '<image route>', 'exec'), namespace)
 

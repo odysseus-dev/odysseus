@@ -22,6 +22,7 @@ from core.database import (
     ChatMessage as DbChatMessage,
     Memory,
     Note,
+    NoteVersion,
     ScheduledTask,
     TaskRun,
     Document,
@@ -38,19 +39,33 @@ logger = logging.getLogger(__name__)
 
 def _wipe_memory_files():
     """Blank memory.json + drop the per-owner tidy-state sidecar so the
-    next audit doesn't try to diff against gone memories."""
+    next audit doesn't try to diff against gone memories.
+
+    Returns the number of records that were in the canonical JSON store.
+    The SQL Memory table is a dead legacy twin and must not be used for
+    the reported count.
+    """
+    count = 0
     for name in ("memory.json", "memory_tidy_state.json"):
         p = os.path.join(DATA_DIR, name)
         if not os.path.exists(p):
             continue
         try:
             if name == "memory.json":
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, list):
+                        count = len([e for e in data if isinstance(e, dict)])
+                except (OSError, json.JSONDecodeError):
+                    logger.warning("Could not count memory.json before wiping")
                 with open(p, "w", encoding="utf-8") as f:
                     json.dump([], f)
             else:
                 os.remove(p)
         except OSError as e:
             logger.warning(f"Could not reset {name}: {e}")
+    return count
 
 
 def _rmtree_quiet(path: str):
@@ -62,10 +77,11 @@ def _rmtree_quiet(path: str):
             logger.warning(f"Could not remove {path}: {e}")
 
 
-def setup_admin_wipe_routes(session_manager):
+def setup_admin_wipe_routes(session_manager, memory_vector=None):
     """The session_manager is passed in so we can also clear its
     in-memory cache when wiping chats — without it the DB is empty
-    but the next /api/sessions returns stale entries."""
+    but the next /api/sessions returns stale entries. The same goes for
+    memory_vector, which keeps its own copy of every memory."""
     router = APIRouter(prefix="/api/admin")
 
     @router.delete("/wipe/{kind}")
@@ -76,31 +92,29 @@ def setup_admin_wipe_routes(session_manager):
         db = SessionLocal()
         try:
             if kind == "chats":
+                from src.cleanup_service import delete_all_session_rows
+
                 count = db.query(DbSession).count()
                 db.query(DbChatMessage).delete()
-                db.query(DbSession).delete()
+                deleted_sessions = delete_all_session_rows(db, DbSession, session_manager)
                 db.commit()
                 try:
                     session_manager.sessions.clear()
                 except Exception:
                     pass
+                for session_id, owner in deleted_sessions:
+                    session_manager._session_deleted(owner, session_id)
                 return {"status": "deleted", "kind": kind, "count": count}
 
             if kind == "memory":
-                count = db.query(Memory).count()
+                # JSON is the canonical store. Clear any legacy SQL rows too,
+                # but report/count from JSON so the response is truthful.
                 db.query(Memory).delete()
                 db.commit()
-                _wipe_memory_files()
-                # Drop the vector store too so semantic search doesn't
-                # return ghosts. Lazy import — chromadb may not be
-                # initialised in every deployment.
-                try:
-                    from src.memory_vector import get_memory_vector_store
-                    mv = get_memory_vector_store()
-                    if mv and hasattr(mv, "clear"):
-                        mv.clear()
-                except Exception as e:
-                    logger.info(f"Memory vector clear skipped: {e}")
+                count = _wipe_memory_files()
+                # The search index holds the text of the memories too.
+                if memory_vector is not None:
+                    memory_vector.rebuild([])
                 return {"status": "deleted", "kind": kind, "count": count}
 
             if kind == "skills":
@@ -125,6 +139,7 @@ def setup_admin_wipe_routes(session_manager):
 
             if kind == "notes":
                 count = db.query(Note).count()
+                db.query(NoteVersion).delete()
                 db.query(Note).delete()
                 db.commit()
                 return {"status": "deleted", "kind": kind, "count": count}

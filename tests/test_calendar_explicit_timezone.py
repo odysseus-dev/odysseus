@@ -32,7 +32,7 @@ def test_invalid_or_ambiguous_zone_is_not_guessed(value, zone):
 
 
 @pytest.mark.parametrize('args', [
-    {'local_start': '2026-10-06T18:00'},
+    {'local_start': 'tomorrow at 18:00'},
     {'local_start': {'date': '2026-10-06'}},
     {'local_start': {'date': '2026-02-30', 'time': '18:00'}},
     {'local_start': {'date': '2026-10-06', 'time': '25:00'}},

@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-visual">
 <title>Odysseus — Login</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 4L16 22L6 22Z' fill='%23e06c75'/%3E%3Cpath d='M16 8L16 22L24 22Z' fill='%23e06c75' opacity='0.6'/%3E%3Cpath d='M4 24Q10 20 16 24Q22 28 28 24' stroke='%23e06c75' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
-<link rel="manifest" href="static/manifest.json">
-<link rel="apple-touch-icon" href="static/icons/icon-192.png">
+<link rel="icon" type="image/svg+xml" href="static/icons/odysseus-original-square-sail.svg">
+<link rel="manifest" href="static/manifest.json?v=20261104brand1">
+<link rel="apple-touch-icon" href="static/icons/icon-192.png?v=20261104brand1">
 <script nonce="{{CSP_NONCE}}">
 (function(){
   function computeAppBasePath() {
@@ -150,19 +150,14 @@
     position: relative; z-index: 1;
   }
   .logo {
-    text-align: center; margin-bottom: 1.5rem;
+    display: flex; align-items: center; justify-content: center;
+    gap: 0.16em; font-size: 2rem; margin-bottom: 1.5rem;
   }
-  .logo span {
-    font-family: 'Fira Code', monospace;
-    font-size: 2rem; font-weight: 600;
-    letter-spacing: 0.04em;
-    /* Same gradient as the main app's welcome-screen "Odysseus" title
-       (the main cascade's #welcome-screen .welcome-name) so the brand
-       wordmark is consistent across login + first-launch screens. */
-    background: linear-gradient(135deg, var(--brand-color, var(--red)), color-mix(in srgb, var(--brand-color, var(--red)) 60%, var(--fg)));
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
+  .logo-wordmark {
+    display: inline-block; width: 4.83em; height: 1.28em; flex: none;
+    background: var(--fg);
+    -webkit-mask: url('static/icons/odysseus-wordmark-splash.svg?v=20261104brand3') center / contain no-repeat;
+    mask: url('static/icons/odysseus-wordmark-splash.svg?v=20261104brand3') center / contain no-repeat;
   }
   .setup-note { color: color-mix(in srgb, var(--fg) 60%, transparent); font-size: 0.8rem; margin-bottom: 1rem; text-align: center; }
   label { display: block; font-size: 0.85rem; margin-bottom: 0.3rem; color: color-mix(in srgb, var(--fg) 65%, transparent); }
@@ -175,10 +170,9 @@
   /* On touch devices keep inputs at >=16px so iOS Safari doesn't zoom the whole
      page when a field is focused (it auto-zooms any focused input under 16px).
      This page has its own inline styles, so it doesn't inherit the main app's
-     equivalent rule in the main stylesheet cascade; mirror it here. !important also lifts
-     the dynamically-inserted 2FA input, which pins font-size:14px inline. */
+     equivalent rule in the main stylesheet cascade; mirror it here. */
   @media (hover: none) and (pointer: coarse) {
-    input:not(.remember-check) { font-size: 16px !important; }
+    input:not(.remember-check) { font-size: 16px; }
   }
   /* Clear, visible focus ring for keyboard users on every focusable control. */
   input:focus-visible, a:focus-visible, button:focus-visible {
@@ -211,7 +205,7 @@
     #authForm > label[for="password"] { order: 3; }
     #authForm > .login-password-wrap { order: 4; }
     #error { order: 5; margin-top: 0.15rem; margin-bottom: 0.75rem; scroll-margin-bottom: 1rem; }
-    #authForm > #confirmGroup { order: 6; }
+    #authForm > #confirmGroup, #authForm > #codeGroup { order: 6; }
     #authForm > #submitBtn { order: 7; }
     #toggleArea { order: 8; }
   }
@@ -263,7 +257,7 @@
   .remember-toggle:hover .remember-dot {
     border-color: color-mix(in srgb, var(--fg) 40%, transparent);
   }
-  .logo-boat { width: 1.6rem; height: 1.6rem; margin-right: 0.4rem; vertical-align: -0.15em; color: var(--red); }
+  .logo-boat { width: 0.95em; height: 0.95em; flex: none; color: var(--brand-color, var(--red)); }
   .version-label {
     position: fixed; bottom: 12px; right: 16px;
     font-size: 0.7rem; opacity: 0.25;
@@ -274,8 +268,8 @@
 </head>
 <body>
 <main class="card">
-  <h1 class="logo">
-    <svg class="logo-boat" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M16 4L16 22L6 22Z" fill="currentColor"/><path d="M16 8L16 22L24 22Z" fill="currentColor" opacity="0.6"/><path d="M4 24Q10 20 16 24Q22 28 28 24" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg><span>Odysseus</span>
+  <h1 class="logo" aria-label="Odysseus">
+    <svg class="logo-boat" viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false"><path d="M16 4v18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="currentColor"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="currentColor"/></svg><span class="logo-wordmark" aria-hidden="true"></span>
   </h1>
   <p class="setup-note" id="setupNote" style="display:none"></p>
 
@@ -307,6 +301,11 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><line x1="8" y1="16" x2="16" y2="8"/><line x1="8" y1="8" x2="16" y2="16"/></svg>
         </button>
       </div>
+    </div>
+
+    <div id="codeGroup" style="display:none">
+      <label for="totpCode">Two-step code, if you use one</label>
+      <input id="totpCode" type="text" autocomplete="one-time-code" maxlength="16" placeholder="App code or backup code">
     </div>
 
     <button type="submit" id="submitBtn">Sign In</button>
@@ -357,7 +356,6 @@
   let policy = { password_min_length: 8, reserved_usernames: [] };
 
   function submitLabel() {
-    if (form._totpMode) return 'Verify';
     if (mode === 'setup') return 'Create Admin Account';
     if (mode === 'signup') return 'Create Account';
     return 'Sign In';
@@ -395,6 +393,11 @@
       if (token === submitSpinnerToken) submitBtn.textContent = '…';
     });
   }
+
+  // Ask for the code at once where the last sign-in used one.
+  const codeGroup = document.getElementById('codeGroup');
+  const codeInput = document.getElementById('totpCode');
+  if (localStorage.getItem('odysseus-asks-code')) codeGroup.style.display = '';
 
   const rememberToggle = document.getElementById('rememberToggle');
 
@@ -464,32 +467,6 @@
     const username = document.getElementById('username').value.trim();
     const password = document.getElementById('password').value;
 
-    // If in TOTP mode, handle the code submission directly
-    if (form._totpMode) {
-      const totpInput = document.getElementById('totp-input');
-      const code = totpInput ? totpInput.value.trim() : '';
-      if (!code) { totpInput.focus(); submitBtn.disabled = false; return; }
-      const remember = document.getElementById('remember').checked;
-      showSubmitWhirlpool();
-      try {
-        const res = await fetch(appUrl('/api/auth/login'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ username, password, remember, totp_code: code })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Invalid code');
-        if (!data.ok) throw new Error('Login failed');
-        form._totpMode = false;
-        finishLogin();
-      } catch (err) {
-        showAuthError(err.message);
-        restoreSubmit();
-      }
-      return;
-    }
-
     // Validate confirm password for setup/signup
     if (mode === 'setup' || mode === 'signup') {
       const confirm = document.getElementById('confirmPassword').value;
@@ -537,6 +514,8 @@
       const _rem = document.getElementById('remember').checked;
       if (_rem) localStorage.setItem('odysseus-last-user', username);
       else localStorage.removeItem('odysseus-last-user');
+      if (_rem && codeInput.value) localStorage.setItem('odysseus-asks-code', '1');
+      else localStorage.removeItem('odysseus-asks-code');
       sessionStorage.removeItem('ody-session-active');
       submitBtn.disabled = true;
       Promise.all([
@@ -549,42 +528,24 @@
         sessionStorage.setItem('ody-prefetch-settings', JSON.stringify(sett));
       }).catch(() => {}).finally(() => { window.location.replace(appUrl('/')); });
     }
-    async function doLogin(totpCode) {
-      const loginBody = { username, password, remember };
-      if (totpCode) loginBody.totp_code = totpCode;
+    try {
       const res = await fetch(appUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify(loginBody)
+        body: JSON.stringify({ username, password, remember, totp_code: codeInput.value.trim() || null })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Login failed');
-      return data;
-    }
-    try {
-      let data = await doLogin();
-      // 2FA required — show TOTP input
-      if (data.requires_totp) {
-        restoreSubmit();
-        // Only add TOTP input once
-        if (document.getElementById('totp-input')) return;
-        form._totpMode = true;
-        const totpWrap = document.createElement('div');
-        totpWrap.style.cssText = 'margin-top:12px;';
-        totpWrap.innerHTML = '<label for="totp-input" style="font-size:0.85em;opacity:0.7;display:block;margin-bottom:4px;">2FA Code</label><input type="text" id="totp-input" placeholder="Enter 6-digit code" aria-label="Two-factor authentication code" autocomplete="one-time-code" inputmode="numeric" maxlength="8" style="width:100%;padding:10px 12px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;font-size:14px;box-sizing:border-box;text-align:center;letter-spacing:4px;">';
-        const formEl = submitBtn.parentElement;
-        formEl.insertBefore(totpWrap, submitBtn);
-        const totpInput = document.getElementById('totp-input');
-        totpInput.focus();
-        submitBtn.textContent = 'Verify';
-        return;
+      if (!res.ok) {
+        // The server never says which part was wrong, so offer the code field
+        // after any refused sign-in.
+        if (res.status === 401) codeGroup.style.display = '';
+        throw new Error(data.detail || 'Login failed');
       }
       finishLogin();
     } catch (err) {
       showAuthError(err.message);
       restoreSubmit();
-      return;
     }
   });
 

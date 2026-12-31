@@ -85,6 +85,7 @@ def test_cold_catalog_and_refresh_use_mutable_data(monkeypatch, tmp_path):
     monkeypatch.setattr(discovery, 'HF_COLLECTION_MODELS_CACHE', tmp_path / 'hwfit/hf_collection_models.json')
     for file in ['hf_models.json', 'mlx_community_models.json']:
         assert (ROOT / 'services/hwfit/data' / file).read_text() == '[]\n'
+    monkeypatch.setattr(models, 'AJAX_MODELS', ())
     assert models.get_models() == []
     row = {'name': 'test/runtime', 'parameter_count': '3B', 'quantization': 'F16'}
     monkeypatch.setattr(discovery, 'fetch_collection_models', lambda source: [dict(row, name='mlx-community/test' if source['mlx_only'] else row['name'])] if source.get('mlx_only') else [row])
@@ -113,7 +114,7 @@ def test_empty_catalog_route_gives_real_refresh_guidance(monkeypatch):
     result = endpoint(refresh_catalog=True)
     assert result['models'] == []
     assert 'Rescan' in result['error'] and 'offline' in result['error']
-    assert result['catalog_refresh'] == {'error': 'offline'}
+    assert result['catalog_refresh'] == {'error': 'Catalog refresh failed (OSError)'}
 
 
 def test_2fa_setup_still_generates_a_server_png():
@@ -142,13 +143,13 @@ def test_distribution_paths_include_all_notices():
     assert manifest.get('icons')
     assert manifest['display'] == 'standalone'
     expected_icons = [
-        {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
-        {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
-        {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        {"src": "icons/icon-192.png?v=20261104brand1", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+        {"src": "icons/icon-512.png?v=20261104brand1", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+        {"src": "icons/icon-maskable-512.png?v=20261104brand1", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
     ]
     assert manifest['icons'] == expected_icons
     for icon in manifest['icons']:
-        assert (ROOT / 'static' / icon['src']).is_file()
+        assert (ROOT / "static" / icon["src"].split("?", 1)[0]).is_file()
 
 
 def test_browser_publication_behaviors():

@@ -41,7 +41,7 @@ const familyTools = {
   tasks: ['manage_tasks'],
   documents: ['manage_documents', 'create_document', 'edit_document', 'update_document', 'suggest_document'],
   memory: ['manage_memory', 'search_chats'], skills: ['manage_skills'],
-  cookbook_admin: ['download_model', 'serve_model', 'serve_preset', 'list_serve_presets', 'list_served_models', 'stop_served_model', 'tail_serve_output', 'list_downloads', 'cancel_download', 'list_cached_models', 'list_cookbook_servers', 'adopt_served_model', 'list_models', 'manage_settings', 'manage_endpoints', 'manage_mcp', 'manage_webhooks', 'manage_tokens', 'api_call', 'app_api', 'list_sessions', 'manage_session', 'create_session', 'send_to_session', 'chat_with_model'],
+  cookbook_admin: ['download_model', 'serve_model', 'serve_preset', 'list_serve_presets', 'list_served_models', 'stop_served_model', 'tail_serve_output', 'list_downloads', 'cancel_download', 'list_cached_models', 'list_cookbook_servers', 'list_models', 'manage_settings', 'manage_endpoints', 'manage_mcp', 'manage_webhooks', 'manage_tokens', 'api_call', 'app_api', 'list_sessions', 'manage_session', 'create_session', 'send_to_session', 'chat_with_model'],
   search_browser: ['web_search', 'web_fetch', 'private_browser', 'youtube_tool', 'search_hf_models', 'pdf_extract'],
   shell_files: ['bash', 'python', 'read_file', 'write_file', 'edit_file', 'apply_patch', 'grep', 'glob', 'ls', 'get_workspace', 'manage_bg_jobs', 'inspect_media', 'transcribe_media'],
 };

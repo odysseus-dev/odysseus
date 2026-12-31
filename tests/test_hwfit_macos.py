@@ -110,7 +110,6 @@ def test_safetensors_models_still_recommended_on_cuda():
 def test_apple_silicon_detected_as_metal(monkeypatch):
     """On local Apple Silicon, detection reports a Metal GPU with a RAM-scaled
     unified-memory budget."""
-    monkeypatch.setattr(hardware, "_remote_host", None)
     monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(hardware, "_run", _fake_sysctl(
@@ -128,7 +127,6 @@ def test_apple_silicon_detected_as_metal(monkeypatch):
 
 
 def test_apple_silicon_gpu_cores_fall_back_to_plain_text(monkeypatch):
-    monkeypatch.setattr(hardware, "_remote_host", None)
     monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(hardware, "_run", _fake_sysctl(
@@ -144,7 +142,6 @@ def test_apple_silicon_gpu_cores_fall_back_to_plain_text(monkeypatch):
 
 
 def test_apple_silicon_gpu_cores_are_optional(monkeypatch):
-    monkeypatch.setattr(hardware, "_remote_host", None)
     monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(hardware, "_run", _fake_sysctl(memsize_gb=32))
@@ -156,7 +153,6 @@ def test_apple_silicon_gpu_cores_are_optional(monkeypatch):
 
 def test_apple_silicon_skipped_on_linux(monkeypatch):
     """Guarantee Linux detection is untouched: the Metal probe bails immediately."""
-    monkeypatch.setattr(hardware, "_remote_host", None)
     monkeypatch.setattr(hardware.platform, "system", lambda: "Linux")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(hardware, "_run", _fake_sysctl())
@@ -165,7 +161,6 @@ def test_apple_silicon_skipped_on_linux(monkeypatch):
 
 def test_intel_mac_skipped(monkeypatch):
     """Intel Macs have no Metal GPU worth serving LLMs on — fall through to CPU."""
-    monkeypatch.setattr(hardware, "_remote_host", None)
     monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(hardware, "_run", _fake_sysctl())
@@ -174,7 +169,6 @@ def test_intel_mac_skipped(monkeypatch):
 
 def test_plain_arm_mac_skipped(monkeypatch):
     """Only ARM64-class Macs should enter the Apple Silicon Metal path."""
-    monkeypatch.setattr(hardware, "_remote_host", None)
     monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "armv7l")
     monkeypatch.setattr(hardware, "_run", _fake_sysctl())

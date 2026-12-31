@@ -1,0 +1,33 @@
+{
+  "kind": "tool_approval",
+  "approval_id": "APPROVAL-ID",
+  "session_id": "SESSION-ID",
+  "question": "Allow this task to continue?",
+  "description": "external untrusted context blocks write_private",
+  "options": [
+    {
+      "label": "Allow for this task",
+      "value": "approve_task",
+      "description": "Execute the sealed action and allow every otherwise-gated action needed to finish this request. Current tool, account, workspace, and sandbox restrictions still apply."
+    },
+    {
+      "label": "Allow for this chat session",
+      "value": "approve",
+      "description": "Execute the sealed action and stop asking at this gate for later requests in this chat. Current tool, account, workspace, and sandbox restrictions still apply."
+    },
+    {
+      "label": "Deny",
+      "value": "deny",
+      "description": "Do not execute the proposed action."
+    }
+  ],
+  "action": {
+    "tool": "manage_notes",
+    "content": "{\"action\": \"add\", \"title\": \"Hello\", \"content\": \"hello\"}",
+    "digest": "fc21a7bcafa9271c",
+    "effects": ["write_private"],
+    "workspace": null,
+    "document_id": null,
+    "document_version": null
+  }
+}

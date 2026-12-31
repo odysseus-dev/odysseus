@@ -72,6 +72,16 @@ def _supports_delete_returning(db) -> bool:
     return getattr(dialect, "delete_returning", False)
 
 
+def delete_all_session_rows(db, session_model, session_manager):
+    """Delete session rows and return exact pairs for the caller's post-commit listener."""
+    if getattr(session_manager, "_on_session_deleted", None) is None or not _supports_delete_returning(db):
+        db.query(session_model).delete()
+        return ()
+    from sqlalchemy import delete
+
+    return db.execute(delete(session_model).returning(session_model.id, session_model.owner)).all()
+
+
 async def archive_inactive_sessions(session_manager, owner: Optional[str] = None) -> int:
     """
     Archive sessions that haven't been accessed in the configured number of days.
@@ -178,9 +188,10 @@ async def cleanup_old_sessions(session_manager, owner: Optional[str] = None) -> 
                 actual_count < CleanupConfig.MIN_MESSAGES_TO_KEEP,
             )
             stmt = _apply_owner_filter(stmt, DbSession, owner)
+            deleted_rows = ()
             if _supports_delete_returning(db):
-                deleted_rows = db.execute(stmt.returning(DbSession.id)).scalars().all()
-                deleted_ids = set(deleted_rows)
+                deleted_rows = db.execute(stmt.returning(DbSession.id, DbSession.owner)).all()
+                deleted_ids = {row[0] for row in deleted_rows}
                 deleted_count = len(deleted_ids)
                 surviving_ids = {row[0] for row in db.query(DbSession.id).filter(
                     DbSession.id.in_(session_ids)
@@ -208,6 +219,9 @@ async def cleanup_old_sessions(session_manager, owner: Optional[str] = None) -> 
             for session_id in cache_evict_ids:
                 if session_id in session_manager.sessions:
                     del session_manager.sessions[session_id]
+            if getattr(session_manager, "_on_session_deleted", None) is not None:
+                for session_id, deleted_owner in deleted_rows:
+                    session_manager._session_deleted(deleted_owner, session_id)
 
         if deleted_count > 0:
             space_freed_mb = space_freed / (1024 * 1024)

@@ -1,6 +1,5 @@
 """Turn-preparation context window resolution and its compact-runtime use."""
 import asyncio
-from types import SimpleNamespace
 import json
 
 import httpx
@@ -13,12 +12,8 @@ from src.agent_runtime.context_resolution import (
     ContextObservation,
     UNRESOLVED_CONTEXT,
     combine_observations,
-    context_metrics,
     resolve_effective_context,
 )
-from src.clean_agent_preview import stream_preview
-from src.tool_policy import ToolPolicy
-from src.turn_contract import resolve_full_inventory_contract
 
 REMOTE = "http://provider.test/v1/chat/completions"
 LOCAL = "http://127.0.0.1:8080/v1/chat/completions"
@@ -43,52 +38,14 @@ class _Response:
         return self._payload
 
 
-class _ModelStream:
-    def __init__(self, lines, status=200, text=""):
-        self.status_code = status
-        self.text = text
-        self._lines = lines
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        return False
-
-    async def aread(self):
-        return self.text.encode()
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise AssertionError(f"unexpected provider status {self.status_code}")
-
-    async def aiter_lines(self):
-        for line in self._lines:
-            yield line
-
-
-def _answer_lines(usage=None):
-    lines = ["data: " + json.dumps({"choices": [{"delta": {"content": "Done."}}]})]
-    if usage is not None:
-        lines.append("data: " + json.dumps({"choices": [{"delta": {}}], "usage": usage}))
-    lines.append("data: [DONE]")
-    return lines
-
-
 class _FakeNetwork:
-    """One fake HTTP surface for both metadata GETs and model streams.
+    """Records metadata calls at the resolver's transport boundary."""
 
-    The compact runtime and the probe share ``httpx.AsyncClient``; recording
-    every call in order proves which phase performed which I/O.
-    """
-
-    def __init__(self, routes=None, *, stream_responses=None, get_delay=0.0, get_error=None):
+    def __init__(self, routes=None, *, get_delay=0.0, get_error=None):
         self.routes = routes or {}
-        self.stream_responses = list(stream_responses or [])
         self.get_delay = get_delay
         self.get_error = get_error
         self.calls = []
-        self.requests = []
         self.client_kwargs = []
 
     def client_factory(self):
@@ -114,13 +71,6 @@ class _FakeNetwork:
                     if url.endswith(suffix):
                         return response
                 return _Response(404, None)
-
-            def stream(self, method, url, headers=None, json=None):
-                network.calls.append(("stream", url, dict(headers or {})))
-                network.requests.append(json)
-                if network.stream_responses:
-                    return network.stream_responses.pop(0)
-                return _ModelStream(_answer_lines({"prompt_tokens": 2048, "completion_tokens": 3}))
 
         return Client
 
@@ -216,7 +166,6 @@ def test_no_evidence_is_unknown_zero_not_a_default():
     assert resolution.effective == 0
     assert resolution.evidence is ContextEvidence.UNKNOWN
     assert resolution.budget_limit == 0
-    assert context_metrics(resolution, 500)["context_length"] == 0
 
 
 def test_runtime_limit_observation_is_pure_and_lowers_effective_window():
@@ -228,15 +177,6 @@ def test_runtime_limit_observation_is_pure_and_lowers_effective_window():
     assert updated.mismatch
     assert base.observe_runtime_limit(None) is base
     assert base.observe_runtime_limit(0) is base
-
-
-def test_context_metrics_reports_percent_against_stored_window():
-    resolution = combine_observations([_obs(ContextEvidence.KNOWN_TABLE, 8000)])
-    metrics = context_metrics(resolution, 2000)
-    assert metrics["context_length"] == 8000
-    assert metrics["context_percent"] == 25.0
-    assert metrics["context_resolution"]["evidence"] == "known_table"
-    assert metrics["context_resolution"]["mismatch"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -409,109 +349,38 @@ async def test_local_resolution_is_not_cached(monkeypatch):
 # Compact runtime integration
 # ---------------------------------------------------------------------------
 
-async def _run_preview(messages=None, **kwargs):
-    contract = resolve_full_inventory_contract(schemas=[], policy=ToolPolicy())
-    raw = [chunk async for chunk in stream_preview(
-        endpoint_url=kwargs.pop("endpoint_url", REMOTE), model=kwargs.pop("model", "acme-model"),
-        messages=messages or [{"role": "user", "content": "hi"}],
-        headers=kwargs.pop("headers", AUTH),
-        turn_contract=contract, session_id="test", owner="test",
-        disabled_tools=set(), tool_policy=ToolPolicy(), **kwargs,
-    )]
-    assert raw[-1] == "data: [DONE]\n\n"
-    events = [json.loads(chunk[6:]) for chunk in raw if chunk.startswith("data: {")]
-    return next(event["data"] for event in events if event.get("type") == "metrics")
+@pytest.mark.parametrize("route_matches", [True, False])
+async def test_compact_turn_uses_only_the_matching_context_budget(monkeypatch, tmp_path,
+                                                                  context_probe_ledger, route_matches):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from tests.test_canonical_execution_candidate import frames, request, run, script
 
-
-@pytest.mark.asyncio
-async def test_compact_turn_resolves_once_before_model_and_metrics_do_no_discovery(monkeypatch):
-    network = _install(monkeypatch, _FakeNetwork({"/models": _catalog("acme-model", max_model_len=8192)}))
-    metrics = await _run_preview()
-    kinds = [kind for kind, _, _ in network.calls]
-    first_stream = kinds.index("stream")
-    # All discovery precedes the first model request; nothing after it,
-    # in particular nothing between the last model byte and [DONE].
-    assert kinds[:first_stream] == ["get"]
-    assert kinds[first_stream:] == ["stream"]
-    assert metrics["context_length"] == 8192
-    assert metrics["context_percent"] == 25.0
-    assert metrics["context_resolution"]["evidence"] == "provider_advertised"
-    assert metrics["context_resolution"]["provider_io"] is True
-
-
-@pytest.mark.asyncio
-async def test_compact_turn_with_supplied_resolution_performs_no_metadata_io(monkeypatch):
-    network = _install(monkeypatch, _FakeNetwork())
-    supplied = combine_observations([_obs(ContextEvidence.OPERATOR_DECLARED, 4096, "client_runtime_context")])
-    metrics = await _run_preview(context_resolution=supplied)
-    assert [kind for kind, _, _ in network.calls] == ["stream"]
-    assert metrics["context_length"] == 4096
-    assert metrics["context_resolution"] == supplied.to_dict()
-
-
-@pytest.mark.asyncio
-async def test_compact_metrics_report_unknown_window_as_zero(monkeypatch):
-    _install(monkeypatch, _FakeNetwork({"/models": _Response(404, None)}))
-    metrics = await _run_preview(model="mystery-model")
-    assert metrics["context_length"] == 0
-    assert metrics["context_percent"] == 0
-    assert metrics["context_resolution"]["evidence"] == "unknown"
-    assert metrics["context_resolution"]["probe_errors"] == ["models:http_404"]
-
-
-@pytest.mark.asyncio
-async def test_compact_runtime_budgets_against_resolved_window(monkeypatch):
-    turns = []
-    for index in range(6):
-        turns.append({"role": "user", "content": f"question {index} " + "word " * 280})
-        turns.append({"role": "assistant", "content": f"answer {index} " + "word " * 280})
-    session = SimpleNamespace(history=turns)
-
-    unbudgeted = _install(monkeypatch, _FakeNetwork())
-    await _run_preview(history_session=session, context_resolution=UNRESOLVED_CONTEXT)
-    budgeted = _install(monkeypatch, _FakeNetwork())
-    resolved = combine_observations([_obs(ContextEvidence.PROVIDER_ADVERTISED, 4096, "models_catalog")])
-    await _run_preview(history_session=session, context_resolution=resolved)
-
-    full = unbudgeted.requests[0]["messages"]
-    trimmed = budgeted.requests[0]["messages"]
-    # An unknown window keeps the previous reactive-only behavior.
-    assert len(full) > len(trimmed)
-    assert model_context.estimate_tokens(trimmed) < 4096
-    assert trimmed[-1]["content"] == "hi"
-
-
-@pytest.mark.asyncio
-async def test_compact_metrics_fold_provider_stated_limit_without_new_discovery(monkeypatch):
-    rejection = (
-        "This model's maximum context length is 4096 tokens. However, you requested "
-        "5000 tokens (4800 in the messages, 200 in the completion)."
+    session = SimpleNamespace(id="candidate", owner="alice", history=[
+        message
+        for index in range(6)
+        for message in (
+            {"role": "user", "content": f"question {index}: " + "word " * 280},
+            {"role": "assistant", "content": f"answer {index}: " + "word " * 280},
+        )
+    ])
+    history_before = json.dumps(session.history)
+    options = request(tmp_path, "wrapped", history_session=session, max_tokens=128, context_length=0)
+    resolution = combine_observations([_obs(ContextEvidence.PROVIDER_ADVERTISED, 1024, "models_catalog")])
+    options["context_resolution"] = replace(
+        resolution, endpoint_url=options["endpoint_url"] if route_matches else "http://other.invalid",
+        model=options["model"],
     )
-    network = _install(monkeypatch, _FakeNetwork(
-        {"/models": _catalog("acme-model", max_model_len=8192)},
-        stream_responses=[
-            _ModelStream([], status=400, text=json.dumps({"error": {"message": rejection}})),
-            _ModelStream(_answer_lines({"prompt_tokens": 1024, "completion_tokens": 3})),
-        ],
-    ))
-    metrics = await _run_preview()
-    assert [kind for kind, _, _ in network.calls] == ["get", "stream", "stream"]
-    resolution = metrics["context_resolution"]
-    assert metrics["context_length"] == 4096
-    assert (resolution["evidence"], resolution["source"]) == ("runtime_confirmed", "provider_rejection")
-    assert resolution["mismatch"] is True
-
-
-@pytest.mark.asyncio
-async def test_compact_turn_proceeds_when_metadata_probe_times_out(monkeypatch):
-    _install(monkeypatch, _FakeNetwork(get_error=httpx.ReadTimeout("slow catalog")))
-    metrics = await _run_preview(
-        model="gpt-4o", client_runtime_context={"model_context_window": 65536},
-    )
-    resolution = metrics["context_resolution"]
-    assert resolution["probe_errors"] == ["models:timeout"]
-    assert metrics["context_length"] == 65536
-    assert resolution["evidence"] == "operator_declared"
+    requests = script(monkeypatch, [frames(answer="Finished.")])
+    await run(options, "wrapped")
+    [provider] = requests
+    messages = provider[0]["messages"]
+    assert messages[-1]["content"] == options["messages"][-1]["content"]
+    assert any("question 0:" in message["content"] for message in messages) is not route_matches
+    if route_matches:
+        assert model_context.estimate_tokens(messages[1:]) < 1024
+    assert context_probe_ledger == []
+    assert json.dumps(session.history) == history_before
 
 
 # ---------------------------------------------------------------------------
@@ -604,9 +473,7 @@ async def test_probe_errors_never_expose_credentials_or_urls(monkeypatch, caplog
     _install(monkeypatch, failure)
     resolution = await resolve_effective_context(endpoint, "acme-model", headers=AUTH)
     assert resolution.probe_errors
-    exposed = json.dumps(resolution.to_dict()) + caplog.text + json.dumps(
-        context_metrics(resolution, 10),
-    )
+    exposed = json.dumps(resolution.to_dict()) + caplog.text
     for secret in ("secret-token", "pw-secret", "query-secret", "provider.test", "Authorization"):
         assert secret not in exposed
 

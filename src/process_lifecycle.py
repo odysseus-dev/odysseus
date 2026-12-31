@@ -44,6 +44,7 @@ Fail-closed rules, shared by every consumer
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import select
@@ -321,7 +322,7 @@ def signal_group(pid: Optional[int], pgid: Optional[int], sig: int, *,
     Returns whether a signal was delivered. The server's own group is never
     signalled; a pgid equal to it falls through to the single pid.
     """
-    if pgid and pgid > 0 and pgid != (own_pgid() if own is None else own):
+    if not IS_WINDOWS and pgid and pgid > 0 and pgid != (own_pgid() if own is None else own):
         try:
             os.killpg(pgid, sig)
             return True
@@ -397,7 +398,15 @@ def open_pidfd(pid: Optional[int]) -> Optional[int]:
 
 
 def pidfd_exited(fd: int) -> bool:
-    return bool(select.select([fd], [], [], 0)[0])
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    events = poller.poll(0)
+    if not events:
+        return False
+    _, readiness = events[0]
+    if readiness & select.POLLNVAL:
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+    return bool(readiness & (select.POLLIN | select.POLLHUP))
 
 
 def pidfd_signal(fd: int, sig: int) -> bool:
@@ -443,7 +452,7 @@ class Escalation:
 def term_kill_steps(grace_s: float, kill_wait_s: float = KILL_WAIT_S) -> tuple[tuple[int, float], ...]:
     """The standard POSIX ladder: SIGTERM, ``grace_s``, SIGKILL, ``kill_wait_s``."""
     return ((signal.SIGTERM, max(float(grace_s), 0.0)),
-            (signal.SIGKILL, max(float(kill_wait_s), 0.0)))
+            (getattr(signal, "SIGKILL", signal.SIGTERM), max(float(kill_wait_s), 0.0)))
 
 
 def escalate(

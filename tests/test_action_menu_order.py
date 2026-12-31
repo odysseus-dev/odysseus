@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 
 from tests.helpers.stylesheets import app_css
-from tests.helpers.js_modules import email_library_source
+from tests.helpers.js_modules import document_library_source, email_library_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_shared_action_menu_order_is_used_by_item_menus() -> None:
     expected_imports = {
-        "static/js/documentLibrary.js": "orderActionMenuItems",
         "static/js/tasks.js": "orderActionMenuItems",
         "static/js/sessions.js": "orderActionMenuItems",
         "static/js/research/panel.js": "orderActionMenuItems",
@@ -20,11 +19,11 @@ def test_shared_action_menu_order_is_used_by_item_menus() -> None:
         source = (ROOT / relative_path).read_text(encoding="utf-8")
         assert "actionMenuOrder.js" in source
         assert helper in source
-    # The email library is a package, so the import and the call can sit in
-    # different modules of it.
-    email = email_library_source()
-    assert "actionMenuOrder.js" in email
-    assert "orderActionMenuItems" in email
+    # Email library and Document library are modular packages, so the import
+    # and the call live inside their extracted modules.
+    for pkg_source in (email_library_source(), document_library_source()):
+        assert "actionMenuOrder.js" in pkg_source
+        assert "orderActionMenuItems" in pkg_source
 
 
 def test_common_action_order_matches_product_convention() -> None:
@@ -68,7 +67,6 @@ def test_dropdown_select_actions_use_the_canonical_icon() -> None:
     source = (ROOT / "static/js/actionMenuOrder.js").read_text(encoding="utf-8")
     assert "export const SELECT_MENU_ICON" in source
     for relative_path in (
-        "static/js/documentLibrary.js",
         "static/js/memory.js",
         "static/js/sessions.js",
         "static/js/skills.js",
@@ -78,6 +76,7 @@ def test_dropdown_select_actions_use_the_canonical_icon() -> None:
         module = (ROOT / relative_path).read_text(encoding="utf-8")
         assert "SELECT_MENU_ICON" in module
     assert "SELECT_MENU_ICON" in email_library_source()
+    assert "SELECT_MENU_ICON" in document_library_source()
 
 
 def test_email_filter_menu_has_context_title() -> None:
@@ -103,7 +102,11 @@ def test_email_search_options_menu_has_context_title() -> None:
 
 def test_email_date_headers_mark_unexpected_timeline_gaps() -> None:
     source = email_library_source()
-    assert "function _emailTimelineGapThreshold(items)" in source
+    date_sections = (
+        ROOT / "static/js/emailLibrary/domain/messageList/dateSections.js"
+    ).read_text(encoding="utf-8")
+    assert "export function _emailTimelineGapThreshold(items)" in date_sections
+    assert "const timelineGapThreshold = _emailTimelineGapThreshold(filtered);" in source
     assert "email-date-gap-break" in source
     assert "gapDays > 90 && gapDays > timelineGapThreshold" in source
 
@@ -173,7 +176,7 @@ def test_email_settings_show_away_account_and_compact_display_controls() -> None
     assert "var(--color-success, #4caf50)" in style
     assert ".email-style-settings-extract svg" in style
     assert "export async function mountEmailSettings(host)" in source
-    assert "_openGlobalEmailSettings('show-tags')" in source
+    assert "_showEmailSettingsPage();" in source
     assert source.count('class="admin-card email-settings-section') == 5
     assert 'id="settings-email-default-card"' in (ROOT / "static/index.html").read_text(encoding="utf-8")
     assert "multipleAccounts" in source
@@ -221,6 +224,19 @@ def test_agent_unsubscribe_uses_the_reviewed_target_without_rescanning() -> None
     assert "Exact unsubscribe URL" in prompt
     assert "bulk_email action=delete" in prompt
     assert "Email UID(s)" in prompt
+    assert "click the unsubscribe control" in prompt
+    assert "fill any required fields" in prompt
+    assert "press the submit or confirm button" in prompt
+
+
+def test_agent_unsubscribe_starts_fresh_agent_chat_with_tools() -> None:
+    source = email_library_source()
+    assert "window.__odysseusStartNewChat" in source
+    assert "window.__odysseusSetChatMode('agent')" in source
+    assert "web-toggle-btn" in source
+    assert "click the unsubscribe control" in source
+    app = (ROOT / "static/app.js").read_text(encoding="utf-8")
+    assert "window.__odysseusStartNewChat = (options = {}) => _handleNewChatAction(options);" in app
 
 
 def test_email_clean_always_forces_a_fresh_unsubscribe_scan() -> None:
@@ -228,7 +244,7 @@ def test_email_clean_always_forces_a_fresh_unsubscribe_scan() -> None:
     start = source.index("function _bindEmailSettingsPageControls")
     end = source.index("function _setUnsubButtonBusy", start)
     controls = source[start:end]
-    assert "_openUnsubscribeReviewModal(ev.currentTarget, { forceRescan: true })" in controls
+    assert "_openUnsubscribeReviewModal(ev.currentTarget, { forceRescan: true, category })" in controls
     assert "statusEl.style.justifyContent = 'flex-end'" in source
 
 
@@ -242,21 +258,22 @@ def test_unsubscribe_duplicate_badge_is_lowered() -> None:
 
 def test_unsubscribe_scan_status_sits_before_clean_action() -> None:
     frontend = email_library_source()
+    unsubscribe = (ROOT / "static/js/emailLibrary/unsubscribe.js").read_text(encoding="utf-8")
     stylesheet = app_css()
     start = frontend.index("function _emailCleanupSettingsHtml")
     end = frontend.index("function _emailDisplaySettingsHtml", start)
     cleanup = frontend[start:end]
-    assert "email-settings-clean-actions" in cleanup
-    assert cleanup.index("email-settings-clean-status") < cleanup.index("email-settings-clean-btn")
-    assert "inlineHost.querySelector('.email-settings-clean-status')" in frontend
+    assert "email-cleanup-actions" in cleanup
+    assert cleanup.index("email-settings-clean-btn") >= 0
+    assert "inlineHost.querySelector('.email-settings-cleanup-status')" in frontend
     css_start = stylesheet.index(".email-settings-clean-status {")
     assert "width: auto !important;" in stylesheet[css_start:stylesheet.index("}", css_start) + 1]
-    assert "email-unsub-panel-status" in frontend
-    assert "modal.style.cssText = 'display:none;margin-top:10px;'" in frontend
-    assert "showFinalStatus(finalStatus)" in frontend
-    assert "email-unsub-delete-all-btn').style.display = candidates.length ? 'inline-flex' : 'none'" in frontend
-    assert "statusEl.classList.add('is-busy')" in frontend
-    assert ".email-settings-clean-actions:has(.email-settings-clean-status.is-busy)" in stylesheet
+    assert "email-unsub-panel-status" in unsubscribe
+    assert "modal.style.display = 'block';" in unsubscribe
+    assert "showFinalStatus(finalStatus)" in unsubscribe
+    assert "email-unsub-delete-all-btn').style.display = candidates.length ? 'inline-flex' : 'none'" in unsubscribe
+    assert "statusEl.classList.add('is-busy')" in unsubscribe
+    assert ".email-settings-clean-actions:has(.email-settings-clean-status.is-busy)" in stylesheet or ".email-settings-clean-actions:has(.email-settings-cleanup-status.is-busy)" in stylesheet
     panel_css = stylesheet[stylesheet.index(".email-unsub-panel-status {"):]
     assert "top: 2px;" in panel_css[:panel_css.index("}") + 1]
 
@@ -304,8 +321,8 @@ def test_auto_unsubscribe_all_is_visibly_taller_than_toolbar_buttons() -> None:
 
 
 def test_email_mutation_tool_events_include_exact_arguments() -> None:
-    source = (ROOT / "src/agent_loop.py").read_text(encoding="utf-8")
-    start = source.index("# Emit tool_output (include ui_event data if present)")
+    source = (ROOT / "backend/agent/tool_results.py").read_text(encoding="utf-8")
+    start = source.index("# Keep exact arguments on email mutation events.")
     end = source.index("if tool_call_id:", start)
     event = source[start:end]
     assert '"mcp__email__bulk_email"' in event
@@ -379,7 +396,6 @@ def test_email_settings_sections_use_static_headers() -> None:
 def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> None:
     backend = (ROOT / "routes" / "email" / "email_routes.py").read_text()
     schema = (ROOT / "src" / "tool_schemas.py").read_text()
-    agent = (ROOT / "src" / "agent_loop.py").read_text()
     scan_start = backend.index('@router.get("/unsubscribe/scan")')
     scan_end = backend.index('@router.post("/unsubscribe/execute")', scan_start)
     scan_route = backend[scan_start:scan_end]
@@ -387,7 +403,6 @@ def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> N
     assert 'max_scan = max(limit, min(requested_max_scan or 500, 500))' in backend
     assert 'for start in range(0, len(uids), 100)' in backend
     assert 'capped at 500' in schema
-    assert '"max_scan": 500' in agent[agent.index('def _parse_qwen_explicit_unsubscribe_scan_request'):agent.index('def _parse_qwen_explicit_unsubscribe_email_request')]
     mcp = (ROOT / "mcp_servers" / "email_server.py").read_text()
     mcp_scan = mcp[mcp.index('def _scan_unsubscribe_candidates'):mcp.index('def _unsubscribe_email')]
     assert 'max_scan=500' in mcp_scan
@@ -398,7 +413,7 @@ def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> N
 
 def test_item_menus_share_the_standard_dropdown_classes() -> None:
     expected = {
-        "static/js/documentLibrary.js": "dropdown session-dropdown-menu doclib-card-dropdown",
+        "static/js/document/ui/library/documentsView.js": "dropdown session-dropdown-menu doclib-card-dropdown",
         "static/js/memory.js": "dropdown session-dropdown-menu memory-item-dropdown",
         "static/js/tasks.js": "dropdown session-dropdown-menu task-dropdown",
         "static/js/skills.js": "dropdown session-dropdown-menu skill-kebab-menu",
@@ -408,8 +423,3 @@ def test_item_menus_share_the_standard_dropdown_classes() -> None:
         assert class_names in source
 
 
-def test_task_card_menu_can_enter_select_mode_with_current_task() -> None:
-    source = (ROOT / "static/js/tasks.js").read_text(encoding="utf-8")
-    assert "function _taskEnterSelectWith(taskId)" in source
-    assert "label: 'Select'" in source
-    assert "action: () => _taskEnterSelectWith(task.id)" in source

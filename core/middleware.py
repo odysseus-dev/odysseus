@@ -4,10 +4,12 @@
 import os
 import secrets
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse, Response
 from starlette.routing import get_route_path
 
 from src.owner_identity import INTERNAL_TOOL_USER, auth_disabled
@@ -56,30 +58,49 @@ def is_cors_preflight(method: str, headers) -> bool:
 
 def require_admin(request: Request):
     """Raise 403 if the current user isn't an admin.
-    Allows access when auth is explicitly disabled, or when the request carries
-    the in-process internal-tool token used by loopback agent tools.
+    Allows access when auth is explicitly disabled, or to the agent's own tools.
     """
-    # In-process bypass for tool-layer loopback calls. Two paths:
-    # (a) header-direct (caller set X-Odysseus-Internal-Token), or
-    # (b) the auth middleware already validated the token and stamped
-    #     request.state.current_user = "internal-tool".
-    try:
-        hdr = request.headers.get(INTERNAL_TOOL_HEADER)
-        if hdr and secrets.compare_digest(hdr, INTERNAL_TOOL_TOKEN):
-            return
-        if getattr(request.state, "current_user", None) == INTERNAL_TOOL_USER:
-            return
-    except Exception:
-        pass
-
-    auth_mgr = getattr(request.app.state, "auth_manager", None)
-    if auth_disabled():
+    user = getattr(request.state, "current_user", None)
+    # The auth middleware sets this name for the token of the agent's tools,
+    # after checking that the request comes from this machine.
+    if user == INTERNAL_TOOL_USER or auth_disabled():
         return
+    auth_mgr = getattr(request.app.state, "auth_manager", None)
     if not auth_mgr or not auth_mgr.is_configured:
         raise HTTPException(403, "Admin only")
-    user = getattr(request.state, "current_user", None)
     if not user or not auth_mgr.is_admin(user):
         raise HTTPException(403, "Admin only")
+
+
+def is_cross_site_write(method: str, headers: Mapping[str, str], allowed_origins: list[str]) -> bool:
+    """Whether another website is making the user's browser change something here.
+
+    Login cookies are SameSite, but with AUTH_ENABLED=false nothing else stops it.
+    """
+    if method in ("GET", "HEAD", "OPTIONS") or headers.get("authorization"):
+        return False
+    origin = headers.get("origin", "")
+    if not origin or origin in allowed_origins or "*" in allowed_origins:
+        return headers.get("sec-fetch-site") == "cross-site" and not origin
+    # Browsers leave this header out on plain http, except for localhost.
+    if headers.get("sec-fetch-site"):
+        return headers["sec-fetch-site"] == "cross-site"
+    here = {urlsplit("//" + headers.get(name, "")).hostname for name in ("host", "x-forwarded-host")}
+    return urlsplit(origin).hostname not in here - {None}
+
+
+class RejectCrossSiteWritesMiddleware:
+    def __init__(self, app, allowed_origins: list[str]):
+        self.app = app
+        self.allowed_origins = [origin.strip().rstrip("/") for origin in allowed_origins]
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and is_cross_site_write(scope["method"], Headers(scope=scope), self.allowed_origins):
+            response = JSONResponse({"detail": "This request came from another website, so it was refused. "
+                                               "If you trust that site, add its address to ALLOWED_ORIGINS in .env."}, 403)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -97,12 +118,19 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         is_tool_render = path.startswith("/api/tools/") and path.endswith("/render")
         # Document library PDF preview endpoint
         is_document_pdf_preview = path.startswith("/api/document/") and path.endswith("/render-pdf")
+        # Proxied link preview images stay sandboxed with no script/subresource execution
+        scope = getattr(request, "scope", None)
+        route_path = (
+            get_application_route_path(scope)
+            if isinstance(scope, Mapping)
+            else path
+        )
+        is_link_preview_image = route_path.rstrip("/") == "/api/link-preview/image"
         # Visual report pages are self-contained HTML — need inline scripts + external images
         is_report = path.startswith("/api/research/report/")
-
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=()"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 
         is_https = (
             request.url.scheme == "https"
@@ -129,6 +157,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; "
                 "frame-ancestors 'self'"
+            )
+        elif is_link_preview_image:
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; "
+                "sandbox; "
+                "frame-ancestors 'none'"
             )
         else:
             response.headers["X-Frame-Options"] = "DENY"

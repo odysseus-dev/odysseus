@@ -23,7 +23,6 @@
  *   composite:           () => void,
  *   createLayer:         (name, w, h) => object,
  *   renderLayerPanel:    () => void,
- *   spinnerModule:       object,
  *   uiModule:            object,
  *   openAdjustmentLayer: (type: string, anchor: HTMLElement) => void,
  * }} deps
@@ -36,7 +35,7 @@ import { beginAIOperation, decodeAIImage } from './ai-operation.js';
 export function wireAIToolsMisc({
   apiBase, buildLayerBodyMask, buildSeamMask, applyImageTool,
   flatten, saveState, fitZoom, composite, createLayer, renderLayerPanel,
-  spinnerModule, uiModule, openAdjustmentLayer,
+  uiModule, openAdjustmentLayer,
 }) {
   // ── Harmonize sliders — Color match + Seam fix ──
   const harmColorPrev = document.getElementById('ge-harmonize-color-preview');
@@ -98,68 +97,7 @@ export function wireAIToolsMisc({
     composite();
     uiModule.showToast(`Upscaled ${factor}× to ${newW}×${newH}`);
   }
-  document.getElementById('ge-upscale-2x')?.addEventListener('click', () => canvasUpscale(2));
-  document.getElementById('ge-upscale-4x')?.addEventListener('click', () => canvasUpscale(4));
 
-  // ── AI upscale (Real-ESRGAN, no diffusion server required) ──
-  document.getElementById('ge-upscale-ai')?.addEventListener('click', async () => {
-    const btn = document.getElementById('ge-upscale-ai');
-    const origHTML = btn.innerHTML;
-    const operation = beginAIOperation(btn, () => uiModule?.showToast('Upscale cancelled'));
-    let upWp = null;
-    try {
-      upWp = spinnerModule.createWhirlpool(14);
-      upWp.element.style.cssText = 'display:inline-block;vertical-align:middle;position:relative;top:1px;margin-right:6px;width:14px;height:14px;';
-      btn.innerHTML = '';
-      btn.appendChild(upWp.element);
-      const lbl = document.createElement('span');
-      lbl.textContent = 'Upscaling…';
-      btn.appendChild(lbl);
-    } catch (_) { btn.textContent = 'Upscaling…'; }
-    try {
-      const flat = flatten();
-      const imageB64 = flat.toDataURL('image/png').split(',')[1];
-      const res = await fetch('/api/image/upscale-local', {
-        signal: operation.signal,
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: imageB64, scale: 2 }),
-      });
-      if (!res.ok) throw new Error('Server returned ' + res.status);
-      const data = await res.json();
-      if (data.image) {
-        const img = await decodeAIImage(data.image, operation.signal);
-        operation.signal.throwIfAborted();
-        {
-          if (!state.editorOpen) return;
-          saveState();
-          const newW = img.width, newH = img.height;
-          const layer = createLayer('AI Upscaled', newW, newH);
-          layer.ctx.drawImage(img, 0, 0);
-          state.layers.push(layer);
-          state.activeLayerId = layer.id;
-          state.imgWidth = newW; state.imgHeight = newH;
-          state.mainCanvas.width = newW; state.mainCanvas.height = newH;
-          if (state.maskCanvas) { state.maskCanvas.width = newW; state.maskCanvas.height = newH; }
-          const sizeLabel = document.getElementById('ge-canvas-size');
-          if (sizeLabel) sizeLabel.textContent = `${newW}×${newH}`;
-          fitZoom();
-          composite();
-          renderLayerPanel();
-          uiModule.showToast(`AI upscaled to ${newW}×${newH}`);
-        }
-      } else {
-        throw new Error(data.error || 'No image returned');
-      }
-    } catch (e) {
-      if (!operation.signal.aborted) uiModule.showToast('AI upscale failed: ' + e.message);
-    } finally {
-      operation.finish();
-      try { upWp?.destroy(); } catch (_) {}
-      btn.disabled = false;
-      btn.innerHTML = origHTML;
-    }
-  });
 
   // ── Style transfer ──
   document.getElementById('ge-style-strength')?.addEventListener('input', (e) => {
@@ -215,21 +153,19 @@ export function wireAIToolsMisc({
   function addEmptyLayer() {
     saveState('Add layer');
     const layer = createLayer('Layer ' + state.layers.length, state.imgWidth, state.imgHeight);
-    state.layers.push(layer);
+    // Photoshop inserts the new layer directly above the selected one.
+    const activeIndex = state.layers.findIndex(item => item.id === state.activeLayerId);
+    const insertIndex = activeIndex >= 0 ? activeIndex + 1 : state.layers.length;
+    state.layers.splice(insertIndex, 0, layer);
     state.activeLayerId = layer.id;
     renderLayerPanel();
     composite();
   }
-  const addButton = document.getElementById('ge-add-layer');
-  addButton?.addEventListener('click', event => {
-    event.preventDefault();
-    event.stopPropagation();
+  const buildFxMenu = (anchor) => {
     document.querySelector('.ge-add-layer-menu')?.remove();
     const menu = document.createElement('div');
     menu.className = 'ge-add-layer-menu ge-frosted';
     menu.innerHTML = `
-      <button type="button" data-layer-kind="raster"><span class="ge-add-layer-symbol">+</span><span>Pixel Layer</span></button>
-      <span class="ge-add-layer-divider"></span>
       <button type="button" data-adjustment-type="levels"><span class="ge-add-layer-symbol">▥</span><span>Levels</span></button>
       <button type="button" data-adjustment-type="curves"><span class="ge-add-layer-symbol">⌁</span><span>Curves</span></button>
       <button type="button" data-adjustment-type="exposure"><span class="ge-add-layer-symbol">☼</span><span>Exposure</span></button>
@@ -242,9 +178,16 @@ export function wireAIToolsMisc({
       <button type="button" data-adjustment-type="color-balance"><span class="ge-add-layer-symbol">◒</span><span>Color Balance</span></button>
       <button type="button" data-adjustment-type="selective-color"><span class="ge-add-layer-symbol">◎</span><span>Selective Color</span></button>
       <button type="button" data-adjustment-type="gradient-map"><span class="ge-add-layer-symbol">▰</span><span>Gradient Map</span></button>
+      <span class="ge-add-layer-divider"></span>
+      <button type="button" data-adjustment-type="invert"><span class="ge-add-layer-symbol">◑</span><span>Invert</span></button>
+      <button type="button" data-adjustment-type="posterize"><span class="ge-add-layer-symbol">▤</span><span>Posterize</span></button>
+      <button type="button" data-adjustment-type="threshold"><span class="ge-add-layer-symbol">◧</span><span>Threshold</span></button>
+      <button type="button" data-adjustment-type="photo-filter"><span class="ge-add-layer-symbol">◍</span><span>Photo Filter</span></button>
+      <button type="button" data-adjustment-type="channel-mixer"><span class="ge-add-layer-symbol">⇄</span><span>Channel Mixer</span></button>
+      <button type="button" data-adjustment-type="color-lookup"><span class="ge-add-layer-symbol">▦</span><span>Color Lookup</span></button>
     `;
     document.body.appendChild(menu);
-    const rect = addButton.getBoundingClientRect();
+    const rect = anchor.getBoundingClientRect();
     const menuRect = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, rect.right - menuRect.width))}px`;
     menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menuRect.height - 8, rect.bottom + 5))}px`;
@@ -253,7 +196,7 @@ export function wireAIToolsMisc({
       document.removeEventListener('pointerdown', away, true);
     };
     const away = pointerEvent => {
-      if (!menu.contains(pointerEvent.target) && pointerEvent.target !== addButton) close();
+      if (!menu.contains(pointerEvent.target) && pointerEvent.target !== anchor) close();
     };
     requestAnimationFrame(() => document.addEventListener('pointerdown', away, true));
     menu.addEventListener('click', clickEvent => {
@@ -261,10 +204,26 @@ export function wireAIToolsMisc({
       if (!button) return;
       clickEvent.preventDefault();
       clickEvent.stopPropagation();
-      if (button.dataset.layerKind === 'raster') addEmptyLayer();
-      else if (button.dataset.adjustmentType) openAdjustmentLayer?.(button.dataset.adjustmentType, addButton);
+      if (button.dataset.adjustmentType) openAdjustmentLayer?.(button.dataset.adjustmentType, anchor);
       close();
     });
+  };
+
+  // "+" adds a plain pixel layer directly.
+  const addButton = document.getElementById('ge-add-layer');
+  addButton?.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    document.querySelector('.ge-add-layer-menu')?.remove();
+    addEmptyLayer();
+  });
+
+  // "fx" opens the adjustment-layer chooser.
+  const addFxButton = document.getElementById('ge-add-fx');
+  addFxButton?.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    buildFxMenu(addFxButton);
   });
 
   return { addEmptyLayer };

@@ -25,16 +25,67 @@ EMAIL_LIBRARY_WRAPPER = _STATIC_JS / "emailLibrary.js"
 EMAIL_LIBRARY_PACKAGE = _STATIC_JS / "emailLibrary"
 EMAIL_LIBRARY_ENTRY = EMAIL_LIBRARY_PACKAGE / "index.js"
 
+DOCUMENT_LIBRARY_ENTRY = _STATIC_JS / "documentLibrary.js"
+DOCUMENT_LIBRARY_MODULES = _STATIC_JS / "document" / "ui" / "library"
+
+GALLERY_LIBRARY_ENTRY = _STATIC_JS / "gallery.js"
+GALLERY_LIBRARY_MODULES = _STATIC_JS / "gallery"
+
 
 def _package_paths(package: Path, entry: Path) -> list[Path]:
+    """Entry module first, then every other module in the package tree.
+
+    Nested responsibility directories (``domain/messageList/`` and the like)
+    are part of the package, so the walk is recursive and the order is by
+    package-relative path.
+    """
     if not entry.is_file():
         raise AssertionError(f"missing package entry module: {entry}")
-    rest = sorted(p for p in package.glob("*.js") if p != entry)
+    rest = sorted(
+        (p for p in package.rglob("*.js") if p != entry),
+        key=lambda p: p.relative_to(package).as_posix(),
+    )
     return [entry, *rest]
+
+
+def static_js_url(path: Path) -> str:
+    """The URL the app serves a file under ``static/js/`` at."""
+    return "/static/js/" + path.relative_to(_STATIC_JS).as_posix()
+
+
+def document_library_paths(include_wrapper: bool = True) -> list[Path]:
+    """Every module of the Document Library, entry coordinator first."""
+    if not DOCUMENT_LIBRARY_ENTRY.is_file():
+        raise AssertionError(f"missing Document Library entry module: {DOCUMENT_LIBRARY_ENTRY}")
+    modules = sorted(DOCUMENT_LIBRARY_MODULES.glob("*.js")) if DOCUMENT_LIBRARY_MODULES.is_dir() else []
+    return [DOCUMENT_LIBRARY_ENTRY, *modules] if include_wrapper else modules
+
+
+def document_library_source(include_wrapper: bool = True) -> str:
+    """The whole Document Library module set as one string."""
+    return "\n".join(
+        p.read_text(encoding="utf-8") for p in document_library_paths(include_wrapper)
+    )
+
+
+def gallery_library_paths() -> list[Path]:
+    """Every module of the Gallery Library, entry coordinator first."""
+    if not GALLERY_LIBRARY_ENTRY.is_file():
+        raise AssertionError(f"missing Gallery entry module: {GALLERY_LIBRARY_ENTRY}")
+    modules = sorted(GALLERY_LIBRARY_MODULES.rglob("*.js")) if GALLERY_LIBRARY_MODULES.is_dir() else []
+    return [GALLERY_LIBRARY_ENTRY, *modules]
+
+
+def gallery_library_source() -> str:
+    """The whole Gallery Library module set as one string."""
+    return "\n".join(p.read_text(encoding="utf-8") for p in gallery_library_paths())
 
 
 def email_library_paths(include_wrapper: bool = False) -> list[Path]:
     """Every module of the email-library package, entry module first.
+
+    Modules in nested directories, such as ``domain/messageList/``, are
+    included.
 
     ``include_wrapper`` adds the compatibility file at the old top-level path.
     Leave it off for assertions about implementation code: the wrapper holds

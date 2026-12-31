@@ -1,9 +1,9 @@
 // Model Picker — chatbox model selector dropdown
 // Extracted from sessions.js
 
-import { providerLogo, providerLabel } from './providers.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
-import settingsModule from './settings.js?v=20260912writingstyle3';
+import uiModule from './ui.js?v=20261231release104';
+import settingsModule from './settings.js?v=20261231release104';
+import { providerLogo } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import spinnerModule from './spinner.js';
 
@@ -99,6 +99,34 @@ function _modelExists(modelId, url) {
   });
 }
 
+// True once the loaded list no longer has the server behind a selection. A
+// server that is only offline is still listed, so its model stays selected.
+function _endpointRemoved(url, endpointId) {
+  if ((!url && !endpointId) || !window.modelsModule?.hasLoadedItems?.()) return false;
+  const host = value => { try { return new URL(value, window.location.origin).host; } catch (_) { return ''; } };
+  const target = host(url || '');
+  return !(window.modelsModule.getCachedItems() || []).some(item =>
+    (endpointId && String(item.endpoint_id) === String(endpointId))
+    || (url && target && host(item.url || '') === target));
+}
+
+// After a page load the label is drawn before the model list arrives. Load the
+// list once, after the first paint, so a removed model does not stay selected.
+let _selectionCheckQueued = false;
+function _checkSelectionOnceLoaded() {
+  if (_selectionCheckQueued || window.modelsModule?.hasLoadedItems?.() !== false) return;
+  _selectionCheckQueued = true;
+  setTimeout(async () => {
+    try { await window.modelsModule.refreshModels(false); } catch (_) {}
+    if (window.modelsModule.hasLoadedItems()) updateModelPicker();
+  }, 1200);
+}
+
+function _forgetRemovedDefault() {
+  try { window.__odysseusDefaultChat = null; } catch (_) {}
+  try { localStorage.removeItem('odysseus-default-chat-cache'); } catch (_) {}
+}
+
 function _firstAvailableModel() {
   if (!window.modelsModule || !window.modelsModule.getCachedItems) return null;
   const items = window.modelsModule.getCachedItems() || [];
@@ -128,7 +156,7 @@ async function _ensureDefaultPendingChat() {
   if (!_deps || _defaultChatPickInFlight) return;
   if (_deps.getCurrentSessionId && _deps.getCurrentSessionId()) return;
   const pending = _deps.getPendingChat && _deps.getPendingChat();
-  if (pending && pending.modelId) return;
+  if (pending && pending.modelId && pending.source !== 'fallback') return;
   _defaultChatPickInFlight = true;
   const seq = ++_defaultPendingSeq;
   try {
@@ -136,13 +164,17 @@ async function _ensureDefaultPendingChat() {
     try {
       dc = window.__odysseusDefaultChat || null;
     } catch (_) {}
+    if (dc && _endpointRemoved(dc.endpoint_url, dc.endpoint_id)) {
+      _forgetRemovedDefault();
+      dc = null;
+    }
     if (!dc || !dc.endpoint_url || !dc.model) {
       try {
         const res = await fetch(`${API_BASE}/api/default-chat`, { credentials: 'same-origin' });
         if (res.ok) dc = await res.json();
       } catch (_) {}
     }
-    if (dc && dc.endpoint_url && dc.model) {
+    if (dc && dc.endpoint_url && dc.model && !_endpointRemoved(dc.endpoint_url, dc.endpoint_id)) {
       if (seq !== _defaultPendingSeq) return;
       const latest = _deps.getPendingChat && _deps.getPendingChat();
       if (latest && latest.modelId && latest.source !== 'default' && latest.source !== 'fallback') return;
@@ -241,10 +273,8 @@ function _initModelPickerDropdown() {
           else location.hash = '#cookbook';
         }
       } else if (kind === 'settings') {
-        if (settingsModule && typeof settingsModule.open === 'function') settingsModule.open();
-      } else if (window.adminModule && typeof window.adminModule.open === 'function') {
-        window.adminModule.open('services');
-      } else if (settingsModule && typeof settingsModule.open === 'function') {
+        settingsModule.open();
+      } else {
         settingsModule.open('services');
       }
     } catch (_) {}
@@ -406,6 +436,9 @@ function _initModelPickerDropdown() {
     'bytedance-seed': 'bytedance', '~anthropic': 'anthropic',
     '~google': 'google', '~moonshotai': 'moonshotai', '~openai': 'openai',
   };
+  function _providerDisplayName(slug) {
+    return _PROVIDER_NAMES[slug] || slug.charAt(0).toUpperCase() + slug.slice(1).replace(/-/g, ' ');
+  }
   const _endpointGroupNames = new Map();
   function _providerGroupKey(m) {
     if (!m) return 'other';
@@ -661,7 +694,7 @@ function _initModelPickerDropdown() {
     });
   }
 
-async function _pick(m) {
+async function _pick(m, { keepFocus = false } = {}) {
     _defaultPendingSeq++;
     try {
       window.__odysseusLastPickedRoute = {
@@ -694,10 +727,10 @@ async function _pick(m) {
     try { document.dispatchEvent(new CustomEvent('odysseus:model-picked', { detail: m })); } catch {}
 
     // Blur search input before closing to dismiss keyboard on mobile
-    if (document.activeElement) document.activeElement.blur();
+    if (!keepFocus && document.activeElement) document.activeElement.blur();
     _close();
     // Refocus main textarea — skip on mobile to avoid keyboard bounce
-    if (window.innerWidth >= 768) {
+    if (!keepFocus && window.innerWidth >= 768) {
       const _ta = document.getElementById('message');
       if (_ta) setTimeout(() => _ta.focus(), 50);
     }
@@ -755,7 +788,7 @@ async function _pick(m) {
     const sessions = _deps.getSessions();
     const current = sessions.find(x => x.id === currentSessionId);
     const pending = _deps.getPendingChat();
-    if ((current && current.model) || (pending && pending.modelId)) return;
+    if (!detail.force && ((current && current.model) || (pending && pending.modelId))) return;
 
     if (window.modelsModule && window.modelsModule.refreshModels) {
       try { await window.modelsModule.refreshModels(false); } catch (_) {}
@@ -769,7 +802,8 @@ async function _pick(m) {
       if (targetEndpointId && String(item.endpoint_id || '') !== targetEndpointId) continue;
       const models = (item.models || []).concat(item.models_extra || []);
       const displays = (item.models_display || []).concat(item.models_extra_display || []);
-      const idx = targetModel ? models.indexOf(targetModel) : (models.length ? 0 : -1);
+      const named = targetModel ? models.indexOf(targetModel) : -1;
+      const idx = named < 0 && models.length && (!targetModel || detail.force) ? 0 : named;
       if (idx >= 0) {
         match = {
           mid: models[idx],
@@ -792,7 +826,7 @@ async function _pick(m) {
         providerText: [detail.endpointName || '', detail.url || ''].filter(Boolean).join(' '),
       };
     }
-    if (match) await _pick(match);
+    if (match) await _pick(match, { keepFocus: !!detail.force });
   });
 
   btn.addEventListener('pointerdown', (e) => {
@@ -810,7 +844,10 @@ async function _pick(m) {
         _renderLoading('Loading models…');
       }
       if (window.modelsModule && window.modelsModule.refreshModels) {
-        _refreshPickerModels({ force: true, showLoading: !hasCache }).then(isLatest => {
+        // Open instantly from cache; never force a re-probe on open (a dead
+        // endpoint would otherwise stall every open). The explicit refresh
+        // button still forces a full re-probe.
+        _refreshPickerModels({ force: false, showLoading: !hasCache }).then(isLatest => {
           if (isLatest && !menu.classList.contains('hidden')) _populate(search.value || '');
           updateModelPicker();
         }).catch(() => {});
@@ -886,11 +923,15 @@ export function updateModelPicker() {
   }
   const currentSessionId = _deps.getCurrentSessionId();
   const sessions = _deps.getSessions();
-  const _pendingChat = _deps.getPendingChat();
+  let _pendingChat = _deps.getPendingChat();
+  if (_pendingChat && _endpointRemoved(_pendingChat.url, _pendingChat.endpointId)) {
+    _deps.setPendingChat(null);
+    _pendingChat = null;
+  }
   const s = sessions.find(x => x.id === currentSessionId);
   let modelId = null;
   if (s && s.model) {
-    modelId = s.model;
+    modelId = _endpointRemoved(s.endpoint_url, s.endpoint_id) ? null : s.model;
   } else if (_pendingChat && _pendingChat.modelId) {
     modelId = _pendingChat.modelId;
     if (_pendingChat.source === 'fallback' && !_modelExists(modelId, _pendingChat.url || '')) {
@@ -907,6 +948,10 @@ export function updateModelPicker() {
       try {
         cachedDefault = JSON.parse(localStorage.getItem('odysseus-default-chat-cache') || 'null');
       } catch (_) {}
+    }
+    if (cachedDefault && _endpointRemoved(cachedDefault.endpoint_url, cachedDefault.endpoint_id)) {
+      _forgetRemovedDefault();
+      cachedDefault = null;
     }
     if (cachedDefault && cachedDefault.endpoint_url && cachedDefault.model) {
       modelId = cachedDefault.model;
@@ -951,15 +996,6 @@ export function updateModelPicker() {
     }
   }
   const latestPending = _deps.getPendingChat && _deps.getPendingChat();
-  if (
-    !currentSessionId &&
-    !_autoSelectingDefault &&
-    window.modelsModule &&
-    window.modelsModule.getCachedItems &&
-    (!modelId || (latestPending && latestPending.source === 'fallback'))
-  ) {
-    _ensureDefaultPendingChat();
-  }
 
   let displayName = modelId ? modelId.split('/').pop() : 'Select model';
   const routeItems = window.modelsModule?.getCachedItems?.() || [];
@@ -971,15 +1007,7 @@ export function updateModelPicker() {
     : normalizeRouteUrl(item.url) === normalizeRouteUrl(selectedUrl));
   const routeName = s?.endpoint_name || selectedEndpoint?.endpoint_name || '';
   const endpointUrl = selectedUrl || selectedEndpoint?.url || '';
-  const detectedProvider = selectedEndpoint?.category === 'local'
-    ? 'Local' : providerLabel(endpointUrl || routeName);
-  let addressLabel = !routeName;
-  try {
-    const endpoint = new URL(endpointUrl);
-    addressLabel = addressLabel || [endpoint.host, endpoint.hostname, endpointUrl].includes(routeName);
-  } catch (_) {}
-  const provider = addressLabel ? detectedProvider : routeName;
-  if (modelId && provider) displayName = `${provider} · ${displayName}`;
+  // Show just the model name in the compact picker label (no provider prefix).
   // Keep route details and the full model ID available without putting raw
   // local addresses in the compact picker label.
   label.title = modelId ? [...new Set([modelId, routeName, endpointUrl].filter(Boolean))].join(' · ') : '';
@@ -991,6 +1019,17 @@ export function updateModelPicker() {
     label.textContent = displayName;
   }
   _updateReasoningEffortUI(modelId, s, latestPending, selectedEndpoint);
+  if (modelId) _checkSelectionOnceLoaded();
+  // A cached default can resolve synchronously and re-render the picker.
+  if (
+    !currentSessionId &&
+    !_autoSelectingDefault &&
+    window.modelsModule &&
+    window.modelsModule.getCachedItems &&
+    (!modelId || (latestPending && latestPending.source === 'fallback'))
+  ) {
+    _ensureDefaultPendingChat();
+  }
 }
 
 // ── Reasoning effort control for models supporting reasoning levels ──

@@ -11,10 +11,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
-PROBE = """
+PROBE = r"""
 from pathlib import Path
 import shutil
 import json
+import re
 import sys
 from starlette.testclient import TestClient
 from app import app
@@ -39,7 +40,11 @@ with TestClient(app) as client:
     shell = client.get('/')
     assert shell.status_code == 200, shell.status_code
     assert '{{CSP_NONCE}}' not in shell.text
-    assert '/static/app.js' in shell.text
+    entry = re.search(r'src="(/static/v-[0-9a-f]+/app\.js[^"]*)"', shell.text)
+    assert entry, 'the page does not name app.js by version'
+    app_js = client.get(entry[1])
+    assert app_js.content == Path('static/app.js').read_bytes()
+    assert 'immutable' in app_js.headers['cache-control'], app_js.headers
 print('PASS: isolated Python lifespan, shell, deployed bytes, MIME, revalidation, CSP and source-tree 404')
 """
 
@@ -49,7 +54,7 @@ def main() -> int:
         target = Path(directory)
         for name in ("app.py", "HARNESS_VERSION"):
             shutil.copy2(ROOT / name, target / name)
-        for name in ("core", "routes", "src", "services", "resources", "mcp_servers", "companion", "config", "static", "scripts"):
+        for name in ("backend", "core", "routes", "src", "services", "resources", "mcp_servers", "companion", "config", "static", "scripts"):
             shutil.copytree(ROOT / name, target / name, ignore=shutil.ignore_patterns("__pycache__", "node_modules", ".env", "secrets.env*", "*.db", "*.sqlite*"))
         # Reserve a non-listening port so initialization cannot reach a real store.
         chroma_guard.bind(("127.0.0.1", 0))

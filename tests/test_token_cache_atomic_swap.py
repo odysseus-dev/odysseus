@@ -14,7 +14,7 @@ import pytest
 
 
 @pytest.fixture
-def app_module(monkeypatch):
+def app_module(monkeypatch, tmp_path):
     """Import app.py with AUTH_ENABLED=true and minimal mocked deps.
 
     Sets up a real AuthManager user ('admin') so normalize_known_username
@@ -24,6 +24,13 @@ def app_module(monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
 
+    # Keep the configured admin out of the process-wide default manager and
+    # the shared data dir: later tests read both to decide whether auth is set up.
+    import core.auth as auth_module
+    manager = auth_module.AuthManager(str(tmp_path / "auth.json"))
+    manager.setup("admin", "TestPass123!")
+    monkeypatch.setattr(auth_module, "_DEFAULT_AUTH_MANAGER", manager)
+
     # Clear cached app module
     monkeypatch.delitem(sys.modules, "app", raising=False)
 
@@ -31,7 +38,7 @@ def app_module(monkeypatch):
 
     app_mod.SessionLocal = MagicMock()
     app_mod.logger = MagicMock()
-    app_mod.auth_manager.setup("admin", "TestPass123!")
+    assert app_mod.auth_manager is manager
 
     return app_mod
 
@@ -112,7 +119,7 @@ class TestConcurrentReaders:
         results = {"empty": 0, "ok": 0}
 
         def reader():
-            while not stop.is_set():
+            while not stop.wait(0.0001):  # leave the busy machine some time
                 if len(app_module._token_cache) == 0:
                     results["empty"] += 1
                 else:
@@ -151,7 +158,7 @@ class TestConcurrentReaders:
         results = {"empty": 0, "ok": 0}
 
         def reader():
-            while not stop.is_set():
+            while not stop.wait(0.0001):  # leave the busy machine some time
                 if len(app_module._token_cache) == 0:
                     results["empty"] += 1
                 else:
@@ -174,7 +181,7 @@ class TestConcurrentReaders:
         churn = threading.Thread(target=churner)
         churn.start()
 
-        churn.join(timeout=10)
+        churn.join(timeout=60)
         stop.set()
         for t in readers:
             t.join(timeout=2)

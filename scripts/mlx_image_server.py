@@ -21,10 +21,282 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-logging.basicConfig(level=logging.INFO)
+import re as _re
+
+
+class _StandaloneSanitizingFormatter(logging.Formatter):
+    """Fallback log sanitizer when mlx_image_server.py runs standalone without core.log_safety."""
+
+    _CSI = _re.compile(r"\x1b\[[0-9;?]{0,32}[ -/]{0,4}[@-~]")
+    _OSC = _re.compile(r"\x1b\][^\x07\x1b]{0,256}(?:\x07|\x1b\\)")
+    _USERINFO = _re.compile(r"\b([a-z][a-z0-9+.-]{1,15}://)([^\s/@'\"`]{1,256})@", _re.IGNORECASE)
+    _QUERY = _re.compile(
+        r"([?&](?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|secret|password|passwd|auth|key)=)([^\s&'\"`#]{1,512})",
+        _re.IGNORECASE,
+    )
+    _BEARER = _re.compile(r"\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{8,512})", _re.IGNORECASE)
+    _TOK = _re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,256}|ghp_[A-Za-z0-9]{20,256}|AIza[0-9A-Za-z_-]{20,256}|hf_[A-Za-z0-9]{20,256})")
+    _SINGLE = str.maketrans({**{i: "" for i in range(0x00, 0x20)}, **{i: "" for i in range(0x7F, 0xA0)}, ord("\r"): "\\r", ord("\n"): "\\n", ord("\t"): " "})
+    _MULTI = str.maketrans({**{i: "" for i in range(0x00, 0x20)}, **{i: "" for i in range(0x7F, 0xA0)}, ord("\r"): "", ord("\n"): "\n", ord("\t"): "  "})
+
+    @classmethod
+    def _clean(cls, val, multiline: bool = False) -> str:
+        s = str(val) if val is not None else ""
+        if not s:
+            return ""
+        s = cls._OSC.sub("", cls._CSI.sub("", s)).replace("\x1b", "")
+        s = cls._TOK.sub("***", cls._BEARER.sub(r"\1***", cls._QUERY.sub(r"\1***", cls._USERINFO.sub(r"\1***@", s))))
+        return s.translate(cls._MULTI if multiline else cls._SINGLE)
+
+    def format(self, record: logging.LogRecord) -> str:
+        saved_msg, saved_args, saved_exc = record.msg, record.args, record.exc_text
+        try:
+            record.msg = self._clean(record.getMessage(), multiline=False)
+            record.args = None
+            if record.exc_info and not record.exc_text:
+                record.exc_text = self.formatException(record.exc_info)
+            if record.exc_text:
+                record.exc_text = "\n".join(
+                    f"  | {ln}" if ln else "  |"
+                    for ln in self._clean(record.exc_text, multiline=True).splitlines()
+                )
+            formatted = super().format(record)
+            if record.stack_info:
+                formatted = self._clean(formatted, multiline=True)
+            return formatted
+        finally:
+            record.msg, record.args, record.exc_text = saved_msg, saved_args, saved_exc
+
+
+def _build_sanitizing_formatter(fmt: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s") -> logging.Formatter:
+    """Use shared core.log_safety.SanitizingFormatter, with a standalone linear fallback."""
+    try:
+        from core.log_safety import SanitizingFormatter
+        return SanitizingFormatter(fmt)
+    except Exception:
+        candidate = Path(__file__).resolve().parents[1]
+        if (candidate / "core" / "log_safety.py").is_file():
+            repo_root = str(candidate)
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            try:
+                from core.log_safety import SanitizingFormatter
+                return SanitizingFormatter(fmt)
+            except Exception:
+                pass
+    return _StandaloneSanitizingFormatter(fmt)
+
+
+def _configure_logging() -> None:
+    root = logging.getLogger()
+    fmt = _build_sanitizing_formatter()
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(fmt)
+        logging.basicConfig(level=logging.INFO, handlers=[handler])
+    else:
+        for h in root.handlers:
+            if type(h) is logging.StreamHandler and type(h.formatter) in (type(None), logging.Formatter):
+                h.setFormatter(fmt)
+
+
+_configure_logging()
 logger = logging.getLogger("mlx_image_server")
+
+
+def _import_model_trust():
+    try:
+        import src.model_trust as mt
+        return mt
+    except Exception:
+        candidate = Path(__file__).resolve().parents[1]
+        if (candidate / "src" / "model_trust.py").is_file():
+            repo_root = str(candidate)
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            try:
+                import src.model_trust as mt
+                return mt
+            except Exception:
+                return None
+        return None
+
+
+class _StandaloneTrustError(ValueError):
+    pass
+
+
+def _fallback_normalize_cli_token(value: str, field_name: str) -> str:
+    if not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise _StandaloneTrustError(f"{field_name} must not contain control or NUL characters")
+    trimmed = value.strip()
+    if not trimmed or trimmed.startswith("-"):
+        raise _StandaloneTrustError(f"{field_name} must not be empty or option-like")
+    return trimmed
+
+
+def _fallback_normalize_model_ref(raw: str, *, revision: str | None = None, allowed_local_roots=()):
+    import re
+    from types import SimpleNamespace
+    trimmed = _fallback_normalize_cli_token(raw, "model")
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", trimmed) or trimmed.lower().startswith(
+        ("huggingface.co/", "www.huggingface.co/", "hf.co/", "github.com/")
+    ):
+        raise _StandaloneTrustError(f"Model identifier must not be a URL: {trimmed!r}")
+    if trimmed.startswith("~") or trimmed.startswith("."):
+        raise _StandaloneTrustError(f"Relative or '~' model paths are not permitted: {trimmed!r}")
+    is_abs = trimmed.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", trimmed))
+    if is_abs:
+        if ".." in Path(trimmed).parts:
+            raise _StandaloneTrustError(f"Model path must not contain '..': {trimmed!r}")
+        resolved = Path(trimmed).resolve()
+        roots = [Path(r).resolve() for r in allowed_local_roots if str(r).strip()]
+        if roots and not any(resolved == root or root in resolved.parents for root in roots):
+            raise _StandaloneTrustError(f"Local model path outside allowed roots: {resolved}")
+        return SimpleNamespace(raw=raw, canonical=str(resolved), kind="local", revision=revision or None, local_path=resolved)
+    if any(ch.isspace() for ch in trimmed) or any(ch in trimmed for ch in ("\\", "@", "?", "#", ":", ";", "|", "&", "$", "`")):
+        raise _StandaloneTrustError(f"Invalid model repo identifier: {trimmed!r}")
+    parts = trimmed.split("/")
+    if len(parts) != 2 or any(p in {".", ".."} or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$", p) for p in parts):
+        raise _StandaloneTrustError(f"Model identifier must be 'owner/repo' or absolute path: {trimmed!r}")
+    norm_rev = None
+    if revision and str(revision).strip():
+        rev = _fallback_normalize_cli_token(str(revision), "revision")
+        if any(c in rev for c in ("/", "\\", "..", "@", ":")) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", rev):
+            raise _StandaloneTrustError(f"Invalid revision: {revision!r}")
+        norm_rev = rev.lower() if re.match(r"^[0-9a-fA-F]{40}$", rev) else rev
+    return SimpleNamespace(raw=raw, canonical=f"{parts[0]}/{parts[1]}", kind="hf_repo", revision=norm_rev, local_path=None)
+
+
+def _load_trust_policy_from_args():
+    mt = _import_model_trust()
+    if mt is not None:
+        return mt, mt.load_model_trust_policy(
+            policy_path=getattr(_args, "trust_policy", "") or None,
+            cli_allowlist=getattr(_args, "allowlist_model", None) or [],
+            cli_allowed_roots=getattr(_args, "allowed_model_root", None) or [],
+            cli_enforce_allowlist=bool(getattr(_args, "enforce_allowlist", False)),
+            cli_allow_model_scripts=bool(getattr(_args, "allow_model_scripts", False)),
+            cli_offline=bool(getattr(_args, "offline", False)),
+        )
+    from types import SimpleNamespace
+    has_policy_cfg = bool(
+        (getattr(_args, "trust_policy", "") or "").strip()
+        or (os.environ.get("ODYSSEUS_MODEL_TRUST_POLICY") or "").strip()
+        or (getattr(_args, "allowlist_model", None) or [])
+        or (os.environ.get("ODYSSEUS_MODEL_ALLOWLIST") or "").strip()
+        or (os.environ.get("ODYSSEUS_MODEL_TRUST_ENFORCE_ALLOWLIST") or "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    roots = tuple(Path(r).resolve() for r in (getattr(_args, "allowed_model_root", None) or []) if str(r).strip())
+    offline = bool(getattr(_args, "offline", False)) or os.environ.get("ODYSSEUS_OFFLINE_MODELS", "").strip().lower() in {"1", "true", "yes", "on"} or os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}
+    policy = SimpleNamespace(
+        enforce_allowlist=bool(getattr(_args, "enforce_allowlist", False)) or has_policy_cfg,
+        allowed_local_roots=roots,
+        entries=(),
+        offline=offline,
+    )
+    return None, policy
+
+
+def _authorize_mlx_model(
+    raw_model: str,
+    *,
+    revision: str | None = None,
+    require_model_scripts: bool = False,
+    script_path: Path | None = None,
+    script_root: Path | None = None,
+):
+    mt, policy = _load_trust_policy_from_args()
+    try:
+        if mt is not None:
+            ref, entry = mt.authorize_model_load(
+                raw_model,
+                policy=policy,
+                revision=revision,
+                require_model_scripts=require_model_scripts,
+                script_path=script_path,
+                script_root=script_root,
+                allow_local=True,
+            )
+            return ref, entry, policy
+        if require_model_scripts or policy.enforce_allowlist:
+            raise _StandaloneTrustError(
+                "Model-bundled script execution and allowlist enforcement require src.model_trust"
+            )
+        ref = _fallback_normalize_model_ref(
+            raw_model,
+            revision=revision,
+            allowed_local_roots=policy.allowed_local_roots,
+        )
+        return ref, None, policy
+    except Exception as exc:
+        raise HTTPException(403, f"Model trust policy denied load: {exc}") from exc
+
+
+def _authorize_mflux_lora(raw: str) -> str:
+    """Validate the adapter identity without relaxing the shared model policy."""
+    token = _fallback_normalize_cli_token(raw, "LoRA reference")
+    if Path(token).is_absolute():
+        ref, entry, policy = _authorize_mlx_model(token)
+        path = ref.local_path
+        if (
+            ref.kind != "local" or path is None
+            or not (policy.allowed_local_roots or entry is not None)
+            or path.suffix.lower() != ".safetensors"
+            or ":" in str(path)
+            or not path.is_file()
+        ):
+            raise _StandaloneTrustError(
+                "Local LoRA must be an existing safetensors file within an allowed model root or exact allowlist entry"
+            )
+        return str(path)
+
+    repo, separator, filename = token.partition(":")
+    if separator and not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]*\.safetensors", filename):
+        raise _StandaloneTrustError("LoRA repository file must be a safetensors basename")
+    ref, _, _ = _authorize_mlx_model(repo)
+    if ref.kind != "hf_repo":
+        raise _StandaloneTrustError("LoRA reference must be a repository ID or explicit absolute file path")
+    canonical = ref.canonical + (f":{filename}" if separator else "")
+    # mflux also accepts filesystem paths. Never let a relative local file
+    # shadow an authorized repository reference.
+    candidate = Path(canonical)
+    if candidate.exists() or candidate.is_symlink():
+        raise _StandaloneTrustError("Ambiguous LoRA repository reference shadows a local path")
+    return canonical
+
+
+def _validate_mflux_options(policy) -> tuple[str, str, list[str]]:
+    mt = _import_model_trust()
+    norm_token = mt.normalize_cli_token if mt is not None else _fallback_normalize_cli_token
+    base_model = ""
+    lora_style = ""
+    lora_paths: list[str] = []
+    try:
+        raw_base = (getattr(_args, "base_model", "") or "").strip()
+        if raw_base:
+            if "/" in raw_base or raw_base.startswith(".") or raw_base.startswith("~") or "://" in raw_base:
+                ref, _, _ = _authorize_mlx_model(raw_base)
+                base_model = ref.canonical
+            else:
+                base_model = norm_token(raw_base, field_name="base_model")
+        raw_style = (getattr(_args, "lora_style", "") or "").strip()
+        if raw_style:
+            lora_style = norm_token(raw_style, field_name="lora_style")
+        for raw_lp in (getattr(_args, "lora_paths", None) or []):
+            lp_str = str(raw_lp or "")
+            if not lp_str.strip():
+                continue
+            lora_paths.append(_authorize_mflux_lora(lp_str))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(403, f"Model trust policy rejected MLX option: {exc}") from exc
+    return base_model, lora_style, lora_paths
 
 
 class ImageRequest(BaseModel):
@@ -47,6 +319,44 @@ class HarmonizeRequest(BaseModel):
 
 app = FastAPI(title="Odysseus MLX Image Server")
 _args: argparse.Namespace
+
+_DEFAULT_ALLOWED_HOSTS = ["127.0.0.1", "localhost", "::1"]
+_DEFAULT_CORS_ORIGINS: list[str] = []
+
+
+def _compute_allowed_hosts(bind_host: str, extras=None) -> list[str]:
+    seen: list[str] = []
+    for h in (bind_host, *_DEFAULT_ALLOWED_HOSTS, *(extras or [])):
+        h = (h or "").strip()
+        if h and h not in seen:
+            seen.append(h)
+    return seen
+
+
+def _compute_cors_origins(extras=None) -> list[str]:
+    seen: list[str] = []
+    for o in (*_DEFAULT_CORS_ORIGINS, *(extras or [])):
+        o = (o or "").strip()
+        if o and o not in seen:
+            seen.append(o)
+    return seen
+
+
+def _configure_security_middleware(application, allowed_hosts, allowed_origins):
+    if application.middleware_stack is not None:
+        raise RuntimeError("security middleware must be configured before the app starts serving")
+    application.user_middleware.clear()
+    application.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    if allowed_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(allowed_origins),
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+
+
+_configure_security_middleware(app, _DEFAULT_ALLOWED_HOSTS, _DEFAULT_CORS_ORIGINS)
 
 
 def _steps(quality: str) -> int:
@@ -142,10 +452,17 @@ def _resolve_bridge(names: list[str]) -> str:
     return ""
 
 
-def _snapshot_path(model: str) -> Path:
-    p = Path(model).expanduser()
-    if p.exists():
-        return p
+def _snapshot_path(model: str, *, revision: str | None = None, require_model_scripts: bool = False) -> Path:
+    eff_rev = revision if revision is not None else (getattr(_args, "revision", "") or None)
+    ref, _, policy = _authorize_mlx_model(
+        model,
+        revision=eff_rev,
+        require_model_scripts=require_model_scripts,
+    )
+    if ref.kind == "local" and ref.local_path is not None:
+        if not ref.local_path.exists():
+            raise HTTPException(404, f"Local MLX model path not found: {ref.canonical}")
+        return ref.local_path
     try:
         from huggingface_hub import snapshot_download
     except Exception as e:
@@ -154,13 +471,15 @@ def _snapshot_path(model: str) -> Path:
             "huggingface_hub is required to download MLX image model snapshots. "
             "Install the model requirements in the selected Python environment.",
         ) from e
-    return Path(snapshot_download(model))
+    dl_kwargs = {}
+    if ref.revision:
+        dl_kwargs["revision"] = ref.revision
+    if policy.offline:
+        dl_kwargs["local_files_only"] = True
+    return Path(snapshot_download(ref.canonical, **dl_kwargs))
 
 
 def _weights_path(model: str) -> Path:
-    p = Path(model).expanduser()
-    if p.is_file():
-        return p
     snap = _snapshot_path(model)
     if snap.is_file():
         return snap
@@ -256,17 +575,27 @@ def _run_inpaint_bridge(model: str, image_raw: bytes, mask_raw: bytes | None, ou
 
 
 def _generate_hidream(model: str, prompt: str, out_path: Path, width: int, height: int, steps: int) -> None:
-    model_path = _snapshot_path(model)
+    # Fail closed BEFORE downloading any remote snapshot or touching model scripts.
+    eff_rev = getattr(_args, "revision", "") or None
+    _authorize_mlx_model(model, revision=eff_rev, require_model_scripts=True)
+    model_path = _snapshot_path(model, revision=eff_rev, require_model_scripts=True)
     script = model_path / "scripts" / "hidream_o1" / "generate_hidream_o1_mlx.py"
     if not script.exists():
         raise HTTPException(500, f"HiDream generator script not found in snapshot: {script}")
+    # Enforce symlink confinement and optional SHA-256 verification before exec.
+    _authorize_mlx_model(
+        model,
+        revision=eff_rev,
+        require_model_scripts=True,
+        script_path=script,
+        script_root=model_path,
+    )
     cmd = [
         sys.executable,
         str(script),
         "--model-path",
         str(model_path),
-        "--prompt",
-        prompt,
+        f"--prompt={prompt}",
         "--output",
         str(out_path),
         "--width",
@@ -285,6 +614,18 @@ def _generate_hidream(model: str, prompt: str, out_path: Path, width: int, heigh
 
 
 def _generate_boogu(model: str, prompt: str, out_path: Path, width: int, height: int, steps: int) -> None:
+    vlm_model_raw = (getattr(_args, "vlm_model", "") or os.environ.get("ODYSSEUS_MLX_IMAGE_VLM_MODEL") or "").strip()
+    if not vlm_model_raw:
+        raise HTTPException(
+            422,
+            "This MLX image pipeline requires a companion vision-language model. "
+            "Relaunch with --vlm-model <repo_or_path> or set ODYSSEUS_MLX_IMAGE_VLM_MODEL.",
+        )
+    vlm_ref, _, _ = _authorize_mlx_model(
+        vlm_model_raw,
+        revision=getattr(_args, "vlm_revision", "") or None,
+    )
+    model_path = _snapshot_path(model)
     try:
         from boogu_image_mlx.pipeline_mlx import BooguImagePipeline
         from PIL import Image
@@ -295,18 +636,10 @@ def _generate_boogu(model: str, prompt: str, out_path: Path, width: int, height:
             "Install with: python -m pip install -U git+https://github.com/xocialize/boogu-image-mlx.git",
         ) from e
 
-    model_path = _snapshot_path(model)
-    vlm_model = (_args.vlm_model or os.environ.get("ODYSSEUS_MLX_IMAGE_VLM_MODEL") or "").strip()
-    if not vlm_model:
-        raise HTTPException(
-            422,
-            "This MLX image pipeline requires a companion vision-language model. "
-            "Relaunch with --vlm-model <repo_or_path> or set ODYSSEUS_MLX_IMAGE_VLM_MODEL.",
-        )
     try:
         pipe = BooguImagePipeline.from_pretrained(
             str(model_path),
-            vlm_model,
+            vlm_ref.canonical,
         )
         img = pipe.generate(
             prompt,
@@ -327,12 +660,18 @@ def list_models():
 
 @app.post("/v1/images/generations")
 def generate(req: ImageRequest):
+    if "\x00" in (req.prompt or ""):
+        raise HTTPException(400, "Prompt must not contain NUL bytes")
     # The served model is the one this process was launched with. `req.model`
     # is accepted for OpenAI wire compatibility and ignored, matching
     # scripts/diffusion_server.py: honouring it would let a caller point the
     # generator at any local directory or Hugging Face repo, and the HiDream
     # branch runs a python script from inside that directory.
-    model = _args.model
+    ref, _, policy = _authorize_mlx_model(
+        _args.model,
+        revision=getattr(_args, "revision", "") or None,
+    )
+    model = ref.canonical
     width, height = _size(req.size)
     out_images = []
     count = max(1, min(int(req.n or 1), 4))
@@ -346,6 +685,7 @@ def generate(req: ImageRequest):
             elif _is_lama_inpaint(model) or _is_ddcolor(model):
                 raise _unsupported_swift_mlx_runtime(model)
             else:
+                base_model, lora_style, lora_paths = _validate_mflux_options(policy)
                 cli = _cli_for_model(model)
                 cli_path = _resolve_cli(cli)
                 if not cli_path:
@@ -357,25 +697,26 @@ def generate(req: ImageRequest):
                     cli_path,
                     "--model",
                     model,
-                    "--prompt",
-                    req.prompt,
+                    f"--prompt={req.prompt}",
                     "--steps",
                     str(_steps(req.quality)),
                     "--output",
                     str(out_path),
                 ]
-                if _args.base_model:
-                    cmd += ["--base-model", _args.base_model]
-                if _args.lora_style:
-                    cmd += ["--lora-style", _args.lora_style]
-                if _args.lora_paths:
-                    cmd += ["--lora-paths", *_args.lora_paths]
+                if base_model:
+                    cmd += ["--base-model", base_model]
+                if lora_style:
+                    cmd += ["--lora-style", lora_style]
+                if lora_paths:
+                    cmd += ["--lora-paths", *lora_paths]
                 lora_scales = _valid_numbers(_args.lora_scales)
                 if lora_scales:
                     cmd += ["--lora-scales", *lora_scales]
                 if "qwen" not in model.lower():
                     cmd += ["--width", str(width), "--height", str(height)]
                 env = os.environ.copy()
+                if policy.offline:
+                    env["HF_HUB_OFFLINE"] = "1"
                 proc = subprocess.run(cmd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 if proc.returncode != 0:
                     detail = (proc.stderr or proc.stdout or f"{cli} failed").strip()
@@ -452,6 +793,7 @@ def main() -> None:
     global _args
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
+    parser.add_argument("--revision", default="")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8100)
     parser.add_argument("--steps", type=int, default=0)
@@ -462,7 +804,33 @@ def main() -> None:
     parser.add_argument("--lora-paths", nargs="*", default=[])
     parser.add_argument("--lora-scales", nargs="*", default=[])
     parser.add_argument("--vlm-model", default="")
+    parser.add_argument("--vlm-revision", default="")
+    parser.add_argument("--trust-policy", default="")
+    parser.add_argument("--allowlist-model", action="append", default=[])
+    parser.add_argument("--enforce-allowlist", action="store_true")
+    parser.add_argument("--allowed-model-root", action="append", default=[])
+    parser.add_argument("--allow-model-scripts", action="store_true")
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--allowed-host", action="append", default=[])
+    parser.add_argument("--allowed-origin", action="append", default=[])
     _args = parser.parse_args()
+
+    try:
+        ref, _, policy = _authorize_mlx_model(
+            _args.model,
+            revision=_args.revision or None,
+            require_model_scripts=_is_hidream(_args.model),
+        )
+        _validate_mflux_options(policy)
+        if _args.vlm_model:
+            _authorize_mlx_model(_args.vlm_model, revision=_args.vlm_revision or None)
+    except HTTPException as exc:
+        logger.error("MLX model trust policy rejected launch configuration: %s", exc.detail)
+        sys.exit(2)
+
+    final_hosts = _compute_allowed_hosts(_args.host, _args.allowed_host)
+    final_origins = _compute_cors_origins(_args.allowed_origin)
+    _configure_security_middleware(app, final_hosts, final_origins)
     uvicorn.run(app, host=_args.host, port=_args.port)
 
 

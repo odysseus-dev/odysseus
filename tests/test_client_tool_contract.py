@@ -1,7 +1,6 @@
 import json
 
 from routes.chat_routes import _parse_client_runtime_context
-from src.agent_loop import _TUI_BRIDGE_TOOL_NAMES
 from src.client_tool_contract import (
     TUI_CLIENT_TOOL_NAMES,
     TUI_ROUTED_BRIDGE_TOOL_NAMES,
@@ -12,7 +11,6 @@ from src.tool_policy import known_tool_names
 
 def test_tui_client_tool_contract_has_one_execution_owner_per_tool():
     assert _ROUTED_BRIDGE_TOOLS == TUI_ROUTED_BRIDGE_TOOL_NAMES
-    assert _TUI_BRIDGE_TOOL_NAMES == TUI_CLIENT_TOOL_NAMES
     assert TUI_CLIENT_TOOL_NAMES == (
         TUI_ROUTED_BRIDGE_TOOL_NAMES | {"apply_patch", "host_shell"}
     )

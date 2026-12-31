@@ -87,8 +87,9 @@ Optional dependency behavior:
 
 - Pillow-backed paths are effectively core for EXIF, rotate, sharpen, and image preparation;
 - Real-ESRGAN powers denoise/upscale when installed and otherwise returns install guidance; import-time torchvision compatibility patches run before Real-ESRGAN imports;
-- remove-bg tries `rembg`, then transformers-style fallback, then an error;
-- face enhancement falls back from GFPGAN/OpenCV toward PIL behavior;
+- remove-bg uses rembg's explicit U2Net session with a verified local ONNX checkpoint; the legacy remote-code fallback is disabled pending artifact-chain qualification;
+- face enhancement uses verified primary, detector and parser checkpoints with the supported GFPGAN/facexlib versions, or a labelled PIL fallback when unavailable; integrity failures never fall back;
+- denoise verifies both interpolation checkpoints, and basic upscale fallback is limited to explicit checkpoint/dependency unavailability;
 - video uploads intentionally skip EXIF/ffprobe metadata today.
 - grounding and mask model inputs cast only `float64` tensors to `float32` before transfer to Apple's MPS backend, because MPS rejects float64; integer/other tensors and non-tensor processor values preserve their normal device-transfer behavior.
 
@@ -122,7 +123,7 @@ Research routes and handler code own hidden-image persistence. Visual reports re
 
 ## Security Policy
 
-Media routes are cookie/current-user surfaces unless they explicitly implement token owner/scope handling. Bearer-token callers that arrive as synthetic `api` users should not be treated as owner-scoped media API clients without explicit policy.
+Media routes are cookie/current-user surfaces unless they explicitly implement token owner/scope handling. Other bearer-token callers get 403.
 
 Known boundaries:
 
@@ -144,7 +145,7 @@ Known boundaries:
 - Missing generated files are skipped in ZIP downloads; if all are missing, the route returns no files found.
 - Soft delete commits the gallery row state before removing the disk file, so a failed DB write does not orphan a missing image row.
 - AI tagging can fail when disk files are missing.
-- Static assets revalidate; most editor modules remain static ES modules, while `frontend/modules.json` and the committed generated-output freshness gate govern the manifest-selected native ES modules published by byte-for-byte copying to committed deployment outputs.
+- Scripts and styles have versioned addresses that browsers keep; most editor modules remain static ES modules, while `frontend/modules.json` and the committed generated-output freshness gate govern the manifest-selected native ES modules published by byte-for-byte copying to committed deployment outputs.
 - Gallery/editor frontend state includes stale-while-revalidate and listener cleanup to avoid stale handlers.
 - `src/tools/image.py` implements `edit_image` in-process: prompt edits call the model adapter, upscale creates a 2x/4x Lanczos copy, and rembg creates a copy when the optional package is installed. It checks exact gallery owner and confined source path; uploaded attachment URIs support prompt edits after owner-aware resolution.
 
@@ -161,8 +162,6 @@ Route-level coverage is thin for full gallery CRUD/album/tag/download/delete flo
 Editor responsibilities now include `document-geometry.js` and layer geometry for canvas transforms, `layer-groups.js`/`layer-selection.js` for grouping/multi-selection, `selection-mask.js` for selections, `text-layer.js`/`shape-layer.js` for vector content, and `adjustment-layer.js`/`effects.js` with worker paths for compositing operations. `history-budget.js` bounds raw ImageData history adaptively; rendering cancellation prevents stale asynchronous results from applying after newer edits.
 
 `routes/editor_draft_routes.py` uses `EDITOR_DRAFT_MAX_BYTES` both for early rejection of oversized declared Content-Length on writes and for the authoritative serialized-payload byte check. Missing/malformed Content-Length still reaches the latter check after parsing. This cap does not supply source-gallery ownership or a separate thumbnail budget.
-
-`src/media_ingress.py` separately builds bounded local multimodal attachments for supported image/video/audio/document paths with source hashes, encoding/dimension/frame limits, and artifact metadata. Agent evidence/trace consumers record ingress metadata; it is not the browser upload storage or editor serialization owner.
 
 ## Editor Persistence And Operation Limits
 
