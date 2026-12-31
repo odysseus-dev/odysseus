@@ -11,7 +11,7 @@ import logging
 from typing import Any
 from uuid import uuid4
 
-from .identity import artifact_identity, artifact_version, digest
+from .identity import artifact_identity, artifact_version, artifact_write_stamp, digest
 
 
 @dataclass
@@ -112,6 +112,10 @@ class ActionJournal:
                 artifact_identity(path, self.workspace): artifact_version(path, self.workspace)
                 for path in self.observed_artifacts
             }
+
+    def write_stamps(self) -> dict[str, tuple[int, int, int] | None]:
+        return {artifact_identity(path, self.workspace): artifact_write_stamp(path, self.workspace)
+                for path in self.observed_artifacts}
 
     def propose(self, block: Any, call_id: str = '', native_call: dict | None = None) -> ActionReceipt:
         native = native_call or {}
@@ -248,20 +252,22 @@ def record_action(func):
         token = _ACTION.set(action)
         try:
             journal = current_journal()
-            before = {}
+            before, stamps = {}, {}
             if action is not None:
                 action.normalize(block, 'dispatcher input')
                 if journal is not None and journal.workspace:
                     journal.capture_versions(action)
                     before = dict(action.artifact_versions)
+                    stamps = journal.write_stamps()
             description, result = await func(*args, **kwargs)
             if action is not None:
                 journal = current_journal()
                 if journal is not None:
                     journal.capture_versions(action)
                     if journal.workspace:
+                        written = journal.write_stamps()
                         action.artifact_changes = [key for key, value in action.artifact_versions.items()
-                                                   if before.get(key) != value]
+                                                   if before.get(key) != value or stamps.get(key) != written.get(key)]
                 if 'BLOCKED' in description and action.execution_id is None:
                     action.transition('authorization_denied', reason=str(result.get('error', '')))
                     action.finish({**result, 'blocked': True})

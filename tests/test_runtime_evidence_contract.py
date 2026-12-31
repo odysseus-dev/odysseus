@@ -559,3 +559,37 @@ def test_host_shell_native_arguments_use_the_same_verifier_classification(comman
     encoded = json.dumps({'command': command, 'timeout': 120})
     assert command_is_test(encoded) is expected
     assert command_is_validation(encoded) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command, done', [
+    ('printf hello > hello.txt', True),
+    ('cat hello.txt', False),
+])
+@pytest.mark.parametrize('no_dir_fd', [False, True])
+async def test_rewriting_a_file_with_the_same_text_counts_as_making_it(tmp_path, monkeypatch, command, done, no_dir_fd):
+    import os
+    from src.tool_execution import execute_tool_block, NO_TOOL_SECURITY_CONTEXT
+    monkeypatch.setattr('src.tool_execution.owner_is_admin_or_single_user', lambda owner: True)
+    if no_dir_fd:
+        monkeypatch.setattr(os, 'supports_dir_fd', set())
+    (tmp_path / 'hello.txt').write_text('hello')
+    journal = ActionJournal(workspace=str(tmp_path), observed_artifacts=('hello.txt',))
+    with bind_journal(journal):
+        _, result = await execute_tool_block(ToolBlock('bash', command),
+            workspace=str(tmp_path), security_context=NO_TOOL_SECURITY_CONTEXT)
+    assert result['exit_code'] == 0, result
+    ledger = EvidenceLedger.from_tool_events(journal.evidence_events(),
+        CompletionRequirements(required_artifacts=('hello.txt',), workspace_root=str(tmp_path)))
+    assert ledger.evaluate().can_complete is done
+
+
+def test_file_versions_are_read_where_folders_cannot_be_opened(tmp_path, monkeypatch):
+    import os
+    from src.agent_runtime.identity import artifact_version
+    (tmp_path / 'app.py').write_text('x = 1')
+    expected = artifact_version('app.py', str(tmp_path))
+    monkeypatch.setattr(os, 'supports_dir_fd', set())
+    assert artifact_version('app.py', str(tmp_path)) == expected
+    assert artifact_version('gone.py', str(tmp_path)) == 'missing-or-unreadable'
+    assert artifact_version('../outside.py', str(tmp_path)) == 'unobserved'
