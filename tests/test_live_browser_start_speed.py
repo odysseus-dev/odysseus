@@ -19,6 +19,10 @@ def _browser(monkeypatch, tmp_path, *, batch_fails=False):
     async def no_blocklist(force=False):
         return None
 
+    async def installed():
+        return "agent-browser"
+
+    monkeypatch.setattr(live_browser.browser_tool, "ensure", installed)
     monkeypatch.setattr(browser, "_run", run)
     monkeypatch.setattr(browser, "ensure_custom_blocklist", no_blocklist)
     return browser, calls
