@@ -392,6 +392,13 @@ function _installHistoryPager(id, pageInfo, modelName) {
       }
       const heightDelta = box.scrollHeight - beforeHeight;
       box.scrollTop += heightDelta;
+      import('./inlineCompare.js').then(m => {
+        if (currentSessionId !== id) return;
+        const beforeRestore = box.scrollHeight;
+        if (m.restoreInlineCompares(id, { allLoaded: pager.done })) {
+          box.scrollTop += box.scrollHeight - beforeRestore;
+        }
+      }).catch(() => {});
     } catch (e) {
       console.warn('Failed to load older chat history:', e);
     } finally {
@@ -2427,6 +2434,14 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     uiModule.scrollHistoryInstant();
     if (!isOC && msgHistory.length) {
       _installHistoryPager(id, pageInfo, modelName);
+      import('./inlineCompare.js').then(m => {
+        if (currentSessionId !== id) return;
+        if (m.restoreInlineCompares(id, { allLoaded: !pageInfo?.has_more_before })) {
+          uiModule.scrollHistoryInstant();
+        }
+      }).catch(() => {});
+    } else if (!isOC) {
+      _purgeInlineComparesForSession(id);
     }
 
     // Fade in and re-enable message animations
@@ -2816,7 +2831,33 @@ async function _confirmSessionDeletion(ids, message = 'Delete this chat?') {
   return true;
 }
 
+function _purgeInlineComparesForSession(id) {
+  if (!id) return;
+  const sid = String(id);
+  try {
+    const raw = localStorage.getItem('odysseus-inline-compares-v1');
+    if (raw) {
+      const all = JSON.parse(raw) || {};
+      let changed = false;
+      for (const [key, entry] of Object.entries(all)) {
+        if ((entry && String(entry.sessionId) === sid) || key.startsWith(`${sid}::`)) {
+          delete all[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        if (Object.keys(all).length === 0) localStorage.removeItem('odysseus-inline-compares-v1');
+        else localStorage.setItem('odysseus-inline-compares-v1', JSON.stringify(all));
+      }
+    }
+  } catch (_) {}
+  if (typeof document !== 'undefined' && document.querySelector('.inline-compare-reply')) {
+    import('./inlineCompare.js').then(m => m.clearInlineComparesForSession?.(sid)).catch(() => {});
+  }
+}
+
 function _sessionDeletionUrl(id) {
+  _purgeInlineComparesForSession(id);
   const deleteImages = _sessionImageDeletionChoices.get(String(id)) === true;
   _sessionImageDeletionChoices.delete(String(id));
   return `${API_BASE}/api/session/${encodeURIComponent(id)}?delete_images=${deleteImages}`;
