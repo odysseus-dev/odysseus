@@ -12,7 +12,9 @@ def _compare_request(user="alice", is_admin=False):
         state=SimpleNamespace(current_user=user),
         app=SimpleNamespace(
             state=SimpleNamespace(
-                auth_manager=SimpleNamespace(is_admin=lambda u: is_admin)
+                auth_manager=SimpleNamespace(
+                    is_admin=lambda u: is_admin, get_privileges=lambda u: {}
+                )
             )
         ),
     )
