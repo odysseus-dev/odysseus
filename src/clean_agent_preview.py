@@ -1117,6 +1117,18 @@ _LISTING_TOOLS = frozenset({
 })
 
 
+_ADD_ITEM = re.compile(
+    r"^\W*(?:(?:please|now|ok(?:ay)?|and|then|just|also)\W+|(?:can|could|would|will)\s+you\s+)*"
+    r"(?:add|create|make|schedule|book|plan|put|set\s+up|save|write|remind)\b", re.I)
+
+
+def panel_leaves_request_open(tool, args, user_text):
+    """True when a panel was opened although the user asked for something to be done."""
+    text = str(user_text or '')
+    return (canonical(tool) == 'ui_control' and (args or {}).get('action') == 'open_panel'
+            and bool(_ADD_ITEM.match(text) or _CHANGE_LISTED_ITEM.match(text)))
+
+
 def listing_leaves_change_open(tool, user_text):
     """True when a list was only the way to find what the user wants changed."""
     return canonical(tool) in _LISTING_TOOLS and bool(_CHANGE_LISTED_ITEM.match(str(user_text or '')))
@@ -10009,6 +10021,16 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and listing_leaves_change_open(block.tool_type, latest_user)
                     ):
                         structured_terminal_response = ''
+                    if (
+                        structured_terminal_response and block is not None
+                        and round_number < round_limit
+                        and panel_leaves_request_open(block.tool_type, args, latest_user)
+                    ):
+                        structured_terminal_response = ''
+                        suppressed_tool_until_round['ui_control'] = round_limit + 1
+                        round_recovery_messages.append(
+                            'The panel is open, but the request itself is not done. '
+                            'Do it now with the tool that adds or changes the item.')
                     if policy_denied:
                         refused_calls += 1
                         # The refused call never ran. Ajax sees the error and may try another way, as in its benchmark.

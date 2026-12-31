@@ -58,3 +58,12 @@ def test_a_stated_zone_and_other_text_are_left_alone():
     args = {"local_start": "2027-01-02T15:00+09:00", "local_end": "tomorrow", "timezone": "Asia/Tokyo"}
     preview.split_local_times("manage_calendar", args)
     assert args["timezone"] == "Asia/Tokyo" and args["local_end"] == "tomorrow"
+
+
+@pytest.mark.parametrize("text, action, still_open", [
+    ("add dentist monday 9:30", "open_panel", True), ("please schedule lunch with sam", "open_panel", True),
+    ("open my calendar", "open_panel", False), ("show the calendar", "open_panel", False),
+    ("change to dark mode", "set_theme", False),
+])
+def test_opening_a_panel_does_not_finish_a_request(text, action, still_open):
+    assert preview.panel_leaves_request_open("ui_control", {"action": action}, text) is still_open
