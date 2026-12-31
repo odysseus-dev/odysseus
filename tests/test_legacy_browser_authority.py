@@ -178,6 +178,21 @@ async def test_nothing_changes_without_outside_text_or_with_the_guard_off(browse
     browser.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('on', [True, False])
+@pytest.mark.parametrize('result', [
+    {'output': 'a page', 'exit_code': 0}, {'error': 'text of a page that failed', 'exit_code': 1}], ids=['page', 'error'])
+async def test_dispatch_itself_records_that_a_page_was_opened(browser, guard, on, result):
+    """Not every engine reports results to the guard, so the dispatcher has to."""
+    guard(on)
+    browser.return_value = ('private_browser', result)
+    context = ToolRunSecurityContext()
+    assert await _act(ACTS[0], context=context) == result
+    click = await _act(ACTS[1], context=context)
+    assert bool(click.get('blocked')) is on
+    assert browser.await_count == (1 if on else 2)
+
+
 def test_an_autonomy_grant_does_not_lift_the_guard(monkeypatch):
     lifted = ToolGateDecision(True)
     monkeypatch.setattr(ToolRunSecurityContext, '_autonomy_lift', lambda *a, **k: lifted)

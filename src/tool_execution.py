@@ -2022,8 +2022,11 @@ async def execute_tool_block(
         if not decision.allowed or decision.isolate_network:
             return blocked_tool_result(
                 transport, decision.reason or "This execution policy does not allow the browser.")
-        return await _legacy_private_browser(
+        output = await _legacy_private_browser(
             operation, transport, progress_cb=progress_cb, session_id=session_id, owner=owner)
+        # Like every other tool below: the page is outside content for the next call.
+        security_context.observe_tool_result(operation.tool, output[1], operation.input)
+        return output
     if operation.tool == "private_browser":
         try:
             _, browser_args = parse_browser_operation(operation.input)
