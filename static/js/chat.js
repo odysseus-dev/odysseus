@@ -3142,7 +3142,7 @@ import { invalidateSettings } from './appConfig.js';
       let thinkingStartTime = null;
       // Streaming TTS: synthesize sentence-by-sentence during streaming
       streamingTTS = !!(window.aiTTSManager && window.aiTTSManager.autoPlay && window.aiTTSManager.available);
-      if (streamingTTS) window.aiTTSManager.streamingStart();
+      if (streamingTTS) window.aiTTSManager.streamingStart(holder);
       // Multi-bubble agent tracking
       let roundHolder = holder;       // Current AI text bubble (changes per round)
       let roundText = '';             // Text accumulated for current round
@@ -5557,7 +5557,7 @@ import { invalidateSettings } from './appConfig.js';
           const ttsBtn = holder.querySelector('.ai-tts-button');
           if (ttsBtn) {
             var ICON_PLAY_TTS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
-            var ICON_STOP_TTS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
+            var ICON_STOP_TTS = '<svg class="tts-wave" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect class="tts-wave-bar" x="3" y="9" width="3" height="6" rx="1.5"/><rect class="tts-wave-bar" x="8" y="5" width="3" height="14" rx="1.5"/><rect class="tts-wave-bar" x="13" y="2" width="3" height="20" rx="1.5"/><rect class="tts-wave-bar" x="18" y="7" width="3" height="10" rx="1.5"/></svg>';
             const resetFn = () => {
               ttsBtn.innerHTML = ICON_PLAY_TTS;
               ttsBtn.classList.remove('playing', 'loading');
@@ -5572,12 +5572,12 @@ import { invalidateSettings } from './appConfig.js';
               if (window.aiTTSManager.isPlaying || window.aiTTSManager._processing) {
                 ttsBtn.innerHTML = ICON_STOP_TTS;
                 ttsBtn.classList.add('playing');
-                ttsBtn.style.color = '#ccc';
+                ttsBtn.style.color = 'var(--brand-color, var(--red))';
                 ttsBtn.title = 'Stop';
               }
             } else {
               // Non-streaming fallback (autoPlay toggled mid-stream, etc.)
-              window.aiTTSManager.enqueue(accumulated, ttsBtn, resetFn);
+              window.aiTTSManager.enqueue(accumulated, ttsBtn, resetFn, footerTarget);
             }
           }
         }

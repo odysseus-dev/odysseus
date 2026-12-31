@@ -9,7 +9,7 @@ import json
 import time
 import logging
 import os
-from typing import Any
+from typing import Any, Optional
 
 from src.constants import SETTINGS_FILE, FEATURES_FILE
 
@@ -71,6 +71,13 @@ DEFAULT_SETTINGS = {
     "tts_model": "tts-1",
     "tts_voice": "alloy",
     "tts_speed": "1",
+    # Custom TTS endpoint URL. Only used when tts_provider is "custom";
+    # configured ModelEndpoints use endpoint:<id>. OpenAI-compatible servers
+    # use /audio/speech; xAI/Grok URLs use native /v1/tts; OpenRouter GPT Audio
+    # models use /chat/completions streaming audio.
+    "tts_endpoint_url": "",
+    "tts_api_key": "",
+    "tts_api_key_endpoint": "",
     "search_provider": "searxng",
     # Default fallback chain — when the primary provider fails or
     # rate-limits, we try DuckDuckGo next. Free, no API key required, so
@@ -255,9 +262,110 @@ def load_settings() -> dict:
     return merged
 
 
+def canonical_tts_destination(url: Any) -> str:
+    """Normalize a custom TTS endpoint URL for destination-binding checks.
+
+    Preserves scheme, host, non-default port, path (minus trailing slash),
+    params, and query so changing host, port, or path produces a different
+    destination key.
+    """
+    if not isinstance(url, str):
+        return ""
+    raw = url.strip()
+    if not raw:
+        return ""
+    from urllib.parse import urlparse, urlunparse
+
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return raw.rstrip("/")
+    scheme = (parsed.scheme or "").lower()
+    hostname = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    if hostname:
+        host_part = f"[{hostname}]" if ":" in hostname else hostname
+        netloc = host_part if (port is None or default_port) else f"{host_part}:{port}"
+        if parsed.username:
+            userinfo = parsed.username
+            if parsed.password:
+                userinfo += f":{parsed.password}"
+            netloc = f"{userinfo}@{netloc}"
+    else:
+        netloc = (parsed.netloc or "").lower()
+    path = (parsed.path or "").rstrip("/")
+    return urlunparse((scheme, netloc, path, parsed.params, parsed.query, ""))
+
+
+def bind_tts_api_key_to_destination(
+    settings: dict,
+    *,
+    prev: Optional[dict] = None,
+    explicit_keys: Optional[set] = None,
+) -> dict:
+    """Bind ``tts_api_key`` to its canonical ``tts_endpoint_url`` destination.
+
+    Ensures a saved bearer key is never silently carried over when the custom
+    TTS destination changes, supports explicit clearing (empty string), and
+    clears orphaned keys when no destination URL is configured.
+    """
+    if not isinstance(settings, dict):
+        return settings
+    prev = prev if isinstance(prev, dict) else {}
+
+    raw_key = settings.get("tts_api_key", "")
+    new_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    raw_prev_key = prev.get("tts_api_key", "")
+    prev_key = raw_prev_key.strip() if isinstance(raw_prev_key, str) else ""
+
+    new_dest = canonical_tts_destination(settings.get("tts_endpoint_url", ""))
+    prev_dest = canonical_tts_destination(prev.get("tts_endpoint_url", ""))
+    bound_dest = canonical_tts_destination(settings.get("tts_api_key_endpoint", ""))
+    if not bound_dest:
+        bound_dest = canonical_tts_destination(prev.get("tts_api_key_endpoint", ""))
+
+    if not new_key or not new_dest:
+        settings["tts_api_key"] = ""
+        settings["tts_api_key_endpoint"] = ""
+        return settings
+
+    if explicit_keys is not None:
+        key_explicitly_supplied = "tts_api_key" in explicit_keys
+        if key_explicitly_supplied:
+            settings["tts_api_key"] = new_key
+            settings["tts_api_key_endpoint"] = new_dest
+            return settings
+        existing_dest = bound_dest or prev_dest
+        if existing_dest and existing_dest != new_dest:
+            settings["tts_api_key"] = ""
+            settings["tts_api_key_endpoint"] = ""
+            return settings
+        settings["tts_api_key"] = new_key
+        settings["tts_api_key_endpoint"] = new_dest
+        return settings
+
+    # Generic save_settings() path where caller passed the full settings dict.
+    existing_dest = bound_dest or prev_dest
+    if existing_dest and existing_dest != new_dest and new_key == prev_key:
+        settings["tts_api_key"] = ""
+        settings["tts_api_key_endpoint"] = ""
+        return settings
+
+    settings["tts_api_key"] = new_key
+    settings["tts_api_key_endpoint"] = new_dest
+    return settings
+
+
 def save_settings(settings: dict):
     """Persist settings to disk (atomic; see core.atomic_io)."""
-    from core.optional_json import write_optional_json
+    from core.optional_json import read_optional_json, write_optional_json
+
+    prev = read_optional_json(SETTINGS_FILE, store="settings")
+    bind_tts_api_key_to_destination(settings, prev=prev)
     write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
     _invalidate_caches()
 

@@ -1445,6 +1445,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         _require_admin_user(request)
         body = await request.json()
         current = _load_settings()
+        previous = dict(current)
         # Per-key validation for numeric settings: coerce to int and clamp to a
         # sane range so a bad value can't disable the agent or let it run away.
         _INT_RANGES = {
@@ -1453,8 +1454,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "auto_compact_threshold_percent": (50, 95),
         }
         _VALID_VALUES = {}
+        _SERVER_MANAGED_KEYS = frozenset({"tts_api_key_endpoint"})
         for key in DEFAULT_SETTINGS:
-            if key in RETIRED_SETTING_KEYS:
+            if key in RETIRED_SETTING_KEYS or key in _SERVER_MANAGED_KEYS:
                 continue
             if key not in body:
                 continue
@@ -1476,6 +1478,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     )
 
             current[key] = val
+        from src.settings import bind_tts_api_key_to_destination
+        bind_tts_api_key_to_destination(
+            current,
+            prev=previous,
+            explicit_keys=set(body.keys()) if isinstance(body, dict) else set(),
+        )
         _save_settings(current)
         return without_retired_settings(current)
 
