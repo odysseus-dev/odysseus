@@ -81,20 +81,23 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
     await page.goto('http://gallery-sync.local/');
 
     // --- Test 1: Option value encoding and distinct endpoint identities ---
-    const evalResult1 = await page.evaluate(async () => {
+    await page.evaluate(async () => {
       // Set legacy localStorage value that contained a private base URL
       localStorage.setItem('ge-ai-command-model', 'http://private-cluster.internal/v1::qwen-image');
 
       const { wireAIModelSelectors } = await import('/static/js/editor/ai-models.js');
       wireAIModelSelectors({ container: document.body, apiBase: '' });
+    });
+    // Wait for Quick Edit options to finish loading before Gallery opens and broadcasts migration.
+    await page.waitForFunction(() => document.getElementById('ge-ai-command-model')?._modelsReady === true);
 
-      // Run gallery initialization
+    await page.evaluate(async () => {
       const { openGallery } = await import('/static/js/gallery.js');
-      try { openGallery(); } catch (_) {}
+      openGallery();
+    });
+    await page.waitForFunction(() => document.getElementById('gallery-image-model')?._modelsReady === true);
 
-      // Wait a moment for network fetch
-      await new Promise((r) => setTimeout(r, 80));
-
+    const evalResult1 = await page.evaluate(() => {
       const gallerySel = document.getElementById('gallery-image-model');
       const qeSel = document.getElementById('ge-ai-command-model');
 
@@ -131,12 +134,10 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
     assert.equal(evalResult1.qeValue, '303::qwen-image', 'Quick Edit picker selected migrated model');
 
     // --- Test 2: Same-tab synchronization (Gallery -> Quick Edit) ---
-    const evalResult2 = await page.evaluate(async () => {
+    const evalResult2 = await page.evaluate(() => {
       const gallerySel = document.getElementById('gallery-image-model');
       gallerySel.value = '101::sdxl';
       gallerySel.dispatchEvent(new Event('change'));
-
-      await new Promise((r) => setTimeout(r, 40));
 
       const qeSel = document.getElementById('ge-ai-command-model');
       const statusEl = document.getElementById('ge-status-model');
@@ -153,12 +154,10 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
     assert.equal(evalResult2.savedKey, '101::sdxl', 'Changing gallery picker updates localStorage');
 
     // --- Test 3: Same-tab synchronization (Quick Edit -> Gallery) ---
-    const evalResult3 = await page.evaluate(async () => {
+    const evalResult3 = await page.evaluate(() => {
       const qeSel = document.getElementById('ge-ai-command-model');
       qeSel.value = '202::sdxl';
       qeSel.dispatchEvent(new Event('change'));
-
-      await new Promise((r) => setTimeout(r, 40));
 
       const gallerySel = document.getElementById('gallery-image-model');
       const savedKey = localStorage.getItem('ge-ai-command-model');
@@ -173,14 +172,12 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
     assert.equal(evalResult3.savedKey, '202::sdxl', 'Changing quick-edit picker updates localStorage');
 
     // --- Test 4: Cross-tab synchronization via storage event ---
-    const evalResult4 = await page.evaluate(async () => {
+    const evalResult4 = await page.evaluate(() => {
       // Simulate storage event from another tab
       window.dispatchEvent(new StorageEvent('storage', {
         key: 'ge-ai-command-model',
         newValue: '101::sdxl',
       }));
-
-      await new Promise((r) => setTimeout(r, 40));
 
       const gallerySel = document.getElementById('gallery-image-model');
       const qeSel = document.getElementById('ge-ai-command-model');
@@ -245,8 +242,15 @@ test('picker reconstruction owns listeners and clears invalid persisted identiti
     }
     assert.deepEqual(await page.evaluate(() => window.modelListeners), initial, 'no new global listeners after reopen/reconstruction');
     const before = imageRequests;
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent('ge:model-endpoints-updated')));
-    await page.waitForTimeout(100);
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const container = document.getElementById('editor-container');
+      const timer = setTimeout(() => reject(new Error('ge-image-models-ready timed out')), 5000);
+      container.addEventListener('ge-image-models-ready', () => {
+        clearTimeout(timer);
+        resolve();
+      }, { once: true });
+      window.dispatchEvent(new CustomEvent('ge:model-endpoints-updated'));
+    }));
     assert.equal(imageRequests - before, 1, 'only live editor refreshes; no detached control handlers');
     const p2 = await context.newPage(); await init(p2);
     await page.evaluate(() => { window.modelEvents = 0; window.footerUpdates = 0; new MutationObserver(records => window.footerUpdates += records.length).observe(document.getElementById('ge-status-model'), { childList: true }); const s = document.getElementById('ge-ai-command-model'); s.value = 'alice::qwen-image'; s.dispatchEvent(new Event('change')); });
@@ -349,7 +353,10 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
         const { openGallery } = await import('/static/js/gallery.js');
         openGallery();
       });
-      await page.waitForFunction(() => document.getElementById('gallery-image-model')?.options.length > 1);
+      await page.waitForFunction(() => {
+        const select = document.getElementById('gallery-image-model');
+        return Boolean(select?._modelsReady && select.options.length > 1);
+      });
       return page.locator('#gallery-image-model').inputValue();
     }
 
