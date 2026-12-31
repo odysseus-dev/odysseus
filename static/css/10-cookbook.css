@@ -1476,6 +1476,10 @@
   [data-llama-mode-toggle].mode-toggle.mode-toggle-three .mode-toggle-btn {
     padding: 0 4px;
   }
+  .hwfit-context-label:has(+ .hwfit-router-label) .hwfit-auto-ctx-note {
+    width: 100%;
+    white-space: normal;
+  }
   .hwfit-serve-row-core .hwfit-context-label {
     display: flex;
     flex-direction: column;
