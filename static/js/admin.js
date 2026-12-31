@@ -539,6 +539,7 @@ async function _selectAddedModelInChat(endpoint) {
 
 function _updateEndpointBulkControls() {
   const selectBtn = el('adm-epSelectBtn');
+  const probeBtn = el('adm-epProbeAllBtn');
   const bulk = el('adm-epBulkActions');
   const count = el('adm-epSelectedCount');
   if (selectBtn) {
@@ -546,6 +547,7 @@ function _updateEndpointBulkControls() {
     selectBtn.setAttribute('aria-pressed', _endpointSelectMode ? 'true' : 'false');
     selectBtn.style.display = _endpointSelectMode ? 'none' : 'inline-flex';
   }
+  if (probeBtn) probeBtn.style.display = _endpointSelectMode ? 'none' : 'inline-flex';
   if (bulk) bulk.style.display = _endpointSelectMode ? 'inline-flex' : 'none';
   if (count) count.textContent = `${_selectedEndpointIds.size} selected`;
   const deleteBtn = el('adm-epDeleteSelectedBtn');
