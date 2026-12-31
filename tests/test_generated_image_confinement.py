@@ -249,3 +249,10 @@ def test_gallery_rotate_replace_and_delete_invalidate_cached_thumbnails(monkeypa
     assert not img_path.exists()
     assert not t600_rep.exists()
     assert not t300_rep.exists()
+
+
+def test_generated_image_route_supports_thumbnail_query():
+    source = Path("app.py").read_text(encoding="utf-8")
+
+    assert "build_generated_image_thumbnail" in source
+    assert 'media_type="image/webp"' in source
