@@ -32,6 +32,9 @@ export function _modelSizeGb(model, explicitGb = 0) {
     || 0
   );
   if (Number.isFinite(gb) && gb > 0) return gb;
+  // Scanned folders only carry a formatted size ("7.4 GB").
+  const text = String(model?.size || '').match(/^([\d.]+)\s*([MGT])B$/i);
+  if (text && Number(text[1]) > 0) return Number(text[1]) * { M: 1 / 1024, G: 1, T: 1024 }[text[2].toUpperCase()];
   if (_isMiniMaxM3Model(model)) return 240;
   return 0;
 }
