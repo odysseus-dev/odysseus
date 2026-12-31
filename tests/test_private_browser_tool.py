@@ -732,12 +732,18 @@ def test_search_engine_urls_redirect_to_configured_searxng(monkeypatch):
 
 
 def test_search_action_routes_to_searxng_and_is_policy_allowed(monkeypatch):
+    from src.agent_runtime.resources import ResourceIdentityError
     from src.agent_tools.web_tools_prewave3 import searxng_search_url
-    from src.clean_agent_preview import SAFE_ACTIONS
+    from src.browser_identity import SESSION_ACTIONS, parse_operation
 
     monkeypatch.setenv('SEARXNG_INSTANCE', 'http://127.0.0.1:8080')
     monkeypatch.setattr('src.live_browser.local_server.answers', lambda url: True)
     assert searxng_search_url('latest AI news') == (
         'http://127.0.0.1:8080/search?q=latest+AI+news')
-    allowed = SAFE_ACTIONS['private_browser']
-    assert {'search', 'goto', 'navigate', 'batch'} <= set(allowed)
+    # Harness v2 has no src.clean_agent_preview; private_browser only executes
+    # SESSION_ACTIONS (session_info) and refuses search/goto/batch actions.
+    assert SESSION_ACTIONS == frozenset({'session_info'})
+    assert 'navigate' not in SESSION_ACTIONS
+    for action in ('search', 'goto', 'batch'):
+        with pytest.raises(ResourceIdentityError):
+            parse_operation(json.dumps({'action': action}))
