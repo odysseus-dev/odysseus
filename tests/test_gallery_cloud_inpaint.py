@@ -196,7 +196,7 @@ def test_mixed_endpoint_accepts_image_models_and_rejects_chat_models(monkeypatch
     assert lookup(Query(), 'https://unregistered.test/v1', 'alice', 'openai/gpt-5-image') is None
 
 
-def test_mixed_endpoint_allows_configured_xai_and_openrouter_models_only(monkeypatch):
+def test_mixed_endpoint_allows_xai_and_openrouter_image_models_only(monkeypatch):
     xai_ep = SimpleNamespace(
         base_url='https://api.x.ai/v1',
         owner='alice',
@@ -225,11 +225,12 @@ def test_mixed_endpoint_allows_configured_xai_and_openrouter_models_only(monkeyp
 
     assert lookup(Query(), xai_ep.base_url, 'alice', 'grok-imagine-image-2.0') is xai_ep
     assert lookup(Query(), xai_ep.base_url, 'alice', 'grok-4-fast') is None
-    assert lookup(Query(), xai_ep.base_url, 'alice', 'grok-imagine-image-3.0') is None
+    # Not in the endpoint's cached list, but an image model by name.
+    assert lookup(Query(), xai_ep.base_url, 'alice', 'grok-imagine-image-3.0') is xai_ep
 
     assert lookup(Query(), or_ep.base_url, 'alice', 'openai/gpt-5.4-image-2') is or_ep
     assert lookup(Query(), or_ep.base_url, 'alice', 'openai/gpt-5-image') is or_ep
-    assert lookup(Query(), or_ep.base_url, 'alice', 'openai/gpt-image-1') is None
+    assert lookup(Query(), or_ep.base_url, 'alice', 'openai/gpt-image-1') is or_ep
 
 
 def _form_fields(content, content_type):

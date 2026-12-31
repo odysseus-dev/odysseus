@@ -18,16 +18,18 @@ def test_deleted_occurrences_reach_the_calendar_server():
 
 
 def test_direct_xml_calls_are_removed_from_the_visible_answer():
-    from src.tool_parsing import _strip_spans
+    from src.tool_parsing import strip_tool_blocks
 
-    text = "Before <a>1</a> middle <b>2</b> after"
-    spans = [(text.index("<b>"),) * 2 + (text.index(" after"),) * 2,
-             (text.index("<a>"),) * 2 + (text.index(" middle"),) * 2]
-    assert _strip_spans(text, spans) == "Before  middle  after"
+    text = 'Before <tool_a>{"x": 1}</tool_a> middle <tool_b>{"y": 2}</tool_b> after'
+    assert strip_tool_blocks(text, additional_tool_names=["tool_a", "tool_b"]) == "Before  middle  after"
 
 
 def test_app_can_read_the_token_reset_marker():
     """Revoked API tokens leave the cache through this file."""
+    from core.auth import token_change_marker
+    from src.constants import DATA_DIR
+
+    assert token_change_marker() == Path(DATA_DIR) / "tokens.dirty"
     source = (ROOT / "app.py").read_text(encoding="utf-8")
-    assert 'Path(DATA_DIR) / "tokens.dirty"' in source
-    assert re.search(r"(?m)^\s*from pathlib import Path$", source)
+    assert "marker = token_change_marker().stat().st_mtime_ns" in source
+    assert re.search(r"(?m)^\s*from core\.auth import .*\btoken_change_marker$", source)
