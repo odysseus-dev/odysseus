@@ -24,6 +24,7 @@ where level 0 is the current reply, increasing levels = deeper in the chain.
 
 from __future__ import annotations
 
+import copy
 import html as _html
 import re
 from typing import Any
@@ -31,7 +32,7 @@ from typing import Any
 # Bump whenever the parser's output shape or splitting rules change. The
 # cache layer wraps turns as {"v": THREAD_PARSER_VERSION, "turns": [...]}
 # and treats anything with a different version as stale.
-THREAD_PARSER_VERSION = 6
+THREAD_PARSER_VERSION = 7
 
 # ── Locale tables (same as static/js/emailLibrary.js _TALON_*) ──
 
@@ -429,6 +430,127 @@ def _is_quote_container(tag) -> bool:
     return False
 
 
+_BLOCK_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "body", "center", "dd", "div",
+    "dl", "dt", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+    "hr", "html", "li", "main", "ol", "p", "pre", "section", "table", "tbody",
+    "td", "tfoot", "th", "thead", "tr", "ul",
+})
+_MEDIA_TAGS = ("img", "table", "svg", "video", "audio", "iframe")
+_MAX_ATTRIBUTION_CHARS = 500
+_ON_WROTE_RE = re.compile(rf"On\s.+\s{_WROTE}\s*:", re.IGNORECASE)
+_ANY_WROTE_RE = re.compile(rf"\b{_WROTE}\b", re.IGNORECASE)
+
+
+def _is_attribution_line(line: str, in_gmail_wrapper: bool) -> bool:
+    """True for "On <date>, <sender> wrote:" and its CJK equivalents.
+
+    A date is required, because a reply can end in a sentence such as "I
+    approved what Alice wrote:". Inside div.gmail_extra the line next to the
+    quote is written by the mail client, so any locale is accepted there.
+    """
+    if not line.endswith((":", "：")):
+        return False
+    if in_gmail_wrapper and _ANY_WROTE_RE.search(line):
+        return True
+    if not in_gmail_wrapper and not re.search(r"\d", line):
+        return False
+    return bool(_ON_WROTE_RE.fullmatch(line) or _CJK_ATTRIB_LINE_RE.match(line))
+
+
+def _take_attribution_before(quote) -> str | None:
+    """Remove the attribution line directly before `quote` and return it.
+
+    Walks back from the quote and stops at the first line that has text, so
+    the rest of the reply is never examined. Returns None, leaving the tree
+    untouched, when that line is not an attribution.
+    """
+    from bs4.element import NavigableString, Tag
+
+    def block_of(node):
+        return next((p for p in node.parents if p.name in _BLOCK_TAGS), None)
+
+    def keeps_newlines(node) -> bool:
+        return any(
+            p.name == "pre" or re.search(r"white-space\s*:\s*pre", p.get("style") or "", re.IGNORECASE)
+            for p in node.parents
+        )
+
+    found: list[tuple[Any, str, str]] = []  # (string, text to keep, text to remove)
+    length = 0
+    block = None
+    node = quote.previous_element
+    while node is not None:
+        if isinstance(node, Tag):
+            if found and (node.name == "br" or node.name in _BLOCK_TAGS or node.name in _MEDIA_TAGS):
+                break
+            if node.name in _MEDIA_TAGS and not any(p is node for p in quote.parents):
+                return None
+        elif type(node) is NavigableString:
+            text = str(node)
+            if found and block_of(node) is not block:
+                break
+            if found or text.strip():
+                keep = ""
+                if keeps_newlines(node):
+                    body = text if found else text.rstrip()
+                    cut = body.rfind("\n") + 1
+                    keep, text = text[:cut], text[cut:]
+                if not found:
+                    block = block_of(node)
+                found.append((node, keep, text))
+                length += len(text)
+                if length > _MAX_ATTRIBUTION_CHARS:
+                    return None
+                if keep:
+                    break
+        node = node.previous_element
+
+    line = re.sub(r"\s+", " ", "".join(text for _, _, text in reversed(found))).strip()
+    in_gmail_wrapper = any("gmail_extra" in (p.get("class") or []) for p in quote.parents)
+    if not _is_attribution_line(line, in_gmail_wrapper):
+        return None
+
+    around_quote = {id(p) for p in quote.parents}
+    for string, keep, _ in found:
+        if keep:
+            string.replace_with(keep)
+            continue
+        parent = string.parent
+        string.extract()
+        while id(parent) not in around_quote and not parent.contents:
+            parent, empty = parent.parent, parent
+            empty.extract()
+    return line
+
+
+def _has_content(nodes) -> bool:
+    """True when the nodes hold text or media, not just breaks."""
+    from bs4.element import NavigableString, Tag
+
+    for node in nodes:
+        if isinstance(node, Tag):
+            if node.name in _MEDIA_TAGS or node.get_text(strip=True):
+                return True
+            if any(getattr(d, "name", None) in _MEDIA_TAGS for d in node.descendants):
+                return True
+        elif type(node) is NavigableString and node.strip():
+            return True
+    return False
+
+
+def _reply_outside_quotes(soup) -> str:
+    """Return the message without its quote containers, or "" if nothing is left."""
+    outside = copy.copy(soup)
+    for node in outside.find_all(["head", "style", "script", "title"]):
+        node.decompose()
+    for node in outside.find_all(_is_quote_container):
+        if not node.decomposed:
+            node.decompose()
+    root = outside.body or outside
+    return root.decode_contents().strip() if _has_content(root.contents) else ""
+
+
 def _parse_html(html: str) -> list[dict[str, Any]] | None:
     """Walk top-level quote-container elements and recurse into nested ones.
     Returns None if no quote markers are present. Recognises <blockquote>
@@ -466,6 +588,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
 
     turns: list[dict[str, Any]] = []
 
+    attribution = _take_attribution_before(tops[0])
+
     # Collect the new-reply content from OUTSIDE the quote containers.
     # Most replies are top-posted (head), but Japanese / formal emails are
     # frequently bottom-posted (tail). Some users do both. We combine head
@@ -493,31 +617,17 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
         if after_last:
             tail_nodes.append(sib)
 
-    def _strip_trailing_attribution(html_chunk: str) -> str:
-        text = re.sub(r"<[^>]+>", " ", html_chunk)
-        if not (_WROTE_LINE_RE.search(text) or _ORIG_RE.search(text) or _CJK_ATTRIB_LINE_RE.search(text)):
-            return html_chunk
-        html_chunk = re.sub(
-            rf"(?:<br\s*/?>|</p>|</div>|\n)?\s*On\s.+?\s{_WROTE}\s*:\s*(?:</[^>]+>)*\s*$",
-            "",
-            html_chunk,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        html_chunk = re.sub(
-            r"(?:<br\s*/?>|</p>|</div>|\n)?\s*"
-            r"(?:\d{4}[年/.-]\d{1,2}[月/.-]\d{1,2}日?(?:\s*[\(\(][^\)\)]+?[\)\)])?"
-            r"\s+\d{1,2}:\d{2}(?:\s*[ＡＰAP][ＭM])?(?:に|、|,)?"
-            r"\s*(?:.+?\s+)?[<＜]?[\w.+\-]+@[\w.\-]+\.[A-Za-z]{2,}[>＞]?"
-            r"\s*(?:のメッセージ|さんは(?:書|お?書き)きました|wrote)?\s*[:：]"
-            r"\s*(?:</[^>]+>)*\s*$",
-            "",
-            html_chunk,
-            flags=re.DOTALL,
-        )
-        return html_chunk
-
-    head_html = _strip_trailing_attribution("".join(str(n) for n in head_nodes))
+    head_html = "".join(str(n) for n in head_nodes)
+    if attribution and not _has_content(head_nodes):
+        head_html = ""  # only the breaks that followed the attribution
     tail_html = "".join(str(n) for n in tail_nodes)
+
+    # The nodes above only cover the quote's immediate parent. When the quote
+    # is wrapped (div.gmail_extra), the new reply sits outside that wrapper.
+    if not _has_content(head_nodes) and not _has_content(tail_nodes):
+        outside_html = _reply_outside_quotes(soup)
+        if outside_html or attribution:
+            head_html, tail_html = outside_html, ""
 
     # Stitch head + tail. Tail (bottom-posted reply) goes first because
     # that's the most-recent / most-relevant content; head (which may just
@@ -595,7 +705,11 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
             _walk(n, level + 1)
 
     for bq in tops:
+        first = len(turns)
         _walk(bq, 1)
+        # The line was removed from the reply, so keep who and when here.
+        if attribution and bq is tops[0]:
+            turns[first]["meta"] = _extract_quote_meta(attribution) or attribution
 
     if not turns:
         return None
