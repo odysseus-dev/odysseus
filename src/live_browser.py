@@ -38,6 +38,7 @@ def _require_aiohttp():
             "Live browser streaming requires the 'aiohttp' package. Reinstall requirements.txt to enable it."
         ) from exc
 
+from core.platform_compat import sanitized_subprocess_env
 from src import browser_lifecycle, local_server
 from src.adult_sites import (
     ADULT_BLOCK_MESSAGE,
@@ -75,6 +76,18 @@ _AUTOMATION_FLAG = "--disable-blink-features=AutomationControlled"
 _WEBRTC_FLAG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 logger = logging.getLogger(__name__)
 
+_AUDIO_ENV_KEYS = ("PULSE_SERVER", "PULSE_RUNTIME_PATH", "PULSE_CLIENTCONFIG")
+_BROWSER_ENV_KEYS = (
+    "AGENT_BROWSER_EXECUTABLE_PATH", "AGENT_BROWSER_SOCKET_DIR",
+    "AGENT_BROWSER_ARGS", "AGENT_BROWSER_INIT_SCRIPTS", "AGENT_BROWSER_USER_AGENT",
+    "AGENT_BROWSER_STREAM_QUALITY", "AGENT_BROWSER_STREAM_MAX_WIDTH",
+    "AGENT_BROWSER_STREAM_MAX_HEIGHT", "AGENT_BROWSER_IDLE_TIMEOUT_MS",
+)
+
+
+def audio_subprocess_env() -> dict[str, str]:
+    return sanitized_subprocess_env(extra_allow=_AUDIO_ENV_KEYS)
+
 
 def _ensure_audio_sink() -> None:
     """Best-effort null sink so browser audio can be captured separately."""
@@ -84,7 +97,7 @@ def _ensure_audio_sink() -> None:
     try:
         listed = subprocess.run(
             [pactl, "list", "short", "sinks"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=5, env=audio_subprocess_env(),
         )
         names = {line.split("\t")[1] for line in (listed.stdout or "").splitlines() if "\t" in line}
         if AUDIO_SINK in names:
@@ -92,7 +105,7 @@ def _ensure_audio_sink() -> None:
         subprocess.run(
             [pactl, "load-module", "module-null-sink", f"sink_name={AUDIO_SINK}",
              f"sink_properties=device.description={AUDIO_SINK}"],
-            capture_output=True, timeout=8,
+            capture_output=True, timeout=8, env=audio_subprocess_env(),
         )
     except Exception as exc:
         logger.debug(f"Live browser audio sink unavailable: {exc}")
@@ -339,7 +352,7 @@ class LiveBrowser:
 
     def command_env(self) -> dict[str, str]:
         """Environment used for every command against the live browser session."""
-        env = dict(os.environ)
+        env = sanitized_subprocess_env(extra_allow=_AUDIO_ENV_KEYS + _BROWSER_ENV_KEYS)
         # Pin every CLI call to this daemon. Relying only on --session/--profile
         # flags lets a stale daemon with the same session name win the lookup.
         env["AGENT_BROWSER_SESSION"] = SESSION_NAME
