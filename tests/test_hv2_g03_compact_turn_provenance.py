@@ -44,6 +44,20 @@ ANSWER = 'The page says hello.'
 ARGS = {'web_search': {'query': 'hello'}, 'web_fetch': {'url': 'https://example.test/a'}}
 
 
+@pytest.fixture(autouse=True)
+def _safeguards_enabled(monkeypatch):
+    """Keep dev's prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    import src.tool_security as tool_security
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 def _web_turn(index=0, tool='web_fetch', size=0, metadata=None, answer=ANSWER):
     call_id = f'call-{tool}-{index}'
     return _stored_turn(
