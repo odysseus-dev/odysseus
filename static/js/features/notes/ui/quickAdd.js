@@ -252,6 +252,32 @@ export function createQuickAdd({
       renderBody();
       onNoteReloaded?.(serverNote);
     };
+    const applyPendingMeta = async (bodyChanged) => {
+      if (!session || !note) return false;
+      const desiredType = currentType === 'todo' ? 'checklist' : 'note';
+      const metaPatch = {};
+      if (desiredType !== initialMeta.note_type) metaPatch.note_type = desiredType;
+      if ((color || null) !== initialMeta.color) metaPatch.color = color || null;
+      if ((imageUrl || null) !== initialMeta.image_url) metaPatch.image_url = imageUrl || null;
+      if (pinned !== initialMeta.pinned) metaPatch.pinned = pinned;
+      if ((reminder || null) !== initialMeta.due_date) metaPatch.due_date = reminder || null;
+      if (reminder && (repeat || 'none') !== initialMeta.repeat) metaPatch.repeat = repeat || 'none';
+      if (archived !== initialMeta.archived) metaPatch.archived = archived;
+      if (bodyChanged && imageUrl && !Object.prototype.hasOwnProperty.call(metaPatch, 'image_url')) {
+        metaPatch.image_url = imageUrl;
+      }
+      if (!Object.keys(metaPatch).length) return false;
+      if (Object.prototype.hasOwnProperty.call(metaPatch, 'note_type') || Object.prototype.hasOwnProperty.call(metaPatch, 'image_url')) {
+        if (session.revision) metaPatch.body_revision = session.revision;
+        if (session.base) metaPatch.base_updated_at = session.base;
+      }
+      const updated = await session.patchMeta(metaPatch);
+      if (updated) {
+        onNoteSaved?.(updated, true);
+        return true;
+      }
+      return false;
+    };
     const showConflictBanner = (conflict) => {
       clearConflictBar();
       const bar = document.createElement('div');
@@ -271,6 +297,14 @@ export function createQuickAdd({
         lastSessionError = null;
         await session?.resolveConflict('keep');
         if (!session?.conflict && !lastSessionError) {
+          try {
+            await applyPendingMeta(true);
+          } catch (err) {
+            const message = `Could not save note: ${err?.message || err}`;
+            if (uiModule?.showError) uiModule.showError(message); else console.error(message);
+            return;
+          }
+          clearDraft();
           form.remove();
           cleanupForm();
         }
@@ -789,28 +823,8 @@ export function createQuickAdd({
             if (lastSessionError) throw lastSessionError;
           }
 
-          if (desiredType !== initialMeta.note_type) metaPatch.note_type = desiredType;
-          if ((color || null) !== initialMeta.color) metaPatch.color = color || null;
-          if ((imageUrl || null) !== initialMeta.image_url) metaPatch.image_url = imageUrl || null;
-          if (pinned !== initialMeta.pinned) metaPatch.pinned = pinned;
-          if ((reminder || null) !== initialMeta.due_date) metaPatch.due_date = reminder || null;
-          if (reminder && (repeat || 'none') !== initialMeta.repeat) metaPatch.repeat = repeat || 'none';
-          if (archived !== initialMeta.archived) metaPatch.archived = archived;
-          if (bodyChanged && imageUrl && !Object.prototype.hasOwnProperty.call(metaPatch, 'image_url')) {
-            metaPatch.image_url = imageUrl;
-          }
           let rendered = Boolean(lastSavedNote);
-          if (Object.keys(metaPatch).length) {
-            if (Object.prototype.hasOwnProperty.call(metaPatch, 'note_type') || Object.prototype.hasOwnProperty.call(metaPatch, 'image_url')) {
-              if (session.revision) metaPatch.body_revision = session.revision;
-              if (session.base) metaPatch.base_updated_at = session.base;
-            }
-            const updated = await session.patchMeta(metaPatch);
-            if (updated) {
-              onNoteSaved?.(updated, true);
-              rendered = true;
-            }
-          }
+          if (await applyPendingMeta(bodyChanged)) rendered = true;
 
           clearDraft();
           if (!rendered) {
