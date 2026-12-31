@@ -296,6 +296,27 @@ if ($browserExit -eq 0 -and $browserBin) {
     Write-Host "Odysseus works without it, but cannot open web pages. Run this script again to retry." -ForegroundColor Yellow
 }
 
+# Looking at videos and hearing the browser need ffmpeg (about 100 MB, first run only).
+# winget changes PATH for new windows only, so its folders are added here.
+function Find-Ffmpeg {
+    if (Get-Command ffmpeg, ffprobe -ErrorAction SilentlyContinue | Select-Object -Skip 1) { return $true }
+    $winget = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet"
+    $found = Get-ChildItem "$winget\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $env:PATH = "$($found.DirectoryName);$env:PATH" }
+    return [bool]$found
+}
+if (-not (Find-Ffmpeg)) {
+    Write-Step "Installing ffmpeg, for videos"
+    $ErrorActionPreference = "Continue"
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        winget install --id Gyan.FFmpeg -e --silent --disable-interactivity --accept-package-agreements --accept-source-agreements --source winget | Out-Host
+    }
+    $ErrorActionPreference = "Stop"
+    if (-not (Find-Ffmpeg)) {
+        Write-Host "Odysseus works without it, but cannot look at videos. Get it from https://ffmpeg.org/download.html, then run this script again." -ForegroundColor Yellow
+    }
+}
+
 # 5. Friendly note about Git Bash (full Cookbook / agent-shell parity)
 if (-not (Find-GitBash)) {
     Write-Host ""

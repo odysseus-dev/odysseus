@@ -151,13 +151,15 @@ Core (`requirements.txt`) and optional (`requirements-optional.txt`):
 | nh3 | MIT |
 | python-dateutil | BSD-3-Clause |
 | psycopg2-binary | LGPL-3.0-or-later with OpenSSL exception |
-| rapidocr (optional) | Apache-2.0 |
-| onnxruntime (optional) | MIT |
-| faster-whisper (optional) | MIT |
-| av / PyAV (optional) | BSD-3-Clause (the binary wheels also bundle FFmpeg, under its own licenses) |
+| python-docx | MIT |
+| matplotlib | Matplotlib license (BSD-compatible) |
+| rapidocr | Apache-2.0 |
+| onnxruntime | MIT |
+| faster-whisper | MIT |
+| av / PyAV | BSD-3-Clause (the binary wheels also bundle FFmpeg, under its own licenses) |
 | kokoro (optional) | Apache-2.0 |
 | soundfile (optional) | BSD-3-Clause |
-| psd-tools (optional) | MIT |
+| psd-tools | MIT |
 | markitdown (optional — Office/EPUB text extraction) | MIT |
 | **PyMuPDF** *(optional — form-filling only)* | **AGPL-3.0** — see note below |
 
