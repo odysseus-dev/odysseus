@@ -96,6 +96,25 @@ console.log(JSON.stringify([_ctx, _needGb]));
 
 
 @needs_node
+def test_launch_runs_the_context_chosen_in_the_memory_warning():
+    source = (JS / "cookbookServe.js").read_text(encoding="utf-8")
+    start = source.index("function _replaceServeCmdPort")
+    script = """
+import fs from 'node:fs';
+""" + source[start:source.index("function _nextServeLaunchPort", start)] + """
+const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+console.log(JSON.stringify(cases.map(([edited, ctx]) => _commandAfterFitChoice({
+  edited, ctx, port: '8001', command: 'llama-server --port 8001 -c 9000 --mine', rebuild: () => 'llama-server --port 8000 -c 4096' }))));
+"""
+    assert _node(script, [[False, 4096], [True, 4096], [True, 0]]) == [
+        "llama-server --port 8001 -c 4096",
+        "llama-server --port 8001 -c 4096 --mine",
+        "llama-server --port 8001 -c 9000 --mine",
+    ]
+    assert "launchCmd = _commandAfterFitChoice(" in source
+
+
+@needs_node
 def test_ajax_without_its_router_always_gets_room_for_the_tools():
     source = (JS / "cookbookServe.js").read_text(encoding="utf-8")
     start = source.index("const AJAX_MIN_CTX")

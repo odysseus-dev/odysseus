@@ -731,10 +731,19 @@ function _taskExitSelect() {
   const sa = document.getElementById('tasks-select-all'); if (sa) sa.checked = false;
   _renderList();
 }
+function _taskIsShown(task) {
+  const q = _taskSearch.trim().toLowerCase();
+  if (_taskStatusFilter && String(task.status || '').toLowerCase() !== _taskStatusFilter) return false;
+  if (_taskFilter && _categoryFor(task) !== _taskFilter) return false;
+  if (_activeTaskGroup && _categoryFor(task) !== _activeTaskGroup) return false;
+  return !q || `${task.name} ${task.prompt || ''} ${task.action || ''}`.toLowerCase().includes(q);
+}
 function _taskToggleSelectAll() {
   const sa = document.getElementById('tasks-select-all');
   if (!sa) return;
-  if (sa.checked) _tasks.forEach(t => _taskSelected.add(t.id)); else _taskSelected.clear();
+  _taskSelected.clear();
+  // Only what is on the page: a task in another group must not be deleted unseen.
+  if (sa.checked) _tasks.filter(_taskIsShown).forEach(t => _taskSelected.add(t.id));
   _taskUpdateBulkCount();
   _renderList();
 }
@@ -1111,7 +1120,8 @@ function _renderList() {
     _taskListTarget = groupList;
     page.querySelector('#tasks-group-back')?.addEventListener('click', () => {
       _activeTaskGroup = null;
-      _renderList();
+      if (_taskSelectMode) _taskExitSelect();
+      else _renderList();
     });
     if (groupTasks.length === 0) {
       groupList.innerHTML = '<div class="intg-no-results">No tasks in this group match the current filters.</div>';
@@ -3361,8 +3371,7 @@ function _renderMainView() {
   if (!modal) return;
   const body = modal.querySelector('.modal-body');
   if (!body) return;
-  // Bulk-select is no longer exposed in the gallery; clear any stale mode so
-  // cards don't render orphaned checkboxes.
+  // A rebuilt page starts outside select mode, with the bar hidden.
   _taskSelectMode = false;
   _taskSelected.clear();
 
@@ -3388,6 +3397,12 @@ function _renderMainView() {
         </label>
         <div id="tasks-filter-chips" class="intg-filter-row"></div>
       </div>
+      <div id="tasks-bulk-bar" class="memory-bulk-bar hidden">
+        <label class="memory-bulk-check-all" style="position:relative;top:0px;"><input type="checkbox" id="tasks-select-all" /> All</label>
+        <span id="tasks-selected-count">0 Selected</span>
+        <button id="tasks-bulk-delete" class="memory-toolbar-btn danger" style="position:relative;top:-2px;" disabled><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Delete</button>
+        <button id="tasks-bulk-cancel" class="memory-toolbar-btn" title="Cancel (Esc)" style="margin-left:4px;padding:3px 6px;position:relative;top:-2px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
       <div id="tasks-list" class="tasks-gallery-list"></div>
     </div>
   `;
@@ -3408,6 +3423,10 @@ function _renderMainView() {
     // switch to the actual task state in that case.
     if (document.getElementById('tasks-pause-all-toggle') === input) _syncPauseAllButton();
   });
+
+  document.getElementById('tasks-select-all')?.addEventListener('change', _taskToggleSelectAll);
+  document.getElementById('tasks-bulk-cancel')?.addEventListener('click', _taskExitSelect);
+  document.getElementById('tasks-bulk-delete')?.addEventListener('click', _taskBulkDelete);
 
   _renderList();
   _syncPauseAllButton();

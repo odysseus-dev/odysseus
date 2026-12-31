@@ -112,6 +112,12 @@ function _replaceServeCmdPort(cmd, port) {
   return `${s} --port ${p}`;
 }
 
+/** A command edited by hand keeps its text, only its context changes. Any other is rebuilt on the port already agreed. */
+function _commandAfterFitChoice({ edited, command, ctx, rebuild, port }) {
+  if (!edited) return _replaceServeCmdPort(rebuild(), port);
+  return ctx ? command.replace(/(^|\s)(-c|--ctx-size)([=\s]+)\d+/, `$1$2$3${ctx}`) : command;
+}
+
 function _nextServeLaunchPort(currentPort, runningMod, host, serverKey) {
   const used = new Set();
   try {
@@ -3616,6 +3622,7 @@ function _rerenderCachedModels() {
                 if (_ctxEl) {
                   _ctxEl.value = String(_recCtx);
                   serveState.ctx = String(_recCtx);
+                  serveState.ctx_auto = false;
                   _ctxEl.dispatchEvent(new Event('change', { bubbles: true }));
                 }
               } else if (_action === 'add_gpus') {
@@ -3633,9 +3640,13 @@ function _rerenderCachedModels() {
                 }
                 serveState.llama_cpu_overflow = true;
               }
-              // After mutation, rebuild the serve cmd preview so the
-              // launched cmd matches what the user just chose.
-              try { updateCmd(); } catch {}
+              // Launch what the user just chose, and show that same command.
+              launchCmd = _commandAfterFitChoice({
+                edited: _cmdManuallyEdited, command: launchCmd, ctx: _action === 'reduce' ? _recCtx : 0,
+                rebuild: () => serveCommandToRun(updateCmd()), port: serveState.port,
+              });
+              panel._cmd = launchCmd;
+              if (_cmdTextarea) _cmdTextarea.value = formatServeCommand(launchCmd);
             }
           } catch (_e) {
             // Preflight is best-effort — never block on its own failure.
