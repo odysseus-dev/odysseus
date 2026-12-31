@@ -1734,11 +1734,8 @@ def think_after_web_enabled():
 
 
 def today_line(now=None):
-    """The date where the user is. Without their time zone, only the UTC date is known."""
-    from src.user_time import get_user_tz_name, get_user_tz_offset, now_user_local
-    now = now or datetime.now(timezone.utc)
-    if not get_user_tz_name() and get_user_tz_offset() is None:
-        return f'Current UTC date: {now.date().isoformat()}.'
+    """The date where the user is, or on the server when their time zone is unknown."""
+    from src.user_time import now_user_local
     today = now_user_local(now).date()
     # Small models miscount weekdays, so the coming week is written out.
     week = ', '.join(f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(1, 8)))

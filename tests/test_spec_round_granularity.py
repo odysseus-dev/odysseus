@@ -231,17 +231,25 @@ def test_an_open_document_is_not_read_as_the_users_request():
     assert preview.latest_user_request([document]) == ""
 
 
-def test_ajax_is_told_the_date_where_the_user_is():
+def test_ajax_is_told_the_date_where_the_user_is(monkeypatch):
+    import time
     from datetime import datetime, timezone
 
     from src.user_time import clear_user_time_context, set_user_timezone
     late_evening_utc = datetime(2026, 12, 31, 19, 20, tzinfo=timezone.utc)
     clear_user_time_context()
-    assert preview.today_line(late_evening_utc) == "Current UTC date: 2026-12-31."
     try:
+        if hasattr(time, "tzset"):
+            for zone, today in (("UTC", "Thursday 2026-12-31"), ("Asia/Tokyo", "Friday 2027-01-01")):
+                monkeypatch.setenv("TZ", zone)
+                time.tzset()
+                assert preview.today_line(late_evening_utc).startswith(f"Today is {today} ")
         set_user_timezone("Asia/Tokyo", 540)
         line = preview.today_line(late_evening_utc)
         assert line.startswith("Today is Friday 2027-01-01 for the user. The next days, from tomorrow: Saturday 2027-01-02, ")
         assert "Monday 2027-01-04" in line and line.endswith("Friday 2027-01-08.")
     finally:
         clear_user_time_context()
+        monkeypatch.undo()
+        if hasattr(time, "tzset"):
+            time.tzset()
