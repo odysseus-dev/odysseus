@@ -519,6 +519,15 @@ class RequestAuthority:
             from src.browser_identity import intersect_browser
             browser_sessions, browser_pages = intersect_browser(self.browser_sessions, self.browser_pages,
                 child.browser_sessions, child.browser_pages)
+        # The result keeps its own narrow copy, or a later follow-up would keep the wide grants.
+        narrowed = None
+        if self.narrowed_authority is not None or child.narrowed_authority is not None:
+            base, other = self.without_full_access(), child.without_full_access()
+            if child.workspace == self.workspace:
+                # If either side dropped the chat's automatic workspace, both do.
+                shared = base.workspace and other.workspace
+                base, other = replace(base, workspace=shared), replace(other, workspace=shared)
+            narrowed = base.intersect(other)
         return replace(self, grants=tuple(grants), denied=self.denied | child.denied,
                        block_all=self.block_all or child.block_all,
                        disable_mcp=self.disable_mcp or child.disable_mcp, inherited=True,
@@ -529,7 +538,7 @@ class RequestAuthority:
                        launch_scopes=launches, process_resources=processes, job_resources=jobs,
                        browser_sessions=browser_sessions, browser_pages=browser_pages,
                        autonomy=autonomy,
-                       live_owner_chat=False, full_access_granted=False, narrowed_authority=None)
+                       live_owner_chat=False, full_access_granted=False, narrowed_authority=narrowed)
 
     def continuation(self, *, owner=None, session_id=None):
         """A server continuation may rebind a session, never change owner/grants.

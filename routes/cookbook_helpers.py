@@ -1580,11 +1580,20 @@ def _windows_llama_setup_ps_lines(*, install_only: bool = False) -> list[str]:
     return lines + ['}']
 
 
+# Before a configured environment is activated: forget the one Odysseus was started from.
+FORGET_ACTIVE_ENVIRONMENT = "unset VIRTUAL_ENV CONDA_PREFIX CONDA_SHLVL CONDA_DEFAULT_ENV"
+ENVIRONMENT_NOT_FOUND = (
+    "ERROR: the Python environment set for this server could not be activated. "
+    "Correct or clear its path in Cookbook, then launch again."
+)
+
+
 def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: str, module: str, spec: str, nvidia: bool, configured_env: bool = False) -> None:
     """Install a missing Python engine before a launch, into its own folder so it cannot break anything else.
 
-    A server with a configured environment gets it there instead. Any other active environment is not ours to
-    change: it can be the one Odysseus itself runs in. Python 3.12 has wheels for every engine.
+    A server with a configured environment gets it there instead, and nothing is installed when
+    that one is missing. Any other active environment is not ours to change: it can be the one
+    Odysseus itself runs in. Python 3.12 has wheels for every engine.
     """
     unsupported = (
         f"ERROR: {label} needs an NVIDIA graphics card, and none was found here. "
@@ -1609,6 +1618,11 @@ def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: s
         f'    echo "[odysseus] Installing {label} in $_ody_env. This happens once and can take several minutes."',
         f'    python3 -m pip install "{spec}"',
         '  else',
+        *([f'    echo "{ENVIRONMENT_NOT_FOUND}"', '    ODYSSEUS_PREFLIGHT_EXIT=127', '  fi', 'fi'] if configured_env else []),
+    ])
+    if configured_env:
+        return
+    runner_lines.extend([
         f'    echo "[odysseus] Installing {label} in $_ody_engine. This happens once and can take several minutes."',
         # The tool router installs at the same time and shares large downloads; uv gives up on the other after 5 minutes.
         '    export UV_LOCK_TIMEOUT="${UV_LOCK_TIMEOUT:-7200}"',

@@ -185,6 +185,43 @@ async def test_model_scheduled_action_cannot_inherit_full_access(monkeypatch, tm
 
 
 @pytest.mark.usefixtures("security_admin")
+@pytest.mark.parametrize("default_workspace", [False, True])
+def test_derived_authority_drops_full_access_in_a_followup(monkeypatch, tmp_path, default_workspace):
+    from dataclasses import replace
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: DEFAULT_SETTINGS.copy())
+    chat = create_request_authority(
+        "What is the capital of France?", owner="alice", session_id="chat", execution_allowed=True,
+        canonical_catalog=True, allow_full_access=True, workspace=str(tmp_path) if default_workspace else None,
+        full_access_default_workspace=default_workspace,
+    )
+
+    def followup(authority):
+        return authority.continuation(owner="alice", session_id="chat")
+
+    def tools(authority):
+        return {grant.tool for grant in authority.grants}
+
+    direct = followup(chat)
+    assert "web_search" in tools(direct)
+    child = replace(chat, inherited=True, narrowed_authority=None, full_access_granted=False)
+    for derived in (chat.intersect(chat), chat.intersect(child), child.intersect(chat)):
+        assert derived.permits(ExactOperation.normalize("bash", "pwd"))
+        assert tools(followup(derived)) == tools(direct)
+        assert followup(derived).workspace == direct.workspace
+        assert tools(followup(derived.intersect(child))) == tools(direct)
+
+    # A limit on either side also applies to the narrow copy.
+    limited = replace(child, grants=tuple(g for g in child.grants if g.tool != "web_search"),
+                      denied=child.denied | {"web_fetch"})
+    for derived in (chat.intersect(limited), limited.intersect(chat)):
+        later = followup(derived)
+        assert "web_search" not in tools(later) and "web_fetch" in later.denied
+        assert tools(later) <= tools(direct)
+    assert not followup(chat.intersect(replace(child, session_id="other", owned_scopes=()))).grants
+
+
+@pytest.mark.usefixtures("security_admin")
 def test_model_scheduled_research_cannot_inherit_full_access(monkeypatch):
     from src.agent_runtime.authority import task_operation
 
