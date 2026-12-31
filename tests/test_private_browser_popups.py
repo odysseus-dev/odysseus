@@ -12,7 +12,7 @@ ALREADY = '✗ A JavaScript prompt dialog is blocking the page: "hi". Resolve it
 
 @pytest.fixture
 def run(monkeypatch):
-    def go(first_error, closes=True):
+    def go(first_error, closes=True, call=None):
         commands = []
 
         class Proc:
@@ -39,7 +39,7 @@ def run(monkeypatch):
 
         monkeypatch.setattr(browser, "_spawn_browser_cli", spawn)
         monkeypatch.setattr(browser.PrivateBrowserTool, "_local_agent_browser_binary", staticmethod(lambda: "agent-browser"))
-        call = json.dumps({"action": "evaluate", "script": "document.body.innerText"})
+        call = json.dumps(call or {"action": "evaluate", "script": "document.body.innerText"})
         result = asyncio.run(browser.PrivateBrowserTool().execute(call, {"session_id": "s", "subproc_env": {}}))
         return result, commands
     return go
@@ -60,3 +60,9 @@ def test_an_action_that_opened_a_popup_is_not_repeated(run):
 def test_the_original_error_stays_when_the_popup_cannot_be_closed(run):
     result, commands = run(ALREADY, closes=False)
     assert result["exit_code"] == 1 and "is blocking the page" in result["output"]
+
+
+def test_a_search_stopped_by_an_older_popup_is_searched_again(run):
+    result, commands = run(ALREADY, call={"action": "search", "query": "cats"})
+    assert "error" not in result, result
+    assert commands[1][-2:] == ("dialog", "dismiss") and commands[0] == commands[2]

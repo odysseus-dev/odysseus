@@ -1025,8 +1025,9 @@ class PrivateBrowserTool:
             clock.extra["popup_closed"] = True
             if "then retry" in popup["advice"] and not retry and deadline - loop.time() >= 5:
                 # The popup was there already, so this action never reached the page.
+                # Start from the call itself: a search in args is already an open without its URL.
                 return await self._execute_unlocked(
-                    json.dumps(args), ctx,
+                    content, ctx,
                     browser=browser, clock=clock, retry=True, deadline=deadline,
                 )
             note = (
