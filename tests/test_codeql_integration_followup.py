@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from src.path_confinement import PathEscape, confine
 from tests.helpers.js_modules import js_function_source
 
 ROOT = Path(__file__).resolve().parents[1]
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
 
 
 def _node(script: str):
@@ -117,6 +119,7 @@ def test_shared_ssh_login_keeps_the_options_before_the_host(monkeypatch):
 BODY_RENDER = (ROOT / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
 
 
+@needs_node
 @pytest.mark.parametrize("html", [
     "<script>hidden words</script >",
     "<script>hidden words</script\n x>",
@@ -132,6 +135,7 @@ def test_a_mail_with_only_script_or_style_has_no_visible_text(html):
     assert _node(script) == [False, False]
 
 
+@needs_node
 def test_signature_text_is_decoded_once():
     # The mail shows the characters "Best, &lt;br&gt; Ana", not a line break.
     script = "\n".join([
@@ -147,6 +151,7 @@ def test_signature_text_is_decoded_once():
 
 # -- browser panel -----------------------------------------------------------
 
+@needs_node
 def test_browser_panel_shows_copies_of_the_reply_nodes():
     source = (ROOT / "static/js/liveBrowser.js").read_text(encoding="utf-8")
     start = source.index("  const readLastAgentReply = () => {")
