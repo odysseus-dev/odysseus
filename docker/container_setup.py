@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 APP = Path("/app")
+MARKER_TEMP_PREFIX = ".odysseus-storage.tmp-"
 
 
 class StartupError(RuntimeError):
@@ -41,6 +42,20 @@ def _names(directory):
         return []
 
 
+def _write_marker(marker, state):
+    # Keep the previous state intact until the replacement is on disk.
+    temp = tempfile.NamedTemporaryFile(dir=marker.parent, prefix=MARKER_TEMP_PREFIX, delete=False)
+    try:
+        with temp:
+            temp.write(state.encode("utf-8"))
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp.name, marker)
+    except OSError:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
+
+
 def move_cookbook_storage():
     """Take over the Cookbook folders that older versions kept inside the data folder.
 
@@ -54,7 +69,8 @@ def move_cookbook_storage():
     }
     # Once only: later, anything in the data folder was put there by someone else.
     marker = places["local"] / ".odysseus-storage"
-    state = marker.read_text(encoding="utf-8") if marker.is_file() else ""
+    # Older versions could leave an empty marker during either write. Resume those moves.
+    state = marker.read_text(encoding="utf-8") if marker.is_file() else None
     if state == "done":
         return
     try:
@@ -65,13 +81,20 @@ def move_cookbook_storage():
                 raise StartupError(f"{legacy} must be a non-symlink directory. See docs/container-startup.md.")
             if _names(legacy):
                 old[name] = legacy
-        if not state:
-            for name in old:
-                if _names(places[name]):
+        if state is None:
+            for name, legacy in old.items():
+                entries = _names(places[name])
+                if name == "local":
+                    # A kill before replace can leave the temporary marker behind.
+                    entries = [entry for entry in entries if not entry.startswith(MARKER_TEMP_PREFIX)]
+                if entries:
+                    advice = "Keep one of them."
+                    if name == "huggingface":
+                        advice = f"Do not empty {legacy}. The new folder may contain only links to your models there."
                     raise StartupError(
-                        f"{APP / 'data' / name} and {places[name]} both hold files. Keep one of them. "
+                        f"{legacy} and {places[name]} both hold files. {advice} "
                         "See docs/container-startup.md.")
-            marker.write_text("moving", encoding="utf-8")
+            _write_marker(marker, "moving")
         for name, legacy in old.items():
             for entry in _names(legacy):
                 source, target = legacy / entry, places[name] / entry
@@ -96,7 +119,7 @@ def move_cookbook_storage():
                             "See docs/container-startup.md.")
                 _remove(source)
             print(f"Cookbook storage: {name} {'linked' if name == 'huggingface' else 'moved'} from the data folder.")
-        marker.write_text("done", encoding="utf-8")
+        _write_marker(marker, "done")
     except (OSError, shutil.Error) as error:
         reason = _reason(error)
         raise StartupError(
