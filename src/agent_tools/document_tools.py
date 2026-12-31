@@ -572,6 +572,12 @@ def _create_pdf_text_derivative(db, *, source_doc, content: str, owner: Optional
     }
 
 
+_EDITOR_ONLY_NOTE = (
+    "This document is in the editor, not a file in the workspace. "
+    "To run it or use it from a command, save it with write_file first."
+)
+
+
 @dataclass(frozen=True, repr=False)
 class _DocumentDraft:
     title: str
@@ -751,6 +757,7 @@ class CreateDocumentTool:
                 "language": draft.language,
                 "content": draft.content,
                 "version": 1,
+                "note": _EDITOR_ONLY_NOTE,
             }
         except Exception as e:
             db.rollback()

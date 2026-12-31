@@ -16,6 +16,7 @@ from enum import Enum
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
+from src.ajax_model import hide_bare_model
 from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
 from src.prompt_security import untrusted_context_message
@@ -3070,7 +3071,7 @@ def list_model_ids(
         data = r.json()
         # Some OpenAI-compatible APIs (e.g. Together) return a bare list here.
         items = data if isinstance(data, list) else (data.get("data") or [])
-        model_ids = [m.get("id") for m in items if isinstance(m, dict) and m.get("id")]
+        model_ids = hide_bare_model([m.get("id") for m in items if isinstance(m, dict) and m.get("id")])
         if not model_ids and isinstance(data, dict):
             model_ids = [
                 m.get("name") or m.get("model")
