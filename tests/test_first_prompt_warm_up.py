@@ -59,3 +59,31 @@ def test_the_hidden_chat_is_removed_even_when_the_model_fails():
     assert created[2]["incognito"] == "true" and created[2]["endpoint_id"] == "ep1"
     assert sent[2]["warm_up"] == "true" and sent[2]["mode"] == "chat"
     assert removed[:2] == ["DELETE", "/api/session/s1"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_the_hidden_answer_stops_at_its_first_token():
+    script = """
+      const calls = [];
+      let read = 0;
+      globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+      globalThis.window = globalThis;
+      globalThis.document = { getElementById: () => null };
+      const answer = () => new ReadableStream({ pull(stream) {
+        read += 1;
+        stream.enqueue(new TextEncoder().encode(read % 2 ? 'data: {"type": "progress"}\\n\\n' : 'data: {"delta": "I"}\\n\\n'));
+      } }, { highWaterMark: 0 });
+      globalThis.fetch = async (url, options) => {
+        calls.push(`${options.method} ${url}`);
+        return { ok: true, json: async () => ({ id: 's1' }), body: url === '/api/chat_stream' ? answer() : null };
+      };
+      const { warmFirstPrompt } = await import('./static/js/firstPromptWarmUp.js');
+      await warmFirstPrompt('ep1', 'Ajax');
+      console.log(JSON.stringify([calls, read]));
+    """
+    done = subprocess.run(["node", "--input-type=module", "--eval", script], cwd=ROOT, capture_output=True, text=True, timeout=20)
+    assert done.returncode == 0, done.stderr
+    calls, read = json.loads(done.stdout)
+    turn = ["POST /api/chat_stream", "POST /api/chat/stop/s1"]
+    assert calls == ["POST /api/session", *turn, *turn, "DELETE /api/session/s1"]
+    assert read == 4

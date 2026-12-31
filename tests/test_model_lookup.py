@@ -122,3 +122,83 @@ def test_only_the_needed_account_is_opened(endpoints, monkeypatch):
 
     model("qwen3:8b")
     assert opened == ["A"]
+
+
+def test_custom_image_api_endpoint_resolves_without_models_endpoint(endpoints, monkeypatch):
+    import core.database as core_db
+    from src.ai_interaction import _resolve_model
+    from src.custom_image_api import config_for_url
+
+    monkeypatch.setattr(core_db, "SessionLocal", database.SessionLocal)
+    image_api = json.dumps({
+        "path": "/generate",
+        "method": "GET",
+        "response": "image",
+        "model": "studio-art",
+    })
+    endpoints.add(
+        "CustomImg",
+        "http://127.0.0.1:18407",
+        saved=["cached-custom-img"],
+        model_type="image",
+        image_api=image_api,
+    )
+
+    url, resolved_id, _headers = _resolve_model("studio-art")
+    assert url.startswith("http://127.0.0.1:18407/")
+    assert resolved_id == "studio-art"
+    cfg = config_for_url(url)
+    assert cfg is not None and cfg["path"] == "/generate" and cfg["model"] == "studio-art"
+    assert model("cached-custom-img") == "cached-custom-img"
+
+
+def test_custom_image_api_model_included_even_when_models_endpoint_responds(endpoints):
+    image_api = json.dumps({
+        "path": "/generate",
+        "method": "POST",
+        "response": "b64_json",
+        "model": "my-custom-gen",
+    })
+    endpoints.add(
+        "MixedImg",
+        LOCAL,
+        serves=["unrelated-model"],
+        image_api=image_api,
+    )
+
+    assert model("my-custom-gen") == "my-custom-gen"
+
+
+def test_invalid_image_api_does_not_bypass_unreachable_endpoint_check(endpoints):
+    endpoints.add(
+        "BrokenImg",
+        "http://127.0.0.1:18408/v1",
+        saved=["stale-img"],
+        model_type="image",
+        image_api="not valid json",
+    )
+
+    with pytest.raises(ValueError):
+        model("stale-img")
+
+
+def test_custom_image_api_respects_owner_scope(endpoints):
+    image_api = json.dumps({"path": "/generate", "model": "private-art"})
+    endpoints.add(
+        "AliceImg",
+        "http://127.0.0.1:18409",
+        model_type="image",
+        image_api=image_api,
+        owner="alice",
+    )
+
+    assert model("private-art", owner="alice") == "private-art"
+    with pytest.raises(ValueError):
+        model("private-art", owner="bob")
+
+
+def test_image_model_does_not_partially_match_chat_model(endpoints):
+    endpoints.add("OpenAI", LOCAL, serves=["gpt-5.4"])
+
+    with pytest.raises(ValueError):
+        model("openai/gpt-5.4-image-2")

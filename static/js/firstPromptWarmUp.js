@@ -22,6 +22,19 @@ function chatSwitches() {
 
 const post = (url, fields) => fetch(url, { method: 'POST', credentials: 'same-origin', body: new URLSearchParams(fields) });
 
+/** Wait until the model starts to answer: it has read the prompt then. The answer itself is not needed. */
+async function untilFirstToken(response) {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let seen = '';
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    seen = (seen + decoder.decode(part.value, { stream: true })).slice(-4000);
+    if (/"delta"\s*:\s*"[^"]/.test(seen)) break;
+  }
+  await reader.cancel();
+}
+
 /** Runs in a hidden chat that is deleted afterwards. Failing only means the first answer starts later. */
 export async function warmFirstPrompt(endpointId, model) {
   let sid = '';
@@ -30,7 +43,8 @@ export async function warmFirstPrompt(endpointId, model) {
     if (!created.ok) return;
     sid = (await created.json()).id;
     for (const message of TOOL_LISTS) {
-      await (await post('/api/chat_stream', { message, session: sid, warm_up: 'true', ...chatSwitches() })).text();
+      await untilFirstToken(await post('/api/chat_stream', { message, session: sid, warm_up: 'true', ...chatSwitches() }));
+      await post(`/api/chat/stop/${encodeURIComponent(sid)}`, {});
     }
   } catch {
   } finally {
