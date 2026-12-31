@@ -307,7 +307,13 @@ def _build_vcard(name: str, email: str, uid: Optional[str] = None,
 
 _CONTACT_CACHE_TTL_SECONDS = 60
 _CONTACT_FAILURE_BACKOFF_SECONDS = 120
+_CONTACT_EXPORT_WAIT_TIMEOUT_SECONDS = 15.0
+_CONTACT_EXPORT_RETRY_AFTER_SECONDS = 5
 _CARDDAV_TIMEOUT = httpx.Timeout(5.0, connect=2.0)
+
+
+class _ContactsExportUnavailableError(RuntimeError):
+    """Raised when CardDAV contacts cannot be loaded freshly for an export."""
 
 # CardDAV can be unavailable for a while. Keep the UI responsive by serving
 # the last known result (or an empty list on first use) while a single worker
@@ -517,6 +523,81 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
     except Exception as e:
         logger.error(f"Failed to fetch contacts: {e}")
         return _mark_contact_fetch_failure(owner_key)
+    finally:
+        _contact_fetch_lock.release()
+
+
+def _fetch_contacts_for_export(owner: Optional[str] = None) -> List[Dict]:
+    """Load a complete, fresh contact list for export.
+
+    Local contacts and sft_* users read directly from local storage. When
+    CardDAV is configured, wait for any running load to finish, read CardDAV
+    settings after the wait, and load fresh contacts from CardDAV. Raises
+    _ContactsExportUnavailableError on wait timeout or CardDAV failure so
+    exports never return HTTP 200 with stale or missing contacts.
+    """
+    owner_key = str(owner or "").strip()
+    by_owner = _contact_cache.setdefault("by_owner", {})
+    if owner_key.startswith("sft_"):
+        contacts = _load_local_contacts(owner_key)
+        by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+        return contacts
+
+    if not _carddav_configured():
+        contacts = _load_local_contacts(owner_key or None)
+        if owner_key:
+            by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+        else:
+            _contact_cache["contacts"] = contacts
+            _contact_cache["fetched_at"] = datetime.utcnow()
+        return contacts
+
+    if not _contact_fetch_lock.acquire(timeout=_CONTACT_EXPORT_WAIT_TIMEOUT_SECONDS):
+        raise _ContactsExportUnavailableError("Contacts sync is busy; please retry.")
+
+    try:
+        cfg = _get_carddav_config()
+        if not _carddav_configured(cfg):
+            contacts = _load_local_contacts(owner_key or None)
+            if owner_key:
+                by_owner[owner_key] = {"contacts": contacts, "fetched_at": datetime.utcnow()}
+            else:
+                _contact_cache["contacts"] = contacts
+                _contact_cache["fetched_at"] = datetime.utcnow()
+            return contacts
+
+        cfg["url"] = _carddav_base_url(cfg)
+        auth = (cfg["username"], cfg["password"]) if cfg["username"] else None
+        contacts = _fetch_via_report(cfg, auth)
+        if contacts is None:
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "GET",
+                cfg["url"],
+                block_private=_carddav_block_private(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                auth=auth,
+                timeout=_CARDDAV_TIMEOUT,
+            )
+            if r.status_code != 200:
+                logger.warning(f"CardDAV export fetch returned {r.status_code}")
+                _mark_contact_fetch_failure(owner_key)
+                raise _ContactsExportUnavailableError("Contacts sync is unavailable; please retry.")
+            contacts = _parse_vcards(r.text)
+        fetched_at = datetime.utcnow()
+        _contact_cache["contacts"] = contacts
+        _contact_cache["fetched_at"] = fetched_at
+        _contact_cache["failed_at"] = None
+        if owner_key:
+            by_owner[owner_key] = {"contacts": contacts, "fetched_at": fetched_at}
+        return contacts
+    except _ContactsExportUnavailableError:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch contacts for export: {e}")
+        _mark_contact_fetch_failure(owner_key)
+        raise _ContactsExportUnavailableError("Contacts sync is unavailable; please retry.") from e
     finally:
         _contact_fetch_lock.release()
 
@@ -1033,6 +1114,19 @@ def setup_contacts_routes():
         result["success"] = result.get("imported", 0) > 0
         return result
 
+    async def _load_export_contacts(request: Request) -> List[Dict]:
+        try:
+            return await asyncio.to_thread(
+                _fetch_contacts_for_export,
+                owner=effective_user(request),
+            )
+        except _ContactsExportUnavailableError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Retry-After": str(_CONTACT_EXPORT_RETRY_AFTER_SECONDS)},
+            ) from exc
+
     @router.get("/export")
     async def export_contacts(
         request: Request,
@@ -1041,11 +1135,7 @@ def setup_contacts_routes():
         _admin: str = Depends(require_admin),
     ):
         """Export all contacts as vCard or CSV."""
-        contacts = await asyncio.to_thread(
-            _fetch_contacts,
-            force=True,
-            owner=effective_user(request),
-        )
+        contacts = await _load_export_contacts(request)
         stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
         if format == "csv":
             content = _contacts_to_csv(contacts)
@@ -1075,11 +1165,7 @@ def setup_contacts_routes():
     async def export_contacts_vcf(request: Request, _admin: str = Depends(require_admin)):
         """A real .vcf URL (not just a query parameter). iOS saves/imports
         this far more reliably than an API URL with no file extension."""
-        contacts = await asyncio.to_thread(
-            _fetch_contacts,
-            force=True,
-            owner=effective_user(request),
-        )
+        contacts = await _load_export_contacts(request)
         # Serve as a binary download, not text/vcard. Safari's text/vcard
         # handler opens Quick Look and only shows/imports the first card;
         # a downloaded .vcf opened from Files goes through Contacts' full

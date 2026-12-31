@@ -1,4 +1,9 @@
+import asyncio
 import json
+import threading
+import time
+from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -208,3 +213,229 @@ async def test_export_routes_require_admin_and_keep_owner_isolation(monkeypatch,
 def test_export_vcf_route_denied_for_api_tokens_by_default():
     assert not authorize_api_token_route("GET", "/api/contacts/export", ALL_API_TOKEN_SCOPES).allowed
     assert not authorize_api_token_route("GET", "/api/contacts/export.vcf", ALL_API_TOKEN_SCOPES).allowed
+
+
+class _FakeCardDavServer:
+    """Minimal in-memory CardDAV server for real HTTP export tests."""
+
+    def __init__(self, cards):
+        self.cards = dict(cards)
+        self.delay = 0.0
+        self.down = False
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, code, body=b""):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_REPORT(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                snap = dict(outer.cards)
+                if outer.delay:
+                    time.sleep(outer.delay)
+                if outer.down:
+                    return self._send(503)
+                rows = "".join(
+                    f"<D:response><D:href>/book/{u}.vcf</D:href><D:propstat><D:prop>"
+                    f"<C:address-data>{c}</C:address-data></D:prop></D:propstat></D:response>"
+                    for u, c in snap.items()
+                )
+                payload = (
+                    '<?xml version="1.0"?><D:multistatus xmlns:D="DAV:" '
+                    f'xmlns:C="urn:ietf:params:xml:ns:carddav">{rows}</D:multistatus>'
+                ).encode("utf-8")
+                self._send(207, payload)
+
+            def do_GET(self):
+                if outer.delay:
+                    time.sleep(outer.delay)
+                if outer.down:
+                    return self._send(503)
+                self._send(200, "\r\n".join(outer.cards.values()).encode("utf-8"))
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/book"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.thread.join(timeout=2.0)
+
+
+def _vcard(uid, name, tel="+1 100"):
+    return (
+        f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\n"
+        f"EMAIL:{uid}@example.com\r\nTEL:{tel}\r\nEND:VCARD\r\n"
+    )
+
+
+def _make_carddav_app(monkeypatch, tmp_path, *, dav_url="", local_contacts=()):
+    monkeypatch.setattr(contacts_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(contacts_mod, "LOCAL_CONTACTS_FILE", tmp_path / "contacts.json")
+    monkeypatch.setattr(contacts_mod, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(
+        contacts_mod,
+        "_contact_cache",
+        {"contacts": [], "by_owner": {}, "fetched_at": None, "failed_at": None},
+    )
+    (tmp_path / "contacts.json").write_text(json.dumps({"contacts": list(local_contacts)}), encoding="utf-8")
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"carddav_url": dav_url} if dav_url else {}),
+        encoding="utf-8",
+    )
+    app = FastAPI()
+    app.state.auth_manager = SimpleNamespace(is_configured=True, is_admin=lambda user: user != "guest")
+
+    @app.middleware("http")
+    async def inject_header_user(request, call_next):
+        request.state.current_user = request.headers.get("x-user", "admin")
+        return await call_next(request)
+
+    app.include_router(contacts_mod.setup_contacts_routes())
+    return app
+
+
+def _age_contact_cache(seconds: int):
+    delta = timedelta(seconds=seconds)
+    cache = contacts_mod._contact_cache
+    for key in ("fetched_at", "failed_at"):
+        if cache.get(key):
+            cache[key] -= delta
+    for entry in (cache.get("by_owner") or {}).values():
+        if entry.get("fetched_at"):
+            entry["fetched_at"] -= delta
+
+
+async def _wait_fetch_idle(timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while contacts_mod._contact_fetch_lock.locked():
+        if time.monotonic() > deadline:
+            raise TimeoutError("contact fetch lock did not release in time")
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_use", [False, True])
+@pytest.mark.parametrize(
+    "export_path",
+    ["/api/contacts/export?format=vcf", "/api/contacts/export?format=csv", "/api/contacts/export.vcf"],
+)
+async def test_carddav_export_waits_for_running_load_and_returns_complete_contacts(
+    monkeypatch, tmp_path, first_use, export_path
+):
+    dav = _FakeCardDavServer({"a": _vcard("a", "Alice")})
+    try:
+        app = _make_carddav_app(monkeypatch, tmp_path, dav_url=dav.url)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            if not first_use:
+                res_init = await client.get("/api/contacts/list")
+                assert [c["name"] for c in res_init.json()["contacts"]] == ["Alice"]
+                _age_contact_cache(90)
+
+            dav.cards["n"] = _vcard("n", "New Person")
+            dav.delay = 0.4
+
+            running_load = asyncio.create_task(client.get("/api/contacts/list"))
+            await asyncio.sleep(0.1)
+            export_res = await client.get(export_path)
+            await running_load
+
+            assert export_res.status_code == 200
+            body = export_res.content.decode("utf-8")
+            assert "Alice" in body
+            assert "New Person" in body
+            if "format=csv" not in export_path:
+                parsed = _parse_vcards(body)
+                assert sorted(c["name"] for c in parsed) == ["Alice", "New Person"]
+    finally:
+        await _wait_fetch_idle()
+        dav.close()
+
+
+@pytest.mark.asyncio
+async def test_carddav_export_reads_updated_settings_after_waiting(monkeypatch, tmp_path):
+    dav1 = _FakeCardDavServer({"a": _vcard("a", "Old Account")})
+    dav2 = _FakeCardDavServer({"z": _vcard("z", "New Account")})
+    try:
+        app = _make_carddav_app(monkeypatch, tmp_path, dav_url=dav1.url)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            dav1.delay = 0.5
+            running_load = asyncio.create_task(client.get("/api/contacts/list"))
+            await asyncio.sleep(0.1)
+            await client.put("/api/contacts/config", json={"carddav_url": dav2.url})
+
+            export_res = await client.get("/api/contacts/export.vcf")
+            await running_load
+
+            assert export_res.status_code == 200
+            parsed = _parse_vcards(export_res.content.decode("utf-8"))
+            assert [c["name"] for c in parsed] == ["New Account"]
+    finally:
+        await _wait_fetch_idle()
+        dav1.close()
+        dav2.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "export_path",
+    ["/api/contacts/export?format=vcf", "/api/contacts/export?format=csv", "/api/contacts/export.vcf"],
+)
+async def test_carddav_export_returns_503_with_retry_after_on_wait_timeout(monkeypatch, tmp_path, export_path):
+    dav = _FakeCardDavServer({"a": _vcard("a", "Alice")})
+    monkeypatch.setattr(contacts_mod, "_CONTACT_EXPORT_WAIT_TIMEOUT_SECONDS", 0.15)
+    try:
+        app = _make_carddav_app(monkeypatch, tmp_path, dav_url=dav.url)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            await client.get("/api/contacts/list")
+            _age_contact_cache(90)
+            dav.cards["n"] = _vcard("n", "New Person")
+            dav.delay = 0.6
+
+            running_load = asyncio.create_task(client.get("/api/contacts/list"))
+            await asyncio.sleep(0.05)
+            export_res = await client.get(export_path)
+            await running_load
+
+            assert export_res.status_code == 503
+            assert int(export_res.headers["retry-after"]) > 0
+            assert "content-disposition" not in export_res.headers
+            assert "BEGIN:VCARD" not in export_res.text
+            assert "Alice" not in export_res.text
+    finally:
+        await _wait_fetch_idle()
+        dav.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "export_path",
+    ["/api/contacts/export?format=vcf", "/api/contacts/export?format=csv", "/api/contacts/export.vcf"],
+)
+async def test_carddav_export_returns_503_with_retry_after_when_carddav_fails(monkeypatch, tmp_path, export_path):
+    dav = _FakeCardDavServer({"a": _vcard("a", "Alice")})
+    try:
+        app = _make_carddav_app(monkeypatch, tmp_path, dav_url=dav.url)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            await client.get("/api/contacts/list")
+            _age_contact_cache(90)
+            dav.cards["n"] = _vcard("n", "New Person")
+            dav.down = True
+
+            export_res = await client.get(export_path)
+            assert export_res.status_code == 503
+            assert int(export_res.headers["retry-after"]) > 0
+            assert "content-disposition" not in export_res.headers
+            assert "BEGIN:VCARD" not in export_res.text
+            assert "Alice" not in export_res.text
+    finally:
+        await _wait_fetch_idle()
+        dav.close()
