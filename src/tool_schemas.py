@@ -1101,7 +1101,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "weekdays": {"type": "array", "minItems": 1, "uniqueItems": True,
                                  "items": {"type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]},
                                  "description": "Days for one recurring task, with scheduled_time in UTC. Server builds the schedule; omit day_of_month, scheduled_date, cron_expression and scheduled_day."},
-                    "scheduled_time": {"type": "string", "description": "HH:MM in UTC (for schedule triggers). Convert the user's stated local time using the UTC offset given in the 'Current date and time' context."},
+                    "scheduled_time": {"type": "string", "description": "HH:MM in UTC (for schedule triggers). Convert the user's stated local time using the UTC offset given in the 'Current date and time' context. Only when editing a task that action=list shows 'in <zone> time': use that zone instead of UTC, also for weekdays and cron_expression."},
                     "scheduled_day": {"type": "integer", "description": "Day of week 0=Mon (weekly) or day of month (monthly)"},
                     "day_of_month": {"type": "integer", "minimum": 1, "maximum": 31,
                                      "description": "Day of month for a monthly task. For weekly tasks use weekdays instead."},

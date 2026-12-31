@@ -232,3 +232,49 @@ async def test_a_check_in_resumes_at_the_local_time_of_its_assistant(tasks, monk
     with tasks() as db:
         # 9:00 in Tokyo is midnight UTC, all year.
         assert db.get(ScheduledTask, "old").next_run.strftime("%H:%M") == "00:00"
+
+
+def _add_check_in(sessions, **fields):
+    with sessions() as db:
+        db.add(database.CrewMember(id="crew", owner="alice", name="Assistant", timezone="Asia/Tokyo"))
+        db.commit()
+    _add(sessions, crew_member_id="crew", **fields)
+
+
+@pytest.mark.parametrize("change, clock", [
+    ({"scheduled_time": "10:00"}, "01:00"),
+    ({"schedule": "cron", "cron_expression": "30 10 * * *"}, "01:30"),
+])
+async def test_an_edited_check_in_runs_at_the_local_time_of_its_assistant(tasks, change, clock):
+    _add_check_in(tasks)
+    edited = await _call("/api/tasks/{task_id}", _request(), "old", task_routes.TaskUpdate(**change), method="PUT")
+    # The form needs the zone to show and send the time as it is stored.
+    assert edited["timezone"] == "Asia/Tokyo"
+    assert edited["next_run"].endswith(f"T{clock}:00Z")
+
+
+async def test_the_agent_edits_a_check_in_in_the_time_zone_that_it_was_shown(tasks):
+    from src.tools import system
+
+    _add_check_in(tasks)
+    _add(tasks, "plain")
+    listed = (await system.do_manage_tasks('{"action": "list"}', owner="alice"))["response"]
+    assert listed.count("in Asia/Tokyo time") == 1
+
+    answer = await system.do_manage_tasks(
+        '{"action": "edit", "task_id": "old", "scheduled_time": "10:00"}', owner="alice")
+    assert "in Asia/Tokyo time, not UTC" in answer["response"] and "T01:00:00Z" in answer["response"]
+    with tasks() as db:
+        assert db.get(ScheduledTask, "old").next_run.strftime("%H:%M") == "01:00"
+
+
+async def test_a_task_without_an_assistant_stays_in_utc(tasks):
+    from src.tools import system
+
+    _add(tasks)
+    edited = await _call("/api/tasks/{task_id}", _request(), "old",
+                         task_routes.TaskUpdate(scheduled_time="10:00"), method="PUT")
+    assert edited["timezone"] is None and edited["next_run"].endswith("T10:00:00Z")
+    answer = await system.do_manage_tasks(
+        '{"action": "edit", "task_id": "old", "scheduled_time": "11:00"}', owner="alice")
+    assert answer["response"] == "Updated task 'old': scheduled_time"

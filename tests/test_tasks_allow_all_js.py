@@ -67,3 +67,12 @@ def test_the_buttons_stay_on_the_screen_with_many_tasks():
     rule = re.search(r"\.styled-confirm-box \.modal-body \{([^}]*)\}", app_css()).group(1)
     assert "max-height:60vh" in rule.replace(" ", "")
     assert re.search(r"\.modal-body \{[^}]*overflow-y:\s*auto", app_css())
+
+
+@pytest.mark.parametrize("fields, shown", [
+    ({"timezone": "Asia/Tokyo"}, "daily 09:00 Asia/Tokyo"),
+    ({"timezone": None}, "daily 09:00 UTC"),
+])
+def test_the_time_is_shown_with_its_zone(fields, shown):
+    result = _click([_task(1, schedule="daily", scheduled_time="09:00", **fields)], False)
+    assert f"Trigger: {shown}" in result["asked"][0][0]
