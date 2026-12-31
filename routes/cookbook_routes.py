@@ -2258,6 +2258,8 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('  echo "[odysseus] Patched vLLM internal swap_space default to 0 for this runtime."')
                 runner_lines.append('fi')
             elif "sglang.launch_server" in req.cmd:
+                # A taken port ends the launch here, before anything is installed.
+                _append_serve_preflight_exit_lines(runner_lines, keep_shell_open=not local_windows)
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
                 _append_engine_setup_lines(runner_lines, label="SGLang", folder="sglang", module="sglang", spec="sglang[all]", nvidia=True, configured_env=bool(req.env_prefix))
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
@@ -2283,6 +2285,8 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('  ODYSSEUS_PREFLIGHT_EXIT=127')
                 runner_lines.append('fi')
             elif "mlx_lm.server" in req.cmd:
+                # A taken port ends the launch here, before anything is installed.
+                _append_serve_preflight_exit_lines(runner_lines, keep_shell_open=not local_windows)
                 runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
                 _append_engine_setup_lines(runner_lines, label="MLX", folder="mlx_lm.server", module="mlx_lm", spec="mlx-lm", nvidia=False, configured_env=bool(req.env_prefix))
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
