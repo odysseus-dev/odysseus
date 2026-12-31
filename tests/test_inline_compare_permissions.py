@@ -138,6 +138,7 @@ def test_inline_compare_enforces_model_and_endpoint_permissions(tmp_path):
     env = {
         **os.environ,
         "ODYSSEUS_DATA_DIR": str(tmp_path),
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'app.db'}",
         "ODYSSEUS_SECRET_KEY": "test-inline-compare-secret-key",
         "PYTHONPATH": str(REPO),
     }
