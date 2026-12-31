@@ -40,6 +40,7 @@ from src.email_mime import decode_text_part as _decode_text_part
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.secret_storage import decrypt as _decrypt
+from src.tls_overrides import system_ssl_context
 from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
 
 logger = logging.getLogger(__name__)
@@ -195,7 +196,7 @@ def _mail_socket_timeout(timeout):
 
 def _default_mail_ssl_context() -> ssl.SSLContext:
     """Return a verifying TLS context (CA chain and hostname checks enabled)."""
-    return ssl.create_default_context()
+    return system_ssl_context()
 
 
 class _PolicyIMAP4(imaplib.IMAP4):

@@ -965,11 +965,11 @@ function _cachedAdapterSelectHtml(kind, currentRepo = '') {
 }
 
 /** Set Ajax's MTP to what the installed vLLM handles, unless the user picked a value. */
-function _followVllmVersion(panel, version) {
+function _followVllmVersion(panel, version, installsNewest) {
   const select = panel.querySelector('select[data-field="spec_tokens"]');
   const picked = panel.querySelector('[data-field="spec_tokens_picked"]');
   if (!select || !picked) return;
-  const best = ajaxVllmMtp(version);
+  const best = ajaxVllmMtp(version, installsNewest);
   for (const option of select.options) if (option.value !== '0') option.textContent = option.value === best ? `${option.value} (best)` : option.value;
   if (picked.value || select.value === best) return;
   select.value = best;
@@ -2631,7 +2631,7 @@ function _rerenderCachedModels() {
           const { pkg, target } = await _fetchServeRuntimePackage(panel, backend);
           if (panel._runtimeReadinessSeq !== seq) return;
           _writeNote(_runtimeNoteText(backend, pkg, target));
-          if (_isAjax && backend === 'vllm') _followVllmVersion(panel, pkg?.installed_version);
+          if (_isAjax && backend === 'vllm') _followVllmVersion(panel, pkg?.installed_version, pkg?.installed === false && _launchInstalls(backend, target));
           if (pkg?.installed === null || pkg?.probe_error) {
             note.style.color = 'var(--fg-muted)';
             note.style.borderColor = 'color-mix(in srgb, var(--fg) 16%, transparent)';

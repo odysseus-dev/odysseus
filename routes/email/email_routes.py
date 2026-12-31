@@ -21,7 +21,6 @@ import email as email_mod
 import email.header
 import email.utils
 import smtplib
-import ssl
 import json
 import re
 import html
@@ -54,6 +53,7 @@ from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_mess
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 from .email_helpers import (
+    _default_mail_ssl_context,
     _strip_think, _extract_reply, _apply_email_style_mechanics, require_owner, require_user,
     require_email_browser_session, require_email_browser_session_owner,
     require_email_read, require_email_draft, require_email_send,
@@ -8866,7 +8866,7 @@ def setup_email_routes():
 
         google_token = None
         google_token_loaded = False
-        tls_ssl_context = ssl.create_default_context()
+        tls_ssl_context = _default_mail_ssl_context()
 
         def _google_token():
             nonlocal google_token, google_token_loaded

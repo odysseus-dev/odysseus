@@ -7,7 +7,6 @@ import ipaddress
 import json
 import logging
 import re
-import ssl
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlparse
@@ -16,6 +15,7 @@ import httpcore
 import httpx
 
 from src.database import SessionLocal, Webhook
+from src.tls_overrides import system_ssl_context
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +215,7 @@ class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
 
     def __init__(self, ip: ipaddress._BaseAddress):
         self._pool = httpcore.AsyncConnectionPool(
-            ssl_context=ssl.create_default_context(),
+            ssl_context=system_ssl_context(),
             http1=True,
             http2=False,
             network_backend=_PinnedAsyncBackend(ip),

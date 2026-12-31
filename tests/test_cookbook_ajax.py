@@ -981,3 +981,13 @@ def test_launch_checks_the_hardware_again_instead_of_trusting_an_old_scan():
     unpicked, picked = json.loads(proc.stdout)
     assert " -ngl 99 " in unpicked, unpicked
     assert " -ngl 0 " in picked, picked
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_a_launch_that_installs_vllm_uses_the_newest_versions_mtp():
+    source = (ROOT / "static/js/cookbookAjax.js").read_text(encoding="utf-8")
+    start = source.index("export function ajaxVllmMtp")
+    function = source[start:source.index("\n}\n", start) + 3].replace("export ", "")
+    script = function + "console.log(ajaxVllmMtp('', true), ajaxVllmMtp(''), ajaxVllmMtp('0.35.1', false), ajaxVllmMtp('0.36.0'))"
+    result = subprocess.run(["node", "--eval", script], capture_output=True, text=True, timeout=40)
+    assert result.stdout.split() == ["2", "0", "0", "2"], result.stderr

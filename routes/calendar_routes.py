@@ -19,6 +19,7 @@ from core.notes_markdown import items_to_markdown
 from core.notes_sharing import delete_note_shares
 from core.note_versions import delete_note_versions
 from src.auth_helpers import effective_user, require_user
+from src.tls_overrides import system_ssl_context
 from src.upload_limits import read_upload_limited, ICS_MAX_BYTES
 from src.upload_handler import reserve_upload_references
 
@@ -1288,7 +1289,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             # trust_env=False is kept to block proxy/auth env leakage; the CA
             # bundle is loaded explicitly instead.
             import ssl as _ssl
-            _ssl_ctx = _ssl.create_default_context()
+            _ssl_ctx = system_ssl_context()
             # Disable VERIFY_X509_STRICT so certs without a keyUsage extension
             # (common in self-signed setups) are accepted, matching the
             # requests/urllib3 behavior used by the CalDAV sync path.

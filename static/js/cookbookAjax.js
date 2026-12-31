@@ -73,8 +73,9 @@ export function ajaxLoraModules(model) {
   return path ? `Ajax=${path}` : '';
 }
 
-/** MTP tokens for an installed vLLM. Older versions lose the prompt when MTP meets a cached prompt, and an agent needs the cache. */
-export function ajaxVllmMtp(version) {
+/** MTP tokens for an installed vLLM. Older versions lose the prompt when MTP meets a cached prompt, and an agent needs the cache. A launch that installs vLLM first gets the newest one. */
+export function ajaxVllmMtp(version, installsNewest = false) {
+  if (!version && installsNewest) return '2';
   const [major, minor] = String(version || '').split('.').map(Number);
   return major > 0 || minor >= 36 ? '2' : '0';
 }
