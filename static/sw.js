@@ -91,7 +91,7 @@ const PRECACHE = [
   '/static/js/search.js',
   '/static/js/spinner.js',
   '/static/js/tts-ai.js?v=20261231release104',
-  '/static/js/research-tts.js?v=20261105researchtts1',
+  '/static/js/research-tts.js?v=20261231release104',
   '/static/js/document.js?v=20261231release104',
   '/static/js/document/application/documentCommands.js',
   '/static/js/document/application/documentState.js',

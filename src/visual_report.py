@@ -3984,7 +3984,7 @@ def generate_visual_report(
         '<button id="story-listen" type="button" title="Listen to this slide">Listen</button>'
     ) if tts_enabled else ""
     research_tts_script_html = (
-        '<script type="module" src="/static/js/research-tts.js?v=20261105researchtts1"></script>'
+        '<script type="module" src="/static/js/research-tts.js?v=20261231release104"></script>'
     ) if tts_enabled else ""
 
     return _TEMPLATE.format(

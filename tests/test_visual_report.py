@@ -368,7 +368,7 @@ def test_visual_report_offers_tts_readalong(monkeypatch):
 
     assert 'id="btn-listen"' in html
     assert 'id="story-listen"' in html
-    assert "research-tts.js?v=20261105researchtts1" in html
+    assert "research-tts.js?v=20261231release104" in html
     assert "odysseus-story-slide" in html
     assert "odysseus-story-open" in html
     assert "odysseus-story-close" in html
