@@ -244,7 +244,7 @@ const PRECACHE = [
   '/static/js/foregroundFallbackSettings.js',
   '/static/js/admin.js?v=20261028notesfixes',
   '/static/js/chatgptSubscriptionUsage.js',
-  '/static/js/init.js?v=20260829chatstyle12',
+  '/static/js/init.js?v=20261221splashheight1',
   '/static/js/slashCommands.js?v=20260921chatgptusage1',
   '/static/js/tours/domain/tourDefinitions.js',
   '/static/js/tours/ui/tourOverlay.js',
