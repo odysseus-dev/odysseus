@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_app_version_is_valid_semver_prerelease_and_harness_version_intact():
     from core.constants import APP_BUILD_VERSION, APP_VERSION
 
-    assert APP_VERSION == "1.0.4-dev.s1"
+    assert APP_VERSION == "1.0.4-dev.s2"
     assert re.fullmatch(r"\d+\.\d+\.\d+-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*", APP_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", APP_BUILD_VERSION)
 
@@ -43,7 +43,7 @@ def test_docker_publish_workflow_prerelease_pin_and_main_isolation():
 
     # Execute the exact shell tag-derivation rule for both prerelease and release APP_VERSION values.
     script = """
-    for v in "1.0.4-dev.s1" "1.0.3"; do
+    for v in "1.0.4-dev.s2" "1.0.3"; do
       short="abcdef1"
       if [[ "$v" == *-* ]]; then
         dev_pin="${v}.${short}"
@@ -55,7 +55,7 @@ def test_docker_publish_workflow_prerelease_pin_and_main_isolation():
     """
     out = subprocess.check_output(["bash", "-c", script], text=True).strip().splitlines()
     assert out == [
-        "1.0.4-dev.s1 => 1.0.4-dev.s1.abcdef1",
+        "1.0.4-dev.s2 => 1.0.4-dev.s2.abcdef1",
         "1.0.3 => 1.0.3-dev.abcdef1",
     ]
 
