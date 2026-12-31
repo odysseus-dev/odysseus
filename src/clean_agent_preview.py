@@ -1785,7 +1785,8 @@ async def spec_router_narrow_round(
     """
     try:
         from src.ajax_model import round_granularity
-        if not round_offered or not round_granularity(model):
+        # The router sends the full menu when it is unsure, so that slowest start is the one to prepare.
+        if not round_offered or warming_up.get() or not round_granularity(model):
             return round_offered
         from src import spec_router
         from src.agent_loop import _COMPACT_AGENT_CORE_TOOLS, _configured_model_tool_surface_raw

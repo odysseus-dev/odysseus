@@ -207,3 +207,13 @@ def test_an_open_document_is_not_read_as_the_users_request():
     assert preview.requests_mutation(document["content"])
     assert preview.latest_user_request([{"role": "user", "content": "List my documents"}, document]) == "List my documents"
     assert preview.latest_user_request([document]) == ""
+
+
+def test_a_warm_up_reads_the_full_menu(monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_SPEC_GRANULARITY", "round")
+    token = preview.warming_up.set(True)
+    try:
+        names, seen = _run(monkeypatch)
+    finally:
+        preview.warming_up.reset(token)
+    assert len(names) == len(MENU) and not seen
