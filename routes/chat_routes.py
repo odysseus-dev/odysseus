@@ -5888,7 +5888,12 @@ def setup_chat_routes(
                         elif chunk == "data: [DONE]\n\n":
                             _metrics_to_save = _render_state.metadata(last_metrics)
                             _response_to_save = _answer_to_save(_metrics_to_save, full_response)
-                            _empty_answer = not bool(_response_to_save)
+                            _completion_decision = _metrics_to_save.get("completion_decision") or {}
+                            _empty_answer = (
+                                not bool(_response_to_save)
+                                or _response_to_save.strip() == "The model ended without a visible answer."
+                                or _completion_decision.get("reason") == "The model ended without a visible answer"
+                            )
                             if not _terminal_saved and (
                                     full_response or _response_to_save or _metrics_to_save.get("tool_events")):
                                 if not _response_to_save:

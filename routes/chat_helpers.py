@@ -1945,7 +1945,7 @@ async def generate_answer_followups(sess, user_message: str, answer_text: str, *
         return []
     text = str(user_message or "").strip()
     answer = str(answer_text or "").strip()
-    if not text or len(answer) < 40:
+    if not text or len(answer) < 40 or answer == "The model ended without a visible answer.":
         return []
     system_prompt = (
         f"Return ONLY {limit} short follow-up questions the user might ask next, based on "
