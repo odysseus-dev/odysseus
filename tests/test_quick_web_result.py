@@ -261,7 +261,7 @@ def test_quick_lookup_wiring_is_present():
 
     assert "/api/search/top" in slash
     assert "async function _cmdGo(" in slash
-    assert "const data = await _fetchSearchPayload(query, 10, 8000);" in slash
+    assert "const data = await _fetchSearchPayload(query, 10, 8000, { noSave: !shouldPersist });" in slash
     assert "go: {" in slash
     assert "const persistMeta = { source: 'slash' };" in slash
     assert "_persistMsg('assistant', finalText, persistMeta, originSessionId)" in slash

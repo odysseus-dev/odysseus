@@ -51,7 +51,8 @@ async def test_comment_failure_distinguishes_retrieval_from_invalid_target(monke
     ("latest_channel_video", "channel_url"), ("latest_channel_video", "url"), ("latest_channel_video", "handle"),
     ("metadata", "channel_url"), ("metadata", "handle")])
 @pytest.mark.parametrize("address", [
-    "https://example.com/feed", "http://127.0.0.1:8000/", "http://[::1]/", "https://notyoutube.com/@creator",
+    "https://example.com/feed", "http://127.0.0.1:8000/", "HTTP://127.0.0.1/",
+    "http://[::1]/", "https://notyoutube.com/@creator",
     "https://youtube.com.example.com/@creator", "https://www.youtube.com@example.com/@creator",
     "https://example.com/?x=https://www.youtube.com/@creator/videos"])
 async def test_a_channel_on_another_host_is_refused_before_any_request(monkeypatch, action, field, address):
@@ -67,10 +68,8 @@ async def test_a_channel_on_another_host_is_refused_before_any_request(monkeypat
 @pytest.mark.parametrize("channel, opened", [
     ("@creator", "https://www.youtube.com/@creator/videos"),
     ("c/creator", "https://www.youtube.com/c/creator/videos"),
-    ("example.com/feed", "https://www.youtube.com/example.com/feed/videos"),
-    ("HTTP://127.0.0.1/", "https://www.youtube.com/HTTP://127.0.0.1/videos"),
     ("https://youtube.com/@creator", "https://youtube.com/@creator/videos"),
-    ("https://M.YouTube.com/@creator/videos", "https://M.YouTube.com/@creator/videos"),
+    ("https://M.YouTube.com/@creator/videos", "https://m.youtube.com/@creator/videos"),
     ("https://music.youtube.com/channel/abc/", "https://music.youtube.com/channel/abc/videos")])
 async def test_a_channel_on_youtube_is_opened(monkeypatch, channel, opened):
     seen = []
@@ -83,3 +82,19 @@ async def test_a_channel_on_youtube_is_opened(monkeypatch, channel, opened):
     result = await YouTubeTool().execute(json.dumps({"action": "latest_channel_video", "channel_url": channel}), {})
     assert result["exit_code"] == 0
     assert seen == [opened]
+
+
+async def test_non_handle_bare_text_does_not_open_arbitrary_youtube_path_directly(monkeypatch):
+    seen = []
+
+    async def entries(_self, url, **_kwargs):
+        seen.append(url)
+        return {"success": True, "data": {"entries": [{"id": "abcdefghijk", "title": "Fixture"}]}}
+
+    monkeypatch.setattr(YouTubeTool, "_ytdlp_json", entries)
+    result = await YouTubeTool().execute(
+        json.dumps({"action": "latest_channel_video", "channel_url": "example.com/feed"}),
+        {},
+    )
+    assert result["exit_code"] == 1
+    assert seen == ["ytsearch10:example.com/feed official YouTube channel"]

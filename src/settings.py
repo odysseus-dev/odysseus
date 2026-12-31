@@ -277,6 +277,10 @@ def load_settings() -> dict:
 
     saved = read_optional_json(SETTINGS_FILE, store="settings")
     merged = {**DEFAULT_SETTINGS, **saved}
+    # Missing switches use the product defaults. Malformed saved values must
+    # never opt a user into broader authority or disable approval.
+    merged["preview_full_access"] = merged["preview_full_access"] is True
+    merged["external_untrusted_context_gate"] = merged["external_untrusted_context_gate"] is not False
     _settings_cache = (now, merged)
     return merged
 

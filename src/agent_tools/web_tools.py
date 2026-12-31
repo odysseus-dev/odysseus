@@ -2351,7 +2351,7 @@ class YouTubeTool:
         channel = str(channel or "").strip()
         original_channel = channel
         invalid_error = {
-            "error": "youtube_tool latest_channel_video: channel URL must be a valid https://youtube.com channel URL",
+            "error": "youtube_tool latest_channel_video: channel_url has to be on youtube.com",
             "exit_code": 1,
             "failure_kind": "invalid_target",
         }

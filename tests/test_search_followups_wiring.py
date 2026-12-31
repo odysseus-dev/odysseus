@@ -50,8 +50,8 @@ def test_followup_setting_is_wired_through_agent_tools():
 
     agent = (ROOT / "static" / "js" / "settings" / "agent.js").read_text()
     assert "settings.followup_suggestions !== false" in agent
-    assert "payload.followup_suggestions = !!followupInput.checked" in agent
-    assert "followupInput.addEventListener('change', save)" in agent
+    assert "saveField({ followup_suggestions: !!followupInput.checked });" in agent
+    assert "followupInput.addEventListener('change', function () {" in agent
 
     defaults = (ROOT / "src" / "settings.py").read_text()
     assert '"followup_suggestions": True' in defaults
