@@ -468,6 +468,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     bits.append(t.cron_expression)
                 if t.scheduled_time:
                     bits.append(str(t.scheduled_time))
+                if t.schedule != "once" and (zone := _resolve_task_timezone(db, t)):
+                    bits.append(f"in {zone} time")
                 if t.next_run:
                     bits.append(f"next {t.next_run.isoformat()}Z")
                 detail = ", ".join(bits)
@@ -613,6 +615,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 changed.append("trigger_count")
 
             schedule_changed = False
+            zone = None
             for field in ("schedule", "scheduled_time", "scheduled_day", "cron_expression"):
                 if args.get(field) is not None:
                     setattr(task, field, args[field])
@@ -628,10 +631,12 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if schedule_changed and (task.trigger_type or "schedule") == "schedule":
                 if task.schedule == "once" and task.scheduled_date is None:
                     raise ValueError("scheduled_date is required for a one-off task")
+                zone = _resolve_task_timezone(db, task)
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time, task.scheduled_day,
                     task.scheduled_date,
                     cron_expression=task.cron_expression,
+                    tz_name=zone,
                 )
                 if task.schedule == "once" and task.next_run is None:
                     raise ValueError("scheduled_date must be in the future")
@@ -639,7 +644,11 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     raise ValueError("A valid cron_expression is required for schedule=cron")
 
             db.commit()
-            return {"response": f"Updated task '{task.name}': {', '.join(changed)}", "exit_code": 0}
+            answer = f"Updated task '{task.name}': {', '.join(changed)}"
+            if zone and task.schedule != "once" and task.next_run:
+                # The model may have converted to UTC, as it does for other tasks.
+                answer += f". Its schedule is in {zone} time, not UTC. Next run: {task.next_run.isoformat()}Z"
+            return {"response": answer, "exit_code": 0}
 
         elif action == "delete":
             task, error = _task_by_id_or_exact_name("delete")

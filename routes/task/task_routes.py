@@ -10,6 +10,7 @@ from typing import Optional, Dict, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy.orm import object_session
 
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
 from core.constants import internal_api_base
@@ -227,6 +228,8 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
         "action": t.action,
         "schedule": t.schedule,
         "scheduled_time": t.scheduled_time,
+        # The zone of scheduled_time, scheduled_day and cron_expression. None means UTC.
+        "timezone": _resolve_task_timezone(object_session(t), t) if getattr(t, "crew_member_id", None) else None,
         "scheduled_day": t.scheduled_day,
         "scheduled_date": t.scheduled_date.isoformat() + "Z" if t.scheduled_date else None,
         "cron_expression": t.cron_expression,
@@ -891,6 +894,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     task.schedule, task.scheduled_time,
                     task.scheduled_day, task.scheduled_date,
                     cron_expression=task.cron_expression,
+                    tz_name=_resolve_task_timezone(db, task),
                 )
 
             db.commit()
