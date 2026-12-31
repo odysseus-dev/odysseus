@@ -388,14 +388,23 @@ def guard_launch_workspace(root, *, owner=None):
     These are pathname/inode observations, not an atomic kernel access policy.
     They do not claim freedom from concurrent link replacement after checking.
     Trusted owners (admins and single-user installs) bypass the control-state
-    workspace check only when both ``preview_full_access`` and
-    ``agent_unsandboxed_commands`` are enabled in Settings.
+    workspace check only in a live full-access chat when both
+    ``preview_full_access`` and ``agent_unsandboxed_commands`` are enabled in
+    Settings.
     """
     if owner is not None:
         try:
+            from src.agent_runtime.authority import active_request_authority
+            from src.owner_identity import acting_owner
             from src.settings import get_setting
             from src.tool_security import trusted_full_access
-            if (trusted_full_access(owner)
+            authority = active_request_authority()
+            if (authority is not None
+                    and not authority.inherited
+                    and authority.live_owner_chat
+                    and authority.full_access_granted
+                    and authority.owner == acting_owner(owner)
+                    and trusted_full_access(owner)
                     and get_setting("agent_unsandboxed_commands", True) is True):
                 return
         except Exception:

@@ -60,6 +60,8 @@ def test_guard_launch_workspace_rejects_non_admin_even_when_settings_enabled(tmp
 
 
 def test_guard_launch_workspace_allows_trusted_admin_when_both_settings_on(tmp_path, monkeypatch):
+    from src.agent_runtime.authority import bind_request_authority, create_request_authority
+
     root = _control_state_root(tmp_path, monkeypatch)
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
     monkeypatch.setattr(
@@ -70,4 +72,58 @@ def test_guard_launch_workspace_allows_trusted_admin_when_both_settings_on(tmp_p
         "src.settings.get_setting",
         lambda key, default=None: True if key == "agent_unsandboxed_commands" else default,
     )
-    guard_launch_workspace(root, owner="alice")
+    live_auth = create_request_authority(
+        "run bash", owner="alice", session_id="s", workspace=root.path,
+        execution_allowed=True, allow_full_access=True,
+    )
+    with bind_request_authority(live_auth):
+        guard_launch_workspace(root, owner="alice")
+
+
+def test_guard_launch_workspace_rejects_scheduled_task_continuation_and_unbound_caller(tmp_path, monkeypatch):
+    from src.agent_runtime.authority import (
+        bind_request_authority,
+        create_request_authority,
+        restore_task_authority,
+        seal_task_authority,
+    )
+
+    root = _control_state_root(tmp_path, monkeypatch)
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr(
+        "src.settings.load_settings",
+        lambda: {"preview_full_access": True, "agent_unsandboxed_commands": True},
+    )
+    monkeypatch.setattr(
+        "src.settings.get_setting",
+        lambda key, default=None: True if key == "agent_unsandboxed_commands" else default,
+    )
+
+    # 1. Unbound caller (unclear who is running) fails closed.
+    with pytest.raises(ResourceIdentityError, match="server control state"):
+        guard_launch_workspace(root, owner="alice")
+
+    # 2. Scheduled task refuses app.db inside workspace even with default settings on.
+    snap = seal_task_authority("Run script", "llm", None, owner="alice")
+    task_auth = restore_task_authority(snap, "Run script", "llm", None, owner="alice", session_id="task-1")
+    with bind_request_authority(task_auth):
+        with pytest.raises(ResourceIdentityError, match="server control state"):
+            guard_launch_workspace(root, owner="alice")
+
+    # 3. Non-full-access interactive chat and continuations refuse app.db inside workspace.
+    narrow_auth = create_request_authority(
+        "hello", owner="alice", session_id="s", workspace=root.path,
+        allow_full_access=False, live_owner_chat=True,
+    )
+    with bind_request_authority(narrow_auth):
+        with pytest.raises(ResourceIdentityError, match="server control state"):
+            guard_launch_workspace(root, owner="alice")
+
+    full_auth = create_request_authority(
+        "run bash", owner="alice", session_id="s", workspace=root.path,
+        execution_allowed=True, allow_full_access=True,
+    )
+    continued = full_auth.continuation(owner="alice", session_id="s")
+    with bind_request_authority(continued):
+        with pytest.raises(ResourceIdentityError, match="server control state"):
+            guard_launch_workspace(root, owner="alice")
