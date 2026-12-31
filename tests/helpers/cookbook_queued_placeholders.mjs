@@ -64,6 +64,8 @@ await module.link(async specifier => {
           ? { computeProgressSignal: () => '', barPercent: () => null }
           : specifier.includes('Ports')
             ? { portOf: () => null, nextFreePort: () => 8000 }
+            : specifier.includes('firstPromptWarmUp')
+              ? { warmFirstPrompt() {} }
             : specifier.includes('cookbookAjax')
               ? { isAjaxModel: () => false, isAjaxRouterTask: () => false }
               : specifier.includes('cookbookFound')
