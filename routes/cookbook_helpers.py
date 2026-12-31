@@ -1890,6 +1890,7 @@ def _append_llama_server_shim_definition_lines(runner_lines: list[str]) -> None:
     runner_lines.append('    --n-cpu-moe) ARGS+=(--n_cpu_moe "$2"); shift 2 ;;')
     runner_lines.append('    --mmproj) ARGS+=(--clip_model_path "$2"); shift 2 ;;')
     runner_lines.append('    --image-max-tokens) shift 2 ;;  # native-only')
+    runner_lines.append('    --alias) ARGS+=(--model_alias "$2"); shift 2 ;;')
     runner_lines.append('    --no-mmap) ARGS+=(--no_mmap true); shift ;;')
     runner_lines.append('    --no-warmup) shift ;;  # native-only')
     runner_lines.append('    --chat-template) ARGS+=(--chat_format "$2"); shift 2 ;;')

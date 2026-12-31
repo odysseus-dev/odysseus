@@ -886,6 +886,8 @@ export function _buildServeCmd(f, modelName, backend) {
     if (f.vision && f._mmproj_path) {
       _lcExtra += ` --mmproj "${f._mmproj_path}" --image-max-tokens 1024`;
     }
+    // llama-server names a model after its file, which for Ajax is the base weights.
+    if (isAjaxModel(modelName)) _lcExtra += ' --alias Ajax';
     const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} -ngl ${f.ngl || '99'} -c ${f.ctx || '8192'}${_lcExtra}`;
     cmd += _lcServer;
     if (needsGgufPrelude) {

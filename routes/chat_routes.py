@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from core.models import ChatMessage
+from src.first_prompt_warm_up import warming_up
 from src.request_models import ChatRequest
 from src.llm_core import (
     _normalize_http_status,
@@ -142,7 +143,7 @@ def _private_browser_service_available() -> bool:
         "0", "false", "no", "off",
     }:
         return False
-    return bool(shutil.which("agent-browser") or shutil.which("npx"))
+    return bool(os.getenv("AGENT_BROWSER_BIN") or shutil.which("agent-browser") or shutil.which("npx"))
 
 
 def _clean_v3_route_for_model(
@@ -2705,6 +2706,9 @@ def setup_chat_routes(
         use_rag = form_data.get("use_rag")
         search_context = form_data.get("search_context")  # pre-fetched web search results (compare mode)
         compare_mode = str(form_data.get("compare_mode", "")).lower() == "true"
+        # Cookbook, after a launch: load what every chat starts with and answer nothing.
+        warm_up = str(form_data.get("warm_up", "")).lower() == "true"
+        warming_up.set(warm_up)
         thinking_mode = str(form_data.get("thinking_mode") or "").strip().lower()
         thinking_mode = thinking_mode if thinking_mode in {"on", "off"} else None
         raw_effort = str(form_data.get("reasoning_effort") or (body or {}).get("reasoning_effort") or "").strip().lower()
@@ -5054,7 +5058,7 @@ def setup_chat_routes(
                                     character_name=ctx.preset.character_name,
                                     owner=_user,
                                     allow_background_extraction=_post_response_extraction_allowed(
-                                        tools_blocked=tool_policy.block_all_tool_calls,
+                                        tools_blocked=tool_policy.block_all_tool_calls or warm_up,
                                         tool_approval_continuation=tool_approval_continuation,
                                         client_runtime_context=client_runtime_context,
                                     ),
@@ -5457,7 +5461,7 @@ def setup_chat_routes(
                                                 and not tool_approval_continuation
                                             ),
                                             allow_background_extraction=_post_response_extraction_allowed(
-                                                tools_blocked=tool_policy.block_all_tool_calls,
+                                                tools_blocked=tool_policy.block_all_tool_calls or warm_up,
                                                 tool_approval_continuation=tool_approval_continuation,
                                                 client_runtime_context=client_runtime_context,
                                             ),
@@ -5566,7 +5570,7 @@ def setup_chat_routes(
                                         and not tool_approval_continuation
                                     ),
                                     allow_background_extraction=_post_response_extraction_allowed(
-                                        tools_blocked=tool_policy.block_all_tool_calls,
+                                        tools_blocked=tool_policy.block_all_tool_calls or warm_up,
                                         tool_approval_continuation=tool_approval_continuation,
                                         client_runtime_context=client_runtime_context,
                                     ),
@@ -5692,7 +5696,7 @@ def setup_chat_routes(
         # below: they survive the client closing the tab or navigating away.
         # The SSE response only subscribes; reconnect via /api/chat/resume.
         if not _should_detach_chat_stream(
-            compare_mode=compare_mode,
+            compare_mode=compare_mode or warm_up,
             client_runtime_context=client_runtime_context,
         ):
             return StreamingResponse(_safe_stream(), media_type="text/event-stream", headers={

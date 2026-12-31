@@ -29,6 +29,7 @@ from src.context_compactor import (
 )
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
+from src.first_prompt_warm_up import wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
 from src.agent_evidence import command_has_mutation_effect, workspace_artifact_is_usable
 from src.tool_capabilities import ToolEffect, ToolRunSecurityContext, capabilities_for_action
@@ -7559,6 +7560,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 round_reasoning_seen = False
                 think_answer_streamed = False
                 round_last_delta = None
+                if warming_up.get():
+                    async with warm_up_running(endpoint_url, model, request):
+                        async with preview_model_response(
+                            client, endpoint_url, headers, warm_up_request(request), context_recovery,
+                        ) as response:
+                            await response.aread()
+                    yield 'data: [DONE]\n\n'
+                    return
+                await wait_for_warm_up(endpoint_url, model, request)
                 opens_panel = panel_args and any(schema is panel_tool for schema in round_offered)
                 async with (_ReadyToolCall('ui_control', panel_args) if opens_panel else preview_model_response(
                     client, endpoint_url, headers, request, context_recovery,

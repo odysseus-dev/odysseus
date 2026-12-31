@@ -163,6 +163,7 @@ def test_panel_builds_the_ajax_command(tmp_path):
     assert " -ngl 99 " in cmd
     assert " -c 65536" in cmd and ajax["context"] == "65536"
     assert "--spec-type draft-mtp" in cmd and "--spec-draft-n-max 3" in cmd
+    assert "--alias Ajax" in cmd
     assert _validate_serve_cmd(cmd)
     assert "--lora" not in ajax["without"]
     # Another model keeps its previous behaviour: the adapter is offered, never forced.

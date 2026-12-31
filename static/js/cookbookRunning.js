@@ -9,7 +9,8 @@ import { _diagnose, _showDiagnosis, _clearDiagnosis } from './cookbook-diagnosis
 import { registerMenuDismiss } from './escMenuStack.js';
 import { barPercent, computeProgressSignal } from './cookbookProgressSignal.js';
 import { portOf, nextFreePort } from './cookbookPorts.js';
-import { isAjaxRouterTask } from './cookbookAjax.js';
+import { isAjaxModel, isAjaxRouterTask } from './cookbookAjax.js';
+import { warmFirstPrompt } from './firstPromptWarmUp.js';
 import { foundServers, renderFoundModels, scanRunningModels, wireFoundModels } from './cookbookFound.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import * as Modals from './modalManager.js';
@@ -590,12 +591,14 @@ async function _pickLaunchedModel(sessionId, endpointId) {
   if (_isImageServeTask(task)) return;
   await window.modelsModule?.refreshModels?.(true, { waitForRefresh: true });
   const online = (window.modelsModule?.getCachedItems?.() || [])
-    .some(item => !item.offline && String(item.endpoint_id) === String(endpointId) && (item.models || []).length);
+    .find(item => !item.offline && String(item.endpoint_id) === String(endpointId) && (item.models || []).length);
   if (!online || !_launchesToPick().includes(sessionId)) return;
   try { sessionStorage.setItem(_PICK_WHEN_READY_KEY, JSON.stringify(_launchesToPick().filter(id => id !== sessionId))); } catch {}
   // A server with an adapter also lists the bare model; the adapter's name is the one that was launched.
-  _pickInModelPicker(endpointId, String(task?.payload?._cmd || '').match(/--lora-modules\s+["']?([^\s"'={]+)=/)?.[1]);
+  const adapter = String(task?.payload?._cmd || '').match(/--lora-modules\s+["']?([^\s"'={]+)=/)?.[1];
+  _pickInModelPicker(endpointId, adapter);
   _minimizeCookbookWhenReady();
+  if (isAjaxModel(task?.payload?.repo_id || task?.name)) warmFirstPrompt(endpointId, adapter || online.models[0]);
 }
 
 function _refreshModelsAfterEndpointChange() {
