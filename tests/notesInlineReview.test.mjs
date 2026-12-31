@@ -226,7 +226,7 @@ function makeStorage() {
 }
 
 
-function setup(serverNote){
+function setup(serverNote, extra = {}){
   const { doc } = makeDom(); const storage = makeStorage();
   globalThis.document=doc; globalThis.window={innerWidth:1280,addEventListener(){},removeEventListener(){}};
   globalThis.requestAnimationFrame=fn=>{fn();return 1;}; globalThis.localStorage=storage;
@@ -239,7 +239,7 @@ function setup(serverNote){
   const colors={COLORS:[{value:'red',name:'red'}],COLOR_HEX:{red:'#f00'},_dotBg:()=>'' ,_bgImageUrl:()=>''};
   const qa=createQuickAdd({openPanel(){},state:{open:true,notes:[serverNote]},canEditNote:()=>true,
     createSession:o=>createNoteSession({api,persistence,scheduler:{setTimeout:()=>null,clearTimeout(){}},clock:{now:()=>++t},delay:86400000,firstWrite:()=>({}),...o}),
-    onNoteSaved:()=>{}});
+    onNoteSaved:()=>{},...extra});
   return {S,qa,storage};
 }
 const wait=()=>new Promise(r=>setTimeout(r,20));
@@ -360,4 +360,21 @@ test('L saved new note does not reappear in the next new note', async()=>{
   for (let i=0; i<storage.length; i++) {
     assert.ok(!storage.key(i).includes('__new__'), `leftover key: ${storage.key(i)}`);
   }
+});
+test('M typing text in a new note, switching to Draw, and saving preserves the typed text', async()=>{
+  const savedDrawings=[];
+  const {qa}=setup({...base},{
+    createNote:async p=>{savedDrawings.push(p);return {id:'draw-1',...p};},
+    getDrawing:()=>({_buildDrawHtml:()=>'<div class="note-form-draw-wrap"><canvas class="note-form-canvas"></canvas></div>',_wireCanvas(){},_uploadCanvasAsPng:async()=>({url:'/uploads/draw.png',galleryId:'g1'})}),
+  });
+  const f=qa._openInlineForm('note');
+  const ta=f.querySelector('.note-form-content');
+  ta.value='Typed before switching to draw';
+  ta.dispatch('input');
+  f.querySelector('.note-form-type-pill[data-type="draw"]').click();
+  f.querySelector('.note-form-save').click(); await wait();
+  assert.equal(savedDrawings.length,1);
+  assert.equal(savedDrawings[0].note_type,'draw');
+  assert.equal(savedDrawings[0].content,'Typed before switching to draw');
+  assert.equal(savedDrawings[0].image_url,'/uploads/draw.png');
 });

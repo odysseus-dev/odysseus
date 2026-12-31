@@ -624,11 +624,7 @@ def current_capability_scope(authority: RequestAuthority) -> dict:
 
 
 _BROWSER_READ_ACTIONS = frozenset({"open", "navigate", "snapshot", "text", "read", "find",
-    "screenshot", "scroll", "back", "forward", "wait", "status", "close", "tabs", "session_info",
-    "batch"})
-# Interaction classes are admitted on a strict router (spec) surface whenever
-# the server itself offered private_browser: the router decides the tool set,
-# so requiring the verb in the text would break "browse X then click Y".
+    "screenshot", "scroll", "back", "forward", "wait", "status", "close", "tabs", "session_info"})
 _BROWSER_INTERACTION_ACTIONS = frozenset({"click", "fill", "type", "press", "evaluate", "select"})
 
 
@@ -777,7 +773,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                              autonomy_enables_execution=False, canonical_catalog=False,
                              observations=frozenset(),
                              allow_manager_proposals=False,
-                             allow_full_access=True):
+                             allow_full_access=False):
     """Deterministic server policy over semantic facts, never schema inventory.
 
     ``autonomy`` is the chat's Auto/YOLO binding from the owner's policy route.
@@ -822,17 +818,10 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         families |= frozenset(FAMILY_TOOLS)
     tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
     selected = None if full_access else intent.selected_tools
-    if selected is not None and not (set(selected) & {"private_browser"}):
+    if selected is not None:
         tools = tools & set(selected) if families else set(selected)
-        if "web_search" in tools:
-            tools.add("web_fetch")
         if tools & {"web_search", "web_fetch"}:
             tools.add("private_browser")
-        if "shell_files" in families and tools & {"ls", "get_workspace"}:
-            tools.add("bash")
-    elif selected is not None and (set(selected) & {"private_browser"}):
-        if tools & {"web_search", "web_fetch", "private_browser"}:
-            tools.update({"private_browser", "web_search", "web_fetch"})
     operation = None if full_access else intent.required_read
     if operation is not None and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}:
         tools = {canonical_tool(operation.tool)}
@@ -840,10 +829,6 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         operation = None
     tools.update(_trusted_local_mcp_request_tools(request_text, intent,
         include_declared_reads=canonical_catalog))
-    if active_document:
-        # An open editor is an explicit editing surface; keep editor mutation
-        # tools available even when a short follow-up ("try again") omits verbs.
-        tools.update({"edit_document", "update_document", "suggest_document"})
     from backend.agent.capabilities import (
         resolve_capabilities, presentation_text, workspace_presentation, WORKSPACE_TOOLS,
         email_service_intent, workspace_email_tools, explicit_execution_request, explanatory_request,
@@ -941,17 +926,6 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
               if candidate.tool not in dependent or candidate.tool in AUTONOMOUS_WORKSPACE_TOOLS]
     # An external workspace producer cannot supply the native sandbox boundary.
     approvable = set(resolution.approvable) - autonomy_floor
-    # Widen private_browser to interactive actions when the user explicitly
-    # asked for the browser or when a trusted owner has Full Access on.
-    browser_interactive = full_access or bool(
-        re.search(r"\b(?:browser|browse|private_browser)\b", request_text, re.I)
-    )
-    if browser_interactive:
-        grants = [
-            replace(g, actions=_BROWSER_READ_ACTIONS | _BROWSER_INTERACTION_ACTIONS)
-            if g.tool == "private_browser" else g
-            for g in grants
-        ]
     if full_access:
         # Trusted owners with Full Access enabled get unrestricted actions on
         # non-denied, non-external-workspace tools within Harness V2's sealed

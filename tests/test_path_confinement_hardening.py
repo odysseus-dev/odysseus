@@ -126,6 +126,12 @@ def test_declared_artifact_observation_ignores_symlink_escape(tmp_path):
         assert artifact_version(declared, str(ws)) == "unobserved"
     assert artifact_identity("/workspace/real.txt", str(ws)) == "workspace:real.txt"
     assert artifact_version("/workspace/real.txt", str(ws)) not in {"unobserved", "missing-or-unreadable"}
+    if hasattr(os, "O_NOFOLLOW") and os.supports_dir_fd:
+        sub = ws / "sub"
+        sub.mkdir()
+        (sub / "a.txt").write_text("in-ws", encoding="utf-8")
+        (ws / "link").symlink_to(sub)
+        assert artifact_version("link/a.txt", str(ws)) == artifact_version("sub/a.txt", str(ws))
 
 
 def test_windows_fallback_reads_regular_files_and_refuses_links(tmp_path, monkeypatch):

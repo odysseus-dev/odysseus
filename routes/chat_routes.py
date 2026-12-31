@@ -3744,14 +3744,20 @@ def setup_chat_routes(
         except (ValueError, ValidationError):
             raise HTTPException(400, "Invalid request parameters")
 
-        # Workspace defaults on for normal web turns: bind the portable default
-        # when the client did not choose one and did not explicitly turn it off.
-        # Native/TUI callers bring their own cwd and are left untouched.
+        # Workspace defaults on for normal interactive web turns when Full
+        # Access is enabled and the client did not choose a workspace or turn
+        # it off. With Full Access off, API tokens, internal tool loopback, or
+        # native/TUI callers, a turn only binds a workspace when chosen.
+        from src.tool_security import trusted_full_access as _trusted_full_access_ws
         if (
             not workspace
             and not workspace_rejected
             and not workspace_off
             and not client_runtime_context
+            and not is_delegated_credential(request)
+            and not is_internal_tool_request(request)
+            and not unattended_native_runtime(client_runtime_context)
+            and _trusted_full_access_ws(effective_user(request))
         ):
             workspace = _default_request_workspace(request)
 
@@ -4197,7 +4203,10 @@ def setup_chat_routes(
                 disabled_tools.add("youtube_tool")
             if not (_explicit_browser_intent or _local_browser_render_intent):
                 disabled_tools.add("private_browser")
-        if _unknown_agent_search_fallback(chat_mode, _turn_capabilities, message):
+        if (
+            not is_web_search_explicitly_denied(allow_web_search)
+            and _unknown_agent_search_fallback(chat_mode, _turn_capabilities, message)
+        ):
             # Agent mode is the tool mode. An unnamed lookup still gets the
             # core search/fetch pair even when the per-turn web toggle is off;
             # the model only calls it when it actually needs the web.
@@ -4382,6 +4391,13 @@ def setup_chat_routes(
                 canonical_catalog=chat_mode == 'agent' and not (_spec_surface or _photo_editor_active),
                 allow_manager_proposals=not plan_mode and not _delegated_credential
                                         and not unattended_native_runtime(client_runtime_context),
+                allow_full_access=(
+                    chat_mode == 'agent'
+                    and not plan_mode
+                    and not _delegated_credential
+                    and not unattended_native_runtime(client_runtime_context)
+                    and not is_internal_tool_request(request)
+                ),
             )
             _selected_mailbox_read = False
             if (chat_mode == "agent" and active_email_ctx and exact_tool_approval is None

@@ -1443,12 +1443,13 @@
         _lastBtnMode = mode;
         return;
       }
-      const changed = bottomBtn.innerHTML !== html;
-      if (changed) bottomBtn.innerHTML = html;
-      bottomBtn.title = title;
-      bottomBtn.setAttribute('aria-label', title);
-      if ((mode !== _lastBtnMode || changed) && mode !== 'hidden') spinBottomBtn();
-      _lastBtnMode = mode;
+      if (mode !== _lastBtnMode) {
+        bottomBtn.innerHTML = html;
+        bottomBtn.title = title;
+        bottomBtn.setAttribute('aria-label', title);
+        spinBottomBtn();
+        _lastBtnMode = mode;
+      }
     }
 
     function update() {

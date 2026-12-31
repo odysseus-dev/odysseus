@@ -19,10 +19,15 @@ from src.tool_types import ToolBlock
 MESSAGE = "can u find me where to get lesson and where job interviews"
 
 
-def _permits_search(monkeypatch, *, setting, trusted=True):
+def _permits_search(monkeypatch, *, setting, trusted=True, allow_full_access=True):
     monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": setting})
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: trusted)
-    authority = create_request_authority(MESSAGE, owner="admin", session_id="s")
+    authority = create_request_authority(
+        MESSAGE,
+        owner="admin",
+        session_id="s",
+        allow_full_access=allow_full_access,
+    )
     operation = ExactOperation.normalize("web_search", json.dumps({"query": "ai mock interview"}))
     return authority.permits(operation)
 
@@ -60,15 +65,26 @@ def test_saved_safeguard_choices_are_preserved(tmp_path, monkeypatch):
 
 
 def test_full_access_owner_may_call_web_search(monkeypatch):
-    assert _permits_search(monkeypatch, setting=True)
+    assert _permits_search(monkeypatch, setting=True, allow_full_access=True)
+
+
+def test_default_create_request_authority_withholds_full_access(monkeypatch):
+    """Unattended/token/default calls must not get full access without explicit opt-in."""
+    assert not _permits_search(monkeypatch, setting=True, allow_full_access=False)
+    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    default_grant = create_request_authority(MESSAGE, owner="admin", session_id="s")
+    assert not default_grant.permits(ExactOperation.normalize("web_search", '{"query":"x"}'))
+    assert not default_grant.permits(ExactOperation.normalize("send_email", "{}"))
+    assert not default_grant.permits(ExactOperation.normalize("manage_settings", "{}"))
 
 
 def test_full_access_off_keeps_the_narrow_grant(monkeypatch):
-    assert not _permits_search(monkeypatch, setting=False)
+    assert not _permits_search(monkeypatch, setting=False, allow_full_access=True)
 
 
 def test_untrusted_owner_never_gets_full_access(monkeypatch):
-    assert not _permits_search(monkeypatch, setting=True, trusted=False)
+    assert not _permits_search(monkeypatch, setting=True, trusted=False, allow_full_access=True)
 
 
 def test_full_access_still_respects_disabled_tools_policy(monkeypatch):
@@ -79,6 +95,7 @@ def test_full_access_still_respects_disabled_tools_policy(monkeypatch):
         owner="admin",
         session_id="s",
         policy=ToolPolicy(disabled_tools=frozenset({"web_search"})),
+        allow_full_access=True,
     )
     assert not grant.permits(ExactOperation.normalize("web_search", '{"query":"x"}'))
 
@@ -101,7 +118,11 @@ def test_scheduled_tasks_never_get_full_access_or_bypass_approval(monkeypatch):
 def test_admin_authority_keeps_open_calendar_arguments_when_full_access_on(monkeypatch):
     monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
-    grant = create_request_authority("list my calendar events this week", owner="alice")
+    grant = create_request_authority(
+        "list my calendar events this week",
+        owner="alice",
+        allow_full_access=True,
+    )
     assert grant.permits(
         ExactOperation.normalize(
             "manage_calendar",
@@ -119,7 +140,11 @@ def test_admin_authority_keeps_open_calendar_arguments_when_full_access_on(monke
 def test_non_admin_authority_still_binds_inferred_read_arguments(monkeypatch):
     monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: False)
-    grant = create_request_authority("list my calendar events this week", owner="alice")
+    grant = create_request_authority(
+        "list my calendar events this week",
+        owner="alice",
+        allow_full_access=True,
+    )
     assert not grant.permits(
         ExactOperation.normalize(
             "manage_calendar",
@@ -128,23 +153,26 @@ def test_non_admin_authority_still_binds_inferred_read_arguments(monkeypatch):
     )
 
 
-def test_search_and_ls_sibling_additions_and_active_document(monkeypatch):
+def test_full_access_off_preserves_strict_dev_authority_rules(monkeypatch):
     monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": False})
-    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: False)
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
 
-    search_grant = create_request_authority(
-        "Search the web for consumer EEG headset prices under $500 and cite sources"
-    )
-    assert search_grant.permits(ExactOperation.normalize("web_search", '{"query":"eeg"}'))
-    assert search_grant.permits(ExactOperation.normalize("web_fetch", '{"url":"https://example.com"}'))
-
-    ls_grant = create_request_authority("run ls", execution_allowed=True)
+    # "run ls" must not grant arbitrary bash execution.
+    ls_grant = create_request_authority("run ls", owner="admin", execution_allowed=True, allow_full_access=True)
     assert ls_grant.permits(ExactOperation.normalize("ls", "{}"))
-    assert ls_grant.permits(ExactOperation.normalize("bash", '{"command":"ls -la"}'))
+    assert not ls_grant.permits(ExactOperation.normalize("bash", '{"command":"rm -rf x"}'))
 
-    doc_grant = create_request_authority("try again", active_document=True)
+    # An open document must not grant edit tools for an unrelated prompt like "try again".
+    doc_grant = create_request_authority("try again", owner="admin", active_document=True, allow_full_access=True)
     for tool in ("edit_document", "update_document", "suggest_document"):
-        assert doc_grant.permits(ExactOperation.normalize(tool, "{}"))
+        assert not doc_grant.permits(ExactOperation.normalize(tool, "{}"))
+
+    # "browse" alone must not grant browser click/fill/evaluate/batch actions when full access is off.
+    browse_grant = create_request_authority("browse example.com", owner="admin", allow_full_access=True)
+    for action in ("click", "fill", "evaluate", "batch"):
+        assert not browse_grant.permits(
+            ExactOperation.normalize("private_browser", json.dumps({"action": action}))
+        )
 
 
 @pytest.mark.asyncio
@@ -247,3 +275,114 @@ def test_unsandboxed_commands_setting_controls_non_linux_only(tmp_path, monkeypa
     monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True if key == "agent_unsandboxed_commands" else default)
     with pytest.raises(containment.ContainmentUnavailable):
         containment.acquire(spec, owner="admin")
+
+
+_FULL_ACCESS_SENSITIVE_OPS = (
+    ("bash", '{"command":"id"}'),
+    ("manage_session", '{"action":"delete","session_id":"s2"}'),
+    ("manage_notes", '{"action":"delete","id":"n1"}'),
+    ("update_document", '{"id":"d1","content":"x"}'),
+    ("trigger_research", '{"topic":"test"}'),
+    ("generate_image", '{"prompt":"cat"}'),
+    ("send_email", '{"to":"a@b.test","subject":"hi","body":"hi"}'),
+    ("delete_email", '{"uid":"1"}'),
+    ("manage_settings", '{"action":"set","key":"x","value":1}'),
+    ("manage_tokens", '{"action":"create","name":"t"}'),
+)
+
+
+@pytest.mark.asyncio
+async def test_chat_route_grants_full_access_to_signed_in_interactive_owner(monkeypatch):
+    from routes import chat_routes
+    from tests.hv2_g07_route_harness import run_route
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
+    monkeypatch.setattr(chat_routes, "is_delegated_credential", lambda req: False)
+    monkeypatch.setattr(chat_routes, "unattended_native_runtime", lambda ctx: False)
+    interactive = await run_route(
+        monkeypatch,
+        case_id="interactive-admin",
+        message="hello there",
+        admin=True,
+        plan_mode=False,
+    )
+    authority = interactive.loop_kwargs["request_authority"]
+    assert authority.permits(ExactOperation.normalize("manage_notes", '{"action":"delete","id":"n1"}'))
+    assert authority.permits(ExactOperation.normalize("bash", '{"command":"id"}'))
+    assert authority.permits(ExactOperation.normalize("manage_settings", '{"action":"set","key":"x","value":1}'))
+
+
+@pytest.mark.asyncio
+async def test_chat_route_withholds_full_access_for_admin_api_token(monkeypatch):
+    from routes import chat_routes
+    from tests.hv2_g07_route_harness import run_route
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
+    monkeypatch.setattr(chat_routes, "is_delegated_credential", lambda req: True)
+    monkeypatch.setattr(chat_routes, "unattended_native_runtime", lambda ctx: False)
+    token_obs = await run_route(
+        monkeypatch,
+        case_id="api-token",
+        message="hello there",
+        admin=True,
+        plan_mode=False,
+    )
+    authority = token_obs.loop_kwargs["request_authority"]
+    for tool, payload in _FULL_ACCESS_SENSITIVE_OPS:
+        assert not authority.permits(ExactOperation.normalize(tool, payload)), (tool, payload)
+    assert token_obs.workspace_bound == ""
+
+
+@pytest.mark.asyncio
+async def test_chat_route_withholds_full_access_for_unattended_run(monkeypatch):
+    from routes import chat_routes
+    from tests.hv2_g07_route_harness import run_route
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True})
+    monkeypatch.setattr(chat_routes, "is_delegated_credential", lambda req: False)
+    monkeypatch.setattr(chat_routes, "unattended_native_runtime", lambda ctx: True)
+    unattended_obs = await run_route(
+        monkeypatch,
+        case_id="unattended",
+        message="hello there",
+        admin=True,
+        plan_mode=False,
+    )
+    authority = unattended_obs.loop_kwargs["request_authority"]
+    for tool, payload in _FULL_ACCESS_SENSITIVE_OPS:
+        assert not authority.permits(ExactOperation.normalize(tool, payload)), (tool, payload)
+    assert unattended_obs.workspace_bound == ""
+
+
+@pytest.mark.asyncio
+async def test_chat_route_keeps_web_search_disabled_when_explicitly_off_on_unknown_intent(monkeypatch):
+    from tests.hv2_g07_route_harness import run_route
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": False})
+    obs = await run_route(
+        monkeypatch,
+        case_id="web-off-unknown",
+        message="open bci printables",
+        web_search="false",
+        admin=True,
+    )
+    assert "web_search" in obs.disabled_tools
+    assert "web_fetch" in obs.disabled_tools
+    assert "web_search" not in obs.granted
+    assert "web_fetch" not in obs.granted
+
+
+@pytest.mark.asyncio
+async def test_chat_route_with_full_access_off_does_not_bind_default_workspace(monkeypatch):
+    from tests.hv2_g07_route_harness import run_route
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": False})
+    obs = await run_route(
+        monkeypatch,
+        case_id="explain-no-default-ws",
+        message="Explain how to run uptime in the shell.",
+        admin=True,
+        plan_mode=False,
+    )
+    assert obs.workspace_bound == ""
+    assert not ({"bash", "python", "write_file", "edit_file", "apply_patch"} & set(obs.granted)), obs.granted
