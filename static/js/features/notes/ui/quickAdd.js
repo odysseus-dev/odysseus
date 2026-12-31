@@ -353,7 +353,32 @@ export function createQuickAdd({
         session.restoreDraft();
         session.markDirty();
       } else if (stored && stored.stale) {
-        session.discardDraft();
+        // Keep the newer server copy in the editor, but offer the stale local
+        // draft to copy from instead of silently dropping it.
+        const staleText = [stored.title, stored.content].filter(Boolean).join('\n\n') || String(stored.content || '');
+        if (staleText) {
+          const notice = document.createElement('div');
+          notice.className = 'note-form-draft-notice';
+          notice.setAttribute('role', 'status');
+          notice.innerHTML = `
+            <span>Unsaved draft from an earlier version is on this device.</span>
+            <button type="button" class="note-form-draft-copy note-form-text-btn">Copy draft</button>
+            <button type="button" class="note-form-draft-discard note-form-text-btn">Discard</button>
+          `;
+          notice.querySelector?.('.note-form-draft-copy')?.addEventListener('click', async () => {
+            try {
+              if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(staleText);
+              uiModule?.showToast?.('Draft copied');
+            } catch (_) {
+              uiModule?.showError?.('Could not copy draft');
+            }
+          });
+          notice.querySelector?.('.note-form-draft-discard')?.addEventListener('click', () => {
+            session.discardDraft({ includeForeign: true });
+            notice.remove();
+          });
+          form.insertBefore(notice, bodyEl);
+        }
       }
     }
 
@@ -775,7 +800,8 @@ export function createQuickAdd({
           const drawing = getDrawing?.();
           const upload = await drawing?._uploadCanvasAsPng(bodyEl.querySelector('.note-form-canvas'));
           if (!upload?.url) throw new Error('Failed to save drawing');
-          const payload = { title, note_type: 'draw', content: '', image_url: upload.url };
+          const existingContent = currentNote ? String(currentNote.content || '') : '';
+          const payload = { title, note_type: 'draw', content: existingContent, image_url: upload.url };
           if (upload.galleryId) payload.gallery_id = upload.galleryId;
           payload.color = color || null;
           if (pinned) payload.pinned = true;
