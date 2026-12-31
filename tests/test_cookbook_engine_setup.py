@@ -133,3 +133,20 @@ def test_windows_connect_script_is_plain_ascii_and_reports_the_platform():
     script = (ROOT / "docker/connect-this-computer.ps1").read_bytes()
     assert script.isascii()  # Windows PowerShell garbles anything else that comes through a pipe
     assert b"echo $user windows > /app/data/cookbook_this_computer" in script
+
+
+@posix_shell
+@pytest.mark.parametrize("exists", [False, True])
+def test_a_missing_environment_never_installs_into_the_one_odysseus_runs_in(tmp_path, exists):
+    activate = tmp_path / "engine env/bin/activate"
+    if exists:
+        activate.parent.mkdir(parents=True)
+        activate.write_text(f'export VIRTUAL_ENV="{activate.parent.parent}"\n', encoding="utf-8")
+    lines = [helpers.FORGET_ACTIVE_ENVIRONMENT, helpers._safe_env_prefix(f'source "{activate}"')]
+    helpers._append_engine_setup_lines(lines, label="MLX", folder="ody-engine", module="ody_missing", spec="mlx-lm",
+                                       nvidia=False, configured_env=True)
+    out = _run(tmp_path, lines, _tools(tmp_path, python3='case "$*" in *import*) exit 1;; esac; echo "python3 $*"\n'),
+               VIRTUAL_ENV="/srv/app/venv", CONDA_PREFIX="/srv/conda")
+    assert "/srv/" not in out
+    assert ("python3 -m pip install mlx-lm" in out) is exists
+    assert (helpers.ENVIRONMENT_NOT_FOUND in out and "exit=127" in out) is not exists
