@@ -2260,7 +2260,11 @@ export async function loadSessions() {
     sessions = _normalizeSessionsList(fetched);
     renderSessionList();
     // The Notes context strip reads each chat's note from this list.
-    window.dispatchEvent(new CustomEvent('odysseus:sessions-loaded'));
+    const loadedSessionIds = sessions.map(s => String(s.id));
+    window.dispatchEvent(new CustomEvent('odysseus:sessions-loaded', { detail: { sessionIds: loadedSessionIds } }));
+    import('./inlineCompare.js').then(m => {
+      m.pruneInlineComparesForSessions?.(loadedSessionIds);
+    }).catch(() => {});
 
     const sessionsSection = uiModule.el('sessions-section');
     const visibleSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));
