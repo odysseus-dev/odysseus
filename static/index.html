@@ -1090,22 +1090,21 @@
         <div id="plan-mode-status" class="plan-mode-status" hidden>
           <span class="plan-mode-status-label">Plan mode</span>
         </div>
+        <!-- Shown as a row in the chat settings popup (chat.js) -->
+        <div id="execution-policy-home" hidden>
         <div id="execution-policy" class="execution-policy" data-mode="ask" hidden>
-          <button type="button" class="model-picker-btn" id="execution-policy-toggle" disabled
-                  popovertarget="execution-policy-panel" aria-controls="execution-policy-panel"
-                  aria-expanded="false" aria-haspopup="dialog" aria-label="Execution policy">
-            <span id="execution-policy-label">Ask</span>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"/></svg>
-          </button>
-          <div id="execution-policy-panel" popover="auto" role="dialog" aria-label="Execution policy">
-            <label for="execution-policy-select">Execution policy</label>
+          <div class="execution-policy-row">
+            <div class="chat-context-toggle-copy">
+              <span>Execution policy</span>
+              <span id="execution-policy-status" class="chat-context-toggle-state" aria-live="polite"></span>
+            </div>
             <select class="settings-select" id="execution-policy-select" disabled aria-label="Execution policy for this chat">
               <option value="plan">Plan</option>
               <option value="ask" selected>Ask</option>
               <option value="auto">Auto</option>
               <option value="yolo">YOLO</option>
             </select>
-            <div id="execution-policy-status" aria-live="polite"></div>
+          </div>
             <div id="execution-policy-actions" hidden>
               <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-change">Change grant</button>
               <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-complete" title="Mark the authorized task complete and return to Ask">Done</button>
@@ -1128,7 +1127,7 @@
               <button type="button" class="confirm-btn confirm-btn-primary" id="execution-policy-confirm">Grant</button>
               <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-cancel">Cancel</button>
             </div>
-          </div>
+        </div>
         </div>
         <!-- Model picker (inside chatbox, top-right) -->
         <div class="model-picker-wrap" id="model-picker-wrap">
