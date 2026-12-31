@@ -2285,6 +2285,12 @@ body.theme-frosted .modal {
 .workspace-footer > .confirm-btn > svg { position: relative; left: -2px; top: 2px; }
 .workspace-footer > #workspace-use > svg { top: 3px; color: inherit; }
 .workspace-note { margin: 0 0 8px; font-size: 11px; line-height: 1.4; }
+.workspace-share { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; line-height: 1.4; }
+.workspace-share[hidden], .workspace-share [hidden] { display: none; }
+.workspace-share > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.workspace-share-command { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.workspace-share-command select { flex: 0 0 auto; width: auto; height: 32px; min-height: 0; padding: 0 24px 0 10px; margin: 0; font-size: 13px; }
+.workspace-share-command code { flex: 1 1 100%; order: 3; padding: 8px 10px; border-radius: 6px; background: var(--bg); font-size: 11px; overflow-wrap: anywhere; user-select: all; }
 
 .settings-system-logs-tabs {
   display: flex;

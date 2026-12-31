@@ -296,9 +296,10 @@ def test_docker_entrypoint_runs_no_command_of_the_service_user_as_root(tmp_path,
     command(system, "getent", 'echo "odysseus:x:1000:1000::/app:/bin/sh"')
     command(system, "cut", f'exec {shutil.which("cut")} "$@"')
     command(system, "python", "exit 0")
+    command(system, "install", "exit 0")
     command(system, "gosu", 'shift; SERVICE_USER=yes exec "$@"')
     started_by = "${SERVICE_USER:-root}" if uid == "0" else "yes"
-    for name in ("id", "getent", "cut", "python", "gosu", "usermod", "stat", "uvicorn"):
+    for name in ("id", "getent", "cut", "python", "install", "gosu", "usermod", "stat", "uvicorn"):
         command(personal, name, f'echo "{name} {started_by}" >> "{log}"')
 
     done = subprocess.run([shutil.which("sh"), str(script), "uvicorn"], env={"PATH": str(system)},

@@ -1,5 +1,5 @@
 /** Quick-add bar and the inline (full-screen on mobile) note editor. */
-import { applyItemsToContent, itemsToMarkdown, parseTaskLines } from '../domain/markdownTasks.js';
+import { itemsToMarkdown, parseTaskLines } from '../domain/markdownTasks.js';
 
 export function createQuickAdd({
   openPanel,
@@ -38,24 +38,142 @@ export function createQuickAdd({
     let noteText = '';
     let todoRows = [];
     let baseTodoContent = '';
+    const formatTaskLine = (item, bullet = '-', ws = null) => {
+      const indent = Math.min(3, Math.max(0, Math.trunc(Number(item.indent) || 0)));
+      const text = String(item.text || '').split(/\s+/).filter(Boolean).join(' ');
+      return `${ws ?? '  '.repeat(indent)}${bullet} [${item.done ? 'x' : ' '}] ${text}`;
+    };
+    const loadTodoRowsFromContent = (content) => {
+      const raw = String(content || '');
+      const parsed = parseTaskLines(raw);
+      if (parsed.length) {
+        return {
+          baseContent: raw,
+          rows: parsed.map(item => ({
+            id: _uid(),
+            text: String(item.text || ''),
+            done: !!item.done,
+            indent: Number(item.indent) || 0,
+            srcLine: item.line,
+          })),
+        };
+      }
+      return {
+        baseContent: '',
+        rows: raw.split('\n')
+          .map(line => line.replace(/^\s*[-*]\s*(?:\[[ xX]\]\s*)?/, '').trim())
+          .filter(Boolean)
+          .map(text => ({ id: _uid(), text, done: false, indent: 0, srcLine: null })),
+      };
+    };
     const loadTodoRowsFromNote = (srcNote) => {
+      const rawContent = String(srcNote?.content || '');
+      const parsed = parseTaskLines(rawContent);
+      if (parsed.length) {
+        return {
+          baseContent: rawContent,
+          rows: parsed.map(item => ({
+            id: _uid(),
+            text: String(item.text || ''),
+            done: !!item.done,
+            indent: Number(item.indent) || 0,
+            srcLine: item.line,
+          })),
+        };
+      }
       const items = Array.isArray(srcNote?.items) ? srcNote.items : [];
       if (items.length) {
-        return items.map(item => ({ id: _uid(), text: String(item?.text ?? item ?? ''), done: !!item?.done, indent: Number(item?.indent) || 0 }));
+        return {
+          baseContent: '',
+          rows: items.map(item => ({
+            id: _uid(),
+            text: String(item?.text ?? item ?? ''),
+            done: !!item?.done,
+            indent: Number(item?.indent) || 0,
+            srcLine: null,
+          })),
+        };
       }
-      const parsed = parseTaskLines(String(srcNote?.content || ''));
-      if (parsed.length) {
-        return parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done, indent: Number(item.indent) || 0 }));
+      return loadTodoRowsFromContent(rawContent);
+    };
+    const serializeTodoContent = (baseContent, rows) => {
+      const validRows = rows
+        .map(r => ({
+          text: String(r.text || '').trim(),
+          done: !!r.done,
+          indent: Number(r.indent) || 0,
+          srcLine: Number.isInteger(r.srcLine) ? r.srcLine : null,
+        }))
+        .filter(r => r.text);
+      if (!baseContent) return itemsToMarkdown(validRows);
+      const origTasks = parseTaskLines(baseContent);
+      if (!origTasks.length) return itemsToMarkdown(validRows);
+
+      const rawLines = String(baseContent).replace(/\r\n/g, '\n').split('\n');
+      const hadTrailingNewline = rawLines.length > 0 && rawLines[rawLines.length - 1] === '';
+      if (hadTrailingNewline) rawLines.pop();
+
+      const origByLine = new Map(origTasks.map(t => [t.line, t]));
+      const firstTaskLine = origTasks[0].line;
+      const leadingNew = [];
+      const afterLine = new Map();
+      const survivingByLine = new Map();
+      let lastAnchor = null;
+
+      for (const row of validRows) {
+        if (row.srcLine !== null && origByLine.has(row.srcLine)) {
+          survivingByLine.set(row.srcLine, row);
+          lastAnchor = row.srcLine;
+        } else if (lastAnchor === null) {
+          leadingNew.push(row);
+        } else {
+          if (!afterLine.has(lastAnchor)) afterLine.set(lastAnchor, []);
+          afterLine.get(lastAnchor).push(row);
+        }
       }
-      return String(srcNote?.content || '').split('\n')
-        .map(line => line.replace(/^\s*[-*]\s*(?:\[[ xX]\]\s*)?/, '').trim())
-        .filter(Boolean)
-        .map(text => ({ id: _uid(), text, done: false, indent: 0 }));
+
+      const out = [];
+      let insertedLeading = false;
+      for (let lineno = 0; lineno < rawLines.length; lineno++) {
+        if (lineno === firstTaskLine && leadingNew.length) {
+          for (const nr of leadingNew) out.push(formatTaskLine(nr));
+          insertedLeading = true;
+        }
+        const orig = origByLine.get(lineno);
+        if (!orig) {
+          out.push(rawLines[lineno]);
+          continue;
+        }
+        const row = survivingByLine.get(lineno);
+        if (row) {
+          const sameText = row.text === orig.text;
+          const sameDone = row.done === orig.done;
+          const sameIndent = row.indent === orig.indent;
+          if (sameText && sameDone && sameIndent) {
+            out.push(rawLines[lineno]);
+          } else {
+            const m = /^([ \t]*)([-*+])/.exec(rawLines[lineno]);
+            const bullet = m ? m[2] : '-';
+            const ws = sameIndent && m ? m[1] : null;
+            out.push(formatTaskLine(row, bullet, ws));
+          }
+        }
+        const extra = afterLine.get(lineno);
+        if (extra) {
+          for (const nr of extra) out.push(formatTaskLine(nr));
+        }
+      }
+      if (!insertedLeading && leadingNew.length) {
+        for (const nr of leadingNew) out.push(formatTaskLine(nr));
+      }
+      const joined = out.join('\n');
+      return hadTrailingNewline && out.length ? `${joined}\n` : joined;
     };
     if (note) {
       if (currentType === 'todo') {
-        todoRows = loadTodoRowsFromNote(note);
-        baseTodoContent = String(note.content || '');
+        const loaded = loadTodoRowsFromNote(note);
+        todoRows = loaded.rows;
+        baseTodoContent = loaded.baseContent;
       } else if (currentType === 'note') {
         noteText = String(note.content || '');
       }
@@ -210,22 +328,23 @@ export function createQuickAdd({
     };
     const captureTodoRows = () => {
       if (!bodyEl.querySelector('.note-todo-rows')) return;
-      todoRows = [...bodyEl.querySelectorAll('.note-todo-row')].map(row => ({
-        id: row.dataset.id || _uid(),
-        text: row.querySelector('.note-todo-input')?.value || '',
-        done: row.querySelector('.note-todo-check')?.getAttribute('aria-pressed') === 'true',
-        indent: Number(row.dataset.indent) || 0,
-      }));
+      todoRows = [...bodyEl.querySelectorAll('.note-todo-row')].map(row => {
+        const rawSrc = row.dataset.srcLine;
+        const parsedSrc = rawSrc !== undefined && rawSrc !== '' ? Number(rawSrc) : null;
+        return {
+          id: row.dataset.id || _uid(),
+          text: row.querySelector('.note-todo-input')?.value || '',
+          done: row.querySelector('.note-todo-check')?.getAttribute('aria-pressed') === 'true',
+          indent: Number(row.dataset.indent) || 0,
+          srcLine: Number.isInteger(parsedSrc) ? parsedSrc : null,
+        };
+      });
     };
 
     const collectSessionDraft = () => {
       if (currentType === 'todo') {
         captureTodoRows();
-        const items = todoRows
-          .map(r => ({ id: r.id || _uid(), text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 }))
-          .filter(r => r.text);
-        const content = baseTodoContent ? applyItemsToContent(baseTodoContent, items) : itemsToMarkdown(items);
-        return { title: titleEl.value.trim(), content };
+        return { title: titleEl.value.trim(), content: serializeTodoContent(baseTodoContent, todoRows) };
       }
       if (currentType === 'draw') {
         return { title: titleEl.value.trim(), content: '' };
@@ -235,7 +354,7 @@ export function createQuickAdd({
     };
 
     const initialSessionContent = currentType === 'todo'
-      ? (baseTodoContent || itemsToMarkdown(todoRows.map(r => ({ text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 })).filter(r => r.text)))
+      ? serializeTodoContent(baseTodoContent, todoRows)
       : (currentType === 'draw' ? '' : noteText);
 
     let lastSessionError = null;
@@ -253,8 +372,9 @@ export function createQuickAdd({
       currentType = typeOf(serverNote.note_type || currentType);
       form.dataset.noteType = currentType;
       if (currentType === 'todo') {
-        todoRows = loadTodoRowsFromNote(serverNote);
-        baseTodoContent = String(serverNote.content || '');
+        const loaded = loadTodoRowsFromNote(serverNote);
+        todoRows = loaded.rows;
+        baseTodoContent = loaded.baseContent;
       } else {
         noteText = String(serverNote.content || '');
         baseTodoContent = '';
@@ -314,7 +434,7 @@ export function createQuickAdd({
             if (uiModule?.showError) uiModule.showError(message); else console.error(message);
             return;
           }
-          clearDraft();
+          clearDraft({ keepRecovery: true });
           form.remove();
           cleanupForm();
         }
@@ -348,20 +468,22 @@ export function createQuickAdd({
       if (candidate && typeof candidate.content === 'string') {
         if (typeof candidate.title === 'string') titleEl.value = candidate.title;
         if (currentType === 'todo') {
-          baseTodoContent = candidate.content;
-          const parsed = parseTaskLines(candidate.content);
-          todoRows = parsed.length
-            ? parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done, indent: Number(item.indent) || 0 }))
-            : candidate.content.split('\n').map(t => ({ id: _uid(), text: t, done: false, indent: 0 }));
+          const loaded = loadTodoRowsFromContent(candidate.content);
+          baseTodoContent = loaded.baseContent;
+          todoRows = loaded.rows;
         } else if (currentType === 'note') {
           noteText = candidate.content;
         }
         session.restoreDraft();
         session.markDirty();
-      } else if (stored && stored.stale) {
-        // Keep the newer server copy in the editor, but offer the stale local
-        // draft to copy from instead of silently dropping it.
-        const staleText = [stored.title, stored.content].filter(Boolean).join('\n\n') || String(stored.content || '');
+      } else if (note && stored && (stored.stale || stored.recovered?.length)) {
+        // Keep the newer server copy in the editor, and offer the stale/recovered
+        // draft to copy from until the user explicitly discards it.
+        const staleSource = (stored.stale && typeof stored.content === 'string')
+          ? stored
+          : stored.recovered[stored.recovered.length - 1];
+        const staleText = [staleSource?.title, staleSource?.content].filter(Boolean).join('\n\n')
+          || String(staleSource?.content || '');
         if (staleText) {
           const notice = document.createElement('div');
           notice.className = 'note-form-draft-notice';
@@ -569,14 +691,30 @@ export function createQuickAdd({
         session.markDirty();
       }
     };
-    const clearDraft = () => {
+    const clearNewNoteDrafts = () => {
+      try {
+        localStorage.removeItem('odysseus-note-draft-__new__');
+        localStorage.removeItem('odysseus-note-recovery-__new__');
+        if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+          const toRemove = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('odysseus-note-draft-__new__')) toRemove.push(k);
+          }
+          for (const k of toRemove) localStorage.removeItem(k);
+        }
+      } catch (_) {}
+    };
+    const clearDraft = ({ keepRecovery = false } = {}) => {
       clearTimeout(draftTimer);
       draftTimer = null;
-      if (session) {
-        session.discardDraft(!note ? { includeForeign: true } : undefined);
-      }
       if (!note) {
-        try { localStorage.removeItem('odysseus-note-draft-__new__'); } catch (_) {}
+        if (session) session.discardDraft({ includeForeign: true });
+        clearNewNoteDrafts();
+        return;
+      }
+      if (!keepRecovery && session) {
+        session.discardDraft();
       }
     };
 
@@ -616,6 +754,7 @@ export function createQuickAdd({
         row.className = 'note-todo-row';
         row.dataset.id = item.id;
         row.dataset.indent = String(Number(item.indent) || 0);
+        row.dataset.srcLine = Number.isInteger(item.srcLine) ? String(item.srcLine) : '';
         if (Number(item.indent) > 0 && row.style) row.style.marginLeft = `${Number(item.indent) * 16}px`;
         row.innerHTML = `
           <button type="button" class="note-todo-check" aria-pressed="${item.done ? 'true' : 'false'}" aria-label="Mark done">
@@ -704,14 +843,15 @@ export function createQuickAdd({
       if (next === currentType) return;
       if (currentType === 'todo') {
         captureTodoRows();
-        const items = todoRows.map(r => ({ text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 })).filter(r => r.text);
-        noteText = baseTodoContent ? applyItemsToContent(baseTodoContent, items) : itemsToMarkdown(items);
+        noteText = serializeTodoContent(baseTodoContent, todoRows);
       } else captureText();
-      if (next === 'todo' && !todoRows.length) {
-        todoRows = noteText.split('\n').map(t => ({ id: _uid(), text: t, done: false, indent: 0 }));
-        if (!todoRows.length) todoRows = [{ id: _uid(), text: '', done: false, indent: 0 }];
+      if (next === 'todo') {
+        const loaded = loadTodoRowsFromContent(noteText);
+        baseTodoContent = loaded.baseContent;
+        todoRows = loaded.rows.length ? loaded.rows : [{ id: _uid(), text: '', done: false, indent: 0, srcLine: null }];
+      } else if (next === 'note' && currentType === 'todo') {
+        baseTodoContent = '';
       }
-      if (next === 'note' && currentType === 'todo') baseTodoContent = '';
       currentType = next;
       form.dataset.noteType = currentType;
       seg.classList.toggle('is-todo', currentType === 'todo');
@@ -876,7 +1016,7 @@ export function createQuickAdd({
           let rendered = Boolean(lastSavedNote);
           if (await applyPendingMeta(bodyChanged)) rendered = true;
 
-          clearDraft();
+          clearDraft({ keepRecovery: true });
           if (!rendered) {
             if (onNoteSaved) {
               form.remove();

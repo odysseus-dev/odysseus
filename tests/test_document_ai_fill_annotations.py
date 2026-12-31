@@ -172,3 +172,33 @@ async def test_ai_fill_returns_clamped_annotations(tmp_path, test_db, monkeypatc
             {"page": 1, "x": 0.0, "y": 10.0, "w": 25.0, "h": 4.0, "value": "Jane Doe"},
         ]
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, status", [(RuntimeError("down"), 502), ("Sorry, I cannot.", 502), ("[]", None)])
+async def test_ai_fill_tells_a_failure_from_nothing_to_fill(tmp_path, test_db, monkeypatch, answer, status):
+    _install_fake_fitz(monkeypatch)
+    uid = "c" * 32
+    (tmp_path / f"{uid}.pdf").write_bytes(b"%PDF-1.4")
+    doc_id = _make_doc(test_db, f'<!-- pdf_source upload_id="{uid}" -->\n\nBody', owner="alice")
+    ep = _endpoint(_FakeUploadHandler(tmp_path, owners={uid: "alice"}))
+
+    import src.document_processor as dp
+    import src.llm_core as llm_core
+
+    monkeypatch.setattr(dp, "_load_vl_settings", lambda: {"vision_model": "vl-test"})
+    monkeypatch.setattr(dp, "_resolve_vl_model", lambda cfg, owner=None: ("http://vl", "vl-test", {}))
+
+    async def fake_llm(url, model_id, messages, **kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(llm_core, "llm_call_async", fake_llm)
+    call = ep(doc_id, _FakeRequest({"instruction": "Name is Jane Doe"}, user="alice"))
+    if status is None:
+        assert await call == {"annotations": []}
+        return
+    with pytest.raises(HTTPException) as exc:
+        await call
+    assert exc.value.status_code == status

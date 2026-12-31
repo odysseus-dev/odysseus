@@ -227,22 +227,12 @@ function _sanitizeHtmlOnce(html) {
   ).forEach(el => el.remove());
 
   const URL_ATTRS = ['href', 'src', 'xlink:href', 'srcset', 'action', 'formaction', 'background', 'poster', 'data'];
-  // Strip classes, IDs, data-* attributes, and form/interactive hooks so
-  // remote email HTML cannot spoof app delegated click targets (.run-code,
-  // .model-endpoint-add-btn, etc.) or clobber DOM lookups.
+  // A mail's button may not submit the app's forms or open its popovers.
   const STRIP_ATTRS = new Set([
-    'class', 'id', 'name', 'is', 'contenteditable', 'srcdoc',
+    'name', 'is', 'contenteditable', 'srcdoc',
     'form', 'formaction', 'formmethod', 'formtarget',
-    'popovertarget', 'popovertargetaction', 'command', 'commandfor',
+    'popover', 'popovertarget', 'popovertargetaction', 'command', 'commandfor',
   ]);
-  // Signature folding looks for these exact mail-client markers.
-  const SIGNATURE_IDS = new Set(['Signature', 'signature', 'divRplyFwdMsg']);
-  const signatureMarker = (el, name) => {
-    if (name === 'class' && el.classList.contains('gmail_signature')) return 'gmail_signature';
-    if (name === 'data-smartmail' && el.getAttribute(name) === 'gmail_signature') return 'gmail_signature';
-    if (name === 'id' && SIGNATURE_IDS.has(el.id)) return el.id;
-    return '';
-  };
 
   const STRIP_CSS_PROPS = ['color', 'background', 'background-color',
                            'font-family', 'font', '-webkit-text-fill-color',
@@ -256,7 +246,7 @@ function _sanitizeHtmlOnce(html) {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('on')) { el.removeAttribute(attr.name); continue; }
-      if (name === 'srcdoc' || name === 'name') { el.removeAttribute(attr.name); continue; }
+      if (STRIP_ATTRS.has(name)) { el.removeAttribute(attr.name); continue; }
       if (name === 'id' || name === 'class' || name.startsWith('data-')) {
         _keepMailMark(el, attr.name, attr.value);
         continue;

@@ -1925,7 +1925,7 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
 
 /** Models found running on the user's machines that have no card of their own. */
 function _foundWithoutCard(tasks) {
-  const cards = new Set(tasks.filter(t => t.type === 'serve' && t.status === 'running')
+  const cards = new Set(tasks.filter(t => t.type === 'serve' && _isLiveTask(t))
     .map(t => `${_connectHostFromRemote(t.remoteHost, '')}:${_taskPort(t)}`));
   return foundServers((key, port) => cards.has(`${_connectHostFromRemote(key, '')}:${port}`));
 }

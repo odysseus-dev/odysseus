@@ -136,6 +136,23 @@ console.log(JSON.stringify({{ ports: shown[0].models.map(x => x.port), adds: htm
     assert "<b>" not in out["html"] and "stop" not in out["html"].lower()
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_server_with_its_own_card_is_not_listed_as_found():
+    source = (ROOT / "static/js/cookbookRunning.js").read_text(encoding="utf-8")
+    start = source.index("function _foundWithoutCard")
+    module = (ROOT / "static/js/cookbook/domain/running/taskPresentation.js").read_text(encoding="utf-8")
+    live = module.index("function _isLiveTask")
+    script = module[live:module.index("\n}\n", live) + 2] + source[start:source.index("\n}\n", start) + 2] + """
+const _connectHostFromRemote = host => host || 'localhost';
+const _taskPort = t => t.port;
+const foundServers = hasCard => [1, 2, 3, 4].filter(port => !hasCard('', port));
+const serve = (port, status) => ({ type: 'serve', port, status });
+console.log(JSON.stringify(_foundWithoutCard([serve(1, 'running'), serve(2, 'ready'), serve(3, 'stopped')])));
+"""
+    run = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    assert json.loads(run.stdout) == [3, 4]
+
+
 def test_settings_scan_uses_the_cookbook_list():
     root = Path(__file__).resolve().parents[1]
     html = (root / "static/index.html").read_text(encoding="utf-8")

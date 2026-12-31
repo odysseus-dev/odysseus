@@ -1687,6 +1687,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         )
 
         all_annotations = []
+        answered = 0
         pdf_doc = fitz.open(pdf_path)
         try:
             for page_index in range(pdf_doc.page_count):
@@ -1735,6 +1736,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     continue
                 if not isinstance(parsed, list):
                     continue
+                answered += 1
                 for item in parsed:
                     if not isinstance(item, dict):
                         continue
@@ -1766,6 +1768,8 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         finally:
             pdf_doc.close()
 
+        if not answered:
+            raise HTTPException(502, "The vision model did not return a usable answer for any page")
         return {"annotations": all_annotations}
 
     # ---- GET /api/document/{doc_id}/render-pdf ----
