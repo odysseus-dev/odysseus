@@ -1599,6 +1599,8 @@ class ToolRunSecurityContext:
     # Driven by a bearer API token, not a person at a browser. Privileged
     # tools are refused outright and no approval can lift that.
     delegated_credential: bool = False
+    # Unattended, scheduled, or background invocation (never turns off the guard).
+    unattended: bool = False
     explicit_untrusted_seen: bool = False
     prompt_external_untrusted_seen: bool = False
     # Untrusted content other than the note a chat was started from and the
@@ -1744,6 +1746,18 @@ class ToolRunSecurityContext:
         lift = gate_lift(grant, tool_name, content, external_origin=self.external_origin_seen)
         return lift if lift.allowed else None
 
+    def _can_disable_external_context_gate(self) -> bool:
+        """True only inside a signed-in trusted owner's live interactive chat."""
+        if self.delegated_credential or self.unattended or self.unattended_tools:
+            return False
+        from src.agent_runtime.authority import active_request_authority
+        from src.tool_security import owner_is_admin_or_single_user
+
+        authority = active_request_authority()
+        if authority is None or authority.inherited or not authority.live_owner_chat:
+            return False
+        return owner_is_admin_or_single_user(authority.owner)
+
     def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
                      allow_session_bypass: bool = True) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
@@ -1776,12 +1790,12 @@ class ToolRunSecurityContext:
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
         gate_enabled = TOOL_APPROVAL_GATE_ENABLED
-        if gate_enabled:
+        if gate_enabled and self._can_disable_external_context_gate():
             try:
                 from src.settings import get_setting
                 gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
             except Exception:
-                pass
+                gate_enabled = True
         if not gate_enabled:
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (

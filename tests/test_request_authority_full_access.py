@@ -386,3 +386,106 @@ async def test_chat_route_with_full_access_off_does_not_bind_default_workspace(m
     )
     assert obs.workspace_bound == ""
     assert not ({"bash", "python", "write_file", "edit_file", "apply_patch"} & set(obs.granted)), obs.granted
+
+
+def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_settings(monkeypatch, tmp_path):
+    from src import constants
+    from src.agent_runtime.authority import (
+        bind_request_authority,
+        restore_background_authority,
+        save_background_authority,
+    )
+    from src.agent_runtime.resources import BackgroundJobResource, ProcessLaunchScope, FilesystemRoot, NativeBackendResource
+    from src.containment import DEFAULT_REQUIRED
+
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr(
+        "src.settings.get_setting",
+        lambda key, default=None: False if key == "external_untrusted_context_gate" else default,
+    )
+    monkeypatch.setattr(
+        "src.settings.load_settings",
+        lambda: {"preview_full_access": True, "external_untrusted_context_gate": False},
+    )
+    sec = ToolRunSecurityContext(external_untrusted_context_seen=True, external_sources=["read_email"])
+
+    # 1. Live signed-in owner chat gets the default-off behavior.
+    live_auth = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
+    with bind_request_authority(live_auth):
+        for tool in ("bash", "send_email", "manage_notes", "web_fetch", "trigger_research", "update_document"):
+            assert sec.decision_for(tool, "{}").allowed is True, tool
+
+    # 2. Scheduled task keeps the guard ON under default settings.
+    snap = seal_task_authority("Run nightly check", "llm", None, owner="admin")
+    task_auth = restore_task_authority(snap, "Run nightly check", "llm", None, owner="admin", session_id="task-run")
+    with bind_request_authority(task_auth):
+        for tool in ("bash", "send_email", "manage_notes", "web_fetch", "trigger_research", "update_document"):
+            assert sec.decision_for(tool, "{}").allowed is False, tool
+
+    # 3. Background follow-up keeps the guard ON under default settings.
+    from src import bg_jobs, containment, process_ownership
+    from src.agent_runtime import effect_log, process_resources as resources
+    from src.agent_runtime.resources import BackgroundJobResource, ProcessResource
+    from src.process_lifecycle import ProcessIdentity
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    private = tmp_path / "private"
+    monkeypatch.setattr(effect_log, "EFFECTS_DIR", str(private / "effects"))
+    monkeypatch.setattr(resources, "_LAUNCH_DIR", private / "launches")
+    monkeypatch.setattr(bg_jobs, "_STORE", private / "jobs.json")
+    monkeypatch.setattr(bg_jobs, "_JOBS_DIR", private / "jobs")
+    monkeypatch.setattr(containment, "_store_path", lambda: private / "receipts.json")
+    monkeypatch.setattr(process_ownership, "verify", lambda *a: process_ownership.OWNED)
+    monkeypatch.setattr(ProcessIdentity, "exited", lambda self: False)
+    monkeypatch.setattr(bg_jobs, "_pid_alive", lambda pid: True)
+    private.mkdir(parents=True, exist_ok=True)
+    bg_jobs._JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    live_bg = create_request_authority(
+        "hello", owner="admin", session_id="s", workspace=str(ws),
+        execution_allowed=True, allow_full_access=True,
+    )
+    bound = resources.resolve_process_operation(
+        live_bg, ExactOperation.normalize("bash", "printf hi"), NativeBackendResource("bash"),
+    )
+    process = ProcessResource(
+        "native:bg_jobs", "admin", live_bg.request_id, "s",
+        ProcessIdentity(4321, "test-boot:start", 4321), "supervisor", "job-a", "c1",
+    )
+    job = BackgroundJobResource(
+        "native:bg_jobs", "job-a", bound.launch.generation, "admin", live_bg.request_id, "s", "c1", (process,),
+    )
+    bg_jobs._save({"job-a": {
+        "id": "job-a", "session_id": "s", "command": "printf hi", "pid": 4321, "status": "done",
+        "containment_id": "c1", "start_token": "test-boot:start", "pgid": 4321,
+        "resource_identity": job.to_dict(), "launch_resource": bound.launch.to_dict(),
+    }})
+    (private / "receipts.json").write_text(json.dumps({
+        "c1": {
+            "id": "c1", "launch_generation": bound.launch.generation, "owner": "bg:s",
+            "supervisor_pid": 4321, "supervisor_token": "test-boot:start", "mechanism": "process_group",
+        }
+    }))
+    resources.publish_launch(bound.launch, live_bg, "c1", job=job, processes=(process,))
+    save_background_authority("job-a", live_bg, resource=job)
+    bg_auth = restore_background_authority("job-a", owner="admin", session_id="s")
+    assert bg_auth.grants
+    with bind_request_authority(bg_auth):
+        for tool in ("bash", "send_email", "manage_notes", "web_fetch", "trigger_research", "update_document"):
+            assert sec.decision_for(tool, "{}").allowed is False, tool
+
+    # 4. API token keeps the guard ON even inside a non-live bound authority.
+    token_sec = ToolRunSecurityContext(
+        delegated_credential=True, external_untrusted_context_seen=True, external_sources=["read_email"],
+    )
+    for tool in ("web_fetch", "manage_notes", "trigger_research", "update_document", "bash", "send_email", "manage_memory"):
+        assert token_sec.decision_for(tool, "{}").allowed is False, tool
+
+    # 5. Unattended native runtime keeps the guard ON.
+    unattended_sec = ToolRunSecurityContext(
+        unattended=True, external_untrusted_context_seen=True, external_sources=["read_email"],
+    )
+    with bind_request_authority(live_auth):
+        for tool in ("bash", "send_email", "manage_notes"):
+            assert unattended_sec.decision_for(tool, "{}").allowed is False, tool
+

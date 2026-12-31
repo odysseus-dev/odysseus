@@ -228,6 +228,10 @@ class RequestAuthority:
     approval_grants: tuple[OperationGrant, ...] = ()
     # The owner account's creation stamp when the request was admitted.
     owner_created: float | None = None
+    # True only when built in-memory for a signed-in trusted owner's live chat
+    # (never persisted, inherited, delegated, or restored from tasks/jobs).
+    live_owner_chat: bool = False
+    full_access_granted: bool = False
 
     def __post_init__(self):
         if (not isinstance(self.request_id, str) or not self.request_id
@@ -243,7 +247,9 @@ class RequestAuthority:
                 or any(not isinstance(g, OperationGrant) or not g.actions or g.inputs is not None
                        or g.requires_autonomy for g in self.approval_grants)
                 or len({g.tool for g in self.approval_grants}) != len(self.approval_grants)
-                or any(type(v) is not bool for v in (self.block_all, self.disable_mcp, self.inherited))
+                or any(type(v) is not bool for v in (
+                    self.block_all, self.disable_mcp, self.inherited,
+                    self.live_owner_chat, self.full_access_granted))
                 or type(self.project_scope_known) is not bool
                 or (self.project_id is not None and (not self.project_scope_known
                     or not isinstance(self.project_id, str) or not self.project_id.strip()))
@@ -473,7 +479,8 @@ class RequestAuthority:
                        resource_roots=roots, backend_resources=backends, owned_scopes=owned,
                        launch_scopes=launches, process_resources=processes, job_resources=jobs,
                        browser_sessions=browser_sessions, browser_pages=browser_pages,
-                       autonomy=autonomy)
+                       autonomy=autonomy,
+                       live_owner_chat=False, full_access_granted=False)
 
     def continuation(self, *, owner=None, session_id=None):
         """A server continuation may rebind a session, never change owner/grants.
@@ -487,6 +494,7 @@ class RequestAuthority:
         if self.project_id is not None and self.session_id != rebound:
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         return replace(self, session_id=rebound, inherited=True, approval_grants=(),
+                       live_owner_chat=False, full_access_granted=False,
                        owned_scopes=tuple(replace(s, thread_id=rebound) for s in self.owned_scopes) if rebound else (),
                        process_resources=tuple(r for r in self.process_resources if r.thread_id == rebound),
                        job_resources=tuple(r for r in self.job_resources if r.thread_id == rebound),
@@ -773,7 +781,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                              autonomy_enables_execution=False, canonical_catalog=False,
                              observations=frozenset(),
                              allow_manager_proposals=False,
-                             allow_full_access=False):
+                             allow_full_access=False,
+                             live_owner_chat=False):
     """Deterministic server policy over semantic facts, never schema inventory.
 
     ``autonomy`` is the chat's Auto/YOLO binding from the owner's policy route.
@@ -965,6 +974,13 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                        and resource.tool_id in exact_only
                        and resource.tool_id in approvable)
     thread_id = str(session_id or "")
+    live_chat = False
+    if live_owner_chat or allow_full_access:
+        try:
+            import src.tool_security as _tool_security
+            live_chat = bool(_tool_security.owner_is_admin_or_single_user(owner))
+        except Exception:
+            live_chat = False
     authority = RequestAuthority(uuid4().hex, owner, thread_id,
         str(workspace or ""), tuple(grants), backend_resources=tuple(
             r for r in backends if canonical_tool(r.tool_id) in resolution.ceiling),
@@ -974,7 +990,9 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         autonomy=grant.binding() if grant is not None else None,
         approval_grants=tuple(g for g in resolution.approval_grants
                               if NativeBackendResource(g.tool) in backends),
-        owner_created=_owner_created(owner))
+        owner_created=_owner_created(owner),
+        live_owner_chat=live_chat,
+        full_access_granted=full_access)
     return authority.restrict(policy or build_effective_tool_policy(last_user_message=request_text))
 
 
@@ -1018,6 +1036,13 @@ def request_authority_for_http(request, request_text, **context):
     if is_internal_tool_request(request):
         return RequestAuthority.admitted_empty(owner=context.get("owner"),
             session_id=context.get("session_id"), workspace=context.get("workspace")).restrict(context.get("policy"))
+    if "live_owner_chat" not in context:
+        from src.auth_helpers import is_delegated_credential
+        from src.agent_runtime.runtime_selection import unattended_native_runtime
+        context["live_owner_chat"] = (
+            not is_delegated_credential(request)
+            and not unattended_native_runtime(context.get("client_runtime_context"))
+        )
     authority = create_request_authority(request_text, **context)
     if hasattr(request.state, "owner_created"):
         authority = replace(authority, owner_created=request.state.owner_created)

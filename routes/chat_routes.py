@@ -4398,6 +4398,11 @@ def setup_chat_routes(
                     and not unattended_native_runtime(client_runtime_context)
                     and not is_internal_tool_request(request)
                 ),
+                live_owner_chat=(
+                    not _delegated_credential
+                    and not unattended_native_runtime(client_runtime_context)
+                    and not is_internal_tool_request(request)
+                ),
             )
             _selected_mailbox_read = False
             if (chat_mode == "agent" and active_email_ctx and exact_tool_approval is None

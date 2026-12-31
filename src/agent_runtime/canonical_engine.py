@@ -925,6 +925,12 @@ async def stream_execution(options, profile):
             inherited_sources=tuple(options.get('inherited_sources') or ()),
             own_data_read=bool(options.get('own_data_read')),
             delegated_credential=bool(options.get('delegated_credential')),
+            unattended=bool(
+                native
+                or unattended_native_runtime(options.get('client_runtime_context'))
+                or options.get('workload') == 'background'
+                or hook is not None
+            ),
             unattended_tools=NATIVE_WORKSPACE_TOOLS if native else frozenset(),
             approval_gate_bypassed=bool(
                 signed_session_grant or (exact_approval and exact_approval.allow_remaining_actions)),
