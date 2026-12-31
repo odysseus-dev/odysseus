@@ -1301,11 +1301,13 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 fallback_headers=getattr(session, "headers", None),
                 owner=owner or None,
             )
-            if not util_model:
+            if not util_model and session.model:
                 from src.model_policy import require_model_allowed_for_owner
                 require_model_allowed_for_owner(owner, session.model)
             compact_url = util_url or session.endpoint_url
             compact_model = util_model or session.model
+            if not compact_url or not compact_model:
+                raise HTTPException(400, "No model configured for compaction")
             compact_headers = util_headers if util_url else session.headers
 
             from src.context_compactor import SELF_SUMMARY_SYSTEM_PROMPT, normalize_compaction_summary

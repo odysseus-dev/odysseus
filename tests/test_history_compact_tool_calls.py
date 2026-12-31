@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
@@ -309,3 +310,31 @@ def test_registered_manual_compact_route_rejects_active_agent_run(monkeypatch):
     assert "active run" in response.text
     assert captured == {}
     assert manager.replaced_messages is None
+
+
+@pytest.mark.parametrize("routes", ["session", "history"])
+@pytest.mark.parametrize("model, status, detail", [
+    ("", 400, "No model configured for compaction"), ("big-model", 403, "not allowed to use model 'big-model'"),
+])
+def test_compacting_without_a_model_is_no_question_of_permission(monkeypatch, routes, model, status, detail):
+    import src.agent_runs as agent_runs
+    import src.endpoint_resolver as endpoint_resolver
+    import src.model_context as model_context
+    import src.model_policy as model_policy
+
+    module = session_routes if routes == "session" else history_routes
+    monkeypatch.setattr(session_routes, "router", APIRouter(prefix="/api", tags=["sessions"]))
+    monkeypatch.setattr(module, "_verify_session_owner", lambda request, session_id: None)
+    monkeypatch.setattr(agent_runs, "is_active", lambda session_id: False)
+    monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *args, **kwargs: (None, None, {}))
+    monkeypatch.setattr(model_context, "get_context_length", lambda endpoint_url, model: 1000)
+    monkeypatch.setattr(model_policy, "allowed_models_for_owner", lambda owner, **kwargs: ["cheap-model"])
+
+    session = _FakeSession([ChatMessage("user", f"Message {number}") for number in range(8)])
+    session.model = model
+    manager = _FakeSessionManager(session)
+    app = FastAPI()
+    app.include_router(session_routes.setup_session_routes(manager, {}) if routes == "session"
+                       else history_routes.setup_history_routes(manager))
+    response = TestClient(app).post("/api/session/session-1/compact")
+    assert response.status_code == status and detail in response.json()["detail"]
