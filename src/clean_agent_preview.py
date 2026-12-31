@@ -3336,7 +3336,7 @@ def compact_schemas(schemas, *, model=None):
             if isinstance(properties.get('code'), dict):
                 properties['code']['description'] = 'Valid Python source code to execute once.'
         elif function.get('name') == 'private_browser':
-            if os.getenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY', '0').strip().lower() in {
+            if os.getenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY', '1').strip().lower() in {
                 '0', 'false', 'no', 'off',
             }:
                 function['description'] = (
