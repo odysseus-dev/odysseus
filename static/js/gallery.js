@@ -14,13 +14,16 @@ import { topPortalZ } from './toolWindowZOrder.js';
 import sessionModule from './sessions.js';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import { escapeHtml } from './shared/domain/html.js';
-import { derivePhotoFallbackName, isVideoUrl } from './gallery/domain/library/photoMetadata.js';
+import { derivePhotoFallbackName, formatBatchVisionCost, isVideoUrl, thumbUrl as _thumbUrl } from './gallery/domain/library/photoMetadata.js';
 import { renderGallerySkeletons, renderGalleryGrid, renderGalleryLoadError } from './gallery/ui/library/photoGrid.js';
 
 const API_BASE = window.location.origin;
 const ACTIVE_EDITOR_SESSION_KEY = 'odysseus-gallery-active-editor-v1';
 let _open = false;
 let _galleryResizeHandler = null;
+let _galleryScrollHandler = null;
+let _galleryImageModels = [];
+let _galleryImageModelRender = null;
 
 // ── Image editor, loaded on first use ──
 // galleryEditor.js plus everything under js/editor/ is 54 modules / 576 KB.
@@ -744,7 +747,7 @@ function _renderAlbumsGrid() {
     // a stale cover from before the album was emptied looks like the
     // album still has photos in it.
     const cover = (a.cover_url && a.count > 0)
-      ? `<img src="${_esc(a.cover_url)}" alt="" loading="lazy" />`
+      ? `<img src="${_esc(_thumbUrl(a.cover_thumb_url || a.cover_url))}" alt="" loading="lazy" decoding="async" />`
       : `<div class="gallery-album-placeholder">
            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
          </div>`;
@@ -856,7 +859,7 @@ function _wireAlbumsEvents(scope) {
       // Spawn an ephemeral file picker scoped to this album.
       const picker = document.createElement('input');
       picker.type = 'file';
-      picker.accept = 'image/*,video/*';
+      picker.accept = 'image/*,video/*,.tif,.tiff';
       picker.multiple = true;
       picker.style.display = 'none';
       picker.addEventListener('change', async () => {
@@ -1352,24 +1355,44 @@ function _renderEditorLanding() {
   document.getElementById('gallery-editor-import')?.addEventListener('click', () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*';
-    input.addEventListener('change', () => {
+    input.accept = 'image/*,.tif,.tiff';
+    input.addEventListener('change', async () => {
       const file = input.files && input.files[0];
       if (!file) return;
       const name = (file.name || 'Imported image').replace(/\.[^.]+$/, '') || 'Imported image';
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          await openEditor(reader.result, null, null, name);
-        } catch (e) {
-          console.error('[gallery] image import failed', e);
-          uiModule?.showError?.('Could not import that image');
-        }
-      };
-      reader.onerror = () => uiModule?.showError?.('Could not read that file');
-      reader.readAsDataURL(file);
+      try {
+        const dataUrl = await readImageFileAsDataUrl(file);
+        await openEditor(dataUrl, null, null, name);
+      } catch (e) {
+        console.error('[gallery] image import failed', e);
+        uiModule?.showError?.(e && e.message ? e.message : 'Could not import that image');
+      }
     });
     input.click();
+  });
+}
+
+// Browsers cannot decode TIFF in <img>/Image(), so TIFFs are converted to PNG
+// on the server before the editor (or gallery) ever sees them.
+async function readImageFileAsDataUrl(file) {
+  const isTiff = /\.tiff?$/i.test(file.name || '') || file.type === 'image/tiff';
+  let blob = file;
+  if (isTiff) {
+    const form = new FormData();
+    form.append('file', file, file.name || 'image.tif');
+    const res = await fetch('/api/image/convert-to-png', { method: 'POST', body: form });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { const body = await res.json(); detail = body.detail || body.error || detail; } catch (_) {}
+      throw new Error(detail || 'Could not convert that TIFF');
+    }
+    blob = await res.blob();
+  }
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read that file'));
+    reader.readAsDataURL(blob);
   });
 }
 
@@ -1381,7 +1404,7 @@ function _wireUploadTile() {
   tile.addEventListener('click', () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*,video/*';
+    input.accept = 'image/*,video/*,.tif,.tiff';
     input.multiple = true;
     input.addEventListener('change', async () => {
       if (!input.files.length) return;
@@ -1451,6 +1474,7 @@ function _renderGrid() {
   const grid = document.getElementById('gallery-grid');
   if (!grid) return;
   const hasActiveFilters = Boolean(_search || _activeTags.length || _activeModel || _activeAlbum || _favoritesOnly);
+  if (_galleryCascaded) grid.classList.remove('gallery-just-opened');
   renderGalleryGrid({
     grid,
     loadMore: document.getElementById('gallery-load-more'),
@@ -1610,7 +1634,13 @@ function _openDetail(img) {
         ${img.gps ? `<div class="gallery-detail-section"><label>Location</label><div>${_esc(img.gps.lat)}, ${_esc(img.gps.lng)}</div></div>` : ''}
         ${aiTags ? `<div class="gallery-detail-section"><label>AI Tags</label><div class="gallery-ai-tags">${aiTags.split(',').map(t => t.trim()).filter(Boolean).map(t => `<button class="gallery-ai-chip gallery-aitag-chip" data-tag-filter="${_esc(t)}" title="AI-generated tag — click to filter to photos tagged “${_esc(t)}”"><span class="gallery-aitag-mark" aria-hidden="true">✦</span>${_esc(t)}</button>`).join('')}</div></div>` : ''}
         <div class="gallery-detail-section">
-          <label>Tags</label>
+          <div class="gallery-detail-tags-head">
+            <label>Tags</label>
+            <span class="gallery-detail-ocr-actions">
+              <button type="button" class="gallery-detail-mini-btn" id="gallery-detail-vlocr" title="Extract visible text with the vision model">VL OCR</button>
+              <button type="button" class="gallery-detail-mini-btn" id="gallery-detail-localocr" title="Extract visible text locally">OCR</button>
+            </span>
+          </div>
           <div class="gallery-ai-tags" id="gallery-user-tag-chips">${userTags.split(',').map(t => t.trim()).filter(Boolean).map(t => `<button class="gallery-ai-chip gallery-user-chip" data-tag-filter="${_esc(t)}" title="Filter to photos tagged “${_esc(t)}”">${_esc(t)}<span class="gallery-tag-x" title="Remove tag" aria-label="Remove tag">×</span></button>`).join('')}</div>
           <div class="gallery-tag-input-wrap">
             <input type="text" class="gallery-tag-input" id="gallery-tag-input"
@@ -1839,6 +1869,53 @@ function _openDetail(img) {
       uiModule.showError(clearMode ? 'Clear failed' : 'AI tagging failed');
     }
   });
+
+  const _runGalleryOcr = async (mode, btn) => {
+    const stage = document.getElementById('gallery-detail-image-wrap') || document.getElementById('gallery-detail-img')?.parentElement;
+    let overlay = null, spinner = null, cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      try { spinner?.destroy?.(); } catch (_) {}
+      overlay?.remove();
+    };
+    if (stage) {
+      overlay = document.createElement('div');
+      overlay.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:color-mix(in srgb, var(--bg) 55%, transparent);z-index:5;';
+      try {
+        spinner = spinnerModule.createWhirlpool(36);
+        spinner.element.style.cssText = 'width:36px;height:36px;margin:0;';
+        overlay.appendChild(spinner.element);
+      } catch (_) {}
+      const label = document.createElement('div');
+      label.textContent = mode === 'local' ? 'Running OCR…' : 'Reading text…';
+      label.style.cssText = 'font-size:11px;opacity:0.7;';
+      overlay.appendChild(label);
+      if (getComputedStyle(stage).position === 'static') stage.style.position = 'relative';
+      stage.appendChild(overlay);
+    }
+    btn.disabled = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/gallery/${img.id}/ocr?mode=${encodeURIComponent(mode)}`, {
+        method: 'POST', credentials: 'same-origin',
+      });
+      const data = await res.json();
+      cleanup();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'OCR failed');
+      img.caption = data.text || '';
+      img.caption_model = data.model || '';
+      uiModule.showToast(mode === 'local' ? 'Local OCR text added' : 'VL OCR text added');
+      _openDetail(img);
+    } catch (e2) {
+      cleanup();
+      uiModule.showError(`OCR failed: ${e2.message || e2}`);
+    } finally {
+      btn.disabled = false;
+      cleanup();
+    }
+  };
+  document.getElementById('gallery-detail-vlocr')?.addEventListener('click', (e) => _runGalleryOcr('vl', e.currentTarget));
+  document.getElementById('gallery-detail-localocr')?.addEventListener('click', (e) => _runGalleryOcr('local', e.currentTarget));
 
   document.getElementById('gallery-download-btn').addEventListener('click', async () => {
     try {
@@ -2145,41 +2222,6 @@ function _makeGalleryDraggable(content) {
 // Re-export the manager for the rail click handler
 import * as Modals from './modalManager.js';
 
-// Module-owned listeners resolve the current picker; closed modals are never retained.
-window.addEventListener('ge-ai-command-model-change', (e) => {
-  let val = (e && e.detail && typeof e.detail.value === 'string') ? e.detail.value : '';
-  const imageModelSelect = document.getElementById('gallery-image-model');
-  if (imageModelSelect && imageModelSelect._modelsReady) {
-    if (val && ![...imageModelSelect.options].some(o => o.value === val)) {
-      if (localStorage.getItem('ge-ai-command-model') === val) localStorage.removeItem('ge-ai-command-model');
-      val = '';
-    }
-    if (imageModelSelect.value !== val) {
-      imageModelSelect.value = val;
-      if (imageModelSelect.value !== val) imageModelSelect.value = '';
-    }
-  }
-  try {
-    if (val) localStorage.setItem('ge-ai-command-model', val);
-    else localStorage.removeItem('ge-ai-command-model');
-  } catch (_) {}
-});
-window.addEventListener('storage', (e) => {
-  const imageModelSelect = document.getElementById('gallery-image-model');
-  if (e && e.key === 'ge-ai-command-model' && imageModelSelect?._modelsReady) {
-    let val = e.newValue || '';
-    if (val && ![...imageModelSelect.options].some(o => o.value === val)) {
-      if (localStorage.getItem('ge-ai-command-model') === val) localStorage.removeItem('ge-ai-command-model');
-      val = '';
-    }
-    if (imageModelSelect.value !== val) {
-      imageModelSelect.value = val;
-      if (imageModelSelect.value !== val) imageModelSelect.value = '';
-    }
-  }
-});
-
-
 export function openGallery() {
   // If already minimized — restore in place, preserve all state
   if (Modals.isRegistered('gallery-modal') && Modals.isMinimized('gallery-modal')) {
@@ -2312,10 +2354,9 @@ export function openGallery() {
           </div>
           <div class="admin-card">
             <h2>Image model</h2>
-            <p class="memory-desc doclib-desc">Model used for AI edits and generated content in the editor (Quick Edit). Shared with the Quick Edit model picker.</p>
-            <select id="gallery-image-model" style="margin-top:8px;width:100%;">
-              <option value="">Loading…</option>
-            </select>
+            <p class="memory-desc doclib-desc">Model used for AI edits and generated content in the editor (Quick Edit). Change it in Settings → AI Defaults → Image Generation.</p>
+            <div class="gallery-image-model-current" id="gallery-image-model-current">Loading…</div>
+            <button type="button" class="ge-vision-link gallery-image-model-link" id="gallery-image-model-link">Open image model settings</button>
           </div>
         </div>
       </div>
@@ -2480,8 +2521,10 @@ export function openGallery() {
   });
 
   document.getElementById('gallery-load-more').addEventListener('click', () => {
+    if (_loadingMore) return;
+    _loadingMore = true;
     _offset = _items.length;
-    _fetchLibrary(true);
+    Promise.resolve(_fetchLibrary(true)).finally(() => { _loadingMore = false; });
   });
 
   // Infinite scroll: auto-load the next page when the Load-more button nears the
@@ -2504,7 +2547,7 @@ export function openGallery() {
       Promise.resolve(_fetchLibrary(true)).finally(() => { _loadingMore = false; });
     }
   };
-  document.addEventListener('scroll', () => {
+  document.addEventListener('scroll', _galleryScrollHandler = () => {
     if (_scrollTick) return;
     _scrollTick = true;
     requestAnimationFrame(_maybeAutoLoad);
@@ -2556,62 +2599,90 @@ export function openGallery() {
   // and the SAME localStorage key `ge-ai-command-model` (value `<endpoint_id>::<id>`)
   // so the two stay in sync.
   const _GE_MODEL_KEY = 'ge-ai-command-model';
-  const imageModelSelect = document.getElementById('gallery-image-model');
-  if (imageModelSelect) {
+  if (!window.__odysseusGalleryImageModelListenersBound) {
+    window.__odysseusGalleryImageModelListenersBound = true;
+    window.addEventListener('storage', (e) => {
+      if (!e.key || e.key === _GE_MODEL_KEY) _galleryImageModelRender?.(e.key ? e.newValue : undefined);
+    });
+    window.addEventListener('ge-ai-command-model-change', (e) => {
+      const value = (e && e.detail && typeof e.detail.value === 'string') ? e.detail.value : '';
+      try {
+        if (value) localStorage.setItem(_GE_MODEL_KEY, value);
+        else localStorage.removeItem(_GE_MODEL_KEY);
+      } catch (_) {}
+      _galleryImageModelRender?.(value);
+    });
+  }
+  const imageModelCurrent = document.getElementById('gallery-image-model-current');
+  const imageModelLink = document.getElementById('gallery-image-model-link');
+  if (imageModelLink) {
+    imageModelLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      import('./settings.js?v=20260912writingstyle3').then(m => {
+        m.open('ai', { section: 'image-generation' });
+        const sm = document.getElementById('settings-modal');
+        const gm = document.getElementById('gallery-modal');
+        if (sm) {
+          const gz = gm ? (parseInt(getComputedStyle(gm).zIndex) || 0) : 0;
+          sm.style.setProperty('z-index', String(Math.max(gz + 1, 10050)), 'important');
+        }
+      }).catch(() => {});
+    });
+  }
+  if (imageModelCurrent) {
+    const _renderImageModel = (savedOverride) => {
+      const el = document.getElementById('gallery-image-model-current');
+      if (!el) return;
+      const saved = savedOverride !== undefined ? (savedOverride || '') : (localStorage.getItem(_GE_MODEL_KEY) || '');
+      const modelPart = saved.includes('::') ? saved.split('::').pop() : saved;
+      const match = saved
+        ? (_galleryImageModels.find(m => {
+            const ep = m.endpoint_id ? String(m.endpoint_id) : (m.source === 'local' ? 'local' : '');
+            return (ep ? `${ep}::${m.id}` : m.id) === saved;
+          }) || _galleryImageModels.find(m => m.id === modelPart))
+        : null;
+      const canonical = match
+        ? (() => {
+            const ep = match.endpoint_id ? String(match.endpoint_id) : (match.source === 'local' ? 'local' : '');
+            return ep ? `${ep}::${match.id}` : match.id;
+          })()
+        : modelPart;
+      el.textContent = match
+        ? `${match.id} · ${match.provider || ''} (${match.kind || 'edit'})`.trim()
+        : (modelPart || 'Default (configured provider)');
+      el.title = canonical || 'Default (configured provider)';
+    };
+    _galleryImageModelRender = _renderImageModel;
     const _fillImageModels = async () => {
       try {
         const r = await fetch(`${API_BASE}/api/editor/image-models`, { credentials: 'same-origin' });
         const data = r.ok ? await r.json() : null;
-        const models = (data && Array.isArray(data.models)) ? data.models : [];
-        const rawSaved = localStorage.getItem(_GE_MODEL_KEY) || '';
-        let saved = rawSaved;
-        imageModelSelect.innerHTML = '';
-        const def = document.createElement('option');
-        def.value = '';
-        def.textContent = 'Default (configured provider)';
-        imageModelSelect.appendChild(def);
-        for (const m of models) {
-          const opt = document.createElement('option');
-          const endpointKey = m.endpoint_id ? String(m.endpoint_id) : (m.source === 'local' ? 'local' : '');
-          opt.value = endpointKey ? `${endpointKey}::${m.id}` : m.id;
-          opt.textContent = `${m.id} · ${m.provider || ''} (${m.kind || 'edit'})`.trim();
-          imageModelSelect.appendChild(opt);
-        }
-        imageModelSelect._modelsReady = true;
-        // Invalidate or migrate legacy localStorage values containing URLs or leading ::
+        _galleryImageModels = (data && Array.isArray(data.models)) ? data.models : [];
+      } catch (_) { _galleryImageModels = []; }
+      const rawSaved = localStorage.getItem(_GE_MODEL_KEY) || '';
+      let saved = rawSaved;
+      const toOpaqueKey = (m) => {
+        const ep = m.endpoint_id ? String(m.endpoint_id) : (m.source === 'local' ? 'local' : '');
+        return ep ? `${ep}::${m.id}` : m.id;
+      };
+      if (saved) {
         if (saved.startsWith('http://') || saved.startsWith('https://') || saved.includes('://') || saved.startsWith('::')) {
           const modelPart = saved.includes('::') ? saved.split('::').pop() : '';
-          const matching = models.filter(m => m.id === modelPart);
-          if (matching.length === 1) {
-            const epKey = matching[0].endpoint_id ? String(matching[0].endpoint_id) : (matching[0].source === 'local' ? 'local' : '');
-            saved = epKey ? `${epKey}::${matching[0].id}` : matching[0].id;
-          } else {
-            saved = '';
-          }
+          const matching = modelPart ? _galleryImageModels.filter(m => m.id === modelPart) : [];
+          saved = matching.length === 1 ? toOpaqueKey(matching[0]) : '';
+        } else if (!_galleryImageModels.some(m => toOpaqueKey(m) === saved)) {
+          saved = '';
+        }
+        if (saved !== rawSaved) {
           try {
             if (saved) localStorage.setItem(_GE_MODEL_KEY, saved);
             else localStorage.removeItem(_GE_MODEL_KEY);
           } catch (_) {}
+          window.dispatchEvent(new CustomEvent('ge-ai-command-model-change', { detail: { value: saved } }));
         }
-        imageModelSelect.value = saved;
-        if (imageModelSelect.value !== saved) imageModelSelect.value = '';
-        if (imageModelSelect.value !== rawSaved) {
-          if (imageModelSelect.value) localStorage.setItem(_GE_MODEL_KEY, imageModelSelect.value);
-          else localStorage.removeItem(_GE_MODEL_KEY);
-          window.dispatchEvent(new CustomEvent('ge-ai-command-model-change', { detail: { value: imageModelSelect.value } }));
-        }
-      } catch (e) {
-        imageModelSelect.innerHTML = '<option value="">Default (configured provider)</option>';
       }
+      _renderImageModel(saved);
     };
-    imageModelSelect.addEventListener('change', () => {
-      const val = imageModelSelect.value || '';
-      try {
-        if (val) localStorage.setItem(_GE_MODEL_KEY, val);
-        else localStorage.removeItem(_GE_MODEL_KEY);
-      } catch (e) {}
-      window.dispatchEvent(new CustomEvent('ge-ai-command-model-change', { detail: { value: val } }));
-    });
     _fillImageModels();
   }
 
@@ -2651,8 +2722,9 @@ export function openGallery() {
       }
       const total = listRes.image_ids.length;
       const untagged = listRes.total_untagged || total;
+      const costText = formatBatchVisionCost(listRes.estimated_cost_usd);
       if (!await uiModule.styledConfirm(
-        `Tag ${total} of ${untagged} untagged photo${total > 1 ? 's' : ''} in ${scope}?`,
+        `Tag ${total} of ${untagged} untagged photo${total > 1 ? 's' : ''} in ${scope}?${costText}`,
         { confirmText: 'Tag All' }
       )) return;
 
@@ -3247,6 +3319,10 @@ function _doCloseGallery() {
   if (_galleryResizeHandler) {
     window.removeEventListener('resize', _galleryResizeHandler);
     _galleryResizeHandler = null;
+  }
+  if (_galleryScrollHandler) {
+    document.removeEventListener('scroll', _galleryScrollHandler, true);
+    _galleryScrollHandler = null;
   }
   // Detach the face-overlay resize listener so we don't leak a
   // handler past close (v2 review HIGH-9).

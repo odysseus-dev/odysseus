@@ -71,7 +71,11 @@ def set_rag_manager(rag_mgr, personal_docs_mgr=None):
 # Model resolution
 # ---------------------------------------------------------------------------
 
-from src.image_model_ids import looks_like_image_generation_model, model_id_leaf
+from src.image_model_ids import (
+    looks_like_image_generation_model,
+    looks_like_video_generation_model,
+    model_id_leaf,
+)
 from src.model_lookup import resolve_model as _resolve_model
 from src.model_policy import allowed_models_for_owner, is_model_allowed
 
@@ -952,9 +956,10 @@ def image_editing_provider_available(owner: Optional[str] = None) -> bool:
 
 
 def _uses_openrouter_chat_images(model_id: str) -> bool:
-    # GPT-5 Image is an LLM wrapper, unlike native gpt-image-* image models.
+    # Legacy GPT-5 Image wrappers used chat completions. Newer models such as
+    # gpt-5.4-image-2 are only served by OpenRouter's /images API.
     leaf = model_id_leaf(model_id).lower()
-    return leaf.startswith("gpt-") and "-image" in leaf and not leaf.startswith("gpt-image-")
+    return leaf in {"gpt-5-image", "gpt-5-image-mini"}
 
 
 def _chat_image_results(data: dict) -> list:
@@ -1342,6 +1347,20 @@ async def do_edit_image(
 
     if not model_spec:
         model_spec = get_user_setting("image_edit_model", owner=owner) or get_user_setting("image_model", owner=owner, default="")
+    # A video model (e.g. when the chat model is grok-imagine-video-*) cannot
+    # serve /images/edits; fall back to the configured image edit model or fail
+    # loudly instead of sending a doomed request.
+    if looks_like_video_generation_model(model_spec):
+        configured_edit = get_user_setting("image_edit_model", owner=owner) or get_user_setting("image_model", owner=owner, default="")
+        model_spec = (
+            configured_edit
+            if configured_edit and not looks_like_video_generation_model(configured_edit)
+            else ""
+        )
+        if not model_spec:
+            return {
+                "error": "Select an image model for editing; video models cannot edit images."
+            }
     if quality is None:
         quality = get_user_setting("image_quality", owner=owner, default="medium") or "medium"
     if not model_spec:
@@ -1700,3 +1719,279 @@ async def dispatch_ai_tool(
     # Success is judged by the exit code, as for every other tool.
     result.setdefault("exit_code", 1 if result.get("error") else 0)
     return desc, result
+
+
+def _configured_video_model(owner: Optional[str] = None) -> str:
+    """Return the first video model advertised by an enabled endpoint."""
+    try:
+        from src.database import SessionLocal, ModelEndpoint
+        from src.auth_helpers import owner_filter
+
+        db = SessionLocal()
+        try:
+            q = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)  # noqa: E712
+            if owner:
+                q = owner_filter(q, ModelEndpoint, owner)
+            for endpoint in q.all():
+                for raw in (
+                    getattr(endpoint, "pinned_models", None),
+                    getattr(endpoint, "cached_models", None),
+                ):
+                    if isinstance(raw, str):
+                        try:
+                            models = json.loads(raw or "[]")
+                        except (TypeError, ValueError):
+                            models = []
+                    else:
+                        models = raw or []
+                    for model in models:
+                        if looks_like_video_generation_model(str(model)):
+                            return str(model)
+        finally:
+            db.close()
+    except Exception:
+        pass
+    return ""
+
+
+async def do_generate_video(
+    prompt: str,
+    image_path: Optional[str] = None,
+    model_spec: str = "",
+    session_id: Optional[str] = None,
+    owner: Optional[str] = None,
+    duration: int = 8,
+    aspect_ratio: Optional[str] = None,
+    resolution: Optional[str] = None,
+    progress_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    incognito: bool = False,
+) -> Dict:
+    """Generate a video (text-to-video or image-to-video) with a video model."""
+    import asyncio
+    import base64
+    import mimetypes
+    import os
+    from pathlib import Path
+
+    import httpx
+    from src.url_safety import check_outbound_url, image_http_client
+
+    prompt = (prompt or "").strip()
+    path = None
+    if image_path:
+        path = Path(image_path)
+        if not path.exists() or not path.is_file():
+            return {"error": "The source image file was not found", "untrusted_content": True}
+    if not prompt and not path:
+        return {"error": "A prompt or a source image is required for video generation"}
+
+    try:
+        from src.settings import load_settings
+
+        settings = load_settings()
+    except Exception:
+        settings = {}
+    admin_video_default = str(settings.get("video_model") or "").strip()
+    if not model_spec:
+        model_spec = admin_video_default
+    if model_spec and not looks_like_video_generation_model(model_spec):
+        model_spec = ""
+    if not model_spec:
+        model_spec = _configured_video_model(owner)
+    if not model_spec:
+        return {
+            "error": "No video model is configured. Add an xAI endpoint that offers grok-imagine-video.",
+            "untrusted_content": True,
+        }
+
+    used_admin_default = bool(admin_video_default) and model_spec == admin_video_default
+    try:
+        url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner)
+    except ValueError as exc:
+        return {"error": str(exc), "untrusted_content": True}
+    if not used_admin_default:
+        try:
+            await asyncio.to_thread(_require_allowed, model_id, owner)
+        except ValueError as exc:
+            return {"error": str(exc), "untrusted_content": True}
+    if not looks_like_video_generation_model(model_id):
+        return {
+            "error": f"Model '{model_id}' is not a video generation model.",
+            "untrusted_content": True,
+        }
+
+    base_url = (
+        url.replace("/chat/completions", "").replace("/v1/messages", "").rstrip("/")
+    )
+    api_model = model_id.split("/")[-1] if str(model_id).count("/") else model_id
+    try:
+        duration = max(1, min(15, int(duration or 8)))
+    except (TypeError, ValueError):
+        duration = 8
+    resolution = resolution if resolution in {"480p", "720p", "1080p"} else None
+    aspect_ratio = aspect_ratio if aspect_ratio in {
+        "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2",
+    } else None
+
+    payload: Dict[str, Any] = {"model": api_model, "duration": duration}
+    if prompt:
+        payload["prompt"] = prompt
+    if resolution:
+        payload["resolution"] = resolution
+    if aspect_ratio:
+        payload["aspect_ratio"] = aspect_ratio
+    if path is not None:
+        mime = mimetypes.guess_type(str(path))[0] or "image/png"
+        if not mime.startswith("image/"):
+            mime = "image/png"
+        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        payload["image"] = {"url": f"data:{mime};base64,{b64}"}
+
+    request_headers = {"Content-Type": "application/json", **(headers or {})}
+    try:
+        async with image_http_client(
+            timeout=httpx.Timeout(connect=30.0, read=120.0, write=60.0, pool=30.0),
+            model_endpoint=True,
+        ) as client:
+            start = await client.post(
+                base_url + "/videos/generations", headers=request_headers, json=payload
+            )
+            if start.status_code not in (200, 201, 202):
+                detail = start.text[:300]
+                try:
+                    body = start.json() or {}
+                    detail = body.get("error") or body.get("detail") or detail
+                except Exception:
+                    pass
+                return {
+                    "error": f"Video generation failed ({start.status_code}): {detail}",
+                    "untrusted_content": True,
+                }
+            request_id = str((start.json() or {}).get("request_id") or "").strip()
+            if not request_id:
+                return {"error": "Video API did not return a request_id", "untrusted_content": True}
+
+            video_url = ""
+            for _ in range(150):
+                await asyncio.sleep(4)
+                poll = await client.get(
+                    f"{base_url}/videos/{request_id}", headers=request_headers
+                )
+                if poll.status_code == 202:
+                    continue
+                if poll.status_code != 200:
+                    detail = poll.text[:300]
+                    code = ""
+                    try:
+                        body = poll.json() or {}
+                        code = str(body.get("code") or "")
+                        detail = body.get("error") or body.get("detail") or detail
+                    except Exception:
+                        pass
+                    if "moderation" in code or "moderation" in str(detail).lower():
+                        return {
+                            "error": "Video generation was rejected by the provider's "
+                            "content moderation. Try a different prompt or image.",
+                            "untrusted_content": True,
+                        }
+                    return {
+                        "error": f"Video generation failed ({poll.status_code}): {detail}",
+                        "untrusted_content": True,
+                    }
+                data = poll.json() or {}
+                status = str(data.get("status") or "").lower()
+                if status == "failed":
+                    err = data.get("error") or {}
+                    return {
+                        "error": "Video generation failed: "
+                        + str(err.get("message") or "provider reported a failure"),
+                        "untrusted_content": True,
+                    }
+                if progress_callback:
+                    try:
+                        await progress_callback({
+                            "status": "running",
+                            "message": "Rendering video",
+                            "step": int(data.get("progress") or 0),
+                            "total": 100,
+                        })
+                    except Exception:
+                        pass
+                if status == "done":
+                    video = data.get("video") or {}
+                    if video.get("respect_moderation") is False or not video.get("url"):
+                        return {
+                            "error": "Video generation was blocked or returned no video.",
+                            "untrusted_content": True,
+                        }
+                    video_url = str(video["url"])
+                    break
+            if not video_url:
+                return {"error": "Video generation timed out", "untrusted_content": True}
+
+            ok, reason = check_outbound_url(
+                video_url,
+                block_private=os.getenv("IMAGE_BLOCK_PRIVATE_IPS", "false").lower() == "true",
+            )
+            if not ok:
+                return {
+                    "error": f"Video API returned unsafe video URL: {reason}",
+                    "untrusted_content": True,
+                }
+            async with image_http_client(timeout=120) as downloader:
+                download = await downloader.get(video_url)
+            if download.status_code != 200 or not download.content:
+                return {"error": "Could not download the generated video", "untrusted_content": True}
+            video_bytes = download.content
+    except Exception as exc:
+        logger.warning(f"Video generation request failed: {exc}")
+        return {"error": f"Video generation request failed: {exc}", "untrusted_content": True}
+
+    if incognito:
+        video_href = "data:video/mp4;base64," + base64.b64encode(video_bytes).decode()
+        video_id = ""
+    else:
+        from src.generated_images import register_generated_image
+
+        img_dir = Path(GENERATED_IMAGES_DIR)
+        img_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"{uuid.uuid4().hex[:12]}.mp4"
+        (img_dir / filename).write_bytes(video_bytes)
+        register_generated_image(filename, owner)
+        video_href = f"/api/generated-image/{filename}"
+        video_id = ""
+        try:
+            from src.database import SessionLocal as _VideoSL, GalleryImage
+
+            video_id = str(uuid.uuid4())
+            db = _VideoSL()
+            try:
+                db.add(GalleryImage(
+                    id=video_id,
+                    filename=filename,
+                    prompt=prompt,
+                    model=model_id,
+                    size=f"{duration}s",
+                    quality=resolution or "",
+                    session_id=session_id,
+                    owner=owner,
+                    file_size=len(video_bytes),
+                ))
+                db.commit()
+            finally:
+                db.close()
+        except Exception as exc:
+            logger.warning(f"Failed to save generated video: {exc}")
+            video_id = ""
+
+    return {
+        "results": f"Generated video for: {prompt[:100] or 'image'}",
+        "image_url": video_href,
+        "image_id": video_id,
+        "image_prompt": prompt,
+        "image_model": model_id,
+        "image_size": f"{duration}s",
+        "image_quality": resolution or "",
+        "video_url": video_href,
+        "video_duration": duration,
+    }
