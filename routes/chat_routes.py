@@ -379,9 +379,9 @@ _CLEAN_V3_ENDPOINT_ALIASES = frozenset({"cleanv3", "preheret"})
 
 def _private_browser_service_available() -> bool:
     """Whether this build can execute real private-browser page actions."""
-    if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() in {
-        "0", "false", "no", "off",
-    }:
+    from src.tool_execution import _legacy_private_browser_enabled
+
+    if not _legacy_private_browser_enabled():
         return False
     return bool(os.getenv("AGENT_BROWSER_BIN") or shutil.which("agent-browser") or shutil.which("npx"))
 
@@ -3671,7 +3671,7 @@ def setup_chat_routes(
             except Exception:
                 _private_browser_live = False
             _clean_v3_private_browser_warm = bool(
-                _private_browser_live
+                (_private_browser_live and _private_browser_available)
                 or (
                     _clean_v3_route_requested
                     and (

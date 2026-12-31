@@ -637,70 +637,6 @@ class WebFetchTool:
             "exit_code": 0 if successful else 1,
         }
 
-    async def _fetch_with_private_browser(self, url: str, query: str, ctx: dict) -> dict | None:
-        """Render a single URL in the private browser and capture a screenshot.
-
-        Returns ``None`` when no browser session is available or the browser
-        cannot produce text or pixels, so the normal HTTP reader can fall back.
-        """
-
-        if not isinstance(ctx, dict) or not str(ctx.get("session_id") or "").strip():
-            return None
-        try:
-            from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
-        except Exception:
-            return None
-        browser = PrivateBrowserTool()
-
-        async def _run(action: str, **args) -> dict:
-            payload = {"action": action, "timeout_ms": 25_000, **args}
-            try:
-                result = await browser.execute(json.dumps(payload), ctx)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                return {}
-            return result if isinstance(result, dict) else {}
-
-        read_result = await _run("read", url=url)
-        text = ""
-        if read_result.get("exit_code") == 0:
-            text = str(read_result.get("output") or "").strip()
-
-        if _is_access_challenge(text):
-            return None
-
-        screenshot_result = await _run("screenshot")
-        images = screenshot_result.get("images")
-        if not isinstance(images, list):
-            images = []
-        images = [
-            image for image in images
-            if isinstance(image, dict) and image.get("data") and image.get("mimeType")
-        ]
-        if not text and not images:
-            return None
-
-        note = (
-            "[Rendered with the private browser; a screenshot is attached.]\n\n"
-            if images else ""
-        )
-        if text:
-            body = text
-            if query:
-                body = self._focused_passages(
-                    body, query, MAX_OUTPUT_CHARS - len(note) - 500
-                )
-        else:
-            body = f"Source: {url}\n"
-        output = note + body
-        if len(output) > MAX_OUTPUT_CHARS:
-            output = output[:MAX_OUTPUT_CHARS] + "\n\n[...truncated]"
-        result = {"output": output, "exit_code": 0, "page_entries": []}
-        if images:
-            result["images"] = images
-        return result
-
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.search.content import fetch_webpage_content
         from src.constants import WEB_FETCH_HARD_MAX_BYTES
@@ -799,10 +735,9 @@ class WebFetchTool:
                     ),
                     "exit_code": 1,
                 }
-        if not is_pdf:
-            browser_result = await self._fetch_with_private_browser(url, query, ctx)
-            if browser_result is not None:
-                return browser_result
+        # Always use the checked HTTP reader (fetch_webpage_content) rather than
+        # the unproxied pre-Wave-3 browser so outbound URL safety checks and
+        # admin-only browser isolation are never bypassed.
         loop = asyncio.get_running_loop()
         try:
             def _fetch():

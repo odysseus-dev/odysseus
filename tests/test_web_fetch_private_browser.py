@@ -1,9 +1,12 @@
 import asyncio
+import http.server
 import json
+import threading
 
 from src.agent_tools import web_tools_prewave3
 from src.agent_tools.web_tools import WebFetchTool
 from src.search import content as content_mod
+from src.tool_execution import _direct_fallback
 
 
 class _FakePrivateBrowser:
@@ -32,9 +35,52 @@ class _FailingPrivateBrowser:
         return {"exit_code": 1, "error": "browser unavailable"}
 
 
-def test_single_url_uses_private_browser_text_and_screenshot(monkeypatch):
+def test_web_fetch_refuses_private_loopback_address_without_launching_browser(monkeypatch):
+    hits = []
+
+    class _SecretHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            body = b"<html><body>INTERNAL-SECRET-PAGE admin panel</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SecretHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
     fake = _FakePrivateBrowser()
     monkeypatch.setattr(web_tools_prewave3, "PrivateBrowserTool", lambda: fake)
+    try:
+        url = f"http://127.0.0.1:{port}/admin"
+        result = asyncio.run(
+            _direct_fallback("web_fetch", url, session_id="s", owner="bob")
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result is not None
+    assert result["exit_code"] == 1
+    assert "INTERNAL-SECRET-PAGE" not in json.dumps(result)
+    assert "127.0.0.1" in str(result.get("error") or "")
+    assert hits == []
+    assert fake.calls == []
+
+
+def test_single_url_uses_checked_http_reader_without_private_browser(monkeypatch):
+    fake = _FakePrivateBrowser()
+    monkeypatch.setattr(web_tools_prewave3, "PrivateBrowserTool", lambda: fake)
+    monkeypatch.setattr(content_mod, "fetch_webpage_content", lambda *a, **k: {
+        "content": "Checked HTTP body", "title": "Example Domain", "error": "",
+    })
 
     result = asyncio.run(WebFetchTool().execute(
         json.dumps({"url": "https://example.com"}),
@@ -42,11 +88,8 @@ def test_single_url_uses_private_browser_text_and_screenshot(monkeypatch):
     ))
 
     assert result["exit_code"] == 0
-    assert "Rendered body text" in result["output"]
-    assert "screenshot is attached" in result["output"]
-    assert result["images"] == [{"data": "cG5n", "mimeType": "image/png"}]
-    assert [call["action"] for call in fake.calls] == ["read", "screenshot"]
-    assert fake.calls[0]["url"] == "https://example.com"
+    assert "Checked HTTP body" in result["output"]
+    assert fake.calls == []
 
 
 def test_without_session_uses_http_reader(monkeypatch):
