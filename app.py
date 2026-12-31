@@ -789,6 +789,13 @@ async def llm_service_error_handler(request: Request, exc: LLMServiceError):
 async def web_search_error_handler(request: Request, exc: WebSearchError):
     return JSONResponse(status_code=502, content={"error": "WEB_SEARCH_ERROR", "message": str(exc)})
 
+from routes.email.email_helpers import EmailNotConfiguredError
+
+@app.exception_handler(EmailNotConfiguredError)
+async def email_not_configured_handler(request: Request, exc: EmailNotConfiguredError):
+    message = f"{exc}. Add or check your email account under Settings > Integrations."
+    return JSONResponse(status_code=409, content={"error": "EMAIL_NOT_CONFIGURED", "message": message, "detail": message})
+
 # ========= WEBHOOK MANAGER =========
 from src.webhook_manager import WebhookManager
 
