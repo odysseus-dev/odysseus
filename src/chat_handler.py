@@ -15,14 +15,14 @@ from src.constants import (
 from core.models import ChatMessage
 from src.chat_helpers import extract_urls, model_supports_vision
 from src.document_processor import build_user_content, analyze_image_with_vl_result
+from src.model_context import estimate_tokens, get_context_length_known
+from src.prompt_security import UNTRUSTED_CONTEXT_POLICY
 from src.youtube_handler import (
     is_youtube_url,
     extract_youtube_id,
     extract_transcript_async,
-    format_transcript_for_context,
     fetch_youtube_comments,
-    format_comments_for_context,
-    YOUTUBE_INSTRUCTION_PROMPT,
+    build_youtube_context_messages,
 )
 
 logger = logging.getLogger(__name__)
@@ -157,6 +157,11 @@ class ChatHandler:
         sess,
         auto_opened_docs: Optional[List[Dict[str, Any]]] = None,
         allow_tool_preprocessing: bool = True,
+        *,
+        system_prompt: Optional[str] = None,
+        history_messages: Optional[List[Dict[str, Any]]] = None,
+        extra_context_messages: Optional[List[Dict[str, Any]]] = None,
+        context_resolution: Any = None,
     ) -> tuple:
         """
         Common preprocessing for both chat endpoints.
@@ -170,37 +175,32 @@ class ChatHandler:
         enhanced_message = message
         attachment_meta: List[Dict[str, Any]] = []
 
-        # Extract URLs and process YouTube transcripts
+        # Collect pasted YouTube links from the original user message before
+        # attachment/vision annotations are appended, and fetch them.
         urls = extract_urls(enhanced_message) if allow_tool_preprocessing else []
-        youtube_transcripts: List[str] = []
-
-        has_youtube = False
+        youtube_targets = []
         for url in urls:
             if is_youtube_url(url):
                 video_id = extract_youtube_id(url)
-                if not video_id:
-                    continue
-                has_youtube = True
-                logger.info(f"Processing YouTube URL: {url}")
-                # Fetch transcript and comments in parallel
-                transcript_task = extract_transcript_async(url, video_id)
-                comments_task = fetch_youtube_comments(video_id)
-                transcript_data, comments_data = await asyncio.gather(
-                    transcript_task, comments_task
-                )
-                # Extract title/channel from comments metadata
-                title = comments_data.get("title", "")
-                channel = comments_data.get("channel", "")
-                youtube_transcripts.append(
-                    format_transcript_for_context(transcript_data, url, title, channel)
-                )
-                comments_ctx = format_comments_for_context(comments_data, url)
-                if comments_ctx:
-                    youtube_transcripts.append(comments_ctx)
+                if video_id:
+                    youtube_targets.append((url, video_id))
 
-        # Inject instruction prompt so the LLM gives a structured breakdown
-        if has_youtube:
-            youtube_transcripts.insert(0, YOUTUBE_INSTRUCTION_PROMPT)
+        youtube_entries: List[Dict[str, Any]] = []
+        for url, video_id in youtube_targets:
+            logger.info(f"Processing YouTube URL: {url}")
+            transcript_task = extract_transcript_async(url, video_id)
+            comments_task = fetch_youtube_comments(video_id)
+            transcript_data, comments_data = await asyncio.gather(
+                transcript_task, comments_task
+            )
+            youtube_entries.append({
+                "url": url,
+                "video_id": video_id,
+                "transcript_data": transcript_data,
+                "comments_data": comments_data,
+                "title": comments_data.get("title", ""),
+                "channel": comments_data.get("channel", ""),
+            })
 
         # Resolve uploads once with the session owner. Attachment IDs are
         # bearer-like references; never trust them without an owner check.
@@ -399,7 +399,111 @@ class ChatHandler:
         else:
             text_for_context = user_content
 
+        # Size pasted YouTube transcripts and comments against the model's
+        # remaining context window (after system prompt, history, user message,
+        # and answer reserve). Keep the 8,000-char fallback if window is unknown.
+        youtube_transcripts: List[str] = []
+        if youtube_entries:
+            context_length, context_known = await self._resolve_youtube_context_window(
+                sess, context_resolution=context_resolution
+            )
+            used_tokens = self._estimate_non_youtube_tokens(
+                sess=sess,
+                user_content=user_content,
+                system_prompt=system_prompt,
+                history_messages=history_messages,
+                extra_context_messages=extra_context_messages,
+            )
+            youtube_transcripts = build_youtube_context_messages(
+                youtube_entries,
+                context_length=context_length,
+                context_known=context_known,
+                used_tokens=used_tokens,
+            )
+
         return enhanced_message, user_content, text_for_context, youtube_transcripts, attachment_meta
+
+    async def _resolve_youtube_context_window(
+        self,
+        sess,
+        *,
+        context_resolution: Any = None,
+    ) -> tuple[int, bool]:
+        if context_resolution is not None:
+            limit = int(getattr(context_resolution, "budget_limit", 0) or 0)
+            return (limit, True) if limit > 0 else (0, False)
+
+        endpoint_url = getattr(sess, "endpoint_url", "") or ""
+        model = getattr(sess, "model", "") or ""
+        if not endpoint_url and not model:
+            return 0, False
+
+        try:
+            ctx, known = await asyncio.to_thread(
+                get_context_length_known, endpoint_url, model
+            )
+            return (int(ctx), bool(known)) if ctx and known else (0, False)
+        except Exception as e:
+            logger.debug("Failed to resolve context window for YouTube sizing: %s", e)
+            return 0, False
+
+    def _estimate_non_youtube_tokens(
+        self,
+        *,
+        sess,
+        user_content: Any,
+        system_prompt: Optional[str] = None,
+        history_messages: Optional[List[Dict[str, Any]]] = None,
+        extra_context_messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> int:
+        if history_messages is None:
+            if hasattr(sess, "get_context_messages") and callable(sess.get_context_messages):
+                history_messages = sess.get_context_messages()
+            else:
+                raw_hist = getattr(sess, "history", None) or []
+                history_messages = [
+                    m.to_dict() if hasattr(m, "to_dict") and callable(m.to_dict)
+                    else (
+                        dict(m) if isinstance(m, dict)
+                        else {"role": getattr(m, "role", "user"), "content": getattr(m, "content", "")}
+                    )
+                    for m in raw_hist
+                ]
+
+        prompt_messages: List[Dict[str, Any]] = []
+        if system_prompt:
+            prompt_messages.append({"role": "system", "content": system_prompt})
+
+        has_policy = any(
+            isinstance(m, dict)
+            and m.get("role") == "system"
+            and m.get("content") == UNTRUSTED_CONTEXT_POLICY
+            for m in (history_messages or [])
+        )
+        if not has_policy:
+            prompt_messages.append({"role": "system", "content": UNTRUSTED_CONTEXT_POLICY})
+
+        if extra_context_messages:
+            prompt_messages.extend(m for m in extra_context_messages if isinstance(m, dict))
+        if history_messages:
+            prompt_messages.extend(m for m in history_messages if isinstance(m, dict))
+
+        current_user_msg = {"role": "user", "content": user_content}
+        if not (
+            history_messages
+            and isinstance(history_messages[-1], dict)
+            and history_messages[-1].get("role") == "user"
+            and history_messages[-1].get("content") == user_content
+        ):
+            prompt_messages.append(current_user_msg)
+
+        tokens = estimate_tokens(prompt_messages)
+        try:
+            from src.context_compactor import _tool_activity_tokens
+            tokens += _tool_activity_tokens(prompt_messages)
+        except Exception:
+            pass
+        return tokens
 
     # ------------------------------------------------------------------
     # Session helpers

@@ -874,7 +874,7 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
         degraded=degraded,
         unenforced_required=tuple(sorted(missing_required)),
         owner=owner_id,
-        mode=mode,
+        mode=CONTAINMENT_MODE,
         spec=spec,
     )
     if missing_required:

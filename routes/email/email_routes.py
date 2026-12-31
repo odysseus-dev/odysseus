@@ -5764,7 +5764,7 @@ def setup_email_routes():
                     _db.add(_Doc(
                         id=doc_id, session_id=doc_session_id, owner=_doc_user, title=title,
                         language="markdown", current_content=content,
-                        version_count=1, is_active=True, owner=_doc_user,
+                        version_count=1, is_active=True,
                     ))
                     _db.add(_DV(
                         id=ver_id, document_id=doc_id, version_number=1,

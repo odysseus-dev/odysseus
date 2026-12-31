@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from src.owner_identity import is_local_operator
 
-from .identity import ActionDispatchId, artifact_identity, artifact_version, digest
+from .identity import ActionDispatchId, artifact_identity, artifact_version, artifact_write_stamp, digest
 
 
 @dataclass(frozen=True)
