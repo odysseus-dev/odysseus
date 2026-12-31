@@ -76,3 +76,24 @@ console.log(JSON.stringify(cases.map(([repo, free]) => _estimateLlamaContextFit(
     assert 8192 <= tight < 32768
     assert roomy == unknown == 131072
     assert small == 8192
+
+
+@needs_node
+def test_ajax_without_its_router_always_gets_room_for_the_tools():
+    source = (JS / "cookbookServe.js").read_text(encoding="utf-8")
+    start = source.index("const AJAX_MIN_CTX")
+    script = """
+import fs from 'node:fs';
+const isAjaxModel = repo => /Ajax/.test(repo);
+""" + source[start:source.index("\n}\n", start) + 2] + """
+const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+console.log(JSON.stringify(cases.map(([repo, router, ctx]) => _withRoomForAjaxTools({ repo_id: repo }, { ajax_router: router }, { ctx }).ctx)));
+"""
+    cases = [["Ajax", False, 10240], ["Ajax", False, 65536], ["Ajax", True, 10240], ["Other", False, 10240]]
+    assert _node(script, cases) == [32768, 65536, 10240, 10240]
+
+
+def test_a_too_small_llama_cpp_context_is_understood():
+    from src.generation_budget import parse_context_error
+    found = parse_context_error("request (18033 tokens) exceeds the available context size (10240 tokens), try increasing it")
+    assert (found.context_limit, found.input_tokens) == (10240, 18033)

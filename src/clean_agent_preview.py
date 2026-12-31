@@ -10243,6 +10243,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             detail = 'The selected model provider is rate limiting requests (HTTP 429). Wait before retrying or choose another model.'
         elif status >= 500:
             detail = f'The selected model provider is unavailable (HTTP {status}). Retry later or choose another model.'
+        elif context_recovery.get('context_limit'):
+            detail = (
+                f"This chat does not fit in the model's context of {context_recovery['context_limit']:,} tokens. "
+                'Start a new chat. If that fails too, stop the model in Cookbook and launch it again with a larger Context.'
+            )
         else:
             detail = f'The selected model provider rejected the request (HTTP {status}). Check the provider or choose another model.'
         logging.getLogger(__name__).warning('Clean v3 provider request failed with HTTP %s', status)

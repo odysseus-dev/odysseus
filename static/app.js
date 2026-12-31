@@ -4,13 +4,13 @@
 // ============================================
 import Storage from './js/storage.js';
 import uiModule from './js/ui.js?v=20261221smoothscroll1';
-import workspaceModule from './js/workspace.js?v=20261231chatstart';
+import workspaceModule from './js/workspace.js?v=20261231ajaxroom';
 import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedit1';
 import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20261231chatstart';
+import chatModule from './js/chat.js?v=20261231ajaxroom';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
 import documentModule from './js/document.js?v=20261202recipientdraft2';
 import searchChatModule from './js/search-chat.js';
@@ -39,7 +39,7 @@ import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20261211emailsource1';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
 import adminModule from './js/admin.js?v=20261231ajax1';
-import settingsModule from './js/settings.js?v=20261231chatstart';
+import settingsModule from './js/settings.js?v=20261231ajaxroom';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
 import './js/linkPreview.js?v=20261204preloadlinks1';

@@ -568,6 +568,14 @@ function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0,
   };
 }
 
+// Without its router Ajax gets every tool, about 18,000 tokens, before the first message.
+const AJAX_MIN_CTX = 32768;
+
+function _withRoomForAjaxTools(model, fields, fit) {
+  if (!isAjaxModel(model?.repo_id) || fields.ajax_router || fit.ctx >= AJAX_MIN_CTX) return fit;
+  return { ...fit, ctx: AJAX_MIN_CTX, reason: 'the least Ajax needs. Free memory is short: close other programs if it does not start' };
+}
+
 function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null, profileData = null) {
   const profiles = Array.isArray(profileData?.profiles) ? profileData.profiles : [];
   const preferred = profiles.find(p => String(p?.key || '').toLowerCase() === 'balanced')
@@ -2267,7 +2275,7 @@ function _rerenderCachedModels() {
           fit = _estimateMlxContextFit(m, f, panel._modelCtxMax, panel._modelWeightsGb, panel._fitSystem);
         } else if (backend === 'llamacpp' || backend === 'ollama') {
           const ggufGb = _selectedGgufSizeGb(m, f.gguf_file);
-          fit = _estimateLlamaContextFit(m, f, panel._modelCtxMax, ggufGb || panel._modelWeightsGb, panel._fitSystem, panel._contextProfileData);
+          fit = _withRoomForAjaxTools(m, f, _estimateLlamaContextFit(m, f, panel._modelCtxMax, ggufGb || panel._modelWeightsGb, panel._fitSystem, panel._contextProfileData));
         } else {
           if (_ctxAutoNote) _ctxAutoNote.textContent = '';
           return;
@@ -3541,6 +3549,7 @@ function _rerenderCachedModels() {
           b.setAttribute('aria-pressed', String(b === btn));
         });
         panel.querySelector('[data-field="ajax_router"]').checked = on;
+        _updateRecommendedCtx(true);
       });
       panel.querySelectorAll('[data-llama-mode-toggle]').forEach(group => {
         group.querySelectorAll('.mode-toggle-btn').forEach(btn => {
