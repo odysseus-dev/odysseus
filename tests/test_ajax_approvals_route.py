@@ -108,11 +108,15 @@ def read(response, name):
 
 
 async def case(label, client, owner, turns, *, decision=None, policy=None, workspace=False, **form):
-    """Play the same chat with both models. *turns* pairs a message with the model's script."""
+    """Play the same chat with both models. *turns* pairs a message with the model's script and extra form fields."""
     for kind in ('Ajax', 'regular'):
         name = kind.lower() + uuid.uuid4().hex[:8]
         sid, model = 's' + uuid.uuid4().hex, kind + '-' + name
         manager.create_session(sid, sid, URL, model, owner=owner)
+        with SessionLocal() as db:
+            db.add(Document(id='document-' + name, session_id=sid, title='Plan', language='markdown',
+                            current_content='PAGE TEXT', owner=owner, is_active=label.startswith('open document')))
+            db.commit()
         base = {'session': sid, 'mode': 'agent', 'use_rag': 'false', 'no_memory': 'true', 'no_documents': 'true',
                 'allow_bash': 'true', 'allow_web_search': 'true',
                 **({'workspace': WORKSPACE} if workspace else {}), **form}
@@ -121,11 +125,11 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
                                        json={'workspace': WORKSPACE, **policy})
             assert granted.status_code == 200, granted.text
         steps = []
-        for message, script in turns:
+        for message, script, *extra in turns:
             SCRIPTS[model] = [step if isinstance(step, str) else [(tool, fill(args, name)) for tool, args in step]
                               for step in script]
             step, card = read(await client.post('/api/chat_stream', data={
-                **base, 'message': message.replace('NAME', name)}), name)
+                **base, **fill(extra[0] if extra else {}, name), 'message': message.replace('NAME', name)}), name)
             steps.append(step)
         result = {'steps': steps}
         if card and card.get('approval_id'):
@@ -171,6 +175,14 @@ async def with_login(client):
                workspace=True, decision='approve')
     await case('page then write next turn', alice, 'alice', [(LOOK, [BROWSE, 'Seen.']), (SAVE, [WRITE])],
                workspace=True, decision='deny')
+    uploaded = await alice.post('/api/upload', files={'files': ('plan.txt', b'PAGE TEXT', 'text/plain')})
+    assert uploaded.status_code == 200, uploaded.text
+    for label, shown in (('open email', {'active_email_uid': '42'}),
+                         ('open document', {'active_doc_id': 'document-NAME'}),
+                         ('attached file', {'attachments': json.dumps([uploaded.json()['files'][0]['id']])})):
+        await case(label, alice, 'alice', [(SAVE, [WRITE], shown)], workspace=True, decision='deny')
+        await case(label + ' next turn', alice, 'alice', [(CHAT, ['Seen.'], shown), (SAVE, [WRITE])],
+                   workspace=True, decision='deny')
     settings(full_access=True, guard=False)
     await case('full access', alice, 'alice', [(LOOK + ', then write the file NAME.txt', [BROWSE, WRITE])],
                workspace=True)
@@ -228,12 +240,12 @@ def _probe(tmp_path_factory, *, login):
     data.mkdir()
     workspace.mkdir()
     environment = {
-        **os.environ, "ODYSSEUS_DATA_DIR": str(data), "DATABASE_URL": "sqlite:///" + (data / "app.db").as_posix(),
+        **{name: value for name, value in os.environ.items() if name != "ODYSSEUS_SPEC_ROUTER_URL"},
+        "ODYSSEUS_DATA_DIR": str(data), "DATABASE_URL": "sqlite:///" + (data / "app.db").as_posix(),
         "AUTH_ENABLED": "true" if login else "false", "LOCALHOST_BYPASS": "false", "CHROMADB_PORT": "59999",
         "AGENT_BROWSER_BIN": "stand-in", "PROBE_WORKSPACE": str(workspace), "PROBE_RESULT": str(result),
         "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8",
     }
-    environment.pop("ODYSSEUS_SPEC_ROUTER_URL", None)
     run = subprocess.run([sys.executable, "-B", "-c", PROBE], env=environment, cwd=ROOT,
                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     assert run.returncode == 0, run.stdout[-1500:] + run.stderr[-4000:]
@@ -256,6 +268,7 @@ def _outcome(result):
     return [(step["cards"], step["effects"]) for step in steps], result.get("again"), result.get("resolved")
 
 
+OPENED = [label + turn for label in ("open email", "open document", "attached file") for turn in ("", " next turn")]
 NOTHING = {"file": None, "documents": 0, "notes": 0}
 
 
@@ -277,7 +290,7 @@ def test_an_allowed_action_runs_once(signed_in, label, done, model):
 
 
 @pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("label", ["ask refuse", "account refuse", "page then write next turn", "page then document"])
+@pytest.mark.parametrize("label", ["ask refuse", "account refuse", "page then write next turn", "page then document", *OPENED])
 def test_a_refused_action_never_runs(signed_in, label, model):
     result = signed_in[label][model]
     assert result["steps"][-1]["cards"] == ["tool_approval"]
@@ -295,7 +308,7 @@ def test_the_rest_of_a_batch_waits_for_the_answer(signed_in, model):
 @pytest.mark.parametrize("label", [
     "page then write", "page then write next turn", "full access", "ask allow", "ask refuse", "ask batch", "plan",
     "auto", "yolo", "account allow", "account refuse", "account file", "token True", "token False",
-    "token document True", "token document False", "document", "page then document",
+    "token document True", "token document False", "document", "page then document", *OPENED,
 ])
 def test_ajax_asks_and_acts_like_another_model(signed_in, label):
     ajax, regular = (_outcome(signed_in[label][model]) for model in MODELS)

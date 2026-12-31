@@ -1060,6 +1060,7 @@ async def stream_ajax_turn(
                 # must not resolve it a second time.
                 context_resolution=context_resolution,
                 uploaded_files=turn_files,
+                files_attached=bool(uploaded_files),
             ):
                 yield chunk
         return

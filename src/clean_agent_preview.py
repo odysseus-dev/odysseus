@@ -6449,7 +6449,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                          client_runtime_context=None, max_tokens=768, max_rounds=8,
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
-                         context_resolution=None, uploaded_files=None,
+                         context_resolution=None, uploaded_files=None, files_attached=False,
                          request_authority=MISSING_AUTHORITY, **ignored):
     if spec_driver_active(endpoint_url, model, owner, headers):
         yield event({'delta': 'Spec driver mode is unavailable because its authority and completion checks are not supported. No action was performed.'})
@@ -6746,6 +6746,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         # "Allow for this chat", as signed by the server in the stored history.
         approval_gate_bypassed=bool(
             not delegated_credential and isinstance(history_session, Session)
+            and not getattr(active_request_authority(), 'inherited', True)
             and history_session.has_chat_session_approval()),
         unattended_tools=(
             NATIVE_WORKSPACE_TOOLS if native_workspace_enabled else frozenset()
@@ -6754,6 +6755,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         provenance_workspace=str(getattr(active_request_authority(), 'workspace', '') or ''),
     )
     observe_conversation(security, messages, history_session)
+    # Text added for this turn only. A file can be in the message without a workspace copy.
+    context_notes = [note for note in (
+        editor_context, email_context,
+        untrusted_context_message('current chat uploaded files', '') if files_attached or uploaded_files else None,
+    ) if note is not None]
+    security.observe_messages(context_notes)
+    from src.tool_history import context_sources
+    turn_sources = context_sources(context_notes)
     executions, policy_decisions, calls, first_token = [], [], 0, None
     # Generation-only speed: time between streamed deltas inside each model
     # round, so tool execution, search, routing and prompt reading between
@@ -7173,6 +7182,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         required_artifacts and not successful_artifact_write
                     ),
                     'artifact_write_phase': artifact_write_phase,
+                    # The route stores these names, so later turns stay guarded.
+                    **({'_turn_sources': turn_sources} if round_number == 1 and turn_sources else {}),
                 })
                 # Preserve the final model round for an actual user-facing
                 # answer once tools have returned evidence. Previously the
@@ -9393,6 +9404,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     refreshed = active_document_context_message(
                                         active_document, content_override=result.get('content'))
                                     editor_context['content'] = refreshed['content']
+                                    security.observe_messages([editor_context])
                             # An identical execution command is not a duplicate
                             # after the workspace has changed. A repair loop may
                             # write corrected source and rerun the same command.
