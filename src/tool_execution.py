@@ -857,8 +857,19 @@ def _path_within_conservative(resolved: str, root: str) -> bool:
         return False
 
 
-def _agent_readable_data_subdirs() -> tuple[str, ...]:
+def _shared_workspace_selected() -> bool:
+    """Whether this turn is bound to the shared default workspace or a folder in it."""
+    from src.constants import DATA_DIR
+    active = get_active_workspace()
+    return bool(active) and _path_within(
+        os.path.realpath(active), os.path.join(os.path.realpath(DATA_DIR), "workspace"))
+
+
+def _agent_readable_data_subdirs(*, shared_workspace: Optional[bool] = None) -> tuple[str, ...]:
     """The only parts of DATA_DIR the agent's file tools may reach.
+
+    The shared default workspace counts only while it is selected.
+    ``shared_workspace`` overrides that for the check made before binding it.
 
     The agent's own scratch folder, plus the directories of user content whose
     paths the application itself gives to the model, which it would then be
@@ -885,10 +896,12 @@ def _agent_readable_data_subdirs() -> tuple[str, ...]:
         PERSONAL_UPLOADS_DIR,
         UPLOAD_DIR,
     )
+    if shared_workspace is None:
+        shared_workspace = _shared_workspace_selected()
     configured = (
         (AGENT_WORKSPACE_DIR, "agent_workspace", False),
         # Shared default workspace selected by /api/workspace/default.
-        (os.path.join(str(DATA_DIR), "workspace"), "workspace", False),
+        *(((os.path.join(str(DATA_DIR), "workspace"), "workspace", False),) if shared_workspace else ()),
         (UPLOAD_DIR, "uploads", False),
         # This has a documented environment override and may legitimately
         # live outside DATA_DIR, but it must never equal/contain DATA_DIR.
@@ -956,9 +969,12 @@ def _is_app_state_path(resolved: str) -> bool:
     from src.constants import DATA_DIR
     if not _path_within_conservative(resolved, os.path.realpath(DATA_DIR)):
         return False
+    # A workspace is vetted before it is bound, so with none selected the shared
+    # one is not state. _tool_path_roots still leaves it out of reach.
+    shared_workspace = not get_active_workspace() or _shared_workspace_selected()
     return not any(
         _path_within(resolved, d)
-        for d in _agent_readable_data_subdirs()
+        for d in _agent_readable_data_subdirs(shared_workspace=shared_workspace)
     )
 
 
