@@ -104,8 +104,20 @@ def _platform_has_sandbox() -> bool:
 def _effective_mode() -> str:
     if CONTAINMENT_MODE != MODE_ENFORCING or _platform_has_sandbox():
         return CONTAINMENT_MODE
-    from src.settings import get_setting
-    return MODE_REPORT_ONLY if get_setting("agent_unsandboxed_commands", True) is True else MODE_ENFORCING
+    try:
+        from src.agent_runtime.authority import active_request_authority
+        from src.settings import get_setting
+        from src.tool_security import owner_is_admin_or_single_user
+        authority = active_request_authority()
+        if (authority is not None
+                and not authority.inherited
+                and authority.live_owner_chat
+                and owner_is_admin_or_single_user(authority.owner)
+                and get_setting("agent_unsandboxed_commands", True) is True):
+            return MODE_REPORT_ONLY
+    except Exception:
+        return MODE_ENFORCING
+    return MODE_ENFORCING
 
 
 #: What a refused call tells the model, so the user learns how to change it.

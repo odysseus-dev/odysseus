@@ -26,11 +26,16 @@ def _spec(tmp_path):
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
-def test_allowed_by_default_and_reported_as_uncontained(host, tmp_path, platform):
+def test_allowed_by_default_and_reported_as_uncontained(host, monkeypatch, tmp_path, platform):
+    from src.agent_runtime.authority import bind_request_authority, create_request_authority
+
     assert settings.DEFAULT_SETTINGS["agent_unsandboxed_commands"] is True
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: owner == "admin")
     host(platform)
-    assert not containment.probe(_spec(tmp_path)).refuses
-    grant = containment.acquire(_spec(tmp_path), owner="chat")
+    live_auth = create_request_authority("run python", owner="admin", session_id="s", live_owner_chat=True)
+    with bind_request_authority(live_auth):
+        assert not containment.probe(_spec(tmp_path)).refuses
+        grant = containment.acquire(_spec(tmp_path), owner="chat")
     try:
         assert grant.to_dict()["contained"] is False
         assert containment.FILESYSTEM not in grant.enforced
@@ -38,11 +43,59 @@ def test_allowed_by_default_and_reported_as_uncontained(host, tmp_path, platform
         containment.release(grant, grace_s=0)
 
 
-def test_an_allowed_command_really_runs(host, tmp_path):
+def test_an_allowed_command_really_runs(host, monkeypatch, tmp_path):
+    from src.agent_runtime.authority import bind_request_authority, create_request_authority
+
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: owner == "admin")
     host("darwin")
-    grant = containment.acquire(_spec(tmp_path), owner="chat")
+    live_auth = create_request_authority("run python", owner="admin", session_id="s", live_owner_chat=True)
+    with bind_request_authority(live_auth):
+        grant = containment.acquire(_spec(tmp_path), owner="chat")
     result = asyncio.run(containment.run(grant, [sys.executable, "-c", "print(6 * 7)"], argv=True))
     assert result.stdout.strip() == "42" and result.exit_code == 0
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_non_live_scheduled_and_untrusted_stay_enforcing_by_default(host, monkeypatch, tmp_path, platform):
+    from src.agent_runtime.authority import (
+        bind_request_authority,
+        create_request_authority,
+        restore_task_authority,
+        seal_task_authority,
+    )
+
+    host(platform, allowed=True)
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: owner == "admin")
+
+    # 1. Unclear caller (no active authority) fails closed.
+    assert containment.probe(_spec(tmp_path)).refuses
+    with pytest.raises(containment.ContainmentUnavailable):
+        containment.acquire(_spec(tmp_path), owner="admin")
+
+    # 2. Scheduled task fails closed even with agent_unsandboxed_commands=True.
+    snap = seal_task_authority("Run nightly check", "llm", None, owner="admin")
+    task_auth = restore_task_authority(snap, "Run nightly check", "llm", None, owner="admin", session_id="task-1")
+    with bind_request_authority(task_auth):
+        assert containment.probe(_spec(tmp_path)).refuses
+        with pytest.raises(containment.ContainmentUnavailable):
+            containment.acquire(_spec(tmp_path), owner="admin")
+
+    # 3. API-token / non-live run and background continuation fail closed.
+    non_live = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=False)
+    live_auth = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
+    continued = live_auth.continuation(owner="admin", session_id="s")
+    for auth in (non_live, continued):
+        with bind_request_authority(auth):
+            assert containment.probe(_spec(tmp_path)).refuses
+            with pytest.raises(containment.ContainmentUnavailable):
+                containment.acquire(_spec(tmp_path), owner="admin")
+
+    # 4. Non-admin live chat stays enforcing.
+    user_auth = create_request_authority("hello", owner="guest", session_id="s", live_owner_chat=True)
+    with bind_request_authority(user_auth):
+        assert containment.probe(_spec(tmp_path)).refuses
+        with pytest.raises(containment.ContainmentUnavailable):
+            containment.acquire(_spec(tmp_path), owner="guest")
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])

@@ -322,7 +322,13 @@ def turned_off_tool_help(tool_name: str, owner: Optional[str]) -> str:
     from src.settings import get_setting
     if tool_name in (get_setting("disabled_tools", []) or []):
         return TOOL_OFF_HELP
-    return COMMANDS_OFF_HELP if tool_name in {"bash", "python"} and commands_turned_off() else ""
+    return (
+        COMMANDS_OFF_HELP
+        if tool_name in {"bash", "python"}
+        and commands_turned_off()
+        and get_setting("agent_unsandboxed_commands", True) is not True
+        else ""
+    )
 
 
 def delegated_credential_blocked_tools() -> Set[str]:

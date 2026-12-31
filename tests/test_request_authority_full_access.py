@@ -247,9 +247,11 @@ async def test_manage_settings_cannot_modify_safeguard_switches(monkeypatch):
 
 def test_unsandboxed_commands_setting_controls_non_linux_only(tmp_path, monkeypatch):
     from src import containment
+    from src.agent_runtime.authority import bind_request_authority
 
     monkeypatch.setattr(containment, "_select", lambda spec: (None, frozenset()))
     monkeypatch.setattr(containment, "_write_record", lambda grant: None)
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: owner == "admin")
     spec = containment.ContainmentSpec(
         workspace=str(tmp_path),
         env={},
@@ -257,24 +259,38 @@ def test_unsandboxed_commands_setting_controls_non_linux_only(tmp_path, monkeypa
         required=frozenset({containment.FILESYSTEM, containment.PROCESS_TREE}),
     )
 
-    # On macOS/Windows with agent_unsandboxed_commands=True, commands run report-only.
+    live_auth = create_request_authority("run python", owner="admin", session_id="s", live_owner_chat=True)
+
+    # On macOS/Windows in a live trusted-owner chat with agent_unsandboxed_commands=True, commands run report-only.
     monkeypatch.setattr(containment.sys, "platform", "darwin")
     monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True if key == "agent_unsandboxed_commands" else default)
-    grant = containment.acquire(spec, owner="admin")
-    assert grant.mode == containment.MODE_REPORT_ONLY
+    with bind_request_authority(live_auth):
+        grant = containment.acquire(spec, owner="admin")
+        assert grant.mode == containment.MODE_REPORT_ONLY
+
+    # Outside a live trusted-owner chat (unbound, scheduled task, or token), macOS/Windows stays enforcing.
+    with pytest.raises(containment.ContainmentUnavailable):
+        containment.acquire(spec, owner="admin")
+    snap = seal_task_authority("Run script", "llm", None, owner="admin")
+    task_auth = restore_task_authority(snap, "Run script", "llm", None, owner="admin", session_id="t1")
+    with bind_request_authority(task_auth):
+        with pytest.raises(containment.ContainmentUnavailable):
+            containment.acquire(spec, owner="admin")
 
     # On macOS/Windows with agent_unsandboxed_commands=False, commands are refused with a setting link.
     monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: False if key == "agent_unsandboxed_commands" else default)
-    with pytest.raises(containment.ContainmentUnavailable) as exc_info:
-        containment.acquire(spec, owner="admin")
+    with bind_request_authority(live_auth):
+        with pytest.raises(containment.ContainmentUnavailable) as exc_info:
+            containment.acquire(spec, owner="admin")
     err = containment.unavailable_tool_result(exc_info.value, tool="bash")["error"]
     assert "#settings-tools--agent-limits" in err
 
     # On Linux, agent_unsandboxed_commands=True is ignored and enforcement stays strict.
     monkeypatch.setattr(containment.sys, "platform", "linux")
     monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True if key == "agent_unsandboxed_commands" else default)
-    with pytest.raises(containment.ContainmentUnavailable):
-        containment.acquire(spec, owner="admin")
+    with bind_request_authority(live_auth):
+        with pytest.raises(containment.ContainmentUnavailable):
+            containment.acquire(spec, owner="admin")
 
 
 _FULL_ACCESS_SENSITIVE_OPS = (
