@@ -1496,6 +1496,7 @@ _PLAIN_LIST_REQUEST = re.compile(
     + r'|(?:what|which)\s+' + _LIST_WHICH + _LISTED_ITEMS
     + r'\s+(?:do\s+(?:i|we|you)\s+have|have\s+i\s+got|are\s+there)(?:\s+(?:saved|set\s+up|scheduled|coming\s+up))?'
     + _LIST_WHEN
+    + r"|what(?:['’]?s|\s+is|\s+are)\s+(?:my|our)\s+" + _LIST_WHICH + _LISTED_ITEMS + _LIST_WHEN
     + r'|(?:what|which)\s+(?:of\s+my\s+)?tasks\s+are\s+(?:active|enabled|paused|inactive|disabled)'
     r"|what(?:['’]?s|\s+is)\s+(?:(?:on|in)\s+(?:my|our|the)\s+(?:calendar|agenda|schedule)|scheduled|coming\s+up)"
     + _LIST_WHEN

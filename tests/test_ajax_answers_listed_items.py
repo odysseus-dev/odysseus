@@ -141,6 +141,8 @@ def test_without_a_step_left_the_reply_says_the_item_was_not_read(monkeypatch):
     "which tasks are paused?", "show my active tasks", "What is in my calendar on January 14, 2027?",
     "what's on my agenda tomorrow morning?", "show my upcoming events", "what meetings do I have on Friday?",
     "what do you remember about me?", "Hey, list my skills", "list my notes, 5 titles max",
+    "What are my notes?", "What's my notes?", "what are my documents?", "What are my tasks?", "what are my skills?",
+    "what are my memories?", "What's my schedule this week?", "whats my agenda today", "what are my upcoming events?",
 ])
 def test_plain_list_requests(message):
     assert preview.plain_list_request(message)
@@ -154,6 +156,8 @@ def test_plain_list_requests(message):
     "what do you remember about my sister?", "show my newest note", "list my notes that mention milk",
     "list my notes, then delete the oldest", "find my Garage notes document", "when is my next appointment?",
     "summarize my documents", "how many documents do I have?", "the second one", "", None,
+    "What are my notes about?", "What are my notes about the garage?", "What are my tasks for the garage project?",
+    "What's my schedule this week and what should I bring?", "What's my door code?", "What are skills?",
 ])
 def test_anything_else_goes_back_to_the_model(message):
     assert not preview.plain_list_request(message)
