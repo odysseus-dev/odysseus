@@ -1268,7 +1268,7 @@ def test_source_wiring_and_no_version_query_or_unsanitized_markdown():
     assert "odysseus-inline-compare-signal" in inline_src
 
     # Keep dev's exact existing module specifiers and no ?v= on inlineCompare.js
-    assert "import uiModule from './ui.js?v=20260916largetoolscroll1';" in inline_src
+    assert "import uiModule from './ui.js?v=20261221smoothscroll1';" in inline_src
     assert "import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';" in inline_src
     assert "import markdownModule from './markdown.js';" in inline_src
     assert "import('./inlineCompare.js')" in renderer_src
@@ -1297,3 +1297,79 @@ def test_source_wiring_and_no_version_query_or_unsanitized_markdown():
     assert "_notifySessionDeleted" in archive_view_static
     assert chats_view_static == chats_view_src
     assert archive_view_static == archive_view_src
+
+
+def test_prune_inline_compares_clears_deleted_and_wiped_chats(node_available):
+    out = _run_inline_compare_node(
+        """
+        localStorage.setItem('odysseus-auth-user', 'alice');
+        localStorage.setItem(mod.STORE_KEY, JSON.stringify({
+          'sess-keep::m1': {
+            sessionId: 'sess-keep',
+            targetDbId: 'm1',
+            owner: 'alice',
+            model: { id: 'other-model', name: 'Other', endpoint_id: 'ep1', endpoint_label: 'Local' },
+            text: 'Kept answer',
+          },
+          'sess-gone::m2': {
+            sessionId: 'sess-gone',
+            targetDbId: 'm2',
+            owner: 'alice',
+            model: { id: 'other-model', name: 'Other', endpoint_id: 'ep1', endpoint_label: 'Local' },
+            text: 'Alice private answer from other-model',
+          },
+        }));
+
+        const prunedPartial = mod.pruneInlineComparesForSessions(['sess-keep']);
+        const afterPartial = JSON.parse(localStorage.getItem(mod.STORE_KEY) || '{}');
+
+        const prunedAll = mod.pruneInlineComparesForSessions([]);
+        const afterWipe = localStorage.getItem(mod.STORE_KEY);
+
+        process.stdout.write(JSON.stringify({
+          prunedPartial,
+          remainingKeys: Object.keys(afterPartial),
+          prunedAll,
+          afterWipe,
+        }));
+        """
+    )
+
+    assert out["prunedPartial"] == 1
+    assert out["remainingKeys"] == ["sess-keep::m1"]
+    assert out["prunedAll"] == 1
+    assert out["afterWipe"] is None
+
+    sessions_src = (_REPO / "static/js/sessions.js").read_text(encoding="utf-8")
+    assert "pruneInlineComparesForSessions" in sessions_src
+
+
+def test_cleanup_stale_temp_sessions_deletes_old_and_keeps_recent_and_saved(node_available):
+    out = _run_inline_compare_node(
+        """
+        const deletedUrls = [];
+        globalThis.fetch = async (url, opts = {}) => {
+          if (opts.method === 'DELETE') deletedUrls.push(String(url));
+          return { ok: true, status: 200 };
+        };
+        const now = Date.parse('2026-12-31T12:00:00Z');
+        const list = [
+          // Old abandoned inline compare temp session -> must be deleted
+          { id: 'cmp-old-1', name: '[CMP] Inline compare', folder: '', updated_at: '2026-12-31T11:30:00' },
+          // Recent inline compare temp session (2 min ago, another tab may be using it) -> must be kept
+          { id: 'cmp-recent', name: '[CMP] Inline compare', folder: '', updated_at: '2026-12-31T11:58:00Z' },
+          // Saved Compare folder session -> must never be deleted
+          { id: 'cmp-saved', name: '[CMP] Inline compare', folder: 'Compare: Saved', updated_at: '2026-12-30T10:00:00Z' },
+          // Ordinary chat -> must never be deleted
+          { id: 'chat-normal', name: 'Normal chat', folder: '', updated_at: '2026-12-30T10:00:00Z' },
+        ];
+        const deleted = await mod.cleanupStaleTempSessions(list, { nowMs: now });
+        process.stdout.write(JSON.stringify({ deleted, deletedUrls }));
+        """
+    )
+
+    assert out["deleted"] == ["cmp-old-1"]
+    assert out["deletedUrls"] == ["/api/session/cmp-old-1"]
+
+    sessions_src = (_REPO / "static/js/sessions.js").read_text(encoding="utf-8")
+    assert "cleanupStaleTempSessions" in sessions_src

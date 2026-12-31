@@ -12,6 +12,7 @@ export const STORE_KEY = 'odysseus-inline-compares-v1';
 export const SIGNAL_KEY = 'odysseus-inline-compare-signal';
 export const SESSION_DELETED_EVENT = 'odysseus:session-deleted';
 export const MESSAGES_DELETED_EVENT = 'odysseus:messages-deleted';
+export const STALE_TEMP_SESSION_MAX_AGE_MS = 10 * 60 * 1000;
 const AUTH_USER_KEY = 'odysseus-auth-user';
 let _openPicker = null;
 let _openPickerAnchor = null;
@@ -1010,6 +1011,83 @@ function _buildStoredReply(target, entry) {
   _appendStats(state);
 }
 
+function _parseSessionTimestampMs(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  const s = String(raw || '').trim();
+  if (!s) return NaN;
+  const normalized = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s)
+    ? s.replace(' ', 'T') + 'Z'
+    : s;
+  return Date.parse(normalized);
+}
+
+export async function cleanupStaleTempSessions(sessionList, { nowMs = Date.now(), maxAgeMs = STALE_TEMP_SESSION_MAX_AGE_MS } = {}) {
+  if (!Array.isArray(sessionList) || _sessionEnded) return [];
+  const activeTempId = String(_active?.tempSessionId || '');
+  const staleIds = [];
+  for (const s of sessionList) {
+    if (!s || !s.id) continue;
+    const sid = String(s.id);
+    if (sid === activeTempId) continue;
+    const name = String(s.name || '').trim();
+    const folder = String(s.folder || '').trim();
+    if (name !== '[CMP] Inline compare' || folder.startsWith('Compare:')) continue;
+    const ts = _parseSessionTimestampMs(s.updated_at || s.last_message_at || s.created_at);
+    if (!Number.isFinite(ts) || (nowMs - ts) < maxAgeMs) continue;
+    staleIds.push(sid);
+  }
+  const deleted = [];
+  await Promise.all(staleIds.map(async (sid) => {
+    try {
+      const res = await fetch(`/api/session/${encodeURIComponent(sid)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      if (res && res.ok) deleted.push(sid);
+    } catch (_) {}
+  }));
+  return deleted;
+}
+
+export function pruneInlineComparesForSessions(existingSessionIds) {
+  if (!Array.isArray(existingSessionIds) && !(existingSessionIds instanceof Set)) return 0;
+  const liveIds = new Set(Array.from(existingSessionIds, id => String(id)));
+  if (_active && _active.chatSessionId && !liveIds.has(String(_active.chatSessionId))) {
+    _cancelActive();
+  }
+  const all = _storeAll();
+  const currentUser = _currentAuthUser();
+  let removed = 0;
+  let dirty = false;
+  for (const [key, entry] of Object.entries(all)) {
+    if (!entry || !entry.sessionId || !entry.targetDbId) {
+      delete all[key];
+      removed++;
+      dirty = true;
+      continue;
+    }
+    const entryOwner = typeof entry.owner === 'string' ? entry.owner : '';
+    if ((currentUser && entryOwner !== currentUser) || (!currentUser && entryOwner)) {
+      delete all[key];
+      removed++;
+      dirty = true;
+      continue;
+    }
+    if (!liveIds.has(String(entry.sessionId))) {
+      delete all[key];
+      removed++;
+      dirty = true;
+    }
+  }
+  if (dirty) _writeStore(all);
+  const currentSid = sessionModule?.getCurrentSessionId?.();
+  if (currentSid && !liveIds.has(String(currentSid))) {
+    const box = document.getElementById('chat-history');
+    box?.querySelectorAll('.inline-compare-reply').forEach(el => el.remove());
+  }
+  return removed;
+}
+
 export function restoreInlineCompares(sessionId, { allLoaded = false } = {}) {
   if (!sessionId || _sessionEnded) return 0;
   _ensureStyles();
@@ -1150,6 +1228,8 @@ export async function compareMessage(msgElement) {
 export default {
   compareMessage,
   restoreInlineCompares,
+  pruneInlineComparesForSessions,
+  cleanupStaleTempSessions,
   clearInlineComparesForSession,
   clearInlineCompare,
 };

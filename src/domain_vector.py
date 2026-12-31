@@ -253,6 +253,16 @@ class DomainVectorStore:
             return []
 
         owner_key = str(owner or "").strip().lower()
+        where_filter: Dict[str, Any] = (
+            {
+                "$or": [
+                    {"source": "seed"},
+                    {"$and": [{"source": "learned"}, {"owner": owner_key}]},
+                ]
+            }
+            if owner_key
+            else {"source": "seed"}
+        )
         rows: List[Dict[str, Any]] = []
         priority = {LANE_CUSTOM: 0, LANE_FASTEMBED: 1}
         for lane in self._lanes:
@@ -263,6 +273,7 @@ class DomainVectorStore:
                 results = lane.collection.query(
                     query_embeddings=lane.encode([query]),
                     n_results=min(max(k * 4, k), count),
+                    where=where_filter,
                     include=["distances", "documents", "metadatas"],
                 )
             except Exception as e:
