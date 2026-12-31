@@ -26,7 +26,8 @@ export const KEYS = {
   DENSITY: 'odysseus-density',
   UI_SCALE: 'odysseus-ui-scale',
   WORKSPACE: 'odysseus-workspace',
-  WORKSPACE_DISABLED: 'odysseus-workspace-disabled'
+  WORKSPACE_DISABLED: 'odysseus-workspace-disabled',
+  COMMANDS_OFF_DISMISSED: 'odysseus-commands-off-dismissed'
 };
 
 /**

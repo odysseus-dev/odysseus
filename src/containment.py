@@ -122,25 +122,42 @@ def _effective_mode() -> str:
 
 
 #: What a refused call tells the model, so the user learns how to change it.
-NO_LOGIN_HELP = "Only a signed-in administrator can use Full Access or run commands without a sandbox."
-COMMANDS_OFF_HELP = (
-    'Bash and Python are turned off on this computer, so nothing was run. Do not guess the output. '
-    'Tell the user to turn on "Run commands without a sandbox" here, and include this link exactly: '
-    '[Open Agent settings](#settings-tools--agent-limits)'
+NO_LOGIN_HELP = (
+    "Only a signed-in administrator can use Full Access or run commands without a sandbox. "
+    "This install has no login, so Bash and Python need an install with login."
 )
+COMMANDS_OFF_HELP = (
+    'Bash and Python are off, because this system has no sandbox for them, so nothing was run. '
+    'Do not guess the output. Tell the user that commands can reach all their files, including '
+    'Odysseus\'s own data and logins, once they turn on "Run commands without a sandbox" here, and '
+    'include this link exactly: [Open Agent settings](#settings-tools--agent-limits)'
+)
+ASK_ADMIN_HELP = (
+    "Bash and Python can only run in a signed-in administrator's live chat on this system, so nothing "
+    "was run. Do not guess the output. Tell the user to ask an administrator."
+)
+LIVE_CHAT_HELP = "Commands without a sandbox can only run in a signed-in administrator's live chat."
 
 
 def unsandboxed_command_help() -> str:
-    """Explain a refusal without recommending an already enabled setting."""
+    """Explain a refusal, and offer the setting only to someone it would help."""
     if auth_disabled():
         return NO_LOGIN_HELP
     try:
+        from src.agent_runtime.authority import active_request_authority
+        from src.tool_security import owner_is_admin_or_single_user
+        authority = active_request_authority()
+        if authority is not None:
+            if not owner_is_admin_or_single_user(authority.owner):
+                return ASK_ADMIN_HELP
+            if authority.inherited or not authority.live_owner_chat:
+                return LIVE_CHAT_HELP
         from src.settings import get_setting
         if get_setting("agent_unsandboxed_commands", False) is not True:
             return COMMANDS_OFF_HELP
     except Exception:
         logger.warning("Could not read the unsandboxed command setting for refusal help")
-    return "Commands without a sandbox can only run in a signed-in administrator's live chat."
+    return LIVE_CHAT_HELP
 
 
 def commands_turned_off() -> bool:

@@ -59,6 +59,7 @@ import spinnerModule from './js/spinner.js';
 import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js?v=20261231release104';
 import { getSettings } from './js/appConfig.js';
 import { loadAuthStatus, settingsAccessFromStatus } from './js/authStatus.js';
+import { syncCommandsOffNotice } from './js/commandsOffNotice.js';
 import { initSidebarLayout, syncRailSide } from './js/sidebar-layout.js?v=20260910sidebarbounce1';
 import { initSectionCollapse, initSectionDrag } from './js/section-management.js';
 
@@ -1797,6 +1798,7 @@ function initializeEventListeners() {
       if (toggle) toggle.classList.toggle('mode-chat', mode === 'chat');
       // Workspace pill + overflow entry are agent-only - hide immediately (no flash).
       try { workspaceModule.applyMode(mode); } catch (_) {}
+      syncCommandsOffNotice();
       // Tool state is request authority, so synchronize it immediately. A
       // delayed callback could overwrite a user's fast toggle click and send
       // a different allow_bash/allow_web_search value than the UI showed.

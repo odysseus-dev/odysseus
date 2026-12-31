@@ -2151,6 +2151,13 @@ mark.doc-find-mark.current {
   padding: 0 4px !important;
 }
 .import-prompt-dismiss:hover { opacity: 1; background: none !important; }
+@media (max-width: 768px) {
+  /* Text and dismiss share the first row; the button gets its own. */
+  .commands-off-notice { flex-wrap: wrap; }
+  .commands-off-notice span { flex: 1 1 0; min-width: 75%; }
+  .commands-off-notice button:not(.import-prompt-dismiss) { order: 1; }
+  html.keyboard-open .commands-off-notice { display: none; }
+}
 .doc-selection-overlay {
   position: absolute;
   background: color-mix(in srgb, var(--red) 10%, transparent);

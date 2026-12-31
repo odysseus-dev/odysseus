@@ -94,6 +94,9 @@ export async function initAgentSettings() {
     try {
       await _postSettings(payload);
       renderSummary();
+      if ('agent_unsandboxed_commands' in payload) {
+        window.dispatchEvent(new CustomEvent('odysseus:commands-setting-changed'));
+      }
     } catch (e) {
       if (msg) {
         msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save';

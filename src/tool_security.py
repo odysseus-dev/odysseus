@@ -321,9 +321,9 @@ TOOL_OFF_HELP = (
 
 def turned_off_tool_help(tool_name: str, owner: Optional[str]) -> str:
     """Explain a refused tool when a setting or sign-in requirement applies."""
+    from src.containment import ASK_ADMIN_HELP, commands_turned_off, unsandboxed_command_help
     if not owner_is_admin_or_single_user(owner):
-        return ""
-    from src.containment import commands_turned_off, unsandboxed_command_help
+        return ASK_ADMIN_HELP if tool_name in {"bash", "python"} and commands_turned_off() else ""
     from src.settings import get_setting
     if tool_name in (get_setting("disabled_tools", []) or []):
         return TOOL_OFF_HELP
