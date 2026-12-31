@@ -50,3 +50,12 @@ def test_no_hardcoded_loopback_left_in_call_sites():
             if stripped.startswith("#"):
                 continue
             assert "localhost:7000" not in ln, f"{rel}: hardcoded loopback URL: {ln.strip()}"
+
+
+def test_blank_app_port_falls_back_to_default(monkeypatch):
+    assert _base(monkeypatch, APP_PORT="") == "http://127.0.0.1:7011"
+    assert _base(monkeypatch, APP_PORT=" 7860 ") == "http://127.0.0.1:7860"
+
+
+def test_blank_override_is_ignored(monkeypatch):
+    assert _base(monkeypatch, ODYSSEUS_INTERNAL_BASE="  ") == "http://127.0.0.1:7011"

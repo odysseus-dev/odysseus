@@ -9,12 +9,42 @@ import asyncio
 import os
 
 
+def server_settings() -> tuple[str, int, int]:
+    """(bind host, bind port, graceful-shutdown timeout) from the environment.
+
+    Blank values fall back to the defaults: an empty ``APP_BIND`` reaching
+    uvicorn would bind every interface instead of loopback, and an empty
+    ``APP_PORT`` (common with ``${APP_PORT:-}``-style compose passthrough)
+    crashed startup with a bare ``ValueError``.
+    """
+    bind_host = (os.getenv("APP_BIND") or "").strip() or "127.0.0.1"
+    raw_port = (os.getenv("APP_PORT") or "").strip() or "7011"
+    try:
+        bind_port = int(raw_port)
+    except ValueError:
+        raise ValueError(f"APP_PORT must be an integer port, got {raw_port!r}") from None
+    if not 1 <= bind_port <= 65535:
+        raise ValueError(f"APP_PORT must be between 1 and 65535, got {bind_port}")
+    raw_timeout = (os.getenv("ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT") or "").strip() or "900"
+    try:
+        timeout = int(raw_timeout)
+    except ValueError:
+        raise ValueError(
+            "ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT must be an integer number "
+            f"of seconds, got {raw_timeout!r}"
+        ) from None
+    if timeout < 0:
+        raise ValueError(
+            f"ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT must not be negative, got {timeout}"
+        )
+    return bind_host, bind_port, timeout
+
+
 def start_server(application, begin_runtime_shutdown):
     """Run the ASGI application with the direct-launch server settings."""
     import uvicorn
 
-    bind_host = os.getenv("APP_BIND", "127.0.0.1")
-    bind_port = int(os.getenv("APP_PORT", "7011"))
+    bind_host, bind_port, graceful_timeout = server_settings()
 
     # Give in-flight requests time to finish on SIGTERM instead of being cut
     # off mid-flight. Diffusion edits run 60-120 s; outpaint/extend can run up
@@ -30,7 +60,7 @@ def start_server(application, begin_runtime_shutdown):
         host=bind_host,
         port=bind_port,
         log_level="info",
-        timeout_graceful_shutdown=int(os.getenv("ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT", "900") or 900),
+        timeout_graceful_shutdown=graceful_timeout,
     )
     server = uvicorn.Server(config)
 
