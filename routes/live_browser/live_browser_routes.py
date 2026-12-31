@@ -23,6 +23,7 @@ from src.shutdown import is_shutting_down
 from src.live_browser import (
     AUDIO_MONITOR,
     LiveBrowserError,
+    audio_subprocess_env,
     check_address,
     live_browser,
 )
@@ -294,6 +295,7 @@ def setup_live_browser_routes() -> APIRouter:
                 "-ac", "2", "-ar", "48000", *output, "-flush_packets", "1", "pipe:1",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
+                env=audio_subprocess_env(),
                 start_new_session=True,
             )
             try:
