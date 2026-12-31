@@ -12,8 +12,8 @@ import { withClipboardTextarea } from '../shared/platform/clipboard.js';
 import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
 import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20261221smoothscroll1';
-import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261231frontcheck';
-import settingsModule from '../settings.js?v=20261231frontcheck';
+import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261231keepopen';
+import settingsModule from '../settings.js?v=20261231keepopen';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
 import {

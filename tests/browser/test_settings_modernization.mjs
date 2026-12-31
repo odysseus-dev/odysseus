@@ -1354,7 +1354,10 @@ async function testAuthDisabledOperator(instance) {
   await operator.page.waitForSelector('[data-settings-panel="added-models"] [data-adm-ep-gallery-id]', { timeout: 15000 });
   await operator.page.$eval('[data-settings-panel="added-models"] [data-adm-ep-gallery-id]', tile => tile.click());
   await operator.page.waitForSelector('[data-settings-panel="added-models"] [data-ep-model-row]', { timeout: 15000 });
-  await operator.page.$eval('[data-settings-panel="added-models"] [data-ep-model-row]', row => row.click());
+  await operator.page.evaluate(() => window.adminModule.openEndpoint());
+  const keptOpen = await operator.page.waitForSelector('[data-settings-panel="added-models"] [data-ep-model-row]', { timeout: 8000 }).then(() => true, () => false);
+  check('an open model list stays open when the endpoints refresh', keptOpen);
+  await operator.page.locator('[data-settings-panel="added-models"] [data-ep-model-row]').first().evaluate(row => row.click());
   const perModel = await operator.page.waitForFunction(() => {
     const card = document.querySelector('#adm-modelCustomCard');
     return !!card && !card.hidden && getComputedStyle(card).display !== 'none';

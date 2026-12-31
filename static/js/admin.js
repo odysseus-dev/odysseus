@@ -2,7 +2,7 @@
 // Admin-only: users, endpoints, MCP, RAG, embeddings, tokens, webhooks, features
 
 import uiModule from './ui.js?v=20261221smoothscroll1';
-import settingsModule from './settings.js?v=20261231frontcheck';
+import settingsModule from './settings.js?v=20261231keepopen';
 import { providerLogo, providerLogoFromUrl } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -1342,6 +1342,8 @@ async function loadEndpoints() {
     const _sortByEnabled = (a, b) => Number(!!data[b].is_enabled) - Number(!!data[a].is_enabled);
     localIdx.sort(_sortByEnabled);
     apiIdx.sort(_sortByEnabled);
+    const openModelLists = [listLocal, listApi].flatMap(list => list
+      ? Array.from(list.querySelectorAll('[data-adm-ep-models-panel]:not(.hidden)'), panel => panel.dataset.admEpModelsPanel) : []);
     _renderInto(listLocal, localIdx);
     _renderInto(listApi, apiIdx);
     const availableIds = new Set(data.map(ep => String(ep.id)));
@@ -1784,6 +1786,10 @@ async function loadEndpoints() {
         }
       });
     });
+    // A refresh redraws the rows; keep the model lists the user had open.
+    if (!_endpointSelectMode) {
+      openModelLists.forEach(id => queryAll(`[data-adm-ep-models-panel="${CSS.escape(id)}"]`).forEach(panel => panel.closest('[data-adm-ep-id]').click()));
+    }
     refreshDependentModelUi();
   } catch (e) {
     const hasMounted = [listLocal, listApi].some(c => c && c.querySelector('[data-adm-ep-id]'));
