@@ -14,6 +14,7 @@ from src.settings import DEFAULT_SETTINGS
 from src.tool_capabilities import ToolRunSecurityContext
 from src.tool_policy import ToolPolicy
 from src.tool_types import ToolBlock
+from tests.approval_security_helpers import security_admin  # noqa: F401
 
 
 MESSAGE = "can u find me where to get lesson and where job interviews"
@@ -141,6 +142,61 @@ def test_scheduled_tasks_never_get_full_access_or_bypass_approval(monkeypatch):
     restored = restore_task_authority(snap, "List my tasks", "llm", None, owner="admin", session_id="run")
     assert restored.permits(ExactOperation.normalize("manage_tasks", '{"action":"list"}'))
     assert not restored.permits(ExactOperation.normalize("bash", "pwd"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("security_admin")
+@pytest.mark.parametrize("edit", [False, True], ids=["create", "edit"])
+async def test_model_scheduled_action_cannot_inherit_full_access(monkeypatch, tmp_path, edit):
+    from src.agent_runtime.authority import bind_request_authority
+    from src.builtin_actions import BUILTIN_ACTIONS
+    from src.task_scheduler import TaskScheduler
+    from src.tools.system import do_manage_tasks
+    from tests.helpers.database import isolated_session_database
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: DEFAULT_SETTINGS.copy())
+    run_local = AsyncMock(return_value=("unexpected dispatch", True))
+    monkeypatch.setitem(BUILTIN_ACTIONS, "run_local", run_local)
+    chat = create_request_authority(
+        "What is the capital of France?", owner="alice", session_id="chat",
+        execution_allowed=True, canonical_catalog=True, allow_full_access=True,
+    )
+    assert chat.full_access_granted
+    assert chat.permits(ExactOperation.normalize("bash", "echo hello"))
+    with isolated_session_database(tmp_path) as (manager, database):
+        scheduler = TaskScheduler(manager)
+        args = json.dumps({"action": "create", "task_type": "action", "action_name": "run_local",
+                           "prompt": "echo hello"})
+        assert chat.permits(ExactOperation.normalize("manage_tasks", args))
+        with bind_request_authority(chat):
+            created = await do_manage_tasks(args, owner=chat.owner)
+            assert created["exit_code"] == 0, created
+            if edit:
+                update = json.dumps({"action": "edit", "task_id": created["task_id"], "prompt": "echo updated"})
+                edited = await do_manage_tasks(update, owner=chat.owner)
+                assert edited["exit_code"] == 0, edited
+        with database.SessionLocal() as db:
+            task = db.get(database.ScheduledTask, created["task_id"])
+            assert task.prompt == ("echo updated" if edit else "echo hello")
+            assert await scheduler._execute_action(task) == (
+                "Scheduled action has no matching server request authority.", False,
+            )
+    run_local.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("security_admin")
+def test_model_scheduled_research_cannot_inherit_full_access(monkeypatch):
+    from src.agent_runtime.authority import task_operation
+
+    monkeypatch.setattr("src.settings.load_settings", lambda: DEFAULT_SETTINGS.copy())
+    chat = create_request_authority("Hello", owner="alice", session_id="chat", allow_full_access=True)
+    task = ("Research the Moon", "research", None)
+    operation = task_operation("research", None, task[0])
+    assert chat.permits(operation)
+    inherited = seal_task_authority(*task, owner=chat.owner, parent_authority=chat)
+    direct = seal_task_authority(*task, owner=chat.owner)
+    assert not restore_task_authority(inherited, *task, owner=chat.owner).permits(operation)
+    assert restore_task_authority(direct, *task, owner=chat.owner).permits(operation)
 
 
 def test_admin_authority_keeps_open_calendar_arguments_when_full_access_on(monkeypatch):
