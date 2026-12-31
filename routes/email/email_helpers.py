@@ -19,6 +19,7 @@ import imaplib
 import smtplib
 import socket
 import ssl
+from src.tls_overrides import ssl_context_with_bundled_roots
 import email as email_mod
 import email.header
 import email.utils

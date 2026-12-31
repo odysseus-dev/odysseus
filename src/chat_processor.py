@@ -422,6 +422,7 @@ class ChatProcessor:
             extended = [m for m in mem_entries if not m.get("pinned")]
 
             _used_records: list = []
+            _seen_memory_text = set()
             selected_pinned = self._select_pinned_memories(message, pinned)
             _fitted_pinned, _memory_tokens, _seen_memory_text = self._fit_memory_items(
                 selected_pinned,

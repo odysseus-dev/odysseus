@@ -586,9 +586,18 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             return _ALIASES_SET.get(k2, (k or "").strip())
 
         def _is_managed_key(key):
-            # Tool policy is not a general setting, even if a future default
-            # is added: resetting it must never re-enable disabled tools.
-            return key not in {"disabled_tools", "agent_unsandboxed_commands"} and key in DEFAULT_SETTINGS and key not in RETIRED_SETTING_KEYS
+            # Tool policy and safeguards are not general settings, even if a
+            # future default is added: the agent must never weaken them itself.
+            return (
+                key not in {
+                    "disabled_tools",
+                    "agent_unsandboxed_commands",
+                    "preview_full_access",
+                    "external_untrusted_context_gate",
+                }
+                and key in DEFAULT_SETTINGS
+                and key not in RETIRED_SETTING_KEYS
+            )
 
         _ENUMS = {
             "image_quality": ["low", "medium", "high"],

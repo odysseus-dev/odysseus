@@ -34,6 +34,10 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   var ttsMsg = el('set-ttsSettingsMsg');
   var ttsEnabledToggle = el('set-ttsEnabledToggle');
   var ttsConfigWrap = provSel ? provSel.closest('div[style*="flex-direction"]') : null;
+  var sttEnabledToggle = el('set-sttEnabledToggle');
+  var sttModelSelect = el('set-sttModelSelect');
+  var sttDeviceSelect = el('set-sttDeviceSelect');
+  var sttMsg = el('set-sttSettingsMsg');
 
   var endpointDetails = {};
   var useVoiceSelect = false;
@@ -56,8 +60,15 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     if (!text) return '';
     try {
       var parsed = new URL(text);
+      var proto = parsed.protocol.toLowerCase();
       var path = (parsed.pathname || '').replace(/\/+$/, '');
-      return parsed.origin.toLowerCase() + path + parsed.search;
+      if (proto === 'http:' || proto === 'https:') {
+        var auth = (parsed.username || parsed.password)
+          ? (parsed.username + ':' + parsed.password + '@')
+          : '';
+        return proto + '//' + auth + parsed.host.toLowerCase() + path + parsed.search + parsed.hash;
+      }
+      return parsed.href.replace(/\/+(?=[?#]|$)/, '');
     } catch (_) {
       return text.replace(/\/+$/, '');
     }
@@ -293,6 +304,9 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     savedApiKey = !!settings.tts_api_key;
     syncApiKeyUi({ clearInput: true });
     if (ttsEnabledToggle) ttsEnabledToggle.checked = settings.tts_enabled !== false;
+    if (sttEnabledToggle) sttEnabledToggle.checked = settings.stt_enabled !== false;
+    if (sttModelSelect && settings.stt_model) sttModelSelect.value = settings.stt_model;
+    if (sttDeviceSelect && settings.stt_device) sttDeviceSelect.value = settings.stt_device;
 
     if (canManageSettings && endpointsAuthoritative && isEndpoint() && initialModel) {
       var endpoint = getEndpointDetails();
@@ -441,6 +455,9 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
   voiceInput.addEventListener('change', function() { saveTTS(); });
   speedSelect.addEventListener('change', function() { saveAndClearCache(); });
   if (endpointUrlInput) {
+    endpointUrlInput.addEventListener('input', function() {
+      clearStaleKeyForUrlChange(canonicalUrl(currentEndpointUrl()));
+    });
     endpointUrlInput.addEventListener('change', function() {
       clearStaleKeyForUrlChange(canonicalUrl(currentEndpointUrl()));
       updateVoicePicker();
@@ -462,6 +479,34 @@ export async function initTtsSettings({ restricted = () => false } = {}) {
     });
   }
   if (ttsEnabledToggle) ttsEnabledToggle.addEventListener('change', function() { syncTtsDisabled(); saveTTS(); });
+
+  async function saveSTT() {
+    if (!canManageSettings) return;
+    var payload = {
+      stt_enabled: sttEnabledToggle ? sttEnabledToggle.checked : true,
+    };
+    if (sttModelSelect && sttModelSelect.value) payload.stt_model = sttModelSelect.value;
+    if (sttDeviceSelect && sttDeviceSelect.value) payload.stt_device = sttDeviceSelect.value;
+    try {
+      await _postSettings(payload);
+      if (sttMsg) {
+        sttMsg.textContent = 'Saved';
+        sttMsg.style.color = 'var(--fg)';
+        setTimeout(function() { sttMsg.textContent = ''; }, 2000);
+      }
+      if (window.voiceRecorder && typeof window.voiceRecorder.checkAvailability === 'function') {
+        window.voiceRecorder.checkAvailability();
+      }
+    } catch (e) {
+      if (sttMsg) {
+        sttMsg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save';
+        sttMsg.style.color = 'var(--red)';
+      }
+    }
+  }
+  if (sttEnabledToggle) sttEnabledToggle.addEventListener('change', saveSTT);
+  if (sttModelSelect) sttModelSelect.addEventListener('change', saveSTT);
+  if (sttDeviceSelect) sttDeviceSelect.addEventListener('change', saveSTT);
 
   // Preview / test button
   var previewBtn = el('set-ttsPreviewBtn');

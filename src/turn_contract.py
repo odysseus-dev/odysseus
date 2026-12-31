@@ -6541,8 +6541,7 @@ def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPoli
     inventory = {s["function"]["name"]: s for s in schemas if isinstance(s.get("function"), dict)}
     executable = frozenset(n for n in inventory if canonical_tool(n) not in denied
                            and not policy.blocks(n))
-    offered = (executable if unrestricted
-               else frozenset(n for n in executable if canonical_tool(n) in trained))
+    offered = frozenset(n for n in executable if canonical_tool(n) in trained)
     offered = frozenset(n for n in offered if n.startswith("mcp__") or "mcp__email__" + n not in offered)
     return TurnContract(families, frozenset(), offered, executable, frozenset(),
                         tuple(json.dumps(inventory[n], sort_keys=True) for n in sorted(offered)),

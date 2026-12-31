@@ -9,9 +9,10 @@ on:
 permissions:
   contents: read
 
+# Temporary on integrate/pewds-7625 while multiple contributors push; restore true before leaving draft.
 concurrency:
   group: native-tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   coverage-decision:

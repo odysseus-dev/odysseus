@@ -451,47 +451,7 @@ export async function initSearchSettings() {
     testBtn.addEventListener('click', async function() {
       // Persist current form values first so the test uses what's on screen.
       await saveSearch();
-      testBtn.disabled = true;
-      var origHtml = testBtn.innerHTML;
-      var wp = null;
-      try {
-        var sp = (await import('../spinner.js')).default;
-        wp = sp.createWhirlpool(11);
-        wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;margin:0 4px 0 0;';
-        testBtn.innerHTML = '';
-        testBtn.appendChild(wp.element);
-        testBtn.appendChild(document.createTextNode('Testing'));
-      } catch (_) {
-        testBtn.innerHTML = origHtml.replace(/>Test\s*$/, '>Testing...');
-      }
-      msg.textContent = '';
-      var t0 = performance.now();
-      try {
-        var fd = new FormData();
-        fd.append('query', 'hello world');
-        fd.append('provider', prov);
-        fd.append('count', '3');
-        var r = await fetch('/api/search/query', { method: 'POST', body: fd, credentials: 'same-origin' });
-        var d = await r.json();
-        var ms = Math.round(performance.now() - t0);
-        if (d.error) {
-          msg.textContent = '✗ ' + d.error + ' (' + ms + 'ms)';
-          msg.style.color = 'var(--red)';
-        } else if (!d.results || !d.results.length) {
-          msg.textContent = '⚠ No results returned (' + ms + 'ms)';
-          msg.style.color = 'var(--red)';
-        } else {
-          var topTitle = (d.results[0].title || d.results[0].url || '').slice(0, 60);
-          msg.textContent = '✓ ' + d.results.length + ' result' + (d.results.length === 1 ? '' : 's') + ' · ' + ms + 'ms · top: ' + topTitle;
-          msg.style.color = 'var(--fg)';
-        }
-      } catch (e) {
-        msg.textContent = '✗ Test failed: ' + (e && e.message ? e.message : e);
-        msg.style.color = 'var(--red)';
-      } finally {
-        if (wp) { try { wp.destroy(); } catch (_) {} }
-        testBtn.disabled = false; testBtn.innerHTML = origHtml;
-      }
+      await _runSearchTest(provSel.value, testBtn);
     });
   }
 }

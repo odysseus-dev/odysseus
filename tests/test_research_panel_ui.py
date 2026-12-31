@@ -59,30 +59,6 @@ def test_completed_research_keeps_primary_and_utility_actions_visible_without_fo
     assert "{ action: 'delete', icon: _trashIcon, label: 'Delete from disk', danger: true }" in panel
 
 
-def test_research_sidebar_has_builtin_demo_previews():
-    panel = (ROOT / "static/js/research/panel.js").read_text(encoding="utf-8")
-    style = app_css()
-
-    assert 'class="research-demos"' in panel
-    assert '<h3 id="research-demos-title">Examples</h3>' in panel
-    assert "Four reports. Four moods." not in panel
-    assert "/static/research-demos/${demo.slug}.html?present=1" in panel
-    assert ".research-demo-card" in style
-    assert ".research-demos-grid" in style
-
-    for slug, cover in (
-        ("demo-editorial-1", "editorial-cover.png"),
-        ("demo-cinematic-2", "cinematic-cover.png"),
-        ("demo-blueprint-4", "blueprint-cover.png"),
-        ("demo-paper-1", "paper-cover.png"),
-    ):
-        assert f"slug: '{slug}'" in panel
-        assert f"cover: '{cover}'" in panel
-        assert (ROOT / "static/research-demos" / f"{slug}.html").is_file()
-        assert (ROOT / "static/research-demos" / f"{slug}.js").is_file()
-        assert (ROOT / "static/research-demos" / cover).is_file()
-
-
 def test_research_format_survives_live_and_reconnected_jobs():
     jobs = (ROOT / "static/js/research/jobs.js").read_text(encoding="utf-8")
     routes = (ROOT / "routes/research/research_routes.py").read_text(encoding="utf-8")

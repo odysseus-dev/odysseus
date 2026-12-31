@@ -3001,38 +3001,6 @@ export function setCurrentSessionId(id) {
   }
 }
 
-const _sessionImageDeletionChoices = new Map();
-
-async function _confirmSessionDeletion(ids, message = 'Delete this chat?') {
-  const uniqueIds = [...new Set(ids)];
-  uniqueIds.forEach(id => _sessionImageDeletionChoices.delete(String(id)));
-  let counts;
-  try {
-    counts = await Promise.all(uniqueIds.map(async id => {
-      const response = await fetch(`${API_BASE}/api/session/${encodeURIComponent(id)}/deletion-info`);
-      if (!response.ok) throw new Error('Unable to check attached images');
-      const info = await response.json();
-      if (!Number.isInteger(info.image_count) || info.image_count < 0) throw new Error('Invalid image count');
-      return info.image_count;
-    }));
-  } catch (_) {
-    uiModule.showError('Could not check this chat’s images. Nothing was deleted. Please try again.');
-    return false;
-  }
-  const hasImages = counts.some(count => count > 0);
-  const answer = await uiModule.styledConfirm(
-    hasImages
-      ? `${message} ${uniqueIds.length === 1 ? 'This chat has' : 'These chats have'} images in Gallery. Delete those images as well? Keeping them also keeps them in their albums.`
-      : message,
-    hasImages
-                        ? { title: 'Delete chat', confirmText: 'Delete Chat', alternateText: 'Delete Images', danger: true }
-      : { confirmText: 'Delete', danger: true },
-  );
-  if (!answer) return false;
-  uniqueIds.forEach(id => _sessionImageDeletionChoices.set(String(id), answer === 'alternate'));
-  return true;
-}
-
 function _broadcastInlineCompareSignal(payload) {
   try {
     const key = 'odysseus-inline-compare-signal';
@@ -3102,6 +3070,38 @@ export function notifyMessagesDeleted(sessionId, msgIds) {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent('odysseus:messages-deleted', { detail: { sessionId: sid, msgIds: ids } }));
   }
+}
+
+const _sessionImageDeletionChoices = new Map();
+
+async function _confirmSessionDeletion(ids, message = 'Delete this chat?') {
+  const uniqueIds = [...new Set(ids)];
+  uniqueIds.forEach(id => _sessionImageDeletionChoices.delete(String(id)));
+  let counts;
+  try {
+    counts = await Promise.all(uniqueIds.map(async id => {
+      const response = await fetch(`${API_BASE}/api/session/${encodeURIComponent(id)}/deletion-info`);
+      if (!response.ok) throw new Error('Unable to check attached images');
+      const info = await response.json();
+      if (!Number.isInteger(info.image_count) || info.image_count < 0) throw new Error('Invalid image count');
+      return info.image_count;
+    }));
+  } catch (_) {
+    uiModule.showError('Could not check this chat’s images. Nothing was deleted. Please try again.');
+    return false;
+  }
+  const hasImages = counts.some(count => count > 0);
+  const answer = await uiModule.styledConfirm(
+    hasImages
+      ? `${message} ${uniqueIds.length === 1 ? 'This chat has' : 'These chats have'} images in Gallery. Delete those images as well? Keeping them also keeps them in their albums.`
+      : message,
+    hasImages
+                        ? { title: 'Delete chat', confirmText: 'Delete Chat', alternateText: 'Delete Images', danger: true }
+      : { confirmText: 'Delete', danger: true },
+  );
+  if (!answer) return false;
+  uniqueIds.forEach(id => _sessionImageDeletionChoices.set(String(id), answer === 'alternate'));
+  return true;
 }
 
 function _sessionDeletionUrl(id) {

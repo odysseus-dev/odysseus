@@ -7,7 +7,7 @@
 import { drawHistogram } from '../fx/histogram.js';
 import { applyCanvasPan } from '../canvas-navigation.js';
 import {
-  getRecentColors, suggestColorsFor, recordRecentColor,
+  getRecentColors, suggestColorsFor, recordRecentColor, removeRecentColor, clearRecentColors,
 } from '../../colorPicker.js?v=20260910eyedropper1';
 
 const SWATCHES = [

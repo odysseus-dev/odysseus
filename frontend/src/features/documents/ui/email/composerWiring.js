@@ -36,6 +36,11 @@ import { emojiPicker } from '../host.js';
 const pageBindings = new Set();
 
 export function bindComposerWiring({ paneLifetime }) {
+  window.addEventListener('odysseus:email-compose-closing', (event) => {
+    if (!_shouldAutoSaveEmailOnClose()) return;
+    if (event?.detail?.docId && event.detail.docId !== activeDocId) return;
+    _saveDraft();
+  }, { signal: paneLifetime.signal });
 const emojiSlot = document.getElementById('md-toolbar-emoji-slot');
 if (emojiSlot && !emojiSlot.querySelector('.emoji-picker-btn')) {
       // Resolve the live target on click: the WYSIWYG email contenteditable

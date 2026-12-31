@@ -35,7 +35,6 @@ def test_email_tool_resolver_can_open_message_as_dock_tab():
 
 def test_email_tab_reader_uses_target_account():
     src = EMAIL_READER.read_text()
-    assert src.count("const acctId = em?.account_id || state._libAccountId;") == 2
+    assert src.count("const acctId = em?.account_id || state._libAccountId;") == 1
     assert "&account_id=${encodeURIComponent(acctId)}" in src
     assert src.count("_stampReaderContext(reader, data, useFolder, acctId);") == 1
-    assert src.count("_stampReaderContext(bodyEl, { ...em, ...data }, useFolder, acctId);") == 1

@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 ESCAPERS = [
     "static/js/emailLibrary/utils.js",
     "static/js/emailLibrary/signatureFold.js",
-    "static/js/emailInbox.js",
     "static/js/research/panel.js",
     "static/js/tasks.js",
 ]

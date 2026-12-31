@@ -6571,7 +6571,7 @@ async function _loadScheduled(grid, sp) {
   }
 }
 
-function _createEmailDateHeader(label, timelineBreak = false) {
+function _createEmailDateHeader(label, timelineBreak = false, emails = []) {
   const el = document.createElement('div');
   el.className = 'date-section-header email-date-section-header' + (timelineBreak ? ' email-date-gap-break' : '');
   const groupUids = new Set((emails || []).map(em => String(em?.uid ?? '')));
@@ -6620,6 +6620,31 @@ function _createEmailDateHeader(label, timelineBreak = false) {
   labelEl.textContent = label;
   el.appendChild(labelEl);
   return el;
+}
+
+function _syncLoadMore() {
+  const wrap = document.getElementById('email-lib-load-more');
+  if (!wrap) return;
+  const btn = wrap.querySelector('#email-lib-load-more-btn');
+  const count = wrap.querySelector('#email-lib-load-more-count');
+  const loaded = (state._libEmails || []).length;
+  const total = Number(state._libTotal || 0);
+  const modal = document.getElementById('email-lib-modal');
+  const reading = !!modal?.classList.contains('email-reading')
+    || !!document.querySelector('#email-lib-grid .doclib-card-expanded, #email-lib-grid .email-card-expanded');
+  const searching = _libSearchInFlight || _hasActiveEmailSearchResults();
+  const show = total > loaded
+    && loaded > 0
+    && !reading
+    && !searching
+    && state._libFolder !== '__scheduled__'
+    && !state._selectMode
+    && !state._libLoadMoreExhausted;
+  wrap.classList.toggle('hidden', !show);
+  if (btn) btn.disabled = !!state._libLoading;
+  if (count && show) {
+    count.textContent = `${loaded.toLocaleString()} of ${total.toLocaleString()}`;
+  }
 }
 
 export function _renderGrid() {
@@ -6721,14 +6746,12 @@ export function _renderGrid() {
   let currentGroupEmails = [];
   for (const em of filtered) {
     const dateLabel = _emailDateBucketLabel(em?.date, _emailClock);
-    if (dateLabel !== lastDateLabel) {
-      const emailTime = new Date(em?.date).getTime();
-      const gapDays = Number.isFinite(previousEmailTime) && Number.isFinite(emailTime)
-        ? Math.abs(previousEmailTime - emailTime) / 86400000
-        : 0;
-      const timelineBreak = gapDays > 90 && gapDays > timelineGapThreshold;
-      grid.appendChild(_createEmailDateHeader(dateLabel, timelineBreak));
-      lastDateLabel = dateLabel;
+    if (dateLabel !== currentGroupLabel) {
+      if (currentGroupEmails.length) {
+        dateGroups.push({ label: currentGroupLabel, emails: currentGroupEmails });
+      }
+      currentGroupLabel = dateLabel;
+      currentGroupEmails = [];
     }
     currentGroupEmails.push(em);
   }

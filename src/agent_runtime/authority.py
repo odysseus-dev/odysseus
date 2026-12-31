@@ -776,7 +776,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                              execution_allowed=False, project_id=None, autonomy=None,
                              autonomy_enables_execution=False, canonical_catalog=False,
                              observations=frozenset(),
-                             allow_manager_proposals=False):
+                             allow_manager_proposals=False,
+                             allow_full_access=True):
     """Deterministic server policy over semantic facts, never schema inventory.
 
     ``autonomy`` is the chat's Auto/YOLO binding from the owner's policy route.
@@ -807,71 +808,53 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     families = intent.capabilities
     if capabilities is not None:
         families |= frozenset(capabilities)
-    if spec_surface:
-        # Strict router (spec) surface: agent_loop builds the final tool set in
-        # src/spec_router.py AFTER this runs, so turn_contract.offered is still
-        # the compact inventory here. The router already limits schemas to its
-        # picks + sticky prior tools + ask_user/update_plan, and
-        # _resolve_tool_blocks drops calls to unoffered tools, so admit every
-        # family and let the spec surface be the boundary. Selected-tool
-        # narrowing is skipped for the same reason.
+    # Admins and single-user installs receive full tool access only when the
+    # explicit Settings switch (preview_full_access) is enabled AND the caller
+    # is not a scheduled task or non-interactive background seal.
+    full_access = False
+    if allow_full_access:
+        try:
+            from src.tool_security import trusted_full_access
+            full_access = trusted_full_access(owner)
+        except Exception:
+            full_access = False
+    if full_access:
         families |= frozenset(FAMILY_TOOLS)
     tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
-    # Admins and single-user installs have full access to their own box only
-    # while the explicit Full Access setting is on.
-    try:
-        from src.tool_security import trusted_full_access
-        full_access = trusted_full_access(owner)
-    except Exception:
-        full_access = False
-    if full_access:
-        # Trusted owners with full access enabled may use any built-in tool;
-        # explicit admin disables still apply through the policy restriction.
-        families |= frozenset(FAMILY_TOOLS)
-        tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
-    # A browser pick names the starting call, not the permission surface: if
-    # the page is blocked (captcha, dead endpoint) the model must be able to
-    # fall back to search/fetch for every caller. Other explicit picks keep
-    # their narrower grant; real restrictions come from settings policy.
-    selected = None if (spec_surface or full_access) else intent.selected_tools
+    selected = None if full_access else intent.selected_tools
     if selected is not None and not (set(selected) & {"private_browser"}):
         tools = tools & set(selected) if families else set(selected)
-    # Sibling additions for a selected read: searching without reading its
-    # results is a dead end, and a browser is the fallback when the query tool
-    # hits a captcha.
-    if "web_search" in tools:
-        tools.add("web_fetch")
-    if tools & {"web_search", "web_fetch"}:
-        tools.add("private_browser")
-    if "shell_files" in families and tools & {"ls", "get_workspace"}:
-        # `ls`/`get_workspace` are native aliases for a shell read, but an
-        # interactive turn may only offer `bash` (no workspace bridge), so the
-        # same shell read would be authorized for a tool the model cannot call.
-        tools.add("bash")
-    operation = intent.required_read
-    # The request still names the starting read, but it must not seal the
-    # grant to that one call or to the exact arguments the parser inferred.
-    # Otherwise a natural follow-up (another page, a different date range) is
-    # denied even though the tool itself is permitted.
-    if (operation is not None
-            and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}):
-        if not full_access:
-            tools = {canonical_tool(operation.tool)}
+        if "web_search" in tools:
+            tools.add("web_fetch")
+        if tools & {"web_search", "web_fetch"}:
+            tools.add("private_browser")
+        if "shell_files" in families and tools & {"ls", "get_workspace"}:
+            tools.add("bash")
+    elif selected is not None and (set(selected) & {"private_browser"}):
+        if tools & {"web_search", "web_fetch", "private_browser"}:
+            tools.update({"private_browser", "web_search", "web_fetch"})
+    operation = None if full_access else intent.required_read
+    if operation is not None and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}:
+        tools = {canonical_tool(operation.tool)}
     else:
         operation = None
     tools.update(_trusted_local_mcp_request_tools(request_text, intent,
         include_declared_reads=canonical_catalog))
+    if active_document:
+        # An open editor is an explicit editing surface; keep editor mutation
+        # tools available even when a short follow-up ("try again") omits verbs.
+        tools.update({"edit_document", "update_document", "suggest_document"})
     from backend.agent.capabilities import (
         resolve_capabilities, presentation_text, workspace_presentation, WORKSPACE_TOOLS,
         email_service_intent, workspace_email_tools, explicit_execution_request, explanatory_request,
         EXACT_WORKSPACE_WRITERS, canonical_observation_tools, cookbook_proposals, explicit_manager_write,
         explicitly_read_only_request)
-    explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None else None
+    explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None and not full_access else None
     if explicit_write is not None:
         tools.add(explicit_write[0])
     # A family mention is presentation input. It never grants a sensitive class.
     routing_text = presentation_text(request_text)
-    if not workspace_presentation(routing_text) and not explicit_execution_request(request_text):
+    if not full_access and not workspace_presentation(routing_text) and not explicit_execution_request(request_text):
         # An explicit local-network lookup is a host operation chosen by interpret_request;
         # it stays a candidate (approval-only, never granted) rather than being stripped.
         lan_host_lookup = intent.selected_tools == frozenset({'host_shell'})
@@ -881,7 +864,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     # A coding target containing a service noun is a workspace request. A
     # mixed request that explicitly asks to use the mail service keeps only the
     # specific email operations it names, never the whole family.
-    if workspace and workspace_presentation(request_text):
+    if not full_access and workspace and workspace_presentation(request_text):
         tools.difference_update(FAMILY_TOOLS['email'] | FAMILY_TOOLS['cookbook_admin'])
         if email_service_intent(request_text):
             tools |= workspace_email_tools(request_text)
@@ -958,6 +941,41 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
               if candidate.tool not in dependent or candidate.tool in AUTONOMOUS_WORKSPACE_TOOLS]
     # An external workspace producer cannot supply the native sandbox boundary.
     approvable = set(resolution.approvable) - autonomy_floor
+    # Widen private_browser to interactive actions when the user explicitly
+    # asked for the browser or when a trusted owner has Full Access on.
+    browser_interactive = full_access or bool(
+        re.search(r"\b(?:browser|browse|private_browser)\b", request_text, re.I)
+    )
+    if browser_interactive:
+        grants = [
+            replace(g, actions=_BROWSER_READ_ACTIONS | _BROWSER_INTERACTION_ACTIONS)
+            if g.tool == "private_browser" else g
+            for g in grants
+        ]
+    if full_access:
+        # Trusted owners with Full Access enabled get unrestricted actions on
+        # non-denied, non-external-workspace tools within Harness V2's sealed
+        # backends and policy ceiling.
+        effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
+        granted_map = {g.tool: g for g in grants}
+        for name in sorted(tools):
+            canon = canonical_tool(name)
+            if canon in resolution.denied or effective_policy.blocks(canon):
+                continue
+            if effective_policy.disable_mcp and canon.startswith("mcp__"):
+                continue
+            if canon in external_tools and canon in WORKSPACE_TOOLS:
+                continue
+            if canon in WORKSPACE_TOOLS and canon not in {"read_file", "grep", "glob", "ls", "get_workspace"} and not execution_allowed:
+                continue
+            if canon == "private_browser":
+                granted_map[canon] = OperationGrant(
+                    canon, _BROWSER_READ_ACTIONS | _BROWSER_INTERACTION_ACTIONS
+                )
+            else:
+                granted_map[canon] = OperationGrant(canon)
+            approvable.discard(canon)
+        grants = [granted_map[name] for name in sorted(granted_map)]
     if grant is not None and grant.mode is PolicyMode.YOLO:
         from src.agent_runtime.execution_policy import yolo_grants
         granted = {g.tool for g in grants}
@@ -1128,7 +1146,8 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(str(prompt or ""), owner=owner,
         execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)),
-        observations=_task_observations(prompt, task_type))
+        observations=_task_observations(prompt, task_type),
+        allow_full_access=False)
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(operation.tool,
             inputs=frozenset({operation.input})),))
@@ -1170,7 +1189,8 @@ def _current_task_authority(prompt, task_type, action, *, owner, workspace):
     authority = create_request_authority(
         str(prompt or ""), owner=owner, workspace=workspace or None,
         execution_allowed=(task_type == "llm" and owner_is_admin_or_single_user(owner)),
-        observations=_task_observations(prompt, task_type))
+        observations=_task_observations(prompt, task_type),
+        allow_full_access=False)
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(
             operation.tool, inputs=frozenset({operation.input})),))
@@ -1247,6 +1267,57 @@ def _with_trusted_mcp(authority, prompt):
                    grants=(*authority.grants, *(OperationGrant(backend.tool_id) for backend in backends)))
 
 
+def _same_mcp_backend_scope(sealed, current):
+    return (
+        getattr(sealed, "namespace", None) == getattr(current, "namespace", None)
+        and getattr(sealed, "endpoint_id", None) == getattr(current, "endpoint_id", None)
+        and getattr(sealed, "server_id", None) == getattr(current, "server_id", None)
+        and getattr(sealed, "tool_id", None) == getattr(current, "tool_id", None)
+    )
+
+
+def _refresh_task_mcp_identities(authority):
+    """Re-bind sealed MCP resources to the current connection incarnation.
+
+    MCP resource identities include a per-connection UUID. A reconnect after
+    the task was sealed therefore changes only that incarnation. Refresh it
+    when server/endpoint/tool/owner still match, so scheduled tasks survive
+    MCP restarts without broadening their authority.
+    """
+    if not authority.backend_resources:
+        return authority
+    try:
+        from src.tool_utils import get_mcp_manager
+        manager = get_mcp_manager()
+    except Exception:
+        return authority
+    if manager is None:
+        return authority
+
+    refreshed = []
+    changed = False
+    for resource in authority.backend_resources:
+        if getattr(resource, "external", False) and getattr(resource, "namespace", "") == "mcp":
+            try:
+                current = manager.resource_identity(resource.tool_id)
+            except Exception:
+                current = None
+            if current is not None and _same_mcp_backend_scope(resource, current):
+                current_owner = str(getattr(current, "owner", "") or "").strip().casefold()
+                task_owner = str(getattr(authority, "owner", "") or "").strip().casefold()
+                if current_owner and task_owner and current_owner != task_owner:
+                    refreshed.append(resource)
+                    continue
+                refreshed.append(current)
+                changed = changed or current != resource
+                continue
+        refreshed.append(resource)
+
+    if not changed:
+        return authority
+    return replace(authority, backend_resources=tuple(refreshed))
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
@@ -1261,6 +1332,7 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         # direct schedule may pick up newly trusted tools at run time.
         direct_schedule = not authority.inherited
         authority = _task_authority_for(authority, owner, session_id)
+        authority = _refresh_task_mcp_identities(authority)
         return _with_trusted_mcp(authority, prompt) if task_type == "llm" and direct_schedule else authority
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)

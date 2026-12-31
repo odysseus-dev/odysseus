@@ -9,10 +9,10 @@ on:
 permissions:
   contents: read
 
-# Cancel superseded runs on the same ref to save Actions minutes.
+# Temporary on integrate/pewds-7625 while multiple contributors push; restore true before leaving draft.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   focused-test-guidance:

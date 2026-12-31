@@ -19,7 +19,7 @@ const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
 const REPORT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>';
 const CHAT_ABOUT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 const COMPARE_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/><path d="M10 8h4"/><path d="M10 16h4"/></svg>';
-const COPY_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const COPY_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const CHECK_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 const TRASH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
 const PAPERCLIP_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 17.93 8.8l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
@@ -1757,7 +1757,7 @@ export function copyMessageText(msgElement) {
   const body = msgElement.querySelector('.body');
   if (!body) return '';
   const clone = body.cloneNode(true);
-  clone.querySelectorAll('.thinking-section, .thinking-content, .thinking-header, .msg-footer, .sources-section, .chat-images')
+  clone.querySelectorAll('.thinking-section, .thinking-content, .thinking-header, .msg-footer, .sources-section, .chat-images, .followup-suggestions')
     .forEach(node => node.remove());
   const raw = clone.textContent || '';
   const { content } = markdownModule.extractThinkingBlocks(stripToolBlocks(raw));
@@ -1799,6 +1799,39 @@ export function buildSourcesBox(sources, type, expanded) {
     + '<div class="sources-content' + expandedClass + '" id="' + id + '">'
     + '<div class="sources-content-inner">' + lines + '</div>'
     + '</div></div>';
+}
+
+/**
+ * Build follow-up question chips chosen after a web search.
+ * Clicking one sends that question (delegated in chat.js).
+ * @param {Array<string|{text: string}>} suggestions
+ */
+export function buildFollowups(suggestions) {
+  if (!suggestions || !suggestions.length) return '';
+  var esc = uiModule.esc;
+  var items = '';
+  var enterIcon = '<svg class="followup-enter" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M4 2.5v5.5a1.5 1.5 0 0 0 1.5 1.5H12.5"/>'
+    + '<path d="M9.5 6.5 12.5 9.5 9.5 12.5"/></svg>';
+  var browserIcon = '<svg class="followup-enter" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<circle cx="12" cy="12" r="9"/>'
+    + '<path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+  var searchIcon = '<svg class="followup-enter" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<circle cx="11" cy="11" r="7"/>'
+    + '<path d="M20 20l-4.2-4.2"/></svg>';
+  for (var i = 0; i < suggestions.length; i++) {
+    var s = suggestions[i];
+    var text = typeof s === 'string' ? s : (s && s.text) || '';
+    text = String(text || '').trim();
+    if (!text) continue;
+    var prompt = text;
+    if (s && s.action === 'browser') prompt = 'Can you use the browser to verify this?';
+    else if (s && s.action === 'search') prompt = 'Search the web for more information about this.';
+    items += '<button type="button" class="followup-chip" style="--i:' + i + '" data-followup="' + esc(prompt) + '">'
+      + ((s && s.action === 'browser') ? browserIcon : ((s && s.action === 'search') ? searchIcon : enterIcon)) + esc(text) + '</button>';
+  }
+  if (!items) return '';
+  return '<div class="followup-suggestions" aria-label="Suggested follow-up questions">' + items + '</div>';
 }
 
 /**
@@ -2996,7 +3029,7 @@ export function displayMetrics(messageElement, metrics) {
         <div class="ctx-stat-row"><span class="ctx-label">Total</span><span class="ctx-stat-value">${totalTok.toLocaleString()} tokens</span></div>
       </div>
       <div class="ctx-stat-section">
-        <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>
+        <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>${wallSpeedRow}
         ${responseTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Time</span><span class="ctx-stat-value">${Number(responseTime).toFixed(3)}s</span></div>` : ''}
         ${prepTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Prep</span><span class="ctx-stat-value">${prepTime}s</span></div>` : ''}
         ${modelWaitTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Model wait</span><span class="ctx-stat-value">${modelWaitTime}s</span></div>` : ''}
@@ -3734,7 +3767,11 @@ export function addMessage(role, content, modelName, metadata) {
           if (isLastTextRound && metadata?.images?.length) {
             agentImagesSuffix = buildImageResults(metadata.images);
           }
-          body.innerHTML = agentSourcesPrefix + markdownModule.processWithThinking(markdownModule.squashOutsideCode(txt)) + agentFindingsSuffix + agentImagesSuffix;
+          var agentFollowupsSuffix = '';
+          if (isLastTextRound && metadata?.followups?.length) {
+            agentFollowupsSuffix = buildFollowups(metadata.followups);
+          }
+          body.innerHTML = agentSourcesPrefix + _linkifyEmailReferencesInHtml(markdownModule.processWithThinking(markdownModule.squashOutsideCode(txt))) + agentFindingsSuffix + agentImagesSuffix + agentFollowupsSuffix;
           wrap.appendChild(body);
           wrap.dataset.raw = txt;
           if (metadata?._db_id) wrap.dataset.dbId = metadata._db_id;
@@ -3799,8 +3836,8 @@ export function addMessage(role, content, modelName, metadata) {
               evDiffHtml = `<details class="agent-tool-output agent-tool-diff"><summary><span class="diff-file">${esc(d.file || 'diff')}</span> <span class="diff-summary-stats">${stat}</span></summary><pre class="diff-pre">${rows}</pre></details>`;
             }
             const node = document.createElement('div');
-            const browserTool = _isPrivateBrowserTool(ev.tool);
-            node.className = 'agent-thread-node' + status.className + (browserTool ? ' open browser-preview-node' : '');
+            const browserTool = _isPrivateBrowserTool(ev.tool) || (_isWebFetchTool(ev.tool) && !!screenshotSrc);
+            node.className = 'agent-thread-node' + status.className + (browserTool || _toolHasEmailResults(ev.tool, ev.command, ev) ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
             // Hide raw JSON for high-level app tools and diffs; show the same
             // compact command summary that live streaming uses.
             const evToolInfo = toolDisplayInfo(ev.tool, ev.command, ev);
@@ -4238,6 +4275,17 @@ export function addMessage(role, content, modelName, metadata) {
 
     box.appendChild(wrap);
 
+    if (!metadata?._fromHistory) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!wrap.isConnected) return;
+        try {
+          wrap.style.animation = 'none';
+          void wrap.offsetWidth;
+          wrap.style.animation = '';
+        } catch (_) {}
+      }));
+    }
+
     if (role === 'assistant' && (metadata?.quick_lookup || metadata?.source === 'slash')) {
       // Older /go cards were saved as title + URL + snippet text without the
       // quick_lookup payload. Rebuild that payload so a refresh shows the same
@@ -4295,6 +4343,7 @@ const chatRenderer = {
   renderAskUserCard,
   buildSourcesBox,
   buildImageResults,
+  buildFollowups,
   buildFindingsBox,
   buildRagSourcesBox,
   appendReportButton,

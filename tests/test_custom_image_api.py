@@ -74,3 +74,83 @@ def test_endpoint_wiring_is_configurable_and_not_hardcoded():
     assert "const canEdit = canInpaint || (canGen && !m.image_api);" in picker
     assert "if (canEdit) {" in picker
     assert "192.168." not in (ROOT / "src/custom_image_api.py").read_text()
+
+
+def test_custom_image_api_uses_safe_transport_and_blocks_unsafe_redirect(monkeypatch):
+    import asyncio
+    import src.custom_image_api as mod
+    import src.url_safety as url_safety
+
+    src_text = (ROOT / "src/custom_image_api.py").read_text()
+    assert "image_http_client" in src_text
+    assert "follow_redirects=True" not in src_text
+
+    seen_urls = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def request(self, method, url, **kwargs):
+            seen_urls.append(url)
+            return httpx.Response(
+                302,
+                headers={"location": "http://169.254.169.254/latest/meta-data/"},
+            )
+
+    monkeypatch.setattr(url_safety, "image_http_client", lambda **kw: FakeClient())
+    monkeypatch.setattr(
+        url_safety,
+        "check_outbound_url",
+        lambda url, **kw: (False, "link-local") if "169.254.169.254" in url else (True, ""),
+    )
+    cfg = parse_config({"path": "/generate", "method": "POST", "response": "image"})
+    result = asyncio.run(
+        mod.generate_image(
+            cfg,
+            base_url="https://img.example.com/v1",
+            prompt="cat",
+            size="512x512",
+            model_id="m",
+        )
+    )
+    assert "error" in result
+    assert "blocked" in result["error"].lower() or "unsafe" in result["error"].lower()
+    assert seen_urls == ["https://img.example.com/generate"]
+
+
+def test_image_api_column_migration_on_existing_database(tmp_path, monkeypatch):
+    import sqlite3
+    import core.database as db_mod
+
+    db_file = tmp_path / "existing.db"
+    conn = sqlite3.connect(db_file)
+    conn.execute(
+        "CREATE TABLE model_endpoints ("
+        "id TEXT PRIMARY KEY, name TEXT, base_url TEXT, is_enabled INTEGER DEFAULT 1)"
+    )
+    conn.execute(
+        "INSERT INTO model_endpoints (id, name, base_url, is_enabled) "
+        "VALUES ('ep1', 'Local', 'http://localhost:8000/v1', 1)"
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(db_mod, "DATABASE_URL", f"sqlite:///{db_file}")
+    db_mod._migrate_add_model_endpoint_image_api_column()
+    # Repeated migration must be idempotent.
+    db_mod._migrate_add_model_endpoint_image_api_column()
+    check = sqlite3.connect(db_file)
+    try:
+        cols = [row[1] for row in check.execute("PRAGMA table_info(model_endpoints)").fetchall()]
+        assert "image_api" in cols
+        row = check.execute("SELECT id, name, image_api FROM model_endpoints WHERE id='ep1'").fetchone()
+        assert row == ("ep1", "Local", None)
+    finally:
+        check.close()

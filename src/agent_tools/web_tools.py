@@ -1891,6 +1891,11 @@ class PdfExtractTool:
             from src.tool_security import is_public_blocked_tool
             from src.tool_execution import _display_tool_path, _owner_is_admin
 
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": "pdf_extract: local workspace reads require admin access (read_file is restricted for non-admin users)",
+                    "exit_code": 1,
+                }
             source = str(local_path)
             url = _display_tool_path(source)
 
@@ -2020,7 +2025,14 @@ class YouTubeTool:
         if target.startswith(("http://", "https://")):
             parsed = urllib.parse.urlparse(target)
             host = (parsed.hostname or "").lower()
-            if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+            if (
+                "\\" in target
+                or parsed.username
+                or parsed.password
+                or parsed.port is not None
+            ):
+                candidate = ""
+            elif host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
                 parts = parsed.path.strip("/").split("/")
                 candidate = (
                     urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
@@ -2089,7 +2101,7 @@ class YouTubeTool:
                     "exit_code": 1, "failure_kind": "invalid_target"}
         video_id = candidate
         canonical_url = self._canonical_video_url(video_id)
-        url = url_or_id if url_or_id.startswith(("http://", "https://")) else canonical_url
+        url = canonical_url
 
         if action == "comments":
             api_result = await self._comments_from_data_api(video_id, max_results)
@@ -2297,15 +2309,23 @@ class YouTubeTool:
     async def _latest_channel_video(self, channel: str, *, max_results: int = 5) -> dict:
         channel = str(channel or "").strip()
         original_channel = channel
-        if channel.startswith("@"):
-            channel = f"https://www.youtube.com/{channel}/videos"
-        elif channel.startswith(("http://", "https://")):
-            if (urllib.parse.urlparse(channel).hostname or "").lower() not in {
-                "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
-            }:
-                return {"error": "youtube_tool latest_channel_video: channel_url has to be on youtube.com", "exit_code": 1}
-            if "/videos" not in urllib.parse.urlparse(channel).path:
-                channel = channel.rstrip("/") + "/videos"
+        invalid_error = {
+            "error": "youtube_tool latest_channel_video: channel URL must be a valid https://youtube.com channel URL",
+            "exit_code": 1,
+            "failure_kind": "invalid_target",
+        }
+        if not channel:
+            return invalid_error
+        is_url_like = (
+            "://" in channel
+            or channel.startswith("//")
+            or bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", channel))
+        )
+        direct_url: str | None = None
+        if is_url_like:
+            direct_url = self._canonical_youtube_channel_videos_url(channel)
+            if direct_url is None:
+                return invalid_error
         else:
             if channel.startswith("-") or "\\" in channel or ".." in channel.split("/"):
                 return invalid_error

@@ -129,8 +129,41 @@ async function _askAgentToUnsubscribe(candidate) {
   return _submitAgentUnsubscribePrompt(prompt);
 }
 
-function _submitAgentUnsubscribePrompt(prompt) {
-  const input = document.getElementById('message');
+async function _submitAgentUnsubscribePrompt(prompt) {
+  // Agent unsubscribe needs a clean conversation with agent authority: a
+  // regular chat turn exposes no browser/email tools, and reusing the current
+  // chat can leave a document/email context that changes tool routing.
+  try {
+    if (typeof window.__odysseusStartNewChat === 'function') {
+      await window.__odysseusStartNewChat({ focus: false });
+    } else {
+      const newChatBtn = document.getElementById('sidebar-new-chat-btn')
+        || document.getElementById('rail-new-session');
+      if (!newChatBtn) {
+        showToast?.('New chat button not found');
+        return false;
+      }
+      newChatBtn.click();
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (typeof window.__odysseusSetChatMode === 'function') {
+      window.__odysseusSetChatMode('agent');
+    } else {
+      const agentBtn = document.getElementById('mode-agent-btn');
+      if (agentBtn && !agentBtn.classList.contains('active')) agentBtn.click();
+    }
+    // private_browser is gated by the web toggle in agent mode.
+    const webToggle = document.getElementById('web-toggle');
+    if (webToggle && !webToggle.checked) {
+      document.getElementById('web-toggle-btn')?.click();
+    }
+  } catch (err) {
+    console.error('agent unsubscribe chat setup failed', err);
+    showToast?.('Could not start agent unsubscribe');
+    return false;
+  }
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const input = document.getElementById('message') || document.getElementById('message-input');
   const form = document.getElementById('chat-form');
   if (!input || !form) {
     showToast?.('Chat composer not found');

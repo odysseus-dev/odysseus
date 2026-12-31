@@ -6,7 +6,7 @@
 import spinnerModule from './spinner.js';
 import sessionModule from './sessions.js';
 import {
-  initEmailLibrary, openEmailLibrary, isOpen as isLibOpen, prewarmEmailLibrary,
+  initEmailLibrary, openEmailLibrary, openEmailFromTool, isOpen as isLibOpen, prewarmEmailLibrary,
   prewarmUnreadEmails,
 } from './emailLibrary.js?v=20260915trashmove2';
 import * as Modals from './modalManager.js';

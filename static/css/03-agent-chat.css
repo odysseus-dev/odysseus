@@ -1112,6 +1112,82 @@ body.fullwidth-chat .chat-history {
   opacity: 0.8;
 }
 
+/* Follow-up question chips */
+@keyframes followup-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.followup-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .followup-suggestions {
+    animation: none;
+  }
+}
+@keyframes followup-chip-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.followup-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  color: var(--fg);
+  border-radius: 999px;
+  padding: 6px 11px;
+  font: inherit;
+  font-size: 0.82em;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0;
+  animation: followup-chip-in 260ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 70ms);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.followup-chip:hover {
+  background: color-mix(in srgb, var(--fg) 11%, transparent);
+  border-color: color-mix(in srgb, var(--fg) 30%, transparent);
+}
+.followup-chip:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 45%, transparent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .followup-chip {
+    animation: none;
+    opacity: 1;
+  }
+}
+.followup-enter {
+  flex: 0 0 auto;
+  color: var(--brand-color, var(--red));
+  opacity: 0.8;
+  transition: opacity 0.15s ease;
+}
+.followup-chip:hover .followup-enter,
+.followup-chip:focus-visible .followup-enter {
+  opacity: 1;
+}
+
 /* ── TTS wave playback indicator ── */
 @keyframes tts-wave-bounce {
   0%, 100% { transform: scaleY(0.35); }
@@ -1743,9 +1819,6 @@ body.fullwidth-chat .chat-history {
 }
 .agent-thread-node.approval .agent-thread-icon { color: var(--fg); }
 .agent-thread-node.approval .agent-thread-dot { background: var(--fg); }
-.agent-thread-node.error .agent-thread-icon {
-  color: var(--color-error);
-}
 .agent-thread-tool {
   font-weight: 600;
   color: var(--red);
@@ -3194,4 +3267,94 @@ details a:hover {
   border-radius: 10px;
   background: color-mix(in srgb, var(--bg, #111) 55%, transparent);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.provider-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin: 7px 0 2px;
+}
+.provider-error-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 0.82em;
+  font-style: normal;
+  color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-error) 35%, transparent);
+  border-radius: 999px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.provider-error-link:hover {
+  background: color-mix(in srgb, var(--color-error) 16%, transparent);
+  border-color: color-mix(in srgb, var(--color-error) 55%, transparent);
+}
+.provider-error-link:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-error) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.agent-thread-email-results {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 4px;
+  margin-top: 2px;
+}
+.agent-thread-email-results .agent-thread-summary {
+  font-size: 11px;
+  max-width: 100%;
+}
+.agent-thread-result-sep {
+  opacity: 0.35;
+}
+
+.agent-thread-summary-link.agent-thread-link-loading {
+  opacity: 0.55;
+  pointer-events: none;
+  animation: agent-email-link-pulse 0.9s ease-in-out infinite alternate;
+}
+@keyframes agent-email-link-pulse {
+  from { opacity: 0.45; }
+  to { opacity: 0.9; }
+}
+
+.email-inline-link {
+  color: var(--accent, var(--red));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.email-inline-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+/* Smooth chat-bubble entrance */
+@keyframes msg-smooth-in {
+  from { opacity: 0; transform: translate3d(-7px, 12px, 0) scale(0.985); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes msg-smooth-in-right {
+  from { opacity: 0; transform: translate3d(9px, 12px, 0) scale(0.985); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.msg {
+  animation: msg-smooth-in 0.42s cubic-bezier(0.22, 0.78, 0.24, 1) both;
+}
+.msg.msg-user {
+  animation-name: msg-smooth-in-right;
+}
+.msg ::selection,
+.msg::selection {
+  background-color: var(--red);
+  background-color: color-mix(in srgb, var(--red) 55%, transparent);
+  color: var(--fg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg { animation: none !important; }
 }

@@ -387,13 +387,19 @@ def guard_launch_workspace(root, *, owner=None):
 
     These are pathname/inode observations, not an atomic kernel access policy.
     They do not claim freedom from concurrent link replacement after checking.
-    Admins and single-user installs get full access to their own box unless
-    they explicitly restrict agents; for them the boundary is advisory.
+    Trusted owners (admins and single-user installs) bypass the control-state
+    workspace check only when both ``preview_full_access`` and
+    ``agent_unsandboxed_commands`` are enabled in Settings.
     """
     if owner is not None:
-        from src.tool_security import owner_is_admin_or_single_user
-        if owner_is_admin_or_single_user(owner):
-            return
+        try:
+            from src.settings import get_setting
+            from src.tool_security import trusted_full_access
+            if (trusted_full_access(owner)
+                    and get_setting("agent_unsandboxed_commands", True) is True):
+                return
+        except Exception:
+            pass
     from src import bg_jobs, containment, constants
     from src import browser_identity
     from src.agent_runtime.resources import _control_plane_path, _control_plane_snapshot

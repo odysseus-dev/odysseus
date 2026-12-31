@@ -1,6 +1,6 @@
 // Inline compare: ask a second model the same turn, as a real chat bubble.
 import sessionModule from './sessions.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 import markdownModule from './markdown.js';
 import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
 import spinnerModule from './spinner.js';

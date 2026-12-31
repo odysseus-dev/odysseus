@@ -624,6 +624,7 @@ _ORGANIZE_TAG_FOLDERS = (
     ("receipt", "Receipts"),
     ("bills", "Bills"),
     ("finance", "Bills"),
+    ("promotions", "Promotions"),
     ("newsletter", "Promotions"),
     ("marketing", "Promotions"),
     ("promo", "Promotions"),
@@ -638,12 +639,15 @@ _ORGANIZE_RECEIPT_RE = re.compile(
     re.IGNORECASE,
 )
 _ORGANIZE_CALENDAR_RE = re.compile(
-    r"\b(invitation|invite|meeting|appointment|reservation|booking|itinerary|flight|"
-    r"boarding pass|check[- ]in|check[- ]out|rsvp|calendar)\b",
+    r"(?:^invitation:\s|\b(?:(?:calendar|meeting|event|zoom|teams|webex)\s+invit(?:e|ation)|"
+    r"meeting|appointment|reservation|booking|itinerary|flight|"
+    r"boarding pass|check[- ]in|check[- ]out|rsvp|calendar)\b)",
     re.IGNORECASE,
 )
 _ORGANIZE_PROMO_RE = re.compile(
-    r"\b(sale|discount|offer|limited time|coupon|promo|newsletter|webinar|deal|"
+    r"\b(sale|discount|offer|limited time|coupon|promo|newsletter|webinar|"
+    r"(?:flash|daily|weekly|special|hot|exclusive|holiday|weekend)\s+deal|"
+    r"deal\s+of\s+the\s+(?:day|week)|deals|"
     r"free shipping|exclusive|sponsored|unsubscribe)\b",
     re.IGNORECASE,
 )
@@ -5652,8 +5656,11 @@ def setup_email_routes():
                 disposition = "inline" if render_inline else "attachment"
                 return FileResponse(
                     path=str(filepath),
-                    media_type=ct,
-                    headers={"Content-Disposition": f'{disposition}; filename="{filepath.name}"'},
+                    media_type=ct_lower,
+                    headers={
+                        "Content-Disposition": f'{disposition}; filename="{filepath.name}"',
+                        "X-Content-Type-Options": "nosniff",
+                    },
                 )
             raise HTTPException(status_code=404, detail="Inline image not found")
         except HTTPException:
@@ -5764,7 +5771,7 @@ def setup_email_routes():
                     _db.add(_Doc(
                         id=doc_id, session_id=doc_session_id, owner=_doc_user, title=title,
                         language="markdown", current_content=content,
-                        version_count=1, is_active=True, owner=_doc_user,
+                        version_count=1, is_active=True,
                     ))
                     _db.add(_DV(
                         id=ver_id, document_id=doc_id, version_number=1,
@@ -6411,8 +6418,9 @@ def setup_email_routes():
                     # retry). Treat that as success rather than an error toast.
                     try:
                         conn.select(_q(moved_to))
-                        search_mid = str(message_id).replace('"', '')
-                        st, data = conn.uid("SEARCH", None, f'HEADER Message-ID "{search_mid}"')
+                        st, data = _imap_uid_search(
+                            conn, f'(HEADER Message-ID {_imap_search_quote(message_id)})'
+                        )
                         if st == "OK" and data and data[0]:
                             moved = True
                     except Exception:
@@ -6435,7 +6443,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.get("/blocked-senders")
-    def list_blocked_senders(owner: str = Depends(require_owner)):
+    def list_blocked_senders(owner: str = Depends(require_email_browser_session)):
         """List senders whose future mail is hidden from this owner's feed."""
         entries = []
         for entry in _blocked_sender_entries(owner):
@@ -6460,7 +6468,7 @@ def setup_email_routes():
         sender: str = Query(..., max_length=320),
         account_id: str | None = Query(None),
         reason: str = Query("", max_length=500),
-        owner: str = Depends(require_owner),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         """Hide all future feed/search mail from `sender` for this owner."""
         if account_id:
@@ -6484,7 +6492,7 @@ def setup_email_routes():
     def unblock_sender(
         sender: str = Query(..., max_length=320),
         account_id: str | None = Query(None),
-        owner: str = Depends(require_owner),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         if account_id:
             _assert_owns_account(account_id, owner)
@@ -6502,7 +6510,7 @@ def setup_email_routes():
         limit: int = Query(40, ge=1, le=200),
         max_scan: int = Query(500, ge=1, le=5000),
         dry_run: int = Query(0),
-        owner: str = Depends(require_owner),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         """File promotions, bills, receipts, and calendar mail into monthly folders.
 
@@ -6675,7 +6683,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/organize/undo")
-    def undo_organize(account_id: str | None = Query(None), owner: str = Depends(require_owner)):
+    def undo_organize(account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Move organized categories back to their indexed source folder."""
         if account_id:
             _assert_owns_account(account_id, owner)

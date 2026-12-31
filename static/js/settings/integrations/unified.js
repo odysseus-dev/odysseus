@@ -293,25 +293,115 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     return { items, presets };
   }
 
-  function renderCard(item) {
-    const t = INTG_TYPES[item.type] || INTG_TYPES.api;
-    // Static enabled/disabled indicator — same dot every integration
-    // type gets. (The clickable glow-on-test variant for email was
-    // removed earlier; this matches the API/CalDAV/MCP pattern.)
-    const statusDot = item.enabled
-      ? '<span style="width:8px;height:8px;border-radius:50%;background:var(--color-success,#50fa7b);flex-shrink:0;--notif-glow:var(--color-success,#50fa7b);animation:cookbook-notif-pulse 2s ease-in-out infinite;" title="Active"></span>'
-      : '<span style="width:8px;height:8px;border-radius:50%;background:var(--fg);opacity:0.3;flex-shrink:0" title="Disabled"></span>';
-    return `<div class="intg-card" data-intg-id="${esc(String(item.id))}" data-intg-type="${item.type}" style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:color-mix(in srgb, var(--fg) 3%, transparent);margin-bottom:6px;cursor:pointer;transition:all 0.15s;" title="Click to edit">
-      <span style="color:var(--accent, var(--red));flex-shrink:0">${t.icon}</span>
-      <div style="flex:1;min-width:0">
-        <div style="font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px">${esc(String(item.name || ''))} <span style="font-size:9px;text-transform:uppercase;letter-spacing:0.5px;padding:1px 5px;border:1px solid color-mix(in srgb, var(--accent, var(--red)) 50%, transparent);border-radius:3px;color:var(--accent, var(--red));background:color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);">${t.label}</span></div>
-        <div style="font-size:11px;opacity:0.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(String(item.detail || ''))}</div>
+  let _galleryQuery = '';
+  let _galleryCategory = 'all';
+
+  function renderConnectedCard(item) {
+    const statusTone = item.statusTone || (item.enabled ? 'ok' : 'muted');
+    const status = item.status || (item.enabled ? 'Connected' : 'Disabled');
+    const category = item.category || (INTG_TYPES[item.type]?.label || 'Connector');
+    const search = [item.name, item.summary, item.detail, category, status].filter(Boolean).join(' ').toLowerCase();
+    const logoKey = item.type === 'api' ? (item.data?.preset || 'api') : item.type;
+    const removeBtn = item.removable === false ? '' : `<button class="intg-del-btn" data-intg-id="${esc(item.id)}" data-intg-type="${esc(item.type)}" data-intg-name="${esc(item.name)}" title="Remove" aria-label="Remove ${esc(item.name)}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        </button>`;
+    return `<article class="intg-card intg-tile" role="button" tabindex="0" data-intg-id="${esc(item.id)}" data-intg-type="${esc(item.type)}" data-intg-category="${esc(category)}" data-intg-search="${esc(search)}" title="Click to manage">
+      <div class="intg-tile-top">
+        <span class="intg-logo">${intgLogo(logoKey)}</span>
+        <div class="intg-tile-title"><div class="intg-name">${esc(item.name)}</div><div class="intg-cat">${esc(category)}</div></div>
+        ${removeBtn}
       </div>
-      ${statusDot}
-      <button class="admin-btn-sm intg-del-btn" data-intg-id="${esc(String(item.id))}" data-intg-type="${item.type}" data-intg-name="${esc(String(item.name || ''))}" title="Remove" style="background:none;border:none;padding:4px;cursor:pointer;color:var(--red);opacity:0.55;display:inline-flex;align-items:center;justify-content:center;">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-      </button>
-    </div>`;
+      <p class="intg-summary">${esc(item.summary || '')}</p>
+      <div class="intg-tile-foot">
+        <span class="intg-status intg-status-${esc(statusTone)}"><span class="intg-status-dot"></span>${esc(status)}</span>
+        <span class="intg-manage">Manage<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></span>
+      </div>
+    </article>`;
+  }
+
+  function renderAvailableCard(entry) {
+    const admin = !!window._isAdmin;
+    const search = [entry.name, entry.summary, entry.category, entry.preset, entry.type].filter(Boolean).join(' ').toLowerCase();
+    const logoKey = entry.logo || (entry.type === 'api' ? (entry.preset || 'api') : entry.type);
+    return `<article class="intg-card intg-tile intg-tile-available${admin ? '' : ' intg-tile-locked'}" role="${admin ? 'button' : 'group'}" tabindex="${admin ? '0' : '-1'}" data-intg-add="1" data-intg-type="${esc(entry.type)}" data-intg-preset="${esc(entry.preset || '')}" data-intg-category="${esc(entry.category)}" data-intg-search="${esc(search)}">
+      <div class="intg-tile-top">
+        <span class="intg-logo">${intgLogo(logoKey)}</span>
+        <div class="intg-tile-title"><div class="intg-name">${esc(entry.name)}</div><div class="intg-cat">${esc(entry.category)}</div></div>
+      </div>
+      <p class="intg-summary">${esc(entry.summary)}</p>
+      <div class="intg-tile-foot">
+        <span class="intg-status intg-status-muted">${admin ? 'Available' : 'Admin only'}</span>
+        <span class="intg-connect">${admin ? 'Connect' : 'Locked'}<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></span>
+      </div>
+    </article>`;
+  }
+
+  function _catalogEntries(items, presets) {
+    const connectedPresets = new Set();
+    const connectedNames = new Set();
+    const connectedTypes = new Set();
+    let connectedGmail = false;
+    for (const item of items) {
+      connectedTypes.add(item.type);
+      if (item.name) connectedNames.add(String(item.name).trim().toLowerCase());
+      if (item.type === 'api' && item.data?.preset) connectedPresets.add(item.data.preset);
+      if (item.type === 'email') {
+        const acc = item.data || {};
+        if (acc.oauth_provider === 'google' || String(acc.from_address || '').toLowerCase().endsWith('@gmail.com')) connectedGmail = true;
+      }
+    }
+    const entries = [];
+    for (const [key, p] of Object.entries(presets)) {
+      if (INTG_HIDDEN_PRESETS.has(key)) continue;
+      const name = p.name || key;
+      if (connectedPresets.has(key) || connectedNames.has(name.trim().toLowerCase())) continue;
+      const meta = { ...(INTG_PRESET_FALLBACK[key] || {}), ...p };
+      entries.push({ type: 'api', preset: key, name, category: meta.category || 'Work', summary: meta.summary || 'Connect an API service.' });
+    }
+    entries.push({ type: 'api', preset: '', name: 'Custom API', category: 'Work', summary: 'Connect any HTTP service with a base URL and key.' });
+    for (const entry of INTG_NATIVE_CATALOG) {
+      if (entry.type === 'carddav' && connectedTypes.has('carddav')) continue;
+      if (entry.preset === 'gmail' && connectedGmail) continue;
+      entries.push({ ...entry });
+    }
+    for (const entry of INTG_MCP_CATALOG) {
+      if (connectedNames.has(entry.name.trim().toLowerCase())) continue;
+      entries.push({ ...entry });
+    }
+    return entries;
+  }
+
+  function _galleryCategories(items, catalog) {
+    const found = new Set();
+    for (const item of items) if (item.category) found.add(item.category);
+    for (const entry of catalog) if (entry.category) found.add(entry.category);
+    const ordered = INTG_CATEGORY_ORDER.filter(c => found.has(c));
+    const rest = [...found].filter(c => !INTG_CATEGORY_ORDER.includes(c)).sort();
+    return ['all', ...ordered, ...rest];
+  }
+
+  function _applyGalleryFilter() {
+    const q = _galleryQuery.trim().toLowerCase();
+    const filtering = !!q || _galleryCategory !== 'all';
+    let anyVisible = false;
+    listEl.querySelectorAll('[data-intg-search]').forEach(card => {
+      const matchesQuery = !q || (card.dataset.intgSearch || '').includes(q);
+      const matchesCategory = _galleryCategory === 'all' || card.dataset.intgCategory === _galleryCategory;
+      card.hidden = !(matchesQuery && matchesCategory);
+    });
+    listEl.querySelectorAll('.intg-section').forEach(section => {
+      const cards = [...section.querySelectorAll('[data-intg-search]')];
+      const visible = cards.some(card => !card.hidden);
+      if (cards.length === 0) {
+        section.hidden = filtering;
+        if (!filtering) anyVisible = true;
+      } else {
+        section.hidden = !visible;
+        if (visible) anyVisible = true;
+      }
+    });
+    const noResults = listEl.querySelector('.intg-no-results');
+    if (noResults) noResults.hidden = !filtering || anyVisible;
   }
 
   // Only the newest render may touch the list: an older, slower response
@@ -332,7 +422,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     const categories = _galleryCategories(items, catalog);
     const noticeHtml = integrationNotice ? `
       <div class="intg-followup-note" style="display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:8px;border:1px solid color-mix(in srgb, var(--accent, var(--red)) 35%, transparent);border-left:3px solid var(--accent, var(--red));border-radius:5px;background:color-mix(in srgb, var(--accent, var(--red)) 8%, transparent);font-size:11px;">
-        <span style="flex:1;line-height:1.35">${esc(integrationNotice)}</span>
+        <span style="flex:1;line-height:1.35">${integrationNotice}</span>
         <button type="button" class="admin-btn-sm intg-open-email-settings" style="white-space:nowrap;">Email settings</button>
       </div>` : '';
     const connectedHtml = items.length

@@ -149,8 +149,6 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
         return {"error": f"Maximum {MAX_PIPELINE_STEPS} steps allowed"}
 
     # Resolve all models first (fail fast)
-    from src.model_policy import allowed_models_for_owner, is_model_allowed
-    allowed = allowed_models_for_owner(owner)
     resolved = []
     for i, step in enumerate(steps):
         model_spec = step.get("model", "").strip()
