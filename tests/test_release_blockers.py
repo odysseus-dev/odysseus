@@ -70,77 +70,53 @@ def test_dockerfile_precreates_agent_browser_dir():
     assert ".agent-browser" in dockerfile
 
 
-def test_backfill_legacy_task_authority_guards_recreated_and_non_admin(monkeypatch):
+def test_tasks_from_before_the_upgrade_still_wait_for_approval_after_a_start(monkeypatch):
+    import asyncio
+
     import core.database as core_db
     from src import task_scheduler
-    from src.agent_runtime.authority import restore_task_authority
+    from src.agent_runtime.authority import RequestAuthority, task_needs_permission
 
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    core_db.Base.metadata.create_all(bind=engine, tables=[core_db.Session.__table__, core_db.ScheduledTask.__table__])
+    core_db.Base.metadata.create_all(bind=engine)
     SessionLocal = sessionmaker(bind=engine)
-    stamp = 1790000000.0
-    same_dt = datetime.fromtimestamp(stamp + 60, tz=timezone.utc).replace(tzinfo=None)
-    stale_dt = datetime.fromtimestamp(stamp - 3600, tz=timezone.utc).replace(tzinfo=None)
-
-    class _FakeAuth:
-        is_configured = True
-        users = {"alice": {"created": stamp}, "admin": {"created": stamp}}
-        _config = {"deleting": {}}
-
-        def get_user_created_stamp(self, username):
-            return stamp if username in self.users else None
-
-        def is_admin(self, username):
-            return username == "admin"
-
-    monkeypatch.setattr("core.auth.get_auth_manager", lambda *a, **kw: _FakeAuth())
+    created = 1790000000.0
+    manager = SimpleNamespace(
+        is_configured=True, users={"alice": {"created": created}}, _config={"deleting": {}},
+        get_user_created_stamp=lambda name: created, is_admin=lambda name: True,
+    )
+    monkeypatch.setattr("core.auth.get_auth_manager", lambda *a, **kw: manager)
     monkeypatch.setattr("src.owner_identity.auth_disabled", lambda: False)
-    monkeypatch.setattr(task_scheduler, "owner_has_admin_task_privileges", lambda owner: owner == "admin")
-
-    db = SessionLocal()
-    try:
-        db.add(core_db.ScheduledTask(
-            id="t-null-same", owner="alice", name="null-same", prompt="hi",
-            task_type="llm", status="active", output_target="session",
-            request_authority_json=None, created_at=same_dt,
-        ))
-        from dataclasses import replace as _replace
-        from src.agent_runtime.authority import RequestAuthority
-        legacy_auth = _replace(RequestAuthority.admitted_empty(owner="alice"), owner_created=None)
-        snap_no_gen = json.dumps({
-            "task_input": ["hi", "llm", None],
-            "authority": legacy_auth.to_dict(),
-        })
-        db.add(core_db.ScheduledTask(
-            id="t-snap-same", owner="alice", name="snap-same", prompt="hi",
-            task_type="llm", status="active", output_target="session",
-            request_authority_json=snap_no_gen, created_at=same_dt,
-        ))
-        db.add(core_db.ScheduledTask(
-            id="t-stale-recreated", owner="alice", name="stale", prompt="hi",
-            task_type="llm", status="active", output_target="session",
-            request_authority_json=None, created_at=stale_dt,
-        ))
-        db.add(core_db.ScheduledTask(
-            id="t-nonadmin-mcp", owner="alice", name="mcp", prompt="hi",
-            task_type="llm", status="active", output_target="mcp__srv__tool",
-            request_authority_json=None, created_at=same_dt,
-        ))
+    monkeypatch.setattr(core_db, "SessionLocal", SessionLocal)
+    unsigned = json.dumps({
+        "task_input": ["hi", "llm", None],
+        "authority": {**RequestAuthority.admitted_empty(owner="alice").to_dict(), "owner_created": None},
+    })
+    saved = {"never-approved": None, "older-format": unsigned}
+    with SessionLocal() as db:
+        for task_id, snapshot in saved.items():
+            db.add(core_db.ScheduledTask(
+                id=task_id, owner="alice", name=task_id, prompt="hi", task_type="llm",
+                status="active", output_target="session", request_authority_json=snapshot,
+                created_at=datetime.fromtimestamp(created + 60, tz=timezone.utc).replace(tzinfo=None),
+                next_run=datetime(2099, 1, 1),
+            ))
         db.commit()
 
-        count = task_scheduler.backfill_legacy_task_authority(db)
-        assert count == 2
-        for tid in ("t-null-same", "t-snap-same"):
-            t = db.get(core_db.ScheduledTask, tid)
-            auth = restore_task_authority(t.request_authority_json, t.prompt, t.task_type, t.action, owner=t.owner)
-            assert auth.owner_is_current() is True
-        for tid in ("t-stale-recreated", "t-nonadmin-mcp"):
-            t = db.get(core_db.ScheduledTask, tid)
-            auth = restore_task_authority(t.request_authority_json, t.prompt, t.task_type, t.action, owner=t.owner)
-            assert auth.owner_is_current() is False
-    finally:
-        db.close()
+    async def start_and_stop():
+        scheduler = task_scheduler.TaskScheduler(None)
+        await scheduler.start()
+        await scheduler.stop()
+
+    asyncio.run(start_and_stop())
+
+    with SessionLocal() as db:
+        for task_id, snapshot in saved.items():
+            task = db.get(core_db.ScheduledTask, task_id)
+            assert task.request_authority_json == snapshot
+            assert task_needs_permission(
+                task.request_authority_json, task.prompt, task.task_type, task.action, owner=task.owner)

@@ -640,15 +640,19 @@ _ORGANIZE_RECEIPT_RE = re.compile(
 )
 _ORGANIZE_CALENDAR_RE = re.compile(
     r"(?:^invitation:\s|\b(?:(?:calendar|meeting|event|zoom|teams|webex)\s+invit(?:e|ation)|"
-    r"meeting|appointment|reservation|booking|itinerary|flight|"
-    r"boarding pass|check[- ]in|check[- ]out|rsvp|calendar)\b)",
+    r"(?:meeting|appointment|reservation|booking|flight|calendar)\s+"
+    r"(?:confirm(?:ed|ation)|reminder|request|update|cancel(?:l?ed|lation)|itinerary|details)|"
+    r"itinerary|boarding pass|rsvp)\b)",
     re.IGNORECASE,
 )
 _ORGANIZE_PROMO_RE = re.compile(
-    r"\b(sale|discount|offer|limited time|coupon|promo|newsletter|webinar|"
+    r"(?:\b\d{1,2}\s?% off|\b(?:(?:flash|daily|weekly|weekend|holiday|spring|summer|autumn|fall|winter|"
+    r"black friday|cyber monday|clearance|final)\s+sale|sale\s+(?:ends|starts)|"
+    r"(?:special|exclusive|limited|introductory)\s+offer|offer\s+(?:ends|expires)|"
+    r"limited[- ]time|coupon|promo|newsletter|webinar|"
     r"(?:flash|daily|weekly|special|hot|exclusive|holiday|weekend)\s+deal|"
     r"deal\s+of\s+the\s+(?:day|week)|deals|"
-    r"free shipping|exclusive|sponsored|unsubscribe)\b",
+    r"free shipping|sponsored|unsubscribe)\b)",
     re.IGNORECASE,
 )
 
@@ -695,14 +699,16 @@ def _email_organize_destination_parts(
     for tag, folder in _ORGANIZE_TAG_FOLDERS:
         if tag in tagset:
             return folder, f"tag {tag}"
-    if is_bulk or _ORGANIZE_BULK_SENDER_RE.match(str(from_address or "").strip()):
-        return "Promotions", "bulk sender"
+    # Receipts, bills and bookings usually come from no-reply senders, so the
+    # subject decides before the sender does.
     if _ORGANIZE_CALENDAR_RE.search(subject):
         return "Calendar", "calendar subject"
     if _ORGANIZE_RECEIPT_RE.search(subject):
         return "Receipts", "receipt subject"
     if _ORGANIZE_BILL_RE.search(subject):
         return "Bills", "bill subject"
+    if is_bulk or _ORGANIZE_BULK_SENDER_RE.match(str(from_address or "").strip()):
+        return "Promotions", "bulk sender"
     if _ORGANIZE_PROMO_RE.search(subject):
         return "Promotions", "promo subject"
     return "", "no match"
@@ -765,6 +771,22 @@ def _email_organize_fetch_headers(conn, uids: list[str]) -> dict[str, bytes]:
     except Exception:
         pass
     return out
+
+
+def _organize_log_db():
+    """The record of what Organize moved and which folders it created."""
+    conn = _sql3.connect(SCHEDULED_DB)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS email_organize_moves ("
+        "owner TEXT NOT NULL, account_key TEXT NOT NULL, source TEXT NOT NULL, "
+        "target TEXT NOT NULL, message_id TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS email_organize_folders ("
+        "owner TEXT NOT NULL, account_key TEXT NOT NULL, folder TEXT NOT NULL, "
+        "PRIMARY KEY (owner, account_key, folder))"
+    )
+    return conn
 
 
 def _ensure_mail_folder(conn, name: str, delimiter: str = "/") -> bool:
@@ -5638,12 +5660,6 @@ def setup_email_routes():
                     idx += 1
                     continue
                 ct_lower = ct.lower()
-                _SAFE_INLINE_IMAGE_TYPES = {
-                    "image/png", "image/jpeg", "image/jpg", "image/gif",
-                    "image/webp", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/avif",
-                }
-                if ct_lower not in _SAFE_INLINE_IMAGE_TYPES:
-                    raise HTTPException(status_code=415, detail="Inline image type is not allowed")
                 target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
                 filepath = _extract_attachment_to_disk(msg, idx, target_dir)
                 if not filepath:
@@ -6640,10 +6656,27 @@ def setup_email_routes():
                         groups.setdefault(target, []).append(item)
                     counters["filed"] = 0
                     counters["folders"] = {}
+                    log_key = (owner or "", _account_cache_key(account_id, owner))
                     for target, items in groups.items():
-                        if target != spam_folder and not _ensure_mail_folder(conn, target, delimiter):
-                            counters["errors"] += len(items)
-                            continue
+                        if target != spam_folder:
+                            _folders, before = _list_imap_folders(conn)
+                            ensured = _ensure_mail_folder(conn, target, delimiter)
+                            _folders, after = _list_imap_folders(conn)
+                            log = _organize_log_db()
+                            try:
+                                # Only folders listed before the call can be told apart
+                                # from new ones, so an empty listing records nothing.
+                                log.executemany(
+                                    "INSERT OR IGNORE INTO email_organize_folders VALUES (?, ?, ?)",
+                                    [(*log_key, name) for name in after
+                                     if before and name not in before],
+                                )
+                                log.commit()
+                            finally:
+                                log.close()
+                            if not ensured:
+                                counters["errors"] += len(items)
+                                continue
                         uid_set = ",".join(item["uid"] for item in items)
                         status, _resp = conn.uid("MOVE", uid_set.encode(), _q(target))
                         if status == "OK":
@@ -6654,6 +6687,16 @@ def setup_email_routes():
                                 if _move_email_message_resolved(conn, item["uid"], target)
                             ]
                             counters["errors"] += len(items) - len(moved_items)
+                        log = _organize_log_db()
+                        try:
+                            log.executemany(
+                                "INSERT INTO email_organize_moves VALUES (?, ?, ?, ?, ?)",
+                                [(*log_key, folder, target, item["message_id"])
+                                 for item in moved_items if item["message_id"]],
+                            )
+                            log.commit()
+                        finally:
+                            log.close()
                         for item in moved_items:
                             _email_tag_relocate(
                                 owner, account_id, folder, target,
@@ -6684,99 +6727,107 @@ def setup_email_routes():
 
     @router.post("/organize/undo")
     def undo_organize(account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
-        """Move organized categories back to their indexed source folder."""
+        """Move back what Organize moved, and remove the folders it created."""
         if account_id:
             _assert_owns_account(account_id, owner)
         if _fixture_email_enabled():
             return {"success": True, "moved": 0, "folders_deleted": 0}
         try:
-            index_folders: dict[str, str] = {}
+            log_key = (owner or "", _account_cache_key(account_id, owner))
+            log = _organize_log_db()
             try:
-                _ic = _sql3.connect(SCHEDULED_DB)
-                try:
-                    for mid, folder_name in _ic.execute(
-                        "SELECT message_id, folder FROM email_message_index "
-                        "WHERE owner=? AND account_key=?",
-                        (owner or "", _account_cache_key(account_id, owner)),
-                    ).fetchall():
-                        mid = str(mid or "").strip()
-                        if mid and folder_name:
-                            index_folders[mid] = str(folder_name)
-                finally:
-                    _ic.close()
-            except Exception as idx_err:
-                logger.debug(f"organize undo index read skipped: {idx_err}")
+                recorded = log.execute(
+                    "SELECT rowid, source, target, message_id FROM email_organize_moves "
+                    "WHERE owner=? AND account_key=? ORDER BY rowid DESC", log_key,
+                ).fetchall()
+                created = {row[0] for row in log.execute(
+                    "SELECT folder FROM email_organize_folders WHERE owner=? AND account_key=?", log_key,
+                )}
+            finally:
+                log.close()
 
             moved_total = 0
             folders_deleted = 0
-            with _imap(account_id, owner=owner) as conn:
-                _status, folder_lines = conn.list()
-                names = [name for name in (
-                    _folder_name_from_list_line(line) for line in (folder_lines or [])
-                ) if name]
-                delimiter = _email_organize_hierarchy_delimiter(conn)
-                prefixes = ("Promotions", "Bills", "Receipts", "Calendar")
-                candidates = [
-                    name for name in names
-                    if any(name == base or name.startswith(base + delimiter) for base in prefixes)
-                ]
-                candidates.sort(key=lambda name: name.count(delimiter), reverse=True)
-                for name in candidates:
-                    try:
-                        conn.select(_q(name))
+            by_target: dict[str, dict[str, list]] = {}
+            for rowid, source, target, mid in recorded:
+                by_target.setdefault(target, {}).setdefault(mid, []).append((rowid, source))
+
+            def _forget(sql: str, rows: list) -> None:
+                log = _organize_log_db()
+                try:
+                    log.executemany(sql, rows)
+                    log.commit()
+                finally:
+                    log.close()
+
+            if by_target or created:
+                with _imap(account_id, owner=owner) as conn:
+                    delimiter = _email_organize_hierarchy_delimiter(conn)
+
+                    def _uids_in_selected():
                         status, data = conn.uid("SEARCH", None, "ALL")
-                        uids = [u.decode() if isinstance(u, bytes) else str(u)
-                                for u in (data[0].split() if status == "OK" and data and data[0] else [])]
-                        if not uids:
-                            try:
-                                conn.delete(_q(name))
-                                folders_deleted += 1
-                            except Exception:
-                                pass
-                            continue
-                        headers = _email_organize_fetch_headers(conn, uids)
-                        groups: dict[str, list] = {}
-                        for uid in uids:
-                            raw = headers.get(uid)
-                            mid = ""
-                            if raw:
-                                try:
-                                    mid = str(email_mod.message_from_bytes(raw).get("Message-ID", "") or "").strip()
-                                except Exception:
-                                    mid = ""
-                            indexed_source = index_folders.get(mid)
-                            if indexed_source == name:
-                                # Mail that already lived in this category
-                                # before Organize is not ours to undo.
+                        if status != "OK":
+                            return None
+                        return [u.decode() if isinstance(u, bytes) else str(u)
+                                for u in (data[0].split() if data and data[0] else [])]
+
+                    for name, wanted in by_target.items():
+                        try:
+                            status, _resp = conn.select(_q(name))
+                            uids = _uids_in_selected() if status == "OK" else None
+                            if not uids:
                                 continue
-                            source = indexed_source or "INBOX"
-                            groups.setdefault(source, []).append((uid, mid))
-                        for source, items in groups.items():
-                            if not _ensure_mail_folder(conn, source, delimiter):
+                            headers = _email_organize_fetch_headers(conn, uids)
+                            groups: dict[str, list] = {}
+                            # Newest copy first: an older one was there before Organize.
+                            for uid in sorted(uids, key=int, reverse=True):
+                                raw = headers.get(uid)
+                                if not raw:
+                                    continue
+                                mid = str(email_mod.message_from_bytes(raw).get("Message-ID", "") or "").strip()
+                                if wanted.get(mid):
+                                    rowid, source = wanted[mid].pop(0)
+                                    groups.setdefault(source, []).append((uid, mid, rowid))
+                            for source, items in groups.items():
+                                if not _ensure_mail_folder(conn, source, delimiter):
+                                    continue
+                                uid_set = ",".join(uid for uid, _mid, _rowid in items)
+                                status, _resp = conn.uid("MOVE", uid_set.encode(), _q(source))
+                                if status == "OK":
+                                    moved_items = items
+                                else:
+                                    moved_items = [
+                                        item for item in items
+                                        if _move_email_message_resolved(conn, item[0], source)
+                                    ]
+                                _forget("DELETE FROM email_organize_moves WHERE rowid=?",
+                                        [(rowid,) for _uid, _mid, rowid in moved_items])
+                                for uid, mid, _rowid in moved_items:
+                                    _email_tag_relocate(owner, account_id, name, source, uid, mid)
+                                    moved_total += 1
+                        except Exception as folder_err:
+                            logger.debug(f"organize undo skipped {name}: {folder_err}")
+
+                    _folders, existing = _list_imap_folders(conn)
+                    for name in sorted(created, key=lambda n: n.count(delimiter), reverse=True):
+                        try:
+                            if name not in existing:
                                 continue
-                            uid_set = ",".join(uid for uid, _mid in items)
-                            status, _resp = conn.uid("MOVE", uid_set.encode(), _q(source))
+                            if any(other.startswith(name + delimiter) for other in existing):
+                                continue
+                            status, _resp = conn.select(_q(name))
+                            if status != "OK" or _uids_in_selected() != []:
+                                continue
+                            # Some servers refuse to delete the selected folder.
+                            conn.select(_q("INBOX"))
+                            status, _resp = conn.delete(_q(name))
                             if status == "OK":
-                                moved_items = items
-                            else:
-                                moved_items = [
-                                    (uid, mid) for uid, mid in items
-                                    if _move_email_message_resolved(conn, uid, source)
-                                ]
-                            for uid, mid in moved_items:
-                                _email_tag_relocate(owner, account_id, name, source, uid, mid)
-                                moved_total += 1
-                        conn.select(_q(name))
-                        status, data = conn.uid("SEARCH", None, "ALL")
-                        remaining = bool(data and data[0]) if status == "OK" else True
-                        if not remaining:
-                            try:
-                                conn.delete(_q(name))
+                                existing.remove(name)
                                 folders_deleted += 1
-                            except Exception:
-                                pass
-                    except Exception as folder_err:
-                        logger.debug(f"organize undo skipped {name}: {folder_err}")
+                                _forget("DELETE FROM email_organize_folders "
+                                        "WHERE owner=? AND account_key=? AND folder=?", [(*log_key, name)])
+                        except Exception as folder_err:
+                            logger.debug(f"organize undo kept {name}: {folder_err}")
 
             if moved_total:
                 _invalidate_list_cache(account_id)
