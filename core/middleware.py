@@ -126,6 +126,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             else path
         )
         is_link_preview_image = route_path.rstrip("/") == "/api/link-preview/image"
+        # Attachments of WhatsApp messages come from other people.
+        is_whatsapp_file = route_path.startswith("/api/whatsapp/messages/")
         # Visual report pages are self-contained HTML — need inline scripts + external images
         is_report = path.startswith("/api/research/report/")
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -158,7 +160,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 "default-src 'none'; "
                 "frame-ancestors 'self'"
             )
-        elif is_link_preview_image:
+        elif is_link_preview_image or is_whatsapp_file:
             response.headers["X-Frame-Options"] = "DENY"
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; "

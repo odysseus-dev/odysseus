@@ -1155,6 +1155,9 @@ app.include_router(setup_vault_routes())
 from routes.contacts.contacts_routes import setup_contacts_routes
 app.include_router(setup_contacts_routes())
 
+from routes.whatsapp_routes import setup_whatsapp_routes
+app.include_router(setup_whatsapp_routes(upload_handler))
+
 from companion import setup_companion_routes
 app.include_router(setup_companion_routes())
 
@@ -1774,6 +1777,11 @@ async def _startup_event():
     from src.process_reaper import reap_orphans_at_startup
     _startup_tasks.append(asyncio.create_task(reap_orphans_at_startup()))
 
+    # Does nothing unless an administrator turned WhatsApp on.
+    from src.whatsapp.service import service as whatsapp_service, whatsapp_owner_check
+    _startup_tasks.append(asyncio.create_task(
+        asyncio.to_thread(whatsapp_service.resume, whatsapp_owner_check(auth_manager))))
+
     logger.info("Application startup complete")
 
 def _begin_runtime_shutdown(application=None):
@@ -1850,6 +1858,12 @@ async def _shutdown_application(application):
     except Exception as e:
         completed = False
         logger.warning(f"Webhook manager shutdown error: {e}")
+    try:
+        from src.whatsapp.service import service as whatsapp_service
+        completed = await shutdown.close_resource(asyncio.to_thread(whatsapp_service.stop_all)) and completed
+    except Exception as e:
+        completed = False
+        logger.warning(f"WhatsApp shutdown error: {type(e).__name__}")
     # Disconnect all MCP servers
     try:
         completed = await shutdown.close_resource(mcp_manager.disconnect_all()) and completed
