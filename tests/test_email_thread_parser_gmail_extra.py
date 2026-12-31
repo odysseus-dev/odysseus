@@ -158,3 +158,73 @@ def test_attribution_search_stops_at_the_line_before_the_quote(monkeypatch):
     assert seen == []
     parse_thread(f"<p>{long_reply}</p><p>Last line</p>{quote}", None)
     assert seen == ["Last line"]
+
+
+GMAIL_QUOTE = "<blockquote class='gmail_quote'>Previous</blockquote>"
+SIGNATURE = "<div class='gmail_signature'>Bob Sig</div>"
+SPLIT_ATTRIBUTION = EN_ATTRIBUTION.replace("AM, ", "AM,<br>")
+WRAPPED_QUOTE = f"<div class='gmail_quote'>{EN_ATTRIBUTION}<br>{GMAIL_QUOTE}</div>"
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "also_kept"),
+    [
+        pytest.param(f"{EN_ATTRIBUTION}<br>{GMAIL_QUOTE}{SIGNATURE}", "Bob Sig", id="signature"),
+        pytest.param(f"{SPLIT_ATTRIBUTION}<br>{GMAIL_QUOTE}", "", id="split-attribution"),
+        pytest.param(f"{WRAPPED_QUOTE}{SIGNATURE}", "Bob Sig", id="signature-after-gmail-quote"),
+        pytest.param(f"{SIGNATURE}{WRAPPED_QUOTE}", "Bob Sig", id="signature-before-gmail-quote"),
+    ],
+)
+def test_reply_is_kept_when_the_wrapper_holds_more_than_the_quote(wrapper, also_kept):
+    turns = parse_thread(f"<div>NEW</div><div class='gmail_extra'>{wrapper}</div>", None)
+
+    assert [t["level"] for t in turns] == [0, 1]
+    assert turns[0]["body_html"].startswith("<div>NEW</div>")
+    assert also_kept in turns[0]["body_html"]
+    assert "Previous" not in turns[0]["body_html"]
+    assert turns[1]["body_html"] == "Previous"
+    assert "alice@example.com" in turns[1]["meta"]
+
+
+@pytest.mark.parametrize(
+    "own_attribution",
+    [
+        f"<div class='gmail_attr'>{EN_ATTRIBUTION}<br></div>",
+        f"{EN_ATTRIBUTION}<br>",
+        f"{SPLIT_ATTRIBUTION}<br>",
+    ],
+    ids=["gmail-attr", "older-gmail", "older-gmail-split"],
+)
+def test_line_before_a_quote_with_its_own_attribution_stays_in_the_reply(own_attribution):
+    html = (
+        "<div>NEW</div><div>On Jan 5, Carol wrote:</div><br>"
+        f"<div class='gmail_quote'>{own_attribution}{GMAIL_QUOTE}</div>"
+    )
+    turns = parse_thread(html, None)
+
+    assert "NEW" in turns[0]["body_html"]
+    assert "On Jan 5, Carol wrote:" in turns[0]["body_html"]
+    assert not any("Carol" in (t["meta"] or "") for t in turns)
+    assert any("alice@example.com" in (t["meta"] or "") for t in turns)
+
+
+def test_quoted_message_that_starts_with_an_attribution_keeps_its_sender():
+    """A bottom-posted message opens with a quote of its own."""
+    html = (
+        f"<div>NEW</div><div>{EN_ATTRIBUTION}</div>"
+        f"<blockquote>{JP_ATTRIBUTION}<br><blockquote>Oldest</blockquote>Previous</blockquote>"
+    )
+    turns = parse_thread(html, None)
+
+    assert turns[0]["body_html"] == "<div>NEW</div>"
+    assert "alice@example.com" in turns[1]["meta"]
+
+
+def test_style_outside_the_wrapper_is_not_taken_for_a_reply():
+    html = (
+        "<style>p{color:red}</style>"
+        f"<div><p>NEW</p><div>{EN_ATTRIBUTION}</div>{GMAIL_QUOTE}</div>"
+    )
+    turns = parse_thread(html, None)
+
+    assert turns[0]["body_html"] == "<p>NEW</p>"

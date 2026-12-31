@@ -437,6 +437,7 @@ _BLOCK_TAGS = frozenset({
     "td", "tfoot", "th", "thead", "tr", "ul",
 })
 _MEDIA_TAGS = ("img", "table", "svg", "video", "audio", "iframe")
+_HIDDEN_TAGS = ("head", "style", "script", "title")
 _MAX_ATTRIBUTION_CHARS = 500
 _ON_WROTE_RE = re.compile(rf"On\s.+\s{_WROTE}\s*:", re.IGNORECASE)
 _ANY_WROTE_RE = re.compile(rf"\b{_WROTE}\b", re.IGNORECASE)
@@ -458,12 +459,13 @@ def _is_attribution_line(line: str, in_gmail_wrapper: bool) -> bool:
     return bool(_ON_WROTE_RE.fullmatch(line) or _CJK_ATTRIB_LINE_RE.match(line))
 
 
-def _take_attribution_before(quote) -> str | None:
-    """Remove the attribution line directly before `quote` and return it.
+def _line_before(quote, container=None) -> tuple[str, list[tuple[Any, str]]]:
+    """Return the line of text directly before `quote`, and where it is.
 
     Walks back from the quote and stops at the first line that has text, so
-    the rest of the reply is never examined. Returns None, leaving the tree
-    untouched, when that line is not an attribution.
+    the rest of the reply is never examined. The second value pairs each text
+    node of the line with the part of that node that comes before the line.
+    With `container`, only text inside that tag counts.
     """
     from bs4.element import NavigableString, Tag
 
@@ -480,12 +482,12 @@ def _take_attribution_before(quote) -> str | None:
     length = 0
     block = None
     node = quote.previous_element
-    while node is not None:
+    while node is not None and node is not container:
         if isinstance(node, Tag):
             if found and (node.name == "br" or node.name in _BLOCK_TAGS or node.name in _MEDIA_TAGS):
                 break
             if node.name in _MEDIA_TAGS and not any(p is node for p in quote.parents):
-                return None
+                return "", []
         elif type(node) is NavigableString:
             text = str(node)
             if found and block_of(node) is not block:
@@ -501,18 +503,47 @@ def _take_attribution_before(quote) -> str | None:
                 found.append((node, keep, text))
                 length += len(text)
                 if length > _MAX_ATTRIBUTION_CHARS:
-                    return None
+                    return "", []
                 if keep:
                     break
         node = node.previous_element
 
     line = re.sub(r"\s+", " ", "".join(text for _, _, text in reversed(found))).strip()
+    return line, [(string, keep) for string, keep, _ in found]
+
+
+def _has_own_attribution(quote) -> bool:
+    """True when a wrapper such as div.gmail_quote holds its own attribution.
+
+    A <blockquote> is the quoted message itself. An attribution in there
+    belongs to an older message.
+    """
+    if quote.name == "blockquote":
+        return False
+    nested = quote.find(_is_quote_container)
+    if nested is None:
+        return False
+    line, _ = _line_before(nested, container=quote)
+    return _is_attribution_line(line, in_gmail_wrapper=True)
+
+
+def _take_attribution_before(quote) -> str | None:
+    """Remove the attribution line directly before `quote` and return it.
+
+    Returns None, leaving the tree untouched, when that line is not an
+    attribution or the quote already has one.
+    """
+    if _has_own_attribution(quote):
+        return None
+    line, strings = _line_before(quote)
+    if not strings:
+        return None
     in_gmail_wrapper = any("gmail_extra" in (p.get("class") or []) for p in quote.parents)
     if not _is_attribution_line(line, in_gmail_wrapper):
         return None
 
     around_quote = {id(p) for p in quote.parents}
-    for string, keep, _ in found:
+    for string, keep in strings:
         if keep:
             string.replace_with(keep)
             continue
@@ -525,24 +556,36 @@ def _take_attribution_before(quote) -> str | None:
 
 
 def _has_content(nodes) -> bool:
-    """True when the nodes hold text or media, not just breaks."""
+    """True when the nodes hold text or media, not counting quoted messages."""
     from bs4.element import NavigableString, Tag
 
-    for node in nodes:
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
         if isinstance(node, Tag):
-            if node.name in _MEDIA_TAGS or node.get_text(strip=True):
+            if node.name in _HIDDEN_TAGS or _is_quote_container(node):
+                continue
+            if node.name in _MEDIA_TAGS:
                 return True
-            if any(getattr(d, "name", None) in _MEDIA_TAGS for d in node.descendants):
-                return True
+            pending.extend(node.contents)
         elif type(node) is NavigableString and node.strip():
             return True
+    return False
+
+
+def _has_content_around(node) -> bool:
+    """True when there is content outside `node`, at any level above it."""
+    while node.parent is not None:
+        if _has_content(sib for sib in node.parent.children if sib is not node):
+            return True
+        node = node.parent
     return False
 
 
 def _reply_outside_quotes(soup) -> str:
     """Return the message without its quote containers, or "" if nothing is left."""
     outside = copy.copy(soup)
-    for node in outside.find_all(["head", "style", "script", "title"]):
+    for node in outside.find_all(_HIDDEN_TAGS):
         node.decompose()
     for node in outside.find_all(_is_quote_container):
         if not node.decomposed:
@@ -624,7 +667,11 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
 
     # The nodes above only cover the quote's immediate parent. When the quote
     # is wrapped (div.gmail_extra), the new reply sits outside that wrapper.
-    if not _has_content(head_nodes) and not _has_content(tail_nodes):
+    # A signature can still sit beside the quote, so look there in any case.
+    if (
+        not (_has_content(head_nodes) or _has_content(tail_nodes))
+        or _has_content_around(tops[0].parent)
+    ):
         outside_html = _reply_outside_quotes(soup)
         if outside_html or attribution:
             head_html, tail_html = outside_html, ""
