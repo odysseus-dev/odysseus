@@ -15,9 +15,13 @@ from tests.test_foreground_model_routing import _RouteRequest, _chat_stream_endp
 
 @pytest.fixture(autouse=True)
 def admitted_admin_owner(monkeypatch):
-    monkeypatch.setattr("src.tool_security._full_access_setting_enabled", lambda: False)
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
     monkeypatch.setattr("src.agent_runtime.authority.owner_is_admin_or_single_user", lambda owner: True)
+
+
+@pytest.fixture
+def live_chat_without_full_access(monkeypatch):
+    monkeypatch.setattr("src.tool_security._full_access_setting_enabled", lambda: False)
 
 
 @pytest.fixture
@@ -50,6 +54,7 @@ def registered_mcp_manager():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("live_chat_without_full_access")
 @pytest.mark.parametrize("case", ["calendar", "email", "plan", "denied", "no_manager",
                                   "discovery", "identity", "discovery_denied", "mixed", "discovery_reader", "metadata_only"])
 async def test_actual_route_constructs_contract_with_real_mcp_apis(
@@ -135,6 +140,7 @@ async def test_actual_route_constructs_contract_with_real_mcp_apis(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("live_chat_without_full_access")
 async def test_native_product_browser_turn_cannot_bypass_family_contract(
     monkeypatch, registered_mcp_manager,
 ):
@@ -322,6 +328,7 @@ async def test_native_sft_owner_can_use_confined_read_file_tool(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("live_chat_without_full_access")
 @pytest.mark.parametrize('deny_core', [False, True])
 async def test_exact_odysseus_clean_route_offers_tasks_under_live_policy(
     monkeypatch, registered_mcp_manager, deny_core,
@@ -367,6 +374,7 @@ async def test_exact_odysseus_clean_route_offers_tasks_under_live_policy(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("live_chat_without_full_access")
 async def test_native_terminal_workspace_keeps_environment_execution_contract(
     monkeypatch, tmp_path,
 ):
