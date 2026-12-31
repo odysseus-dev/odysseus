@@ -1,4 +1,4 @@
-import { barPercent } from '../../../cookbookProgressSignal.js';
+import { barPercent } from './barPercent.js';
 
 // Human-friendly badge label for a task's internal status. Avoids surfacing
 // the word "error" in the sidebar — a server the user stopped or one that
