@@ -140,7 +140,11 @@ const { extractThemeBootstrap } = require('./helpers/theme_bootstrap.cjs');
       remoteBody.innerHTML = _safeRenderEmailBody({ body_html:
         '<button class="reader-action-overflowed"><svg onload="window.executed++"></svg><span class="reader-btn-label">&lt;img src=x onerror=&quot;window.executed++&quot;&gt;</span></button>' });
       if (!remoteBody.textContent.includes('onerror')) throw new Error('The text of the mail was lost');
-      if (remoteBody.querySelector('svg, [onload], [onerror], .reader-action-overflowed')) throw new Error('Email body sanitizer failed');
+      if (remoteBody.querySelector('[onload], [onerror], .reader-action-overflowed, .reader-btn-label')) throw new Error('Email body sanitizer failed');
+      // The page draws its own icons around the mail, so look for the SVG in the mail's part.
+      const mailPart = remoteBody.querySelector('.email-bubble-body');
+      if (!mailPart?.textContent.includes('onerror')) throw new Error('The mail is not in its own part of the bubble');
+      if (mailPart.querySelector('svg')) throw new Error('Email body sanitizer kept the SVG of the mail');
       reader.appendChild(remoteBody);
       _showReaderMoreMenu({ uid: 'fixture' }, document.createElement('div'), reader, anchor, {});
       const menu = document.querySelector('.email-card-dropdown');

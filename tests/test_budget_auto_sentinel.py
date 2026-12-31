@@ -11,6 +11,8 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 import src.settings as settings
 import src.model_context as mc
 from src.context_budget import compute_input_token_budget, DEFAULT_BUDGET, budget_is_explicit
@@ -109,14 +111,25 @@ def test_no_arg_caller_scales_from_discovered_window_not_6000():
     assert compute_input_token_budget(DEFAULT_BUDGET, ctx, explicit=False) == int(131072 * 0.85)
 
 
-def test_unknown_context_is_not_treated_as_a_small_local_model():
+@pytest.mark.parametrize("window, clamped", [(0, False), (1800, True), (8192, True), (9000, False)])
+def test_unknown_context_is_not_treated_as_a_small_local_model(monkeypatch, window, clamped):
     """Regression: an unknown window is reported as 0. The agent's small-model
     headroom clamp used to treat 0 as a <=8K model and cut the request to 1200
     tokens, so switching to a new API model dropped the whole conversation."""
-    from src.agent_loop import _small_context_trim_clamp_applies
+    from src import context_compactor
+    from src.agent_runtime.route_request import trim_route_request_messages
 
-    assert _small_context_trim_clamp_applies(0) is False
-    assert _small_context_trim_clamp_applies(None) is False
-    assert _small_context_trim_clamp_applies(8192) is True
-    assert _small_context_trim_clamp_applies(1800) is True
-    assert _small_context_trim_clamp_applies(9000) is False
+    trimmed_to = []
+    monkeypatch.setattr(mc, "budget_context_for_model", lambda *_args, **_kwargs: window)
+    monkeypatch.setattr(
+        context_compactor, "trim_for_context",
+        lambda messages, limit, reserve_tokens: trimmed_to.append(limit - reserve_tokens) or list(messages))
+    trim_route_request_messages(
+        "u", "m", [{"role": "user", "content": "hi"}],
+        last_user="hi", context_length=window, max_tokens=None,
+        client_runtime_context=None, route_context_lengths={},
+        get_setting=lambda _key, default=None: default,
+        estimate_tokens=lambda _messages: 10, message_text=lambda m: m["content"])
+
+    headroom = max(1200, int(window * 0.40))
+    assert (trimmed_to[0] <= headroom) is clamped
