@@ -675,7 +675,13 @@ function _endpointFromAdvertisedUrl(rawUrl, currentHost, fallbackPort = '11434')
 
 function _serveExpectedModel(task) {
   const fields = task?.payload?._fields || {};
+  // The name the server answers to, when the command sets one.
+  const cmd = String(task?.payload?._cmd || '');
+  const named = cmd.match(/\bvllm\s+serve\b[^]*\s--lora-modules\s+["']?(Ajax)=/)
+    || cmd.match(/mlx_vlm_server\.py\b[^]*?\s--model\s+(?:'([^']+)'|"([^"]+)"|(\S+))/)
+    || cmd.match(/\s(?:--alias|--served-model-name)[\s=]+["']?([^\s"']+)/);
   return String(
+    named?.slice(1).find(Boolean) ||
     fields.served_model_name ||
     fields.model_path ||
     task?.payload?.repo_id ||

@@ -588,3 +588,49 @@ def test_image_relaunch_names_endpoint_after_served_model_when_not_renamed(endpo
     _launch_image("stabilityai/sdxl-turbo", 8100, monkeypatch)
 
     assert _endpoint(endpoint_db, endpoint).name == "sdxl-turbo (image)"
+
+
+@pytest.mark.parametrize("cmd, name", [
+    ("llama-server --model /m/ajax.gguf --port 8000 --alias Ajax", "Ajax"),
+    ("vllm serve org/Ajax-9B --port 8000 --enable-lora --lora-modules Ajax=/m/adapter", "Ajax"),
+    ("python mlx_vlm_server.py --model '/m/ajax 4bit' --port 8000", "/m/ajax 4bit"),
+    ("vllm serve org/Ajax-9B --served-model-name=mine --port 8000", "mine"),
+    ("vllm serve org/Ajax-9B --port 8000", "org/Ajax-9B"),
+])
+def test_a_launched_model_is_saved_under_the_name_it_answers_to(endpoint_db, cmd, name):
+    import json
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest
+
+    request = ServeRequest(repo_id="org/Ajax-9B", cmd=cmd)
+    first = _auto_register_llm_endpoint(request, None)
+    assert json.loads(_endpoint(endpoint_db, first).pinned_models) == [name]
+    with endpoint_db() as db:
+        import core.database as database
+        db.get(database.ModelEndpoint, first).pinned_models = json.dumps(["org/Ajax-9B", "kept"])
+        db.commit()
+    assert _auto_register_llm_endpoint(request, None) == first
+    pins = json.loads(_endpoint(endpoint_db, first).pinned_models)
+    assert sorted(pins) == sorted({name, "kept"})
+
+    import shutil
+    import subprocess
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    source = _source()
+    start = source.index("function _serveExpectedModel(task)")
+    script = source[start:source.index("\n}\n", start) + 2] + (
+        "\nconsole.log(_serveExpectedModel({ payload: { repo_id: 'org/Ajax-9B', _cmd: process.argv[1] } }));")
+    shown = subprocess.run(["node", "-e", script, cmd], capture_output=True, text=True, timeout=30)
+    assert shown.stdout.strip() == name, shown.stderr
+
+
+def test_the_next_model_on_the_port_replaces_the_ajax_name(endpoint_db):
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest
+
+    ajax = _auto_register_llm_endpoint(
+        ServeRequest(repo_id="org/Ajax-9B-GGUF", cmd="llama-server --model /m/a.gguf --port 8000 --alias Ajax"), None)
+    assert _endpoint(endpoint_db, ajax).name == "Ajax-9B-GGUF"
+    assert _launch_llm("org/other", 8000) == ajax
+    assert _endpoint(endpoint_db, ajax).name == "other"

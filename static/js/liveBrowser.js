@@ -815,7 +815,7 @@ function build() {
   bookmarkBtn = overlay.querySelector('.lb-bookmark-add');
   bookmarksBtn = overlay.querySelector('.lb-bookmarks-btn');
   overlay.querySelector('.lb-settings')?.addEventListener('click', () => {
-    import('./settings.js?v=20261231keepopen')
+    import('./settings.js?v=20261231onename')
       .then((mod) => (mod.open || mod.default?.open)?.('browser'))
       .catch(() => {});
   });

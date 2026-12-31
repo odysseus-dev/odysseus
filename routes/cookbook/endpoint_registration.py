@@ -185,10 +185,13 @@ def _auto_register_llm_endpoint(
     ajax_adapter = re.search(r"\bvllm\s+serve\b.*\s--lora-modules\s+['\"]?(Ajax)=", req.cmd or "", re.S)
     # mlx-vlm only answers to the exact --model value it was started with.
     mlx_vlm_model = re.search(r"mlx_vlm_server\.py\b.*?\s--model\s+('[^']+'|\"[^\"]+\"|\S+)", req.cmd or "", re.S)
+    # A server started with its own model name answers to that one, not to the repo.
+    server_name = re.search(r"\s(?:--alias|--served-model-name)[\s=]+['\"]?([^\s'\"]+)", req.cmd or "")
     launched_model = (
         mlx_shim_model_id
         or (ajax_adapter.group(1) if ajax_adapter else "")
         or (mlx_vlm_model.group(1).strip("'\"") if mlx_vlm_model else "")
+        or (server_name.group(1) if server_name else "")
         or req.repo_id
     )
     pinned_models = [launched_model] if launched_model else []
@@ -209,7 +212,9 @@ def _auto_register_llm_endpoint(
             existing.model_type = "llm"
             # Follow the newly served model unless the user renamed the endpoint.
             pinned_names = {m.split("/")[-1] for m in _normalize_model_ids(existing.pinned_models)}
-            if launch_name or existing.name in pinned_names:
+            # Ajax is pinned as "Ajax" but listed under its download name.
+            from_ajax = any(map(is_ajax_model, pinned_names)) and re.fullmatch(r"Ajax-9B(?:-[\w.]+)*", existing.name or "")
+            if launch_name or existing.name in pinned_names or from_ajax:
                 existing.name = display_name
             existing.endpoint_kind = "local"
             existing.model_refresh_mode = "auto"
@@ -220,6 +225,9 @@ def _auto_register_llm_endpoint(
                 existing_pins = _normalize_model_ids(
                     existing.pinned_models
                 )
+                if launched_model != req.repo_id and req.repo_id in existing_pins:
+                    # Saved by an older version: the same model under a second name.
+                    existing_pins.remove(req.repo_id)
                 if launched_model not in existing_pins:
                     existing_pins.append(launched_model)
                 existing.pinned_models = json.dumps(existing_pins)

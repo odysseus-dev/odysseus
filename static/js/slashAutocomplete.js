@@ -2,7 +2,7 @@
 // Lightweight popup that surfaces the existing /command registry as users
 // type. Reads COMMANDS from slashCommands.js — no command logic lives here.
 
-import { COMMANDS, LEGACY_ALIASES } from './slashCommands.js?v=20261231keepopen';
+import { COMMANDS, LEGACY_ALIASES } from './slashCommands.js?v=20261231onename';
 import { stepWrappedOption } from './shared/ui/optionNavigation.js';
 
 const POPUP_ID = 'slash-autocomplete';
