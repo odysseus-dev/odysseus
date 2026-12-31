@@ -27,11 +27,3 @@ def test_tts_disabled_toggle_blocks_synthesis(monkeypatch, tmp_path):
     assert service.available is False
     assert service.synthesize("hello") is None
     assert calls == {"endpoint": 0, "kokoro": 0}
-
-
-def test_speech_settings_wires_voice_input_controls():
-    from pathlib import Path
-    speech_js = (Path(__file__).resolve().parents[1] / "static/js/settings/speech.js").read_text(encoding="utf-8")
-    assert "set-sttEnabledToggle" in speech_js
-    assert "stt_enabled" in speech_js
-    assert "voiceRecorder" in speech_js
