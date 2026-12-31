@@ -1723,7 +1723,6 @@ function initializeEventListeners() {
   function syncPlanToggle(active) {
     const chk = el('plan-toggle');
     const status = el('plan-mode-status');
-    const statusToggle = el('plan-mode-status-toggle');
     if (chk) chk.checked = !!active;
     document.body.classList.toggle('plan-mode-active', !!active);
     if (status) {
