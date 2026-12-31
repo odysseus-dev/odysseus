@@ -232,6 +232,12 @@ def drm_card_names(names):
     return [m.group(0) for m in sorted(cards, key=lambda m: int(m.group(1)))]
 
 
+def _amd_gpu_shared_with_container():
+    """Whether programs in this container can open the AMD GPU that /sys lists."""
+    paths = ["/dev/kfd", *glob.glob("/dev/dri/renderD*")]
+    return any(os.access(path, os.R_OK | os.W_OK) for path in paths)
+
+
 def _detect_amd():
     """Detect AMD GPUs. Handles both discrete cards (with mem_info_vram_total)
     and APUs / unified-memory SoCs like Strix Halo (which expose
@@ -908,8 +914,15 @@ def _scan_system(platform):
         "cpu_arch": _get_cpu_arch(),
     }
     gpu_info = _detect_apple_silicon() or _detect_nvidia() or _detect_amd()
+    # /sys shows the computer's GPU even when Docker does not pass it on.
+    not_shared = {}
+    if (gpu_info and not scan.host and gpu_info.get("backend") in ("rocm", "vulkan")
+            and _is_containerized() and not _amd_gpu_shared_with_container()):
+        not_shared = {"gpu_not_shared": gpu_info["gpu_name"]}
+        gpu_info = None
     if not gpu_info:
         return {
+            **not_shared,
             **system,
             "has_gpu": False,
             "gpu_name": None,

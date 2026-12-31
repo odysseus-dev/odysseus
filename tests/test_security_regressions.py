@@ -11,6 +11,7 @@
 These are pure-function tests — no FastAPI app boot, no DB.
 """
 
+import re
 import sys
 import types
 import json
@@ -18,7 +19,7 @@ import importlib
 from pathlib import Path
 
 import pytest
-from tests.helpers.js_modules import email_library_source
+from tests.helpers.js_modules import email_library_source, js_function_source
 from tests.helpers.import_state import preserve_import_state
 
 
@@ -1023,16 +1024,38 @@ def test_diagnostics_routes_are_admin_gated():
 
 
 def test_email_thread_rendering_sanitizes_body_html():
-    """Both threaded render paths must run server-parsed body_html through the
-    allowlist sanitizer (the flat path already did)."""
-    index = email_library_source()
-    body_render = (Path(__file__).resolve().parents[1] / "static" / "js" / "emailLibrary" / "bodyRender.js").read_text()
-    assert "_safeRenderEmailBody(data)" in index
-    assert "export function _safeRenderEmailBody(data)" in body_render
-    assert "t.body_html" in body_render  # guard against the file being refactored away
-    assert body_render.count("_sanitizeEmailBodyHtml(t.body_html") == 3
-    assert body_render.count("_bubbleBodyHtml(t.body_html") == 1
-    assert "${t.body_html" not in body_render
+    """Every use of a mail's body_html in the email library is either cleaned by
+    the allowlist sanitizer or is one of the reads below, which never display it.
+    A new use fails here until it is cleaned."""
+    source = email_library_source()
+    assert "${_safeRenderEmailBody(data)}" in source
+    assert "_bubbleBodyHtml(t.body_html" in source  # guard against the file being refactored away
+
+    cleaned = [
+        "_sanitizeHtml(data.body_html)",
+        "_sanitizeEmailBodyHtml(data.body_html)",
+        "_bubbleBodyHtml(t.body_html || '')",
+    ]
+    not_displayed = [
+        "data.body_html ? ' html-body' : ''",
+        "const isHtml = !!data.body_html;",
+        "if (data?.body_html && _emailBodyHasVisibleContent(",
+        "if (data?.body_html) return calendar + _prepareEmailInlineImages(",
+        "const html = String(turn && turn.body_html || '').trim();",
+        "_bodySignatureMine(t.body_html, mineNames)",
+        # These two become turns, which are displayed through _bubbleBodyHtml.
+        "[{ level: 0, body_html: (data && data.body_html) || '', meta: null }]",
+        "const fallbackHtml = String(data && data.body_html || '').trim()",
+    ]
+    rest = source
+    for use in cleaned + not_displayed:
+        rest = rest.replace(use, "")
+    left = [line.strip() for line in rest.splitlines() if re.search(r"\.body_html\b", line)]
+    assert left == []
+
+    assert "return _linkifyBareUrlsInHtml(_sanitizeHtml(html || ''));" in js_function_source(
+        "_sanitizeEmailBodyHtml", source)
+    assert "return _sanitizeEmailBodyHtml(html || '')" in js_function_source("_bubbleBodyHtml", source)
 
 
 def test_session_html_export_escapes_name():

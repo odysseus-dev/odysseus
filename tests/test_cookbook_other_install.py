@@ -50,9 +50,9 @@ def test_state_of_another_install_is_refused(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
-def test_browser_forgets_another_install_and_a_stopped_model():
+def test_browser_forgets_another_install():
     script = """
-import { adoptInstall, serveIsReady } from './static/js/cookbookInstall.js';
+import { adoptInstall } from './static/js/cookbookInstall.js';
 const store = entries => {
   const map = new Map(Object.entries(entries));
   return { get length() { return map.size; }, key: i => [...map.keys()][i] ?? null,
@@ -67,7 +67,6 @@ console.log(JSON.stringify({
   first: [adoptInstall('new', first), first.keys()],
   other: [adoptInstall('new', other), other.keys()],
   same: [adoptInstall('new', same), same.keys().length],
-  ready: [['ready', false], ['running', true], ['stopped', true], ['error', true]].map(a => serveIsReady(...a)),
 }));
 """
     run = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=30)
@@ -76,4 +75,3 @@ console.log(JSON.stringify({
     assert result["first"] == [True, ["cookbook-install-id", "cookbook-presets", "cookbook_docker_note_closed_v1", "theme"]]
     assert result["other"] == [True, ["cookbook-install-id", "theme"]]
     assert result["same"] == [False, 5]
-    assert result["ready"] == [True, True, False, False]

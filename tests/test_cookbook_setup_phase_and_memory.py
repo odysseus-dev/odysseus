@@ -1,7 +1,6 @@
 """What Cookbook says while an engine is set up, and when memory runs out."""
 
 import json
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,7 +24,7 @@ KILLED = "run.sh: line 483:  3189 Killed    HIP_VISIBLE_DEVICES=0 llama-server -
 
 
 def _node(script, data):
-    run = subprocess.run(["node", "--input-type=module", "-e", script], input=json.dumps(data), capture_output=True, text=True, timeout=30)
+    run = subprocess.run(["node", "--input-type=module", "-e", script], input=json.dumps(data), cwd=JS.parents[1], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
 
@@ -38,12 +37,9 @@ def test_server_says_what_is_happening(name):
 
 @needs_node
 def test_browser_says_the_same():
-    source = (JS / "cookbookRunning.js").read_text(encoding="utf-8")
-    constants = "\n".join(re.search(rf"^const {name} = .+$", source, re.M).group(0) for name in ("_LLAMA_SERVER_UP", "_MODEL_LOADING"))
-    start = source.index("export function _parseServePhase")
-    parser = source[start:source.index("\n}\n", start) + 2].removeprefix("export ")
-    script = constants + "\n" + parser + """
+    script = """
 import fs from 'node:fs';
+import { _parseServePhase } from './static/js/cookbook/domain/running/servePhase.js';
 const logs = JSON.parse(fs.readFileSync(0, 'utf8'));
 console.log(JSON.stringify(logs.map(log => _parseServePhase(log).phase ?? null)));
 """
@@ -60,14 +56,14 @@ def test_running_out_of_memory_is_explained_on_both_sides():
 @needs_node
 def test_context_on_the_processor_fits_the_free_memory():
     source = (JS / "cookbookServe.js").read_text(encoding="utf-8")
-    start = source.index("function _estimateLlamaContextFit")
+    start = source.index("function _contextGb")
     script = """
 import fs from 'node:fs';
 const _hwfitCache = null;
 const _modelContextMaxForServe = () => 262144;
 const _modelSizeGb = () => 5.5;
 const isAjaxModel = repo => /Ajax/.test(repo);
-""" + source[start:source.index("\n}\n", start) + 2] + """
+""" + source[start:source.index("\n}\n", source.index("function _estimateLlamaContextFit")) + 2] + """
 const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
 console.log(JSON.stringify(cases.map(([repo, free]) => _estimateLlamaContextFit(
   { repo_id: repo }, { backend: 'llamacpp', llama_mode: 'cpu' }, 262144, 0, { available_ram_gb: free }).ctx)));

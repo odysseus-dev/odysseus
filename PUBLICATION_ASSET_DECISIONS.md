@@ -88,3 +88,20 @@ The original SHA-256 hashes are recorded below. Ambiguous third-party assets (su
 - RESTORE-012: `static/icons/icon-192.png` (SHA-256: `aa7e868b314e9cdcb2351355356fb3493b20f06a0c212afa5c7c1af991333275`): Project PWA icon (192x192) contributed in PR #428 (commit 615134851d5c17897b96bba43b7961a00770d45b), generated from the project logo SVG.
 - RESTORE-013: `static/icons/icon-512.png` (SHA-256: `9b911abb1268ca8b978d0a456a759e9c8d539bb02f4d3eabe6cb7b953d28ef7f`): Project PWA icon (512x512) contributed in PR #428 (commit 615134851d5c17897b96bba43b7961a00770d45b), generated from the project logo SVG.
 - RESTORE-014: `static/icons/icon-maskable-512.png` (SHA-256: `004a713c6df0b2879a7ea91dea16fe34c2fd0a6b9eb085be5a9e058e4d8e7ae9`): Project PWA maskable icon (512x512) contributed in PR #428 (commit 615134851d5c17897b96bba43b7961a00770d45b), generated from the project logo SVG.
+
+## Logo files added or changed since `dev`
+
+These files come with the new logo. Each line gives the current SHA-256 and the
+last commit that changed the file. This records repository history only. The
+RESTORE-012 to RESTORE-014 hashes above are those of the new icons, not of the
+versions from PR #428 that those entries describe.
+
+- `static/icons/odysseus-original-square-sail.svg` (added; SHA-256: `a0462b94d7816da66e4322cabe89d5b57c503469ba30ff4a633c45100131a721`): commit 6910ac46 by pewdiepie-archdaemon.
+- `static/icons/odysseus-wordmark-splash.svg` (added; SHA-256: `788248ce0317d37ce8549ac96021ef24f635414714b36b4672c6a0f7be94e71f`): commit 6910ac46 by pewdiepie-archdaemon.
+- `static/icons/ajax-logo.png` (added; same bytes as `assets/branding/ajax-logo.png`; SHA-256: `7be654f6b217abe098e5f7a941175243ed7d2e834a32bf01db75fa3477cf2117`): commit f91a07c6 by pewdiepie-archdaemon.
+- `static/icons/apple-touch-icon-180.png` (added; SHA-256: `d8479df538a08bdee0c202b1f23ff336fe913f9e3f8e112caba9e02896070d8b`): commit 6910ac46 by pewdiepie-archdaemon.
+- `static/icons/icon-192-opaque.png` (added; SHA-256: `6ed9ec70f8e7aa4db5a80c18f0738b1a4fa6dc7847b5b033bd44b1c0952bb04e`): commit 6910ac46 by pewdiepie-archdaemon.
+- `static/icons/icon-192.png` (changed; SHA-256: `aa7e868b314e9cdcb2351355356fb3493b20f06a0c212afa5c7c1af991333275`): commit 6910ac46 by pewdiepie-archdaemon.
+- `static/icons/icon-512.png` (changed; SHA-256: `9b911abb1268ca8b978d0a456a759e9c8d539bb02f4d3eabe6cb7b953d28ef7f`): commit 6910ac46 by pewdiepie-archdaemon.
+- `static/icons/icon-maskable-512.png` (changed; SHA-256: `004a713c6df0b2879a7ea91dea16fe34c2fd0a6b9eb085be5a9e058e4d8e7ae9`): commit 6910ac46 by pewdiepie-archdaemon.
+- `static/icon.ico` (changed; SHA-256: `2d8314710ca6f683a2bea5143c5d862046ebefe30ca631b7c437aa0fd11ae115`): commit 6910ac46 by pewdiepie-archdaemon.

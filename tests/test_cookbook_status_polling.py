@@ -51,6 +51,8 @@ let _bgPollInFlight = false, _bgPollLastAt = 0, stopped = false;
 const _canBackgroundPoll = () => true;
 const _loadTasks = () => [{{ sessionId: 'serve-1', type: 'serve', status: '{local_status}' }}];
 const _downloadOutputLooksActive = () => false;
+const _isLiveTask = task => task.status === 'running';
+const _processQueue = () => {{}};
 const _isTombstoned = () => false;
 const knownInstallId = () => '';
 const _fetchWithTimeout = async () => ({{ ok: true, json: async () => ({{ tasks: [] }}) }});

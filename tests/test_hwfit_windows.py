@@ -140,7 +140,6 @@ def test_windows_graphics_that_llama_cpp_can_use(monkeypatch, name, vram, backen
 
     probe = {"ram_gb": 60, "avail_gb": 40, "cpu_name": "cpu", "cpu_cores": 8, "cpu_arch": "AMD64",
              "gpu_name": name, "gpu_vram_gb": vram, "gpu_count": 1, "gpu_backend": "cpu_x86"}
-    monkeypatch.setattr(hardware, "_remote_host", "")
     monkeypatch.setattr(hardware, "_powershell_exe", lambda: "powershell")
     monkeypatch.setattr(hardware, "_run", lambda *args, **kwargs: json.dumps(probe))
     found = hardware._detect_windows()

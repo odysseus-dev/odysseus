@@ -4,6 +4,8 @@
 // ============================================
 
 import uiModule from './ui.js?v=20261221smoothscroll1';
+import { ajaxDownloadFilter } from './cookbookAjax.js';
+import { _setRunAfterDownload } from './cookbookRunning.js';
 
 // Shared state/functions injected by init()
 let _envState;
@@ -103,7 +105,7 @@ function _missingGgufMessage(model) {
   return `No GGUF source is configured for ${name}. Pick a model with a GGUF source, or paste the GGUF repo in Download.`;
 }
 
-export async function _runModelDownload(model, backend, server) {
+export async function _runModelDownload(model, backend, server, { runAfter = false } = {}) {
   const ggufSource = _ggufDownloadSource(model, backend);
   if (backend === 'llamacpp' && !ggufSource) {
     uiModule.showToast(_missingGgufMessage(model));
@@ -132,6 +134,7 @@ export async function _runModelDownload(model, backend, server) {
 
   const payload = { repo_id: repo, backend };
   if (include) payload.include = include;
+  if (exclude) payload.exclude = exclude;
   // Big model files: fetch fewer at a time, which is easier on the connection.
   if ((model.required_gb || 0) >= 10 || backend === 'llamacpp') payload.disable_hf_transfer = true;
   if (_envState.hfToken) payload.hf_token = _envState.hfToken;
@@ -170,7 +173,8 @@ export async function _runModelDownload(model, backend, server) {
     const tRepo = t?.payload?.repo_id || t?.repo_id || t?.repo || t?.name || '';
     const tHost = t?.remoteHost || t?.payload?.remote_host || 'local';
     return String(tRepo) === String(payload.repo_id) && String(tHost || 'local') === String(targetHost)
-      && (t?.payload?.include || '') === (payload.include || '');
+      && (t?.payload?.include || '') === (payload.include || '')
+      && (t?.payload?.exclude || '') === (payload.exclude || '');
   };
   const duplicate = tasks.find(t => sameDownload(t) && (t.status === 'running' || t.status === 'queued'));
   if (runAfter || !duplicate) _setRunAfterDownload(repo, host, runAfter);
@@ -230,7 +234,7 @@ export async function _runModelDownload(model, backend, server) {
   // The task list is persisted only after the POST returns. Guard the gap so
   // rapid clicks (or two touch events) cannot start duplicate downloads before
   // either request has registered its task.
-  const startKey = `${targetHost}\n${payload.repo_id}\n${payload.include || ''}`;
+  const startKey = `${targetHost}\n${payload.repo_id}\n${payload.include || payload.exclude || ''}`;
   if (_downloadStartsInFlight.has(startKey)) {
     uiModule.showToast(`${shortName} download is already starting`);
     return;
