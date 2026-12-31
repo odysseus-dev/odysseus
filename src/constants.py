@@ -1,6 +1,8 @@
 # src/constants.py
 """Application-wide constants and configuration values."""
 import os
+import re
+import sys
 import subprocess
 
 from src.runtime_paths import get_app_root, get_default_data_dir
@@ -233,8 +235,10 @@ def internal_api_base() -> str:
     Agent tools and background jobs reach admin-gated routes by calling the
     running server over HTTP. Resolution order:
       1. ODYSSEUS_INTERNAL_BASE  - explicit override (e.g. behind a TLS proxy).
-      2. APP_PORT                - http://127.0.0.1:$APP_PORT (docker-compose).
-      3. Fallback http://127.0.0.1:7011 - matches app.py's bind default.
+      2. uvicorn's --port        - the port this server was started on; in
+                                   Docker that is not the published APP_PORT.
+      3. APP_PORT                - http://127.0.0.1:$APP_PORT.
+      4. Fallback http://127.0.0.1:7011 - matches app.py's bind default.
 
     127.0.0.1 (not "localhost") avoids IPv6/DNS ambiguity for a strictly-local
     call. Without this, loopback tools fail with "All connection attempts
@@ -243,4 +247,8 @@ def internal_api_base() -> str:
     override = os.environ.get("ODYSSEUS_INTERNAL_BASE")
     if override:
         return override.rstrip("/")
-    return f"http://127.0.0.1:{os.environ.get('APP_PORT', '7011')}"
+    started_on = None
+    if "app:app" in sys.argv:
+        started_on = re.search(r"--port[= ](\d+)", " ".join(sys.argv))
+    port = started_on.group(1) if started_on else os.environ.get("APP_PORT", "7011")
+    return f"http://127.0.0.1:{port}"
