@@ -1685,7 +1685,7 @@ function _rerenderCachedModels() {
           const safeMethod = String(m ?? '');
           return `<option value="${esc(safeMethod)}"${safeMethod === _specMethod ? ' selected' : ''}>${esc(safeMethod)}</option>`;
         }).join('');
-        if (!_isAjax) panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="speculative"${_isAjax && svx('speculative',false)?' checked':''} /> Speculative <select class="hwfit-sf hwfit-spec-method" data-field="spec_method" title="vLLM --speculative-config method">${_specOpts}</select><input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="spec_tokens" value="${esc(_specTokens)}" min="1" max="10" title="num_speculative_tokens" style="width:44px;" /><span class="hwfit-help-chip hwfit-help-chip-inline" title="MTP / speculative decoding is supported on a few model families only — turn it on when the model card explicitly recommends it. On supported models it can boost inference throughput up to ~3×; on unsupported models it will either be ignored or fail to launch." style="margin-left:6px;">?</span></label>`;
+        if (!_isAjax) panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="speculative"${svm('speculative', false) ? ' checked' : ''} /> Speculative <select class="hwfit-sf hwfit-spec-method" data-field="spec_method" title="vLLM --speculative-config method">${_specOpts}</select><input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="spec_tokens" value="${esc(_specTokens)}" min="1" max="10" title="num_speculative_tokens" style="width:44px;" /><span class="hwfit-help-chip hwfit-help-chip-inline" title="MTP / speculative decoding is supported on a few model families only — turn it on when the model card explicitly recommends it. On supported models it can boost inference throughput up to ~3×; on unsupported models it will either be ignored or fail to launch." style="margin-left:6px;">?</span></label>`;
       }
       // Always-render MoE Env Vars — the env vars dict is empty for
       // most dense models (toggle is a no-op then), but for MoE families
@@ -3177,7 +3177,7 @@ function _rerenderCachedModels() {
             updateRuntimeReadinessNote();
           }
           updateCmd();
-          if (['backend', 'tp', 'gpu_mem', 'vllm_kv_cache_dtype', 'gpus', 'gguf_file'].includes(e.target.dataset.field)) {
+          if (['backend', 'tp', 'gpu_mem', 'vllm_kv_cache_dtype', 'gpus', 'gguf_file', 'llama_mode', 'unified_mem', 'cache_type'].includes(e.target.dataset.field)) {
             try { _updateRecommendedCtx(true); } catch {}
           }
         });
