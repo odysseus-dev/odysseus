@@ -32,6 +32,12 @@ process.stdout.write(_esc(`x" onmouseover='a' <b>&.pdf`));
     assert out == "x&quot; onmouseover=&#39;a&#39; &lt;b&gt;&amp;.pdf"
 
 
+def test_the_inbox_module_builds_no_html_from_mail():
+    # It has no escaper of its own, so it must not write markup either.
+    source = (ROOT / "static/js/emailInbox.js").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment)\b", source)
+
+
 def _expand(rule, start="1970, 1, 1", timeout=20):
     # A separate process, because a regression here would never return.
     code = textwrap.dedent(f"""
