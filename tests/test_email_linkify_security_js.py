@@ -117,7 +117,7 @@ def test_html_email_body_linkifies_bare_urls_after_sanitizing():
     assert "anchor.rel = 'noopener noreferrer'" in source
     assert "return _linkifyBareUrlsInHtml(_sanitizeHtml(html || ''));" in source
     assert "rendered = _sanitizeEmailBodyHtml(data.body_html);" in source
-    assert "out += _sanitizeEmailBodyHtml(t.body_html || '');" in source
+    assert "return _sanitizeEmailBodyHtml(html || '').replace(" in source
     assert "_prepareEmailInlineImages(_sanitizeEmailBodyHtml(data.body_html))" in source
 
 

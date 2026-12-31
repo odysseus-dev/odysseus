@@ -21,10 +21,15 @@ import {
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
 } from './attachments.js';
-import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js';
+import {
+  _emailScrollBottomButtonHtml,
+  _safeRenderEmailBody,
+  _wireEmailInlineImages,
+  _wireEmailScrollBottom,
+} from './bodyRender.js';
 import {
   _acct, _emailReaderSkeletonHtml, _markEmailReaderActive, _maybeAutoTranslateEmail,
-  _normalizeEmailStateFlags, _recipientChipHtml, _recipientMetaToggleHtml,
+  _mountEmailReaderAscii, _normalizeEmailStateFlags, _recipientChipHtml, _recipientMetaToggleHtml,
   _setSummaryCollapsedPref, _showEmailReaderLoadError, _snapEmailModalToLeftSidebar,
   _splitRecipientList, _stampReaderContext, _summaryCollapsedPref, _syncEmailDoneState,
   _syncEmailReadState, _wireMetaToggle, _wireReaderActionOverflow, _wireRecipientChips,

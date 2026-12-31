@@ -32,7 +32,7 @@ from typing import Any
 # Bump whenever the parser's output shape or splitting rules change. The
 # cache layer wraps turns as {"v": THREAD_PARSER_VERSION, "turns": [...]}
 # and treats anything with a different version as stale.
-THREAD_PARSER_VERSION = 7
+THREAD_PARSER_VERSION = 10
 
 # ── Locale tables (same as static/js/emailLibrary.js _TALON_*) ──
 
@@ -594,6 +594,75 @@ def _reply_outside_quotes(soup) -> str:
     return root.decode_contents().strip() if _has_content(root.contents) else ""
 
 
+def _inline_outlook_header_text(node) -> str:
+    """Return the normalized text of an inline Outlook reply header block."""
+    try:
+        text = node.get_text(" ", strip=True)
+    except Exception:
+        return ""
+    text = re.sub(r"\s+", " ", text).strip()
+    if not re.match(rf"^{_FROM}\s*:", text, re.IGNORECASE):
+        return ""
+    if not re.search(rf"\b{_SENT}\s*:", text, re.IGNORECASE):
+        return ""
+    return text
+
+
+def _split_inline_outlook_headers(soup) -> list[dict[str, Any]] | None:
+    """Split an Outlook-style reply chain that uses plain inline From/Sent
+    blocks instead of quote containers."""
+    try:
+        candidates = [
+            n for n in soup.find_all(["div", "p", "table"])
+            if _inline_outlook_header_text(n)
+        ]
+    except Exception:
+        return None
+    if not candidates:
+        return None
+    candidate_set = set(candidates)
+    headers = [n for n in candidates if not any(p in candidate_set for p in n.parents)]
+    if not headers:
+        return None
+    grouped: dict[int, tuple[Any, list[Any]]] = {}
+    for h in headers:
+        parent = h.parent
+        if parent is None:
+            continue
+        grouped.setdefault(id(parent), (parent, []))[1].append(h)
+    if not grouped:
+        return None
+    parent, parent_headers = max(grouped.values(), key=lambda item: len(item[1]))
+    if len(parent_headers) < 1:
+        return None
+    header_ids = {id(h) for h in parent_headers}
+    turns: list[dict[str, Any]] = []
+    parts: list[str] = []
+    level = 0
+    meta: str | None = None
+
+    def flush() -> None:
+        nonlocal parts, meta
+        html = "".join(str(n) for n in parts).strip()
+        if html:
+            turns.append({"level": level, "body_html": html, "meta": meta})
+        parts = []
+        meta = None
+
+    for child in list(parent.children):
+        if id(child) in header_ids:
+            flush()
+            level += 1
+            header_text = _inline_outlook_header_text(child)
+            meta = _extract_quote_meta(header_text) or header_text
+            continue
+        parts.append(child)
+    flush()
+    if len(turns) < 2:
+        return None
+    return turns
+
+
 def _parse_html(html: str) -> list[dict[str, Any]] | None:
     """Walk top-level quote-container elements and recurse into nested ones.
     Returns None if no quote markers are present. Recognises <blockquote>
@@ -615,7 +684,7 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
     # whose nearest ancestor that's also a quote container is None).
     all_quotes = [t for t in soup.find_all(True) if _is_quote_container(t)]
     if not all_quotes:
-        return None
+        return _split_inline_outlook_headers(soup)
 
     def has_quote_ancestor(t) -> bool:
         p = t.parent
@@ -760,6 +829,13 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
 
     if not turns:
         return None
+    # Gmail compose wrappers can contain ordinary content in nested
+    # gmail_quote/gmail_attr divs. If no turn has a real attribution and
+    # there is no actual <blockquote>, these are layout wrappers, not quotes.
+    if not any((t.get("meta") or "").strip() for t in turns) and not any(
+        q.name == "blockquote" for q in all_quotes
+    ):
+        return None
     return turns
 
 
@@ -769,11 +845,6 @@ def parse_thread(body_html: str | None, body_text: str | None) -> list[dict[str,
     if isinstance(body_html, str) and body_html:
         out = _parse_html(body_html)
         if out:
-            # Gmail compose wrappers can contain ordinary content in nested
-            # gmail_quote/gmail_attr divs. If no turn has a real attribution,
-            # these are layout wrappers, not quoted replies.
-            if not any((t.get("meta") or "").strip() for t in out):
-                return None
             return out
     if isinstance(body_text, str) and body_text:
         return _parse_plaintext(body_text)
