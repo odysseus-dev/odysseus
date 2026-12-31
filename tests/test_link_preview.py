@@ -608,7 +608,52 @@ def test_preview_image_endpoint_sets_hardening_headers(monkeypatch):
     assert resp.content == _PNG_1X1
     assert resp.headers["content-type"].startswith("image/png")
     assert resp.headers["x-content-type-options"] == "nosniff"
-    assert "sandbox" in resp.headers["content-security-policy"]
+    assert resp.headers["content-security-policy"] == (
+        "default-src 'none'; sandbox; frame-ancestors 'none'"
+    )
+
+
+def test_preview_image_endpoint_preserves_sandbox_through_security_headers_middleware(
+    monkeypatch,
+):
+    from core.middleware import SecurityHeadersMiddleware
+
+    async def _ok(_url):
+        return _GIF_1X1, "image/gif"
+
+    monkeypatch.setattr(preview, "require_user", lambda request: "alice")
+    monkeypatch.setattr(preview, "_fetch_preview_image", _ok)
+
+    for root_path in ("", "/odysseus"):
+        app = FastAPI()
+        app.add_middleware(SecurityHeadersMiddleware)
+        app.include_router(preview.setup_link_preview_routes())
+
+        @app.get("/plain")
+        async def plain():
+            return {"ok": True}
+
+        with TestClient(app, root_path=root_path) as client:
+            img_resp = client.get(
+                "/api/link-preview/image",
+                params={"url": "https://images.test/cover.gif"},
+            )
+            assert img_resp.status_code == 200
+            assert img_resp.content == _GIF_1X1
+            assert img_resp.headers["content-type"] == "image/gif"
+            assert img_resp.headers["x-content-type-options"] == "nosniff"
+            assert img_resp.headers["x-frame-options"] == "DENY"
+            assert img_resp.headers["content-security-policy"] == (
+                "default-src 'none'; sandbox; frame-ancestors 'none'"
+            )
+
+            plain_resp = client.get("/plain")
+            assert plain_resp.status_code == 200
+            assert plain_resp.headers["x-frame-options"] == "DENY"
+            assert plain_resp.headers["content-security-policy"].startswith(
+                "default-src 'self';"
+            )
+            assert "sandbox" not in plain_resp.headers["content-security-policy"]
 
 
 def test_link_preview_browser_regressions():
@@ -728,7 +773,8 @@ def test_link_preview_browser_regressions():
                     }""",
                     "![Photo](https://photo.test/sample.png)\n\n"
                     "[Article](https://news.test/story#section) "
-                    "[Anchor](https://docs.test/page#chapter)\n\n"
+                    "[Anchor](https://docs.test/page#chapter) "
+                    "[Credentials](https://demo:sample@docs.test/private#secret)\n\n"
                     "[More](#notes-more-abc123)\n\n"
                     "<!-- ody-more-notes:abc123\nMore notes here\n-->",
                 )
@@ -754,14 +800,15 @@ def test_link_preview_browser_regressions():
                 assert preview_requests == []
 
                 # 2 & 4. Explicit click on redirected external link loads media via same-origin proxy,
-                # preserves original href + fragment, and displays matching host.
+                # omits fragment from metadata request, preserves original href + fragment,
+                # and displays matching host.
                 page.get_by_text("Article", exact=True).click()
                 page.locator(".link-preview-pop").wait_for(state="visible", timeout=3000)
                 page.wait_for_function(
                     "() => document.querySelector('.link-preview-title')?.textContent === 'Story'",
                     timeout=3000,
                 )
-                assert preview_requests == ["https://news.test/story#section"]
+                assert preview_requests == ["https://news.test/story"]
                 assert proxy_image_requests == ["https://images.test/cover.gif"]
                 assert foreign_requests == []
                 assert (
@@ -777,13 +824,18 @@ def test_link_preview_browser_regressions():
                 page.keyboard.press("Escape")
                 assert page.locator(".link-preview-pop").is_hidden()
 
-                # 4. Fragment preserved and zero direct favicon requests when image is None.
+                # 4. Fragment omitted from metadata request, preserved on navigation controls,
+                # and zero direct favicon requests when image is None.
                 page.get_by_text("Anchor", exact=True).click()
                 page.locator(".link-preview-pop").wait_for(state="visible", timeout=3000)
                 page.wait_for_function(
                     "() => document.querySelector('.link-preview-title')?.textContent === 'Docs Page'",
                     timeout=3000,
                 )
+                assert preview_requests == [
+                    "https://news.test/story",
+                    "https://docs.test/page",
+                ]
                 assert (
                     page.locator(".link-preview-open").get_attribute("href")
                     == "https://docs.test/page#chapter"
@@ -793,6 +845,29 @@ def test_link_preview_browser_regressions():
                     == "https://docs.test/page#chapter"
                 )
                 assert page.locator(".link-preview-site").inner_text() == "docs.test"
+                assert foreign_requests == []
+                page.keyboard.press("Escape")
+                assert page.locator(".link-preview-pop").is_hidden()
+
+                # 5. Credentialed URL skips metadata fetch completely while keeping navigation intact.
+                page.get_by_text("Credentials", exact=True).click()
+                page.locator(".link-preview-pop").wait_for(state="visible", timeout=3000)
+                page.wait_for_timeout(350)
+                assert preview_requests == [
+                    "https://news.test/story",
+                    "https://docs.test/page",
+                ]
+                assert (
+                    page.locator(".link-preview-open").get_attribute("href")
+                    == "https://demo:sample@docs.test/private#secret"
+                )
+                assert (
+                    page.locator(".link-preview-media").get_attribute("href")
+                    == "https://demo:sample@docs.test/private#secret"
+                )
+                assert page.locator(".link-preview-site").inner_text() == "docs.test"
+                assert "demo" not in page.locator(".link-preview-pop").inner_text()
+                assert "sample" not in page.locator(".link-preview-pop").inner_text()
                 assert foreign_requests == []
                 page.keyboard.press("Escape")
                 assert page.locator(".link-preview-pop").is_hidden()

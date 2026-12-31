@@ -26,6 +26,20 @@ function hostOf(url) {
   }
 }
 
+function previewRequestUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    // Never send credentials in query strings or server logs.
+    if (parsed.username || parsed.password) return '';
+    // Strip fragments before calling the metadata endpoint; navigation keeps link.href.
+    parsed.hash = '';
+    return parsed.href;
+  } catch (_) {
+    return '';
+  }
+}
+
 function proxyImageUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim();
@@ -170,13 +184,22 @@ function showPopover(link, keyboard) {
     pop.querySelector('.link-preview-open').focus({ preventScroll: true });
   }
 
-  const cached = previewCache.get(href);
+  const requestUrl = previewRequestUrl(href);
+  if (!requestUrl) {
+    renderPreview(
+      { url: href, title: host, description: '', image: null, site_name: host, unavailable: true },
+      link,
+    );
+    return;
+  }
+
+  const cached = previewCache.get(requestUrl);
   if (cached) {
     renderPreview(cached, link);
     return;
   }
 
-  loadPreviewData(href)
+  loadPreviewData(requestUrl)
     .then((data) => {
       if (activeLink !== link) return;
       renderPreview(data, link);
@@ -190,14 +213,14 @@ function showPopover(link, keyboard) {
     });
 }
 
-function loadPreviewData(href) {
-  const cached = previewCache.get(href);
+function loadPreviewData(requestUrl) {
+  const cached = previewCache.get(requestUrl);
   if (cached) return Promise.resolve(cached);
-  const pending = previewPromises.get(href);
+  const pending = previewPromises.get(requestUrl);
   if (pending) return pending;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
-  const promise = fetch('/api/link-preview?url=' + encodeURIComponent(href), {
+  const promise = fetch('/api/link-preview?url=' + encodeURIComponent(requestUrl), {
     credentials: 'same-origin',
     signal: controller.signal,
     headers: { Accept: 'application/json' },
@@ -207,7 +230,7 @@ function loadPreviewData(href) {
       return response.json();
     })
     .then((data) => {
-      previewCache.set(href, data);
+      previewCache.set(requestUrl, data);
       if (previewCache.size > CACHE_LIMIT) {
         previewCache.delete(previewCache.keys().next().value);
       }
@@ -215,9 +238,9 @@ function loadPreviewData(href) {
     })
     .finally(() => {
       clearTimeout(timer);
-      previewPromises.delete(href);
+      previewPromises.delete(requestUrl);
     });
-  previewPromises.set(href, promise);
+  previewPromises.set(requestUrl, promise);
   return promise;
 }
 

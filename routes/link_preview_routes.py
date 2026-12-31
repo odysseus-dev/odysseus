@@ -47,7 +47,7 @@ _ALLOWED_IMAGE_TYPES = frozenset(
 )
 _IMAGE_RESPONSE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Security-Policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
     "Cache-Control": "private, max-age=900",
 }
 _USER_AGENT = (
