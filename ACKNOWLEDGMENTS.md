@@ -102,8 +102,8 @@ Bundled in `static/fonts/`:
 | [Bungee](https://github.com/djrrb/Bungee) | SIL Open Font License 1.1 ([full notice](licenses/Bungee-OFL-1.1.txt)) | David Jonathan Ross |
 | [Fraunces](https://github.com/undercasetype/Fraunces) | SIL Open Font License 1.1 ([full notice](licenses/Fraunces-OFL-1.1.txt)) | Undercase Type, Phaedra Charles, Flavia Zimbardi |
 | [Instrument Serif](https://github.com/Instrument/instrument-serif) | SIL Open Font License 1.1 ([full notice](licenses/InstrumentSerif-OFL-1.1.txt)) | Rodrigo Fuenzalida, Jordan Egstad |
-| [Lobster](https://github.com/impallari/The-Lobster-Font) | SIL Open Font License 1.1 ([full notice](licenses/Lobster-OFL-1.1.txt)) | Impallari Type |
-| [Playfair Display](https://github.com/clauseggers/Playfair-Display) | SIL Open Font License 1.1 ([full notice](licenses/PlayfairDisplay-OFL-1.1.txt)) | Claus Eggers Sørensen |
+| [Lobster](https://github.com/impallari/The-Lobster-Font) (complete [Google Fonts](https://github.com/google/fonts) file, compressed to WOFF2) | SIL Open Font License 1.1 ([full notice](licenses/Lobster-OFL-1.1.txt)) | Impallari Type |
+| [Playfair Display](https://github.com/clauseggers/Playfair-Display) (complete [Google Fonts](https://github.com/google/fonts) file, compressed to WOFF2) | SIL Open Font License 1.1 ([full notice](licenses/PlayfairDisplay-OFL-1.1.txt)) | Claus Eggers Sørensen |
 | [Roboto](https://github.com/googlefonts/roboto-classic) | SIL Open Font License 1.1 ([full notice](licenses/Roboto-OFL-1.1.txt)) | Christian Robertson, ParaType, Font Bureau |
 | [Roboto Mono](https://github.com/googlefonts/robotomono) | SIL Open Font License 1.1 ([full notice](licenses/RobotoMono-OFL-1.1.txt)) | Christian Robertson |
 | [Space Grotesk](https://github.com/floriankarsten/space-grotesk) | SIL Open Font License 1.1 ([full notice](licenses/SpaceGrotesk-OFL-1.1.txt)) | Florian Karsten |
