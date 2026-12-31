@@ -898,6 +898,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_SPEC_ROUTER_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional Spec router; an empty URL disables requests."),
     "ODYSSEUS_SPEC_ROUTER_MAX_OPTIONS": ("Agent loop and tool execution", INTERNAL, "Maximum tool options sent to the Spec router; larger menus are shortlisted."),
     "ODYSSEUS_FOLLOWUP_MODEL": ("Search", INTERNAL, "Model override for post-search follow-up generation; defaults to the session model."),
+    "ODYSSEUS_SPEC_FOLLOWUPS": ("Search", INTERNAL, "Set to 0, false, no or off to disable post-search follow-up question chips."),
+    "ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT": ("Search", INTERNAL, "Seconds allowed for follow-up generation before it fails open."),
     "ODYSSEUS_OCR_TIMEOUT": ("Speech and vision models", INTERNAL, "Seconds allowed for local OCR fallback before it returns no text."),
     "ODYSSEUS_SPEC_THINK_MIN_P": ("Agent loop and tool execution", INTERNAL, "Minimum router confidence for enabling thinking."),
     "ODYSSEUS_SPEC_THINK_MODEL": ("Agent loop and tool execution", INTERNAL, "Optional thinking decision adapter model, falling back to the tool router model."),
