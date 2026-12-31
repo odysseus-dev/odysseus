@@ -83,6 +83,19 @@ def test_full_access_off_keeps_the_narrow_grant(monkeypatch):
     assert not _permits_search(monkeypatch, setting=False, allow_full_access=True)
 
 
+@pytest.mark.parametrize("access, guard", [("false", None), (1, 0), (["true"], "")])
+def test_malformed_saved_safeguards_fail_closed(tmp_path, monkeypatch, access, guard):
+    from src import settings
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"preview_full_access": access, "external_untrusted_context_gate": guard}))
+    monkeypatch.setattr(settings, "SETTINGS_FILE", path)
+    monkeypatch.setattr(settings, "_settings_cache", None)
+    loaded = settings.load_settings()
+    assert loaded["preview_full_access"] is False
+    assert loaded["external_untrusted_context_gate"] is True
+
+
 def test_untrusted_owner_never_gets_full_access(monkeypatch):
     assert not _permits_search(monkeypatch, setting=True, trusted=False, allow_full_access=True)
 
