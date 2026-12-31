@@ -38,14 +38,21 @@ _NEGATION = frozenset(
 )
 # "No" negates in English, Spanish and Italian. In Portuguese it means "in the",
 # and these words show that a statement is Portuguese. Words that also occur in
-# other languages (such as "o", "os", "na", "nas" and "está") are excluded,
-# capitalised words after the first word are ignored as names, and
-# English/Spanish/Italian function words override a stray Portuguese match.
+# other languages (such as "o", "os", "na", "nas" and "está") stay out of this
+# set; acronyms ("NUMA", "OS"), capitalised words after the first word, and a
+# capitalised first word before another capitalised word ("São Paulo", "Num Lock")
+# are ignored as names unless the first word is in _PORTUGUESE_START.
 _PORTUGUESE = frozenset(
     "um uma em com ao num numa são tem sou uns umas aos não é estão tenho têm estou gosto gosta prefiro também "
     "seu sua seus suas meu minha meus minhas "
     "utilizador utilizadora usuário usuária "
     "moro mora trabalho trabalha estudo estuda nasci nasceu".split()
+)
+# These count as the first word even before a capitalised word ("O João", "Estudo Direito");
+# "o" and "os" count only as the first word so Spanish "carne o pescado" keeps working.
+_PORTUGUESE_START = frozenset(
+    "o os tenho têm estou estão gosto gosta prefiro trabalho trabalha estudo estuda nasci nasceu "
+    "utilizador utilizadora usuário usuária".split()
 )
 _OTHER_NO_LANG = frozenset(
     "the user users user's has have had is are was were an and in on at of to for with from "
@@ -116,14 +123,25 @@ def shared_words(first: object, second: object) -> int:
     return len(left) - len(_only_in(left, content_words(second)))
 
 
+def _language_of_first_word(plain: list[str]) -> set[str]:
+    """The first word, unless it starts a name ("São Paulo", "Num Lock") or is an acronym ("NUMA", "OS")."""
+    if not plain or len(plain[0]) > 1 and plain[0].isupper():
+        return set()
+    first = set(words(plain[0]))
+    if first & _PORTUGUESE_START or plain[0][0].islower() or len(plain) == 1 or not plain[1][0].isupper():
+        return first
+    return set()
+
+
 def _negations(text: object) -> set[str]:
     """The words that turn a statement into its opposite. ``content_words`` leaves "no" out."""
     found = set(words(text))
     # A capital inside the sentence marks a name ("Seu Jorge", "El Corte Inglés"), not the language.
     plain = _WORD.findall(unicodedata.normalize("NFKC", str(text or "")))
-    context = {word.casefold().replace("’", "'").rstrip("'")
-               for at, word in enumerate(plain) if at == 0 or word[0].islower()}
-    is_portuguese = len(context & _PORTUGUESE) > len(context & _OTHER_NO_LANG)
+    context = set(words(" ".join(word for word in plain[1:] if word[0].islower())))
+    first = _language_of_first_word(plain)
+    context |= first
+    is_portuguese = len(context & _PORTUGUESE | first & _PORTUGUESE_START) > len(context & _OTHER_NO_LANG)
     return found & (_NEGATION - {"no"} if is_portuguese else _NEGATION)
 
 
