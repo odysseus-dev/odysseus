@@ -3,7 +3,6 @@
 
 import * as Modals from './modalManager.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import spinnerModule from './spinner.js';
 
 const STYLE_ID = 'live-browser-styles';
 const MODAL_ID = 'live-browser-modal';
