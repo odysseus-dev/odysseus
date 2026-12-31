@@ -4,6 +4,8 @@ import { API_BASE, activeDocId, docs } from "../../application/documentState.js"
 import { _setEmailBodyText, _splitEmailReplyQuote } from "./emailBody.js";
 import { _emailRichbodyActive } from "../richEditor/richBodySync.js";
 import { readEmailReplyResponse, sessionModule, uiModule } from "../host.js";
+import { findEmailDocId } from "./emailDocuments.js";
+import { switchToDoc } from "../../application/documentCommands.js";
 
 const _AI_REPLY_CONTEXT_STORE_PREFIX = 'odysseus:email-ai-reply-context:v1:';
 
@@ -13,6 +15,13 @@ async function _aiReply(opts = {}) {
     const subject = document.getElementById('doc-email-subject')?.value?.trim() || '';
     const textarea = document.getElementById('doc-editor-textarea');
     if (!textarea) return;
+    // The editor textarea is shared by every document. Never write a reply
+    // into a library document that happens to be active (e.g. when the reply
+    // draft lost a navigation race), or it is written in that doc's format.
+    if (docs.get(activeDocId)?.language !== 'email') {
+      if (uiModule) uiModule.showError('AI reply needs the email draft to be open. Open the reply draft and try again.');
+      return false;
+    }
     const currentBody = textarea.value || '';
     const inReplyTo = document.getElementById('doc-email-in-reply-to')?.value?.trim() || '';
     const sourceUid = document.getElementById('doc-email-source-uid')?.value?.trim() || '';
@@ -280,5 +289,12 @@ export function _showDocAiReplyChoice(btn) {
   }
 
 export async function generateEmailReply(opts = {}) {
+    // Callers that just opened a reply draft name its source email; make sure
+    // that draft, not whichever document was active before, receives the text.
+    const { sourceUid, sourceFolder } = opts || {};
+    if (sourceUid != null && docs.get(activeDocId)?.language !== 'email') {
+      const draftId = findEmailDocId(sourceUid, sourceFolder);
+      if (draftId) switchToDoc(draftId);
+    }
     return _aiReply(opts);
   }

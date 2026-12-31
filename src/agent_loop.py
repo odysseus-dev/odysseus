@@ -670,16 +670,6 @@ _NATIVE_EMAIL_ALIAS_TO_MCP = {
     "email_delete_message": "mcp__email__delete_email",
     "email_archive_message": "mcp__email__archive_email",
     "email_mark_message_read": "mcp__email__mark_email_read",
-    "whatsapp_status": "mcp__whatsapp__whatsapp_status",
-    "whatsapp_list_chats": "mcp__whatsapp__whatsapp_list_chats",
-    "whatsapp_list_messages": "mcp__whatsapp__whatsapp_list_messages",
-    "whatsapp_search_messages": "mcp__whatsapp__whatsapp_search_messages",
-    "whatsapp_download_attachment": "mcp__whatsapp__whatsapp_download_attachment",
-    "whatsapp_send_message": "mcp__whatsapp__whatsapp_send_message",
-    "whatsapp_send_media": "mcp__whatsapp__whatsapp_send_media",
-    "whatsapp_save_draft": "mcp__whatsapp__whatsapp_save_draft",
-    "whatsapp_list_drafts": "mcp__whatsapp__whatsapp_list_drafts",
-    "whatsapp_delete_draft": "mcp__whatsapp__whatsapp_delete_draft",
 }
 
 _NATIVE_TOOL_ALIASES = {
@@ -688,13 +678,6 @@ _NATIVE_TOOL_ALIASES = {
     "open_url": "private_browser",
     "browser_open": "private_browser",
 }
-
-
-_WHATSAPP_MENTION_RE = re.compile(
-    r"\b(?:whats?app|whas+app|wats+app|whatsap+|wa\.me)\b"
-    r"|(?:WhatsApp|瓦次艾普|语音消息)",
-    re.IGNORECASE,
-)
 
 
 def _canonical_native_tool_name_for_offered(
@@ -7287,12 +7270,6 @@ _DOMAIN_RULES = {
 - Bulk email actions use `bulk_email` once with explicit UIDs; do not loop one message at a time.
 - For suspected spam, list/scan first, summarize reasons, ask the user to confirm, then use `bulk_email` action="junk" or `block_sender`.
 - "Write/draft/send a reply saying X" means create a pre-filled Odysseus email draft document via `draft_email_reply`; only `reply_to_email` when the user clearly wants to send now.""",
-    "whatsapp": """\
-## WhatsApp rules
-- Use whatsapp_list_chats to resolve a person/group name to chat_jid before listing or sending.
-- Use whatsapp_search_messages for text, sender, or attachment-filename searches.
-- Messages with has_media or an attachment filename: open with whatsapp_download_attachment and answer from its extracted text.
-- Default write requests to whatsapp_save_draft; only whatsapp_send_message/send_media when the user explicitly says to send now.""",
     "cookbook": """\
 ## Cookbook/model-serving rules
 - Cookbook is the LLM-serving subsystem.
@@ -7347,7 +7324,6 @@ _DOMAIN_TOOL_MAP = {
     "web": set(WEB_TOOL_NAMES),
     "documents": {"create_document", "edit_document", "update_document", "suggest_document", "manage_documents"},
     "email": {"list_email_accounts", "list_emails", "search_emails", "read_email", "download_attachment", "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "send_email", "reply_to_email", "draft_email", "draft_email_reply", "ai_draft_email_reply", "bulk_email", "block_sender", "manage_email_state", "archive_email", "delete_email", "mark_email_read", "resolve_contact", "manage_contact"},
-    "whatsapp": {"whatsapp_status", "whatsapp_list_chats", "whatsapp_list_messages", "whatsapp_search_messages", "whatsapp_download_attachment", "whatsapp_send_message", "whatsapp_send_media", "whatsapp_save_draft", "whatsapp_list_drafts", "whatsapp_delete_draft"},
     "cookbook": {"download_model", "serve_model", "serve_preset", "list_serve_presets", "list_served_models", "stop_served_model", "tail_serve_output", "list_downloads", "cancel_download", "search_hf_models", "list_cached_models", "list_cookbook_servers", "adopt_served_model"},
     "notes_calendar_tasks": {"manage_notes", "manage_calendar", "manage_tasks"},
     "memory": {"manage_memory"},
@@ -7688,36 +7664,6 @@ def _compact_native_route_tools(
             "stop_served_model",
             "adopt_served_model",
         })
-
-    explicit_whatsapp_request = bool(_WHATSAPP_MENTION_RE.search(q))
-    whatsappish = explicit_whatsapp_request or "whatsapp" in domains
-    if whatsappish:
-        compact.update(original & {
-            "whatsapp_status", "whatsapp_list_chats", "whatsapp_list_messages",
-            "whatsapp_search_messages", "whatsapp_list_drafts",
-        })
-        if re.search(r"\b(?:search|find|look\s+for|locate)\b|(?:搜索|查找)", q):
-            compact.update(original & {"whatsapp_search_messages"})
-        if re.search(
-            r"\b(?:attachment|attachments|media|image|images|photo|photos|file|files|pdf|documents?|voice\s+notes?)\b"
-            r"|(?:附件|图片|照片|文件)",
-            q,
-        ):
-            compact.update(original & {"whatsapp_download_attachment"})
-        if re.search(r"\b(?:draft|write|compose)\b|(?:草稿|撰写|写)", q):
-            compact.update(original & {"whatsapp_save_draft"})
-        if re.search(r"\b(?:send|message|text|tell)\b|(?:发送|发消息|通知)", q):
-            compact.update(original & {"whatsapp_send_message"})
-        if re.search(r"\b(?:send|share)\b.{0,25}\b(?:photo|image|file|attachment|media|pdf)\b|(?:发送|分享).{0,20}(?:图片|照片|文件|附件)", q):
-            compact.update(original & {"whatsapp_send_media"})
-        if re.search(r"\bdelete\b.{0,20}\bdraft\b|(?:删除).{0,10}(?:草稿)", q):
-            compact.update(original & {"whatsapp_delete_draft"})
-        if "email" not in domains and not re.search(r"\b(?:e-?mail|mailbox|inbox)\b", q):
-            compact.difference_update({
-                "list_email_accounts", "list_emails", "search_emails", "read_email",
-                "download_attachment", "send_email", "draft_email",
-                "draft_email_reply", "reply_to_email", "bulk_email",
-            })
 
     explicit_email_request = bool(
         re.search(
@@ -11218,8 +11164,6 @@ def _classify_agent_request(messages: List[Dict], last_user: str) -> Dict[str, o
         text,
     ):
         domains.add("email")
-    if _WHATSAPP_MENTION_RE.search(text) or _WHATSAPP_MENTION_RE.search(retrieval_query):
-        domains.add("whatsapp")
     if has(
         r"\b(notes?|todos?|to-dos?|checklists?|task list|packing list|shopping list|grocery list|remind me|reminders?|buy|pickup|pick up)\b",
         r"(?:笔记|待办|提醒|清单)",

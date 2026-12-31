@@ -242,6 +242,7 @@ export const SETTINGS_PANELS = Object.freeze([
     id: 'browser',
     label: 'Browser',
     group: 'communications',
+    adminOnly: true,
     keywords: ['browser', 'web', 'privacy', 'ad blocking', 'history', 'cookies'],
     sections: [
       {

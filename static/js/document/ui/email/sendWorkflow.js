@@ -116,8 +116,13 @@ export async function _markUnreadAndClose() {
     if (activeDocId === docId && docs.get(docId) === doc) _discardEmail();
   }
 
+function _composeAccountId() {
+    const doc = activeDocId ? docs.get(activeDocId) : null;
+    return (doc && doc._draftAccountId) || window.__odysseusActiveEmailAccount || null;
+  }
+
 async function _resolveComposeSendAccountId() {
-    const activeAccountId = window.__odysseusActiveEmailAccount || null;
+    const activeAccountId = _composeAccountId();
     if (!activeAccountId) return null;
     const accounts = await _getEmailAccountsCached();
     const activeAccount = accounts.find(a => String(a.id) === String(activeAccountId));
@@ -172,7 +177,7 @@ export async function _saveDraft() {
           body_html: bodyHtml,
           in_reply_to: inReplyTo || null,
           references: references || null,
-          account_id: window.__odysseusActiveEmailAccount || null,
+          account_id: doc._draftAccountId || window.__odysseusActiveEmailAccount || null,
           attachments: (doc._composeAtts || []).map(a => a.token),
           draft_uid: doc._emailDraftUid || null,
           draft_folder: doc._emailDraftFolder || null,

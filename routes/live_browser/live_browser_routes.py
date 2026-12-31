@@ -17,7 +17,8 @@ from fastapi import Response
 from fastapi.responses import StreamingResponse
 
 from routes.prefs_routes import _load_for_user
-from src.auth_helpers import get_current_user, require_authenticated_request
+from core.middleware import require_admin
+from src.auth_helpers import get_current_user
 from src.shutdown import is_shutting_down
 from src.live_browser import (
     AUDIO_MONITOR,
@@ -103,7 +104,8 @@ def setup_live_browser_routes() -> APIRouter:
     router = APIRouter(prefix="/api/live-browser", tags=["live-browser"])
 
     def _authorized(request: Request) -> None:
-        require_authenticated_request(request)
+        # One browser is shared by the whole server, with its tabs and sign-ins.
+        require_admin(request)
 
     async def _apply_browser_prefs(request: Request) -> bool:
         prefs = _load_for_user(get_current_user(request))

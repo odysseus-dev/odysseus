@@ -318,10 +318,10 @@ def setup_prefs_routes():
     async def set_pref(request: Request, key: str, body: dict):
         user = get_current_user(request)
         _reject_reserved_updates((key,))
-        if key == "browser_block_adult":
+        if key in {"browser_block_adult", "browser_block_ads", "browser_home_url", "browser_clear_on_close"}:
             from src.tool_security import owner_is_admin_or_single_user
             if not owner_is_admin_or_single_user(user):
-                raise HTTPException(403, "Only administrators can change browser content blocking")
+                raise HTTPException(403, "Browser is shared by everyone on this server, so only an administrator can change its settings")
         value = body.get("value") if isinstance(body, dict) else None
         _validate_private_style_update(request, user, {key: value})
         if key == "browser_home_url":

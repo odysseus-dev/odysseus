@@ -4,13 +4,13 @@
 // ============================================
 import Storage from './js/storage.js';
 import uiModule from './js/ui.js?v=20261221smoothscroll1';
-import workspaceModule from './js/workspace.js?v=20261231share';
+import workspaceModule from './js/workspace.js?v=20261231release';
 import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedit1';
 import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20261231share';
+import chatModule from './js/chat.js?v=20261231release';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
 import documentModule from './js/document.js?v=20261202recipientdraft2';
 import searchChatModule from './js/search-chat.js';
@@ -39,10 +39,9 @@ import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20261211emailsource1';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
 import adminModule from './js/admin.js?v=20261231ajax1';
-import settingsModule from './js/settings.js?v=20261231share';
+import settingsModule from './js/settings.js?v=20261231release';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
-import './js/whatsapp.js?v=20261205quicksearchlabel1';
 import './js/linkPreview.js?v=20261204preloadlinks1';
 import './js/chipScroll.js?v=20260903calendarchips1';
 import './js/mobileBulkSelect.js?v=20260910selecthold1';
@@ -1423,6 +1422,8 @@ function initializeEventListeners() {
       // is_admin, this is true for the operator of an AUTH_ENABLED=false
       // install, whom the server treats as an administrator.
       window._canManageSettings = settingsAccessFromStatus(d).canManage;
+      // All users share one Browser, so only an administrator gets it.
+      if (!window._canManageSettings) el('tool-live-browser-btn')?.remove();
       modelsModule.updateStartHint();
       if (typeof settingsModule.syncAdminVisibility === 'function') settingsModule.syncAdminVisibility();
       if (window._canManageSettings && userBarAdmin) userBarAdmin.style.display = '';

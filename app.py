@@ -1038,10 +1038,6 @@ from routes.email_routes import setup_email_routes
 email_router = setup_email_routes()
 app.include_router(email_router)
 
-# WhatsApp (local Baileys bridge)
-from routes.whatsapp_routes import setup_whatsapp_routes
-app.include_router(setup_whatsapp_routes())
-
 # Codex integration — HTTP surface for the Codex plugin/MCP bridge. Reuses
 # api_token scopes (todos:read|write, email:read|draft|send) so external
 # Codex sessions can only touch the data the user explicitly allowed. Mounted

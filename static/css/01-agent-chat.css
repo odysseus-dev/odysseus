@@ -553,8 +553,7 @@ body.bg-pattern-ascii-fireflies {
         overflow-x: hidden !important;
       }
     }
-    #tools-section .list-item,
-    #whatsapp-section .list-item {
+    #tools-section .list-item {
       padding: 8px 8px;
     }
     .sidebar.right-side .sidebar-header {

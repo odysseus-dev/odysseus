@@ -464,6 +464,14 @@
       "deployment": "js/document/domain/emailMessage.js"
     },
     {
+      "source": "features/documents/domain/signedReplyDraft.js",
+      "deployment": "js/document/domain/signedReplyDraft.js"
+    },
+    {
+      "source": "features/emailLibrary/replyRecipients.js",
+      "deployment": "js/emailLibrary/replyRecipients.js"
+    },
+    {
       "source": "features/documents/domain/richTextRules.js",
       "deployment": "js/document/domain/richTextRules.js"
     },

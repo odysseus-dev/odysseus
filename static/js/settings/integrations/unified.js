@@ -39,7 +39,6 @@ const INTG_LOGOS = {
   vaultwarden:     _intgGlyph('<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>', '#175ddc'),
   freshrss:        _intgGlyph('<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5" fill="#fff" stroke="none"/>', '#ef6c00'),
   email:           _intgGlyph('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>', '#4a5568'),
-  whatsapp:        _intgGlyph('<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 21l1.9-5.2a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 8.5-8.5 8.4 8.4 0 0 1 8.5 8"/><path d="M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01"/>', '#25d366'),
   caldav:          _intgGlyph('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>', '#c05621'),
   contacts:        _intgGlyph('<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>', '#2f855a'),
   carddav:         _intgGlyph('<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>', '#2f855a'),
@@ -419,19 +418,6 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     const { items, presets } = await fetchAll();
     if (seq !== renderSeq) return latestRender;
     const catalog = _catalogEntries(items, presets);
-    let waStatus = null;
-    try {
-      const wr = await fetch('/api/whatsapp/status', { credentials: 'same-origin' });
-      if (wr.ok) waStatus = await wr.json();
-    } catch (_) {}
-    const waConnected = !!(waStatus && (waStatus.connected || waStatus.connection === 'connected'));
-    if (waConnected) {
-      const me = waStatus.me;
-      const identity = typeof me === 'string' ? me : (me && (me.name || me.id)) || '';
-      items.push({ type: 'whatsapp', id: 'whatsapp', name: 'WhatsApp', summary: identity || 'Linked account ready.', category: 'Communication', enabled: true, status: 'Connected', statusTone: 'ok', removable: false });
-    } else {
-      catalog.push({ type: 'whatsapp', name: 'WhatsApp', category: 'Communication', summary: 'Connect your personal WhatsApp account by scanning a QR code.' });
-    }
     if (seq !== renderSeq) return latestRender;
     const categories = _galleryCategories(items, catalog);
     const noticeHtml = integrationNotice ? `

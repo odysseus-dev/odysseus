@@ -83,7 +83,7 @@ function documentFunction(name, text) {
         const _sanitizeOutgoingEmailBody = eval('(' + functions._sanitizeOutgoingEmailBody + ')');
         const _emailHtmlToPlainText = eval('(' + functions._emailHtmlToPlainText + ')');
         const activeDocId = 'fixture';
-        const docs = new Map();
+        const docs = new Map([['fixture', { language: 'email' }]]);
         const uiModule = { showToast() {} };
         const _splitEmailReplyQuote = text => ({ body: text, quote: '' });
         const generate = eval('(' + functions._aiReply + ')');
@@ -226,7 +226,7 @@ function documentFunction(name, text) {
       const { _sanitizeOutgoingEmailBody } = await import('/static/js/document/ui/email/localDraft.js');
       const { _emailHtmlToPlainText, _emailPlainTextToHtml } = await import('/static/js/document/ui/richEditor/richBodySync.js');
       const activeDocId = 'fixture';
-      const docs = new Map();
+      const docs = new Map([['fixture', { language: 'email' }]]);
       const toasts = [];
       const uiModule = { showToast: text => toasts.push(text), showError: text => toasts.push(text) };
       const _splitEmailReplyQuote = text => ({ body: text, quote: '' });

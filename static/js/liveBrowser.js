@@ -815,7 +815,7 @@ function build() {
   bookmarkBtn = overlay.querySelector('.lb-bookmark-add');
   bookmarksBtn = overlay.querySelector('.lb-bookmarks-btn');
   overlay.querySelector('.lb-settings')?.addEventListener('click', () => {
-    import('./settings.js?v=20261231share')
+    import('./settings.js?v=20261231release')
       .then((mod) => (mod.open || mod.default?.open)?.('browser'))
       .catch(() => {});
   });
@@ -1879,6 +1879,10 @@ function bindInput() {
 }
 
 export async function openPrivateBrowser(url) {
+  if (window._canManageSettings === false) {
+    if (/^https?:\/\//i.test(url || '')) window.open(url, '_blank', 'noopener');
+    return;
+  }
   show();
   const target = String(url || '').trim();
   if (!target) { setTimeout(() => urlInput?.focus(), 0); return; }

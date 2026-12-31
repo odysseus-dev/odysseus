@@ -16,7 +16,7 @@ def test_open_keyboard_page_follows_the_visible_area():
 def test_phone_windows_share_the_notes_height():
     tokens = (ROOT / "static/css/00-tokens.css").read_text(encoding="utf-8")
     assert "--sheet-height: calc(var(--screen-height) - var(--sheet-top));" in tokens
-    for name in ("css/17-research.css", "css/18-whatsapp.css", "js/liveBrowser.js"):
+    for name in ("css/17-research.css", "js/liveBrowser.js"):
         text = (ROOT / "static" / name).read_text(encoding="utf-8")
         assert "95dvh" not in text and "var(--sheet-height)" in text
         assert "margin-bottom: calc(-1 * env(safe-area-inset-bottom, 0px)) !important" not in text

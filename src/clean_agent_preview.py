@@ -632,7 +632,7 @@ _LOSSLESS_OFFERED_TOOL_ALIASES = {
     'mcp__email__create_draft': 'mcp__email__draft_email',
     # Qwen sometimes spells the namespaced list call "list_messages"; the
     # email MCP server's actual tool is list_emails. Resolve it only when that
-    # schema is offered, so WhatsApp's list_messages is never hijacked.
+    # schema is offered, so another server's list_messages is never hijacked.
     'mcp__email__list_messages': 'mcp__email__list_emails',
 }
 

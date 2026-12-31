@@ -148,19 +148,3 @@ def test_find_from_sender_selects_mailbox_without_mail_word() -> None:
 def test_find_from_local_folder_does_not_select_mailbox() -> None:
     prompt = "find the file from Downloads folder"
     assert "email" not in _intent(prompt)["domains"]
-
-
-def test_whatsapp_typo_selects_mailbox_like_read_tools() -> None:
-    prompt = "whats my whasapp msg"
-    intent = _intent(prompt)
-
-    assert "whatsapp" in intent["domains"]
-    compact = _compact_native_route_tools(
-        set(_DOMAIN_TOOL_MAP["whatsapp"]),
-        prompt,
-        {"whatsapp"},
-    )
-    assert compact is not None
-    assert {"whatsapp_list_chats", "whatsapp_list_messages"} <= compact
-    assert "whatsapp_search_messages" in compact
-    assert not {"list_emails", "search_emails", "read_email"} & compact

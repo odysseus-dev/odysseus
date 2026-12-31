@@ -83,7 +83,7 @@ export function initSectionCollapse(Storage) {
     // Click title to collapse/expand. The email title opens the inbox
     // instead, so only its chevron toggles the section.
     const title = header.querySelector('h4') || header.querySelector('.section-title');
-    if (title && section.id !== 'email-section' && section.id !== 'whatsapp-section') {
+    if (title && section.id !== 'email-section') {
       title.style.cursor = 'pointer';
       title.addEventListener('click', (e) => {
         e.stopPropagation();

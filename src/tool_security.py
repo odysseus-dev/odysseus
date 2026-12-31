@@ -36,26 +36,7 @@ BUILTIN_EMAIL_TOOLS = frozenset({
     "manage_email_state",
 })
 
-BUILTIN_WHATSAPP_TOOLS = frozenset({
-    "whatsapp_status",
-    "whatsapp_list_chats",
-    "whatsapp_list_messages",
-    "whatsapp_search_messages",
-    "whatsapp_download_attachment",
-    "whatsapp_send_message",
-    "whatsapp_send_media",
-    "whatsapp_save_draft",
-    "whatsapp_list_drafts",
-    "whatsapp_delete_draft",
-})
-
-
-# Tools regular/public users must not execute directly. These either expose
-# server/runtime access, sensitive user data, external messaging, persistent
-# state changes, or generic loopback/integration surfaces. All email tools are
-# included (SECURITY.md: email/MCP capabilities are privileged admin
-# functionality).
-NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | BUILTIN_WHATSAPP_TOOLS | {
+NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
     "bash",
     "python",
     "manage_bg_jobs",
@@ -147,13 +128,6 @@ PLAN_MODE_READONLY_TOOLS = {
     # tests/test_email_registry_sync.py.
     "search_emails",
     "scan_email_unsubscribes",
-    # Read-only WhatsApp tools mirror the email read surface. Attachment
-    # download writes a local copy and is therefore classified as a mutator.
-    "whatsapp_status",
-    "whatsapp_list_chats",
-    "whatsapp_list_messages",
-    "whatsapp_search_messages",
-    "whatsapp_list_drafts",
     "list_served_models",
     "list_downloads",
     "list_cached_models",
@@ -197,8 +171,6 @@ _PLAN_MODE_KNOWN_MUTATORS = {
     # entirely on the MCP read-only inventory being present and current.
     "draft_email", "draft_email_reply", "ai_draft_email_reply",
     "download_attachment",
-    "whatsapp_download_attachment", "whatsapp_send_message",
-    "whatsapp_send_media", "whatsapp_save_draft", "whatsapp_delete_draft",
     "download_model", "serve_model",
     "stop_served_model", "cancel_download", "adopt_served_model", "serve_preset",
     "generate_image", "edit_image", "generate_video", "trigger_research", "manage_research",
@@ -243,7 +215,7 @@ def plan_mode_disabled_tools() -> Set[str]:
 
 
 def email_tool_policy_names(tool_name: str) -> frozenset:
-    """All policy-equivalent spellings of an email/WhatsApp tool name.
+    """All policy-equivalent spellings of an email tool name.
 
     A bare built-in integration tool name and its MCP-qualified
     mcp__<server>__<name> form dispatch to the same server tool, but policy
@@ -257,15 +229,9 @@ def email_tool_policy_names(tool_name: str) -> frozenset:
         return frozenset((tool_name,))
     if tool_name in BUILTIN_EMAIL_TOOLS:
         return frozenset((tool_name, f"mcp__email__{tool_name}"))
-    if tool_name in BUILTIN_WHATSAPP_TOOLS:
-        return frozenset((tool_name, f"mcp__whatsapp__{tool_name}"))
     if tool_name.startswith("mcp__email__"):
         bare = tool_name[len("mcp__email__"):]
         if bare in BUILTIN_EMAIL_TOOLS:
-            return frozenset((tool_name, bare))
-    if tool_name.startswith("mcp__whatsapp__"):
-        bare = tool_name[len("mcp__whatsapp__"):]
-        if bare in BUILTIN_WHATSAPP_TOOLS:
             return frozenset((tool_name, bare))
     return frozenset((tool_name,))
 

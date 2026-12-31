@@ -8,7 +8,7 @@ import sessionModule from './sessions.js';
 import { initEmailLibrary, openEmailLibrary, openEmailFromTool, closeEmailLibrary, isOpen as isLibOpen, prewarmEmailLibrary, prewarmUnreadEmails } from './emailLibrary.js?v=20261205bubbleactions2';
 import * as Modals from './modalManager.js';
 import { applyEdgeDock } from './modalSnap.js';
-import { buildReplyAllCc, extractEmail } from './emailLibrary/replyRecipients.js';
+import { buildReplyAllCc, extractEmail, REPLY_SEPARATOR } from './emailLibrary/replyRecipients.js';
 import { emailApiUrl, emailAccountQuery } from './emailShared.js';
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 import { _htmlToPlainText } from './document/domain/documentKinds.js';
@@ -28,7 +28,7 @@ const _starIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" s
 const _starFilledIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
 const _bellIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
 const _icon = (svg) => `<span class="dropdown-icon">${svg}</span>`;
-const _replySeparator = '---------- Previous message ----------';
+const _replySeparator = REPLY_SEPARATOR;
 const _DONE_RESPONSE_TAGS = new Set(['urgent', 'reply-soon', 'action-needed']);
 
 function _splitEmailAddresses(raw) {
@@ -898,7 +898,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
     if (wantsAiReply && _docModule?.generateEmailReply) {
       const opened = await _openEmail(em, itemEl, data, 'reply-all', '', '', mailboxContext);
       if (!opened) return false;
-      return await _docModule.generateEmailReply({ mode: 'ai-reply-fast', noteHint, originalBody: data.body }) === true;
+      return await _docModule.generateEmailReply({ mode: 'ai-reply-fast', noteHint, originalBody: data.body, sourceUid: em.uid, sourceFolder: folderAtStart }) === true;
     }
     if (wantsAiReply) {
       const activeReplyAccount = data.account_id || em.account_id || accountAtStart;

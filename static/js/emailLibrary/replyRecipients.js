@@ -3,6 +3,9 @@
 // Pure helpers for building reply-all recipient lists. No DOM, no fetch,
 // no shared state — safe to import anywhere and to unit-test under node.
 
+// Line that separates a reply's new text from the quoted original.
+export const REPLY_SEPARATOR = '---------- Previous message ----------';
+
 // Extract the bare email from "Name <email@x>" or a plain "email@x".
 export function extractEmail(addr) {
   const m = (addr || '').match(/<([^>]+)>/);

@@ -82,6 +82,52 @@ from routes.document_helpers import (
 )
 
 
+def _source_email_reply_headers(imap, decode_header, quote_folder, *, account_id,
+                                owner, folder, uid, fallback_message_id=""):
+    """Reply context for a source email: sender, original To/Cc/Date,
+    Re: subject and threading headers. Empty fields when the fetch fails."""
+    import email as _email_mod
+    import email.utils  # noqa: F401  (registers email.utils)
+
+    out = {
+        "to": "", "to_name": "", "orig_to": "", "orig_cc": "", "orig_date": "",
+        "subject": "", "in_reply_to": fallback_message_id,
+        "references": fallback_message_id,
+    }
+    if not imap or not uid:
+        return out
+    try:
+        with imap(account_id, owner=owner) as conn:
+            conn.select(quote_folder(folder), readonly=True)
+            # The stored value is an IMAP UID, not a sequence number.
+            status, data = conn.uid("FETCH", str(uid), "(BODY.PEEK[HEADER])")
+        raw_hdr = next(
+            (part[1] for part in (data or []) if isinstance(part, tuple) and len(part) > 1),
+            None,
+        )
+        if status != "OK" or not raw_hdr:
+            return out
+        m = _email_mod.message_from_bytes(raw_hdr)
+        sender = decode_header(m.get("From", ""))
+        from_name, from_addr = _email_mod.utils.parseaddr(sender)
+        out["to"] = from_addr or sender
+        out["to_name"] = from_name
+        out["orig_to"] = decode_header(m.get("To", "") or "")
+        out["orig_cc"] = decode_header(m.get("Cc", "") or "")
+        out["orig_date"] = (m.get("Date") or "").strip()
+        subject = decode_header(m.get("Subject", "") or "")
+        if subject and not subject.lower().startswith("re:"):
+            subject = "Re: " + subject
+        out["subject"] = subject
+        msg_refs = (m.get("References") or "").strip()
+        msg_id = (m.get("Message-ID") or "").strip() or fallback_message_id
+        out["in_reply_to"] = msg_id
+        out["references"] = f"{msg_refs} {msg_id}".strip() if msg_refs else msg_id
+    except Exception as e:
+        logger.warning(f"prepare-signed-reply header fetch failed: {e}")
+    return out
+
+
 def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     router = APIRouter(tags=["documents"])
 
@@ -2080,32 +2126,14 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 _decode_header = lambda x: x or ""
                 _q = lambda x: x or ""
 
-            to_addr = ""
-            from_name = ""
-            subject = ""
-            in_reply_to = doc.source_email_message_id or ""
-            references = in_reply_to
-            if _imap:
-                try:
-                    with _imap(doc.source_email_account_id or None) as conn:
-                        conn.select(_q(doc.source_email_folder), readonly=True)
-                        status, data = conn.fetch(doc.source_email_uid.encode(), "(RFC822.HEADER)")
-                    if status == "OK" and data and data[0]:
-                        raw_hdr = data[0][1]
-                        m = _email_mod.message_from_bytes(raw_hdr)
-                        sender = _decode_header(m.get("From", ""))
-                        from_name, to_addr = _email_mod.utils.parseaddr(sender)
-                        if not to_addr:
-                            to_addr = sender
-                        subject = _decode_header(m.get("Subject", "") or "")
-                        if subject and not subject.lower().startswith("re:"):
-                            subject = "Re: " + subject
-                        msg_refs = (m.get("References") or "").strip()
-                        msg_in_reply = (m.get("Message-ID") or "").strip() or in_reply_to
-                        in_reply_to = msg_in_reply
-                        references = (msg_refs + " " + msg_in_reply).strip() if msg_refs else msg_in_reply
-                except Exception as e:
-                    logger.warning(f"prepare-signed-reply header fetch failed: {e}")
+            hdr = _source_email_reply_headers(
+                _imap, _decode_header, _q,
+                account_id=doc.source_email_account_id or None,
+                owner=user or "",
+                folder=doc.source_email_folder,
+                uid=doc.source_email_uid,
+                fallback_message_id=doc.source_email_message_id or "",
+            )
 
             return {
                 "ok": True,
@@ -2115,11 +2143,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     "size": dest.stat().st_size,
                 },
                 "reply": {
-                    "to": to_addr,
-                    "to_name": from_name,
-                    "subject": subject,
-                    "in_reply_to": in_reply_to,
-                    "references": references,
+                    **hdr,
                     "account_id": doc.source_email_account_id or None,
                     "source_uid": doc.source_email_uid,
                     "source_folder": doc.source_email_folder,

@@ -1578,7 +1578,8 @@ async def _legacy_private_browser(operation, transport, *, progress_cb=None, ses
         "session_id": session_id,
         "owner": owner,
     }
-    shared = await live_browser.ensure_started()
+    from src.tool_security import owner_is_admin_or_single_user
+    shared = owner_is_admin_or_single_user(owner) and await live_browser.ensure_started()
     if shared:
         ctx.update({
             "browser_session_exact": SESSION_NAME,
