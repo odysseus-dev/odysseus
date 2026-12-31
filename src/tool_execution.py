@@ -2017,12 +2017,16 @@ async def execute_tool_block(
             and hook is None and _owner_is_present(owner, authority, security_context)):
         # The page commands bind no sealed page, so only the owner's own live
         # chat may use them, and the outside-content gate decides here.
-        decision = security_context.decision_for(operation.tool, operation.input)
+        with bind_request_authority(authority):
+            decision = security_context.decision_for(operation.tool, operation.input)
         if not decision.allowed or decision.isolate_network:
             return blocked_tool_result(
                 transport, decision.reason or "This execution policy does not allow the browser.")
-        return await _legacy_private_browser(
+        output = await _legacy_private_browser(
             operation, transport, progress_cb=progress_cb, session_id=session_id, owner=owner)
+        # Like every other tool below: the page is outside content for the next call.
+        security_context.observe_tool_result(operation.tool, output[1], operation.input)
+        return output
     if operation.tool == "private_browser":
         try:
             _, browser_args = parse_browser_operation(operation.input)
