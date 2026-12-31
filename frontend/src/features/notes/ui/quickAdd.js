@@ -9,6 +9,7 @@ export function createQuickAdd({
   canEditNote,
   onNoteSaved,
   onNoteReloaded,
+  openFullNote,
   getDrawing,
   getColors,
   archiveNote,
@@ -157,6 +158,10 @@ export function createQuickAdd({
             <button type="button" class="note-form-more-item note-draw-menu-item" data-draw-tool="circle" hidden>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>
               <span>Circle</span>
+            </button>
+            <button type="button" class="note-form-more-item" data-act="open-window"${note ? '' : ' hidden'}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+              <span>Open full note</span>
             </button>
             <button type="button" class="note-form-more-item" data-act="attach-image">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
@@ -477,6 +482,12 @@ export function createQuickAdd({
         const btn = { text: '.note-form-draw-text', line: '.note-form-draw-line', circle: '.note-form-draw-circle' }[tool];
         bodyEl.querySelector(btn)?.click();
       });
+    });
+    moreMenu.querySelector('[data-act="open-window"]')?.addEventListener('click', () => {
+      moreMenu.hidden = true;
+      if (!note) return;
+      closeForm();
+      openFullNote?.(note.id);
     });
     moreMenu.querySelector('[data-act="attach-image"]').addEventListener('click', () => {
       moreMenu.hidden = true;

@@ -499,7 +499,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "            sz2, nf2, ic2 = snapshot_size()",
         "            sz, nf, ic = sz2, nf2, ic or ic2",
         "        is_video = bool(re.search(r'(?i)(^|/)Lightricks/LTX-|(^|/)LTX[-_/]|video|text-to-video|image-to-video', rid))",
-        "        is_diffusion = is_video; is_adapter = bool(re.search(r'(?i)(lora|adapter|peft|qlora|control[-_]?lora|diffusion[-_]?lora)', rid)); gguf_files = []; layout = {}",
+        "        is_diffusion = is_video; is_adapter = bool(re.search(r'(?i)(lora|adapter|peft|qlora|control[-_]?lora|diffusion[-_]?lora)', rid)); gguf_files = []; layout = {}; bundled = []; router = ''",
         "        if os.path.isdir(snap):",
         "            for sd in os.listdir(snap):",
         "                sf = os.path.join(snap, sd)",
@@ -515,7 +515,8 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                bundled += bundled_adapters(sf); router = router or router_dir(sf)",
         "                for f in collect_ggufs(sf): f['rel_path'] = sd + '/' + f['rel_path']; gguf_files.append(f)",
         "                layout = layout or layout_of(sf)",
-        "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'layout':layout,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
+        "        if bundled or any(f['role'] == 'model' for f in gguf_files): is_adapter = False",
+        "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'layout':layout,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files,'bundled_adapters':bundled,'router_dir':router,'hub_dir':hub_dir})",
         "def hf_cache_paths():",
         "    candidates = []",
         "    def add(p):",
@@ -571,7 +572,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                try: nf += 1; sz += os.path.getsize(os.path.join(dp, fn))",
         "                except Exception: pass",
         "        is_diff = os.path.exists(os.path.join(fp, 'model_index.json'))",
-        "        models.append({'repo_id':d,'size_bytes':sz,'nb_files':nf,'has_incomplete':False,'path':p,'layout':layout_of(fp),'is_local_dir':True,'is_diffusion':is_diff,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
+        "        models.append({'repo_id':d,'size_bytes':sz,'nb_files':nf,'has_incomplete':False,'path':p,'layout':layout_of(fp),'is_local_dir':True,'is_diffusion':is_diff,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files,'bundled_adapters':bundled,'router_dir':router})",
         "def parse_size(num, unit):",
         "    try: n = float(num)",
         "    except Exception: return 0",
@@ -2026,6 +2027,7 @@ class ModelDownloadRequest(BaseModel):
     platform: str | None = None    # "linux", "termux", or "windows"
     local_dir: str | None = None   # base dir to download into (a per-model subfolder is created under it); None = default HF cache
     disable_hf_transfer: bool = False  # careful mode, used by retries and large files: fewer files at a time
+    disable_xet: bool = False  # plain HTTP instead of Xet, for connections where Xet stalls
 
 
 class ServeRequest(BaseModel):
@@ -2093,14 +2095,11 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
         return {"phase": "ready", "status": "ready"}
     if re.search(r'Ollama API ready on port\s+\d+', flat, re.I):
         return {"phase": "ready", "status": "ready"}
-    # llama-server writes no access log; its slot lines remain once the startup line scrolls away
-    if re.search(r'listening on https?://|all slots are idle|\bslot (?:launch_slot_|print_timing|release):', flat):
-        return {"phase": "ready", "status": "ready"}
     # HTTP access logs (e.g. GET /v1/models 200 OK) mean the server is up and serving
     if re.search(r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*\d{3}', flat):
         return {"phase": "idle", "status": "ready"}
     # llama.cpp logs "slot" lines for each request, and its speed while it writes.
-    if " slot " in flat:
+    if " slot " in flat or "all slots are idle" in flat:
         speeds = list(re.finditer(r'\btg = ([\d.]+) t/s', flat))
         if speeds and speeds[-1].start() > flat.rfind(" slot release:"):
             speed = speeds[-1].group(1)
@@ -2141,7 +2140,7 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     if dl_matches:
         pct = int(dl_matches[-1])
         return {"phase": f"downloading {pct}%", "status": "running", "pct": pct}
-    setup = [m for m in re.finditer(r"\[odysseus\] (?:Installing (\S+)|Found prebuilt llama-server)", snapshot)]
+    setup = [m for m in re.finditer(r"\[odysseus\] (?:Installing (\S+)|Found prebuilt llama-server|Downloading (?:cudart-)?llama-)", snapshot)]
     if setup and not re.search(_MODEL_LOADING_RE, snapshot[setup[-1].end():]):
         return {"phase": f"installing {setup[-1].group(1) or 'llama.cpp'}", "status": "running"}
     if re.search(_MODEL_LOADING_RE, snapshot):
@@ -2151,6 +2150,29 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
 
 # First lines llama-server writes while it reads the model.
 _MODEL_LOADING_RE = r"load_model:|llama_model_loader|llama_adapter_lora|build_info:"
+
+
+def powershell_command(script: str) -> str:
+    """A command line that runs `script` unchanged, whichever shell SSH hands it to."""
+    return "powershell -NoProfile -EncodedCommand " + base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def windows_launch_command(session_id: str, runner: str) -> str:
+    """Start a runner script on a Windows server so that it outlives the SSH connection.
+
+    Windows ends what an SSH connection started once it closes; WMI starts the
+    script outside of it.
+    """
+    return powershell_command(
+        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; "
+        "$sd = Join-Path $env:TEMP 'odysseus-sessions'; New-Item -ItemType Directory -Force -Path $sd | Out-Null; "
+        f"$log = Join-Path $sd '{session_id}'; $runner = Join-Path $HOME '{runner}'; "
+        "$line = 'cmd /d /s /c \"powershell -NoProfile -ExecutionPolicy Bypass -File \"' + $runner + '\" > \"' + $log + '.log\" 2>&1\"'; "
+        "$started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+        "-Arguments @{ CommandLine = $line; CurrentDirectory = $HOME }; "
+        "if ($started.ReturnValue -ne 0) { [Console]::Error.WriteLine('Windows could not start it, error ' + $started.ReturnValue); exit 1 }; "
+        "$started.ProcessId | Out-File -Encoding ascii ($log + '.pid')"
+    )
 
 
 def _ssh(host, cmd, port=None):

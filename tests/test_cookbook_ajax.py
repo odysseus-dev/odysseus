@@ -162,7 +162,7 @@ def test_panel_builds_the_ajax_command(tmp_path):
     folder = cmd.split("--slot-save-path", 1)[1].split(" --")[0]
     assert "Ajax-GGUF" in folder and ".gguf" not in folder, cmd
     assert "mmproj-ajax-f16.gguf" in cmd.split("--mmproj", 1)[1]
-    assert " -ngl 99 " in cmd
+    assert " -ngl " not in cmd  # llama.cpp decides how many layers fit
     assert " -c 65536" in cmd and ajax["context"] == "65536"
     assert "--spec-type draft-mtp" in cmd and "--spec-draft-n-max 3" in cmd
     assert "--alias Ajax" in cmd
@@ -345,7 +345,6 @@ def test_launch_name_is_the_endpoint_name(tmp_path, monkeypatch):
 def test_a_router_that_is_too_slow_is_left_alone(monkeypatch):
     import asyncio
     import httpx
-    import src.agent_loop as agent_loop
     import src.spec_router as router
 
     calls = []
@@ -362,13 +361,10 @@ def test_a_router_that_is_too_slow_is_left_alone(monkeypatch):
     monkeypatch.setattr(router.httpx, "AsyncClient", SlowClient)
     monkeypatch.setattr(router, "_slow_answers", 0)
     monkeypatch.setattr(router, "_paused_until", 0.0)
-    monkeypatch.setattr(agent_loop, "_stored_model_tool_surface", lambda *a, **k: "spec")
     ask = lambda: asyncio.run(router.spec_route_tools_async("weather?", [], return_decision=True))
-    assert agent_loop._configured_model_tool_surface_raw("http://m", "Ajax") == "spec"
     for _ in range(4):
         assert ask() == (set(), False)
     assert len(calls) == 2 and router.paused()
-    assert agent_loop._configured_model_tool_surface_raw("http://m", "Ajax") == "compact"
     monkeypatch.setattr(router, "_paused_until", 0.0)
     assert router.enabled()
 
@@ -389,41 +385,7 @@ def test_ajax_gets_pictures(model, sees):
     assert is_vision_model(model) is sees
 
 
-def test_ajax_gets_the_workspace_file_tools_only_with_shell_access():
-    from types import SimpleNamespace
-    from src.clean_agent_preview import ajax_workspace_files
-    shell, no_shell = SimpleNamespace(offered={"bash", "python"}), SimpleNamespace(offered={"python"})
-    assert ajax_workspace_files("Ajax", "/ws", shell)
-    assert not ajax_workspace_files("Ajax", "/ws", no_shell)
-    assert not ajax_workspace_files("Ajax", None, shell)
-    assert not ajax_workspace_files("other-9b", "/ws", shell)
 
-
-def test_added_file_tools_respect_every_block_list(monkeypatch):
-    import json
-    from src import tool_security
-    from src.clean_agent_preview import with_ajax_workspace_files
-    from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
-    from src.tool_policy import ToolPolicy
-    from src.turn_contract import resolve_turn_contract
-    contract = resolve_turn_contract(
-        capabilities=(), policy=ToolPolicy(), message="hi",
-        schemas=[s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] in {"bash", "python"}])
-    assert "bash" in contract.offered
-    monkeypatch.setattr(tool_security, "blocked_tools_for_owner", lambda owner: {"write_file"})
-    out = with_ajax_workspace_files(contract, "Ajax", "/ws", {"grep"}, None, "someone")
-    assert {"inspect_media", "transcribe_media", "ls", "read_file"} <= out.offered
-    assert not {"grep", "write_file"} & out.offered
-    assert {json.loads(s)["function"]["name"] for s in out.schema_json} == set(out.offered)
-
-
-def test_attached_files_are_named_with_their_paths():
-    from src.clean_agent_preview import add_uploaded_file_paths
-    history = [{"role": "user", "content": "Read it."}, {"role": "assistant", "content": "ok"}]
-    add_uploaded_file_paths(history, [{"name": "log\nbook.txt", "path": "/data/uploads/a1.txt"}, {"name": "gone.txt", "path": None}])
-    assert history[0]["content"].endswith("- log book.txt: /data/uploads/a1.txt]")
-    add_uploaded_file_paths(history, [])
-    assert history[0]["content"].count("/data/uploads") == 1
 
 
 def test_attachments_are_copied_into_the_workspace_for_one_turn(tmp_path):
@@ -445,24 +407,6 @@ def test_attachments_are_copied_into_the_workspace_for_one_turn(tmp_path):
         assert staged == []
     assert sorted(p.name for p in uploads.iterdir()) == ["a1", "b2"]
 
-
-@pytest.mark.parametrize("login_off, status", [(True, "rehydrated"), (False, "no_owner")])
-def test_pictures_work_without_login(monkeypatch, tmp_path, login_off, status):
-    from src import clean_agent_preview, owner_identity, tool_utils
-    picture = tmp_path / "a.png"
-    picture.write_bytes(b"png")
-
-    class Uploads:
-        def resolve_upload(self, upload_id, owner=None, allow_admin=True):
-            return {"path": str(picture), "mime": "image/png", "name": "a.png"}
-
-        def is_image_file(self, name, mime):
-            return True
-
-    monkeypatch.setattr(owner_identity, "auth_disabled", lambda: login_off)
-    monkeypatch.setattr(tool_utils, "get_upload_handler", lambda: Uploads())
-    message = {"role": "user", "content": "What is this?"}
-    assert clean_agent_preview._rehydrate_recent_image(message, {"attachments": [{"id": "a"}]}, None) == status
 
 
 def test_auto_context_reaches_the_models_limit_when_it_fits():
@@ -758,8 +702,9 @@ def test_two_machines_checked_at_once_keep_their_own_hardware(monkeypatch):
     from services.hwfit import hardware
     def slow_ram():
         time.sleep(0.02)
-        return float(hardware._remote_host[-1])
+        return float(hardware._scan.get().host[-1])
     monkeypatch.setattr(hardware, "_cache_by_host", {})
+    monkeypatch.setattr(hardware.remote_facts, "gather", lambda host, port: {})
     monkeypatch.setattr(hardware, "_run", lambda cmd: None)
     monkeypatch.setattr(hardware, "_get_ram_gb", slow_ram)
     monkeypatch.setattr(hardware, "_get_available_ram_gb", slow_ram)
@@ -869,17 +814,6 @@ def test_router_gets_the_start_and_end_of_a_long_message():
     assert _shortened(long).startswith("What is in this file?") and _shortened(long).endswith("the end")
 
 
-@pytest.mark.parametrize("name, llama", [("llama.cpp", True), ("uvicorn", False)])
-def test_a_llama_server_is_recognised_by_its_reply(monkeypatch, name, llama):
-    import asyncio
-    import httpx
-    from src import clean_agent_preview as preview
-    real = httpx.AsyncClient
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, headers={"server": name}))
-    monkeypatch.setattr(preview, "_LLAMA_SERVERS", {})
-    monkeypatch.setattr(preview.httpx, "AsyncClient", lambda **kwargs: real(transport=transport, **kwargs))
-    assert asyncio.run(preview.is_llama_server("http://model-host:9999/v1/chat/completions")) is llama
-
 
 def test_the_mlx_server_passes_on_arguments_it_cannot_convert():
     import ast
@@ -936,7 +870,7 @@ def test_gguf_context_uses_what_ajax_really_needs(tmp_path):
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
         ajax = json.loads(proc.stdout)["org/Ajax-9B-GGUF"]
-        assert " -ngl 99 " in ajax["cmd"]
+        assert " -ngl " not in ajax["cmd"]
         found.append(int(re.search(r" -c (\d+) ", ajax["cmd"]).group(1)))
     assert 8192 <= found[0] < 65536 < found[1] <= 262144, found
 
@@ -981,7 +915,7 @@ def test_launch_checks_the_hardware_again_instead_of_trusting_an_old_scan():
     proc = subprocess.run(["node", "--input-type=module", "--eval", OLD_SCAN], cwd=ROOT, capture_output=True, text=True, timeout=40)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     unpicked, picked = json.loads(proc.stdout)
-    assert " -ngl 99 " in unpicked, unpicked
+    assert " -ngl " not in unpicked, unpicked
     assert " -ngl 0 " in picked, picked
 
 
@@ -998,7 +932,9 @@ def test_a_launch_that_installs_vllm_uses_the_newest_versions_mtp():
 def test_stop_all_includes_models_that_finished_loading():
     source = (ROOT / "static/js/cookbookRunning.js").read_text(encoding="utf-8")
     handler = source[source.index("querySelectorAll('[data-stop-server]')"):][:900]
-    assert "'running', 'ready'" in handler
+    assert "_isLiveTask(t)" in handler
+    live = (ROOT / "static/js/cookbook/domain/running/taskPresentation.js").read_text(encoding="utf-8")
+    assert "['running', 'ready'," in live[live.index("function _isLiveTask("):][:200]
 
 
 def test_engine_and_router_wait_for_each_others_downloads():

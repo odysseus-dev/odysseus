@@ -24,12 +24,14 @@ import {
 } from './cookbook/domain/serve/modelMetadata.js';
 import {
   _ggufFilesForModel, _runnableGgufFiles, _selectedGgufSizeGb, _projectorGgufFiles, _ggufFileLabel,
-  _serveTaskDisplayName,
+  _serveTaskDisplayName, _adapterGgufFiles, _savedFileChoice, _withCurrentSnapshot,
 } from './cookbook/domain/serve/ggufFiles.js';
 import { contextGbPerToken } from './cookbook/domain/serve/contextMemory.js';
 import { sshCommand, sshScript } from './cookbook/domain/server/remoteCommand.js';
 import { formatServeCommand, serveCommandToRun } from './cookbook/domain/serve/commandText.js';
 import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
+import { isAjaxModel, ajaxServeDefault, ajaxLoraModules, ajaxRouterCmd, ajaxVllmMtp, isAjaxRouterTask, ROUTER_PORT } from './cookbookAjax.js';
+import { listeningPorts, nextFreePort } from './cookbookPorts.js';
 
 // Shared state/functions injected by init()
 let _envState;
@@ -345,6 +347,21 @@ function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0,
   };
 }
 
+// Without its router Ajax gets every tool, about 18,000 tokens, before the first message.
+const AJAX_MIN_CTX = 32768;
+
+function _withRoomForAjaxTools(model, fields, fit) {
+  if (!isAjaxModel(model?.repo_id) || fields.ajax_router || fit.ctx >= AJAX_MIN_CTX) return fit;
+  return { ...fit, ctx: AJAX_MIN_CTX, reason: 'the least Ajax needs. Free memory is short: close other programs if it does not start' };
+}
+
+/** Memory per context token. Ajax keeps far less than its size suggests: 262144 tokens measured at 11 GB. */
+function _contextGb(model, modelGb, cacheType) {
+  if (!isAjaxModel(model?.repo_id) || Number(model?.kv_values_per_token) > 0) return contextGbPerToken(model, _activeParamsB(model, modelGb), cacheType);
+  const kvType = String(cacheType || '').toLowerCase();
+  return 0.000045 * (kvType === 'q4_0' ? 0.55 : (kvType === 'f16' ? 1.9 : 1));
+}
+
 function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null) {
   const modelMax = Math.max(1024, _modelContextMaxForServe(model, modelCtxMax));
   const sys = fitSystem || _hwfitCache?.system || {};
@@ -368,9 +385,7 @@ function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0
     const freeRamGb = Number(sys.available_ram_gb) || 0;
     const wanted = Math.min(modelMax, 131072);
     if (!freeRamGb) return { ctx: wanted, modelGb, reason: 'CPU mode uses system RAM; capped to trained limit' };
-    const kvType = String(fields.cache_type || '').toLowerCase();
-    const factor = kvType === 'q4_0' ? 0.55 : (kvType === 'f16' ? 1.9 : 1);
-    const perToken = isAjax ? 0.000045 * factor : Math.max(0.00008, (modelGb / 7.5) * 0.0007 * factor);
+    const perToken = _contextGb(model, modelGb, fields.cache_type);
     // Leave some memory for the system and other programs.
     const room = freeRamGb - Math.max(1.5, freeRamGb * 0.1) - modelGb;
     const ctx = Math.min(wanted, Math.max(8192, Math.floor(room / perToken / 1024) * 1024));
@@ -406,7 +421,7 @@ function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0
     ? Math.max(1, unifiedPoolGb - Math.max(2.0, unifiedPoolGb * 0.08))
     : Math.max(1, totalVramGb - Math.max(1.0, selectedCount * 0.6));
   const freeForKv = usableGb - modelGb;
-  const kvGbPerToken = contextGbPerToken(model, _activeParamsB(model, modelGb), fields.cache_type);
+  const kvGbPerToken = _contextGb(model, modelGb, fields.cache_type);
   if (freeForKv <= 0) {
     return {
       ctx: Math.min(modelMax, 8192),
@@ -477,6 +492,9 @@ function _estimateMlxContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, 
 
   const usableGb = Math.max(1, unifiedPoolGb - Math.max(4.0, unifiedPoolGb * 0.10));
   const freeForKv = usableGb - modelGb;
+  if (freeForKv > 0 && isAjaxModel(model?.repo_id)) {
+    return { ctx: modelMax, modelGb, reason: "MLX grows the context as needed, up to the model's limit" };
+  }
   // MLX uses unified memory. This is intentionally conservative because the
   // server exposes max generation tokens, not a hard prefill context length.
   const kvGbPerToken = contextGbPerToken(model, _activeParamsB(model, modelGb));
@@ -570,6 +588,104 @@ function _dependencyPkgForServeBackend(backend, modelName = '') {
   return packageByBackend[backend];
 }
 
+/** Hardware of the machine Launch points at: the last scan when it was this machine, else ask it. */
+async function _serveTargetHardware() {
+  const scan = _hwfitCache?.system && String(_hwfitCache._scannedHost || '') === String(_envState.remoteHost || '') ? _hwfitCache : null;
+  // A scan the browser kept from an earlier visit can be out of date, so ask again before launching with it.
+  if (scan && !scan._saved) return scan.system;
+  const target = _selectedServeTarget(null);
+  const params = new URLSearchParams();
+  if (target.host) {
+    params.set('host', target.host);
+    const port = _getPort(target.host);
+    if (port) params.set('ssh_port', port);
+    if (target.platform) params.set('platform', target.platform);
+  }
+  try {
+    const res = await _fetchCookbookWithTimeout(`/api/hwfit/system?${params}`, { credentials: 'same-origin' }, 20000);
+    const system = res.ok ? await res.json() : null;
+    if (system && scan) Object.assign(scan, { system, _saved: false });
+    return system || scan?.system || null;
+  } catch { return scan?.system || null; }
+}
+
+/** Look the model's files up again: an update moves them to a new folder, so the saved list may point at files that are gone. */
+async function _refreshCachedRow(m) {
+  const sig = document.getElementById('hwfit-cached-list')?.dataset.cookbookScanSig;
+  if (!sig) return true;
+  try {
+    const res = await _fetchCookbookWithTimeout(`/api/model/cached${sig === 'local' ? '' : sig}`, { credentials: 'same-origin' }, 15000);
+    const data = res.ok ? await res.json() : null;
+    if (!Array.isArray(data?.models) || data.error) return true;
+    _writeCachedModelScan(sig, data);
+    const row = data.models.find(x => x.repo_id === m.repo_id);
+    if (row) Object.assign(m, row);
+    return !!row;
+  } catch { return true; }
+}
+
+/** Small spinner with a text beside it, for a scan in progress. `stop()` removes it. */
+function _scanningLabel(text, size = 14) {
+  const wp = spinnerModule.createWhirlpool(size);
+  const element = document.createElement('div');
+  element.className = 'hwfit-scanning';
+  element.setAttribute('role', 'status');
+  element.style.cssText = 'display:flex;align-items:center;justify-content:flex-start;gap:8px;';
+  wp.element.style.margin = '0';
+  wp.element.style.flex = 'none';
+  const label = document.createElement('span');
+  label.textContent = text;
+  element.append(wp.element, label);
+  return { element, stop: () => { wp.destroy(); element.remove(); } };
+}
+
+/** Ports other programs already use on the selected machine, so the panel can suggest a free one. */
+async function _serveTargetBusyPorts() {
+  const target = _selectedServeTarget(null);
+  if (target.platform === 'windows') return [];
+  const list = 'ss -tln 2>/dev/null || netstat -an -p tcp 2>/dev/null';
+  const command = target.host
+    ? sshScript(target.host, list, { port: target.port, options: '-o ConnectTimeout=4 -o StrictHostKeyChecking=no' })
+    : list;
+  try {
+    const res = await _fetchCookbookWithTimeout('/api/shell/exec', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command }),
+    }, 8000);
+    return listeningPorts((await res.json()).stdout);
+  } catch { return []; }
+}
+
+/** The Ajax-Router repo on its own: something to start, but not a chat model. */
+const _isRouterOnly = (m) => !!(m?.is_adapter && m.router_dir);
+
+async function _startAjaxRouter(m, target) {
+  const port = nextFreePort(await _serveTargetBusyPorts(), Number(ROUTER_PORT));
+  await _launchServeTask('Ajax Router', 'Ajax-Router', ajaxRouterCmd(m.router_dir, !!target.host, _shellQuote, port), {}, target.host,
+    { serverKey: target.serverKey, serverName: target.serverName });
+}
+
+/** Whether a router already answers for a model on `target`. */
+async function _checkAjaxRouter(target) {
+  const res = await _fetchCookbookWithTimeout('/api/cookbook/ajax-router/check', {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: target.host || null }),
+  }, 10000);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** Start the router next to a launched Ajax unless one is already running or starting. */
+async function _ensureAjaxRouter(m, target) {
+  const { _loadTasks } = await import('./cookbookRunning.js');
+  if (_loadTasks().some(t => isAjaxRouterTask(t) && ['running', 'queued'].includes(t.status))) return;
+  const router = await _checkAjaxRouter(target);
+  if (router.running) return;
+  if (router.configured) {
+    if (router.url) uiModule.showToast(`The Ajax Router set for this app (${router.url}) is not answering. Ajax runs without it until it is back.`, 9000);
+    return;
+  }
+  uiModule.showToast('Starting the Ajax Router too. Its first start downloads a 1.7 GB model.', 7000);
+  await _startAjaxRouter(m, target);
+}
 
 function _cachedAdapterModels(currentRepo = '') {
   const current = String(currentRepo || '');
@@ -1334,16 +1450,15 @@ function _rerenderCachedModels() {
         // Default to GPU mode when hwfit detected a GPU backend on the
         // current target — CPU as a global default sent the user down a
         // 35GB-model-on-CPU rabbit hole (-ngl 0, no flash-attn, no GPU
-        // offload). Falls back to CPU only when hwfit detected no GPU
-        // (cpu_x86 / generic / unscanned) or the cache is stale.
-        const _hwBackend = String(_hwfitCache?.system?.backend || '').toLowerCase();
-        const _hwScanMatch = String(_hwfitCache?._scannedHost || '') === String(_envState.remoteHost || '');
-        const _llamaModeDefault = (_hwScanMatch && _LLAMA_GPU_BACKENDS.has(_hwBackend)) ? 'gpu' : 'cpu';
+        // offload). Falls back to CPU only when no GPU was detected
+        // (cpu_x86 / generic) or the machine could not be checked.
+        const _hwBackend = String(_hwSystem?.backend || '').toLowerCase();
+        const _llamaModeDefault = _LLAMA_GPU_BACKENDS.has(_hwBackend) ? 'gpu' : 'cpu';
         const _savedUnified = !!sv('unified_mem', false);
         const _llamaModePicked = _isAjax && svm('llama_mode_picked', '') ? '1' : '';
         const _llamaModeRaw = _isAjax ? (_llamaModePicked ? svm('llama_mode', _llamaModeDefault) : _llamaModeDefault) : sv('llama_mode', _llamaModeDefault);
         const _llamaMode = _savedUnified && _llamaModeRaw !== 'cpu' ? 'unified' : _llamaModeRaw;
-        panelHtml += `<label class="hwfit-backend-llamacpp">${_l('Inference','CPU = -ngl 0. GPU = llama.cpp puts as many layers on the GPU as fit. Unified = all layers (-ngl 99) plus GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 for unified-memory CUDA systems.')}<div class="mode-toggle mode-toggle-three${_llamaMode === 'gpu' ? ' mode-mid' : (_llamaMode === 'unified' ? ' mode-third' : '')}" data-llama-mode-toggle style="display:flex;width:100%;height:32px;position:relative;top:2px;"><button type="button" class="mode-toggle-btn${_llamaMode === 'cpu' ? ' active' : ''}" data-llama-mode="cpu" aria-pressed="${_llamaMode === 'cpu'}" style="flex:1;"><span style="position:relative;top:-7px;">CPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'gpu' ? ' active' : ''}" data-llama-mode="gpu" aria-pressed="${_llamaMode === 'gpu'}" style="flex:1;"><span style="position:relative;top:-7px;">GPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'unified' ? ' active' : ''}" data-llama-mode="unified" aria-pressed="${_llamaMode === 'unified'}" style="flex:1;"><span style="position:relative;top:-7px;">Unified</span></button></div><input type="hidden" class="hwfit-sf" data-field="llama_mode" value="${esc(_llamaMode)}" /><input type="hidden" class="hwfit-sf" data-field="unified_mem" value="${_llamaMode === 'unified' ? '1' : ''}" /></label>`;
+        panelHtml += `<label class="hwfit-backend-llamacpp">${_l('Inference','CPU = -ngl 0. GPU = llama.cpp puts as many layers on the GPU as fit. Unified = all layers (-ngl 99) plus GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 for unified-memory CUDA systems.')}<div class="mode-toggle mode-toggle-three${_llamaMode === 'gpu' ? ' mode-mid' : (_llamaMode === 'unified' ? ' mode-third' : '')}" data-llama-mode-toggle style="display:flex;width:100%;height:32px;position:relative;top:2px;"><button type="button" class="mode-toggle-btn${_llamaMode === 'cpu' ? ' active' : ''}" data-llama-mode="cpu" aria-pressed="${_llamaMode === 'cpu'}" style="flex:1;"><span style="position:relative;top:-7px;">CPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'gpu' ? ' active' : ''}" data-llama-mode="gpu" aria-pressed="${_llamaMode === 'gpu'}" style="flex:1;"><span style="position:relative;top:-7px;">GPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'unified' ? ' active' : ''}" data-llama-mode="unified" aria-pressed="${_llamaMode === 'unified'}" style="flex:1;"><span style="position:relative;top:-7px;">Unified</span></button></div><input type="hidden" class="hwfit-sf" data-field="llama_mode" value="${esc(_llamaMode)}" /><input type="hidden" class="hwfit-sf" data-field="llama_mode_picked" value="${_llamaModePicked}" /><input type="hidden" class="hwfit-sf" data-field="unified_mem" value="${_llamaMode === 'unified' ? '1' : ''}" /></label>`;
       }
       panelHtml += `<label>${_l('venv / conda','Path to a Python venv, or a Conda env name/path when the selected server uses Conda.')}<input type="text" class="hwfit-sf hwfit-sf-wide" data-field="venv" value="${esc(sv('venv', _es.envPath || _srvVenv || ''))}" placeholder="~/venv or conda-env" /></label>`;
       const defaultPort = defaultBackend === 'ollama' ? '11434' : _nextAvailablePort(_busyPorts);
@@ -1407,7 +1522,7 @@ function _rerenderCachedModels() {
       // which can be a million tokens. "Calculate" suggests what the GPU can hold.
       const _knownCtxDefault = _knownModelContextMax({ ...m, repo_id: repo });
       const _ctxDefault = String(_knownCtxDefault || Math.min(20000, m.context_length || m.context || 20000));
-      const _ctxSavedValue = sv('ctx', _ctxDefault);
+      const _ctxSavedValue = svx('ctx', _ctxDefault);
       const _ctxValue = _isMiniMaxMSeries && ['20000', '32768'].includes(String(_ctxSavedValue)) ? _ctxDefault : _ctxSavedValue;
       panelHtml += `<label class="hwfit-context-label">${_l('Context','Max tokens per request. Set from the scanned hardware and the model limit; type a number to override, Auto to go back.')}<span class="hwfit-context-control"><input type="text" class="hwfit-sf" data-field="ctx" value="${esc(_ctxValue)}" /><button type="button" class="hwfit-context-calc-btn cookbook-btn" title="Calculate and use suggested context from scanned hardware">Auto</button></span><span class="hwfit-auto-ctx-note"></span></label>`;
       if (_isAjax && m.router_dir) {
@@ -1617,7 +1732,7 @@ function _rerenderCachedModels() {
       panelHtml += `<div class="hwfit-serve-checks hwfit-backend-llamacpp hwfit-llama-checks-row">`;
       panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="flash_attn"${sv('flash_attn',false)?' checked':''} /> Flash Attn${_h('--flash-attn on: faster attention + needed for quantized KV cache. Auto by default.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="llama_cpu_overflow"${sv('llama_cpu_overflow',false)?' checked':''} /> Allow CPU overflow${_h('OFF (default): Cookbook asks first when a model does not fit in GPU memory. ON: it starts at once, and the layers that do not fit run on the CPU (slow).')}</label>`;
-      panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="vision"${sv('vision',false)?' checked':''} /> Vision${_h('Serve with the vision encoder so the model can read images. Auto-finds an mmproj-*.gguf next to the model. Adds ~1 GB VRAM.')}</label>`;
+      panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="vision"${svx('vision',false)?' checked':''} /> Vision${_h('Serve with the vision encoder so the model can read images. Auto-finds an mmproj-*.gguf next to the model. Adds ~1 GB VRAM.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="llama_no_mmap"${sv('llama_no_mmap',false)?' checked':''} /> No mmap${_h('Adds --no-mmap. Useful for some high-context/local-storage setups.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="llama_no_warmup"${sv('llama_no_warmup',false)?' checked':''} /> Skip warmup${_h('Adds --no-warmup. Reduces startup memory spikes; llama.cpp defaults to warming up.')}</label>`;
       if (!_isAjax) panelHtml += `<label class="hwfit-sf-cb hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="llama_speculative_mtp"${svx('llama_speculative_mtp',false)?' checked':''} /> MTP Spec${_h('llama.cpp native MTP speculative decoding: --spec-type draft-mtp. Requires a GGUF with MTP heads.')} <input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="llama_spec_tokens" value="${esc(String(svx('llama_spec_tokens', '3') ?? '3'))}" min="1" max="10" title="--spec-draft-n-max" /></label>`;
@@ -1792,7 +1907,8 @@ function _rerenderCachedModels() {
       const _ctxEl0 = panel.querySelector('[data-field="ctx"]');
       const _ctxAutoNote = panel.querySelector('.hwfit-auto-ctx-note');
       const _ctxCalcBtn = panel.querySelector('.hwfit-context-calc-btn');
-      if (_ctxEl0) _ctxEl0.dataset.autoCtx = '0';
+      // Follow the hardware until someone types a context for this model.
+      if (_ctxEl0) _ctxEl0.dataset.autoCtx = svm('ctx_auto', !(_modelSs && _hasOwn(_modelSs, 'ctx'))) ? '1' : '0';
       function _collectServeFields() {
         const f = {};
         panel.querySelectorAll('.hwfit-sf').forEach(el => {
@@ -1812,7 +1928,7 @@ function _rerenderCachedModels() {
           fit = _estimateMlxContextFit(m, f, panel._modelCtxMax, panel._modelWeightsGb, panel._fitSystem);
         } else if (backend === 'llamacpp' || backend === 'ollama') {
           const ggufGb = _selectedGgufSizeGb(m, f.gguf_file);
-          fit = _estimateLlamaContextFit(m, f, panel._modelCtxMax, ggufGb || panel._modelWeightsGb, panel._fitSystem);
+          fit = _withRoomForAjaxTools(m, f, _estimateLlamaContextFit(m, f, panel._modelCtxMax, ggufGb || panel._modelWeightsGb, panel._fitSystem));
         } else {
           if (_ctxAutoNote) _ctxAutoNote.textContent = '';
           return;
@@ -1957,15 +2073,16 @@ function _rerenderCachedModels() {
       // the rest of the serve panel was off — but this clamp is essential.
       (async () => {
         try {
-          const { ctxMax, weightsGb, data } = await _loadContextProfile();
+          if (panel._scanContext && _ctxEl0.dataset.autoCtx === '1') await (panel._contextScan = panel._scanContext());
+          else await _loadContextProfile();
           // The panel can open before the hardware scan ends and then starts in
           // CPU mode. Move to the GPU once one is known to be there.
           const mode = panel.querySelector('[data-field="llama_mode"]');
           if (mode?.value === 'cpu' && sv('llama_mode', '') === '' && !panel._llamaModeChosen
-              && _LLAMA_GPU_BACKENDS.has(String(data?.system?.backend || '').toLowerCase())) {
+              && _LLAMA_GPU_BACKENDS.has(String(panel._fitSystem?.backend || '').toLowerCase())) {
             panel.querySelector('[data-llama-mode="gpu"]')?.click();
           }
-          if (ctxMax > 0 || weightsGb > 0) _updateRecommendedCtx(false);
+          if (panel._modelCtxMax > 0 || panel._modelWeightsGb > 0) _updateRecommendedCtx(true);
           // Nobody chose this value yet, so do not start with one that cannot fit.
           if (_ctxEl0 && sv('ctx', '') === '' && _ctxEl0.value === _ctxDefault && panel._ctxThatFits < Number(_ctxDefault)) {
             _ctxEl0.value = String(panel._ctxThatFits);
@@ -3086,6 +3203,20 @@ function _rerenderCachedModels() {
       // pill matches Agent/Chat), updates the hidden data-field input,
       // and fires a change event so the existing field-change handler
       // rebuilds the serve cmd (sets -ngl 0 for CPU and the unified env).
+      panel.querySelector('[data-router-toggle]')?.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        const btn = ev.target.closest('[data-router-on]');
+        if (!btn) return;
+        const on = !!btn.dataset.routerOn;
+        const group = ev.currentTarget;
+        group.classList.toggle('mode-right', on);
+        group.querySelectorAll('[data-router-on]').forEach(b => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
+        panel.querySelector('[data-field="ajax_router"]').checked = on;
+        _updateRecommendedCtx(true);
+      });
       panel.querySelectorAll('[data-llama-mode-toggle]').forEach(group => {
         group.querySelectorAll('.mode-toggle-btn').forEach(btn => {
           btn.addEventListener('click', (e) => {
@@ -3103,7 +3234,7 @@ function _rerenderCachedModels() {
             group.classList.toggle('mode-third', want === 'unified');
             const hidden = group.parentElement.querySelector('[data-field="llama_mode"]');
             const picked = group.parentElement.querySelector('[data-field="llama_mode_picked"]');
-            if (picked) picked.value = '1';
+            if (picked && e.isTrusted) picked.value = '1';
             if (hidden) {
               hidden.value = want;
               hidden.dispatchEvent(new Event('change', { bubbles: true }));
