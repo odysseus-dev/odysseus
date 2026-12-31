@@ -39,16 +39,16 @@ export function createQuickAdd({
     const loadTodoRowsFromNote = (srcNote) => {
       const items = Array.isArray(srcNote?.items) ? srcNote.items : [];
       if (items.length) {
-        return items.map(item => ({ id: _uid(), text: String(item?.text ?? item ?? ''), done: !!item?.done }));
+        return items.map(item => ({ id: _uid(), text: String(item?.text ?? item ?? ''), done: !!item?.done, indent: Number(item?.indent) || 0 }));
       }
       const parsed = parseTaskLines(String(srcNote?.content || ''));
       if (parsed.length) {
-        return parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done }));
+        return parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done, indent: Number(item.indent) || 0 }));
       }
       return String(srcNote?.content || '').split('\n')
         .map(line => line.replace(/^\s*[-*]\s*(?:\[[ xX]\]\s*)?/, '').trim())
         .filter(Boolean)
-        .map(text => ({ id: _uid(), text, done: false }));
+        .map(text => ({ id: _uid(), text, done: false, indent: 0 }));
     };
     if (note) {
       if (currentType === 'todo') {
@@ -207,6 +207,7 @@ export function createQuickAdd({
         id: row.dataset.id || _uid(),
         text: row.querySelector('.note-todo-input')?.value || '',
         done: row.querySelector('.note-todo-check')?.getAttribute('aria-pressed') === 'true',
+        indent: Number(row.dataset.indent) || 0,
       }));
     };
 
@@ -214,7 +215,7 @@ export function createQuickAdd({
       if (currentType === 'todo') {
         captureTodoRows();
         const items = todoRows
-          .map(r => ({ id: r.id || _uid(), text: String(r.text || '').trim(), done: !!r.done }))
+          .map(r => ({ id: r.id || _uid(), text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 }))
           .filter(r => r.text);
         return { title: titleEl.value.trim(), content: itemsToMarkdown(items) };
       }
@@ -226,7 +227,7 @@ export function createQuickAdd({
     };
 
     const initialSessionContent = currentType === 'todo'
-      ? itemsToMarkdown(todoRows.map(r => ({ text: String(r.text || '').trim(), done: !!r.done })).filter(r => r.text))
+      ? itemsToMarkdown(todoRows.map(r => ({ text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 })).filter(r => r.text))
       : (currentType === 'draw' ? '' : noteText);
 
     let lastSessionError = null;
@@ -305,8 +306,8 @@ export function createQuickAdd({
         if (currentType === 'todo') {
           const parsed = parseTaskLines(candidate.content);
           todoRows = parsed.length
-            ? parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done }))
-            : candidate.content.split('\n').map(t => ({ id: _uid(), text: t, done: false }));
+            ? parsed.map(item => ({ id: _uid(), text: String(item.text || ''), done: !!item.done, indent: Number(item.indent) || 0 }))
+            : candidate.content.split('\n').map(t => ({ id: _uid(), text: t, done: false, indent: 0 }));
         } else if (currentType === 'note') {
           noteText = candidate.content;
         }
@@ -538,6 +539,8 @@ export function createQuickAdd({
         const row = document.createElement('div');
         row.className = 'note-todo-row';
         row.dataset.id = item.id;
+        row.dataset.indent = String(Number(item.indent) || 0);
+        if (Number(item.indent) > 0 && row.style) row.style.marginLeft = `${Number(item.indent) * 16}px`;
         row.innerHTML = `
           <button type="button" class="note-todo-check" aria-pressed="${item.done ? 'true' : 'false'}" aria-label="Mark done">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="8 12 11 15 16 9"/></svg>
@@ -829,7 +832,7 @@ export function createQuickAdd({
         if (!createNote) throw new Error('Notes are unavailable');
         let payload;
         if (currentType === 'todo') {
-          const items = todoRows.map(r => ({ id: r.id || _uid(), text: String(r.text || '').trim(), done: !!r.done })).filter(r => r.text);
+          const items = todoRows.map(r => ({ id: r.id || _uid(), text: String(r.text || '').trim(), done: !!r.done, indent: Number(r.indent) || 0 })).filter(r => r.text);
           payload = { title, note_type: 'checklist', content: '', items };
         } else {
           payload = { title, note_type: 'note', content: noteText };
