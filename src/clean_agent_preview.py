@@ -14,7 +14,7 @@ import time
 from contextlib import asynccontextmanager
 from collections import OrderedDict
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
@@ -217,7 +217,9 @@ EXPLICIT_EXECUTE_TOOLS = frozenset({'bash', 'python'})
 SAFE_UI_TOOLS = frozenset({'ui_control'})
 BROKERED_JOB_TOOLS = frozenset({'trigger_research'})
 CONTRACT_REQUIRED_TOOLS = frozenset({
-    'send_email', 'reply_to_email',
+    'send_email', 'reply_to_email', 'ai_draft_email_reply',
+    'delete_email', 'archive_email', 'mark_email_read', 'bulk_email',
+    'unsubscribe_email', 'block_sender',
     'create_session', 'send_to_session', 'manage_session',
     'chat_with_model', 'pipeline',
     'serve_preset', 'stop_served_model',
@@ -1610,6 +1612,7 @@ def action_promise_response(content):
     without_code = re.sub(
         r'\s+', ' ', re.sub(r'```.*?```', ' ', str(content or ''), flags=re.DOTALL)
     ).strip()
+    without_code = re.sub(r'^the user (?:wants?|asked|is asking|needs?)\b[^.!?]*[.!?]\s+', '', without_code, flags=re.I)
     if not without_code or len(without_code.split()) > 48:
         return False
     if re.search(r'\b(?:answer|result|score|served|created|saved)\s*:', without_code, re.I):
@@ -1779,11 +1782,64 @@ def fit_preview_size(name, args, schema):
     args['max_dimension'] = int(min(max(size, limits.get('minimum', size)), limits.get('maximum', size)))
 
 
-def split_local_times(name, args):
-    """Accept a calendar start or end written as one text, "2027-01-14T15:00"."""
-    if canonical(name) == 'manage_calendar':
+LOCAL_TASK_TIMES = {
+    'scheduled_time': "HH:MM on the user's clock, exactly as they said it. The app converts it.",
+    'scheduled_date': "Day and time on the user's clock for schedule=once, e.g. 2026-08-23T14:30. The app converts it.",
+    'weekdays': 'Days for one recurring task, with scheduled_time. The server builds the schedule.',
+    'cron_expression': "Five-field cron on the user's clock, for schedules the other fields cannot express.",
+}
+
+
+def split_local_times(name, args, user_text=''):
+    """Read calendar and task times on the user's clock."""
+    tool = canonical(name)
+    if tool == 'manage_calendar':
         from src.tools.calendar import split_local_time_text
         split_local_time_text(args)
+        match_named_weekday(args, user_text)
+    elif tool == 'manage_tasks' and any(args.get(key) for key in LOCAL_TASK_TIMES):
+        from src.user_time import get_user_tz_name
+        if get_user_tz_name():
+            args['timezone'] = get_user_tz_name()
+
+
+_WEEKDAY = re.compile(r'\b(mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b', re.I)
+_WRITTEN_DATE = re.compile(
+    r'\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,4}[/-]\d{1,2}\b|\b(?:today|tomorrow|tonight|yesterday)\b|'
+    r'\b(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d', re.I)
+
+
+def match_named_weekday(args, user_text):
+    """Small models miscount weekdays: move a date to the nearest one the user named."""
+    text = str(user_text or '')
+    named = [day.lower()[:3] for day in _WEEKDAY.findall(text)]
+    moved_to = re.search(r'\bto\s+(?:next\s+|this\s+)?' + _WEEKDAY.pattern, text, re.I)
+    if args.get('action') == 'update_event' and moved_to:
+        named = [moved_to[1].lower()[:3]]
+    if len(set(named)) != 1 or _WRITTEN_DATE.search(text):
+        return
+    wanted = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun').index(named[0])
+
+    def day_of(key):
+        value = args.get(key)
+        value = value.get('date') if isinstance(value, dict) else value
+        try:
+            return date.fromisoformat(str(value or '')[:10])
+        except ValueError:
+            return None
+
+    first, last = (('start', 'end') if args.get('action') in (None, 'list_events') else ('local_start', 'local_end'))
+    start, end = day_of(first), day_of(last)
+    if start is None or (first == 'start' and (end is None or (end - start).days > 1)):
+        return
+    from src.user_time import now_user_local
+    shift = (wanted - start.weekday() + 3) % 7 - 3
+    if start + timedelta(days=shift) < now_user_local().date():
+        shift += 7
+    for key, day in ((first, start), (last, end)):
+        if shift and day is not None:
+            moved = (day + timedelta(days=shift)).isoformat()
+            args[key] = {**args[key], 'date': moved} if isinstance(args[key], dict) else moved + str(args[key])[10:]
 
 
 def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_user_text):
@@ -1809,6 +1865,15 @@ def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_us
 
 _STEADY_MENUS = OrderedDict()
 _STEADY_MENU_CHATS = 500
+
+
+def whole_email_family(picked, available):
+    """All available email tools when one is picked: finding a message is rarely the whole request."""
+    family = FAMILY_TOOLS['email']
+    if not any(name.startswith('mcp__email__') or canonical(name) in family - {'manage_contact', 'resolve_contact'}
+               for name in picked):
+        return set()
+    return {name for name in available if canonical(name) in family}
 
 
 async def spec_router_narrow_round(
@@ -1884,9 +1949,7 @@ async def spec_router_narrow_round(
         keep |= (set(_COMPACT_AGENT_CORE_TOOLS) | required) & set(names)
         if chat and shown:
             keep = set(shown) | set(picks) | required | {name for name, p in ranked[:3] if p >= 0.15}
-        if {'list_emails', 'search_emails'} & {canonical(name) for name in keep & set(names)}:
-            # Lists show subjects only; the message is behind these two.
-            keep |= {name for name in names if canonical(name) in {'read_email', 'download_attachment'}}
+        keep |= whole_email_family(keep & set(names), names)
         if chat:
             core = [name for name in names if name in _COMPACT_AGENT_CORE_TOOLS]
             menu = list(dict.fromkeys([*core, *shown, *(name for name in names if name in keep)]))
@@ -3157,6 +3220,12 @@ def compact_schemas(schemas, *, model=None):
                     properties[key]['description'] = original_properties[key]['description']
                     if key in {'weekdays', 'day_of_month'}:
                         properties[key] = copy.deepcopy(original_properties[key])
+            properties.pop('timezone', None)
+            if is_odysseus_tool_profile_model(model):
+                from src.user_time import get_user_tz_name
+                for key, text in LOCAL_TASK_TIMES.items():
+                    if get_user_tz_name() and key in properties:
+                        properties[key] = {**properties[key], 'description': text}
         elif function.get('name') == 'generate_image':
             properties.pop('model', None)
             function['description'] = (
@@ -3970,6 +4039,7 @@ def sealed_read_arguments(turn_contract, name, args, *, calls=0, user_text='', h
 EMAIL_EXISTING_MESSAGE_TOOLS = frozenset({
     'read_email', 'download_attachment', 'draft_email_reply', 'reply_to_email',
     'manage_email_state', 'delete_email', 'archive_email', 'mark_email_read',
+    'bulk_email', 'unsubscribe_email',
 })
 
 
@@ -4099,8 +4169,11 @@ def email_identifier_error(name, args, *, user_text='', history=()):
     if canonical(name) not in EMAIL_EXISTING_MESSAGE_TOOLS:
         return None
     known = _successful_email_identifiers(history)
-    for kind in ('uid', 'message_id'):
-        identifier = str(args.get(kind) or '').strip()
+    many = args.get('uids')
+    identifiers = [('uid', args.get('uid')), ('message_id', args.get('message_id'))]
+    identifiers += [('uid', value) for value in (many if isinstance(many, list) else [many])]
+    for kind, identifier in identifiers:
+        identifier = str(identifier or '').strip()
         if not identifier:
             continue
         placeholder = bool(
@@ -4111,7 +4184,7 @@ def email_identifier_error(name, args, *, user_text='', history=()):
             }
         )
         supplied_by_user = identifier in str(user_text or '')
-        if placeholder and not supplied_by_user:
+        if placeholder and not supplied_by_user and identifier not in known[kind]:
             return f'{kind} must be an exact identifier from a successful email result; placeholders are not executable.'
         if identifier not in known[kind] and not supplied_by_user:
             return f'{kind} {identifier!r} was not returned by a successful email result or supplied by the user.'
@@ -4946,6 +5019,12 @@ _EMAIL_WRITE_TOOL_NAMES = frozenset({
     'send_email', 'reply_to_email', 'draft_email', 'draft_email_reply',
     'ai_draft_email_reply',
 })
+
+
+def router_picked_email():
+    """Whether the tool router opened this turn with an email tool."""
+    from src.spec_router import latest_decision
+    return bool(whole_email_family((latest_decision() or {}).get('tools') or (), ('read_email',)))
 
 
 def without_email_write_schemas(offered):
@@ -6522,7 +6601,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         active_email=active_email,
         required_tools=getattr(turn_contract, 'required', ()) or (),
     )
-    if not email_drafting:
+    if not email_drafting and not router_picked_email():
         offered = without_email_write_schemas(offered)
     if email_drafting and not native_workspace_enabled:
         from src.email_task_intent import EMAIL_COMPOSITION_GUIDANCE, email_style_context, email_composition_schemas
@@ -9051,7 +9130,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             str(args.get('url') or '').strip() or args.get('urls')
                         ):
                             raise ValueError('web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.')
-                        split_local_times(name, args)
+                        split_local_times(name, args, latest_user)
                         fit_preview_size(name, args, schema)
                         jsonschema.validate(args, schema['function']['parameters'])
                         if (

@@ -1,5 +1,7 @@
 """Changing something found in a list, with the id the list's link shows."""
 
+import json
+
 import pytest
 
 from src import clean_agent_preview as preview
@@ -75,3 +77,19 @@ def test_a_preview_size_out_of_range_is_fitted(asked, used):
     args = {"path": "/workspace/clip.mp4", "max_dimension": asked}
     preview.fit_preview_size("inspect_media", args, schema)
     assert args["max_dimension"] == used
+
+
+def test_one_email_tool_brings_the_whole_email_family():
+    names = [f"mcp__email__{n}" for n in ("search_emails", "bulk_email", "delete_email", "send_email")] + ["manage_notes"]
+    assert preview.whole_email_family({"mcp__email__search_emails"}, names) == set(names) - {"manage_notes"}
+    assert preview.whole_email_family({"manage_notes"}, names) == set()
+    assert preview.FAMILY_TOOLS["email"] <= preview.PREVIEW_TOOLS
+
+
+def test_bulk_email_only_takes_messages_that_were_found():
+    history = [{"role": "assistant", "tool_calls": [{"id": "1", "function": {"name": "mcp__email__search_emails", "arguments": "{}"}}]},
+               {"role": "tool", "tool_call_id": "1", "content": json.dumps({"stdout": "UID: 15\nUID: 17", "exit_code": 0})}]
+    check = lambda uids: preview.email_identifier_error(
+        "mcp__email__bulk_email", {"action": "delete", "uids": uids}, user_text="delete them", history=history)
+    assert check(["15", "17"]) is None
+    assert "99" in check(["15", "99"])

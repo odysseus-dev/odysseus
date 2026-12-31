@@ -1107,6 +1107,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "day_of_month": {"type": "integer", "minimum": 1, "maximum": 31,
                                      "description": "Day of month for a monthly task. For weekly tasks use weekdays instead."},
                     "scheduled_date": {"type": "string", "description": "ISO datetime for one-off tasks when schedule is 'once', e.g. 2026-08-23T14:30:00Z."},
+                    "timezone": {"type": "string", "description": "IANA zone, e.g. Europe/Paris. With it, every time in this call is that zone's clock time and must not be converted to UTC."},
                     "trigger_event": {"type": "string", "enum": ["session_created", "message_sent", "document_created", "memory_added", "research_completed", "email_received", "skill_added"],
                                       "description": "Event name (for trigger_type=event)"},
                     "trigger_count": {"type": "integer", "description": "Fire every N events (for trigger_type=event)"},

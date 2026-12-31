@@ -5102,7 +5102,7 @@ def setup_chat_routes(
                     _clear_stream_record()
                     return
                 if not get_setting("image_gen_enabled", True):
-                    yield f'data: {json.dumps({"delta": "Image generation is disabled by the administrator."})}\n\n'
+                    yield f'data: {json.dumps({"delta": "Image generation is switched off. To turn it on: [Open Image Generation settings](#settings-ai--image-generation)"})}\n\n'
                     yield "data: [DONE]\n\n"
                     _clear_stream_record()
                     return
