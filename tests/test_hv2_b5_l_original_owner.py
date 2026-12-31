@@ -482,9 +482,10 @@ async def test_held_runtime_bounds_and_overload(native_env, host, monkeypatch):
             assert not any(marked[holder.authority.request_id].is_set() for holder in holders[2:])
         finally:
             release.set()
-        for future in futures:
-            chunks = await asyncio.wait_for(future, WAIT)
-            assert len(output_ids(chunks)) == 1, tool_results(chunks)
+        async with asyncio.timeout(WAIT):
+            for future in futures:
+                chunks = await future
+                assert len(output_ids(chunks)) == 1, tool_results(chunks)
     assert not marked[holders[4].authority.request_id].is_set()
     assert not domain.arbiter.unresolved_leases and not domain.arbiter.pending_count
     with read_only_database(path, allow_wal=True) as raw:
