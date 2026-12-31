@@ -55,6 +55,9 @@ from src.settings import get_setting
 from src.url_safety import check_outbound_url
 
 SESSION_NAME = "odysseus-live"
+_POPUP_OPEN_RE = re.compile(r"A JavaScript \w+ dialog is blocking the page: |dialog dismiss` to resolve it|dialog dismiss`, then retry `")
+# Anchored at the end: the page chooses the text before it.
+_POPUP_RETRY_RE = re.compile(r", then retry `[\w-]+`\.\s*\Z")
 PROFILE_DIR = Path(DATA_DIR) / "live_browser" / "profile"
 _TIMEOUT = 90
 _OPEN_TIMEOUT = 45
@@ -359,6 +362,20 @@ class LiveBrowser:
         return bool(self._port)
 
     async def _run(self, *args: str, timeout: int = _TIMEOUT, stdin: str | None = None) -> dict[str, Any]:
+        try:
+            return await self._run_once(*args, timeout=timeout, stdin=stdin)
+        except LiveBrowserError as exc:
+            if not _POPUP_OPEN_RE.search(str(exc)):
+                raise
+            # The panel cannot show or answer confirm() and prompt(), and an open
+            # one blocks every later command, so it is closed with Cancel.
+            await self._run_once("dialog", "dismiss", timeout=_STREAM_TIMEOUT)
+            if not _POPUP_RETRY_RE.search(str(exc)):
+                raise
+            # The popup was there already, so this command never reached the page.
+            return await self._run_once(*args, timeout=timeout, stdin=stdin)
+
+    async def _run_once(self, *args: str, timeout: int, stdin: str | None = None) -> dict[str, Any]:
         binary = _binary()
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         try:
