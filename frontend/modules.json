@@ -670,6 +670,10 @@
       "deployment": "js/document/ui/moduleWiring.js"
     },
     {
+      "source": "features/cookbook/domain/running/barPercent.js",
+      "deployment": "js/cookbook/domain/running/barPercent.js"
+    },
+    {
       "source": "features/cookbook/domain/running/taskPresentation.js",
       "deployment": "js/cookbook/domain/running/taskPresentation.js"
     },

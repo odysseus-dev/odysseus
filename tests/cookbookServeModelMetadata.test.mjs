@@ -231,7 +231,7 @@ test('Cookbook Serve binds the extracted rules without redefining them or changi
   const exported = ast.body.flatMap(n => n.type !== 'ExportNamedDeclaration' ? []
     : n.declaration ? [(n.declaration.id || n.declaration.declarations[0].id).name] : n.specifiers.map(s => s.exported.name)).sort();
   assert.deepEqual(exported, ['SERVE_FAVORITES_KEY', '_cachedAllModels', '_cancelCachedModelScan', '_deleteCachedModel', '_fetchCachedModels',
-    '_filterCachedList', '_rerenderCachedModels', 'initServe', 'openServePanelForRepo']);
+    '_filterCachedList', '_rerenderCachedModels', 'initServe', 'launchDownloadedRepo', 'openServePanelForRepo']);
   assert.match(serve, /^let _cachedAllModels = \[\];$/m);
   assert.match(serve, /^  _cachedAllModels = allModels;$/m);
 
