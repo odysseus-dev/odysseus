@@ -331,31 +331,57 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
       }
     });
 
-    const page1 = await context.newPage();
-    await page1.goto('http://preference-recovery.local/');
+    async function initEditor(page) {
+      await page.goto('http://preference-recovery.local/');
+      await page.evaluate(async () => {
+        const { createAiSettings } = await import('/static/js/editor/ai-settings.js');
+        const { wireAIModelSelectors } = await import('/static/js/editor/ai-models.js');
+        const container = document.getElementById('editor-container');
+        window.aiSettings = createAiSettings({ container });
+        wireAIModelSelectors({ container, apiBase: '' });
+      });
+      // The options load first. Only the subsequent preference read sets the rollback value.
+      await page.waitForFunction(() => document.getElementById('ge-ai-command-model')?._previousValue !== undefined);
+    }
 
-    // Initialize editor and AI Settings with Gallery CLOSED (no gallery-image-model in DOM)
-    await page1.evaluate(async () => {
-      const { createAiSettings } = await import('/static/js/editor/ai-settings.js');
-      const { wireAIModelSelectors } = await import('/static/js/editor/ai-models.js');
-      window.aiSettings = createAiSettings({ container: document.getElementById('editor-container') });
-      wireAIModelSelectors({ container: document.getElementById('editor-container'), apiBase: '' });
-      await new Promise(r => setTimeout(r, 60));
-    });
+    async function openGalleryAndReadModel(page) {
+      await page.evaluate(async () => {
+        const { openGallery } = await import('/static/js/gallery.js');
+        openGallery();
+      });
+      await page.waitForFunction(() => document.getElementById('gallery-image-model')?.options.length > 1);
+      return page.locator('#gallery-image-model').inputValue();
+    }
+
+    const page1 = await context.newPage();
+    await initEditor(page1);
+
+    async function changeModel(value) {
+      await page1.evaluate(value => {
+        const select = document.getElementById('ge-ai-command-model');
+        select.value = value;
+        select.dispatchEvent(new Event('change'));
+      }, value);
+      // A save includes preference cleanup on success or a settings reload on failure.
+      await page1.waitForFunction(() => {
+        const status = document.getElementById('ge-ai-settings-save-status').textContent;
+        return status && status !== 'Saving…';
+      });
+      return page1.evaluate(() => {
+        const gallery = document.getElementById('gallery-image-model');
+        return {
+          qeValue: document.getElementById('ge-ai-command-model').value,
+          savedKey: localStorage.getItem('ge-ai-command-model'),
+          statusText: document.getElementById('ge-ai-settings-save-status').textContent,
+          galleryPresent: Boolean(gallery),
+          galleryValue: gallery?.value,
+        };
+      });
+    }
 
     // 1. Select a model in Quick Edit while Gallery is closed
-    const syncResult1 = await page1.evaluate(async () => {
-      const qeSelect = document.getElementById('ge-ai-command-model');
-      qeSelect.value = '101::sdxl';
-      qeSelect.dispatchEvent(new Event('change'));
-      await new Promise(r => setTimeout(r, 60));
-      return {
-        qeValue: qeSelect.value,
-        savedKey: localStorage.getItem('ge-ai-command-model'),
-        galleryPresent: Boolean(document.getElementById('gallery-image-model')),
-      };
-    });
-
+    const syncResult1 = await changeModel('101::sdxl');
+    assert.equal(syncResult1.statusText, 'Saved');
     assert.equal(syncResult1.galleryPresent, false, 'Gallery must not be in DOM initially');
     assert.equal(syncResult1.qeValue, '101::sdxl', 'Quick Edit selector adopted new model');
     assert.equal(syncResult1.savedKey, '101::sdxl', 'Storage key synchronized while Gallery was closed');
@@ -365,22 +391,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
     // Attempt change with backend returning HTTP 500, verify rollback in Quick Edit and storage,
     // and verify that the unpersisted selection does NOT leak into Gallery when opened later.
     shouldFailBackendSave = true;
-    const failureResultClosed = await page1.evaluate(async () => {
-      const qeSelect = document.getElementById('ge-ai-command-model');
-      const statusEl = document.getElementById('ge-ai-settings-save-status');
-
-      qeSelect.value = '303::qwen-image';
-      qeSelect.dispatchEvent(new Event('change'));
-      await new Promise(r => setTimeout(r, 120));
-
-      return {
-        qeValue: qeSelect.value,
-        savedKey: localStorage.getItem('ge-ai-command-model'),
-        statusText: statusEl ? statusEl.textContent : '',
-        galleryPresent: Boolean(document.getElementById('gallery-image-model')),
-      };
-    });
-
+    const failureResultClosed = await changeModel('303::qwen-image');
     assert.equal(failureResultClosed.galleryPresent, false, 'Gallery remains closed');
     assert.match(failureResultClosed.statusText, /Backend save simulated failure|Could not save/i, 'Reports failure');
     assert.equal(failureResultClosed.qeValue, '101::sdxl', 'Quick Edit rolled back to 101::sdxl with Gallery closed');
@@ -391,31 +402,13 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
     shouldFailBackendSave = false;
 
     // 2. Open Gallery afterward and verify correct selection was restored from storage
-    const galleryResult = await page1.evaluate(async () => {
-      const { openGallery } = await import('/static/js/gallery.js');
-      openGallery();
-      await new Promise(r => setTimeout(r, 80));
-      const gallerySelect = document.getElementById('gallery-image-model');
-      return {
-        galleryValue: gallerySelect ? gallerySelect.value : '',
-      };
-    });
-    assert.equal(galleryResult.galleryValue, '101::sdxl', 'Opening Gallery after change reflects synced model');
-    assert.notEqual(galleryResult.galleryValue, '303::qwen-image', 'Negative control: Gallery does not adopt failed selection');
+    const galleryValue = await openGalleryAndReadModel(page1);
+    assert.equal(galleryValue, '101::sdxl', 'Opening Gallery after change reflects synced model');
+    assert.notEqual(galleryValue, '303::qwen-image', 'Negative control: Gallery does not adopt failed selection');
 
     // 3. Select a different model with Gallery already open
-    const syncResult2 = await page1.evaluate(async () => {
-      const qeSelect = document.getElementById('ge-ai-command-model');
-      qeSelect.value = '202::sdxl';
-      qeSelect.dispatchEvent(new Event('change'));
-      await new Promise(r => setTimeout(r, 60));
-      const gallerySelect = document.getElementById('gallery-image-model');
-      return {
-        qeValue: qeSelect.value,
-        galleryValue: gallerySelect.value,
-        savedKey: localStorage.getItem('ge-ai-command-model'),
-      };
-    });
+    const syncResult2 = await changeModel('202::sdxl');
+    assert.equal(syncResult2.statusText, 'Saved');
     assert.equal(syncResult2.qeValue, '202::sdxl', 'Quick edit updated to 202::sdxl');
     assert.equal(syncResult2.galleryValue, '202::sdxl', 'Gallery updated synchronously in same tab');
     assert.equal(syncResult2.savedKey, '202::sdxl', 'Storage key updated');
@@ -423,41 +416,13 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
 
     // 4. Cross-tab synchronization: open page2 and verify selection
     const page2 = await context.newPage();
-    await page2.goto('http://preference-recovery.local/');
-    await page2.evaluate(async () => {
-      const { createAiSettings } = await import('/static/js/editor/ai-settings.js');
-      const { wireAIModelSelectors } = await import('/static/js/editor/ai-models.js');
-      const { openGallery } = await import('/static/js/gallery.js');
-      window.aiSettings = createAiSettings({ container: document.getElementById('editor-container') });
-      wireAIModelSelectors({ container: document.getElementById('editor-container'), apiBase: '' });
-      openGallery();
-      await new Promise(r => setTimeout(r, 80));
-    });
-
-    const page2Model = await page2.locator('#gallery-image-model').inputValue();
+    await initEditor(page2);
+    const page2Model = await openGalleryAndReadModel(page2);
     assert.equal(page2Model, '202::sdxl', 'Cross-tab page picked up synchronized storage key');
 
     // 5. Backend failure recovery: inject 500 error
     shouldFailBackendSave = true;
-    const failureResult = await page1.evaluate(async () => {
-      const qeSelect = document.getElementById('ge-ai-command-model');
-      const statusEl = document.getElementById('ge-ai-settings-save-status');
-
-      // Attempt to switch to Seneca Qwen model
-      qeSelect.value = '303::qwen-image';
-      qeSelect.dispatchEvent(new Event('change'));
-
-      // Wait for async save failure and rollback
-      await new Promise(r => setTimeout(r, 120));
-
-      const gallerySelect = document.getElementById('gallery-image-model');
-      return {
-        qeValue: qeSelect.value,
-        galleryValue: gallerySelect.value,
-        savedKey: localStorage.getItem('ge-ai-command-model'),
-        statusText: statusEl ? statusEl.textContent : '',
-      };
-    });
+    const failureResult = await changeModel('303::qwen-image');
 
     // Verification of failure recovery:
     assert.match(failureResult.statusText, /Backend save simulated failure|Could not save/i, 'UI reports the save failure');
@@ -472,23 +437,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
 
     // 6. Subsequent successful save recovery
     shouldFailBackendSave = false;
-    const recoveryResult = await page1.evaluate(async () => {
-      const qeSelect = document.getElementById('ge-ai-command-model');
-      const statusEl = document.getElementById('ge-ai-settings-save-status');
-
-      qeSelect.value = '303::qwen-image';
-      qeSelect.dispatchEvent(new Event('change'));
-      await new Promise(r => setTimeout(r, 80));
-
-      const gallerySelect = document.getElementById('gallery-image-model');
-      return {
-        qeValue: qeSelect.value,
-        galleryValue: gallerySelect.value,
-        savedKey: localStorage.getItem('ge-ai-command-model'),
-        statusText: statusEl ? statusEl.textContent : '',
-      };
-    });
-
+    const recoveryResult = await changeModel('303::qwen-image');
     assert.equal(recoveryResult.statusText, 'Saved', 'Subsequent save reports Saved');
     assert.equal(recoveryResult.qeValue, '303::qwen-image', 'Quick Edit accepted valid save');
     assert.equal(recoveryResult.galleryValue, '303::qwen-image', 'Gallery updated after successful save');

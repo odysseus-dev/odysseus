@@ -136,6 +136,8 @@ def test_delegated_handlers_ignore_unowned_controls_matching_their_selectors(pag
       (await import('/static/js/cookbook.js')).default.open();
       (await until(() => document.querySelector('.cookbook-tab[data-backend="Dependencies"]'))).click();
       await until(() => document.querySelector('.cookbook-dep-installed-btn'));
+      // The dependency buttons can render before the cold-start scan makes its last request.
+      await until(() => calls.includes('fetch:GET /api/cookbook/ollama/library'));
       const wired = {
         endpoint: window._modelEndpointLinkWatcherWired === true,
         reinstall: document._cookbookReinstallWired === true,
