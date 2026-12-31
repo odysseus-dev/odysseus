@@ -15,7 +15,6 @@ import { showError, showToast } from '../ui.js?v=20260916largetoolscroll1';
 import { state } from './state.js';
 import { _esc, _extractName, _renderEmailSummaryError } from './utils.js';
 import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js';
-import { clampWindowLeft } from '../modalSnap.js';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
@@ -28,7 +27,7 @@ import {
   _wireEmailScrollBottom,
 } from './bodyRender.js';
 import {
-  _acct, _emailReaderSkeletonHtml, _markEmailReaderActive, _maybeAutoTranslateEmail,
+  _emailReaderSkeletonHtml, _markEmailReaderActive, _maybeAutoTranslateEmail,
   _mountEmailReaderAscii, _normalizeEmailStateFlags, _recipientChipHtml, _recipientMetaToggleHtml,
   _setSummaryCollapsedPref, _showEmailReaderLoadError, _snapEmailModalToLeftSidebar,
   _splitRecipientList, _stampReaderContext, _summaryCollapsedPref, _syncEmailDoneState,
