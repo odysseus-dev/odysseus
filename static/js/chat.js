@@ -10,8 +10,9 @@ import Storage from './storage.js';
 import uiModule from './ui.js?v=20261221smoothscroll1';
 import sessionModule from './sessions.js';
 import chatRenderer, {
-  renderToolIcon, toolDisplayInfo,
+  renderToolIcon, toolDisplayInfo, linkifyEmailReferences,
 } from './chatRenderer.js?v=20260914metricssummary1';
+import { generatedImageResult } from './generatedImageResult.js';
 import chatStream from './chatStream.js?v=20261026devsync1';
 import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
@@ -2696,10 +2697,6 @@ import { invalidateSettings } from './appConfig.js';
     let _cancelThinkingTimer = () => {};
     let _removeThinkingSpinner = () => {};
     let _flushLiveThinking = () => '';
-    let _pendingQuickLookup = null;
-    let _autoQuickLookupReply = null;
-    let _autoQuickLookupDone = null;
-    let _autoQuickLookupController = null;
     let _cancelLiveThinkingWork = () => {};
     // Declared out here, not inside the try: in an ES module a function declared
     // in the try block is scoped to that block, so `catch` (a sibling scope)
@@ -3444,6 +3441,7 @@ import { invalidateSettings } from './appConfig.js';
       let _sourcesHtml = '';          // Sources box HTML to prepend to body
       let _sourcesExpanded = false;   // Track if user expanded sources during stream
       let _sourcesData = null;        // Raw sources data for rebuilding
+      let _followupsData = null;      // Post-search follow-up suggestions
       let _imagesData = null;         // Image results for a web-search turn
       let _sourcesType = '';          // 'web' or 'research'
       let _findingsData = null;      // Raw findings data for collapsible box
@@ -3486,14 +3484,20 @@ import { invalidateSettings } from './appConfig.js';
           + markdownModule.processWithThinking(markdownModule.squashOutsideCode(markdownModule.normalizeThinkingMarkup(_streamDisplayText(source, { final: _docFenceOpened }))))
           + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
       }
-      function _renderTerminalAnswer(text, messageId = '', renderOwner, replacementScope, dropReasoning = false) {
-        if (renderOwner && !_turnRendering.accepts({ type: 'final_response', render_owner: renderOwner, replacement_scope: replacementScope })) return false;
+      function _renderTerminalAnswer(text, messageId = '', renderOwner, replacementScope, opts = {}) {
+        const {
+          dropReasoning = false,
+          force = false,
+          thinkingText = null,
+          thinkingElapsed = null,
+        } = (opts && typeof opts === 'object') ? opts : { dropReasoning: Boolean(opts) };
+        if (!force && renderOwner && !_turnRendering.accepts({ type: 'final_response', render_owner: renderOwner, replacement_scope: replacementScope })) return false;
         _ensureVisibleRoundForDelta();
         const body = roundHolder?.querySelector('.body');
         if (!body) return false;
         const html = _terminalAnswerHtml(text, body, thinkingText, thinkingElapsed);
         const result = _turnRendering.render({
-          body, html: _terminalAnswerHtml(text, body), raw: text, messageId, render_owner: renderOwner, replacement_scope: replacementScope, drop_reasoning: dropReasoning,
+          body, html, raw: text, messageId, render_owner: renderOwner, replacement_scope: replacementScope, drop_reasoning: dropReasoning, force,
         });
         if (result.changed && window.hljs) body.querySelectorAll('pre code').forEach(block => window.hljs.highlightElement(block));
         if (result.accepted) _turnRendering.settle();
@@ -3524,7 +3528,12 @@ import { invalidateSettings } from './appConfig.js';
           }
           if (!saved || !String(saved.content || '').trim()) return false;
           const scrollSnapshot = uiModule.captureHistoryScroll?.();
-          const rendered = _renderTerminalAnswer(saved.content, _savedAssistantMessageId, saved.metadata?.render_owner, 'turn', true, saved.metadata?.thinking || null, saved.metadata?.thinking_time || null);
+          const rendered = _renderTerminalAnswer(saved.content, _savedAssistantMessageId, saved.metadata?.render_owner, 'turn', {
+            force: true,
+            thinkingText: saved.metadata?.thinking || null,
+            thinkingElapsed: saved.metadata?.thinking_time || null,
+          });
+          if (rendered) _repinChatIfFollowing({ force: true });
           uiModule.restoreHistoryScroll?.(scrollSnapshot);
           return rendered;
         } catch (err) {
@@ -3648,7 +3657,7 @@ import { invalidateSettings } from './appConfig.js';
           spinner.start();
         }
         if (streamingTTS) window.aiTTSManager._streamSentencesSent = 0;
-        uiModule.scrollHistory();
+        _repinChatIfFollowing({ force: true });
       }
       const esc = uiModule.esc;
       function _webSearchQueryFromCommand(command) {
@@ -4947,6 +4956,13 @@ import { invalidateSettings } from './appConfig.js';
                   _sourcesData = json.data; _sourcesType = 'web';
                   _sourcesHtml = _buildSourcesBox(json.data, 'web');
                 }
+              } else if (json.type === 'followups') {
+                if (_isBg) {
+                  var bgF = _backgroundStreams.get(streamSessionId);
+                  if (bgF) bgF.followups = json.data;
+                  continue;
+                }
+                if (json.data && json.data.length > 0) _followupsData = json.data;
               } else if (json.type === 'images') {
                 if (_isBg) {
                   var bgImgs = _backgroundStreams.get(streamSessionId);
@@ -5265,65 +5281,6 @@ import { invalidateSettings } from './appConfig.js';
                 if (spinner && spinner.element) spinner.destroy();
                 _finalizeRoundRender();
 
-                // Show the SearXNG results for this exact query immediately.
-                // The agent's own web_search call may still be fetching pages;
-                // this preview uses the fast metadata path so the user sees
-                // results while the model is still synthesizing.
-                const _toolNameLower = String(json.tool || '').toLowerCase();
-                const _isSearchTool = _toolNameLower === 'web_search'
-                  || _toolNameLower.endsWith('web_search')
-                  || _toolNameLower.includes('__web_search');
-                if (_isSearchTool && !_agentSearchPreviewShown) {
-                  const _searchQuery = _webSearchQueryFromCommand(json.full_command || json.command || '');
-                  if (_searchQuery) {
-                    const _autoReady = _autoQuickLookupReply?.el?.isConnected
-                      && _autoQuickLookupReply.el.dataset.quickLookupReady === 'true';
-                    if (_autoReady) {
-                      // The instant card already resolved. Keep it and skip
-                      // the agent preview so the turn never shows two cards.
-                      _agentSearchPreviewShown = true;
-                      _autoQuickLookupReply = null;
-                      _autoQuickLookupDone = null;
-                      _autoQuickLookupController = null;
-                    } else {
-                      // Give the pending instant lookup a short chance to
-                      // finish so the agent's preview can reuse it instead
-                      // of issuing a second SearXNG query.
-                      let _pendingResult = null;
-                      if (_autoQuickLookupDone && _autoQuickLookupController
-                          && !_autoQuickLookupController.signal.aborted) {
-                        _pendingResult = await Promise.race([
-                          _autoQuickLookupDone,
-                          new Promise(resolve => setTimeout(() => resolve(null), 900)),
-                        ]);
-                      }
-                      const _normSearch = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-                      const _pendingQuery = _normSearch(_pendingResult?.query);
-                      const _agentQuery = _normSearch(_searchQuery);
-                      const _sameQuery = !!_pendingQuery && !!_agentQuery
-                        && (_pendingQuery === _agentQuery
-                          || _pendingQuery.includes(_agentQuery)
-                          || _agentQuery.includes(_pendingQuery));
-                      const _reusePending = !!_pendingResult && _sameQuery
-                        && _autoQuickLookupReply?.el?.isConnected;
-                      if (_reusePending) {
-                        _agentSearchPreviewShown = true;
-                        _autoQuickLookupReply = null;
-                      } else {
-                        // Abort the stale lookup before starting the preview;
-                        // otherwise both SearXNG requests race to the same box.
-                        try { _autoQuickLookupController?.abort(); } catch (_) {}
-                        _autoQuickLookupReply?.el?.remove();
-                        _autoQuickLookupReply = null;
-                        _agentSearchPreviewShown = true;
-                        slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: true }).catch(() => {});
-                      }
-                      _autoQuickLookupDone = null;
-                      _autoQuickLookupController = null;
-                    }
-                  }
-                }
-
                 // Track tool name for contextual spinner labels
                 _lastToolName = json.tool || '';
 
@@ -5566,7 +5523,7 @@ import { invalidateSettings } from './appConfig.js';
                   // For file edits the "command" is the raw JSON args — redundant
                   // next to the diff, so hide it when we have a diff to show.
 	                  const toolInfo2 = toolDisplayInfo(json.tool, cmd, json);
-		                  const browserTool = _isPrivateBrowserTool(json.tool);
+		                  const browserTool = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!json.screenshot);
 		                  const toolHeaderAction2 = toolInfo2.headerActionHtml || '';
                   const toolIcon2 = renderToolIcon(json.tool, cmd, json);
 		                  const cmdHtml2 = browserTool ? '' : (toolInfo2.commandHtml || ((cmd && !(json.diff && json.diff.text)) ? `<pre class="agent-thread-cmd">${esc(cmd)}</pre>` : ''));
@@ -6035,6 +5992,9 @@ import { invalidateSettings } from './appConfig.js';
         const _imagesBody = footerTarget.querySelector('.body');
         if (_imagesData && _imagesData.length && _imagesBody && !_imagesBody.querySelector('.chat-images')) {
           _imagesBody.insertAdjacentHTML('beforeend', chatRenderer.buildImageResults(_imagesData));
+        }
+        if (_followupsData && _followupsData.length && !footerTarget.querySelector('.followup-suggestions')) {
+          footerTarget.insertAdjacentHTML('beforeend', chatRenderer.buildFollowups(_followupsData));
         }
         if (_generatedImagesForTurn.length && !_isBgFinal) {
           _generatedImagesForTurn.forEach(imgData => _appendGeneratedImageBubble(imgData, streamSessionId));
@@ -7317,9 +7277,9 @@ import { invalidateSettings } from './appConfig.js';
     // Run code button delegation
     document.addEventListener('click', (e) => {
       const btn = e.target.closest('.run-code');
-      if (!btn || !markdownModule.isOwnRunButton(btn)) return;
+      if (!btn || !markdownModule.isOwnRunButton(btn) || (typeof markdownModule.isTrustedCodeRunButton === 'function' && !markdownModule.isTrustedCodeRunButton(btn))) return;
       e.stopPropagation();
-      codeRunnerModule.run(btn);
+      codeRunnerModule.run(btn, { trusted: true });
     });
 
     // Edit code button delegation — toggle contentEditable on the code element
