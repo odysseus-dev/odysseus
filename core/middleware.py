@@ -85,6 +85,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         is_tool_render = path.startswith("/api/tools/") and path.endswith("/render")
         # Document library PDF preview endpoint
         is_document_pdf_preview = path.startswith("/api/document/") and path.endswith("/render-pdf")
+        # Proxied link preview images stay sandboxed with no script/subresource execution
+        scope = getattr(request, "scope", None)
+        route_path = (
+            get_application_route_path(scope)
+            if isinstance(scope, Mapping)
+            else path
+        )
+        is_link_preview_image = route_path.rstrip("/") == "/api/link-preview/image"
         # Visual report pages are self-contained HTML — need inline scripts + external images
         is_report = path.startswith("/api/research/report/")
 
@@ -117,6 +125,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; "
                 "frame-ancestors 'self'"
+            )
+        elif is_link_preview_image:
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; "
+                "sandbox; "
+                "frame-ancestors 'none'"
             )
         else:
             response.headers["X-Frame-Options"] = "DENY"

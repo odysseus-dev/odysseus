@@ -275,6 +275,7 @@ const PRECACHE = [
   '/static/js/modalSnap.js',
   '/static/js/windowResize.js',
   '/static/js/modalManager.js',
+  '/static/js/linkPreview.js',
   '/static/js/escMenuStack.js',
   '/static/js/shared/ui/optionNavigation.js',
   '/static/js/tourHintDismiss.js',

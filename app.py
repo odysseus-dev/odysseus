@@ -1010,6 +1010,10 @@ app.include_router(setup_task_routes(task_scheduler))
 from routes.assistant_routes import setup_assistant_routes
 app.include_router(setup_assistant_routes(task_scheduler))
 
+# Link previews for clicked chat hyperlinks
+from routes.link_preview_routes import setup_link_preview_routes
+app.include_router(setup_link_preview_routes())
+
 # Calendar (CalDAV)
 from routes.calendar_routes import setup_calendar_routes
 calendar_router = setup_calendar_routes(upload_handler=upload_handler)
