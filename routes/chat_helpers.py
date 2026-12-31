@@ -2091,16 +2091,17 @@ def save_assistant_response(
     # The streaming route may have forwarded textual DSML/XML tool calls as
     # deltas before the agent loop parsed them. Strip them again at the
     # persistence boundary so raw tool markup cannot survive in history.
-    # Canonical turns execute only native calls and <tool_call> markup, so a
-    # Markdown code fence in their answer is display text that streamed and
-    # must persist; every form of tool markup is still removed. A turn that
-    # ran no tools (chat mode, or an agent answer with only examples) cannot
-    # have executed a fence either.
+    # Neither the canonical engine nor Ajax executes Markdown fences. Keep
+    # their examples, and those from any turn that ran no tools.
     try:
         from src.tool_parsing import strip_tool_blocks
         full_response = strip_tool_blocks(
             str(full_response or ""),
-            skip_fenced=md.get("canonical_engine_candidate") is True or not md.get("tool_events"),
+            skip_fenced=(
+                md.get("canonical_engine_candidate") is True
+                or md.get("clean_v3_preview") is True
+                or not md.get("tool_events")
+            ),
         ).strip()
     except Exception:
         full_response = str(full_response or "")
