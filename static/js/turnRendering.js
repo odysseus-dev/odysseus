@@ -79,6 +79,10 @@ export function createTurnRendering({ root, start }) {
       if (node.nodeType === 8 && /^(live|canonical)-stream-turn$/.test(node.data)) break;
       if (node.nodeType !== 1) continue;
       if (node.matches('.msg-user')) break;
+      // Generated-image bubbles and the persisted SearXNG preview are durable
+      // result attachments, not answer drafts. A canonical/turn replacement
+      // must not remove them.
+      if (node.matches('.generated-image-wrap, .searxng-search-preview')) continue;
       result.push(node);
     }
     return result;

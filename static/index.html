@@ -2839,6 +2839,14 @@
   <div class="search-overlay hidden" id="search-overlay">
     <div class="search-popup">
       <input type="text" id="search-input" placeholder="Search conversations..." autocomplete="off" />
+      <div class="search-controls" id="search-controls" hidden>
+        <label for="search-sort">Sort</label>
+        <select id="search-sort">
+          <option value="relevance">Best match</option>
+          <option value="newest">Recent first</option>
+          <option value="oldest">Oldest first</option>
+        </select>
+      </div>
       <div class="search-results" id="search-results"></div>
     </div>
   </div>

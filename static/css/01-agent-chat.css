@@ -7622,6 +7622,36 @@ pre { background: var(--code-bg, var(--hl-bg, #282c34)) !important; }
     .search-popup input#search-input::placeholder {
       color: color-mix(in srgb, var(--fg) 30%, transparent);
     }
+    .search-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      color: color-mix(in srgb, var(--fg) 55%, transparent);
+      flex-shrink: 0;
+    }
+    .search-controls[hidden] { display: none; }
+    .search-controls label {
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .search-controls select {
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 6px;
+      font-size: 11px;
+      font-family: inherit;
+      outline: none;
+      cursor: pointer;
+    }
+    .search-controls select:focus {
+      border-color: var(--accent, #e8a830);
+    }
     .search-results {
       overflow-y: auto;
       flex: 1;
