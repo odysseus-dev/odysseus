@@ -3,6 +3,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 
 import pytest
@@ -90,8 +91,23 @@ def filesystem(request, monkeypatch):
         hide_dir_fds(monkeypatch)
     elif request.param == "missing":
         monkeypatch.delattr(os, "O_TMPFILE", raising=False)
-    else:
+    elif request.param == "unsupported":
         refuse_tmpfile(monkeypatch, getattr(errno, "EOPNOTSUPP", None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="Windows lacks POSIX file modes")
+@pytest.mark.parametrize("filesystem", ["native", "missing", "unsupported", "windows"], indirect=True)
+@pytest.mark.parametrize("mask", [0o022, 0o077], ids=["022", "077"])
+async def test_new_file_respects_umask(tmp_path, filesystem, mask):
+    target = tmp_path / "note.txt"
+    previous = os.umask(mask)
+    try:
+        result = await run_tool(tmp_path, "write_file", path=str(target), content="note")
+    finally:
+        os.umask(previous)
+    assert result["exit_code"] == 0, result
+    assert stat.S_IMODE(target.stat().st_mode) == (0o666 & ~mask)
 
 
 @pytest.mark.asyncio

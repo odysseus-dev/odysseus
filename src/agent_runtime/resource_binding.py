@@ -152,7 +152,7 @@ def _create_stage(parent, mode):
             if error.errno not in {errno.EOPNOTSUPP, errno.EINVAL, errno.EISDIR, errno.ENOSYS}:
                 raise
     name = ".odysseus-write-" + secrets.token_hex(16)
-    return parent.create(name, mode & 0o600), name
+    return parent.create(name, mode), name
 
 
 def _remove_stage(parent, name, info):
