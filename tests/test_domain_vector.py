@@ -424,3 +424,48 @@ def test_auth_delete_and_rename_call_domain_vector_and_fail_closed_on_delete_err
     am.users = {"admin": {"role": "admin"}, "dave": {"role": "user"}}
     asyncio.run(rename_ep("dave", auth_routes.RenameUserRequest(username="david"), req))
     store.rename_owner.assert_called_once_with("dave", "david")
+
+
+def test_top_search_no_save_skips_learning_in_nobody_mode_while_keeping_lookup(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(url_guard, "check_outbound_url", lambda url, **kwargs: (True, "ok"))
+    monkeypatch.setattr(
+        search_routes,
+        "searxng_search_results",
+        lambda query, count=10: [
+            {"title": "Bankruptcy Helpline Portal", "url": "https://example.com/bankruptcy-helpline", "snippet": "Help"},
+        ],
+    )
+
+    # With no_save=True, /api/search/top must not learn the query, even for an authenticated user.
+    store_no_match = _FakeStore(None)
+    route_no_match = _endpoint(store_no_match)
+    payload = asyncio.run(
+        route_no_match.endpoint(
+            _FakeRequest({"query": "bankruptcy helpline portal", "no_save": True}, user="alice")
+        )
+    )
+    assert payload["top"]["url"] == "https://example.com/bankruptcy-helpline"
+    assert store_no_match.remembered == []
+    assert store_no_match.lookups == [("bankruptcy helpline portal", "alice")]
+
+    # With no_save=True, existing domain lookup still works (unlike skip_domain).
+    store_with_match = _FakeStore({
+        "name": "Gmail",
+        "url": "https://mail.google.com/",
+        "query": "Gmail",
+        "source": "seed",
+    })
+    route_with_match = _endpoint(store_with_match)
+    payload_seed = asyncio.run(
+        route_with_match.endpoint(_FakeRequest({"query": "gmail", "no_save": True}, user="alice"))
+    )
+    assert payload_seed["domain"]["name"] == "Gmail"
+    assert store_with_match.remembered == []
+
+    # Frontend /go and More Results both send no_save when Nobody mode is active.
+    slash_src = (Path(__file__).resolve().parents[1] / "static/js/slashCommands.js").read_text(encoding="utf-8")
+    assert "if (noSave) body.no_save = true;" in slash_src
+    assert "{ noSave: !shouldPersist }" in slash_src
+    assert "{ noSave: _isIncognitoActive() }" in slash_src
