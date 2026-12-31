@@ -602,6 +602,11 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Truthy refuses to start the browser MCP server unless its npm package is "
         "already in the npx cache, instead of installing it at startup.",
     ),
+    "ODYSSEUS_BROWSER_AUTO_INSTALL": (
+        "Browser automation", USER,
+        "Odysseus downloads the browser tool and a Chrome (about 200 MB) when they "
+        "are missing. Set to 0 to turn that off.",
+    ),
     "ODYSSEUS_BROWSER_NAMESPACE": (
         "Browser automation", USER,
         "Namespace for the detached agent-browser daemon's pid files, so two "
@@ -893,7 +898,7 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_AJAX_JEV_": ("Agent loop and tool execution", INTERNAL, "Prefix for per-job decision adapter opt-ins; each job is disabled by default."),
     "ODYSSEUS_AJAX_JEV_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Timeout in seconds for a decision adapter request."),
     "ODYSSEUS_AJAX_JEV_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional decision adapter service."),
-    "ODYSSEUS_PRIVATE_BROWSER_LEGACY": ("Agent loop and tool execution", INTERNAL, "Explicit opt-in to the legacy browser compatibility transport; disabled by default."),
+    "ODYSSEUS_PRIVATE_BROWSER_LEGACY": ("Agent loop and tool execution", INTERNAL, "Lets the agent control the private browser for a signed-in admin with Full Access; set to 0 to turn it off."),
     "ODYSSEUS_SPEC_IMAGES": ("Search", INTERNAL, "Set to 0, false, no or off to disable image results under web-search answers."),
     "ODYSSEUS_SPEC_IMAGE_COUNT": ("Search", INTERNAL, "How many image results to show under a web-search answer."),
     "ODYSSEUS_SPEC_BROWSER_FALLBACK": ("Agent loop and tool execution", INTERNAL, "Optional browser routing fallback: mcp, web, or 0 to disable."),

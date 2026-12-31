@@ -39,7 +39,7 @@ def _require_aiohttp():
         ) from exc
 
 from core.platform_compat import sanitized_subprocess_env
-from src import browser_lifecycle, local_server
+from src import browser_lifecycle, browser_tool, local_server
 from src.adult_sites import (
     ADULT_BLOCK_MESSAGE,
     CUSTOM_BLOCK_MESSAGE,
@@ -155,16 +155,9 @@ class LiveBrowserError(RuntimeError):
 
 
 def _binary() -> str:
-    configured = os.getenv("AGENT_BROWSER_BIN")
-    if configured:
-        return configured
-    found = shutil.which("agent-browser")
+    found = browser_tool.find()
     if found:
         return found
-    # The service PATH does not always include the operator's local bin.
-    fallback = Path.home() / ".local" / "bin" / "agent-browser"
-    if fallback.is_file():
-        return str(fallback)
     raise LiveBrowserError("agent-browser is not installed")
 
 
@@ -320,6 +313,7 @@ class LiveBrowser:
         self._port: int | None = None
         self._url = ""
         self._task: asyncio.Task | None = None
+        self._error = ""
         self._http: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._reader: asyncio.Task | None = None
@@ -623,6 +617,13 @@ class LiveBrowser:
 
     async def _open_task(self, target: str) -> None:
         await asyncio.to_thread(_release_stale_profile_lock)
+        self._error = ""
+        try:
+            await browser_tool.ensure()
+        except (RuntimeError, OSError) as exc:
+            logger.warning(f"Live browser could not be installed: {exc}")
+            self._error = f"The browser could not be downloaded: {exc}. Check the internet connection of the computer running Odysseus, then press Enter in the address bar to try again."
+            return
         await self._ensure_proxy()
         try:
             await self.ensure_custom_blocklist()
@@ -644,6 +645,7 @@ class LiveBrowser:
             await self._run("open", target, timeout=_OPEN_TIMEOUT)
         except Exception as exc:
             logger.warning(f"Live browser open failed: {exc}")
+            self._error = f"The browser could not open: {exc}"
         try:
             port = await self._stream_port()
             if not port:
@@ -1010,9 +1012,10 @@ class LiveBrowser:
     async def status(self) -> dict[str, Any]:
         task = self._task
         if task is not None and not task.done():
-            return {"running": True, "starting": True, "url": self._url, "default_url": self._start_url()}
+            return {"running": True, "starting": True, "installing": browser_tool.is_installing(),
+                    "url": self._url, "default_url": self._start_url()}
         if not self._port:
-            return {"running": False, "url": "", "default_url": self._start_url()}
+            return {"running": False, "url": "", "default_url": self._start_url(), "error": self._error}
         # Trust the discovered port; probing the CLI here can block behind a
         # slow page load and make the panel look stopped.
         return {"running": True, "url": self._url, "port": self._port, "default_url": self._start_url()}

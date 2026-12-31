@@ -911,6 +911,41 @@ def creation_container_tool(message: str) -> str | None:
     return 'manage_tasks' if re.match(r'(?:task|automation|scheduled)', container) else 'manage_notes'
 
 
+_WEB_SEARCH_CLAUSE = re.compile(
+    r"^\s*" + _REQUEST_PREFIX + r"(?:search|look\s+up|find|check)\b"
+    r"(?=[^\n]*\b(?:online|the\s+(?:web|internet))(?:\s+(?:for|about|to)\b|\s*(?:[,:.]|$)))",
+    re.I,
+)
+_CREATE_RECORD_CLAUSE = re.compile(
+    r"^\s*" + _REQUEST_PREFIX + r"(?:create|write|draft|make)\s+"
+    r"(?:(?:me|a|an|the|new|short|brief|quick|simple|detailed|summary|report)\s+){0,5}"
+    r"(?P<record>documents?|docs?|notes?)\b",
+    re.I,
+)
+
+
+def web_search_then_create_families(message: str) -> frozenset[str]:
+    """Families for an explicit web search followed by a new document or note.
+
+    Each half is a complete operation. Capability and exact-tool selection both
+    ask this first, so neither can narrow the turn to a different half.
+    """
+    text = _normalize_request_lead(message)
+    if lead := _CONVERSATIONAL_ACTION_LEAD.fullmatch(text):
+        text = lead["request"]
+    search, *rest = re.split(
+        r"[;\n]|[.!?]\s+|\b(?:and|then)\s+(?=" + _ACTION_REQUEST + r")", text, flags=re.I)
+    if not _WEB_SEARCH_CLAUSE.match(search) or names_personal_store(search):
+        return frozenset()
+    records = [match["record"].lower() for clause in rest
+               if (match := _CREATE_RECORD_CLAUSE.match(clause))]
+    if not records:
+        return frozenset()
+    return frozenset({"search_browser"}) | {
+        "notes" if record.startswith("note") else "documents" for record in records
+    }
+
+
 def standalone_code_request(message: str) -> bool:
     """Recognize a new code artifact, leaving explicit filesystem work alone."""
     text = _normalize_request_lead(message)
@@ -1074,6 +1109,9 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
         return image_tools
     if standalone_code_request(text):
         return frozenset({'create_document'})
+    if web_search_then_create_families(text):
+        # Two operations: keep family scope instead of one exact tool.
+        return None
     if re.search(r"(?<![A-Za-z0-9_])private_browser(?![A-Za-z0-9_])", raw_text, re.I):
         return frozenset({"private_browser"})
     if (re.search(
@@ -4949,6 +4987,8 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
         return frozenset({'image_generation'} | ({'documents'} if 'update_document' in image_tools else set()))
     if standalone_code_request(raw_text):
         return frozenset({'documents'})
+    if search_and_create := web_search_then_create_families(raw_text):
+        return search_and_create
     repeated_subject = _subject_tokens(text) & _immediate_prior_user_subject_tokens(history)
     scope_text = " ".join(
         token for token in re.findall(r"[\w'-]+", text)

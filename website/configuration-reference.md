@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **161** `ODYSSEUS_*` variables: 92 an operator may want to set, and 69 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **162** `ODYSSEUS_*` variables: 93 an operator may want to set, and 69 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -93,6 +93,7 @@ The source tree reads **161** `ODYSSEUS_*` variables: 92 an operator may want to
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
+| `ODYSSEUS_BROWSER_AUTO_INSTALL` | `'1'` | `src/browser_tool.py` | Odysseus downloads the browser tool and a Chrome (about 200 MB) when they are missing. Set to 0 to turn that off. |
 | `ODYSSEUS_BROWSER_EXECUTABLE` | `''` | `src/builtin_mcp.py` | Absolute path to the Chrome or Chromium binary. Empty searches the usual names, then lets Playwright MCP pick its own browser. |
 | `ODYSSEUS_BROWSER_ISOLATED` | `'1'` | `src/builtin_mcp.py` | Security-relevant. On by default, adding `--isolated` so each browser session starts clean. Set 0, false or no to keep a persistent profile. |
 | `ODYSSEUS_BROWSER_MCP_CACHE` | `os.path.join(DATA_DIR, 'local', 'playwright-mcp-cache')` | `src/builtin_mcp.py` | Cache directory handed to the browser MCP server, so its npm download survives a container rebuild. |
@@ -222,7 +223,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_FULL_RESEARCH` | `''` | `src/clean_agent_preview.py` | Lifts the per-turn web search caps for long research questions; the step limit still applies. |
 | `ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED` | `''` | `core/database.py` (+1 more) | Enable the SQLite held-native tool policy authority required by Harness V2 startup ownership. |
 | `ODYSSEUS_HV2_NATIVE_HTTP` | `''` | `app.py` (+2 more) | Enable experimental held-native HTTP serving when Harness V2 startup ownership is active. |
-| `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'1'` | `src/clean_agent_preview.py` (+2 more) | Explicit opt-in to the legacy browser compatibility transport; disabled by default. |
+| `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'1'` | `src/clean_agent_preview.py` (+2 more) | Lets the agent control the private browser for a signed-in admin with Full Access; set to 0 to turn it off. |
 | `ODYSSEUS_SPEC_BROWSER_FALLBACK` | `'0'` | `src/spec_router.py` | Optional browser routing fallback: mcp, web, or 0 to disable. |
 | `ODYSSEUS_SPEC_DIRECT_MIN_P` | `'0.9'` | `backend/agent/route_tools.py` (+1 more) | Minimum confidence probability a spec-router direct-answer decision must reach before the no-tools path is taken. |
 | `ODYSSEUS_SPEC_DIRECT_MODE` | `'tool_choice_none'` | `backend/agent/route_tools.py` (+1 more) | Controls how the spec router answers high-confidence direct-answer turns; either tool_choice_none (default) or empty_menu. |
@@ -323,7 +324,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 134 of the 161 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 135 of the 162 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the

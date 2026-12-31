@@ -2,6 +2,7 @@
 """Run container initialization under the service identity."""
 
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -32,25 +33,74 @@ def check_writable_directory(directory):
         raise StartupError(f"{directory} failed the service UID/GID access probe") from error
 
 
-def check_cookbook_storage():
-    """Do not boot with empty Cookbook mounts in place of existing state."""
+def _names(directory):
+    try:
+        return sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
+
+
+def move_cookbook_storage():
+    """Take over the Cookbook folders that older versions kept inside the data folder.
+
+    SSH keys and installed tools move out of it. Models can be hundreds of GB on
+    another mount, where moving means copying, so they stay and are linked.
+    """
     if os.environ.get("ODYSSEUS_COMPOSE_SPLIT_STORAGE") != "1":
         return
-    for name in ("ssh", "huggingface", "local"):
-        legacy = APP / "data" / name
-        try:
-            if not legacy.is_symlink():
-                with os.scandir(legacy) as entries:
-                    if next(entries, None) is None:
-                        continue
-        except FileNotFoundError:
-            continue
-        except OSError as error:
-            raise StartupError(f"Check {legacy} before migrating to APP_COOKBOOK_DIR") from error
+    places = {
+        "ssh": APP / ".ssh", "local": APP / ".local", "huggingface": APP / ".cache/huggingface",
+    }
+    # Once only: later, anything in the data folder was put there by someone else.
+    marker = places["local"] / ".odysseus-storage"
+    state = marker.read_text(encoding="utf-8") if marker.is_file() else ""
+    if state == "done":
+        return
+    try:
+        old = {}
+        for name in places:
+            legacy = APP / "data" / name
+            if legacy.is_symlink():
+                raise StartupError(f"{legacy} must be a non-symlink directory. See docs/container-startup.md.")
+            if _names(legacy):
+                old[name] = legacy
+        if not state:
+            for name in old:
+                if _names(places[name]):
+                    raise StartupError(
+                        f"{APP / 'data' / name} and {places[name]} both hold files. Keep one of them. "
+                        "See docs/container-startup.md.")
+            marker.write_text("moving", encoding="utf-8")
+        for name, legacy in old.items():
+            for entry in _names(legacy):
+                source, target = legacy / entry, places[name] / entry
+                if name == "huggingface":
+                    if not os.path.lexists(target):
+                        target.symlink_to(source)
+                    continue
+                if not os.path.lexists(target):
+                    part = places[name] / f".moving-{entry}"
+                    _remove(part)
+                    if source.is_dir() and not source.is_symlink():
+                        shutil.copytree(source, part, symlinks=True)
+                    else:
+                        shutil.copy2(source, part, follow_symlinks=False)
+                    part.rename(target)
+                _remove(source)
+            print(f"Cookbook storage: {name} {'linked' if name == 'huggingface' else 'moved'} from the data folder.")
+        marker.write_text("done", encoding="utf-8")
+    except (OSError, shutil.Error) as error:
+        reason = getattr(error, "strerror", None) or type(error).__name__
         raise StartupError(
-            f"Review {legacy} and migrate existing Cookbook storage to APP_COOKBOOK_DIR "
-            "before starting. See docs/container-startup.md."
-        )
+            f"The old Cookbook folders could not be moved out of the data folder ({reason}). "
+            "Nothing was lost; it goes on at the next start. See docs/container-startup.md.") from error
+
+
+def _remove(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        path.unlink()
 
 
 def initialize_gpu_caches():
@@ -77,7 +127,7 @@ def main():
         ".config", "llama.cpp", "services/cache/search",
     ):
         check_writable_directory(APP / path)
-    check_cookbook_storage()
+    move_cookbook_storage()
     models = APP / ".cache/huggingface"
     if models.is_symlink():
         raise StartupError(f"{models} must be a non-symlink directory")

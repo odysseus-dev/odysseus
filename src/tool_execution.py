@@ -1626,7 +1626,16 @@ def _agent_subprocess_env() -> dict:
 
 
 def _legacy_private_browser_enabled() -> bool:
-    return os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}
+    return os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() not in {"", "0", "false", "no", "off"}
+
+
+def _owner_is_present(owner, authority, security_context) -> bool:
+    """A signed-in admin with full access, chatting live: no API token, no scheduled run."""
+    return (isinstance(security_context, ToolRunSecurityContext)
+            and not security_context.delegated_credential and not security_context.unattended
+            and isinstance(authority, RequestAuthority)
+            and authority.live_owner_chat and not authority.inherited
+            and trusted_full_access(owner))
 
 
 async def _legacy_private_browser(operation, transport, *, progress_cb=None, session_id=None, owner=None):
@@ -2004,14 +2013,16 @@ async def execute_tool_block(
             "exit_code": 1, "blocked": True, "failure_kind": "durable_dispatch_unavailable",
         }
 
-    if operation.tool == "private_browser" and _legacy_private_browser_enabled():
-        # The legacy process cannot establish the sealed browser/page identity
-        # required by the current runtime. Never execute it ahead of resource
-        # binding and the untrusted-context approval gate, even when opted in.
-        return f"{transport}: UNSUPPORTED", {
-            **page_unavailable(),
-            "error": "Legacy browser transport cannot establish the required browser authority.",
-        }
+    if (operation.tool == "private_browser" and _legacy_private_browser_enabled()
+            and hook is None and _owner_is_present(owner, authority, security_context)):
+        # The page commands bind no sealed page, so only the owner's own live
+        # chat may use them, and the outside-content gate decides here.
+        decision = security_context.decision_for(operation.tool, operation.input)
+        if not decision.allowed or decision.isolate_network:
+            return blocked_tool_result(
+                transport, decision.reason or "This execution policy does not allow the browser.")
+        return await _legacy_private_browser(
+            operation, transport, progress_cb=progress_cb, session_id=session_id, owner=owner)
     if operation.tool == "private_browser":
         try:
             _, browser_args = parse_browser_operation(operation.input)

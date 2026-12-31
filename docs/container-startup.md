@@ -10,21 +10,24 @@ dedicated host directory outside `APP_DATA_DIR`, logs and every other writable
 container mount. Only its three subdirectories are mounted. Keep a custom
 location outside the checkout and Docker build context.
 
-1. Stop the old stack before changing the Compose file. Back up the data
-   directory, including hidden files, and keep the backup outside the mounts.
-2. Check the old `ssh`, `huggingface` and `local` entries under `APP_DATA_DIR`
-   on the host. Inspect unexpected links or non-directories separately.
-   Move each existing directory to the same name under `APP_COOKBOOK_DIR`,
-   preserving its contents, ownership and permissions. Do not overwrite
-   existing destinations. New installations need no move.
-3. Use the matching image and Compose file. Check the resolved mount sources
-   with `docker compose config` locally, then start the stack and verify the
-   original SSH public key, model list and installed serving tools.
+Older versions kept these folders inside `APP_DATA_DIR`. The first start of this
+version takes them over, once:
 
-The entrypoint stops if it finds populated or ambiguous legacy paths. It
-does not move or remove data. The in-container paths remain `/app/.ssh`,
-`/app/.cache/huggingface` and `/app/.local`. Direct Docker launches with
-independent mounts are unchanged.
+- `ssh` and `local` move to `APP_COOKBOOK_DIR`.
+- `huggingface` stays where it is and is linked, because models can be hundreds
+  of GB. Do not delete it from the data directory.
+
+Back up the data directory before you upgrade. If the move is interrupted, it
+goes on at the next start. The entrypoint stops without changing anything when
+an old folder is a link, or when both the old and the new folder hold files:
+stop the stack, keep the one you need and empty the other.
+
+To move the models too, stop the stack, delete the links in
+`APP_COOKBOOK_DIR/huggingface` and move the contents of
+`APP_DATA_DIR/huggingface` there.
+
+The in-container paths remain `/app/.ssh`, `/app/.cache/huggingface` and
+`/app/.local`. Direct Docker launches with independent mounts are unchanged.
 
 ## Prepare application volumes
 

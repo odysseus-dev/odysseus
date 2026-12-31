@@ -45,8 +45,9 @@ with neither refuse native agent execution requiring filesystem and process-tree
 containment.
 
 Windows and macOS have no such mechanism at all. There the admin setting
-``agent_unsandboxed_commands`` decides: off, the default, they are refused like
-anywhere else; on, commands run report-only and every grant says so. It never applies to
+``agent_unsandboxed_commands`` decides: on, the default, a signed-in administrator's live
+chat runs them report-only and every grant says so; off, they are refused like
+anywhere else. It never applies to
 Linux, and the agent cannot change it.
 Report-only remains an explicit internal diagnostic posture, never a tool or
 deployment setting. Networking is inherited unless the spec requests isolation.

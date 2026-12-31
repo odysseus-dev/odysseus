@@ -37,7 +37,7 @@ cd odysseus
 cp .env.example .env       # optional, but recommended for explicit defaults
 docker compose up -d --build
 ```
-To include optional extras in the image (PDF viewer, Office extraction; includes AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
+To include optional extras in the image (PDF viewer; AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
 
 **Official Docker images.** The compose files reference the official multi-arch image `ghcr.io/odysseus-dev/odysseus`, which CI (the `ci / docker publish` workflow) publishes on every push to `main` and `dev`. When the image is reachable, Compose pulls it instead of building — so the same files work on hosts without a build toolchain (Portainer stacks, Coolify, etc.). `--build` forces a local build regardless.
 
@@ -132,10 +132,10 @@ ntfy. Odysseus and the bundled service ports bind to `127.0.0.1` by default, so
 they are reachable from the host but not exposed to your LAN/public internet
 unless you opt in.
 
-**Cookbook storage in Docker.** Before upgrading an existing Compose stack,
-stop it, back up your data and move the `ssh`, `huggingface` and `local`
-directories from the old data directory to `APP_COOKBOOK_DIR` (default
-`./cookbook-data`). See `docs/container-startup.md` for the migration checks.
+**Cookbook storage in Docker.** Back up your data before upgrading an existing
+Compose stack. Odysseus then moves the old SSH keys and tools to
+`APP_COOKBOOK_DIR` (default `./cookbook-data`) at the first start and keeps using
+the models where they are. See `docs/container-startup.md`.
 Downloads live in `./cookbook-data/huggingface`
 (`~/.cache/huggingface` in the container). Cookbook-installed Python CLIs and
 serve engines live in `./cookbook-data/local` (`~/.local` in the container), so they
@@ -466,10 +466,10 @@ model downloads, also install
 [Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
 It also provides the agent's Bash tool.
 
-**No sandbox on native Windows and macOS:** the agent's Bash and Python are off there by
-default. An administrator can turn on **Settings > Agent Tools > Agent > Run commands
-without a sandbox**. They then run as your own user and can reach all your files, including
-Odysseus's own data and logins. In the Docker install they run in a sandbox instead.
+**No sandbox on native Windows and macOS:** in a signed-in administrator's chat, the
+agent's Bash and Python run as your own user and can reach all your files, including
+Odysseus's own data and logins. To turn them off, use **Settings > Agent Tools > Agent >
+Run commands without a sandbox**. In the Docker install they run in a sandbox instead.
 
 The launcher also starts a local ChromaDB for memory and document search and opens
 your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
@@ -618,11 +618,8 @@ A grab-bag of small gotchas that otherwise turn into long debugging sessions.
 
 | Package | Feature unlocked |
 |---------|-----------------|
-| `faster-whisper` | Lets the agent write down what is said in audio and video files (`transcribe_media`). |
 | `kokoro`, `soundfile` | Local Kokoro-82M text-to-speech on a CUDA GPU. The pinned Kokoro release supports Odysseus installs on Python 3.11-3.12; these packages are intentionally skipped on Python 3.13+ (including the Python 3.14 container image). |
-| `ddgs` | DuckDuckGo as a search provider option. |
 | `PyMuPDF` | PDF page rendering in the side viewer panel and form-filling. (Note: AGPL-3.0) |
-| `markitdown` | Office/EPUB document text extraction (converts .docx/.xlsx/.pptx/.xls/.epub to Markdown). |
 
 Install the optional set only when you need these features:
 

@@ -1774,6 +1774,9 @@ async def _startup_event():
     from src.process_reaper import reap_orphans_at_startup
     _startup_tasks.append(asyncio.create_task(reap_orphans_at_startup()))
 
+    from src.browser_tool import ensure_at_startup
+    _startup_tasks.append(asyncio.create_task(ensure_at_startup()))
+
     logger.info("Application startup complete")
 
 def _begin_runtime_shutdown(application=None):
