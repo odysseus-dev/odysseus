@@ -3675,16 +3675,19 @@ def setup_chat_routes(
 
         # Browser turns explicitly declare whether the editor is visible. The
         # visible active tab is authoritative; a minimized/closed editor must
-        # not be resurrected from session or process-global state. Legacy API
-        # clients that omit active_doc_state retain the old fallback behavior.
+        # not be resurrected from session state. Legacy API clients that omit
+        # active_doc_state fall back to a document attached to this session.
+        # The tool layer's process-global pointer is never a selection: it can
+        # name a document from any chat, and the engine refuses one that is not
+        # attached to this session.
         active_doc = None
         legacy_active_doc_fallback = not active_doc_state
         _doc_db = SessionLocal()
         try:
             if active_doc_id:
                 logger.info(f"[doc-inject] active_doc_id from frontend: {active_doc_id}")
-                # Scope to the caller's documents. The session and in-memory
-                # fallbacks below are already owner/session-bound; this
+                # Scope to the caller's documents. The session fallbacks
+                # below are already owner/session-bound; this
                 # explicit-id path looked up by id alone, so a user could
                 # inject another user's document by passing its id.
                 _doc_q = _doc_db.query(DBDocument).filter(DBDocument.id == active_doc_id)
@@ -3740,33 +3743,6 @@ def setup_chat_routes(
                 active_doc = _owner_session_filter(_session_doc_q, ctx.user).order_by(DBDocument.updated_at.desc()).first()
                 if active_doc:
                     logger.info(f"[doc-inject] found by session fallback: title={active_doc.title!r}")
-            # Last resort: the document the agent itself just created/edited
-            # (tracked in-memory by the tool layer). This rescues docs that
-            # got orphaned from their session (session_id NULL) — otherwise
-            # neither lookup above can associate them with this conversation,
-            # so the agent never sees what it just wrote. Guarded so we never
-            # leak a doc that belongs to a DIFFERENT session.
-            if not active_doc and legacy_active_doc_fallback:
-                try:
-                    from src.agent_tools.document_tools import get_active_document
-                    _mem_id = get_active_document()
-                    if _mem_id:
-                        _mem_q = _doc_db.query(DBDocument).filter(DBDocument.id == _mem_id)
-                        cand = _owner_session_filter(_mem_q, ctx.user).first()
-                        is_sft_fixture_user = str(ctx.user or "").startswith("sft_")
-                        if (
-                            cand
-                            and cand.session_id == session
-                            or (
-                                cand
-                                and not cand.session_id
-                                and not is_sft_fixture_user
-                            )
-                        ):
-                            active_doc = cand
-                            logger.info(f"[doc-inject] found by in-memory active id: title={active_doc.title!r} (session_id={cand.session_id!r})")
-                except Exception as _e:
-                    logger.debug(f"[doc-inject] in-memory fallback failed: {_e}")
             if not active_doc:
                 logger.info(f"[doc-inject] no active doc for session {session}")
             if active_doc:

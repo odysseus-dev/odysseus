@@ -60,7 +60,7 @@ def test_all_runtime_document_imports_share_one_module_url():
 
 def test_server_fallback_is_legacy_only_when_ui_state_is_absent():
     assert "legacy_active_doc_fallback = not active_doc_state" in CHAT_ROUTE
-    assert CHAT_ROUTE.count("if not active_doc and legacy_active_doc_fallback:") == 3
+    assert CHAT_ROUTE.count("if not active_doc and legacy_active_doc_fallback:") == 2
 
 
 def test_document_writing_action_uses_document_style_not_email_style():

@@ -1184,9 +1184,9 @@ def test_gallery_replace_filename_sanitizer_falls_back_when_empty(monkeypatch):
 def test_chat_active_document_lookup_is_owner_scoped():
     """The explicit `active_doc_id` path in /api/chat_stream must scope the
     document lookup to the caller. Resolving by id alone let any user inject
-    another user's document into their own chat context (the session and
-    in-memory fallbacks also need the same owner gate because active document
-    state is process-global)."""
+    another user's document into their own chat context (the session fallbacks
+    need the same owner gate). The tool layer's active document pointer is
+    process-global, shared by every user, so the route must not read it."""
     import re
 
     src = Path(__file__).resolve().parents[1] / "routes" / "chat_routes.py"
@@ -1194,12 +1194,12 @@ def test_chat_active_document_lookup_is_owner_scoped():
     # The frontend-supplied id is resolved through the shared owner filter.
     assert "_owner_session_filter(_doc_q, ctx.user)" in text
     assert "_owner_session_filter(_session_doc_q, ctx.user)" in text
-    assert "_owner_session_filter(_mem_q, ctx.user)" in text
+    assert "get_active_document" not in text
+    assert "_active_document_id" not in text
     # And never by id alone (the previous IDOR shape, whitespace-insensitive).
     flat = re.sub(r"\s+", " ", text)
     assert "filter( DBDocument.id == active_doc_id, ).first()" not in flat
     assert "filter(DBDocument.id == active_doc_id).first()" not in flat
-    assert "filter(DBDocument.id == _mem_id).first()" not in flat
 
 
 # ── research report HTML sanitization (visual report stored XSS) ──
