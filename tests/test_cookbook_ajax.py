@@ -936,3 +936,47 @@ def test_gguf_context_uses_what_ajax_really_needs(tmp_path):
         assert " -ngl 99 " in ajax["cmd"]
         found.append(int(re.search(r" -c (\d+) ", ajax["cmd"]).group(1)))
     assert 8192 <= found[0] < 65536 < found[1] <= 262144, found
+
+
+OLD_SCAN = r'''
+  import { chromium } from 'playwright';
+  const repo = 'org/Ajax-9B-GGUF', sys = backend => ({ backend, has_gpu: true, gpu_vram_gb: 34, gpu_count: 1, total_ram_gb: 60, available_ram_gb: 45 });
+  const row = { repo_id: repo, size: '11 GB', status: 'ready', is_gguf: true, path: '/hub', gguf_files: [{ name: 'ajax-base-Q8_0.gguf', rel_path: 'a/ajax-base-Q8_0.gguf', size_bytes: 9786000000, role: 'model', quant: 'Q8_0' }] };
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.goto(process.env.ODYSSEUS_TEST_STATIC_ORIGIN + '/static/js/cookbook.js');
+    await page.route('**/api/**', route => {
+      const url = route.request().url();
+      return route.fulfill({ json: url.includes('/cached') ? { models: [row], host: 'local' } : url.includes('/hwfit/system') ? sys('vulkan') : { system: sys('cpu_x86'), models: [] } });
+    });
+    const out = await page.evaluate(async ([repo, picks]) => {
+      const cmds = [];
+      document.body.innerHTML = '<div id="hwfit-list"></div><input id="hwfit-usecase"><div id="serve-tags"></div><div id="hwfit-cached-list"></div><div id="toast"></div>';
+      await import('/static/js/cookbook.js');
+      const hw = await import('/static/js/cookbook-hwfit.js');
+      const serve = await import('/static/js/cookbookServe.js');
+      await hw._hwfitFetch(true);
+      hw._hwfitCache._saved = true;
+      await serve._fetchCachedModels(true);
+      for (const saved of picks) {
+        document.querySelector('.hwfit-serve-panel')?.remove();
+        await serve.openServePanelForRepo(repo, { backend: 'llamacpp', ...saved });
+        let cmd = '';
+        for (let i = 0; i < 80 && !cmd; i++) { cmd = document.querySelector('.hwfit-serve-panel')?._cmd || ''; await new Promise(r => setTimeout(r, 50)); }
+        cmds.push(cmd);
+      }
+      return cmds;
+    }, [repo, [{ llama_mode: 'cpu' }, { llama_mode: 'cpu', llama_mode_picked: '1' }]]);
+    console.log(JSON.stringify(out));
+  } finally { await browser.close(); }
+'''
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_launch_checks_the_hardware_again_instead_of_trusting_an_old_scan():
+    proc = subprocess.run(["node", "--input-type=module", "--eval", OLD_SCAN], cwd=ROOT, capture_output=True, text=True, timeout=40)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    unpicked, picked = json.loads(proc.stdout)
+    assert " -ngl 99 " in unpicked, unpicked
+    assert " -ngl 0 " in picked, picked

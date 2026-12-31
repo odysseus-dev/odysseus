@@ -812,7 +812,9 @@ function _dependencyPkgForServeBackend(backend, modelName = '') {
 
 /** Hardware of the machine Launch points at: the last scan when it was this machine, else ask it. */
 async function _serveTargetHardware() {
-  if (_hwfitCache?.system && String(_hwfitCache._scannedHost || '') === String(_envState.remoteHost || '')) return _hwfitCache.system;
+  const scan = _hwfitCache?.system && String(_hwfitCache._scannedHost || '') === String(_envState.remoteHost || '') ? _hwfitCache : null;
+  // A scan the browser kept from an earlier visit can be out of date, so ask again before launching with it.
+  if (scan && !scan._saved) return scan.system;
   const target = _selectedServeTarget(null);
   const params = new URLSearchParams();
   if (target.host) {
@@ -823,8 +825,10 @@ async function _serveTargetHardware() {
   }
   try {
     const res = await _fetchCookbookWithTimeout(`/api/hwfit/system?${params}`, { credentials: 'same-origin' }, 20000);
-    return res.ok ? await res.json() : null;
-  } catch { return null; }
+    const system = res.ok ? await res.json() : null;
+    if (system && scan) Object.assign(scan, { system, _saved: false });
+    return system || scan?.system || null;
+  } catch { return scan?.system || null; }
 }
 
 /** Look the model's files up again: an update moves them to a new folder, so the saved list may point at files that are gone. */
@@ -1784,9 +1788,10 @@ function _rerenderCachedModels() {
         const _hwBackend = String(_hwSystem?.backend || '').toLowerCase();
         const _llamaModeDefault = (['cuda', 'rocm', 'vulkan', 'metal', 'mps', 'apple'].includes(_hwBackend)) ? 'gpu' : 'cpu';
         const _savedUnified = !!sv('unified_mem', false);
-        const _llamaModeRaw = _isAjax ? svm('llama_mode', _llamaModeDefault) : sv('llama_mode', _llamaModeDefault);
+        const _llamaModePicked = _isAjax && svm('llama_mode_picked', '') ? '1' : '';
+        const _llamaModeRaw = _isAjax ? (_llamaModePicked ? svm('llama_mode', _llamaModeDefault) : _llamaModeDefault) : sv('llama_mode', _llamaModeDefault);
         const _llamaMode = _savedUnified && _llamaModeRaw !== 'cpu' ? 'unified' : _llamaModeRaw;
-        panelHtml += `<label class="hwfit-backend-llamacpp">${_l('Inference','CPU = -ngl 0. GPU = -ngl 99. Unified = GPU offload plus GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 for unified-memory CUDA systems.')}<div class="mode-toggle mode-toggle-three${_llamaMode === 'gpu' ? ' mode-mid' : (_llamaMode === 'unified' ? ' mode-third' : '')}" data-llama-mode-toggle style="display:flex;width:100%;height:32px;position:relative;top:2px;"><button type="button" class="mode-toggle-btn${_llamaMode === 'cpu' ? ' active' : ''}" data-llama-mode="cpu" aria-pressed="${_llamaMode === 'cpu'}" style="flex:1;"><span style="position:relative;top:-7px;">CPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'gpu' ? ' active' : ''}" data-llama-mode="gpu" aria-pressed="${_llamaMode === 'gpu'}" style="flex:1;"><span style="position:relative;top:-7px;">GPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'unified' ? ' active' : ''}" data-llama-mode="unified" aria-pressed="${_llamaMode === 'unified'}" style="flex:1;"><span style="position:relative;top:-7px;">Unified</span></button></div><input type="hidden" class="hwfit-sf" data-field="llama_mode" value="${esc(_llamaMode)}" /><input type="hidden" class="hwfit-sf" data-field="unified_mem" value="${_llamaMode === 'unified' ? '1' : ''}" /></label>`;
+        panelHtml += `<label class="hwfit-backend-llamacpp">${_l('Inference','CPU = -ngl 0. GPU = -ngl 99. Unified = GPU offload plus GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 for unified-memory CUDA systems.')}<div class="mode-toggle mode-toggle-three${_llamaMode === 'gpu' ? ' mode-mid' : (_llamaMode === 'unified' ? ' mode-third' : '')}" data-llama-mode-toggle style="display:flex;width:100%;height:32px;position:relative;top:2px;"><button type="button" class="mode-toggle-btn${_llamaMode === 'cpu' ? ' active' : ''}" data-llama-mode="cpu" aria-pressed="${_llamaMode === 'cpu'}" style="flex:1;"><span style="position:relative;top:-7px;">CPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'gpu' ? ' active' : ''}" data-llama-mode="gpu" aria-pressed="${_llamaMode === 'gpu'}" style="flex:1;"><span style="position:relative;top:-7px;">GPU</span></button><button type="button" class="mode-toggle-btn${_llamaMode === 'unified' ? ' active' : ''}" data-llama-mode="unified" aria-pressed="${_llamaMode === 'unified'}" style="flex:1;"><span style="position:relative;top:-7px;">Unified</span></button></div><input type="hidden" class="hwfit-sf" data-field="llama_mode" value="${esc(_llamaMode)}" /><input type="hidden" class="hwfit-sf" data-field="llama_mode_picked" value="${_llamaModePicked}" /><input type="hidden" class="hwfit-sf" data-field="unified_mem" value="${_llamaMode === 'unified' ? '1' : ''}" /></label>`;
       }
       panelHtml += `<label>${_l('venv / conda','Path to a Python venv, or a Conda env name/path when the selected server uses Conda.')}<input type="text" class="hwfit-sf hwfit-sf-wide" data-field="venv" value="${esc(sv('venv', _es.envPath || _srvVenv || ''))}" placeholder="~/venv or conda-env" /></label>`;
       const defaultPort = defaultBackend === 'ollama' ? '11434' : _nextAvailablePort(_busyPorts);
@@ -3545,6 +3550,8 @@ function _rerenderCachedModels() {
             group.classList.toggle('mode-mid', want === 'gpu');
             group.classList.toggle('mode-third', want === 'unified');
             const hidden = group.parentElement.querySelector('[data-field="llama_mode"]');
+            const picked = group.parentElement.querySelector('[data-field="llama_mode_picked"]');
+            if (picked) picked.value = '1';
             if (hidden) {
               hidden.value = want;
               hidden.dispatchEvent(new Event('change', { bubbles: true }));
