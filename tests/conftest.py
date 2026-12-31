@@ -26,6 +26,8 @@ def discard_mock_provider_clients():
             if not isinstance(client, RealHTTPXAsyncClient):
                 del llm_core._loop_http_clients[loop]
 
+os.environ["ODYSSEUS_BROWSER_AUTO_INSTALL"] = "0"  # tests never download a browser
+
 # Isolate import-time database and filesystem defaults before collection.
 # File-backed databases remain fixture-owned. Cleanup restores the caller.
 # Keep the existing generated environment-reference locations stable.

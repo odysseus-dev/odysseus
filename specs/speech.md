@@ -14,7 +14,7 @@ This spec covers text-to-speech (TTS) in:
 - model endpoint cleanup in `routes/model_routes.py`;
 - settings/tool aliases in `src/agent_tools/admin_tools.py`;
 - frontend modules `static/js/tts-ai.js`, `static/js/research-tts.js`, `static/app.js`, `static/js/chat.js`, `static/js/chatRenderer.js`, `static/js/slashCommands.js`, `static/js/keyboard-shortcuts.js`, `static/js/settings.js`, `static/js/settings/speech.js`, `static/js/settings/ttsVoices.js`, and `static/index.html`;
-- optional dependency declarations in `requirements-optional.txt`;
+- speech-to-text packages in `requirements.txt` and optional local text-to-speech in `requirements-optional.txt`;
 - runtime cache path `data/tts_cache/`;
 - tests covering speech service toggles, TTS providers (custom, xAI native, OpenRouter GPT Audio, local Kokoro), SSRF outbound checks, speed/cache, settings scrubbing, model endpoint cleanup, read-along highlighting, wave analyser, and voice picker filtering.
 

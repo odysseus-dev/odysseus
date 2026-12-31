@@ -1053,7 +1053,9 @@ class InspectMediaTool:
         ffprobe = shutil.which("ffprobe")
         ffmpeg = shutil.which("ffmpeg")
         if not ffprobe or not ffmpeg:
-            return {"error": "inspect_media requires ffprobe and ffmpeg", "exit_code": 1}
+            return {"error": "Looking at videos needs ffmpeg, which is not installed on the computer running Odysseus. "
+                             "Install it (Windows: winget install Gyan.FFmpeg, macOS: brew install ffmpeg, "
+                             "Linux: sudo apt install ffmpeg), then restart Odysseus.", "exit_code": 1}
         probe = await _run_video_probe(
             [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(path)]
         )
