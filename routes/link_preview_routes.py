@@ -13,10 +13,11 @@ import logging
 import re
 import time
 from typing import Dict, Optional, Tuple
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
 
 from src.auth_helpers import require_user
 from src.url_safety import (
@@ -30,9 +31,25 @@ logger = logging.getLogger(__name__)
 
 _MAX_URL = 2048
 _MAX_HTML_BYTES = 384 * 1024
+_MAX_IMAGE_BYTES = 2 * 1024 * 1024
 _MAX_REDIRECTS = 3
 _CACHE_TTL = 15 * 60
 _CACHE_MAX = 128
+_ALLOWED_IMAGE_TYPES = frozenset(
+    {
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+    }
+)
+_IMAGE_RESPONSE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": "private, max-age=900",
+}
 _USER_AGENT = (
     "Mozilla/5.0 (compatible; OdysseusLinkPreview/1.0; +https://github.com/odysseus-dev/odysseus)"
 )
@@ -163,7 +180,7 @@ def _extract_preview(markup: str, base_url: str) -> dict:
     if image:
         try:
             image_url = _normalize_url(urljoin(base_url, image.strip()))
-            validate_outbound_url(image_url, block_private=True)
+            _validate_target_url(image_url)
             ok, _ = check_outbound_url(image_url, block_private=True)
             image = image_url if ok else ""
         except Exception:
@@ -254,6 +271,87 @@ async def _fetch_preview(url: str) -> dict:
     raise PreviewError("Too many redirects")
 
 
+def _proxy_image_url(image_url: Optional[str]) -> Optional[str]:
+    if not image_url:
+        return None
+    if image_url.startswith("/api/link-preview/image?url="):
+        return image_url
+    return f"/api/link-preview/image?url={quote(image_url, safe='')}"
+
+
+def _detect_safe_image_mime(data: bytes) -> Optional[str]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        return "image/avif"
+    return None
+
+
+async def _fetch_preview_image(url: str) -> Tuple[bytes, str]:
+    headers = {
+        "User-Agent": _USER_AGENT,
+        "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.1",
+    }
+    timeout = httpx.Timeout(6.0, connect=4.0)
+    current = _normalize_url(url)
+    transport = SafeAsyncTransport(block_private=True)
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        transport=transport,
+        follow_redirects=False,
+        trust_env=False,
+        headers=headers,
+    ) as client:
+        for _hop in range(_MAX_REDIRECTS + 1):
+            try:
+                current = _validate_target_url(current)
+            except OutboundAddressBlocked as exc:
+                raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
+            except ValueError as exc:
+                raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
+
+            try:
+                async with client.stream("GET", current) as response:
+                    if response.status_code in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("location")
+                        if not location:
+                            raise PreviewError("Preview image redirects without a destination")
+                        try:
+                            current = _normalize_url(urljoin(current, location))
+                        except PreviewError as exc:
+                            raise PreviewAddressBlocked(str(exc)) from exc
+                        continue
+                    if response.status_code >= 400:
+                        raise PreviewError(f"Preview image returned HTTP {response.status_code}")
+
+                    content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                    if content_type not in _ALLOWED_IMAGE_TYPES:
+                        raise PreviewError("Preview image has an unsupported content type")
+
+                    chunks = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > _MAX_IMAGE_BYTES:
+                            raise PreviewError("Preview image exceeds maximum size")
+                        chunks.append(chunk)
+                    body = b"".join(chunks)
+                    mime = _detect_safe_image_mime(body)
+                    if not mime:
+                        raise PreviewError("Preview image data is not a supported raster image")
+                    return body, mime
+            except OutboundAddressBlocked as exc:
+                raise PreviewAddressBlocked(f"Preview image cannot be fetched: {exc}") from exc
+
+    raise PreviewError("Too many redirects")
+
+
 def setup_link_preview_routes() -> APIRouter:
     router = APIRouter(tags=["link-preview"])
 
@@ -275,6 +373,8 @@ def setup_link_preview_routes() -> APIRouter:
 
         try:
             data = await _fetch_preview(target)
+            if data.get("image"):
+                data = {**data, "image": _proxy_image_url(data["image"])}
         except PreviewAddressBlocked as exc:
             host = urlparse(target).hostname or target
             logger.info("link preview blocked for %s: %s", host, exc)
@@ -304,5 +404,34 @@ def setup_link_preview_routes() -> APIRouter:
 
         _cache_set(target, data)
         return data
+
+    @router.get("/api/link-preview/image")
+    async def preview_image(
+        request: Request,
+        url: str = Query(..., max_length=_MAX_URL),
+    ):
+        require_user(request)
+        try:
+            target = _normalize_url(url)
+            target = _validate_target_url(target)
+        except (PreviewError, OutboundAddressBlocked, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        try:
+            body, mime = await _fetch_preview_image(target)
+        except PreviewAddressBlocked as exc:
+            host = urlparse(target).hostname or target
+            logger.info("link preview image blocked for %s: %s", host, exc)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PreviewError as exc:
+            host = urlparse(target).hostname or target
+            logger.info("link preview image unavailable for %s: %s", host, exc)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            host = urlparse(target).hostname or target
+            logger.info("link preview image failed for %s: %s", host, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Preview image unavailable") from exc
+
+        return Response(content=body, media_type=mime, headers=_IMAGE_RESPONSE_HEADERS)
 
     return router

@@ -3,17 +3,13 @@
 // Chat links point at arbitrary sites. Opening them immediately is easy to do
 // by accident, so a click first shows a small preview card: the page title,
 // thumbnail, and an explicit "Open link" action. Preview metadata is fetched
-// lazily (and cached) so reading a chat never contacts third-party sites.
+// only on an explicit click (and cached), and thumbnails load strictly through
+// the authenticated same-origin preview image endpoint so reading or previewing
+// a chat never contacts third-party hosts directly.
 
 const CACHE_LIMIT = 100;
 const previewCache = new Map();
 const previewPromises = new Map();
-const preloadSeen = new Set();
-const preloadQueue = [];
-const preloadImages = new Set();
-let preloadActive = 0;
-let preloadScheduled = false;
-const PRELOAD_CONCURRENCY = 2;
 
 let popover = null;
 let activeLink = null;
@@ -30,32 +26,45 @@ function hostOf(url) {
   }
 }
 
-function isLikelyLocalOrPrivateHost(url) {
+function proxyImageUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/link-preview/image?url=')) return trimmed;
   try {
-    const host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
-    if (!host) return true;
-    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-    if (host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '0.0.0.0') return true;
-    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host)) return true;
-    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return true;
-    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
-    if (/^(fc|fd|fe[89ab])/i.test(host) && host.includes(':')) return true;
-    return false;
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return '/api/link-preview/image?url=' + encodeURIComponent(parsed.href);
+    }
   } catch (_) {
-    return true;
+    return '';
   }
+  return '';
 }
 
 function isPreviewable(link) {
-  if (!link || !link.closest) return false;
+  if (!link || !link.closest || !link.getAttribute) return false;
   if (!link.closest('.msg .body')) return false;
-  // Image cards and the sources rail already carry their own affordances.
-  if (link.closest('.chat-image, .chat-image-open, .chat-image-source, .source-link')) {
+  // Image cards, sources rail, and in-app action links carry their own affordances.
+  if (link.closest('.chat-image, .chat-image-open, .chat-image-source, .source-link, .agent-thread-summary-link')) {
+    return false;
+  }
+  if (link.hasAttribute('download')) return false;
+  if (link.dataset && (link.dataset.directOpen === '1' || link.dataset.noteHistory)) {
+    return false;
+  }
+  const rawHref = (link.getAttribute('href') || '').trim();
+  // Exclude fragment links (#notes-more-..., #note-..., #plan) and relative app paths.
+  if (!rawHref || rawHref.startsWith('#') || !/^https?:\/\//i.test(rawHref)) {
     return false;
   }
   try {
-    const parsed = new URL(link.href);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const parsed = new URL(rawHref);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (window.location && window.location.origin && parsed.origin === window.location.origin) {
+      return false;
+    }
+    return true;
   } catch (_) {
     return false;
   }
@@ -140,6 +149,7 @@ function showPopover(link, keyboard) {
   pop.querySelector('.link-preview-letter').hidden = false;
   const img = pop.querySelector('.link-preview-img');
   img.hidden = true;
+  img.onload = img.onerror = null;
   img.removeAttribute('src');
   const favicon = pop.querySelector('.link-preview-favicon');
   favicon.hidden = true;
@@ -213,54 +223,45 @@ function loadPreviewData(href) {
 
 function renderPreview(data, link) {
   if (!popover || activeLink !== link || popover.hidden) return;
-  const host = hostOf(link.href);
+  // Keep the original link href (including fragments and host) so the action
+  // never silently changes destination or disagrees with the displayed host.
+  const targetHref = link.href;
+  const host = hostOf(targetHref);
   const title = String(data.title || host).trim() || host;
   const description = String(data.description || '').trim();
-  const site = String(data.site_name || host).trim();
+  const rawSite = String(data.site_name || '').trim();
+  const metaHost = data && data.url ? hostOf(data.url) : '';
+  const site = (
+    rawSite
+    && rawSite.toLowerCase() !== host.toLowerCase()
+    && (!metaHost || rawSite.toLowerCase() !== metaHost.toLowerCase())
+  ) ? rawSite : '';
+
   popover.querySelector('.link-preview-title').textContent = title;
   popover.querySelector('.link-preview-desc').textContent = description;
   popover.querySelector('.link-preview-site').textContent =
-    site && site !== host ? site + ' \u00b7 ' + host : host;
-  popover.querySelector('.link-preview-open').href = data.url || link.href;
-  popover.querySelector('.link-preview-media').href = data.url || link.href;
+    site ? site + ' \u00b7 ' + host : host;
+  popover.querySelector('.link-preview-open').href = targetHref;
+  popover.querySelector('.link-preview-media').href = targetHref;
   popover.classList.remove('is-loading');
 
   const img = popover.querySelector('.link-preview-img');
   const favicon = popover.querySelector('.link-preview-favicon');
   const letter = popover.querySelector('.link-preview-letter');
-  const imageUrl = typeof data.image === 'string' ? data.image : '';
-  if (!/^https?:\/\//i.test(imageUrl)) {
-    img.hidden = true;
-    img.removeAttribute('src');
-    favicon.hidden = true;
-    favicon.onload = favicon.onerror = null;
-    letter.hidden = false;
-    const targetUrl = data.url || link.href;
-    if (!data.unavailable && !isLikelyLocalOrPrivateHost(targetUrl)) {
-      try {
-        const iconUrl = new URL('/favicon.ico', targetUrl).href;
-        favicon.onload = () => {
-          if (activeLink !== link || popover.hidden) return;
-          favicon.hidden = false;
-          letter.hidden = true;
-        };
-        favicon.onerror = () => {
-          favicon.hidden = true;
-          letter.hidden = false;
-        };
-        favicon.src = iconUrl;
-      } catch (_) {
-        favicon.removeAttribute('src');
-      }
-    } else {
-      favicon.removeAttribute('src');
-    }
-    positionPopover(link);
-    return;
-  }
   favicon.hidden = true;
   favicon.onload = favicon.onerror = null;
   favicon.removeAttribute('src');
+
+  const proxiedImage = data.unavailable ? '' : proxyImageUrl(data.image);
+  if (!proxiedImage) {
+    img.hidden = true;
+    img.onload = img.onerror = null;
+    img.removeAttribute('src');
+    letter.hidden = false;
+    positionPopover(link);
+    return;
+  }
+
   img.onload = () => {
     if (activeLink !== link || popover.hidden) return;
     img.hidden = false;
@@ -272,7 +273,7 @@ function renderPreview(data, link) {
     letter.hidden = false;
     positionPopover(link);
   };
-  img.src = imageUrl;
+  img.src = proxiedImage;
 }
 
 function hideOnScroll(event) {
@@ -319,7 +320,6 @@ document.addEventListener('click', (event) => {
     ? event.target.closest('.msg .body a[href]')
     : null;
   if (!isPreviewable(link)) return;
-  if (link.dataset && link.dataset.directOpen === '1') return;
   event.preventDefault();
   event.stopPropagation();
   // The second click of a double-click must not toggle the card; dblclick
@@ -356,7 +356,6 @@ document.addEventListener('dblclick', (event) => {
     ? event.target.closest('.msg .body a[href]')
     : null;
   if (!isPreviewable(link)) return;
-  if (link.dataset && link.dataset.directOpen === '1') return;
   event.preventDefault();
   event.stopPropagation();
   cancelPendingClick();
@@ -380,105 +379,3 @@ document.addEventListener('keydown', (event) => {
 });
 
 export { hidePopover };
-
-// Silent warm-up: once a message renders, fetch its link metadata and decode
-// the thumbnail/favicon in the background so the hover card opens instantly.
-function preloadPreviewImage(url) {
-  if (!/^https?:\/\//i.test(url) || preloadImages.has(url)) return;
-  preloadImages.add(url);
-  const image = new Image();
-  image.referrerPolicy = 'no-referrer';
-  image.decoding = 'async';
-  image.onload = image.onerror = () => preloadImages.delete(url);
-  image.src = url;
-}
-
-function runPreloadQueue() {
-  preloadScheduled = false;
-  while (preloadActive < PRELOAD_CONCURRENCY && preloadQueue.length) {
-    const href = preloadQueue.shift();
-    preloadActive += 1;
-    loadPreviewData(href)
-      .then((data) => {
-        const image = data && typeof data.image === 'string' ? data.image : '';
-        if (image) preloadPreviewImage(image);
-        try {
-          if (data && data.url && !data.unavailable && !isLikelyLocalOrPrivateHost(data.url)) {
-            preloadPreviewImage(new URL('/favicon.ico', data.url).href);
-          }
-        } catch (_) {}
-      })
-      .catch(() => {})
-      .finally(() => {
-        preloadActive -= 1;
-        if (preloadQueue.length) schedulePreloadQueue();
-      });
-  }
-}
-
-function schedulePreloadQueue() {
-  if (preloadScheduled) return;
-  preloadScheduled = true;
-  if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(runPreloadQueue, { timeout: 1200 });
-  } else {
-    setTimeout(runPreloadQueue, 120);
-  }
-}
-
-function queuePreviewHref(href) {
-  if (!href || isLikelyLocalOrPrivateHost(href)) return;
-  if (previewCache.has(href) || previewPromises.has(href) || preloadSeen.has(href)) return;
-  preloadSeen.add(href);
-  preloadQueue.push(href);
-  schedulePreloadQueue();
-}
-
-// A streaming reply re-renders its links many times, each with a longer,
-// still-incomplete URL. Preloading those asks the server to fetch pages that
-// do not exist and stalls the stream. Only preload a link once it has stayed
-// in the page, unchanged, for a moment.
-const PRELOAD_SETTLE_MS = 1500;
-const settlePending = new WeakSet();
-
-function queueWhenSettled(link) {
-  if (!link || settlePending.has(link)) return;
-  settlePending.add(link);
-  const href = link.href;
-  setTimeout(() => {
-    settlePending.delete(link);
-    if (!link.isConnected) return;
-    if (link.href !== href) { queueWhenSettled(link); return; }
-    if (isPreviewable(link)) queuePreviewHref(href);
-  }, PRELOAD_SETTLE_MS);
-}
-
-function collectPreviewLinks(root) {
-  if (!root || !root.querySelectorAll) return;
-  root.querySelectorAll('.msg .body a[href]').forEach((link) => {
-    if (isPreviewable(link)) queueWhenSettled(link);
-  });
-}
-
-function startPreviewPreloader() {
-  if (!document.body) return;
-  collectPreviewLinks(document.body);
-  new MutationObserver((mutations) => {
-    for (const mutation of mutations) {
-      for (const node of mutation.addedNodes) {
-        if (node.nodeType !== 1) continue;
-        if (node.matches?.('a[href]')) {
-          if (isPreviewable(node)) queueWhenSettled(node);
-        } else {
-          collectPreviewLinks(node);
-        }
-      }
-    }
-  }).observe(document.body, { childList: true, subtree: true });
-}
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', startPreviewPreloader, { once: true });
-} else {
-  startPreviewPreloader();
-}
