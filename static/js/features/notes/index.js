@@ -414,6 +414,11 @@ const quickAdd = createQuickAdd({
     else app.prependNote(savedNote);
     _renderNotes();
   },
+  onNoteReloaded: reloadedNote => {
+    if (!reloadedNote) return;
+    const idx = state.notes.findIndex(n => n.id === reloadedNote.id);
+    if (idx >= 0) app.replaceNoteAt(idx, reloadedNote);
+  },
   getDrawing: () => drawing,
   getColors: () => colors,
   archiveNote: id => _archiveNoteById(id),
