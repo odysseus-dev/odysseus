@@ -177,6 +177,7 @@ const PRECACHE = [
   '/static/js/executionPolicy.js?v=20261214policy',
   '/static/js/workspace.js?v=20261231safehtml',
   '/static/js/cookbook.js',
+  '/static/js/cookbook/domain/running/barPercent.js',
   '/static/js/cookbook/domain/running/taskPresentation.js',
   '/static/js/cookbook/domain/running/servePhase.js',
   '/static/js/cookbook/domain/running/stoppedServer.js',

@@ -361,9 +361,11 @@ class Mailbox:
         if command == "FETCH":
             return "OK", [(b"1 (UID %s BODY[HEADER] {1}" % u.encode(), mail[u]) for u in uids if u in mail]
         if command == "MOVE":
+            # Like a real server: OK, also for a UID that is no longer there.
             for u in uids:
-                self.folders[self._name(args[0])][str(self.next_uid)] = mail.pop(u)
-                self.next_uid += 1
+                if u in mail:
+                    self.folders[self._name(args[0])][str(self.next_uid)] = mail.pop(u)
+                    self.next_uid += 1
             return "OK", []
         return "NO", []
 
@@ -428,6 +430,46 @@ def test_undo_restores_what_organize_moved_and_nothing_else(monkeypatch, tmp_pat
     assert "Bills/2026-11" not in box.folders
     assert _tag_rows(db_path)[0][2] == "INBOX"
     assert undo()["moved"] == 0
+
+
+def _twelve_bills(db_path):
+    for n in range(1, 13):
+        _insert_index_row(db_path, uid=str(n), message_id=f"<b{n}@example.com>", subject="Monthly bill")
+    return {str(n): _message(subject="Monthly bill", message_id=f"<b{n}@example.com>") for n in range(1, 13)}
+
+
+def test_organize_continues_with_the_next_mail_on_each_run(monkeypatch, tmp_path):
+    box, db_path, organize, undo = _mailbox_endpoints(monkeypatch, tmp_path, {"INBOX": {}})
+    box.folders["INBOX"] = _twelve_bills(db_path)
+
+    runs = [(organize()["filed"], len(box.folders["INBOX"])) for _ in range(3)]
+
+    assert runs == [(10, 2), (2, 0), (0, 0)]
+    assert undo()["moved"] == 12
+    assert len(box.folders["INBOX"]) == 12
+    assert undo()["moved"] == 0
+
+
+def test_mail_that_left_the_folder_takes_no_place_in_a_run(monkeypatch, tmp_path):
+    box, db_path, organize, _undo = _mailbox_endpoints(monkeypatch, tmp_path, {"INBOX": {}})
+    bills = _twelve_bills(db_path)
+    # Ten were filed elsewhere, by another mail program.
+    box.folders["INBOX"] = {uid: bills[uid] for uid in ("5", "12")}
+
+    result = organize()
+
+    assert (result["filed"], result["scanned"]) == (2, 2)
+    assert box.folders["INBOX"] == {} and len(box.folders["Bills/2026-11"]) == 2
+
+
+def test_an_unreadable_folder_is_an_error_and_keeps_the_index(monkeypatch, tmp_path):
+    box, db_path, organize, _undo = _mailbox_endpoints(monkeypatch, tmp_path, {"INBOX": {}})
+    box.folders["INBOX"] = _twelve_bills(db_path)
+    monkeypatch.setattr(box, "uid", lambda *args: ("NO", []))
+
+    assert organize()["success"] is False
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM email_message_index").fetchone()[0] == 12
 
 
 def test_undo_records_follow_a_renamed_account(monkeypatch, tmp_path):

@@ -1,5 +1,6 @@
 import json
 import asyncio
+import re
 from pathlib import Path
 
 from src.adblock import AD_DOMAINS, route_patterns
@@ -10,7 +11,7 @@ def test_adblock_covers_common_ad_and_tracker_hosts():
     assert {'doubleclick.net', 'googlesyndication.com', 'taboola.com', 'criteo.com'} <= set(AD_DOMAINS)
     patterns = set(route_patterns())
     assert {'**//*doubleclick.net/**'} <= patterns
-    assert not any('facebook.com' in p for p in patterns)
+    assert not [p for p in patterns if re.search(r'facebook\.com', p)]
 
 
 def test_live_browser_installs_and_removes_ad_routes():

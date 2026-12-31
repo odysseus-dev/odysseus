@@ -634,6 +634,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         except Exception as e:
             logger.warning("Failed to rename user prefs %s -> %s: %s", old_username, new_username, e)
 
+        try:
+            from routes.email.email_routes import rename_blocked_senders
+            rename_blocked_senders(old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename blocked senders %s -> %s: %s", old_username, new_username, e)
+
         # In-flight deep-research tasks live in the process-local
         # ResearchHandler registry. They are not covered by the persisted JSON
         # migration above, but the research routes filter and cancel by this
@@ -1195,6 +1201,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             except Exception as exc:
                 logger.error("Failed to purge email caches for deleted user %s: %s", target_owner, exc)
                 failed_stages.append("email_caches")
+
+            try:
+                from routes.email.email_routes import purge_blocked_senders
+                purge_blocked_senders(target_owner)
+            except Exception as exc:
+                logger.error("Failed to purge blocked senders for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("blocked_senders")
 
             try:
                 app_state = getattr(getattr(request, "app", None), "state", None)
