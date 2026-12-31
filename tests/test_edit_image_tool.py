@@ -173,7 +173,7 @@ def test_uploaded_image_edit_uses_owner_scoped_reference(monkeypatch, tmp_path):
     assert len(calls) == 1
     monkeypatch.setattr('src.settings.load_settings', lambda: {'image_gen_enabled': False})
     disabled = asyncio.run(do_edit_image(args, owner='alice'))
-    assert 'disabled' in disabled['error']
+    assert 'switched off' in disabled['error']
     assert len(calls) == 1
 
 

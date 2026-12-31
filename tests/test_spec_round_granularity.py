@@ -46,7 +46,7 @@ def test_keeps_top_picks_core_and_required_tools(monkeypatch):
     monkeypatch.setenv("ODYSSEUS_SPEC_GRANULARITY", "round")
     monkeypatch.setenv("ODYSSEUS_SPEC_TOPK", "2")
     names, seen = _run(monkeypatch, contract=SimpleNamespace(required={"send_email"}, required_read_operation=None))
-    assert names == ["web_search", "manage_notes", "manage_tasks", "send_email"]
+    assert names == ["web_search", "manage_notes", "manage_tasks", "read_email", "send_email"]
     assert "find the release date" in seen[0] and "Latest tool result:\npage text" in seen[0]
 
 
@@ -70,10 +70,10 @@ def test_a_chat_keeps_its_menu_until_a_new_tool_is_wanted(monkeypatch):
     assert step([("web_search", 0.9)]) == first
     assert step([("web_search", 0.1)], decided=False) == first
     grown = step([("send_email", 0.9)])
-    assert grown == ["web_search", "manage_notes", "send_email"]
+    assert grown == ["web_search", "manage_notes", "read_email", "send_email"]
     assert step([("manage_notes", 0.9)]) == grown
-    # The new tool goes to the end, so the prompt before it stays reusable.
-    assert step([("read_email", 0.9)]) == [*grown, "read_email"]
+    # New tools go to the end, so the prompt before it stays reusable.
+    assert step([("read_email", 0.9)]) == grown
     # A tool switched off for this turn is never brought back from the kept menu.
     assert "send_email" not in step([("manage_notes", 0.9)], menu=MENU[:-1])
     assert step([("manage_tasks", 0.9)], chat="other") == ["web_search", "manage_tasks"]
@@ -246,7 +246,7 @@ def test_ajax_is_told_the_date_where_the_user_is(monkeypatch):
                 assert preview.today_line(late_evening_utc).startswith(f"Today is {today} ")
         set_user_timezone("Asia/Tokyo", 540)
         line = preview.today_line(late_evening_utc)
-        assert line.startswith("Today is Friday 2027-01-01 for the user. The next days, from tomorrow: Saturday 2027-01-02, ")
+        assert line.startswith("Today is Friday 2027-01-01 for the user (time zone Asia/Tokyo). The next days, from tomorrow: Saturday 2027-01-02, ")
         assert "Monday 2027-01-04" in line and line.endswith("Friday 2027-01-08.")
     finally:
         clear_user_time_context()

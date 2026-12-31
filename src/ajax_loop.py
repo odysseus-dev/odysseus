@@ -792,6 +792,8 @@ def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_too
             )
             if name in base_offered and not _denied(name)
         }
+    from src.clean_agent_preview import whole_email_family
+    want |= {name for name in whole_email_family(want & base_offered, base_offered) if not _denied(name)}
     if ("private_browser" in base_offered
             and not _denied("private_browser")
             and re.search(r"private[_ -]?browser", _spec_user_text, re.IGNORECASE)):

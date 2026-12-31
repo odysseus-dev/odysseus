@@ -53,7 +53,7 @@ def test_openrouter_gpt_5_4_image_uses_images_endpoint(image_transport, monkeypa
 def test_native_generation_respects_admin_disable(monkeypatch):
     monkeypatch.setattr(settings, 'load_settings', lambda: {'image_gen_enabled': False})
     result = asyncio.run(ai_interaction.do_generate_image(json.dumps({'prompt': 'A city'})))
-    assert 'disabled' in result['error']
+    assert 'switched off' in result['error']
 
 
 @pytest.mark.parametrize('editing', [False, True])
