@@ -29,6 +29,7 @@
     "tests/notesExports.test.mjs",
     "tests/notesExternalImages.test.mjs",
     "tests/notesHistory.test.mjs",
+    "tests/notesInlineSession.test.mjs",
     "tests/notesLayout.test.mjs",
     "tests/notesListConditional.test.mjs",
     "tests/notesMarkdownSanitize.test.mjs",

@@ -2525,7 +2525,7 @@ if _DEEPSEEK_REASONING_EFFORT not in {"high", "max"}:
 
 # Models that support structured thinking — may output </think> without opening tag
 _THINKING_MODEL_PATTERNS = (
-    "qwen3", "qwen4", "qwq", "deepseek-r1", "deepseek-reasoner", "deepseek-v4",
+    "qwen3", "qwen4", "qwq", "ajax", "deepseek-r1", "deepseek-reasoner", "deepseek-v4",
     "minimax", "m2-reap", "gemma", "stepfun", "step-3", "step3",
     "magistral", "mistral-small", "mistral-medium",
 )
@@ -5751,6 +5751,7 @@ async def _stream_candidate_with_context_recovery(
     recovery_context_limit: Optional[int] = None
     degenerate_recovery_attempted = False
     availability_recovery_attempted = False
+    reasoning_recovery_attempted = False
     # The part of the provider's token count that our estimate sees.
     shortfall = 1.0
 
@@ -5832,6 +5833,26 @@ async def _stream_candidate_with_context_recovery(
                     event_data.get("type") == "tool_calls"
                     and bool(event_data.get("calls"))
                 )
+
+                if (
+                    chunk.startswith("event: error")
+                    and not emitted
+                    and not reasoning_recovery_attempted
+                    and "reasoning_effort" in _stream_error_text(chunk).lower()
+                ):
+                    reasoning_recovery_attempted = True
+                    candidate_kwargs = {
+                        key: value
+                        for key, value in candidate_kwargs.items()
+                        if key != "reasoning_effort"
+                    }
+                    logger.warning(
+                        "[reasoning-recovery] provider rejected reasoning_effort for "
+                        "model=%s; retrying without reasoning_effort",
+                        model,
+                    )
+                    retry = True
+                    break
 
                 if (
                     chunk.startswith("event: error")

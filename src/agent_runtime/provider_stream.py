@@ -167,6 +167,7 @@ class UsageAccumulator:
     __slots__ = (
         "input_tokens", "output_tokens", "reported", "last_round_input_tokens",
         "gen_tps", "prefill_tps", "cost_usd",
+        "gen_elapsed", "_round_last_delta",
         "round_input_tokens", "round_output_tokens", "round_reported",
     )
 
@@ -178,20 +179,39 @@ class UsageAccumulator:
         self.gen_tps = 0
         self.prefill_tps = 0
         self.cost_usd = 0.0
+        self.gen_elapsed = 0.0
+        self._round_last_delta = None
         self.begin_round()
 
     def begin_round(self) -> None:
         self.round_input_tokens = 0
         self.round_output_tokens = 0
         self.round_reported = False
+        self._round_last_delta = None
+
+    def note_delta(self, now: float) -> None:
+        """Accumulate generation-only time between streamed deltas inside one round."""
+        if self._round_last_delta is not None and now >= self._round_last_delta:
+            self.gen_elapsed += now - self._round_last_delta
+        self._round_last_delta = now
 
     def speed_metrics(self, elapsed: float) -> dict:
-        """The answer time and its speed: measured decode speed, else observed tokens per second."""
+        """The answer time and its speed: backend decode, generation-only, else wall tok/s."""
         metrics = {"response_time": round(elapsed, 2)}
+        wall_tps = round(self.output_tokens / elapsed, 2) if self.reported and elapsed > 0 else 0
         if self.gen_tps:
             metrics.update(tokens_per_second=round(self.gen_tps, 2), tps_source="backend")
+            if wall_tps > 0:
+                metrics["wall_tokens_per_second"] = wall_tps
+        elif self.reported and self.gen_elapsed > 0.05 and self.output_tokens > 0:
+            metrics.update(
+                tokens_per_second=round(self.output_tokens / self.gen_elapsed, 2),
+                tps_source="generation",
+                wall_tokens_per_second=wall_tps,
+                generation_time=round(self.gen_elapsed, 3),
+            )
         elif self.reported and elapsed > 0:
-            metrics.update(tokens_per_second=round(self.output_tokens / elapsed, 2), tps_source="computed")
+            metrics.update(tokens_per_second=wall_tps, tps_source="computed")
         if self.prefill_tps:
             metrics["prefill_tps"] = round(self.prefill_tps, 2)
         return metrics
