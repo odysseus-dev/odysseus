@@ -615,7 +615,7 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
     # whose nearest ancestor that's also a quote container is None).
     all_quotes = [t for t in soup.find_all(True) if _is_quote_container(t)]
     if not all_quotes:
-        return _split_inline_outlook_headers(soup)
+        return None
 
     def has_quote_ancestor(t) -> bool:
         p = t.parent

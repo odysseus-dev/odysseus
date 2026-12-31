@@ -1,5 +1,5 @@
-// Unified Integrations panel: the combined gallery of API, CalDAV, CardDAV,
-// email, vault, MCP and agent integrations and their create/edit forms.
+// Unified Integrations panel: the combined list of API, CalDAV, CardDAV, email,
+// vault, MCP and agent integrations and their create/edit forms.
 
 import { byId as el } from '../dom.js';
 import { notifyIntegrationsChanged } from './events.js';
@@ -24,103 +24,6 @@ const INTG_TYPES = {
   claude:  { label: 'Claude',  icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></svg>' },
   vault:   { label: 'Vault',   icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' },
 };
-
-const _intgTile = (content, bg) => `<svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true" focusable="false"><rect width="40" height="40" rx="10" fill="${bg}"/>${content}</svg>`;
-const _intgLetter = (letter, bg) => _intgTile(`<text x="20" y="26" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="18" font-weight="700" fill="#fff">${letter}</text>`, bg);
-const _intgGlyph = (glyph, bg) => _intgTile(`<g transform="translate(8 8)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${glyph}</g>`, bg);
-
-const INTG_LOGOS = {
-  miniflux:        _intgLetter('M', '#214c87'),
-  gitea:           _intgLetter('G', '#609926'),
-  linkding:        _intgGlyph('<path d="M5 3h14a1 1 0 0 1 1 1v17l-8-5-8 5V4a1 1 0 0 1 1-1z"/>', '#1f2937'),
-  homeassistant:   _intgGlyph('<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>', '#41bdf5'),
-  ntfy:            _intgGlyph('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>', '#317f43'),
-  discord_webhook: _intgLetter('D', '#5865f2'),
-  vaultwarden:     _intgGlyph('<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>', '#175ddc'),
-  freshrss:        _intgGlyph('<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5" fill="#fff" stroke="none"/>', '#ef6c00'),
-  email:           _intgGlyph('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>', '#4a5568'),
-  caldav:          _intgGlyph('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>', '#c05621'),
-  contacts:        _intgGlyph('<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>', '#2f855a'),
-  carddav:         _intgGlyph('<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>', '#2f855a'),
-  mcp:             _intgGlyph('<path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>', '#6b46c1'),
-  codex:           _intgLetter('C', '#111'),
-  claude:          _intgLetter('C', '#d97757'),
-  gmail:           _intgGlyph('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>', '#ea4335'),
-  google_drive:    _intgGlyph('<path d="M8 3h8l6 10-4 7H6l-4-7z"/><path d="M8 3l4 7 4-7"/><path d="M12 10 6 20"/>', '#34a853'),
-  google_calendar: _intgGlyph('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 14h3v3H8z"/>', '#4285f4'),
-  github:          _intgLetter('G', '#24292f'),
-  slack:           _intgLetter('S', '#4a154b'),
-  notion:          _intgLetter('N', '#111827'),
-  linear:          _intgLetter('L', '#5e6ad2'),
-  api:             _intgGlyph('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>', '#4a5568'),
-};
-
-const INTG_NATIVE_CATALOG = [
-  { type: 'email', preset: 'gmail', name: 'Gmail', category: 'Communication', summary: 'Connect a Gmail inbox with Google OAuth.', logo: 'gmail' },
-  { type: 'email', name: 'Email', category: 'Communication', summary: 'Read, search, and send from your own IMAP/SMTP mailbox.' },
-  { type: 'caldav', name: 'CalDAV Calendar', category: 'Productivity', summary: 'Sync calendars from Fastmail, Nextcloud, Google, and more.' },
-  { type: 'carddav', name: 'Contacts', category: 'Productivity', summary: 'Sync contacts from a CardDAV address book.' },
-  { type: 'mcp', name: 'MCP Server', category: 'Work', summary: 'Give the agent tools from a Model Context Protocol server.' },
-  { type: 'codex', name: 'Codex Agent', category: 'AI Agents', summary: 'Connect a Codex agent with a scoped Odysseus token.' },
-  { type: 'claude', name: 'Claude Agent', category: 'AI Agents', summary: 'Connect a Claude agent with a scoped Odysseus token.' },
-];
-
-const INTG_MCP_CATALOG = [
-  {
-    type: 'mcp', preset: 'google_drive', name: 'Google Drive', category: 'Productivity', logo: 'google_drive',
-    summary: 'Search, read, and summarize files in Google Drive.',
-    command: 'npx', args: ['-y', '@modelcontextprotocol/server-gdrive'], env: {},
-    help: 'Click Save, then authorize Google Drive in the browser tab if prompted.',
-  },
-  {
-    type: 'mcp', preset: 'google_calendar', name: 'Google Calendar', category: 'Productivity', logo: 'google_calendar',
-    summary: 'Read and create events in Google Calendar.',
-    command: 'npx', args: ['-y', '@cocal/google-calendar-mcp'], env: { GOOGLE_OAUTH_CREDENTIALS: '' },
-    help: 'Set GOOGLE_OAUTH_CREDENTIALS to the full path of a downloaded Google OAuth desktop credentials JSON file.',
-  },
-  {
-    type: 'mcp', preset: 'github', name: 'GitHub', category: 'Work', logo: 'github',
-    summary: 'Browse repos, issues, pull requests, and code on GitHub.',
-    command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_PERSONAL_ACCESS_TOKEN: '' },
-    help: 'Paste a GitHub fine-grained personal access token into GITHUB_PERSONAL_ACCESS_TOKEN.',
-  },
-  {
-    type: 'mcp', preset: 'slack', name: 'Slack', category: 'Communication', logo: 'slack',
-    summary: 'Read channels and send messages in Slack.',
-    command: 'npx', args: ['-y', '@modelcontextprotocol/server-slack'], env: { SLACK_BOT_TOKEN: '', SLACK_TEAM_ID: '' },
-    help: 'Fill in a Slack bot token (starts with xoxb-) and your Slack team ID.',
-  },
-  {
-    type: 'mcp', preset: 'notion', name: 'Notion', category: 'Productivity', logo: 'notion',
-    summary: 'Search pages and databases in Notion.',
-    command: 'npx', args: ['-y', '@notionhq/notion-mcp-server'], env: { OPENAPI_MCP_HEADERS: '{"Authorization":"Bearer YOUR_NOTION_TOKEN","Notion-Version":"2022-06-28"}' },
-    help: 'Replace YOUR_NOTION_TOKEN in OPENAPI_MCP_HEADERS with a Notion internal integration secret.',
-  },
-  {
-    type: 'mcp', preset: 'linear', name: 'Linear', category: 'Work', logo: 'linear',
-    summary: 'Read and update issues, projects, and cycles in Linear.',
-    command: 'npx', args: ['-y', 'mcp-linear'], env: { LINEAR_API_KEY: '' },
-    help: 'Fill in a Linear personal API key.',
-  },
-];
-
-const INTG_PRESET_FALLBACK = {
-  miniflux: { category: 'Reading', summary: 'Read feeds and articles from your Miniflux instance.' },
-  gitea: { category: 'Work', summary: 'Browse repos, issues, and pull requests in Gitea.' },
-  linkding: { category: 'Reading', summary: 'Search and save bookmarks from Linkding.' },
-  homeassistant: { category: 'Home', summary: 'Control smart-home devices and read sensor state.' },
-  ntfy: { category: 'Notifications', summary: 'Send push notifications to your phone through ntfy.' },
-  discord_webhook: { category: 'Notifications', summary: 'Post reminders and alerts to a Discord channel.' },
-  vaultwarden: { category: 'Security', summary: 'Read vault items from a Vaultwarden server.' },
-  freshrss: { category: 'Reading', summary: 'Read and manage feeds from your FreshRSS server.' },
-};
-
-const INTG_HIDDEN_PRESETS = new Set(['vaultwarden']);
-const INTG_CATEGORY_ORDER = ['Reading', 'Work', 'Home', 'Communication', 'Notifications', 'Productivity', 'AI Agents', 'Security'];
-
-function intgLogo(key) {
-  return INTG_LOGOS[key] || INTG_LOGOS.api;
-}
 
 let _unifiedInited = false;
 let _refreshForAccess = null;
@@ -192,7 +95,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
   };
 
   async function fetchAll() {
-    const [apiRes, calRes, cardRes, contactsRes, emailAccountsRes, mcpRes, vaultRes, tokenRes, presetsRes] = await Promise.all([
+    const [apiRes, calRes, cardRes, contactsRes, emailAccountsRes, mcpRes, vaultRes, tokenRes, calendarsRes] = await Promise.all([
       adminJson('/api/auth/integrations', { integrations: [] }),
       fetch('/api/calendar/config/accounts', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : { accounts: [] }).catch(() => ({ accounts: [] })),
       adminJson('/api/contacts/config', {}),
@@ -201,30 +104,16 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
       adminJson('/api/mcp/servers', []),
       adminJson('/api/vault/config', {}),
       adminJson('/api/tokens', []),
-      fetch('/api/auth/integrations/presets', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : { presets: {} }).catch(() => ({ presets: {} })),
+      fetch('/api/calendar/calendars', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : { calendars: [] }).catch(() => ({ calendars: [] })),
     ]);
-    const presets = presetsRes.presets || {};
     const items = [];
     // API integrations
     for (const intg of (apiRes.integrations || [])) {
-      const meta = { ...(INTG_PRESET_FALLBACK[intg.preset] || {}), ...(presets[intg.preset] || {}) };
-      const enabled = intg.enabled !== false;
-      items.push({
-        type: 'api',
-        id: intg.id,
-        name: intg.name || 'Unnamed',
-        detail: intg.base_url || '',
-        summary: meta.summary || (intg.preset ? 'API connector' : 'Custom API connection'),
-        category: meta.category || 'Work',
-        enabled,
-        status: enabled ? 'Connected' : 'Disabled',
-        statusTone: enabled ? 'ok' : 'muted',
-        data: intg,
-      });
+      items.push({ type: 'api', id: intg.id, name: intg.name || 'Unnamed', detail: intg.base_url || '', enabled: intg.enabled !== false, data: intg });
     }
     // CalDAV — one card per account
     for (const acc of (calRes.accounts || [])) {
-      items.push({ type: 'caldav', id: acc.id, name: acc.label || 'Calendar (CalDAV)', detail: acc.url, summary: 'Connected calendar account.', category: 'Productivity', enabled: true, status: 'Connected', statusTone: 'ok', data: acc });
+      items.push({ type: 'caldav', id: acc.id, name: acc.label || 'Calendar (CalDAV)', detail: acc.url, enabled: true, data: acc });
     }
     // Contacts import first, then the optional CardDAV sync account.
     const contactCount = Number(contactsRes.count || (contactsRes.contacts || []).length || 0);
@@ -234,11 +123,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
         id: '__contacts__',
         name: 'Contacts Import',
         detail: `${contactCount} contact${contactCount === 1 ? '' : 's'}`,
-        summary: 'Contacts imported from a file.',
-        category: 'Productivity',
         enabled: true,
-        status: 'Connected',
-        statusTone: 'ok',
         data: contactsRes,
       });
     }
@@ -248,11 +133,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
         id: '__carddav__',
         name: 'Contacts (CardDAV)',
         detail: cardRes.url,
-        summary: 'Contact sync from a CardDAV address book.',
-        category: 'Productivity',
         enabled: true,
-        status: 'Connected',
-        statusTone: 'ok',
         data: cardRes,
       });
     }
@@ -260,20 +141,13 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     for (const acc of (emailAccountsRes.accounts || [])) {
       const label = acc.name + (acc.is_default ? ' (default)' : '');
       const detail = [acc.from_address || acc.imap_user, acc.imap_host].filter(Boolean).join(' — ');
-      const enabled = acc.enabled !== false;
-      items.push({ type: 'email', id: acc.id, name: label, detail, summary: 'Mailbox connection for reading and sending.', category: 'Communication', enabled, status: enabled ? 'Connected' : 'Disabled', statusTone: enabled ? 'ok' : 'muted', data: acc });
+      items.push({ type: 'email', id: acc.id, name: label, detail, enabled: acc.enabled !== false, data: acc });
     }
     // MCP servers
     const mcpList = Array.isArray(mcpRes) ? mcpRes : (mcpRes.servers || []);
     for (const srv of mcpList) {
       const statusText = srv.needs_oauth ? 'needs auth' : srv.status === 'connected' ? `${srv.enabled_tool_count}/${srv.tool_count} tools` : srv.status === 'error' ? 'error' : 'disconnected';
-      let status = 'Configured';
-      let statusTone = 'muted';
-      if (srv.needs_oauth) { status = 'Needs auth'; statusTone = 'warn'; }
-      else if (srv.status === 'error') { status = 'Error'; statusTone = 'error'; }
-      else if (srv.status === 'connected') { status = 'Connected'; statusTone = 'ok'; }
-      if (srv.is_enabled === false) { status = 'Disabled'; statusTone = 'muted'; }
-      items.push({ type: 'mcp', id: srv.id || srv.name, name: srv.name || 'MCP Server', detail: statusText, summary: 'Tools exposed to the agent over MCP.', category: 'Work', enabled: srv.is_enabled !== false, status, statusTone, data: srv });
+      items.push({ type: 'mcp', id: srv.id || srv.name, name: srv.name || 'MCP Server', detail: statusText, enabled: srv.is_enabled !== false, data: srv });
     }
     for (const tok of (Array.isArray(tokenRes) ? tokenRes : [])) {
       const scopes = tok.scopes || [];
@@ -287,10 +161,10 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
       }
       if (!agentType) continue;
       const detail = `${tok.token_prefix || 'token'}... - ${scopes.join(', ') || 'chat'}`;
-      items.push({ type: agentType, id: tok.id, name: tok.name || (agentType === 'claude' ? 'Claude Agent' : 'Codex Agent'), detail, summary: 'Scoped access token for an external agent.', category: 'AI Agents', enabled: true, status: 'Connected', statusTone: 'ok', data: tok });
+      items.push({ type: agentType, id: tok.id, name: tok.name || (agentType === 'claude' ? 'Claude Agent' : 'Codex Agent'), detail, enabled: true, data: tok });
     }
     // Vaultwarden removed as an integration option.
-    return { items, presets };
+    return items;
   }
 
   function renderCard(item) {
@@ -325,82 +199,37 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
   }
 
   async function renderListNow(seq) {
-    const { items, presets } = await fetchAll();
+    const items = await fetchAll();
     if (seq !== renderSeq) return latestRender;
-    const catalog = _catalogEntries(items, presets);
-    if (seq !== renderSeq) return latestRender;
-    const categories = _galleryCategories(items, catalog);
     const noticeHtml = integrationNotice ? `
       <div class="intg-followup-note" style="display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:8px;border:1px solid color-mix(in srgb, var(--accent, var(--red)) 35%, transparent);border-left:3px solid var(--accent, var(--red));border-radius:5px;background:color-mix(in srgb, var(--accent, var(--red)) 8%, transparent);font-size:11px;">
         <span style="flex:1;line-height:1.35">${esc(integrationNotice)}</span>
         <button type="button" class="admin-btn-sm intg-open-email-settings" style="white-space:nowrap;">Email settings</button>
       </div>` : '';
-    const connectedHtml = items.length
-      ? items.map(renderConnectedCard).join('')
-      : '<div class="intg-section-empty">Nothing connected yet. Pick a connector below to get started.</div>';
-    const catalogHtml = catalog.length
-      ? catalog.map(renderAvailableCard).join('')
-      : '<div class="intg-section-empty">Every connector in the catalog is connected.</div>';
-    listEl.innerHTML = `${noticeHtml}
-      <div class="intg-gallery-toolbar">
-        <label class="intg-search">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="intg-gallery-search" type="search" placeholder="Search connectors" autocomplete="off" value="${esc(_galleryQuery)}">
-        </label>
-        <div class="intg-filter-row" role="tablist" aria-label="Connector categories">
-          ${categories.map(c => `<button type="button" class="intg-filter${c === _galleryCategory ? ' active' : ''}" data-cat="${esc(c)}" role="tab" aria-selected="${c === _galleryCategory ? 'true' : 'false'}">${esc(c === 'all' ? 'All' : c)}</button>`).join('')}
-        </div>
-      </div>
-      <section class="intg-section" data-intg-section="connected">
-        <div class="intg-section-head"><h3>Connected</h3><span>${items.length}</span></div>
-        <div class="intg-grid">${connectedHtml}</div>
-      </section>
-      <section class="intg-section" data-intg-section="available">
-        <div class="intg-section-head"><h3>Available</h3><span>${catalog.length} connector${catalog.length === 1 ? '' : 's'}</span></div>
-        <div class="intg-grid">${catalogHtml}</div>
-      </section>
-      <div class="intg-no-results" hidden>No connectors match that search.</div>`;
+    if (items.length === 0) {
+      listEl.innerHTML = noticeHtml + '<div style="padding:12px;opacity:0.5;font-size:12px;text-align:center">No integrations configured</div>';
+    } else {
+      listEl.innerHTML = noticeHtml + items.map(renderCard).join('');
+    }
     listEl.querySelector('.intg-open-email-settings')?.addEventListener('click', (e) => {
       e.stopPropagation();
       _openEmailSettings();
     });
-    const searchInput = el('intg-gallery-search');
-    searchInput?.addEventListener('input', () => {
-      _galleryQuery = searchInput.value;
-      _applyGalleryFilter();
-    });
-    listEl.querySelectorAll('.intg-filter').forEach(btn => {
-      btn.addEventListener('click', () => {
-        _galleryCategory = btn.dataset.cat || 'all';
-        listEl.querySelectorAll('.intg-filter').forEach(b => {
-          const active = b === btn;
-          b.classList.toggle('active', active);
-          b.setAttribute('aria-selected', active ? 'true' : 'false');
-        });
-        _applyGalleryFilter();
-      });
-    });
-    listEl.querySelectorAll('.intg-card[data-intg-id]').forEach(card => {
-      const openCard = () => {
+    // Wire edit clicks
+    listEl.querySelectorAll('.intg-card').forEach(card => {
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('.intg-del-btn')) return;
         const type = card.dataset.intgType;
         const id = card.dataset.intgId;
+        // Toggle a class instead of mutating inline borderColor — the
+        // inline border shorthand made the reset unreliable, leaving
+        // stale accent borders on previously-clicked cards.
         listEl.querySelectorAll('.intg-card.intg-card-active').forEach(c => c.classList.remove('intg-card-active'));
         card.classList.add('intg-card-active');
         showForm(type, id);
-        setTimeout(() => formEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 120);
-      };
-      card.addEventListener('click', (e) => {
-        if (e.target.closest('.intg-del-btn')) return;
-        openCard();
-      });
-      card.addEventListener('keydown', (e) => {
-        if (e.target.closest('.intg-del-btn')) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          openCard();
-        }
       });
     });
+    // Wire delete
     listEl.querySelectorAll('.intg-del-btn').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -422,28 +251,12 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
           else if (type === 'codex' || type === 'claude') await fetch(`/api/tokens/${id}`, { method: 'DELETE', credentials: 'same-origin' });
           else if (type === 'vault') await fetch('/api/vault/logout', { method: 'POST', credentials: 'same-origin' });
         } catch (_) {}
+        formEl.style.display = 'none';
         closeForm();
         await renderList();
         notifyIntegrationsChanged();
       });
     });
-    listEl.querySelectorAll('[data-intg-add]').forEach(card => {
-      const addCard = () => {
-        if (!window._isAdmin) return;
-        const type = card.dataset.intgType;
-        const preset = card.dataset.intgPreset || undefined;
-        showForm(type, 'new', preset);
-        setTimeout(() => formEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 120);
-      };
-      card.addEventListener('click', addCard);
-      card.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          addCard();
-        }
-      });
-    });
-    _applyGalleryFilter();
   }
 
   function closeForm() {
@@ -455,10 +268,10 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     }
   }
 
-  async function showForm(type, editId, presetKey) {
+  async function showForm(type, editId) {
     formEl.style.display = '';
     const ctx = { formEl, renderList, setNotice, closeForm };
-    if (type === 'api') await showApiForm(ctx, editId, presetKey);
+    if (type === 'api') await showApiForm(ctx, editId);
     else if (type === 'caldav') await showCalDavForm(ctx, editId);
     else if (type === 'contacts' || type === 'carddav') await showCardDavForm(ctx);
     else if (type === 'email') await showEmailForm(ctx, editId);
@@ -567,7 +380,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     const activeKey = active ? { type: active.dataset.intgType, id: active.dataset.intgId } : null;
     await renderList();
     if (!activeKey) return;
-    const card = Array.from(listEl.querySelectorAll('.intg-card[data-intg-id]')).find(c => (
+    const card = Array.from(listEl.querySelectorAll('.intg-card')).find(c => (
       c.dataset.intgType === activeKey.type && c.dataset.intgId === activeKey.id));
     if (card) card.classList.add('intg-card-active');
   };

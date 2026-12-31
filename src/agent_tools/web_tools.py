@@ -2297,15 +2297,23 @@ class YouTubeTool:
     async def _latest_channel_video(self, channel: str, *, max_results: int = 5) -> dict:
         channel = str(channel or "").strip()
         original_channel = channel
-        if channel.startswith("@"):
-            channel = f"https://www.youtube.com/{channel}/videos"
-        elif channel.startswith(("http://", "https://")):
-            if (urllib.parse.urlparse(channel).hostname or "").lower() not in {
-                "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
-            }:
-                return {"error": "youtube_tool latest_channel_video: channel_url has to be on youtube.com", "exit_code": 1}
-            if "/videos" not in urllib.parse.urlparse(channel).path:
-                channel = channel.rstrip("/") + "/videos"
+        invalid_error = {
+            "error": "youtube_tool latest_channel_video: channel URL must be a valid https://youtube.com channel URL",
+            "exit_code": 1,
+            "failure_kind": "invalid_target",
+        }
+        if not channel:
+            return invalid_error
+        is_url_like = (
+            "://" in channel
+            or channel.startswith("//")
+            or bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", channel))
+        )
+        direct_url: str | None = None
+        if is_url_like:
+            direct_url = self._canonical_youtube_channel_videos_url(channel)
+            if direct_url is None:
+                return invalid_error
         else:
             if channel.startswith("-") or "\\" in channel or ".." in channel.split("/"):
                 return invalid_error

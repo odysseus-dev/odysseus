@@ -3,6 +3,7 @@ import ast
 import logging
 import os
 import re
+import shlex
 import secrets
 import shutil
 import subprocess
