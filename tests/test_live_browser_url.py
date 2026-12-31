@@ -40,3 +40,21 @@ def test_default_search_base_uses_ipv4_loopback(monkeypatch):
     monkeypatch.delenv("SEARXNG_INSTANCE", raising=False)
     assert _search_base() == "http://127.0.0.1:8080"
     assert _default_url() == "http://127.0.0.1:8080"
+
+
+def test_odysseus_closes_the_browser_it_opened_when_it_stops(monkeypatch):
+    import asyncio
+    from src.live_browser import LiveBrowser
+
+    browser, calls = LiveBrowser(), []
+
+    async def run(*args, **_kwargs):
+        calls.append(args)
+        return {}
+    monkeypatch.setattr(browser, "_run", run)
+    monkeypatch.setattr(browser, "_clear_on_close", False)
+    asyncio.run(browser.shutdown())
+    assert calls == []
+    browser._port = 1234
+    asyncio.run(browser.shutdown())
+    assert calls == [("close",)]

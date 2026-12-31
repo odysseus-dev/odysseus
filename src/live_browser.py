@@ -889,6 +889,11 @@ class LiveBrowser:
                     logger.warning("Could not clear the Private Browser profile", exc_info=True)
             return {"running": False, "was_running": was_running, "cleared": cleared}
 
+    async def shutdown(self) -> None:
+        """Close the browser when Odysseus stops; one this copy did not open stays."""
+        if self._port or self._task is not None:
+            await self.stop()
+
     async def clear_data(self) -> dict[str, Any]:
         """Stop the browser and delete its cookies, history, and cache."""
         return await self.stop(clear_data=True)

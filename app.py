@@ -1661,6 +1661,11 @@ async def _shutdown_event():
         await shutdown_private_browser_sessions()
     except Exception as e:
         logger.warning(f"Private browser shutdown error: {e}")
+    try:
+        from src.live_browser import live_browser
+        await live_browser.shutdown()
+    except Exception as e:
+        logger.warning(f"Browser panel shutdown error: {e}")
     if upload_cleanup_task:
         upload_cleanup_task.cancel()
         try:
