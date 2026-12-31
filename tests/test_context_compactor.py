@@ -230,6 +230,27 @@ class TestTrimForContext:
         assert "Apply both changes" in joined
         assert "inspect the resulting state" in joined
 
+    def test_protected_message_is_not_double_counted_in_trim_budget(self):
+        doc = {
+            "role": "system",
+            "content": "ACTIVE DOCUMENT\n" + "word " * 600,
+            "_protected": True,
+        }
+        messages = [{"role": "system", "content": "You are helpful."}, doc]
+        for n in range(40):
+            messages.extend([
+                {"role": "user", "content": f"Question {n}: " + "detail " * 100},
+                {"role": "assistant", "content": f"Answer {n}: " + "detail " * 100},
+            ])
+        messages.append({"role": "user", "content": "And what did we decide?"})
+
+        trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
+
+        assert doc in trimmed
+        convo = [m for m in trimmed if m is not doc and m.get("role") != "system"]
+        assert len(convo) > 5
+        assert estimate_tokens(trimmed) <= 4096 - 512
+
     @pytest.mark.parametrize('is_control', [True, False])
     def test_recovery_provenance_not_wording_selects_the_user_request(self, is_control):
         original = {'role': 'user', 'content': 'Find a product and return its price and URL.'}
