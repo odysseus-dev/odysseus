@@ -56,9 +56,6 @@ PERSONAL_UPLOAD_MAX_BYTES = read_byte_limit_env(
 EMAIL_COMPOSE_UPLOAD_MAX_BYTES = read_byte_limit_env(
     "ODYSSEUS_EMAIL_COMPOSE_UPLOAD_MAX_BYTES", 25 * 1024 * 1024
 )
-STT_MAX_AUDIO_BYTES = read_byte_limit_env(
-    "ODYSSEUS_STT_MAX_AUDIO_BYTES", 25 * 1024 * 1024
-)
 ICS_MAX_BYTES = read_byte_limit_env(
     "ODYSSEUS_ICS_MAX_BYTES", 10 * 1024 * 1024
 )

@@ -18,7 +18,7 @@ export function _ggufFilesForModel(model) {
 
 export function _runnableGgufFiles(model) {
   const files = _ggufFilesForModel(model);
-  const primary = files.filter(f => (f.role || 'model') === 'model');
+  const primary = files.filter(f => (f.role || 'model') === 'model' && !_isAdapterGguf(f));
   return primary.length ? primary : files;
 }
 
@@ -33,6 +33,32 @@ export function _projectorGgufFiles(model) {
   return _ggufFilesForModel(model)
     .filter(f => (f.role || '') === 'projector' || /(^|\/)mmproj[^/]*\.gguf$/i.test(f.rel_path || f.name || ''))
     .sort((a, b) => String(a.rel_path || a.name || '').localeCompare(String(b.rel_path || b.name || '')));
+}
+
+function _isAdapterGguf(file) {
+  return (file.role || '') === 'adapter'
+    || /(?:^|[-_.])(?:lora|adapter)(?:[-_.]|$)/i.test(String(file.rel_path || file.name || '').split('/').pop());
+}
+
+export function _adapterGgufFiles(model) {
+  return _ggufFilesForModel(model)
+    .filter(_isAdapterGguf)
+    .sort((a, b) => String(a.rel_path || '').localeCompare(String(b.rel_path || '')));
+}
+
+/** The file a saved choice means, also when an update moved it to a new snapshot folder. */
+export function _savedFileChoice(files, saved) {
+  const name = path => String(path || '').replace(/^[0-9a-f]{40}\//, '');
+  return files.find(x => x.rel_path === saved)?.rel_path || (saved && files.find(x => name(x.rel_path) === name(saved))?.rel_path) || saved;
+}
+
+/** Point a saved command or path at the snapshot folder this model is in now. */
+export function _withCurrentSnapshot(text, m) {
+  const folder = `models--${String(m?.repo_id || '').replace(/\//g, '--')}/snapshots/`;
+  const current = String(m?.gguf_files?.[0]?.rel_path || '').match(/^[0-9a-f]{40}(?=\/)/)?.[0]
+    || JSON.stringify([m?.bundled_adapters, m?.router_dir]).split(folder)[1]?.match(/^[0-9a-f]{40}/)?.[0];
+  if (!current) return text;
+  return String(text || '').split(folder).map((part, i) => (i ? part.replace(/^[0-9a-f]{40}/, current) : part)).join(folder);
 }
 
 export function _ggufFileLabel(file) {
@@ -60,6 +86,8 @@ function _ggufTaskDisplayPart(model, relPath) {
 }
 
 export function _serveTaskDisplayName(shortName, model, fields) {
+  const chosen = String(fields?.launch_name || '').trim();
+  if (chosen) return chosen;
   const name = String(shortName || '').trim();
   const backend = String(fields?.backend || '').toLowerCase();
   if (backend !== 'llamacpp' && backend !== 'ollama') return name;

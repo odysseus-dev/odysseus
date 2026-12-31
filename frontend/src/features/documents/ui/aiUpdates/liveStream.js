@@ -145,8 +145,6 @@ export function streamDocOpen(title, language) {
       toggleBtn.classList.remove('toolbar-collapsed');
       toggleBtn.classList.add('has-docs');
     }
-    const docInd2 = document.getElementById('doc-indicator-btn');
-    if (docInd2) docInd2.classList.add('visible');
 
     const titleInput = document.getElementById('doc-title-input');
     const langSelect = document.getElementById('doc-language-select');
@@ -180,84 +178,6 @@ export function streamDocOpen(title, language) {
     _syncStreamDocChrome(docs.get(_streamDocId));
     _restoreSuggestionsFromStorage(_streamDocId);
     renderTabs();
-  }
-
-let _editAnimFrame = null;
-
-function _animateDocEdit(textarea, newContent) {
-    if (_editAnimFrame) cancelAnimationFrame(_editAnimFrame);
-    const indicator = document.getElementById('doc-stream-indicator');
-    if (indicator) indicator.style.display = '';
-    const codeEl = document.getElementById('doc-editor-code');
-    let cursor = document.getElementById('doc-stream-cursor');
-    if (!cursor) {
-      cursor = document.createElement('span');
-      cursor.id = 'doc-stream-cursor';
-      cursor.className = 'doc-stream-cursor';
-      cursor.textContent = '\u258F';
-    }
-
-    const oldContent = textarea.value;
-
-    // Find common prefix and suffix to isolate the changed region
-    let prefixLen = 0;
-    while (prefixLen < oldContent.length && prefixLen < newContent.length &&
-           oldContent[prefixLen] === newContent[prefixLen]) prefixLen++;
-    let suffixLen = 0;
-    while (suffixLen < (oldContent.length - prefixLen) &&
-           suffixLen < (newContent.length - prefixLen) &&
-           oldContent[oldContent.length - 1 - suffixLen] === newContent[newContent.length - 1 - suffixLen]) suffixLen++;
-
-    const deletedText = oldContent.slice(prefixLen, oldContent.length - suffixLen);
-    const insertedText = newContent.slice(prefixLen, newContent.length - suffixLen);
-    const suffix = oldContent.slice(oldContent.length - suffixLen);
-
-    // Phase 1: delete characters one by one, then Phase 2: insert
-    const deleteChunk = Math.max(2, Math.ceil(deletedText.length / 30));
-    const insertChunk = Math.max(2, Math.ceil(insertedText.length / 30));
-    let deletePos = deletedText.length;
-    let insertPos = 0;
-    let phase = deletedText.length > 0 ? 'delete' : 'insert';
-
-    // Scroll to the edit region
-    const linesBefore = oldContent.slice(0, prefixLen).split('\n').length;
-    const lineH = parseFloat(getComputedStyle(textarea).lineHeight) || 20;
-    textarea.scrollTop = Math.max(0, (linesBefore - 3) * lineH);
-
-    function tick() {
-      if (phase === 'delete') {
-        deletePos = Math.max(0, deletePos - deleteChunk);
-        const current = oldContent.slice(0, prefixLen) + deletedText.slice(0, deletePos) + suffix;
-        textarea.value = current;
-        if (codeEl) codeEl.textContent = current + '\n';
-        if (codeEl && codeEl.parentElement) codeEl.parentElement.appendChild(cursor);
-        updateLineNumbers(current);
-        if (deletePos > 0) {
-          _editAnimFrame = requestAnimationFrame(tick);
-        } else {
-          phase = 'insert';
-          _editAnimFrame = requestAnimationFrame(tick);
-        }
-      } else {
-        insertPos = Math.min(insertPos + insertChunk, insertedText.length);
-        const current = newContent.slice(0, prefixLen + insertPos) + suffix;
-        textarea.value = current;
-        if (codeEl) codeEl.textContent = current + '\n';
-        if (codeEl && codeEl.parentElement) codeEl.parentElement.appendChild(cursor);
-        updateLineNumbers(current);
-        if (insertPos < insertedText.length) {
-          _editAnimFrame = requestAnimationFrame(tick);
-        } else {
-          // Done — set final content
-          textarea.value = newContent;
-          _editAnimFrame = null;
-          if (indicator) indicator.style.display = 'none';
-          if (cursor) cursor.remove();
-          syncHighlighting();
-        }
-      }
-    }
-    _editAnimFrame = requestAnimationFrame(tick);
   }
 
 let _streamHlDebounce = null;

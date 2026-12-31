@@ -33,6 +33,18 @@ pytestmark = pytest.mark.skipif(not hasattr(socket, "SOCK_SEQPACKET"), reason="L
 PATCH = "*** Begin Patch\n*** Update File: target.txt\n@@\n-old\n+new\n*** End Patch"
 
 
+@pytest.fixture(autouse=True)
+def _external_context_gate_enabled(monkeypatch):
+    """Keep dev's prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 def _start(workspace, state, effects, monkeypatch):
     for directory in (state, effects, state / "journal", state / "stage", state / "backup"):
         directory.mkdir(mode=0o700, exist_ok=True)

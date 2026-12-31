@@ -433,9 +433,11 @@ async def do_manage_calendar(
                     (CalendarCal.name == calendar_filter)
                 )
             rows = q.order_by(CalendarEvent.dtstart).all()
+            in_range = len(rows)
             if query_raw:
                 needle = str(query_raw).strip().lower()
-                if needle:
+                # The range already covers a date; no title contains one.
+                if needle and not re.fullmatch(r"[\d\s:.,/t+z-]+", needle):
                     rows = [
                         ev for ev in rows
                         if needle in (ev.summary or "").lower()
@@ -448,6 +450,8 @@ async def do_manage_calendar(
                 events.append(_event_to_dict(ev, db=db, owner=owner))
             if not events:
                 response_text = f"No events between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}."
+                if in_range:
+                    response_text += f" {in_range} other event(s) in that range do not match the query {str(query_raw).strip()!r}."
             else:
                 lines = [f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}:"]
                 for ev in events:
@@ -873,11 +877,12 @@ async def do_manage_calendar(
             if is_caldav:
                 _record_caldav_delete_tombstone(db, ev, owner)
             _delete_calendar_reminders_for_event(db, owner, ev)
+            title = ev.summary or uid
             db.delete(ev)
             db.commit()
             if is_caldav:
                 await _push_caldav_event_after_commit(owner, base_uid, "delete")
-            return {"response": f"Deleted event {uid}", "exit_code": 0}
+            return {"response": f"Deleted event '{title}'", "exit_code": 0}
 
         else:
             return {

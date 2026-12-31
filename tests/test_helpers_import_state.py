@@ -424,3 +424,13 @@ def test_clear_fake_resolver_uses_parent_attr_when_not_in_sys_modules():
 
         assert not hasattr(fake_src, "endpoint_resolver")
         assert "routes.model_routes" not in sys.modules
+
+
+def test_a_second_copy_of_a_module_does_not_stay_on_its_package():
+    import core
+    import core.atomic_io as original
+    from tests.helpers.import_state import realign_package_attributes
+
+    core.atomic_io = types.ModuleType("core.atomic_io")
+    realign_package_attributes()
+    assert core.atomic_io is original

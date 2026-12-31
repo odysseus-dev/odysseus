@@ -201,7 +201,9 @@ class FastEmbedClient:
                             shutil.rmtree(_root, ignore_errors=True)
             except Exception as _e:
                 logger.debug("embedding cache symlink-heal skipped: %s", _e)
-        kwargs = {"model_name": self.model, "cache_dir": cache_dir}
+        # On the CPU: this model stays loaded in the web process, and a GPU
+        # context would hold graphics memory that a served model needs.
+        kwargs = {"model_name": self.model, "cache_dir": cache_dir, "cuda": False}
         # Isolated evaluation and worker fleets can run many Odysseus
         # processes on one host.  FastEmbed otherwise lets ONNX Runtime size
         # a thread pool from the whole machine for every process, which can

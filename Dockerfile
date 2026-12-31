@@ -151,11 +151,12 @@ COPY --from=realesrgan-wheels /wheels/ /tmp/odysseus-wheels/
 RUN pip install --no-cache-dir --no-deps /tmp/odysseus-wheels/*.whl \
     && rm -rf /tmp/odysseus-wheels
 
-# Check gRPC's effective defaults after all Python dependencies are installed.
-# The application minimum fixes its bundled roots; the checked override also
-# keeps the effective Docker selection consistent with system trust.
+# Check gRPC's effective defaults and verify orjson/chromadb did not enter the
+# image after all Python dependencies are installed.
+COPY scripts/check_no_orjson.py /usr/local/bin/check-no-orjson.py
 RUN python /usr/local/bin/check-ca-trust.py --system --python --grpc \
-    && python /usr/local/bin/check-brotli.py --node /usr/bin/node
+    && python /usr/local/bin/check-brotli.py --node /usr/bin/node \
+    && python /usr/local/bin/check-no-orjson.py --installed
 
 # Copy app code
 COPY . .
@@ -173,7 +174,7 @@ RUN groupadd -g 1000 odysseus \
     && chmod -R a+rX /app \
     && mkdir -p services/cache \
     && chmod 0755 /app /app/services /app/services/cache \
-    && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm bin .config llama.cpp services/cache/search \
+    && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm bin .config .agent-browser llama.cpp services/cache/search \
     && install -m 0644 .env.example .env
 # CUDA JIT and Triton otherwise default to new top-level directories under
 # the protected HOME. Keep their writable state in the existing cache root.

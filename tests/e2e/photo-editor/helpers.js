@@ -2,8 +2,6 @@ const { expect } = require('@playwright/test');
 
 async function openBlankEditor(page, size = { width: 640, height: 480 }, name = 'Photo editor E2E') {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  // Workflow tests exercise the canvas, not the optional setup overlay.
-  await page.evaluate(() => localStorage.setItem('ge-preflight-dismissed', '1'));
   await page.locator('#tool-gallery-btn').waitFor({ state: 'attached', timeout: 20_000 });
   // Import in one evaluate, call in a second, synchronous one. Opening the editor
   // or gallery queues heavy microtasks. After an async evaluate settles, a GC
@@ -218,11 +216,14 @@ async function waitForDraft(page) {
 }
 
 async function reopenDraft(page, draftId) {
-  await page.evaluate(async id => {
-    const editor = await window.__photoEditorImport('/static/js/galleryEditor.js');
+  // Same split as openBlankEditor(): import first, then call synchronously.
+  await page.evaluate(async () => {
+    window.__photoEditorModule = await window.__photoEditorImport('/static/js/galleryEditor.js');
+  });
+  await page.evaluate(id => {
     window.__galleryAllowCloseEditor = true;
-    editor.closeEditor();
-    await editor.openEditor(null, null, null, 'Reopened E2E document', id);
+    window.__photoEditorModule.closeEditor();
+    window.__photoEditorModule.openEditor(null, null, null, 'Reopened E2E document', id);
   }, draftId);
   await page.locator('.ge-main-canvas').waitFor({ state: 'visible', timeout: 20_000 });
   await expect.poll(async () => (await editorState(page)).draftId).toBe(draftId);

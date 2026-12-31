@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **157** `ODYSSEUS_*` variables: 105 an operator may want to set, and 52 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **153** `ODYSSEUS_*` variables: 92 an operator may want to set, and 61 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -65,7 +65,7 @@ The source tree reads **157** `ODYSSEUS_*` variables: 105 an operator may want t
 | `ODYSSEUS_COPILOT_CLIENT_ID` | `'01ab8ac9400c4e429b23'` | `src/copilot.py` | GitHub OAuth client id for the Copilot device flow. The default is the public VS Code client id; override it only with your own allow-listed app. |
 | `ODYSSEUS_DEEPSEEK_REASONING_EFFORT` | `'high'` | `src/llm_core.py` | Reasoning effort for DeepSeek. Only `high` and `max` are accepted; any other value falls back to the default. |
 | `ODYSSEUS_EDITOR_AGENT_BASES` | *unset* | `src/editor_agent_model.py` | Comma-separated base URLs for the image-editor agent backends; a single base URL in the model endpoint config wins over this list. |
-| `ODYSSEUS_FIRST_TOKEN_TIMEOUT` | `''` | `src/llm_core.py` | Seconds to wait for the first streamed token from a local endpoint before failing. Unset keeps the generous read timeout, which makes a stalled backend look like a hung agent. |
+| `ODYSSEUS_FIRST_TOKEN_TIMEOUT` | `''` | `src/llm_core.py` | Seconds a local endpoint may stay silent before the first streamed token. By default 60 plus time for a long prompt, up to the stream timeout. A server that reports reading progress gets the full allowance again after each step. `0` turns the limit off. |
 | `ODYSSEUS_IMAGE_OPS_BASE` | `''` | `routes/gallery/gallery_routes.py` | Base URL of the image-operations backend (inpaint, outpainting and style transfer); a trailing slash is stripped before use. |
 | `ODYSSEUS_LOCAL_MODEL_GATE` | `'true'` | `src/llm_core.py` | On by default. Set 0, false, no or off to drop the gate that checks a local endpoint before routing a request to it. |
 | `ODYSSEUS_MISTRAL_REASONING_EFFORT` | `'high'` | `src/llm_core.py` | Reasoning effort sent to Mistral thinking-capable models. The API accepts high, medium, low and none. |
@@ -95,7 +95,7 @@ The source tree reads **157** `ODYSSEUS_*` variables: 105 an operator may want t
 |---|---|---|---|
 | `ODYSSEUS_BROWSER_EXECUTABLE` | `''` | `src/builtin_mcp.py` | Absolute path to the Chrome or Chromium binary. Empty searches the usual names, then lets Playwright MCP pick its own browser. |
 | `ODYSSEUS_BROWSER_ISOLATED` | `'1'` | `src/builtin_mcp.py` | Security-relevant. On by default, adding `--isolated` so each browser session starts clean. Set 0, false or no to keep a persistent profile. |
-| `ODYSSEUS_BROWSER_MCP_CACHE` | `os.path.join(base_dir, 'data', 'local', 'playwright-mcp-cache')` | `src/builtin_mcp.py` | Cache directory handed to the browser MCP server, so its npm download survives a container rebuild. |
+| `ODYSSEUS_BROWSER_MCP_CACHE` | `os.path.join(DATA_DIR, 'local', 'playwright-mcp-cache')` | `src/builtin_mcp.py` | Cache directory handed to the browser MCP server, so its npm download survives a container rebuild. |
 | `ODYSSEUS_BROWSER_MCP_CALL_TIMEOUT_S` | `'90'` | `src/mcp_manager.py` | Upper bound in seconds for one browser MCP tool call. A call that exceeds it fails without being retried. |
 | `ODYSSEUS_BROWSER_MCP_REQUIRE_CACHE` | `''` | `src/builtin_mcp.py` | Truthy refuses to start the browser MCP server unless its npm package is already in the npx cache, instead of installing it at startup. |
 | `ODYSSEUS_BROWSER_NAMESPACE` | `'odysseus-ui'` | `src/agent_tools/web_tools.py` (+1 more) | Namespace for the detached agent-browser daemon's pid files, so two runtimes on one machine do not terminate each other's browsers. |
@@ -106,9 +106,9 @@ The source tree reads **157** `ODYSSEUS_*` variables: 105 an operator may want t
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_WORKSPACE_CONTAINER_ROOT` | *unset* | `src/workspace_paths.py` | Container-side root that the host root maps onto. An `or` fallback, not a read default, supplies `/workspace` when it is unset. |
-| `ODYSSEUS_WORKSPACE_DEFAULT` | `''` | `routes/workspace_routes.py` | Default workspace path the admin-only workspace route reports. Empty means no default is configured. |
-| `ODYSSEUS_WORKSPACE_HOST_ROOT` | *unset* | `src/workspace_paths.py` | Single host-side root, paired with the container root below. Simpler than the explicit mount list when there is only one mount. |
+| `ODYSSEUS_WORKSPACE_CONTAINER_ROOT` | *unset* | `src/workspace_paths.py` (+1 more) | Container-side root that the host root maps onto. An `or` fallback, not a read default, supplies `/workspace` when it is unset. |
+| `ODYSSEUS_WORKSPACE_DEFAULT` | `''` | `src/workspace_paths.py` (+1 more) | Default workspace path the admin-only workspace route reports. Empty uses the portable <data>/workspace fallback, created on demand. |
+| `ODYSSEUS_WORKSPACE_HOST_ROOT` | `''` | `routes/workspace_routes.py` (+2 more) | Single host-side root, paired with the container root below. Simpler than the explicit mount list when there is only one mount. |
 | `ODYSSEUS_WORKSPACE_MOUNTS` | `''` | `src/workspace_paths.py` | `host=container` path pairs separated by commas or semicolons, so the agent can translate a container path back to the host path a user typed. |
 
 ### Email
@@ -139,28 +139,15 @@ The source tree reads **157** `ODYSSEUS_*` variables: 105 an operator may want t
 | `ODYSSEUS_IMAGE_EDIT_MAX_SIDE` | `'768'` | `routes/gallery/gallery_routes.py` | Maximum pixel side (width or height) an edited image is downscaled to before it is sent to the image backend. |
 | `ODYSSEUS_IMAGE_EDIT_MAX_STEPS` | `'8'` | `routes/gallery/gallery_routes.py` | Maximum number of iterative edit steps the image backend may perform in a single request. |
 | `ODYSSEUS_IMAGE_OUTPAINT_TIMEOUT` | `'900'` | `routes/gallery/gallery_routes.py` | Seconds the outpainting proxy waits for the image backend before giving up on a single request. |
-| `ODYSSEUS_MEDIA_FRAME_TIMEOUT` | `30` | `src/media_ingress.py` | Seconds allowed for extracting frames from a video before giving up. |
-| `ODYSSEUS_MEDIA_MAX_AUDIO_BYTES` | `32 * 1024 * 1024` | `src/media_ingress.py` | Largest source audio file the media pipeline will read. |
-| `ODYSSEUS_MEDIA_MAX_DIMENSION` | `1600` | `src/media_ingress.py` | Longest edge in pixels an image is resized down to before encoding. |
-| `ODYSSEUS_MEDIA_MAX_DOCUMENT_BYTES` | `32 * 1024 * 1024` | `src/media_ingress.py` | Largest source document the media pipeline will read. |
-| `ODYSSEUS_MEDIA_MAX_DOCUMENT_CHARS` | `24000` | `src/media_ingress.py` | How many characters of an ingested document are inlined into the turn. |
-| `ODYSSEUS_MEDIA_MAX_ENCODED_BYTES` | `24 * 1024 * 1024` | `src/media_ingress.py` | Budget for the encoded payload handed to the model, counted cumulatively across one turn's attachments rather than per file. |
-| `ODYSSEUS_MEDIA_MAX_FILES` | `4` | `src/media_ingress.py` | How many local media files one agent turn may ingest. |
-| `ODYSSEUS_MEDIA_MAX_IMAGE_BYTES` | `12 * 1024 * 1024` | `src/media_ingress.py` | Largest source image the media pipeline will read. |
-| `ODYSSEUS_MEDIA_MAX_PIXELS` | `40000000` | `src/media_ingress.py` | Total pixel budget for a source image, as a decompression-bomb guard. |
-| `ODYSSEUS_MEDIA_MAX_VIDEO_BYTES` | `128 * 1024 * 1024` | `src/media_ingress.py` | Largest source video the media pipeline will read. |
-| `ODYSSEUS_MEDIA_MAX_VIDEO_FRAMES` | `8` | `src/media_ingress.py` | How many frames are sampled from a video. |
-| `ODYSSEUS_MEDIA_PROBE_TIMEOUT` | `15` | `src/media_ingress.py` | Seconds allowed for probing a video's metadata before giving up. |
 | `ODYSSEUS_MEMORY_IMPORT_MAX_BYTES` | `10 * 1024 * 1024` | `src/upload_limits.py` (+1 more) | Maximum bytes accepted for a memory import file. |
-| `ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES` | `25 * 1024 * 1024` | `src/upload_limits.py` (+1 more) | Maximum bytes accepted for a personal-documents upload. |
-| `ODYSSEUS_STT_MAX_AUDIO_BYTES` | `25 * 1024 * 1024` | `src/upload_limits.py` | Maximum bytes accepted for an audio file submitted for transcription. |
+| `ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES` | `25 * 1024 * 1024` | `src/upload_limits.py` | Maximum bytes accepted for a writing-style sample document. |
 | `ODYSSEUS_VISION_MAX_SIDE` | `'1280'` | `src/document_processor.py` | Maximum pixel side for image attachments sent directly to a vision model. |
 
 ### Search
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_SEARCH_PROVIDER` | `''` | `services/search/providers.py` | Forces the search provider, overriding the Settings value. Empty keeps the UI authoritative, which is what a normal install wants. |
+| `ODYSSEUS_SEARCH_PROVIDER` | `''` | `app.py` (+1 more) | Forces the search provider, overriding the Settings value. Empty keeps the UI authoritative, which is what a normal install wants. |
 
 ### Memory and skills
 
@@ -227,27 +214,29 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
+| `ODYSSEUS_AJAX_JEV_` | *unset* | `src/ajax_jev_decision.py` | Prefix for per-job decision adapter opt-ins; each job is disabled by default. |
+| `ODYSSEUS_AJAX_JEV_TIMEOUT` | `str(default)` | `src/ajax_jev_decision.py` | Timeout in seconds for a decision adapter request. |
+| `ODYSSEUS_AJAX_JEV_URL` | `'http://127.0.0.1:8765'` | `src/ajax_jev_decision.py` | Base URL of the optional decision adapter service. |
 | `ODYSSEUS_CANONICAL_ENGINE_CANDIDATE` | `''` | `core/database.py` (+2 more) | Permit explicit canonical execution enrollment and satisfy the activation preflight for Harness V2 startup ownership. |
 | `ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED` | `''` | `core/database.py` (+1 more) | Enable the SQLite held-native tool policy authority required by Harness V2 startup ownership. |
 | `ODYSSEUS_HV2_NATIVE_HTTP` | `''` | `app.py` (+2 more) | Enable experimental held-native HTTP serving when Harness V2 startup ownership is active. |
-| `ODYSSEUS_JEFF_` | *unset* | `src/jeff_decision.py` | Prefix for per-job decision adapter opt-ins; each job is disabled by default. |
-| `ODYSSEUS_JEFF_TIMEOUT` | `str(default)` | `src/jeff_decision.py` | Timeout in seconds for a decision adapter request. |
-| `ODYSSEUS_JEFF_URL` | `'http://127.0.0.1:8765'` | `src/jeff_decision.py` | Base URL of the optional decision adapter service. |
 | `ODYSSEUS_PRIVATE_BROWSER_LEGACY` | `'0'` | `src/tool_execution.py` (+1 more) | Explicit opt-in to the legacy browser compatibility transport; disabled by default. |
 | `ODYSSEUS_SPEC_BROWSER_FALLBACK` | `'0'` | `src/spec_router.py` | Optional browser routing fallback: mcp, web, or 0 to disable. |
 | `ODYSSEUS_SPEC_DIRECT_MIN_P` | `'0.9'` | `backend/agent/route_tools.py` | Minimum confidence probability a spec-router direct-answer decision must reach before the no-tools path is taken. |
 | `ODYSSEUS_SPEC_DIRECT_MODE` | `'tool_choice_none'` | `backend/agent/route_tools.py` | Controls how the spec router answers high-confidence direct-answer turns; either tool_choice_none (default) or empty_menu. |
 | `ODYSSEUS_SPEC_DIRECT_NOTOOLS` | `''` | `backend/agent/route_tools.py` | Set to 1, true, yes or on to enable the spec router's direct-answer no-tools path for high-confidence answer_directly decisions. |
+| `ODYSSEUS_SPEC_GRANULARITY` | `''` | `src/ajax_model.py` | Set to round to let the router pick tools before every step instead of once per turn. |
 | `ODYSSEUS_SPEC_MODE` | `'strict'` | `backend/agent/route_tools.py` (+1 more) | Spec routing mode for explicitly configured models, including strict and driver. |
+| `ODYSSEUS_SPEC_ROUTER_MAX_OPTIONS` | `'93'` | `src/spec_router.py` | Maximum tool options sent to the Spec router; larger menus are shortlisted. |
 | `ODYSSEUS_SPEC_ROUTER_MIN_CONF` | `'0.3'` | `src/spec_router.py` | Minimum tool-selection confidence accepted from the router. |
-| `ODYSSEUS_SPEC_ROUTER_MODEL` | `'odysseus-s60'` | `src/spec_router.py` | Decision adapter model used for tool routing. |
+| `ODYSSEUS_SPEC_ROUTER_MODEL` | `''` | `src/spec_router.py` | Decision adapter model used for tool routing. |
 | `ODYSSEUS_SPEC_ROUTER_SECOND` | `'0.25'` | `src/spec_router.py` | Minimum confidence for adding a secondary tool candidate. |
-| `ODYSSEUS_SPEC_ROUTER_TIMEOUT` | `'0.5'` | `src/spec_router.py` | Time budget in seconds for a router decision. |
-| `ODYSSEUS_SPEC_ROUTER_URL` | `''` | `src/spec_router.py` | Base URL of the optional Spec router; an empty URL disables requests. |
+| `ODYSSEUS_SPEC_ROUTER_TIMEOUT` | `'3.0'` | `src/spec_router.py` | Time budget in seconds for a router decision. |
+| `ODYSSEUS_SPEC_ROUTER_URL` | *unset* | `routes/cookbook_routes.py` (+1 more) | Base URL of the optional Spec router; an empty URL disables requests. |
 | `ODYSSEUS_SPEC_THINK_MIN_P` | `'0.5'` | `src/spec_router.py` | Minimum router confidence for enabling thinking. |
-| `ODYSSEUS_SPEC_THINK_MODEL` | `os.getenv('ODYSSEUS_SPEC_ROUTER_MODEL', 'odysseus-s60')` | `src/spec_router.py` | Optional thinking decision adapter model, falling back to the tool router model. |
-| `ODYSSEUS_SPEC_THINK_QUESTION` | `'binary'` | `src/spec_router.py` | Thinking classifier question format: binary or kind5. |
-| `ODYSSEUS_SPEC_THINK_ROUTER` | `'0'` | `src/spec_router.py` | Enable router thinking decisions for explicitly configured Spec models. |
+| `ODYSSEUS_SPEC_THINK_MODEL` | `''` | `src/spec_router.py` | Optional thinking decision adapter model, falling back to the tool router model. |
+| `ODYSSEUS_SPEC_THINK_QUESTION` | `''` | `src/spec_router.py` | Thinking classifier question format: binary or kind5. |
+| `ODYSSEUS_SPEC_THINK_ROUTER` | `''` | `src/spec_router.py` | Enable router thinking decisions for explicitly configured Spec models. |
 | `ODYSSEUS_SPEC_TOOL_FORMAT` | `''` | `src/spec_router.py` | Use names for compact router tool signatures, otherwise include descriptions. |
 | `ODYSSEUS_TOOL_CONTRACT_ROOT` | `str(Path(__file__).resolve().parents[2] / 'scripts')` | `backend/agent/compact_tool_surface.py` | Directory holding the tool-contract scripts the clean-agent preview loads. The default resolves to the bundled scripts directory relative to the installed/source tree. |
 
@@ -256,6 +245,22 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
 | `ODYSSEUS_EMAIL_FIXTURE` | *unset* | `mcp_servers/email_server.py` (+4 more) | Exactly `1`, plus a fixture file on disk, makes the email MCP server serve fixtures instead of a real mailbox. |
+
+### Search
+
+| Variable | Default | Read in | What it does |
+|---|---|---|---|
+| `ODYSSEUS_FOLLOWUP_MODEL` | *unset* | `routes/chat_helpers.py` | Model override for post-search follow-up generation; defaults to the session model. |
+| `ODYSSEUS_SPEC_FOLLOWUPS` | *unset* | `routes/chat_helpers.py` | Set to 0, false, no or off to disable post-search follow-up question chips. |
+| `ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT` | `'10'` | `routes/chat_helpers.py` | Seconds allowed for follow-up generation before it fails open. |
+| `ODYSSEUS_SPEC_IMAGES` | `'1'` | `routes/chat_helpers.py` | Set to 0, false, no or off to disable image results under web-search answers. |
+| `ODYSSEUS_SPEC_IMAGE_COUNT` | `'11'` | `routes/chat_helpers.py` | How many image results to show under a web-search answer. |
+
+### Speech and vision models
+
+| Variable | Default | Read in | What it does |
+|---|---|---|---|
+| `ODYSSEUS_OCR_TIMEOUT` | `'20'` | `src/chat_handler.py` | Seconds allowed for local OCR fallback before it returns no text. |
 
 ### Testing, capture and development tooling
 
@@ -278,6 +283,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_SKIP_RUN_HINT` | *unset* | `setup.py` | Any non-empty value suppresses the `start the server with` hint at the end of setup. `start-macos.sh` sets it because it starts the server itself. |
 | `ODYSSEUS_STRICT_SECURITY_TESTS` | *unset* | `tests/test_realesrgan_wheel_security.py` | Fail instead of skipping when optional build tools or caches are absent in security test suites. |
 | `ODYSSEUS_TEST_PG_URL` | *unset* | `tests/test_finding_a_revocation_race.py` (+1 more) | PostgreSQL connection URL for running concurrent database tests against a live PostgreSQL instance. |
+| `ODYSSEUS_TEST_PYTHON` | `sys.executable` | `tests/test_settings_offline_upgrade_browser.py` | Python interpreter the browser end-to-end harness starts the app with. Unset uses the active interpreter, which is correct for normal test runs. |
 | `ODYSSEUS_TEST_STATIC_ORIGIN` | *unset* | `scripts/css_snapshot.py` (+4 more) | Origin an already-running static server is serving the repository from, so snapshot tooling reuses it instead of starting its own. |
 | `ODYSSEUS_TEST_STATIC_PORT` | *unset* | `tests/conftest.py` | Fixed port for the test suite's static server. Unset takes an ephemeral port, which is what keeps parallel runs from colliding. |
 | `ODYSSEUS_TINY_MODEL_PATH` | *unset* | `scripts/odysseus_related_flow_audit.py` | Path to a local compact model GGUF file used in Cookbook serve lifecycle audit flows. |
@@ -303,14 +309,13 @@ reads three ways, because no single pattern covers the codebase:
 - Calls to env-reader helpers - any function that forwards one of its own
   parameters to an environment read. This is detected rather than hardcoded, so a
   new helper needs no change here. It is what finds the upload caps in
-  `src/upload_limits.py` and the media-ingress overrides in
-  `src/media_ingress.py`.
+  `src/upload_limits.py`.
 - A regex sweep of the raw file text, for reads the AST cannot see.
   `routes/cookbook_helpers.py` builds an Ollama probe script as a list of source
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 119 of the 157 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 126 of the 153 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the

@@ -34,6 +34,8 @@ from tests.hv2_g07_route_harness import make_workspace, observe_loop, run_route
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
     attempts = forbid_network(monkeypatch)
     yield attempts
     assert attempts == [], f"the harness attempted network access: {attempts}"

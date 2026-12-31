@@ -274,6 +274,10 @@ class ModelDiscovery:
 
         if self.openai_api_key:
             openai_models = [
+                "gpt-6.3-astra",
+                "gpt-6.2-sol",
+                "gpt-6.1-terra",
+                "gpt-6-luna",
                 "gpt-5.2-codex",
                 "gpt-4o-mini",
                 "gpt-image-1.5",

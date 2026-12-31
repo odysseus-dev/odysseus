@@ -4,9 +4,9 @@
  * Stable public entry point and modal/tab integration coordinator.
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import sessionModule from './sessions.js';
-import markdownModule from './markdown.js';
+import markdownModule from './markdown.js?v=20261231release104a';
 import { makeWindowDraggable } from './windowDrag.js';
 import { langIcon } from './langIcons.js?v=20260831richtexttools91';
 import {
@@ -465,9 +465,6 @@ export function openLibrary(opts) {
   };
   document.addEventListener('keydown', _libraryEscHandler);
 
-  const btn = document.getElementById('tool-doclib-btn');
-  if (btn) btn.classList.add('active');
-
   documentsView.fetchDocuments(false);
   const searchInput = document.getElementById('doclib-search');
   if (window.innerWidth >= 768 && searchInput) searchInput.focus();
@@ -496,8 +493,6 @@ export function closeLibrary() {
     _libraryEscHandler = null;
   }
 
-  const btn = document.getElementById('tool-doclib-btn');
-  if (btn) btn.classList.remove('active');
 }
 
 export function isLibraryOpen() {

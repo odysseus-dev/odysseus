@@ -116,6 +116,12 @@ class RateLimiter:
             self._log[key] = timestamps
             return True
 
+    def is_full(self, key: str) -> bool:
+        """Return True if the next ``check`` would be refused. Records nothing."""
+        cutoff = time.monotonic() - self.window
+        with self._lock:
+            return sum(t > cutoff for t in self._log.get(key, ())) >= self.max_requests
+
     def _maybe_cleanup(self, now: float) -> None:
         """Periodically purge stale entries."""
         if now - self._last_cleanup < self._cleanup_interval:

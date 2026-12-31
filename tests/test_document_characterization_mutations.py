@@ -1,6 +1,6 @@
 """Characterization tests for content mutations and query-string test isolation.
 
-Verifies the editor's 25 content mutation sites across document editor source
+Verifies the editor's 27 content mutation sites across document editor source
 files and validates that test files importing document.js query variants maintain
 page-level isolation.
 """
@@ -36,6 +36,8 @@ EXPECTED_MUTATION_FUNCTIONS = {
     # Visual Markdown editor: the single owner that writes the serialized visual
     # surface into the document it is bound to.
     "syncVisualMarkdownToDoc": 1,
+    "convertMarkdownToVisual": 1,
+    "saveVisualDraftAnyway": 1,
     "streamDocDelta": 1,
     "handleDocUpdate": 2,
     # Session adoption restores a valid local Markdown recovery draft before the
@@ -102,7 +104,7 @@ def test_document_content_mutation_sites():
     assert result.returncode == 0, result.stderr
     sites = json.loads(result.stdout)
 
-    assert len(sites) == 25, f"Expected exactly 25 content mutation sites across editor modules, got {len(sites)}"
+    assert len(sites) == 27, f"Expected exactly 27 content mutation sites across editor modules, got {len(sites)}"
 
     counts = {}
     for site in sites:

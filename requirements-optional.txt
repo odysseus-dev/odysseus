@@ -1,17 +1,18 @@
 # Optional dependencies — install only if you use the corresponding feature.
 # Local OCR for screenshots, scans, labels, and coordinate-grounded text extraction.
-rapidocr==3.9.2
-onnxruntime>=1.20,<2
+rapidocr==3.10.1
+onnxruntime>=1.32.0,<2
 # The app handles their absence gracefully (clear error message on first use).
 #
-# Note: chromadb-client + fastembed are core dependencies for RAG, semantic
-# memory, and tool selection. Speech-to-text remains optional because both
-# consumers lazy-load it and return an installation hint when it is absent.
+# Note: fastembed and the built-in Chroma v2 HTTP client (src/chroma_http.py)
+# cover RAG, semantic memory, and tool selection. Speech-to-text remains
+# optional because its consumer lazy-loads it and returns an installation hint
+# when it is absent.
 
-# Local speech-to-text (microphone -> text) via faster-whisper, for the
-# "local" STT provider. Runs on CPU out of the box (CTranslate2 backend, no
-# torch needed). Install if you want to dictate/transcribe with the mic
-# without sending audio to an external endpoint.
+# Local speech-to-text via faster-whisper, for the agent's transcribe_media
+# tool. Runs on CPU out of the box (CTranslate2 backend, no torch needed).
+# Install if you want the agent to write down what is said in audio and video
+# files without sending them to an external endpoint.
 # Optional extra: install `torch` too if you have a CUDA GPU and want
 # GPU-accelerated transcription — it's auto-detected, CPU is used otherwise.
 faster-whisper
@@ -32,11 +33,6 @@ av==18.1.1
 kokoro==0.9.4; python_version >= "3.11" and python_version < "3.13"
 soundfile; python_version >= "3.11" and python_version < "3.13"
 
-# DuckDuckGo as a search provider option.
-# Install if you want DDG in the search-provider dropdown.
-# Alternatives: SearXNG, Brave, Tavily, Serper, Google PSE.
-ddgs
-
 # PDF form-filling feature (fillable AcroForm detection, field extraction,
 # value/annotation/signature stamping, page rendering for the form overlay).
 # NOTE: PyMuPDF is AGPL-3.0. Installing it brings AGPL obligations for a
@@ -53,7 +49,7 @@ PyMuPDF
 # magika (onnxruntime), already a core dep via fastembed. We avoid the
 # [all]/Azure/audio extras (cloud + heavy). Pinned to a release >30 days old per
 # the dependency-age discussion in issue #485.
-markitdown[docx,pptx,xlsx,xls]==0.1.6
+markitdown[docx,pptx,xlsx,xls]==0.1.9
 
 # Photoshop PSD opening / flattened previews / layer inspection.
 psd-tools

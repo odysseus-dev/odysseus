@@ -62,6 +62,8 @@ def test_llamacpp_gpu_prefix_matches_launch_target_and_mode():
           cpu: await build('winbox', 'winbox', '', 'cpu'),
           stale: await build('winbox', 'other', '', 'unified'),
           linux: await build('', '', '', 'unified'),
+          linuxGpu: await build('', '', '', 'gpu'),
+          linuxCpu: await build('', '', '', 'cpu'),
           localWin: await build('', '', 'windows', 'unified'),
         };
         scanBackend = 'rocm';
@@ -76,27 +78,113 @@ def test_llamacpp_gpu_prefix_matches_launch_target_and_mode():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     cmds = json.loads(result.stdout)
-    remote = 'python -m llama_cpp.server --model "C:/Models/m.gguf"'
+    remote = 'llama-server --model "C:/Models/m.gguf"'
     assert cmds["cuda"].startswith(f"CUDA_VISIBLE_DEVICES=0,2 {remote} ")
     assert cmds["unified"].startswith(f"GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0,2 {remote} ")
     assert cmds["rocm"].startswith(f"HIP_VISIBLE_DEVICES=0,2 {remote} ")
     for mode in ("cpu", "stale", "vulkan"):
         assert cmds[mode].startswith(f"{remote} ")
-    assert " --n_gpu_layers 0 " in cmds["cpu"]
+    assert " -ngl 0 " in cmds["cpu"]
     assert " --flash-attn" not in cmds["cpu"] and " --flash_attn" not in cmds["cpu"]
     for mode in ("linux", "localWin"):
         assert cmds[mode].startswith("GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0,2 llama-server ")
         assert _validate_serve_cmd(cmds[mode])
+        assert " -ngl 99 " in cmds[mode]
+    # llama.cpp fits the layers to the GPU, but only when no number is given.
+    assert " -ngl" not in cmds["linuxGpu"] and _validate_serve_cmd(cmds["linuxGpu"])
+    assert " -ngl 0 " in cmds["linuxCpu"]
     assert _powershell_serve_statement(_validate_serve_cmd(cmds["unified"])).startswith(
         "$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY = '1'; $env:CUDA_VISIBLE_DEVICES = '0,2'; "
-        "& 'python' '-m' 'llama_cpp.server' '--model' 'C:/Models/m.gguf' "
+        "& 'llama-server' '--model' 'C:/Models/m.gguf' "
     )
+    # Only a server on another host has to accept connections from outside it.
+    for mode, cmd in cmds.items():
+        local = mode in ("linux", "linuxGpu", "linuxCpu", "localWin")
+        assert f" --host {'127.0.0.1' if local else '0.0.0.0'} " in cmd, mode
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_every_backend_listens_on_this_computer_only_unless_a_host_is_chosen():
+    script = r'''
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage();
+        await page.goto(process.env.ODYSSEUS_TEST_STATIC_ORIGIN + '/static/js/cookbook.js');
+        await page.route('**/api/**', route => route.fulfill({ json: {} }));
+        console.log(JSON.stringify(await page.evaluate(async () => {
+          const { _buildServeCmd } = await import('/static/js/cookbook.js');
+          const made = {};
+          for (const backend of ['vllm', 'sglang', 'llamacpp', 'diffusers', 'mlx', 'mlx_image']) {
+            made[backend] = ['', 'me@gpu-box'].map(host => _buildServeCmd({ host, _gguf_path: '/m.gguf' }, 'org/model', backend));
+          }
+          made.ollama = ['', 'me@gpu-box'].map(host => _buildServeCmd({ host, port: '11500' }, '', 'ollama'));
+          return made;
+        })));
+      } finally { await browser.close(); }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "--eval", script], cwd=ROOT, capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    for backend, (local, remote) in json.loads(result.stdout).items():
+        flag = "OLLAMA_HOST=" if backend == "ollama" else "--host "
+        assert f"{flag}127.0.0.1" in local and "0.0.0.0" not in local, backend
+        assert f"{flag}0.0.0.0" in remote, backend
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_the_model_list_downloads_for_the_selected_server_profile():
+    script = r'''
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage();
+        const errors = [], started = [];
+        page.on('pageerror', error => errors.push(String(error)));
+        await page.goto(process.env.ODYSSEUS_TEST_STATIC_ORIGIN + '/static/js/cookbook.js');
+        await page.route('**/api/**', route => {
+          if (route.request().url().endsWith('/api/model/download')) started.push(route.request().postDataJSON());
+          return route.fulfill({ json: { ok: true, session_id: 'cookbook-1' } });
+        });
+        await page.evaluate(async () => {
+          const { _envState, _serverKey } = await import('/static/js/cookbook.js');
+          _envState.servers = [
+            { name: 'Local', host: '', downloadDir: '/models' },
+            { name: 'first', host: 'me@gpu-box', port: '22', downloadDir: '/first' },
+            { name: 'second', host: 'me@gpu-box', port: '2222', downloadDir: '/second' },
+          ];
+          const key = _serverKey(_envState.servers[2]);
+          document.body.innerHTML = '<div id="toast"></div><div class="hwfit-list"><div class="hwfit-row"></div></div>'
+            + '<select id="hwfit-server-select"><option value="local"><option></select>';
+          document.querySelector('option:last-child').value = key;
+          const { _expandModelRow } = await import('/static/js/cookbook-hwfit.js');
+          _expandModelRow(document.querySelector('.hwfit-row'), { name: 'qwen2.5:7b' });
+        });
+        for (const option of [0, 1]) {
+          await page.selectOption('#hwfit-server-select', { index: option });
+          await page.click('.hwfit-dl-btn');
+          await page.waitForTimeout(300);
+        }
+        console.log(JSON.stringify({ errors, started }));
+      } finally { await browser.close(); }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "--eval", script], cwd=ROOT, capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["errors"] == []
+    local, remote = seen["started"]
+    assert local == {"repo_id": "qwen2.5:7b", "backend": "ollama", "local_dir": "/models"}
+    assert (remote["remote_host"], remote["remote_server_name"]) == ("me@gpu-box", "second")
+    assert (remote["ssh_port"], remote["local_dir"]) == ("2222", "/second")
 
 
 def test_diffusers_is_not_blocked_on_windows_dependencies_panel():
     text = SRC.read_text(encoding="utf-8")
 
-    assert "const _winUnsupported = new Set(['hf_transfer', 'vllm', 'rembg', 'gfpgan']);" in text
+    assert "const _winUnsupported = new Set(['vllm', 'rembg', 'gfpgan']);" in text
     assert "new Set(['diffusers'" not in text
 
 
@@ -183,16 +271,13 @@ def test_local_windows_llamacpp_prefers_native_llama_server():
     helpers = (ROOT / "routes/cookbook_helpers.py").read_text(encoding="utf-8")
 
     assert "Object.prototype.hasOwnProperty.call(f, 'host')" in text
-    assert "const _isWin = _targetHost ? _isWindows(_targetHost) : _isWindows('local');" in text
-    assert "const _localWindows = _isWin && !_targetHost;" in text
     assert "const _curHost = _targetHost;" in text
     assert "const _localWindows = _isWin && !_envState.remoteHost;" not in text
     assert "const gpuId = (f.gpus || f.gpu_id || '').toString().trim();" in text
     assert "const _lcServer = `${lcPrefix}llama-server --model" in text
-    assert "if (_localWindows) {" in text
     assert "cmd += _lcServer;" in text
+    assert "-m llama_cpp.server --model" not in text
     assert '"llama-server.exe"' in helpers
-
 
 
 def test_serve_command_preview_uses_selected_target_host():
@@ -208,7 +293,7 @@ def test_serve_command_preview_uses_selected_target_host():
 def test_local_windows_llama_server_skips_source_bootstrap():
     routes = ROUTES_SRC.read_text(encoding="utf-8")
 
-    assert 'local_windows_llama_cmd = local_windows and ("llama_cpp" in req.cmd or "llama-server" in req.cmd)' in routes
+    assert '_append_windows_llama_setup_lines(runner_lines, install_only=is_pip_install)' in routes
     assert 'if ("llama_cpp" in req.cmd or "llama-server" in req.cmd) and not local_windows_llama_cmd:' in routes
 
 
@@ -247,3 +332,11 @@ def test_llamacpp_vision_uses_scanned_projector_instead_of_runtime_find():
     assert "!/(?:^|\\s)(?:--mmproj|--clip_model_path)\\b/.test(launchCmd)" in text
     assert "no mmproj projector is in the launch command" in text
     assert "find ${_vsearchdir} -iname 'mmproj*.gguf'" not in text
+
+
+def test_a_downloaded_file_can_be_launched_on_a_windows_computer():
+    cmd = ("llama-server --model \"$(printf %s 'C:\\Users\\My Name/.cache/a.gguf')\" "
+           "--lora \"$(printf %s ${HOME}'/.cache/b.gguf')\" --port 8000")
+    assert _powershell_serve_statement(_validate_serve_cmd(cmd, windows_paths=True)) == (
+        "& 'llama-server' '--model' 'C:\\Users\\My Name/.cache/a.gguf' "
+        "'--lora' ('' + $HOME + '/.cache/b.gguf') '--port' '8000'")

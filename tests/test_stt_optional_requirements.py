@@ -1,13 +1,11 @@
-"""Regression coverage for optional faster-whisper STT requirements and degraded behavior."""
+"""Regression coverage for the optional faster-whisper requirement and its absence."""
 
 import builtins
 import json
-import logging
 from pathlib import Path
 
 import pytest
 
-from services.stt.stt_service import STTService
 from src.agent_tools import media_tools
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,27 +58,6 @@ def test_core_requirements_enforce_soupsieve_floor_and_launchers_enforce_python_
 
     build_macos = (ROOT / "build-macos-app.sh").read_text(encoding="utf-8")
     assert "(3, 11, 5)" in build_macos
-
-
-def test_stt_service_degrades_cleanly_when_faster_whisper_missing(monkeypatch, caplog):
-    _block_faster_whisper_import(monkeypatch)
-    service = STTService()
-    monkeypatch.setattr(
-        service,
-        "_load_settings",
-        lambda: {
-            "stt_enabled": True,
-            "stt_provider": "local",
-            "stt_model": "base",
-            "stt_language": "",
-        },
-    )
-
-    with caplog.at_level(logging.WARNING, logger="services.stt.stt_service"):
-        assert service.available is False
-        assert service._transcribe_local(b"dummy-audio") is None
-
-    assert any("faster-whisper" in record.message for record in caplog.records)
 
 
 @pytest.mark.asyncio

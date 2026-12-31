@@ -210,47 +210,6 @@ export function _richTextExportCss() {
   ].join('');
 }
 
-export function buildHtmlExportMarkup(doc, options = {}) {
-  const targetDoc = (doc && typeof doc === 'object' && !('preventDefault' in doc)) ? doc : _getActiveDoc();
-  const text = (options && typeof options.content === 'string')
-    ? options.content
-    : (doc && typeof doc === 'string'
-      ? doc
-      : (targetDoc?.content ?? (_getTextarea()?.value || '')));
-  const lang = (options && options.language) || (targetDoc && targetDoc.language) || _getLanguage() || '';
-  const markdownMod = _getMarkdownModule();
-
-  let body;
-  if (_isRichTextLang(lang)) {
-    body = _richTextToHtmlString(text);
-  } else if (lang === 'markdown' && markdownMod?.mdToHtml) {
-    body = markdownMod.mdToHtml(text, MARKDOWN_DOCUMENT_RENDER_OPTIONS);
-  } else {
-    body = '<pre style="white-space:pre-wrap;font-size:12px;font-family:monospace;">' +
-      String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</pre>';
-  }
-  const title = (options && options.title) || (targetDoc && targetDoc.title) || 'document';
-  const richStyles = _isRichTextLang(lang) ? `<style>${_richTextExportCss()}</style>` : '';
-  return `<!DOCTYPE html>\n<html><head><meta charset="utf-8"><title>${_escHtml(title)}</title>${richStyles}</head><body style="max-width:800px;margin:40px auto;font-family:sans-serif;line-height:1.6;padding:0 20px;background:#fff;color:#000;">\n${body}\n</body></html>`;
-}
-
-export function exportAsHtml(doc) {
-  const targetDoc = (doc && typeof doc === 'object' && !('preventDefault' in doc)) ? doc : _getActiveDoc();
-  if (!targetDoc && !_getActiveDocId()) return;
-  const html = buildHtmlExportMarkup(targetDoc);
-  if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
-    const blob = new Blob([html], { type: 'text/html' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = _getExportBaseName(targetDoc) + '.html';
-    a.click();
-    URL.revokeObjectURL(a.href);
-  }
-  const ui = _getUiModule();
-  if (ui?.showToast) ui.showToast('Exported as HTML');
-  return html;
-}
-
 // ── Visual Report Export & Preview ──
 
 export async function exportAsVisualReport(doc) {

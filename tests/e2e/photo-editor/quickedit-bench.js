@@ -23,7 +23,7 @@ const { chromium } = require('@playwright/test');
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:7011';
 const OUT = process.env.OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'odysseus-qe-bench-'));
 const PHOTOS = process.env.PHOTOS || '/tmp/opencode';
-const SESSION_FILE = process.env.SESSION_FILE || '/home/pewds/odysseus-cookbook-fresh/data/sessions.json';
+const SESSION_FILE = process.env.SESSION_FILE || 'data/sessions.json';
 
 // photo fixtures (in PHOTOS/): real-person.jpg pic-64.jpg pic-1015.jpg
 // pic-1018.jpg real-sky.jpg real-city.jpg real-mountainlake.jpg
@@ -327,7 +327,6 @@ function saveShot(url, file) {
         if (editor.isEditorOpen()) editor.closeEditor({ force: true });
         window.geQuickEditSelfCheck = selfCheck;
         try { if (mode) localStorage.setItem('ge-ai-command-mode', mode); else localStorage.removeItem('ge-ai-command-mode'); } catch (_) {}
-        try { localStorage.setItem('ge-preflight-dismissed', '1'); } catch (_) {}
         // Size the document to the photo's aspect so importing never leaves
         // white letterbox margins (which the model then paints as an edge band).
         const dim = await new Promise((res) => { const im = new Image(); im.onload = () => res({ w: im.naturalWidth || 800, h: im.naturalHeight || 600 }); im.onerror = () => res({ w: 800, h: 600 }); im.src = dataUrl; });

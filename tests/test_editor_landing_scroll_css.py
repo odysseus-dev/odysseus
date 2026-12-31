@@ -10,7 +10,7 @@ def test_editor_landing_is_scrollable_at_every_width():
 
     The editor landing centres its content vertically. With many saved
     projects (worst in list view) the content is taller than the sheet, and
-    without an overflow context the flex centring pushes the "Image Editor"
+    without an overflow context the flex centring pushes the "Photostop"
     heading, the New/Browse buttons and the grid/list toggle ABOVE the modal,
     where #gallery-editor-container's ``overflow: hidden`` makes them
     unreachable. The base rule only gained ``overflow-y: auto`` inside the

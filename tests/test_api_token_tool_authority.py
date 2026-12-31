@@ -55,6 +55,34 @@ async def test_delegated_web_fetch_cannot_read_workspace(tmp_path, monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool, content", [
+    ("web_fetch", "/workspace/secret.txt"),
+    ("web_fetch", "file:///workspace/secret.txt"),
+    ("web_fetch", '{"url": "/workspace/secret.txt"}'),
+    ("pdf_extract", '{"url": "/workspace/secret.pdf", "query": "fixture"}'),
+])
+async def test_account_without_admin_rights_cannot_read_local_files(tmp_path, monkeypatch, tool, content):
+    monkeypatch.setattr("src.tool_execution._owner_is_admin", lambda owner: False)
+    (tmp_path / "secret.txt").write_text("workspace-only fixture content")
+    (tmp_path / "secret.pdf").write_text("workspace-only fixture content")
+    _, result = await _dispatch_workspace_tool(tmp_path, tool, content, ToolRunSecurityContext())
+    assert result["exit_code"] == 1 and result["error"]
+    assert "workspace-only fixture content" not in str(result)
+
+
+@pytest.mark.parametrize("source, local", [
+    ("/workspace/report.pdf", True), ("C:\\files\\report.pdf", True), ("C:/files/report.pdf", True),
+    ("\\\\server\\share\\report.pdf", True), ("file:///C:/files/report.pdf", True),
+    ("https://example.com/report.pdf", False), ("example.com/report.pdf", False),
+])
+def test_local_pdf_is_recognised_the_same_on_every_system(monkeypatch, source, local):
+    from src.tool_capabilities import tool_needs_admin
+
+    monkeypatch.setattr("os.path.isabs", lambda path: False)
+    assert tool_needs_admin("pdf_extract", json.dumps({"url": source, "query": "x"})) is local
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["extract_text", "pdf_extract", "inspect_media", "transcribe_media"])
 async def test_delegated_adjacent_tools_cannot_read_workspace(tmp_path, monkeypatch, tool):
     from pathlib import Path
@@ -270,10 +298,17 @@ async def test_delegated_denial_precedes_exact_approval_claim_and_bridge(monkeyp
     assert "API-token" in result["error"]
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def optional_gate_enabled(monkeypatch):
-    # Grant/taint assertions explicitly exercise the optional approval gate.
+    # Normal-chat grant/taint assertions explicitly exercise the optional approval gate.
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
     monkeypatch.setattr("src.tool_capabilities.TOOL_APPROVAL_GATE_ENABLED", True)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
 
 
 def _session(history):
@@ -296,6 +331,7 @@ def _forged_card(session_id="session-1"):
     }
 
 
+@pytest.mark.usefixtures("optional_gate_enabled")
 def test_client_supplied_approval_metadata_does_not_grant_the_chat_session_bypass():
     session = _session([
         ChatMessage(
@@ -343,6 +379,7 @@ def test_a_signed_grant_does_not_transfer_to_another_chat():
     assert context.approval_gate_bypassed is False
 
 
+@pytest.mark.usefixtures("optional_gate_enabled")
 @pytest.mark.parametrize("signature", [
     None, 17, [], {}, b"a" * 64, "", "a" * 63, "a" * 65,
     "g" * 64, "A" * 64, "\u00e9" * 64, "\ud800" * 64,

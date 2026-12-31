@@ -358,8 +358,11 @@ class SafeOutboundBackend(_SyncBackend):
     certificate verification intact via ``SyncStream.start_tls``.
     """
 
-    def __init__(self, *, block_private: bool = False) -> None:
+    def __init__(
+        self, *, block_private: bool = False, private_hosts: Optional[Callable[[str], bool]] = None,
+    ) -> None:
         self.block_private = bool(block_private)
+        self._private_hosts = private_hosts
 
     def connect_tcp(
         self,
@@ -375,6 +378,7 @@ class SafeOutboundBackend(_SyncBackend):
             infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
         if not infos:
             raise _ConnectError(f"Host {host} did not resolve")
+        private = None
         for _family, _socktype, _proto, _canon, sockaddr in infos:
             ip_str = str(sockaddr[0]).split("%")[0]
             try:
@@ -384,6 +388,9 @@ class SafeOutboundBackend(_SyncBackend):
             reason = _classify(ip, block_private=self.block_private)
             if reason:
                 raise OutboundAddressBlocked(reason)
+            private = private or _classify(ip, block_private=True)
+        if private and self._private_hosts and not self._private_hosts(host):
+            raise OutboundAddressBlocked(f"{private}. Nobody set up a model server on {host}")
         with _map_exceptions(exc_map):
             last_err: Optional[OSError] = None
             for family, socktype, proto, _canon, sockaddr in infos:
@@ -474,7 +481,14 @@ def _pinned_ssl_context(mod, verify):
 class SafeSyncTransport(_BaseTransport):
     """Sync httpx transport backed by a single DNS-pinned ConnectionPool."""
 
-    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None) -> None:
+    def __init__(
+        self,
+        *,
+        block_private: bool = False,
+        verify=True,
+        httpx_module=None,
+        private_hosts: Optional[Callable[[str], bool]] = None,
+    ) -> None:
         mod = httpx_module or _httpx_mod
         if mod is None:
             import httpx as mod
@@ -482,7 +496,10 @@ class SafeSyncTransport(_BaseTransport):
         ssl_context = _pinned_ssl_context(mod, verify)
         self._pool = _httpcore_mod.ConnectionPool(
             ssl_context=ssl_context,
-            network_backend=SafeOutboundBackend(block_private=block_private),
+            network_backend=SafeOutboundBackend(
+                block_private=block_private,
+                private_hosts=private_hosts,
+            ),
         )
 
     def handle_request(self, request):
@@ -517,10 +534,17 @@ class SafeSyncTransport(_BaseTransport):
 
 
 class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
-    """httpcore async network backend enforcing outbound IP policy at connect time."""
+    """httpcore async network backend enforcing outbound IP policy at connect time.
 
-    def __init__(self, *, block_private: bool = False) -> None:
+    When the policy allows private addresses, ``private_hosts`` can limit them to
+    the hosts for which it returns True.
+    """
+
+    def __init__(
+        self, *, block_private: bool = False, private_hosts: Optional[Callable[[str], bool]] = None,
+    ) -> None:
         self.block_private = bool(block_private)
+        self._private_hosts = private_hosts
         self._real = _httpcore_mod.AnyIOBackend()
 
     async def connect_tcp(
@@ -542,6 +566,7 @@ class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
             raise _ConnectError(f"Host {host} did not resolve")
         vetted_ips: list[str] = []
         seen: set[str] = set()
+        private = None
         for _family, _socktype, _proto, _canon, sockaddr in infos:
             ip_str = str(sockaddr[0]).split("%")[0]
             try:
@@ -551,9 +576,12 @@ class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
             reason = _classify(ip, block_private=self.block_private)
             if reason:
                 raise OutboundAddressBlocked(reason)
+            private = private or _classify(ip, block_private=True)
             if ip_str not in seen:
                 seen.add(ip_str)
                 vetted_ips.append(ip_str)
+        if private and self._private_hosts and not await asyncio.to_thread(self._private_hosts, host):
+            raise OutboundAddressBlocked(f"{private}. Nobody set up a model server on {host}")
         last_err: Optional[Exception] = None
         for ip_str in vetted_ips:
             try:
@@ -600,7 +628,9 @@ class _SafeAsyncResponseStream(_AsyncByteStream):
 class SafeAsyncTransport(_AsyncBaseTransport):
     """Async httpx transport backed by a single DNS-pinned AsyncConnectionPool."""
 
-    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None, limits=None) -> None:
+    def __init__(
+        self, *, block_private: bool = False, verify=True, httpx_module=None, limits=None, private_hosts=None,
+    ) -> None:
         mod = httpx_module or _httpx_mod
         if mod is None:
             import httpx as mod
@@ -615,7 +645,7 @@ class SafeAsyncTransport(_AsyncBaseTransport):
             }
         self._pool = _httpcore_mod.AsyncConnectionPool(
             ssl_context=ssl_context,
-            network_backend=SafeAsyncOutboundBackend(block_private=block_private),
+            network_backend=SafeAsyncOutboundBackend(block_private=block_private, private_hosts=private_hosts),
             **pool_options,
         )
 
@@ -668,11 +698,34 @@ def image_http_client(*, timeout, model_endpoint=False):
     )
 
 
+async def post_notification(url: str, *, timeout: float = 10.0, **request):
+    """POST to the address of a reminder channel, or raise ValueError when it is not allowed.
+
+    Link-local and metadata addresses are always refused.
+    REMINDER_WEBHOOK_BLOCK_PRIVATE_IPS=true also refuses private ones, for
+    locked-down deployments.
+    """
+    import httpx
+
+    block_private = os.getenv("REMINDER_WEBHOOK_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+    allowed, reason = check_outbound_url(url, block_private=block_private)
+    if not allowed:
+        raise ValueError(f"URL rejected: {reason}")
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        transport=SafeAsyncTransport(block_private=block_private),
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
+        return await client.post(url, **request)
+
+
 def safe_httpx_request(
     method: str,
     url: str,
     *,
     block_private: bool = False,
+    private_hosts: Optional[Callable[[str], bool]] = None,
     verify=True,
     follow_redirects: bool = False,
     httpx_module=None,
@@ -691,7 +744,12 @@ def safe_httpx_request(
     if mod is None:
         import httpx as mod
 
-    transport = SafeSyncTransport(block_private=block_private, verify=verify, httpx_module=mod)
+    transport = SafeSyncTransport(
+        block_private=block_private,
+        verify=verify,
+        httpx_module=mod,
+        private_hosts=private_hosts,
+    )
     with mod.Client(
         transport=transport,
         follow_redirects=follow_redirects,

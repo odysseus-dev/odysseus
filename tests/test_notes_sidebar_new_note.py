@@ -64,7 +64,7 @@ def test_notes_tags_toggle_is_nudged_down():
     rule = css[css.index(".notes-search-bar .notes-label-toggle {"):]
     rule = rule[:rule.index("}")]
 
-    assert "top: 4px" in rule
+    assert "top: 3px" in rule
 
 
 def test_notes_body_and_tag_arrow_are_nudged_down():

@@ -8,6 +8,7 @@ These are simple datacontainers. All persistence is handled by SessionManager.
 from dataclasses import dataclass
 from typing import Dict, List, Any, Optional, TYPE_CHECKING
 
+from src.stopped_answers import without_draft
 from src.tool_approval_scopes import (
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
     CHAT_SESSION_APPROVAL_DECISION,
@@ -203,10 +204,13 @@ class Session:
             for msg in self.history
             if (msg.metadata or {}).get("source") != "slash"
         ]
-        messages = [_without_stored_approval_marker(message) for message in messages]
+        messages = [without_draft(_without_stored_approval_marker(message)) for message in messages]
         # A stored summary may contain earlier tool output even when legacy
         # compaction discarded its provenance. Stored negative markers cannot
         # establish trust; derive a positive marker while this text is retained.
+        # The report that a "Discuss" chat starts from was written from web pages.
+        # Both keep their system role here, which protects them when a long chat
+        # is trimmed; llm_core sends them to the model as source data.
         for message in messages:
             metadata = message.get("metadata") or {}
             content = message.get("content")
@@ -216,6 +220,9 @@ class Session:
             ):
                 message["metadata"] = {**metadata, "trusted": False,
                     "source": "compacted tool context", "tool_gate_untrusted": True}
+            elif message.get("role") == "system" and metadata.get("research_spinoff_from"):
+                message["metadata"] = {**metadata, "trusted": False,
+                    "source": "research report", "tool_gate_untrusted": True}
         from src.background_tool_jobs import background_result_context
         messages = [part for message in messages for part in (
             *background_result_context(message.get('metadata')), message,

@@ -1864,7 +1864,7 @@ def test_editor_agent_plan_response_format_only_sent_to_local(monkeypatch):
 
     monkeypatch.setattr(eam, "_post_chat", _fake_post)
     monkeypatch.setattr(eam, "_candidates", lambda owner, override: [
-        {"base": "http://100.69.120.65:8097/v1", "model": "Qwen/Qwen3.5-9B",
+        {"base": "http://100.64.0.10:8097/v1", "model": "Qwen/Qwen3.5-9B",
          "headers": None, "source": "local"},
         {"base": "https://api.deepseek.com/v1", "model": "deepseek-v4-flash",
          "headers": None, "source": "hosted"},
@@ -1876,7 +1876,7 @@ def test_editor_agent_plan_response_format_only_sent_to_local(monkeypatch):
     assert out is not None
     # The local (first) candidate got the structured-output constraint; the
     # request short-circuits on the first success, so only the local call ran.
-    assert calls and calls[0][0] == "http://100.69.120.65:8097/v1"
+    assert calls and calls[0][0] == "http://100.64.0.10:8097/v1"
     assert calls[0][1] is fmt
     assert all(base != "https://api.deepseek.com/v1" for base, _ in calls)
 

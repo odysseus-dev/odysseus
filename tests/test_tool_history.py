@@ -36,6 +36,18 @@ def _call(call_id="call_a", name="web_search", arguments='{"query": "weather Rom
     return {"id": call_id, "name": name, "arguments": arguments}
 
 
+@pytest.fixture(autouse=True)
+def _external_context_gate_enabled(monkeypatch):
+    """Keep dev's prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 def _event(tool="web_search", output="Rome: 21 C, sunny", round_num=1, call=None, **extra):
     event = {
         "round": round_num,

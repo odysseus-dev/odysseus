@@ -33,13 +33,15 @@ class ExecutionProfile:
         from src.model_profiles import is_odysseus_merged_tools_model
         from src.prompt_security import UNTRUSTED_CONTEXT_POLICY
 
-        textual = bool(options.get('force_textual_tool_transport'))
         if self.compact:
             dynamic = {s['function']['name']: s for s in options.get('external_tool_schemas') or ()}
             schemas = [dynamic.get(s['function']['name'], s)
                        for s in compact_schemas(schemas, model=options['model'])]
             prompt = build_system_prompt(
-                current_utc=datetime.now(timezone.utc).isoformat(),
+                # To the hour, so the prompt can be reused between turns. The
+                # engine gives the exact time beside the user's message.
+                current_utc=datetime.now(timezone.utc).replace(
+                    minute=0, second=0, microsecond=0).isoformat(),
                 execute_code_enabled=any(s['function']['name'] in EXPLICIT_EXECUTE_TOOLS
                                          for s in schemas),
                 native_workspace_enabled=native_workspace_runtime(
@@ -51,7 +53,7 @@ class ExecutionProfile:
             prompt = configured_prompt(
                 {schema['function']['name'] for schema in schemas},
                 set(options.get('disabled_tools') or ()),
-                compact=True, textual=textual,
+                compact=True,
             )
         prompt = UNTRUSTED_CONTEXT_POLICY + '\n\n' + prompt
         policy = options.get('tool_policy')
@@ -64,9 +66,6 @@ class ExecutionProfile:
                 prompt += '\n\n' + PLAN_MODE_DIRECTIVE
             elif (options.get('approved_plan') or '').strip():
                 prompt += '\n\n' + ACTIVE_PLAN_DIRECTIVE.rstrip()
-            if textual and schemas:
-                prompt += ('\nTo call a tool, emit <tool_call>{"name":"offered_name",'
-                           '"arguments":{}}</tool_call> with a JSON object for arguments.')
         temperature = options.get('temperature', 0.3)
         if self.compact and is_odysseus_merged_tools_model(options['model']):
             temperature = 0.0

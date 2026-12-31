@@ -24,10 +24,10 @@ async def test_rag_policy_preserves_context_channels(monkeypatch, mode, policy, 
     from routes import chat_helpers
     from src import chat_processor, llm_core, user_time
 
-    sess, request, handler, _ = _build_context_harness(monkeypatch, chat_helpers, history=[])
+    sess, request, handler, _ = _build_context_harness(monkeypatch, history=[])
     monkeypatch.setattr(chat_helpers, 'load_prefs_for_user', lambda user: {
         'memory_enabled': True, 'skills_enabled': True})
-    monkeypatch.setattr(user_time, 'current_datetime_context_message', lambda: {
+    monkeypatch.setattr(user_time, 'current_datetime_context_message', lambda now_utc=None: {
         'role': 'user', 'content': 'Synthetic current date context'})
     incognito = policy == 'incognito'
     preprocessing = policy != 'preprocessing_disabled'

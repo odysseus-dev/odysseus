@@ -8,7 +8,8 @@ user opening Odysseus, Cookbook, email, documents, notes, or other panels.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+import contextvars
 import os
 import time
 
@@ -18,6 +19,34 @@ _LAST_ACTIVITY = 0.0
 _LAST_BROWSER_ACTIVITY = 0.0
 _COND: asyncio.Condition | None = None
 _COND_LOOP: asyncio.AbstractEventLoop | None = None
+_FOREGROUND_GATE_BYPASS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "interactive_gate_bypass", default=False,
+)
+
+
+def foreground_gate_bypassed() -> bool:
+    """Return True inside a task that explicitly bypassed foreground idle gating."""
+    return _FOREGROUND_GATE_BYPASS.get()
+
+
+@contextmanager
+def bypass_foreground_gate():
+    """Bypass foreground idle waits strictly for the current task context."""
+    token = _FOREGROUND_GATE_BYPASS.set(True)
+    try:
+        yield
+    finally:
+        _FOREGROUND_GATE_BYPASS.reset(token)
+
+
+@contextmanager
+def clear_foreground_gate_bypass():
+    """Ensure foreground idle gating is active within this scope or spawned task."""
+    token = _FOREGROUND_GATE_BYPASS.set(False)
+    try:
+        yield
+    finally:
+        _FOREGROUND_GATE_BYPASS.reset(token)
 
 
 def _enabled() -> bool:
@@ -63,6 +92,7 @@ _PASSIVE_EXACT_PATHS = {
     "/api/activity/heartbeat",
     "/api/client-perf",
     "/api/tasks/notifications",
+    "/api/tasks/notification-logs",
     "/api/tasks/runs/recent",
     "/api/research/active",
     "/api/email/urgency-state",
@@ -121,7 +151,7 @@ def _has_recent_browser_activity(now: float | None = None) -> bool:
 
 
 def has_foreground_activity(now: float | None = None) -> bool:
-    """Return True when foreground browser/model work should stop background jobs.
+    """Return True when foreground browser/model work should hold back background jobs.
 
     Passive polling endpoints are excluded by should_track_interactive_request,
     so active/recent request tracking is safe to use here. This matters during
@@ -172,18 +202,25 @@ async def track_interactive_request(path: str = "", method: str = ""):
             cond.notify_all()
 
 
-async def wait_for_interactive_quiet(label: str = "") -> bool:
+def interactive_wait_deadline() -> float:
+    """Monotonic deadline for one idle wait, unlimited when the setting is zero."""
+    max_wait = _max_wait_seconds()
+    return time.monotonic() + max_wait if max_wait > 0 else float("inf")
+
+
+async def wait_for_interactive_quiet(label: str = "", *, deadline: float | None = None) -> bool:
     """Wait until foreground requests have stopped for the configured window.
 
+    Pass the original monotonic deadline when retrying the same wait.
     Returns True if the caller had to wait at all. The label is intentionally
     only for future logging/debugging so callers can keep their code simple.
     """
-    if not _enabled():
+    if not _enabled() or _FOREGROUND_GATE_BYPASS.get():
         return False
 
     quiet = _quiet_seconds()
-    max_wait = _max_wait_seconds()
-    deadline = time.monotonic() + max_wait if max_wait > 0 else None
+    if deadline is None:
+        deadline = interactive_wait_deadline()
     cond = _condition()
     waited = False
 
@@ -198,11 +235,10 @@ async def wait_for_interactive_quiet(label: str = "") -> bool:
 
             waited = True
             timeout = 0.25 if (_ACTIVE_REQUESTS > 0 or active_stream or browser_active) else min(max(quiet_remaining, 0.05), 0.5)
-            if deadline is not None:
-                remaining = deadline - now
-                if remaining <= 0:
-                    return waited
-                timeout = min(timeout, remaining)
+            remaining = deadline - now
+            if remaining <= 0:
+                return waited
+            timeout = min(timeout, remaining)
             try:
                 await asyncio.wait_for(cond.wait(), timeout=timeout)
             except asyncio.TimeoutError:

@@ -1,72 +1,45 @@
 # Speech
 
-Last updated: dev@86b886c | 2026-10-15
+Last updated: dev | 2026-12-31
 
 ## Scope
 
-This spec covers speech behavior in:
+This spec covers text-to-speech (TTS) in:
 
 - app service initialization and route registration in `app.py`;
-- `services/stt/stt_service.py`;
 - `services/tts/tts_service.py`;
-- `routes/stt_routes.py`;
 - `routes/tts_routes.py`;
-- `src/upload_limits.py`;
 - settings defaults/cache in `src/settings.py`;
 - settings routes in `routes/auth_routes.py`;
 - model endpoint cleanup in `routes/model_routes.py`;
-- settings/tool aliases in `src/tool_implementations.py`;
-- frontend modules `static/js/voiceRecorder.js`, `static/js/tts-ai.js`, `static/app.js`, `static/js/chat.js`, `static/js/slashCommands.js`, `static/js/keyboard-shortcuts.js`, `static/js/settings.js`, `static/js/settings/speech.js`, and `static/index.html`;
+- settings/tool aliases in `src/agent_tools/admin_tools.py`;
+- frontend modules `static/js/tts-ai.js`, `static/js/research-tts.js`, `static/app.js`, `static/js/chat.js`, `static/js/chatRenderer.js`, `static/js/slashCommands.js`, `static/js/keyboard-shortcuts.js`, `static/js/settings.js`, `static/js/settings/speech.js`, `static/js/settings/ttsVoices.js`, and `static/index.html`;
 - optional dependency declarations in `requirements-optional.txt`;
 - runtime cache path `data/tts_cache/`;
-- tests covering speech service toggles, TTS speed/cache, STT temp cleanup, upload limits, settings scrubbing, and model endpoint cleanup.
+- tests covering speech service toggles, TTS providers (custom, xAI native, OpenRouter GPT Audio, local Kokoro), SSRF outbound checks, speed/cache, settings scrubbing, model endpoint cleanup, read-along highlighting, wave analyser, and voice picker filtering.
 
 ## Current Call Sites Include
 
-- chat mic/send button behavior;
-- browser and server STT recording paths;
-- chat message read-aloud buttons and streaming TTS queueing;
+- chat message read-aloud buttons (with amplitude-reactive wave playback indicator and in-place word read-along highlighting) and streaming TTS queueing;
+- research report/story listen buttons via `static/js/research-tts.js`;
 - `/tts` slash command playback;
 - keyboard shortcut TTS activation;
 - admin/settings API writes and `manage_settings` aliases;
 - model endpoint deletion cleanup for `endpoint:<id>` speech providers.
 
-## STT
-
-`services.stt.STTService` owns speech-to-text provider behavior. `routes/stt_routes.py` owns `/api/stt/transcribe` and `/api/stt/stats`. `static/js/voiceRecorder.js` owns microphone capture, browser STT, server upload, and audio-attachment fallback.
-
-Provider runtime:
-
-- `disabled` returns unavailable and avoids provider calls;
-- `browser` is client-side only through Web Speech API and does not call `/api/stt/transcribe`;
-- `local` lazily imports `faster-whisper`, writes uploaded audio to a temporary WebM file, transcribes, and deletes the temp file in `finally`;
-- `endpoint:<id>` resolves a `ModelEndpoint` and posts `audio.webm` to `/audio/transcriptions` with model and optional language.
-
-Route behavior:
-
-- audio uploads are capped by the shared STT upload limit from `src.upload_limits`, including environment override validation;
-- empty uploads return a route error;
-- uploaded content type, extension, and magic bytes are not strongly validated today;
-- endpoint providers report optimistic availability and fail at request time if offline/misconfigured.
-
-Frontend behavior:
-
-- browser recording needs secure context and microphone permissions;
-- server transcription success inserts text into the input;
-- failed server transcription can attach the recorded audio file to chat instead; empty transcription shows a no-speech message.
-
 ## TTS
 
-`services.tts.TTSService` owns text-to-speech provider behavior, speed parsing, cache behavior, and local/provider-specific synthesis. `routes/tts_routes.py` owns `/api/tts/stats`, `/api/tts/synthesize`, and cache clearing. `static/js/tts-ai.js` owns frontend playback, client object-URL caching, browser TTS, queueing, and streaming button state.
+`services.tts.TTSService` owns text-to-speech provider behavior, speed parsing, cache behavior, and local/provider-specific synthesis. `routes/tts_routes.py` owns `/api/tts/stats`, `/api/tts/synthesize`, and cache clearing. `static/js/tts-ai.js` owns frontend playback, client object-URL caching, browser TTS, queueing, in-place read-along highlighting, Web Audio wave bar analysis, and streaming button state.
 
 Provider runtime:
 
 - `disabled` returns unavailable and avoids provider calls;
 - `browser` is client-side only through `speechSynthesis`;
-- `local` currently means Kokoro and requires `torch`, `kokoro`, `soundfile`, and CUDA/import availability;
-- `endpoint:<id>` resolves a `ModelEndpoint` and posts to `/audio/speech`.
-- unknown or non-string `tts_provider` values are treated as unavailable rather
-  than being parsed as endpoint strings.
+- `local` uses local Kokoro-82M and requires `torch`, `kokoro`, `soundfile`, and CUDA/import availability;
+- `endpoint:<id>` resolves a `ModelEndpoint` and posts to `/audio/speech`, except xAI/Grok endpoints, which use the native `/v1/tts` contract, and OpenRouter GPT Audio models, which use `/chat/completions` with `modalities`/`audio` streaming (`pcm16`) and wrap accumulated PCM into WAV;
+- `custom` posts to the URL in `tts_endpoint_url` with optional `tts_api_key`, model, voice, and speed. A base URL or a full `/audio/speech` URL is accepted. URLs pointing at xAI (or carrying xAI/Grok hints) use native `/v1/tts`; OpenRouter URLs with `gpt-audio` models use chat-completions audio; all other URLs use the OpenAI-compatible `/audio/speech` contract. This also covers local OpenAI-compatible servers;
+- the TTS settings UI lists only speech-capable endpoints/models: OpenAI TTS, xAI, OpenRouter GPT Audio, and custom/local OpenAI-compatible providers. Text-only endpoints such as DeepSeek are omitted, and `google/lyria-*` music models are never treated as speech;
+- unknown or non-string `tts_provider` values are treated as unavailable rather than being parsed as endpoint strings.
 
 Route behavior:
 
@@ -74,20 +47,21 @@ Route behavior:
 - binary responses choose WAV or MP3 MIME by audio magic bytes;
 - synthesis input is passed to the service as submitted and capped there;
 - malformed or nonpositive `tts_speed` falls back to `1.0`;
-- provider unavailable returns 503; failed synthesis/transcription generally returns route-level failure.
+- provider unavailable returns 503; `TTSError` from custom/endpoint synthesis returns 502 with an actionable message for admins (redacted of the configured key) and a generic message for non-admin members so upstream URLs are not leaked;
+- native xAI requests send `text`, `voice_id`, `language`, `output_format`, and a speed clamped to xAI's `0.7`-`1.5` range, and return raw audio bytes from `/v1/tts`.
 
 ## Settings, Endpoints, And Cache
 
-Speech providers are global settings under `data/settings.json`, with defaults in `src/settings.py`. Settings reads are scrubbed for non-admin callers, writes are admin-only, and `manage_settings` can change non-secret speech settings through aliases.
+Speech providers are global settings under `data/settings.json`, with defaults in `src/settings.py`. TTS uses `tts_enabled`, `tts_provider`, `tts_model`, `tts_voice`, `tts_speed`, `tts_endpoint_url`, `tts_api_key`, and server-managed `tts_api_key_endpoint`. Settings reads are scrubbed for non-admin callers, writes are admin-only, and `manage_settings` can change non-secret speech settings through aliases. `tts_api_key` is secret-shaped, masked by `src/settings_scrub.py`, bound server-side to its canonical `tts_endpoint_url` destination across all `save_settings` writes (requiring a fresh key when changing destination and supporting explicit clearing), and omitted alongside `endpoint_url` from non-admin `GET /api/tts/stats` responses.
 
-`static/js/settings/speech.js` owns TTS/STT settings initialization and provider selectors; the Settings coordinator imports those initializers. Visible UI state is not complete: backend and JS speech settings exist, the TTS settings card is currently hidden, and the STT settings JS exits when its removed DOM nodes are absent.
+`static/js/settings/speech.js` owns TTS settings initialization and provider selectors; the Settings coordinator imports those initializers. The TTS settings card is visible (read-only for non-admin members). It filters the provider/model list to TTS-capable choices (including model names containing `tts` or `audio` such as `xtts_v2`), shows an empty-state hint only after an authoritative admin endpoint fetch returns zero TTS endpoints, keeps local Kokoro selectable with `af_heart` default and preserved custom Kokoro voices, and never auto-saves `tts_provider: "disabled"` on Settings open (keeping any unavailable saved endpoint selectable).
 
-`routes.model_routes` clears `tts_provider` and `stt_provider` references when a referenced model endpoint is deleted.
+`routes.model_routes` clears `tts_provider` references when a referenced model endpoint is deleted.
 
 TTS cache behavior:
 
 - server cache lives under `data/tts_cache/`;
-- cache keys include provider, model, voice, safe speed, and text;
+- cache keys include provider, model, voice, safe speed, and text (custom URLs are part of the provider namespace);
 - cache files are stored as MP3 or WAV;
 - route stats expose global cache state;
 - cache clear is global;
@@ -97,35 +71,31 @@ TTS cache behavior:
 
 ## Security And Provenance
 
-Speech routes rely on app-wide authentication and do not implement route-local admin or scope checks. Bearer-token callers that pass app auth can reach speech stats/synthesis/transcription/cache-clear surfaces using global speech settings.
+Speech routes rely on app-wide authentication and do not implement route-local admin or scope checks. API tokens are refused, because `src.api_token_capabilities` lists no speech route.
 
-Endpoint providers send user audio or assistant text to configured `ModelEndpoint` URLs with optional bearer keys. Endpoint lookup is by configured endpoint ID and currently does not enforce per-request owner filtering. `ModelEndpoint.api_key` is encrypted at rest and forwarded only process-side.
+All outbound TTS HTTP requests (custom OpenAI-compatible, native xAI, OpenRouter GPT Audio streaming, and `ModelEndpoint` requests) run through `src/url_safety.py` (`safe_httpx_request` and `SafeSyncTransport`) with `follow_redirects=False` and `trust_env=False`. Non-HTTP(S) schemes, cloud metadata and link-local ranges, multicast/reserved/unspecified addresses, and DNS-rebinding TOCTOU pivots are blocked. Setting `TTS_BLOCK_PRIVATE_IPS=true` or `MODELENDPOINT_BLOCK_PRIVATE_IPS=true` additionally blocks private and loopback addresses.
 
-Microphone audio, uploaded audio, endpoint transcripts, and assistant text sent to TTS are untrusted/user/provider-visible data flows. Transcripts become user input; they are not trusted system instructions.
+Endpoint providers send assistant text to configured `ModelEndpoint` or custom URLs with optional bearer keys. Endpoint lookup is by configured endpoint ID and currently does not enforce per-request owner filtering. `ModelEndpoint.api_key` is encrypted at rest and forwarded only process-side.
+
+The provider can read the assistant text that is sent to TTS.
 
 TTS cached audio can contain sensitive assistant text rendered as speech. The cache is global, has no owner partition or TTL, and is served inline/base64 by POST responses without a dedicated generated-file route.
 
 ## Degraded Behavior
 
 - Optional local speech packages may be absent.
-- Local STT can run CPU-only and tolerates missing/broken torch by falling back to CPU/int8 behavior.
 - Local TTS/Kokoro extras are declared as `kokoro==0.9.4` plus `soundfile` only for Python 3.11-3.12; Python 3.13+ intentionally skips them because Kokoro excludes those runtimes. Even where installed, local Kokoro remains unavailable without a CUDA-capable torch build/GPU.
-- External endpoint providers can be offline or misconfigured and may only fail at request time.
-- Browser `speechSynthesis`, `SpeechRecognition`, `webkitSpeechRecognition`, secure context, and microphone permissions can be absent.
+- External endpoint providers can be offline or misconfigured and may only fail at request time. xAI/Grok endpoints use native `/v1/tts`; OpenRouter GPT Audio models use streaming `/chat/completions`; other providers must implement OpenAI-compatible `/audio/speech` or be reached through a compatible proxy. Failures return a clear HTTP error rather than a fabricated voice.
+- Browser `speechSynthesis` can be absent.
 - Docker GPU overlays are passthrough-only and do not install speech engines by themselves.
-- Optional dependency errors and route error wording are not fully consistent across STT and TTS.
 
 ## Testing Coverage
 
-Existing coverage includes speech service toggles, malformed/non-string TTS provider and speed handling, cache stats plus configured eviction/disable/file filtering/error handling, STT temp cleanup, direct upload limits, model routes, and settings scrubbing.
+Coverage includes speech service toggles, local Kokoro preservation, custom/xAI/OpenRouter GPT Audio providers, outbound URL safety/SSRF pinning, malformed/non-string TTS provider and speed handling, cache stats plus configured eviction/disable/file filtering/error handling, model routes, settings scrubbing, and frontend voice picker, provider filtering, read-along, think-block stripping, and wave analyser behavior.
 
-Missing coverage includes route-level STT/TTS success and failure shapes, auth/API-token behavior, endpoint owner isolation, STT type/magic rejection, TTS request-size/no-store/cache privacy behavior, degraded optional dependency paths, and frontend recorder/TTS fallback states.
+Missing coverage includes auth/API-token behavior, endpoint owner isolation, TTS request-size/no-store/cache privacy behavior, and degraded optional dependency paths.
 
 ## Current Gaps
 
-- Visible speech settings UI is incomplete relative to backend settings.
-- Speech routes need a deliberate API-token/scope policy.
 - Endpoint speech providers need owner-isolation or explicit global-settings documentation.
 - TTS cache needs privacy policy: owner partition, TTL, no-store response headers, or accepted global cache semantics.
-- STT upload validation needs content type/extension/magic-byte policy.
-- Browser/compare STT mic behavior needs a product decision or regression test because compare can force send-button visuals while shared empty-input logic can start recording.

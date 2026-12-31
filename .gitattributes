@@ -77,3 +77,4 @@ static/js/spinner.js text eol=lf
 static/js/tourHintDismiss.js text eol=lf
 static/js/windowDrag.js text eol=lf
 static/js/windowResize.js text eol=lf
+static/js/emailLibrary/replyRecipients.js text eol=lf

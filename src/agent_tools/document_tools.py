@@ -6,6 +6,7 @@ import difflib
 import logging
 import re
 from src.constants import MAX_OUTPUT_CHARS, MAX_READ_CHARS
+from src.owner_identity import auth_disabled
 from src.tool_approvals import document_content_digest
 from src.tool_utils import _parse_tool_args, get_upload_handler
 from src.upload_handler import reserve_upload_references
@@ -92,6 +93,8 @@ def clear_active_document(doc_id: Optional[str] = None) -> bool:
 
 
 def _owned_document_query(query, Document, owner: Optional[str]):
+    if owner is None and auth_disabled():
+        return query  # No sign-in: one operator, who reaches every document.
     if owner is None:
         # A bare Python `False` is not a valid SQL expression — SQLAlchemy 1.4
         # deprecates it and 2.0 raises ArgumentError. Use the SQL `false()`
@@ -859,9 +862,26 @@ def _document_find_contexts(content, find):
                 start, end = paragraph, close + len(tag) + 3
                 break
         context = content[start:end]
+        # Repeated lines are only distinguishable with their neighbours.
+        while content.count(context) > 1 and len(context) <= 1200:
+            start = content.rfind('\n', 0, max(start - 1, 0)) + 1
+            if content.count(content[start:end]) > 1:
+                following = content.find('\n', end + 1)
+                end = len(content) if following < 0 else following
+            context = content[start:end]
         if len(context) <= 1200 and content.count(context) == 1:
             contexts.append(context)
     return '\nExact unique anchors from the current document:\n' + '\n'.join(contexts) if contexts else ''
+
+
+def _match_ignoring_blank_lines(content, find):
+    """The one passage that equals FIND except for blank lines and trailing spaces, else ''."""
+    lines = [line.rstrip() for line in find.strip('\n').split('\n') if line.strip()]
+    if len(lines) < 2:
+        return ''
+    pattern = r'[ \t]*\n(?:[ \t]*\n)*'.join(re.escape(line) for line in lines)
+    matches = re.findall(r'(?m)^' + pattern + r'(?=[ \t]*$)', content)
+    return matches[0] if len(matches) == 1 else ''
 
 
 def _document_find_repair_hint(content, find, count):
@@ -997,9 +1017,20 @@ class EditDocumentTool:
             # Only exact unique matches may be saved; report every rejected
             # entry explicitly so a partial batch cannot masquerade as complete.
             prose = str(doc.language or '').lower() in {'text', 'markdown', 'richtext', 'email', ''}
+            repeats = {}
+            for edit in edits:
+                pair = (edit['find'], edit['replace'])
+                repeats[pair] = repeats.get(pair, 0) + 1
             for edit_number, edit in enumerate(edits, 1):
                 find = edit['find']
                 replacement = edit['replace']
+                pair = (find, replacement)
+                if repeats[pair] > 1 and find != replacement and doc.current_content.count(find) == repeats[pair]:
+                    # One identical edit per occurrence means every occurrence.
+                    edit = {**edit, 'replace_all': True}
+                    repeats[pair] = -1
+                elif repeats[pair] == -1:
+                    continue
                 if find == replacement:
                     skipped += 1
                     no_op_edits += 1
@@ -1008,6 +1039,8 @@ class EditDocumentTool:
                     stripped = "\n".join(re.sub(r"^\d+\t", "", line) for line in find.split("\n"))
                     if stripped != find and stripped in updated_content:
                         find = stripped
+                    elif prose:
+                        find = _match_ignoring_blank_lines(updated_content, find) or find
                 count = updated_content.count(find) if find else 0
                 replace_all = edit.get('replace_all') is True
                 if count == 0 or (count != 1 and not replace_all):

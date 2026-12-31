@@ -26,7 +26,8 @@ def test_fastembed_threads_default_is_unchanged(monkeypatch, tmp_path):
 
     embeddings.FastEmbedClient(model="test-model")
 
-    assert calls == [{"model_name": "test-model", "cache_dir": str(tmp_path)}]
+    # Never on the GPU: its memory belongs to the models being served.
+    assert calls == [{"model_name": "test-model", "cache_dir": str(tmp_path), "cuda": False}]
 
 
 def test_fastembed_threads_can_be_bounded(monkeypatch, tmp_path):
@@ -37,7 +38,7 @@ def test_fastembed_threads_can_be_bounded(monkeypatch, tmp_path):
     embeddings.FastEmbedClient(model="test-model")
 
     assert calls == [
-        {"model_name": "test-model", "cache_dir": str(tmp_path), "threads": 2}
+        {"model_name": "test-model", "cache_dir": str(tmp_path), "cuda": False, "threads": 2}
     ]
 
 

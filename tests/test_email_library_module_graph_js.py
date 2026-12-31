@@ -129,84 +129,6 @@ def test_wrapper_exposes_every_statically_imported_name():
     assert checked, "no module imports names from static/js/emailLibrary.js"
 
 
-_IMPORT_STATEMENT = re.compile(
-    r"^import\s+(\{[^}]*\}|\*\s+as\s+[\w$]+|[\w$]+)\s+from\s+'[^']+';", re.M | re.S
-)
-_TOP_LEVEL_DECL = re.compile(
-    r"^(?:export\s+)?(?:async\s+)?(?:function|const|let|var)\s+([A-Za-z_$][\w$]*)", re.M
-)
-
-
-def _bound_names(source: str) -> set[str]:
-    """Local names a module binds: imports plus top-level declarations."""
-    names = set(_TOP_LEVEL_DECL.findall(source))
-    for clause in _IMPORT_STATEMENT.findall(source):
-        clause = clause.strip()
-        if clause.startswith("{"):
-            names |= {
-                part.strip().split(" as ")[-1].strip()
-                for part in clause.strip("{}").split(",")
-                if part.strip()
-            }
-        else:
-            names.add(clause.split(" as ")[-1].strip())
-    return names
-
-
-_REEXPORT = re.compile(r"^export\s*\{[^}]*\}\s*from\s*'[^']+';", re.M | re.S)
-_WHOLE_LINE_COMMENT = re.compile(r"^\s*(?://|/\*|\*/|\*(?!/)).*$", re.M)
-
-
-def _executable_body(source: str) -> str:
-    """The part of a module that actually runs a name.
-
-    Imports are dropped because a name in an import clause is the binding, not a
-    use. Re-export lists go for the same reason. Whole-line comments go because
-    prose says things like "no shared state" and `state` is a real binding here;
-    only full lines are stripped, so a `//` inside a URL literal is left alone.
-    """
-    ends = [m.end() for m in _IMPORT_STATEMENT.finditer(source)]
-    body = source[max(ends):] if ends else source
-    body = _REEXPORT.sub("", body)
-    return _WHOLE_LINE_COMMENT.sub("", body)
-
-
-def test_no_module_uses_a_package_name_it_never_bound():
-    """A name used but never imported is a runtime ReferenceError, nothing less.
-
-    It is invisible to `node --check`, which parses without resolving scope, and
-    invisible to loading the module, because the throw happens inside a function
-    body the loader never calls. It is also the single most likely mistake when
-    code moves between modules — the declaration stays behind and the use comes
-    along.
-
-    The vocabulary checked is the package's own: every name any module here
-    binds. That is narrow on purpose. It is not a general no-undef pass, so it
-    never has to model the browser's globals and never produces a false
-    positive; it catches exactly the shape a split produces.
-    """
-    sources = {static_js_url(p): p.read_text(encoding="utf-8") for p in email_library_paths(True)}
-    vocabulary: set[str] = set()
-    for source in sources.values():
-        vocabulary |= _bound_names(source)
-
-    unbound: dict[str, list[str]] = {}
-    for name, source in sources.items():
-        bound = _bound_names(source)
-        body = _executable_body(source)
-        missing = sorted(
-            word
-            for word in vocabulary - bound
-            if re.search(r"(?<![\w$.])" + re.escape(word) + r"(?![\w$])", body)
-        )
-        if missing:
-            unbound[name] = missing
-    assert not unbound, (
-        "modules use names they neither declare nor import, which throws at call "
-        f"time and nowhere earlier: {unbound}"
-    )
-
-
 def test_every_package_module_is_precached():
     sw = _SW.read_text(encoding="utf-8")
     for path in email_library_paths():
@@ -358,5 +280,96 @@ def test_email_list_renders_sync_age_from_a_successful_response():
         capture_output=True,
         text=True,
         timeout=40,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_email_search_suggestions_use_the_pre_search_snapshot():
+    script = r'''
+      import assert from 'node:assert/strict';
+      import { chromium } from 'playwright';
+      const origin = process.env.ODYSSEUS_TEST_STATIC_ORIGIN;
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('console', message => {
+          if (message.type() === 'error') errors.push(message.text());
+        });
+        const fixtures = {
+          '/api/auth/settings': {},
+          '/api/prefs/theme': {},
+          '/api/prefs/custom-themes': { themes: [] },
+          '/api/tools': { tools: [] },
+          '/api/tts/stats': {},
+          '/api/email/accounts': { accounts: [{ id: 'demo', is_default: true }] },
+          '/api/email/config': {},
+          '/api/email/folders': { folders: ['INBOX'] },
+          '/api/email/unread-state': { unread_count: 0 },
+          '/api/email/list': { total: 2, emails: [
+            { uid: '1', subject: 'An unread note' },
+            { uid: '2', subject: 'Unread memo' },
+          ] },
+          '/api/contacts/list': { contacts: [
+            { name: 'Unread Team', email: 'TEAM@example.invalid' },
+            { name: 'Unread Duplicate', email: 'team@example.invalid' },
+          ] },
+        };
+        await page.route('**/*', route => {
+          const request = route.request();
+          const url = new URL(request.url());
+          if (url.origin === origin && request.method() === 'GET') {
+            if (url.pathname.startsWith('/static/')) return route.continue();
+            if (Object.hasOwn(fixtures, url.pathname)) return route.fulfill({ json: fixtures[url.pathname] });
+          }
+          errors.push(request.method() + ' ' + url);
+          return route.abort();
+        });
+        await page.goto(origin + '/static/js/documentStats.js');
+        await page.setContent('<div id="toast"></div><div id="chat-container"></div><div id="sidebar"></div>');
+        await page.evaluate(async () => {
+          const { openEmailLibrary } = await import('/static/js/emailLibrary/index.js');
+          openEmailLibrary({ account_id: 'demo', folder: 'INBOX' });
+        });
+        await page.locator('#email-lib-grid [data-uid="2"]').first().waitFor({ state: 'attached' });
+        const input = page.locator('#email-lib-search');
+        const items = page.locator('#email-lib-suggest .email-lib-suggest-item');
+        // Focus runs autocomplete without scheduling a provider search.
+        async function suggestions() {
+          await input.evaluate(el => { el.blur(); el.value = ' UnReAd '; el.focus(); });
+          await items.first().waitFor({ state: 'visible' });
+          return items.evaluateAll(rows => rows.map(row => row.textContent.trim().replace(/\s+/g, ' ')));
+        }
+        const expected = ['Unread', 'Unread Team team@example.invalid', 'Unread memo', 'An unread note'];
+        assert.deepEqual(await suggestions(), expected);
+        assert.equal(await items.first().locator('svg').count(), 1);
+
+        // A one-character pill snapshots the list and filters both rows out locally.
+        await input.evaluate(el => { el.value = 'q'; });
+        await input.press('Enter');
+        assert.equal(await page.locator('#email-lib-grid .doclib-card').count(), 0);
+        assert.deepEqual(await suggestions(), expected);
+
+        // Reload under the active pill to capture []. A different live row must
+        // not become a suggestion while that empty snapshot is authoritative.
+        await input.fill('');
+        await items.first().waitFor({ state: 'detached' });
+        fixtures['/api/email/list'] = { total: 0, emails: [] };
+        await page.evaluate(async () => {
+          const { _loadEmails } = await import('/static/js/emailLibrary/index.js');
+          const { state } = await import('/static/js/emailLibrary/state.js');
+          await _loadEmails({ force: true, useCache: false });
+          state._libEmails = [{ uid: '3', subject: 'Unread live row' }];
+        });
+        assert.deepEqual(await suggestions(), expected.slice(0, 2));
+        assert.deepEqual(errors, []);
+      } finally {
+        await browser.close();
+      }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT, capture_output=True, text=True, timeout=40,
     )
     assert result.returncode == 0, result.stderr

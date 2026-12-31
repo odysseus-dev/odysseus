@@ -86,6 +86,9 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
 
     "$PYTHON_BIN" -I /usr/local/bin/repair-ownership.py --uid "$PUID" --gid "$PGID"
+
+    # agent-browser keeps its sockets in its HOME, and /app itself belongs to root.
+    install -d -m 700 -o "$PUID" -g "$PGID" /app/.agent-browser
 fi
 
 # Cookbook installs vllm/etc. via `pip install --user`, which pulls
@@ -119,12 +122,18 @@ done
 # nvcc" even when the GPU itself is fully visible to the container.
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 
+# Read uid before adding writable /app/.local/bin to PATH (prevents root PATH hijack).
+CURRENT_UID="$(id -u)"
+
 # Make Cookbook-installed Python CLIs visible after `pip install --user`.
 # vLLM and helper scripts land here because /app is the non-root user's HOME.
-export PATH="/app/.local/bin:$PATH"
+# That user can write the directory, so root must not look up a command in it:
+# extend PATH only when nothing but gosu, by its full path, is left to run.
+USER_PATH="/app/.local/bin:$PATH"
 
 # Setup must succeed as the service user before starting the server.
-if [ "$(id -u)" -eq 0 ]; then
+if [ "$CURRENT_UID" -eq 0 ]; then
+    export PATH="$USER_PATH"
     "$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 
     # Drop root and run the actual app. `gosu` is preferred over `su` /
@@ -133,5 +142,6 @@ if [ "$(id -u)" -eq 0 ]; then
     exec "$GOSU_BIN" "$ODY_USER" "$@"
 fi
 
+export PATH="$USER_PATH"
 "$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 exec "$@"

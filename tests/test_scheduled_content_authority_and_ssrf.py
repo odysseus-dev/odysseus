@@ -95,6 +95,39 @@ def test_checkin_untusted_rss_runs_data_only_with_untrusted_provenance_and_block
     assert "bash" in (captured["disabled_tools"] or set())
 
 
+@pytest.mark.parametrize(("owner", "reads"), [("admin", True), ("alice", False)])
+def test_only_a_checkin_of_an_administrator_reads_the_shared_servers(monkeypatch, owner, reads):
+    """The integrations and MCP servers are set up by administrators and hold their mail and feeds."""
+    async def cached(key, _seconds, fetch):
+        return "- [Feed] Harbour" if key[0] == "miniflux_unread" else await fetch()
+
+    mcp = SimpleNamespace(
+        _tools={"mail": [{"name": "list_emails"}]}, _connections={"mail": {"status": "connected"}},
+        is_builtin=lambda _server: False,
+        call_tool=AsyncMock(return_value={"exit_code": 0, "stdout": "Mail of the administrator"}))
+    monkeypatch.setattr("src.task_scheduler.owner_has_admin_task_privileges", lambda name: name == "admin")
+    monkeypatch.setattr("src.task_scheduler._cached", cached)
+    monkeypatch.setattr("src.task_scheduler._resolve_task_timezone", lambda db, task: "UTC")
+    monkeypatch.setattr("src.task_scheduler._checkin_calendar_events", lambda *args: [])
+    monkeypatch.setattr("src.tool_implementations.do_manage_notes", AsyncMock(return_value={"results": "Own note"}))
+    monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: mcp)
+    monkeypatch.setattr("src.integrations.load_integrations", lambda: [
+        {"enabled": True, "preset": "miniflux", "base_url": "https://rss.example", "api_key": "k"}])
+    scheduler = TaskScheduler(None)
+    run = AsyncMock(return_value="ok")
+    monkeypatch.setattr(scheduler, "_run_agent_loop", run)
+
+    task = SimpleNamespace(id="t", owner=owner, name="Morning check-in", prompt="Check-in")
+    crew = SimpleNamespace(is_default_assistant=True, personality="", enabled_tools=None)
+    with patch("core.database.SessionLocal"):
+        asyncio.run(scheduler._execute_checkin(task, crew, None, "s", "http://llm", "m"))
+
+    data = run.await_args.kwargs["untrusted_data_message"]["content"]
+    assert "Own note" in data
+    assert ("Mail of the administrator" in data, "[Feed] Harbour" in data) == (reads, reads)
+    assert mcp.call_tool.await_count == int(reads)
+
+
 def test_checkin_miniflux_ssrf_blocks_metadata_and_uses_safe_transport(monkeypatch):
     """Scheduler-owned transport enforces destination policy."""
     scheduler = TaskScheduler(None)

@@ -50,7 +50,7 @@ def test_choice_group_keeps_selection_on_a_later_widget(tmp_path):
     source = tmp_path / "choice.pdf"
     with fitz.open() as doc:
         page = doc.new_page()
-        xrefs = {}
+        options = []
         for left, option in ((50, "Included"), (110, "Excluded")):
             widget = fitz.Widget()
             widget.field_type = fitz.PDF_WIDGET_TYPE_CHECKBOX
@@ -58,7 +58,9 @@ def test_choice_group_keeps_selection_on_a_later_widget(tmp_path):
             widget.rect = fitz.Rect(left, 50, left + 20, 70)
             widget.field_value = False
             page.add_widget(widget)
-            xrefs[option] = widget.xref
+            options.append(option)
+        # Newer PyMuPDF versions no longer set the xref on the added widget.
+        xrefs = dict(zip(options, [widget.xref for widget in page.widgets()], strict=True))
         for option, xref in xrefs.items():
             _set_on_state(doc, xref, option)
         doc.xref_set_key(xrefs["Excluded"], "V", "/Excluded")

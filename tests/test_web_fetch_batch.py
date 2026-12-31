@@ -43,7 +43,8 @@ def test_web_fetch_batch_rejects_empty_or_oversized_lists():
     assert "at most 12" in oversized["error"]
 
 
-def test_web_fetch_batch_reads_local_workspace_text_files(tmp_path):
+def test_web_fetch_batch_reads_local_workspace_text_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     (tmp_path / "one.json").write_text('{"one": 1}')
     (tmp_path / "two.json").write_text('{"two": 2}')
     token = _active_workspace.set(str(tmp_path))
@@ -64,7 +65,8 @@ def test_web_fetch_batch_reads_local_workspace_text_files(tmp_path):
     assert "Read the local workspace path with read_file" in result["output"]
 
 
-def test_web_fetch_does_not_decode_local_html_or_binary_media(tmp_path):
+def test_web_fetch_does_not_decode_local_html_or_binary_media(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     token = _active_workspace.set(str(tmp_path))
     try:
         html = asyncio.run(WebFetchTool().execute("/workspace/page.html", {}))

@@ -56,7 +56,7 @@ def _to_float(x, default: float = 0.0) -> float:
         return default
 
 
-def _approval_policy(owner: Optional[str]) -> tuple[bool, float]:
+def approval_policy(owner: Optional[str]) -> tuple[bool, float]:
     """Read the user's automatic skill-approval gate without breaking retrieval."""
     try:
         from routes.prefs_routes import _load_for_user
@@ -461,7 +461,12 @@ class SkillsManager:
         category: str = "imported",
     ) -> Dict:
         """Install a fetched skill bundle (relative path → text) under skills/."""
-        from .skill_importer import SkillImportError, pick_skill_md, _safe_relpath
+        from .skill_importer import (
+            SkillImportError,
+            _safe_relpath,
+            bundle_destination,
+            pick_skill_md,
+        )
         from core.atomic_io import atomic_write_text
 
         if not files:
@@ -478,13 +483,18 @@ class SkillsManager:
             nm = f"{base}-{i}"
             i += 1
 
+        # The skill's own name becomes a folder, so it follows the same rules.
+        _safe_relpath(nm)
         skill_dir = self._skill_dir(cat, nm)
+        # Check every path before writing, so a refused bundle leaves nothing behind.
+        targets = [
+            (bundle_destination(skill_dir, rel), content)
+            for rel, content in files.items()
+        ]
         os.makedirs(skill_dir, exist_ok=True)
 
         # Preserve bundle layout (templates/, references/, etc.) under the skill dir.
-        for rel, content in files.items():
-            safe = _safe_relpath(rel)
-            dest = os.path.join(skill_dir, safe)
+        for dest, content in targets:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             atomic_write_text(dest, content)
 
@@ -700,7 +710,7 @@ class SkillsManager:
         ``published`` flag is not sufficient: a changed threshold or a legacy
         record must not make an unaudited skill eligible for prompt injection.
         """
-        auto_approve, min_confidence = _approval_policy(owner)
+        auto_approve, min_confidence = approval_policy(owner)
         out = []
         for s in self.load(owner=owner):
             status = s.get("status")
