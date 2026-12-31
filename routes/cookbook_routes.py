@@ -69,7 +69,7 @@ from routes.cookbook_helpers import (
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, OLLAMA_MISSING_HINT,
     _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
     _append_llama_cpp_python_check_lines, _llama_cpp_python_check_ps_lines, runs_llama_cpp_python,
-    windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
+    windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, append_llama_cpp_clone_line, append_llama_gpu_layer_lines, _cached_model_scan_script,
     load_stored_hf_token,
     _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
@@ -199,12 +199,16 @@ def _serve_port_from_cmd(cmd: str) -> str:
     return m.group(1) if m else ""
 
 
+def _ajax_router_address(cmd: str, remote: str | None) -> str:
+    host = remote.rsplit("@", 1)[-1] if remote else "127.0.0.1"
+    return f"http://{host}:{_serve_port_from_cmd(cmd) or '8765'}"
+
+
 def _register_ajax_router(cmd: str, remote: str | None) -> str:
     """Save the address of the Ajax Router launched by `cmd` and return it."""
     from src.settings import load_settings, save_settings
 
-    host = remote.rsplit("@", 1)[-1] if remote else "127.0.0.1"
-    url = f"http://{host}:{_serve_port_from_cmd(cmd) or '8765'}"
+    url = _ajax_router_address(cmd, remote)
     save_settings({**load_settings(), "ajax_router_url": url})
     return url
 
@@ -1664,6 +1668,25 @@ def setup_cookbook_routes() -> APIRouter:
                     return p
         return None
 
+    async def _save_ajax_router_when_ready(
+        cmd: str, session_id: str, remote: str | None, ssh_port: str | None, is_windows: bool,
+    ) -> None:
+        """Save a launched router's address once it answers, so a failed start keeps the one that works."""
+        from src.spec_router import router_model
+
+        saved = [{"sessionId": session_id, "type": "serve", "remoteHost": remote, "sshPort": ssh_port,
+                  "platform": "windows" if is_windows else ""}]
+        url = _ajax_router_address(cmd, remote)
+        # Its first start installs packages and downloads the model.
+        for wait_s in (*[5] * 24, *[30] * 236):
+            await asyncio.sleep(wait_s)
+            log = await asyncio.to_thread(task_log, saved, session_id)
+            if log and (log.get("state") == "gone" or "=== Process exited with code" in log["output"]):
+                return
+            if await asyncio.to_thread(_ajax_router_alive, url, router_model()):
+                _register_ajax_router(cmd, remote)
+                return
+
     async def _serve_crash_watchdog(
         endpoint_id: str,
         session_id: str,
@@ -1680,12 +1703,20 @@ def setup_cookbook_routes() -> APIRouter:
         """
         saved = [{"sessionId": session_id, "type": "serve", "remoteHost": remote, "sshPort": ssh_port,
                   "platform": "windows" if is_windows else ""}]
-        # Large models need minutes to load: look after 25 s, 60 s, 2 min and 5 min.
-        for wait_s in (25, 35, 60, 180):
+        patient = False
+        # Large models need minutes to load: look after 25 s, 60 s, 2 min and 5 min. An engine
+        # installed first can take much longer: then look every minute, for up to two hours.
+        for wait_s in (25, 35, 60, 180, *[60] * 115):
             await asyncio.sleep(wait_s)
             log = await asyncio.to_thread(task_log, saved, session_id)
             exits = re.findall(r"=== Process exited with code (-?\d+) ===", log["output"]) if log else []
             if not exits:
+                if wait_s == 180:
+                    patient = True
+                # A log that cannot be read now may be a lost connection: keep looking.
+                if patient and log and (log.get("state") == "gone"
+                                        or _parse_serve_phase(log["output"]).get("status") == "ready"):
+                    break
                 continue
             exit_code = int(exits[-1])
             if exit_code == 0:
@@ -2015,6 +2046,7 @@ def setup_cookbook_routes() -> APIRouter:
             # CUDA's own default is fastest first, which can pick another card.
             runner_lines.append("export CUDA_DEVICE_ORDER=PCI_BUS_ID")
             if req.env_prefix:
+                runner_lines.append(FORGET_ACTIVE_ENVIRONMENT)
                 runner_lines.append(_safe_env_prefix(_local_windows_bash_env_prefix(req.env_prefix) if local_windows else req.env_prefix))
             else:
                 runner_lines.append("deactivate 2>/dev/null; hash -r")
@@ -2258,6 +2290,8 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('  echo "[odysseus] Patched vLLM internal swap_space default to 0 for this runtime."')
                 runner_lines.append('fi')
             elif "sglang.launch_server" in req.cmd:
+                # A taken port ends the launch here, before anything is installed.
+                _append_serve_preflight_exit_lines(runner_lines, keep_shell_open=not local_windows)
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
                 _append_engine_setup_lines(runner_lines, label="SGLang", folder="sglang", module="sglang", spec="sglang[all]", nvidia=True, configured_env=bool(req.env_prefix))
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
@@ -2283,6 +2317,8 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('  ODYSSEUS_PREFLIGHT_EXIT=127')
                 runner_lines.append('fi')
             elif "mlx_lm.server" in req.cmd:
+                # A taken port ends the launch here, before anything is installed.
+                _append_serve_preflight_exit_lines(runner_lines, keep_shell_open=not local_windows)
                 runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
                 _append_engine_setup_lines(runner_lines, label="MLX", folder="mlx_lm.server", module="mlx_lm", spec="mlx-lm", nvidia=False, configured_env=bool(req.env_prefix))
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
@@ -2652,7 +2688,7 @@ def setup_cookbook_routes() -> APIRouter:
             )
         elif "scripts/ajax_router_server.py" in req.cmd:
             # Not a chat model: remember where it runs so Ajax can use it.
-            _register_ajax_router(req.cmd, remote)
+            asyncio.create_task(_save_ajax_router_when_ready(req.cmd, session_id, remote, req.ssh_port, is_windows))
         elif not is_pip_install:
             endpoint_id = _auto_register_llm_endpoint(
                 req,

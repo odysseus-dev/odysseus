@@ -621,3 +621,28 @@ def test_the_next_model_on_the_port_replaces_the_ajax_name(endpoint_db):
     assert _endpoint(endpoint_db, ajax).name == "Ajax-9B-GGUF"
     assert _launch_llm("org/other", 8000) == ajax
     assert _endpoint(endpoint_db, ajax).name == "other"
+
+
+@pytest.mark.asyncio
+async def test_a_launch_that_fails_after_a_long_engine_install_leaves_no_model(endpoint_db, monkeypatch, endpoint_http_api):
+    import asyncio
+    import routes.cookbook_routes as cookbook_routes
+
+    endpoint_id = _launch_llm("organization-a/Model-A", 8001, serve_session_id="serve-slow")
+    serve = next(route.endpoint for route in cookbook_routes.setup_cookbook_routes().routes
+                 if route.path == "/api/model/serve" and "POST" in route.methods)
+    watchdog = dict(zip(serve.__code__.co_freevars, serve.__closure__))["_serve_crash_watchdog"].cell_contents
+    waited = []
+
+    async def fake_sleep(seconds):
+        waited.append(seconds)
+
+    def log(saved, session_id):
+        if sum(waited) < 1200:
+            return {"state": "alive", "output": "[odysseus] Installing vLLM in /engines/vllm."}
+        return {"state": "alive", "output": "=== Process exited with code 1 ==="}
+
+    monkeypatch.setattr(cookbook_routes, "task_log", log)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    await watchdog(endpoint_id=endpoint_id, session_id="serve-slow", remote=None, ssh_port=None, is_windows=False)
+    assert _endpoint(endpoint_db, endpoint_id) is None
