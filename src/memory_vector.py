@@ -10,7 +10,7 @@ import logging
 import os
 
 from collections import Counter
-from typing import Callable, List, Dict
+from typing import Any, Callable, List, Dict, Optional
 
 from core.atomic_io import store_transaction
 from src.embedding_lanes import (
@@ -107,7 +107,18 @@ class MemoryVectorStore:
 
         return collections
 
-    def add(self, memory_id: str, text: str):
+    @staticmethod
+    def _clean_metadata(metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Chroma metadata must be scalar and non-null."""
+        cleaned: Dict[str, Any] = {"source": "memory"}
+        for key, value in (metadata or {}).items():
+            if value is None or value == "":
+                continue
+            if isinstance(value, (str, int, float, bool)):
+                cleaned[key] = value
+        return cleaned
+
+    def add(self, memory_id: str, text: str, metadata: Optional[Dict[str, Any]] = None):
         """Index a memory, or index it again when its text changed."""
         if not self._healthy:
             return

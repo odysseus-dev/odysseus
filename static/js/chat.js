@@ -2696,10 +2696,6 @@ import { invalidateSettings } from './appConfig.js';
     let _cancelThinkingTimer = () => {};
     let _removeThinkingSpinner = () => {};
     let _flushLiveThinking = () => '';
-    let _pendingQuickLookup = null;
-    let _autoQuickLookupReply = null;
-    let _autoQuickLookupDone = null;
-    let _autoQuickLookupController = null;
     let _cancelLiveThinkingWork = () => {};
     // Declared out here, not inside the try: in an ES module a function declared
     // in the try block is scoped to that block, so `catch` (a sibling scope)
@@ -5264,65 +5260,6 @@ import { invalidateSettings } from './appConfig.js';
                 // --- Finalize current text bubble (only once per round) ---
                 if (spinner && spinner.element) spinner.destroy();
                 _finalizeRoundRender();
-
-                // Show the SearXNG results for this exact query immediately.
-                // The agent's own web_search call may still be fetching pages;
-                // this preview uses the fast metadata path so the user sees
-                // results while the model is still synthesizing.
-                const _toolNameLower = String(json.tool || '').toLowerCase();
-                const _isSearchTool = _toolNameLower === 'web_search'
-                  || _toolNameLower.endsWith('web_search')
-                  || _toolNameLower.includes('__web_search');
-                if (_isSearchTool && !_agentSearchPreviewShown) {
-                  const _searchQuery = _webSearchQueryFromCommand(json.full_command || json.command || '');
-                  if (_searchQuery) {
-                    const _autoReady = _autoQuickLookupReply?.el?.isConnected
-                      && _autoQuickLookupReply.el.dataset.quickLookupReady === 'true';
-                    if (_autoReady) {
-                      // The instant card already resolved. Keep it and skip
-                      // the agent preview so the turn never shows two cards.
-                      _agentSearchPreviewShown = true;
-                      _autoQuickLookupReply = null;
-                      _autoQuickLookupDone = null;
-                      _autoQuickLookupController = null;
-                    } else {
-                      // Give the pending instant lookup a short chance to
-                      // finish so the agent's preview can reuse it instead
-                      // of issuing a second SearXNG query.
-                      let _pendingResult = null;
-                      if (_autoQuickLookupDone && _autoQuickLookupController
-                          && !_autoQuickLookupController.signal.aborted) {
-                        _pendingResult = await Promise.race([
-                          _autoQuickLookupDone,
-                          new Promise(resolve => setTimeout(() => resolve(null), 900)),
-                        ]);
-                      }
-                      const _normSearch = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-                      const _pendingQuery = _normSearch(_pendingResult?.query);
-                      const _agentQuery = _normSearch(_searchQuery);
-                      const _sameQuery = !!_pendingQuery && !!_agentQuery
-                        && (_pendingQuery === _agentQuery
-                          || _pendingQuery.includes(_agentQuery)
-                          || _agentQuery.includes(_pendingQuery));
-                      const _reusePending = !!_pendingResult && _sameQuery
-                        && _autoQuickLookupReply?.el?.isConnected;
-                      if (_reusePending) {
-                        _agentSearchPreviewShown = true;
-                        _autoQuickLookupReply = null;
-                      } else {
-                        // Abort the stale lookup before starting the preview;
-                        // otherwise both SearXNG requests race to the same box.
-                        try { _autoQuickLookupController?.abort(); } catch (_) {}
-                        _autoQuickLookupReply?.el?.remove();
-                        _autoQuickLookupReply = null;
-                        _agentSearchPreviewShown = true;
-                        slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: true }).catch(() => {});
-                      }
-                      _autoQuickLookupDone = null;
-                      _autoQuickLookupController = null;
-                    }
-                  }
-                }
 
                 // Track tool name for contextual spinner labels
                 _lastToolName = json.tool || '';

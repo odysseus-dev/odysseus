@@ -1811,6 +1811,7 @@ def save_assistant_response(
     tool_events: list = None,
     incognito: bool = False,
     append_message=None,
+    followups: list = None,
     images: list = None,
 ):
     """Add assistant response to session history.
