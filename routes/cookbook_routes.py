@@ -99,9 +99,9 @@ def _hf_refused_line(repo_id: str, python: str) -> str:
 
 _HF_TOKEN_STATUS_SNIPPET = (
     'if [ -n "$HF_TOKEN" ]; then '
-    'echo "[odysseus] HF token: applied"; '
+    'echo "[odysseus] Hugging Face sign-in: on"; '
     'else '
-    'echo "[odysseus] HF token: NOT SET. Gated/private models will be denied. '
+    'echo "[odysseus] Hugging Face sign-in: off. Gated/private models will be denied. '
     'Add one in Odysseus Cookbook -> Settings -> HuggingFace Token."; '
     'fi'
 )

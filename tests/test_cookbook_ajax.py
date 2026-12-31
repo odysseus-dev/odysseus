@@ -1005,3 +1005,13 @@ def test_engine_and_router_wait_for_each_others_downloads():
     router = (ROOT / "scripts/ajax_router_server.py").read_text(encoding="utf-8")
     assert lines.index("UV_LOCK_TIMEOUT") < lines.index('uv" pip install --prerelease=allow')
     assert router.index("UV_LOCK_TIMEOUT") < router.index('run(uv, "sync"')
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_this_computer_is_one_group_however_it_was_saved():
+    source = (ROOT / "static/js/cookbookRunning.js").read_text(encoding="utf-8")
+    start = source.index("function _taskServerKey(")
+    function = source[start:source.index("\n}\n", start) + 3]
+    script = function + "console.log(JSON.stringify([{}, {remoteServerKey: 'local'}, {remoteHost: 'me@box'}].map(_taskServerKey)))"
+    result = subprocess.run(["node", "--eval", script], capture_output=True, text=True, timeout=40)
+    assert result.stdout.strip() == '["","","me@box"]', result.stderr

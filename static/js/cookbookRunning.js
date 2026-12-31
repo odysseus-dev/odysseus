@@ -2386,7 +2386,6 @@ export function _renderRunningTab() {
   }
 
   // Group tasks by server
-  const _taskServerKey = (task) => task?.remoteServerKey || task?.remoteHost || '';
   const _serverName = (keyOrTask) => {
     if (keyOrTask && typeof keyOrTask === 'object') {
       const task = keyOrTask;
@@ -4106,6 +4105,12 @@ async function _checkServeReachability() {
   }
 }
 
+/** One key per computer: this one is stored both as '' and as 'local'. */
+function _taskServerKey(task) {
+  const key = task?.remoteServerKey || task?.remoteHost || '';
+  return key === 'local' ? '' : key;
+}
+
 function _serveTaskFailed(task) {
   if (!task || task.type !== 'serve') return false;
   return !!task._unreachable || ['error', 'crashed', 'failed'].includes(task.status);
@@ -4160,8 +4165,7 @@ function _refreshServerDots() {
   let tasks;
   try { tasks = _loadTasks(); } catch { return; }
   const byKey = {};
-  const _taskServerKeyForDot = (task) => task?.remoteServerKey || task?.remoteHost || '';
-  for (const t of tasks) { (byKey[_taskServerKeyForDot(t)] = byKey[_taskServerKeyForDot(t)] || []).push(t); }
+  for (const t of tasks) { (byKey[_taskServerKey(t)] = byKey[_taskServerKey(t)] || []).push(t); }
   document.querySelectorAll('.cookbook-section-header').forEach(header => {
     const dot = header.querySelector('.cookbook-srv-status');
     if (!dot) return;
