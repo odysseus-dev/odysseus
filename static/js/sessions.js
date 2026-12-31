@@ -392,6 +392,13 @@ function _installHistoryPager(id, pageInfo, modelName) {
       }
       const heightDelta = box.scrollHeight - beforeHeight;
       box.scrollTop += heightDelta;
+      import('./inlineCompare.js').then(m => {
+        if (currentSessionId !== id) return;
+        const beforeRestore = box.scrollHeight;
+        if (m.restoreInlineCompares(id, { allLoaded: pager.done })) {
+          box.scrollTop += box.scrollHeight - beforeRestore;
+        }
+      }).catch(() => {});
     } catch (e) {
       console.warn('Failed to load older chat history:', e);
     } finally {
@@ -449,7 +456,7 @@ async function _cleanupIncognitoSessions() {
   const keep = ids.filter(sid => sid === currentSessionId);
   sessionStorage.setItem(_INCOGNITO_SESSIONS_KEY, JSON.stringify(keep));
   await Promise.all(toDelete.map(sid =>
-    fetch(_sessionDeletionUrl(sid), { method: 'DELETE' }).catch(() => {})
+    _deleteSession(sid).catch(() => {})
   ));
 }
 
@@ -1263,7 +1270,7 @@ function createSessionItem(s) {
     }
     // Await API deletion, then reload the authoritative list from the server
     try {
-      await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' });
+      await _deleteSession(s.id);
     } catch (e) { /* network error — session may still exist server-side */ }
     await loadSessions();
   });
@@ -1609,7 +1616,7 @@ function _renderSessionListImpl() {
       if (!await _confirmSessionDeletion(folders[folderName].map(s => s.id), `Delete folder "${folderName}" and all ${count} chats inside it?`)) return;
       for (const s of folders[folderName]) {
         try {
-          await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' });
+          await _deleteSession(s.id);
           _deselectCurrentSession(s.id);
         } catch (err) {
           console.error('Failed to delete session:', s.id, err);
@@ -1721,7 +1728,7 @@ function _renderSessionListImpl() {
       if (!await _confirmSessionDeletion(unfiled.map(s => s.id), `Delete all ${unfiled.length} unsorted chats?`)) return;
       for (const s of unfiled) {
         try {
-          await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' });
+          await _deleteSession(s.id);
           _deselectCurrentSession(s.id);
         } catch (err) {
           console.error('Failed to delete session:', s.id, err);
@@ -1989,7 +1996,7 @@ function _initBulkSelect() {
       const deletedIds = [];
       for (const sid of _selectedIds) {
         try {
-          const res = await fetch(_sessionDeletionUrl(sid), { method: 'DELETE' });
+          const res = await _deleteSession(sid);
           if (res.ok) deletedIds.push(sid);
         } catch (_) {}
       }
@@ -2427,6 +2434,14 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     uiModule.scrollHistoryInstant();
     if (!isOC && msgHistory.length) {
       _installHistoryPager(id, pageInfo, modelName);
+      import('./inlineCompare.js').then(m => {
+        if (currentSessionId !== id) return;
+        if (m.restoreInlineCompares(id, { allLoaded: !pageInfo?.has_more_before })) {
+          uiModule.scrollHistoryInstant();
+        }
+      }).catch(() => {});
+    } else if (!isOC) {
+      notifySessionDeleted(id);
     }
 
     // Fade in and re-enable message animations
@@ -2816,10 +2831,87 @@ async function _confirmSessionDeletion(ids, message = 'Delete this chat?') {
   return true;
 }
 
+function _broadcastInlineCompareSignal(payload) {
+  try {
+    const key = 'odysseus-inline-compare-signal';
+    localStorage.setItem(key, JSON.stringify({
+      ...payload,
+      ts: Date.now(),
+      nonce: Math.random().toString(36).slice(2),
+    }));
+    localStorage.removeItem(key);
+  } catch (_) {}
+}
+
+export function notifySessionDeleted(id) {
+  if (!id) return;
+  const sid = String(id);
+  try {
+    const raw = localStorage.getItem('odysseus-inline-compares-v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        let changed = false;
+        for (const [key, entry] of Object.entries(parsed)) {
+          if ((entry && String(entry.sessionId) === sid) || key.startsWith(`${sid}::`)) {
+            delete parsed[key];
+            changed = true;
+          }
+        }
+        if (changed) {
+          if (Object.keys(parsed).length === 0) localStorage.removeItem('odysseus-inline-compares-v1');
+          else localStorage.setItem('odysseus-inline-compares-v1', JSON.stringify(parsed));
+        }
+      }
+    }
+  } catch (_) {}
+  _broadcastInlineCompareSignal({ type: 'session-deleted', sessionId: sid });
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('odysseus:session-deleted', { detail: { sessionId: sid } }));
+  }
+}
+
+export function notifyMessagesDeleted(sessionId, msgIds) {
+  if (!sessionId || !Array.isArray(msgIds) || !msgIds.length) return;
+  const sid = String(sessionId);
+  const ids = msgIds.filter(Boolean).map(String);
+  if (!ids.length) return;
+  try {
+    const raw = localStorage.getItem('odysseus-inline-compares-v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        let changed = false;
+        for (const mid of ids) {
+          const key = `${sid}::${mid}`;
+          if (key in parsed) {
+            delete parsed[key];
+            changed = true;
+          }
+        }
+        if (changed) {
+          if (Object.keys(parsed).length === 0) localStorage.removeItem('odysseus-inline-compares-v1');
+          else localStorage.setItem('odysseus-inline-compares-v1', JSON.stringify(parsed));
+        }
+      }
+    }
+  } catch (_) {}
+  _broadcastInlineCompareSignal({ type: 'messages-deleted', sessionId: sid, msgIds: ids });
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('odysseus:messages-deleted', { detail: { sessionId: sid, msgIds: ids } }));
+  }
+}
+
 function _sessionDeletionUrl(id) {
   const deleteImages = _sessionImageDeletionChoices.get(String(id)) === true;
   _sessionImageDeletionChoices.delete(String(id));
   return `${API_BASE}/api/session/${encodeURIComponent(id)}?delete_images=${deleteImages}`;
+}
+
+async function _deleteSession(id) {
+  const res = await fetch(_sessionDeletionUrl(id), { method: 'DELETE' });
+  if (res.ok) notifySessionDeleted(id);
+  return res;
 }
 
 export async function deleteCurrentSessionFromTopMenu() {
@@ -2847,7 +2939,7 @@ export async function deleteCurrentSessionFromTopMenu() {
     if (pm.removePersistentChat) pm.removePersistentChat(sid);
   } catch (e) {}
   try {
-    const res = await fetch(_sessionDeletionUrl(sid), { method: 'DELETE' });
+    const res = await _deleteSession(sid);
     if (!res.ok) throw new Error('Failed');
     uiModule.showToast('Session deleted');
   } catch (e) {
@@ -2891,7 +2983,7 @@ async function _onSessionListKeydown(e) {
     if (!ok) return;
     _sessionListFocused = true;
     (async () => {
-      await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' });
+      await _deleteSession(s.id);
       _deselectCurrentSession(s.id);
       await loadSessions();
     })();
@@ -3471,7 +3563,7 @@ export function openLibrary(defaultTab) {
       : await uiModule.styledConfirm(`Delete ${_lib.selected.size} items?`, { confirmText: 'Delete', danger: true });
     if (!confirmed) return;
     if (_lib.tab === 'chats' || _lib.tab === 'archive') {
-      for (const sid of _lib.selected) await fetch(_sessionDeletionUrl(sid), { method: 'DELETE' });
+      for (const sid of _lib.selected) await _deleteSession(sid);
     } else if (_lib.tab === 'documents') {
       for (const did of _lib.selected) await fetch(`${API_BASE}/api/document/${did}`, { method: 'DELETE' });
     } else if (_lib.tab === 'research') {
@@ -3536,7 +3628,7 @@ function _renderLibChats(grid) {
       _showDropdown(e.currentTarget, [
         { label: 'Open', action: () => { closeLibrary(); selectSession(s.id); } },
         { label: 'Archive', action: async () => { await fetch(`${API_BASE}/api/session/${s.id}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' } }); await loadSessions(); _renderLibGrid(); } },
-        { label: 'Delete', action: async () => { if (!await _confirmSessionDeletion([s.id])) return; await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' }); await loadSessions(); _renderLibGrid(); }, danger: true },
+        { label: 'Delete', action: async () => { if (!await _confirmSessionDeletion([s.id])) return; await _deleteSession(s.id); await loadSessions(); _renderLibGrid(); }, danger: true },
       ]);
     });
     grid.appendChild(card);
@@ -3764,7 +3856,9 @@ const sessionModule = {
   setSessionHasDocs,
   getSortMode,
   setSortMode,
-  deleteCurrentSessionFromTopMenu
+  deleteCurrentSessionFromTopMenu,
+  notifySessionDeleted,
+  notifyMessagesDeleted
 };
 
 export { updateModelPicker };

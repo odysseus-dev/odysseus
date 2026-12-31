@@ -7175,9 +7175,16 @@ import { invalidateSettings } from './appConfig.js';
         });
         if (!editTruncate.ok) throw new Error('Server error ' + editTruncate.status);
 
-        // Remove DOM elements from msgIndex onward
+        // Remove DOM elements from msgIndex onward and notify removed message IDs
+        const editRemovedIds = new Set();
         for (let i = allMsgs.length - 1; i >= msgIndex; i--) {
-          allMsgs[i].remove();
+          const el = allMsgs[i];
+          if (el.dataset?.dbId) editRemovedIds.add(el.dataset.dbId);
+          if (el.dataset?.compareFor) editRemovedIds.add(el.dataset.compareFor);
+          el.remove();
+        }
+        if (editRemovedIds.size) {
+          sessionModule.notifyMessagesDeleted?.(sessionId, [...editRemovedIds]);
         }
 
         // The edited user turn still refers to its original attachments.
@@ -7328,11 +7335,17 @@ import { invalidateSettings } from './appConfig.js';
 
         // Drop the selected user turn and every rendered trace after it,
         // including agent-thread tool history that is not a `.msg` bubble.
+        const resendRemovedIds = new Set();
         let node = userMsgElement;
         while (node) {
           const prev = node;
           node = node.nextElementSibling;
+          if (prev.dataset?.dbId) resendRemovedIds.add(prev.dataset.dbId);
+          if (prev.dataset?.compareFor) resendRemovedIds.add(prev.dataset.compareFor);
           prev.remove();
+        }
+        if (resendRemovedIds.size) {
+          sessionModule.notifyMessagesDeleted?.(sessionId, [...resendRemovedIds]);
         }
       }
       _pendingRegenAttachments = _ids;
@@ -7451,11 +7464,17 @@ import { invalidateSettings } from './appConfig.js';
 
       // Keep the original user bubble, but remove every rendered trace after
       // it, including agent-thread tool history between the user and AI bubble.
+      const regenRemovedIds = new Set();
       let node = userMsgEl.nextElementSibling;
       while (node) {
         const prev = node;
         node = node.nextElementSibling;
+        if (prev.dataset?.dbId) regenRemovedIds.add(prev.dataset.dbId);
+        if (prev.dataset?.compareFor) regenRemovedIds.add(prev.dataset.compareFor);
         prev.remove();
+      }
+      if (regenRemovedIds.size) {
+        sessionModule.notifyMessagesDeleted?.(sessionId, [...regenRemovedIds]);
       }
 
       // The old AI message was removed from DOM — it will be replaced by the new streaming response
@@ -7989,6 +8008,7 @@ import { invalidateSettings } from './appConfig.js';
       });
       if (!res.ok) throw new Error('Server error ' + res.status);
       domToRemove.forEach(el => el.remove());
+      sessionModule.notifyMessagesDeleted?.(sessionId, msgIds);
       if (uiModule) uiModule.showToast('Message deleted');
     } catch (err) {
       console.error('Delete failed:', err);

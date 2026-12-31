@@ -48,6 +48,48 @@ export function createArchiveView(deps) {
     return window.sessionModule || sessionModule;
   }
 
+  function _notifySessionDeleted(id) {
+    if (!id) return;
+    const sm = _sessionMod();
+    if (typeof sm?.notifySessionDeleted === 'function') {
+      sm.notifySessionDeleted(id);
+      return;
+    }
+    const sid = String(id);
+    try {
+      const raw = localStorage.getItem('odysseus-inline-compares-v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          let changed = false;
+          for (const [key, entry] of Object.entries(parsed)) {
+            if ((entry && String(entry.sessionId) === sid) || key.startsWith(`${sid}::`)) {
+              delete parsed[key];
+              changed = true;
+            }
+          }
+          if (changed) {
+            if (Object.keys(parsed).length === 0) localStorage.removeItem('odysseus-inline-compares-v1');
+            else localStorage.setItem('odysseus-inline-compares-v1', JSON.stringify(parsed));
+          }
+        }
+      }
+    } catch (_) {}
+    try {
+      const key = 'odysseus-inline-compare-signal';
+      localStorage.setItem(key, JSON.stringify({
+        type: 'session-deleted',
+        sessionId: sid,
+        ts: Date.now(),
+        nonce: Math.random().toString(36).slice(2),
+      }));
+      localStorage.removeItem(key);
+    } catch (_) {}
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('odysseus:session-deleted', { detail: { sessionId: sid } }));
+    }
+  }
+
   async function _confirm(message, options) {
     const fn = window.styledConfirm || uiModule?.styledConfirm;
     if (fn) return await fn(message, options);
@@ -233,7 +275,8 @@ export function createArchiveView(deps) {
             danger: true,
             action: async () => {
               if (!await _confirm('Delete this chat permanently?', { confirmText: 'Delete', danger: true })) return;
-              await fetch(_apiBase() + '/api/session/' + s.id, { method: 'DELETE' });
+              const res = await fetch(_apiBase() + '/api/session/' + s.id, { method: 'DELETE' });
+              if (res.ok) _notifySessionDeleted(s.id);
               load();
             },
           },
@@ -480,7 +523,8 @@ export function createArchiveView(deps) {
     const id = key.slice(i + 1);
     if (type === 'documents') return fetch(_apiBase() + '/api/document/' + id, { method: 'DELETE', credentials: 'same-origin' });
     if (type === 'research') return fetch('/api/research/' + id, { method: 'DELETE', credentials: 'same-origin' });
-    return fetch(_apiBase() + '/api/session/' + id, { method: 'DELETE', credentials: 'same-origin' });
+    return fetch(_apiBase() + '/api/session/' + id, { method: 'DELETE', credentials: 'same-origin' })
+      .then((res) => { if (res.ok) _notifySessionDeleted(id); return res; });
   }
 
   function bindEvents() {
