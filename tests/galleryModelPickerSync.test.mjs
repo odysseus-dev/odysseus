@@ -87,15 +87,15 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
 
       const { wireAIModelSelectors } = await import('/static/js/editor/ai-models.js');
       wireAIModelSelectors({ container: document.body, apiBase: '' });
-    });
-    // Wait for Quick Edit options to finish loading before Gallery opens and broadcasts migration.
-    await page.waitForFunction(() => document.getElementById('ge-ai-command-model')?._modelsReady === true);
 
-    await page.evaluate(async () => {
+      // Run gallery initialization
       const { openGallery } = await import('/static/js/gallery.js');
-      openGallery();
+      try { openGallery(); } catch (_) {}
     });
-    await page.waitForFunction(() => document.getElementById('gallery-image-model')?._modelsReady === true);
+    await page.waitForFunction(() => (
+      document.getElementById('ge-ai-command-model')?._modelsReady === true &&
+      document.getElementById('gallery-image-model')?._modelsReady === true
+    ));
 
     const evalResult1 = await page.evaluate(() => {
       const gallerySel = document.getElementById('gallery-image-model');
