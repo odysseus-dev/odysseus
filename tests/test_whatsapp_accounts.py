@@ -61,6 +61,10 @@ def test_another_user_reaches_nothing_of_the_first_account(client):
     assert "Private words for 15550100003" in client.call("bob", "GET", "/search?q=Private").text
 
     assert client.call("bob", "DELETE", f"/drafts/{draft['id']}").status_code == 404
+    alice.send_file(1, b"file of alice", "alice.txt", "text/plain")
+    file = alice.store.messages(1)[-1]
+    assert client.call("alice", "GET", f"/messages/{file['id']}/file").status_code == 200
+    assert client.call("bob", "GET", f"/messages/{file['id']}/file").status_code == 404
     assert client.call("bob", "POST", "/chats/1/files", json={"upload_id": UPLOAD}).status_code == 404
     assert client.call("bob", "POST", "/chats/1/messages", json={"text": "From bob"}).status_code == 200
     assert not alice.store.search("From bob")
