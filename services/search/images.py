@@ -9,53 +9,36 @@ addresses returned by external search results.
 
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from src.constants import WEB_FETCH_USER_AGENT
-from src.url_safety import (
-    OutboundAddressBlocked,
-    safe_httpx_request,
-    validate_outbound_url,
-)
+from src.url_safety import safe_httpx_request
 
 from .providers import _get_search_instance, _safesearch_for
+from .url_guard import clean_public_http_url
 
 logger = logging.getLogger(__name__)
 
 _MAX_RESULTS = 50
 _DEFAULT_RESULTS = 24
 _RESOLUTION_RE = re.compile(r"(\d+)\s*[x\u00d7]\s*(\d+)")
-_LOCAL_HOSTNAMES = frozenset({"localhost", "metadata", "metadata.google.internal"})
-_LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".intranet")
 
 
-def _is_local_hostname(hostname: str) -> bool:
-    host = str(hostname or "").strip().rstrip(".").lower()
-    if not host:
-        return True
-    if host in _LOCAL_HOSTNAMES:
-        return True
-    return any(host.endswith(suffix) for suffix in _LOCAL_SUFFIXES)
-
-
-def _clean_url(value: Any) -> str:
+def _clean_url(
+    value: Any,
+    *,
+    resolve_dns: bool = True,
+    resolver: Optional[Callable[[str], List[str]]] = None,
+    host_cache: Optional[Dict[str, bool]] = None,
+) -> str:
     """Return a public absolute http(s) URL, or '' for unsafe/private/local targets."""
-    url = str(value or "").strip()
-    if not url:
-        return ""
-    if url.startswith("//"):
-        url = "https:" + url
-    try:
-        cleaned = validate_outbound_url(url, block_private=True)
-        parsed = urlparse(cleaned)
-    except (ValueError, OutboundAddressBlocked):
-        return ""
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return ""
-    if _is_local_hostname(parsed.hostname or ""):
-        return ""
-    return cleaned
+    return clean_public_http_url(
+        value,
+        resolve_dns=resolve_dns,
+        resolver=resolver,
+        host_cache=host_cache,
+    )
 
 
 def _parse_resolution(value: Any) -> tuple:
@@ -130,14 +113,19 @@ def image_search(
 
     results: List[Dict[str, Any]] = []
     seen = set()
+    host_cache: Dict[str, bool] = {}
     for item in payload.get("results", []) if isinstance(payload, dict) else []:
         if not isinstance(item, dict):
             continue
-        image = _clean_url(item.get("img_src"))
-        thumbnail = _clean_url(item.get("thumbnail_src")) or _clean_url(item.get("thumbnail")) or image
+        image = _clean_url(item.get("img_src"), host_cache=host_cache)
+        thumbnail = (
+            _clean_url(item.get("thumbnail_src"), host_cache=host_cache)
+            or _clean_url(item.get("thumbnail"), host_cache=host_cache)
+            or image
+        )
         if not image and not thumbnail:
             continue
-        page_url = _clean_url(item.get("url"))
+        page_url = _clean_url(item.get("url"), host_cache=host_cache)
         key = image or thumbnail
         if key in seen:
             continue

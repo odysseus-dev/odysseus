@@ -53,20 +53,20 @@ def test_agent_web_search_previews_searxng_results_live():
     _auto_decl = chat.index("let _autoQuickLookupReply = null;")
     assert "_autoQuickLookupReply = null;" not in chat[:_auto_decl]
     assert "_autoQuickLookupReply = null;" in chat
-    assert "slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: true })" in chat
+    assert "slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: !isIncognitoForSend, sessionId: streamSessionId })" in chat
     assert "dataset.quickLookupReady === 'true'" in chat
     assert "_agentSearchPreviewShown = true;" in chat
     assert "_autoQuickLookupReply?.el?.remove();" in chat
     assert chat.index("dataset.quickLookupReady === 'true'") < chat.index(
-        "slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: true })"
+        "slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: !isIncognitoForSend, sessionId: streamSessionId })"
     )
-    assert "slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: true })" in chat
+    assert "slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: !isIncognitoForSend, sessionId: streamSessionId })" in chat
     assert "_agentSearchPreviewQueries" not in chat
     assert "await slashCommands.runInlineSearch(_searchQuery)" not in chat
     assert "window.__odysseusQueueComposerText = (text) => {" in chat
     assert "if (!isStreaming && !_sendInFlight) return false;" in chat
     assert "return _queueAgentRequest(text);" in chat
 
-    assert 'skip_domain = bool(values.get("skip_domain"))' in routes
+    assert 'skip_domain = _parse_bool(values.get("skip_domain"))' in routes
     assert "if not skip_domain and domain_store is not None:" in routes
     assert "if (node.matches('.generated-image-wrap, .searxng-search-preview')) continue;" in turn

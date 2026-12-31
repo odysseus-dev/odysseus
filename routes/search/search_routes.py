@@ -1,10 +1,11 @@
 """Search routes — /api/search/config GET, /api/search POST."""
 
 import html
+import inspect
 import json
 import logging
 import re
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Query, Request
@@ -23,12 +24,36 @@ from services.search import (
 )
 from services.search.core import _call_provider
 from services.search.providers import _get_provider_key, _get_search_instance
-from src.url_safety import OutboundAddressBlocked, validate_outbound_url
+from services.search.url_guard import clean_public_http_url
+from src.auth_helpers import effective_user
 
 logger = logging.getLogger(__name__)
 
-_LOCAL_HOSTNAMES = frozenset({"localhost", "metadata", "metadata.google.internal"})
-_LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".intranet")
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
+
+def _request_owner(request: Request) -> Optional[str]:
+    if not hasattr(request, "state"):
+        return None
+    try:
+        user = effective_user(request)
+    except Exception:
+        return None
+    cleaned = str(user or "").strip()
+    return cleaned or None
 
 
 def _clean_result_url(value: Any) -> str:
@@ -47,20 +72,9 @@ def _clean_result_url(value: Any) -> str:
     return raw
 
 
-def _clean_public_url(value: Any) -> str:
-    """Return a public http(s) URL, refusing private, loopback, and metadata targets."""
-    raw = _clean_result_url(value)
-    if not raw:
-        return ""
-    try:
-        cleaned = validate_outbound_url(raw, block_private=True)
-        parsed = urlsplit(cleaned)
-    except (ValueError, OutboundAddressBlocked):
-        return ""
-    host = (parsed.hostname or "").strip().rstrip(".").lower()
-    if not host or host in _LOCAL_HOSTNAMES or any(host.endswith(suffix) for suffix in _LOCAL_SUFFIXES):
-        return ""
-    return cleaned
+def _clean_public_url(value: Any, *, resolve_dns: bool = True, resolver=None) -> str:
+    """Return a public http(s) URL, refusing private, loopback, local, and metadata targets."""
+    return clean_public_http_url(value, resolve_dns=resolve_dns, resolver=resolver)
 
 
 async def _request_values(request: Request) -> Dict[str, Any]:
@@ -109,22 +123,38 @@ def _lookup_result_matches(query: str, result: Dict[str, Any]) -> bool:
 def setup_search_routes(config, domain_store=None) -> APIRouter:
     router = APIRouter(tags=["search"])
 
-    def _domain_lookup(query: str):
+    def _domain_lookup(query: str, *, owner: Optional[str] = None):
         store = domain_store() if callable(domain_store) else domain_store
         if store is None:
             return None
         try:
+            sig = inspect.signature(store.lookup)
+            if "owner" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return store.lookup(query, owner=owner)
             return store.lookup(query)
         except Exception as e:
             logger.warning("Domain lookup failed for %r: %s", query, e)
             return None
 
-    def _remember_domain(query: str, result: Dict[str, Any]) -> None:
+    def _remember_domain(query: str, result: Dict[str, Any], *, owner: Optional[str] = None) -> None:
+        if not owner:
+            return
         store = domain_store() if callable(domain_store) else domain_store
         if store is None or not _lookup_result_matches(query, result):
             return
+        public_url = _clean_public_url(result.get("url"), resolve_dns=True)
+        if not public_url:
+            return
         try:
-            store.remember(query, result.get("url", ""), result.get("title", ""))
+            sig = inspect.signature(store.remember)
+            if "owner" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                store.remember(query, public_url, result.get("title", ""), owner=owner)
+            else:
+                store.remember(query, public_url, result.get("title", ""))
         except Exception as e:
             logger.debug("Domain remember failed for %r: %s", query, e)
 
@@ -308,15 +338,16 @@ def setup_search_routes(config, domain_store=None) -> APIRouter:
         except Exception:
             limit = 3
         limit = max(1, min(limit, 10))
-        skip_domain = bool(values.get("skip_domain"))
-        require_domain = bool(values.get("require_domain"))
+        skip_domain = _parse_bool(values.get("skip_domain"))
+        require_domain = _parse_bool(values.get("require_domain"))
+        owner = _request_owner(request)
         if not query:
             return {"query": "", "results": [], "top": None, "error": "query is required"}
         domain = None
         resolved_query = query
         if not skip_domain and domain_store is not None:
             try:
-                domain = await run_in_threadpool(_domain_lookup, query)
+                domain = await run_in_threadpool(_domain_lookup, query, owner=owner)
             except Exception as e:
                 logger.warning("Domain lookup failed for %r: %s", query, e)
             if domain and domain.get("query"):
@@ -374,9 +405,9 @@ def setup_search_routes(config, domain_store=None) -> APIRouter:
         if not skip_domain:
             if domain and results:
                 results[0]["domain"] = domain
-            elif results:
+            elif results and owner:
                 try:
-                    await run_in_threadpool(_remember_domain, query, results[0])
+                    await run_in_threadpool(_remember_domain, query, results[0], owner=owner)
                 except Exception as e:
                     logger.debug("Domain learning skipped for %r: %s", query, e)
         return {
@@ -441,6 +472,16 @@ def setup_search_routes(config, domain_store=None) -> APIRouter:
             count = 10
         if not query:
             return {"results": [], "provider": provider, "error": "query is required"}
+        if provider == "auto":
+            t0 = time.time()
+            try:
+                results = await run_in_threadpool(searxng_search_results, query, count=max(1, min(count, 20)))
+                elapsed = round(time.time() - t0, 2)
+                return {"results": results, "provider": provider, "time": elapsed}
+            except Exception as e:
+                from core.log_safety import safe_error_message
+                elapsed = round(time.time() - t0, 2)
+                return {"results": [], "provider": provider, "time": elapsed, "error": safe_error_message("Search provider failed", e, logger=logger)}
         if provider not in PROVIDER_INFO or provider == "disabled":
             return {"results": [], "provider": provider, "error": "Unknown provider"}
         t0 = time.time()

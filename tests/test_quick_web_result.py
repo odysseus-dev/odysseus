@@ -198,6 +198,50 @@ def test_top_search_require_domain_searches_after_rag_hit(monkeypatch):
     assert payload["top"]["url"] == "https://en.wikipedia.org/wiki/Try_Again_(Aaliyah_song)"
 
 
+def test_top_search_parses_form_string_booleans_correctly(monkeypatch):
+    calls = []
+
+    class Store:
+        def lookup(self, query, owner=None):
+            return None
+
+        def remember(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(
+        search_routes,
+        "searxng_search_results",
+        lambda query, count=10: calls.append((query, count)) or [
+            {"title": "Example", "url": "https://example.com/", "snippet": "ok"},
+        ],
+    )
+
+    app = FastAPI()
+    app.include_router(search_routes.setup_search_routes(SimpleNamespace(), domain_store=Store()))
+    client = TestClient(app)
+
+    # String "false" and "0" in FormData must be parsed as False, not True.
+    res = client.post(
+        "/api/search/top",
+        data={"query": "example", "require_domain": "false", "skip_domain": "0"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert "skipped" not in body
+    assert body["top"]["url"] == "https://example.com/"
+    assert calls == [("example", 3)]
+
+    # String "true" in FormData must be parsed as True.
+    calls.clear()
+    res_true = client.post(
+        "/api/search/top",
+        data={"query": "example", "require_domain": "true"},
+    )
+    assert res_true.status_code == 200
+    assert res_true.json()["skipped"] == "no_domain_match"
+    assert calls == []
+
+
 def test_instant_lookup_is_first_message_and_rag_gated():
     slash = Path("static/js/slashCommands.js").read_text(encoding="utf-8")
     chat = Path("static/js/chat.js").read_text(encoding="utf-8")
@@ -208,7 +252,7 @@ def test_instant_lookup_is_first_message_and_rag_gated():
     assert "if (!_hasPriorUserMessage && !approvalForSend" in chat
     assert "requireDomain: true" in slash
     assert "body.require_domain = true" in slash
-    assert 'require_domain = bool(values.get("require_domain"))' in routes
+    assert 'require_domain = _parse_bool(values.get("require_domain"))' in routes
 
 
 def test_quick_lookup_wiring_is_present():
@@ -220,7 +264,7 @@ def test_quick_lookup_wiring_is_present():
     assert "const data = await _fetchSearchPayload(query, 10, 8000);" in slash
     assert "go: {" in slash
     assert "const persistMeta = { source: 'slash' };" in slash
-    assert "_persistMsg('assistant', finalText, persistMeta)" in slash
+    assert "_persistMsg('assistant', finalText, persistMeta, originSessionId)" in slash
     assert "export async function autoQuickLookup(" in slash
     assert "function _autoLookupTarget(" in slash
     assert "function _autoLookupMatches(" in slash
@@ -268,7 +312,28 @@ def test_quick_lookup_wiring_is_present():
     assert "_wireQuickLookupSummarize(reply)" in slash
     assert "slashCommands.autoQuickLookup(autoLookupText, {" in chat
     assert "signal: _autoQuickLookupController.signal" in chat
-    assert "slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: true })" in chat
+    assert "slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: !isIncognitoForSend, sessionId: streamSessionId })" in chat
+
+
+def test_quick_lookup_respects_incognito_and_session_switch_and_search_more_controls():
+    slash = Path("static/js/slashCommands.js").read_text(encoding="utf-8")
+    chat = Path("static/js/chat.js").read_text(encoding="utf-8")
+
+    # Incognito guard in _persistMsg and chat.js callers
+    assert "function _isIncognitoActive()" in slash
+    assert "if (_isIncognitoActive()) return;" in slash
+    assert "persist: !isIncognitoForSend, sessionId: streamSessionId" in chat
+
+    # Session-switch guard before persisting / replacing DOM
+    assert "const originSessionId = options.sessionId || sessionModule.getCurrentSessionId();" in slash
+    assert "currentSessionId !== originSessionId" in slash
+
+    # Search more uses active provider/fallback chain and never locks "Show less"
+    more_block = slash.split("function _wireQuickLookupMore", 1)[1].split("export async function autoQuickLookup", 1)[0]
+    assert "provider: 'auto'" in more_block
+    assert "provider: 'searxng'" not in more_block
+    assert "const hasLoaded = panel.dataset.loaded === 'true';" in more_block
+    assert "if (hasLoaded || !exhausted)" in more_block
 
 
 def test_pending_instant_lookup_is_reused_or_aborted_for_agent_search():

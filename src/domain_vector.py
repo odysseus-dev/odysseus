@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+from services.search.url_guard import clean_public_http_url
 from src.embedding_lanes import (
     LANE_CUSTOM,
     LANE_FASTEMBED,
@@ -106,19 +107,8 @@ def _slug(value: str) -> str:
     return slug or hashlib.sha1(_normalize(value).encode("utf-8")).hexdigest()[:12]
 
 
-def _safe_url(value: Any) -> str:
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
-    if raw.startswith("//"):
-        raw = "https:" + raw
-    try:
-        parsed = urlsplit(raw)
-    except Exception:
-        return ""
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return ""
-    return raw
+def _safe_url(value: Any, *, resolve_dns: bool = False) -> str:
+    return clean_public_http_url(value, resolve_dns=resolve_dns)
 
 
 def _host(value: str) -> str:
@@ -251,10 +241,18 @@ class DomainVectorStore:
                 logger.debug("Domain seed prune skipped in %s lane: %s", lane.name, e)
         self._upsert_rows(rows)
 
-    def _search_rows(self, query: str, k: int, min_score: float) -> List[Dict[str, Any]]:
+    def _search_rows(
+        self,
+        query: str,
+        k: int,
+        min_score: float,
+        *,
+        owner: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         if not self._healthy or not _normalize(query):
             return []
 
+        owner_key = str(owner or "").strip()
         rows: List[Dict[str, Any]] = []
         priority = {LANE_CUSTOM: 0, LANE_FASTEMBED: 1}
         for lane in self._lanes:
@@ -283,7 +281,12 @@ class DomainVectorStore:
                 if score < min_score:
                     continue
                 metadata = metadatas[idx] if idx < len(metadatas) and metadatas[idx] else {}
-                url = _safe_url(metadata.get("url"))
+                source = str(metadata.get("source") or "seed")
+                if source != "seed":
+                    row_owner = str(metadata.get("owner") or "").strip()
+                    if not owner_key or not row_owner or row_owner != owner_key:
+                        continue
+                url = _safe_url(metadata.get("url"), resolve_dns=False)
                 if not url:
                     continue
                 rows.append({
@@ -292,32 +295,55 @@ class DomainVectorStore:
                     "url": url,
                     "query": str(metadata.get("query") or metadata.get("name") or "").strip(),
                     "document": documents[idx] if idx < len(documents) else "",
-                    "source": str(metadata.get("source") or "seed"),
+                    "source": source,
                     "score": score,
                     "embedding_lane": lane.name,
                     "priority": priority.get(lane.name, 99),
                 })
 
-        rows.sort(key=lambda row: (-row["score"], row["priority"], row["name"]))
+        rows.sort(key=lambda row: (-row["score"], 0 if row["source"] == "seed" else 1, row["priority"], row["name"]))
         return dedupe_results(rows, id_key="url", limit=k)
 
-    def search(self, query: str, k: int = 5, min_score: float = 0.0) -> List[Dict[str, Any]]:
-        return self._search_rows(query, max(1, k), max(0.0, min_score))
+    def search(
+        self,
+        query: str,
+        k: int = 5,
+        min_score: float = 0.0,
+        *,
+        owner: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        return self._search_rows(query, max(1, k), max(0.0, min_score), owner=owner)
 
-    def lookup(self, query: str, min_score: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    def lookup(
+        self,
+        query: str,
+        min_score: Optional[float] = None,
+        *,
+        owner: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         threshold = self.MIN_MATCH_SCORE if min_score is None else min_score
-        rows = self._search_rows(query, 2, threshold)
+        rows = self._search_rows(query, 2, threshold, owner=owner)
         return rows[0] if rows else None
 
-    def remember(self, query: str, url: str, title: str = "") -> bool:
-        target = _safe_url(url)
+    def remember(
+        self,
+        query: str,
+        url: str,
+        title: str = "",
+        *,
+        owner: Optional[str] = None,
+    ) -> bool:
+        owner_key = str(owner or "").strip()
+        if not owner_key:
+            return False
+        target = _safe_url(url, resolve_dns=True)
         original = str(query or "").strip()
         normalized = _normalize(original)
         if not self._healthy or not target or not normalized:
             return False
         host = _host(target)
         name = str(title or "").strip() or host or target
-        row_id = "learn:" + hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:20]
+        row_id = "learn:" + hashlib.sha1(f"{owner_key}\0{normalized}".encode("utf-8")).hexdigest()[:20]
         return bool(self._upsert_rows([{
             "id": row_id,
             "document": f"{name} — {original}",
@@ -326,6 +352,7 @@ class DomainVectorStore:
                 "url": target,
                 "query": original,
                 "source": "learned",
+                "owner": owner_key,
             },
         }]))
 

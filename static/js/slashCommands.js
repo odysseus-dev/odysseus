@@ -296,16 +296,28 @@ function _setupProviderPrompt() {
 // Slash commands — execute directly without AI
 // -----------------------------------------------------------------------
 
+function _isIncognitoActive() {
+  try {
+    const chk = document.getElementById('incognito-toggle');
+    if (chk && chk.checked) return true;
+    const state = Storage.loadToggleState?.();
+    if (state && state.incognito) return true;
+  } catch (_) {}
+  return false;
+}
+
 /** Persist a message to the current session (fire-and-forget) */
-async function _persistMsg(role, content, metadata) {
-  let sid = sessionModule.getCurrentSessionId();
-  if (!sid && sessionModule.hasPendingChat?.()) {
+async function _persistMsg(role, content, metadata, targetSessionId = null) {
+  if (_isIncognitoActive()) return;
+  let sid = targetSessionId || sessionModule.getCurrentSessionId();
+  if (!sid && !targetSessionId && sessionModule.hasPendingChat?.()) {
     try {
       await sessionModule.materializePendingSession?.();
       sid = sessionModule.getCurrentSessionId();
     } catch (_) {}
   }
   if (!sid || !content) return;
+  if (_isIncognitoActive()) return;
   const payload = { role, content };
   if (metadata) payload.metadata = metadata;
   fetch(`${API_BASE}/api/session/${sid}/message`, {
@@ -2580,7 +2592,7 @@ function _wireQuickLookupMore(reply, query, top) {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query, provider: 'searxng', count: 20 }),
+          body: JSON.stringify({ query, provider: 'auto', count: 20 }),
         });
         const data = await res.json().catch(() => null);
         results = Array.isArray(data?.results) ? data.results : [];
@@ -2627,9 +2639,12 @@ function _wireQuickLookupMore(reply, query, top) {
       loading = false;
       setMoreBusy(false);
       setSearchMoreBusy(false);
-      if (!exhausted) {
+      const hasLoaded = panel.dataset.loaded === 'true';
+      if (hasLoaded || !exhausted) {
         btn.disabled = false;
-        if (searchMoreBtn) searchMoreBtn.disabled = false;
+      }
+      if (!exhausted && searchMoreBtn) {
+        searchMoreBtn.disabled = false;
       }
     }
   };
@@ -2674,11 +2689,17 @@ export async function autoQuickLookup(value, options = {}) {
 
 export function showQuickLookupCard(lookup, options = {}) {
   if (!lookup) return null;
+  const originSessionId = options.sessionId || sessionModule.getCurrentSessionId();
+  const shouldPersist = options.persist === true && !_isIncognitoActive();
   const { reply, spinner } = _spinnerReply('Searching', { kind: 'wave', elapsed: true });
   _stripSearchPreviewChrome(reply.el);
   Promise.resolve(lookup).then(result => {
     spinner.destroy();
-    if (!reply.el.isConnected) return;
+    const currentSessionId = sessionModule.getCurrentSessionId();
+    if (!reply.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
+      reply.el.remove();
+      return;
+    }
     if (!result || !result.top) {
       reply.el.remove();
       return;
@@ -2692,7 +2713,7 @@ export function showQuickLookupCard(lookup, options = {}) {
     _wireQuickLookupSummarize(reply);
     _wireQuickLookupSnippets(reply);
     _scrollQuickLookupToBottom(reply);
-    if (options.persist) {
+    if (shouldPersist) {
       _persistMsg('assistant', markup.finalText, {
         source: 'slash',
         quick_lookup: {
@@ -2702,7 +2723,7 @@ export function showQuickLookupCard(lookup, options = {}) {
           label: 'Top web result',
           expanded: false,
         },
-      });
+      }, originSessionId);
     }
   }).catch(() => {
     spinner.destroy();
@@ -2715,12 +2736,21 @@ async function _cmdGo(args, ctx) {
   const query = args.join(' ').trim();
   if (!query) { slashReply('Usage: /go &lt;domain or search&gt;'); return true; }
 
+  const originSessionId = sessionModule.getCurrentSessionId();
+  const shouldPersist = !_isIncognitoActive();
   const { reply: pending, spinner } = _spinnerReply(`Searching ${query}`, { kind: 'wave', elapsed: true });
   _stripSearchPreviewChrome(pending.el);
   let finalText = '';
   let top = null;
+  let abortedForSwitch = false;
   try {
     const data = await _fetchSearchPayload(query, 10, 8000);
+    const currentSessionId = sessionModule.getCurrentSessionId();
+    if (!pending.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
+      abortedForSwitch = true;
+      pending.el.remove();
+      return true;
+    }
     const results = Array.isArray(data?.results) ? data.results : [];
     top = results.find(item => _safeHttpUrl(item?.url)) || null;
     if (!top) {
@@ -2741,11 +2771,18 @@ async function _cmdGo(args, ctx) {
       _wireQuickLookupSnippets(pending);
     }
   } catch (err) {
+    const currentSessionId = sessionModule.getCurrentSessionId();
+    if (!pending.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
+      abortedForSwitch = true;
+      pending.el.remove();
+      return true;
+    }
     finalText = `Lookup failed: ${err?.message || err}`;
     _replaceSlashReply(pending, `<span>${ctx.esc(finalText)}</span>`);
   } finally {
     spinner.destroy();
   }
+  if (abortedForSwitch || !shouldPersist) return true;
   const persistMeta = { source: 'slash' };
   if (top) {
     persistMeta.quick_lookup = {
@@ -2756,16 +2793,19 @@ async function _cmdGo(args, ctx) {
       expanded: false,
     };
   }
-  _persistMsg('assistant', finalText, persistMeta);
+  _persistMsg('assistant', finalText, persistMeta, originSessionId);
   return true;
 }
 
 export async function runInlineSearch(query) {
   const trimmed = String(query || '').trim();
   if (!trimmed) return false;
+  const originSessionId = sessionModule.getCurrentSessionId();
   _hideWelcomeScreen();
   _addMessage('user', trimmed);
-  _persistMsg('user', trimmed, { source: 'slash' });
+  if (!_isIncognitoActive()) {
+    _persistMsg('user', trimmed, { source: 'slash' }, originSessionId);
+  }
   await _cmdGo([trimmed], _makeCtx());
   return true;
 }
@@ -2773,10 +2813,17 @@ export async function runInlineSearch(query) {
 export async function showInlineSearchPreview(query, options = {}) {
   const trimmed = String(query || '').trim();
   if (!trimmed) return null;
+  const originSessionId = options.sessionId || sessionModule.getCurrentSessionId();
+  const shouldPersist = options.persist === true && !_isIncognitoActive();
   const { reply, spinner } = _spinnerReply(`Searching ${trimmed}`, { kind: 'wave', elapsed: true });
   _stripSearchPreviewChrome(reply.el);
   try {
     const data = await _fetchSearchPayload(trimmed, 10, 8000, { skipDomain: true });
+    const currentSessionId = sessionModule.getCurrentSessionId();
+    if (!reply.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
+      reply.el.remove();
+      return null;
+    }
     const results = Array.isArray(data?.results) ? data.results : [];
     const top = results.find(item => _safeHttpUrl(item?.url)) || null;
     if (!top) {
@@ -2799,7 +2846,7 @@ export async function showInlineSearchPreview(query, options = {}) {
     _wireQuickLookupSummarize(reply);
     _wireQuickLookupSnippets(reply);
     _scrollQuickLookupToBottom(reply);
-    if (options.persist) {
+    if (shouldPersist) {
       _persistMsg('assistant', markup.finalText, {
         source: 'slash',
         quick_lookup: {
@@ -2809,7 +2856,7 @@ export async function showInlineSearchPreview(query, options = {}) {
           label: options.label || 'SearXNG',
           expanded: options.expanded === true,
         },
-      });
+      }, originSessionId);
     }
     return reply;
   } catch (_) {
