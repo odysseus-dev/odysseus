@@ -4,7 +4,8 @@
 Four defaults of mlx-vlm do not suit an agent:
 - a request without a seed gets seed 0, so the model makes the same "random" choices at every step. Here each
   request gets a new seed; a seed sent by the client is still respected.
-- the prompt cache is off, so every step reads the whole conversation again. Here it is on, in memory only.
+- the prompt cache is off, so every step reads the whole conversation again. Here it is on. Only the start every chat shares is also
+  kept on disk, so the next launch does not read it again; chats stay in memory.
 - a request naming another model replaces the running one, which later comes back without its adapter. Here the
   server keeps the model and adapter it was started with, and lists only that model.
 - a tool argument of the wrong type, such as a plain date where an object belongs, ends the whole reply with an
@@ -20,6 +21,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 MLX_VLM = "mlx-vlm==0.8.6"
@@ -27,7 +29,8 @@ TESTED_WITH = ("mlx==0.33.0", "transformers==5.27.1")
 PRIVATE_ENV = Path("~/.local/share/odysseus/ajax-mlx").expanduser()
 
 os.environ.setdefault("APC_ENABLED", "1")
-os.environ.setdefault("APC_DISK_ENABLED", "0")
+os.environ.setdefault("APC_DISK_PATH", str(PRIVATE_ENV / "chat-start"))
+os.environ.setdefault("APC_DISK_MAX_GB", "4")
 os.environ.setdefault("APC_CHECKPOINT_ENTRIES", "200")
 # Reuse is only possible up to the last checkpoint, so a wide spacing rereads more of a changed prompt.
 os.environ.setdefault("APC_CHECKPOINT_INTERVAL_TOKENS", "512")
@@ -44,6 +47,46 @@ def random_seed_per_request(build):
             built.seed = secrets.randbits(31)
         return built
     return wrapped
+
+
+class ChatStart:
+    """Lets mlx-vlm's disk cache keep the start every chat shares, and nothing a user wrote.
+
+    Odysseus has a fresh model read that start with a request for one token. mlx-vlm hands over a growing copy every
+    few hundred tokens; the last two are enough to continue from, so only those are written once reading ends.
+    """
+    SHORT = 4000  # characters; no saved copy can come from a shorter request
+
+    def __init__(self, wait=3):
+        self.wait, self.chatting, self.latest, self.timer, self.lock = wait, False, [], None, threading.Lock()
+
+    def watch(self, build):
+        def wrapped(request, *args, **kwargs):
+            built = build(request, *args, **kwargs)
+            if built.max_tokens != 1 and len(str(request)) > self.SHORT:
+                self.chatting = True
+            return built
+        return wrapped
+
+    def keep_last(self, save):
+        def wrapped(store, key, tokens, *args, synchronous=False, **kwargs):
+            if self.chatting or synchronous or len(tokens) < self.SHORT:
+                return False
+            with self.lock:
+                self.latest = [*self.latest[-1:], lambda: save(store, key, tokens, *args, **kwargs)]
+                if self.timer:
+                    self.timer.cancel()
+                self.timer = threading.Timer(self.wait, self.write)
+                self.timer.daemon = True
+                self.timer.start()
+            return True
+        return wrapped
+
+    def write(self):
+        with self.lock:
+            latest, self.latest = self.latest, []
+        for save in latest:
+            save()
 
 
 def keep_unreadable_arguments(convert):
@@ -131,7 +174,12 @@ if __name__ == "__main__":
     import mlx_vlm.server as server
     from mlx_vlm.server import request_normalization as requests
 
-    requests._build_gen_args = random_seed_per_request(requests._build_gen_args)
+    from mlx_vlm import apc
+
+    start = ChatStart()
+    apc.DiskBlockStore.save_exact_cache = start.keep_last(apc.DiskBlockStore.save_exact_cache)
+    apc.DiskBlockStore.save_layer_major_blocks = lambda *args, **kwargs: None
+    requests._build_gen_args = start.watch(random_seed_per_request(requests._build_gen_args))
     parser = importlib.import_module("mlx_vlm.tools.parsers.qwen3_coder")
     parser._convert_param_value = keep_unreadable_arguments(parser._convert_param_value)
     sys.argv = drop_mtp_without_weights(sys.argv)

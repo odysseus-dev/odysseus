@@ -159,6 +159,8 @@ def test_panel_builds_the_ajax_command(tmp_path):
     cmd = ajax["cmd"]
     assert "ajax-base-Q4_K_M.gguf" in cmd.split("--lora")[0]
     assert "ajax-adapter-f32.gguf" in cmd.split("--lora", 1)[1]
+    folder = cmd.split("--slot-save-path", 1)[1].split(" --")[0]
+    assert "Ajax-GGUF" in folder and ".gguf" not in folder, cmd
     assert "mmproj-ajax-f16.gguf" in cmd.split("--mmproj", 1)[1]
     assert " -ngl 99 " in cmd
     assert " -c 65536" in cmd and ajax["context"] == "65536"
@@ -167,7 +169,7 @@ def test_panel_builds_the_ajax_command(tmp_path):
     assert _validate_serve_cmd(cmd)
     assert "--lora" not in ajax["without"]
     # Another model keeps its previous behaviour: the adapter is offered, never forced.
-    assert other["lora"] is True and "--lora" not in other["cmd"]
+    assert other["lora"] is True and "--lora" not in other["cmd"] and "--slot-save-path" not in other["cmd"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")

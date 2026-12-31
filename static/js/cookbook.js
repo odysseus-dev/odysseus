@@ -879,6 +879,9 @@ export function _buildServeCmd(f, modelName, backend) {
     // LoRA adapter GGUF that ships beside the base model.
     if (f._lora_path) {
       _lcExtra += ` --lora "${f._lora_path}"`;
+      // Odysseus keeps the start every chat shares in the model's folder, so the next launch does not read it again.
+      const folder = f._lora_path.replace(/\/[^/'")]+\.gguf(?=['")]*$)/, '');
+      if (isAjaxModel(modelName) && folder !== f._lora_path) _lcExtra += ` --slot-save-path "${folder}"`;
     }
     // Vision: serve the multimodal projector so the model can read images. The
     // mmproj path is resolved at runtime (find mmproj-*.gguf next to the model);

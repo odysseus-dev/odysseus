@@ -1902,7 +1902,7 @@ def _append_llama_server_shim_definition_lines(runner_lines: list[str]) -> None:
     runner_lines.append('    --no-mmap) ARGS+=(--no_mmap true); shift ;;')
     runner_lines.append('    --no-warmup) shift ;;  # native-only')
     runner_lines.append('    --chat-template) ARGS+=(--chat_format "$2"); shift 2 ;;')
-    runner_lines.append('    --fit|--split-mode|--tensor-split|--main-gpu|--parallel) shift 2 ;;  # native-only')
+    runner_lines.append('    --fit|--split-mode|--tensor-split|--main-gpu|--parallel|--slot-save-path) shift 2 ;;  # native-only')
     runner_lines.append('    --mlock) ARGS+=(--use_mlock true); shift ;;')
     runner_lines.append('    *) ARGS+=("$1"); shift ;;')
     runner_lines.append('  esac')
