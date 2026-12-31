@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -36,6 +37,7 @@ from src.adult_sites import (
 )
 from src.adblock import route_patterns as ad_route_patterns
 from src.constants import DATA_DIR
+from src.host_docker_access import running_in_container
 from src.remote_blocklist import fetch_blocklist, normalize_blocklist_url
 from src.settings import get_setting
 
@@ -216,6 +218,36 @@ def _reset_profile_dir() -> None:
         except OSError as exc:
             last_error = exc
     raise LiveBrowserError(f"Could not clear the browser profile: {last_error}")
+
+
+def _process_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _release_stale_profile_lock() -> None:
+    """Drop a profile lock left under an earlier name of this computer.
+
+    Chromium records "<hostname>-<pid>" and refuses a profile locked under
+    another hostname. Every container update changes the hostname while the
+    profile stays, so the browser would never start again.
+    """
+    try:
+        host, _, pid = os.readlink(PROFILE_DIR / "SingletonLock").rpartition("-")
+    except OSError:
+        return
+    if not host or not pid.isdigit() or host == socket.gethostname():
+        return
+    if not running_in_container() and _process_alive(int(pid)):
+        return
+    for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        with contextlib.suppress(OSError):
+            (PROFILE_DIR / name).unlink()
 
 
 class LiveBrowser:
@@ -490,6 +522,7 @@ class LiveBrowser:
         await ws.send_str(json.dumps(payload))
 
     async def _open_task(self, target: str) -> None:
+        await asyncio.to_thread(_release_stale_profile_lock)
         try:
             await self.ensure_custom_blocklist()
         except Exception as exc:
