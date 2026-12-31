@@ -89,6 +89,10 @@ catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw e
       contentType: 'text/html',
       body: fs.readFileSync(process.argv[2], 'utf8'),
     }));
+    await page.route(origin + '/api/**', r => r.fulfill({
+      contentType: 'application/json',
+      body: '{}',
+    }));
 
     // 1. Report with H1 + takeaway paragraph + two H2 sections opened via ?present=1
     await page.goto(origin + '/story-intro?present=1', { waitUntil: 'networkidle' });
@@ -398,6 +402,10 @@ catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw e
       contentType: 'text/html',
       body: fs.readFileSync(process.argv[1], 'utf8'),
     }));
+    await page.route(origin + '/api/**', r => r.fulfill({
+      contentType: 'application/json',
+      body: '{}',
+    }));
 
     await page.goto(origin + '/long-report', { waitUntil: 'networkidle' });
 
@@ -485,6 +493,10 @@ catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw e
     await page2.route(origin + '/exported-report*', r => r.fulfill({
       contentType: 'text/html',
       body: exportedHtml,
+    }));
+    await page2.route(origin + '/api/**', r => r.fulfill({
+      contentType: 'application/json',
+      body: '{}',
     }));
     await page2.goto(origin + '/exported-report', { waitUntil: 'networkidle' });
     assert.equal(await page2.locator('#story-stage .story-slide').count(), 0);
