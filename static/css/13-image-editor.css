@@ -2242,6 +2242,9 @@
   outline: 1px solid color-mix(in srgb, var(--red) 24%, transparent);
   border-radius: 2px;
   background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  transition: none;
   caret-color: var(--red);
   transform-origin: top left;
   box-shadow: none;
@@ -2251,6 +2254,9 @@
    visible behind the on-canvas text while typing. */
 body.ge-editor-open textarea.ge-direct-text-editor {
   background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  transition: none;
   border: 1px dashed var(--red);
   border-radius: 2px;
 }
