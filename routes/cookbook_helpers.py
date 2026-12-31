@@ -1507,7 +1507,7 @@ def _append_windows_llama_setup_lines(runner_lines: list[str], *, install_only: 
     install = WINGET_LLAMA_CPP.format(action="install")
     runner_lines.extend([
         '_ody_winget="$(cygpath -u "${LOCALAPPDATA:-}" 2>/dev/null)/Microsoft/WinGet"',
-        '_ody_find_llama() { for _ody_dir in "$_ody_winget"/Packages/ggml.llamacpp* "$_ody_winget/Links"; do',
+        '_ody_find_llama() { command -v llama-server >/dev/null 2>&1 && return 0; for _ody_dir in "$_ody_winget"/Packages/ggml.llamacpp* "$_ody_winget/Links"; do',
         '  if [ -f "$_ody_dir/llama-server.exe" ]; then export PATH="$_ody_dir:$PATH"; fi; done; command -v llama-server >/dev/null 2>&1; }',
         'if ! _ody_find_llama; then',
         '  if command -v winget >/dev/null 2>&1; then',
@@ -1529,7 +1529,7 @@ def _windows_llama_setup_ps_lines(*, install_only: bool = False) -> list[str]:
     """The same for the PowerShell runner of a Windows server."""
     lines = [
         '$winget = "$env:LOCALAPPDATA\\Microsoft\\WinGet"',
-        'function Find-Llama { Get-Item "$winget\\Links", "$winget\\Packages\\ggml.llamacpp*" -ErrorAction SilentlyContinue | '
+        'function Find-Llama { if (Get-Command llama-server -ErrorAction SilentlyContinue) { return $true }; Get-Item "$winget\\Links", "$winget\\Packages\\ggml.llamacpp*" -ErrorAction SilentlyContinue | '
         'Where-Object { Test-Path "$($_.FullName)\\llama-server.exe" } | ForEach-Object { $env:PATH = "$($_.FullName);$env:PATH" }; '
         '[bool](Get-Command llama-server -ErrorAction SilentlyContinue) }',
         'if (-not (Find-Llama)) {',
