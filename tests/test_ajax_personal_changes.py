@@ -98,3 +98,14 @@ def test_the_guard_setting_counts_without_an_admin_login(monkeypatch, owner, sig
         assert security.decision_for(tool, content).allowed is not (asks or guard)
     with bind_request_authority(replace(chat, inherited=True)):
         assert not security.decision_for(tool, content).allowed
+
+
+@pytest.mark.parametrize("blocked, text", [
+    ({"bash"}, "Ask an administrator"), (set(), "#settings-tools--builtin-tools"),
+])
+def test_an_unavailable_tool_says_how_to_get_it(monkeypatch, blocked, text):
+    from src.ajax_loop import _spec_unavailable_reply
+
+    monkeypatch.setattr(tool_security, "blocked_tools_for_owner", lambda _owner: blocked)
+    reply = _spec_unavailable_reply({"bash"}, "bob")
+    assert "bash" in reply and text in reply
