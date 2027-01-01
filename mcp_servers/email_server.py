@@ -2745,14 +2745,17 @@ def _stash_agent_draft(*, to, subject, body, in_reply_to=None, references=None,
                 error TEXT,
                 owner TEXT DEFAULT '',
                 account_id TEXT,
-                odysseus_kind TEXT
+                odysseus_kind TEXT,
+                session_id TEXT
             )
         """)
+        if "session_id" not in {row[1] for row in conn.execute("PRAGMA table_info(scheduled_emails)")}:
+            conn.execute("ALTER TABLE scheduled_emails ADD COLUMN session_id TEXT")
         conn.execute("""
             INSERT INTO scheduled_emails
             (id, to_addr, cc, bcc, subject, body, in_reply_to, references_hdr,
-             attachments, send_at, created_at, status, account_id, odysseus_kind, owner)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'agent_draft', ?, ?, ?)
+             attachments, send_at, created_at, status, account_id, odysseus_kind, owner, session_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'agent_draft', ?, ?, ?, ?)
         """, (
             pending_id,
             to if isinstance(to, str) else ", ".join(to),
@@ -2768,6 +2771,7 @@ def _stash_agent_draft(*, to, subject, body, in_reply_to=None, references=None,
             account or None,
             "agent_draft",
             _current_owner(),
+            _current_session_id() or None,
         ))
         conn.commit()
         conn.close()

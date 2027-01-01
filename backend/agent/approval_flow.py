@@ -6,7 +6,7 @@ from src.tool_capabilities import capabilities_for_action
 
 
 def propose_exact_operation(*, operation, authority, security, workspace, context=None,
-                            document_id=None, editor_revision=None, mailbox_message=None):
+                            document_id=None, editor_revision=None, mailbox_message=None, reason=None):
     from src.tool_approvals import tool_approval_store
     from src.agent_runtime.owned_resources import needs_owned_binding
     from src.agent_runtime.process_resources import needs_process_binding
@@ -87,10 +87,12 @@ def propose_exact_operation(*, operation, authority, security, workspace, contex
                     raise ResourceIdentityError('The requested filesystem boundary could not be sealed')
         if editor_revision is not None:
             editor_revision.require(pending.owned_operation)
-        reason = 'This operation requires exact user approval before execution.'
+        why = reason
+        reason = why or 'This operation requires exact user approval before execution.'
         if bound.resource.namespace in {'execution_bridge', 'client_bridge'}:
             reason = ('This operation will run through the external execution bridge at '
                       f'{bound.resource.endpoint_id}. Approve only the displayed operation and arguments.')
+            reason = f'{why} {reason}' if why else reason
         return pending.public_payload(reason=reason)
     except Exception:
         tool_approval_store.consume(pending.approval_id, decision='deny', owner=authority.owner,

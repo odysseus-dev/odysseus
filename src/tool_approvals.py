@@ -319,6 +319,9 @@ class PendingToolApproval:
                 {'label': 'Deny', 'value': DENY_APPROVAL_DECISION,
                  'description': 'Do not execute this operation.'},
             ]
+        from src.unsent_emails import UNSENT_EMAIL_REASON
+        if reason and reason.startswith(UNSENT_EMAIL_REASON):
+            payload['note'] = UNSENT_EMAIL_REASON  # shown on the card, unlike the description
         return payload
 
 

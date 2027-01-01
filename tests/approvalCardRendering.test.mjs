@@ -66,6 +66,12 @@ test('the card shows the sealed call, its effect and its fingerprint, and offers
   assert.equal(result.live, 1);
 });
 
+test('a card with a note shows why it asks, as text', async () => {
+  const lines = await page_(p => [...window.__card.renderAskUserCard(p).children].slice(0, 2).map(n => [n.textContent, n.children.length]),
+    payload({ note: 'An email in this chat has not been sent yet. <b>x</b>' }));
+  assert.deepEqual(lines[1], ['An email in this chat has not been sent yet. <b>x</b>', 0]);
+});
+
 test('each choice sends exactly its own id and decision once, then the card is answered', async () => {
   for (const [index, decision] of [[0, 'approve_task'], [1, 'approve'], [2, 'deny']]) {
     const outcome = await page_(({ p, i }) => {

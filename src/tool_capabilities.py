@@ -1846,6 +1846,23 @@ class ToolRunSecurityContext:
 
         return authority.personal_chat and canonical_tool(str(tool_name)) in PERSONAL_TOOLS
 
+    def _unsent_email_needs_answer(self, tool_name: Any, content: Any) -> bool:
+        """Whether a command or script has to ask because an email in this chat is still unsent."""
+        from src.agent_runtime.authority import active_request_authority
+
+        authority = active_request_authority()
+        # Without a person in a signed-in chat there is nobody to ask.
+        if (authority is None or authority.inherited or self.unattended
+                or not authority.owner or not authority.session_id):
+            return False
+        # This one only looks at jobs or stops them.
+        if tool_name == "manage_bg_jobs" or (
+                ToolEffect.EXECUTE_CODE not in capabilities_for_action(tool_name, content).effects):
+            return False
+        from src.unsent_emails import chat_has_unsent_email
+
+        return chat_has_unsent_email(authority.session_id)
+
     def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
                      allow_session_bypass: bool = True) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
@@ -1870,6 +1887,10 @@ class ToolRunSecurityContext:
             allow_session_bypass = False
             if yolo_requires_confirmation(binding, tool_name, content):
                 return ToolGateDecision(False, "This operation needs separate approval under YOLO.")
+        if (not (allow_session_bypass and self.approval_gate_bypassed)
+                and self._unsent_email_needs_answer(tool_name, content)):
+            from src.unsent_emails import UNSENT_EMAIL_REASON
+            return ToolGateDecision(False, UNSENT_EMAIL_REASON)
         # Starting from a private note permits editing that note. Calendar
         # writes in Ask still need consent, independently of skills discovery.
         if binding is None and tool_name == "manage_calendar":
