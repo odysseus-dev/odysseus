@@ -1726,6 +1726,15 @@ import { invalidateSettings } from './appConfig.js';
     }
   }
 
+  function _showNoModelNotice() {
+    const canAdd = window._canManageSettings ?? window._isAdmin;
+    uiModule.showToast('No model can answer yet. Your message is still here.'
+      + (canAdd ? '' : ' Ask an administrator to add a model.'), {
+      duration: 10000,
+      ...(canAdd && { action: 'Add a model', onAction: () => window.settingsModule.open('services') }),
+    });
+  }
+
   function _toggleSearchMode() {
     _setSearchMode(!_isSearchMode());
   }
@@ -2497,11 +2506,23 @@ import { invalidateSettings } from './appConfig.js';
     const _earlyMessageInput = uiModule.el('message');
     if (_earlyMessageInput) _earlyMessageInput.disabled = true;
     if (submitBtn) submitBtn.classList.add('send-pending');
+    // The mode is read once per send, so it must not change while the send starts.
+    const _lockNobody = (locked) => uiModule.el('incognito-btn')?.toggleAttribute('disabled', locked);
     const _releaseSendFlag = () => {
       _sendInFlight = false;
       _syncForegroundStreamGlobals();
       if (_earlyMessageInput) _earlyMessageInput.disabled = false;
+      _lockNobody(false);
       if (submitBtn) submitBtn.classList.remove('send-pending');
+    };
+    // Nothing was sent. Locking the box dropped the cursor, so give it back,
+    // unless the person has moved on in the meantime.
+    const _releaseUnsent = () => {
+      _releaseSendFlag();
+      if (window.innerWidth > 768 && !document.querySelector('.modal:not(.hidden)')
+          && [document.body, submitBtn].includes(document.activeElement)) {
+        _earlyMessageInput.focus();
+      }
     };
 
     // --- Setup mode: intercept next message (but let slash commands through) ---
@@ -2536,6 +2557,7 @@ import { invalidateSettings } from './appConfig.js';
 
     // --- Slash commands: execute directly without AI (no session needed) ---
     if (!approvalForSend && isCommand(msg.trim())) {
+      chatRenderer.hideWelcomeScreen();
       const handled = await handleSlashCommand(msg.trim());
       if (handled) {
         el('message').value = '';
@@ -2569,6 +2591,7 @@ import { invalidateSettings } from './appConfig.js';
 
     const incognitoChkForSend = el('incognito-toggle');
     const isIncognitoForSend = !!(incognitoChkForSend && incognitoChkForSend.checked);
+    _lockNobody(true);
 
     if (!isIncognitoForSend) {
       await _adoptOpenedSessionBeforeAutoCreate();
@@ -2641,6 +2664,7 @@ import { invalidateSettings } from './appConfig.js';
           if (!dc || !dc.endpoint_url || !dc.model) {
             _sendPerf.mark('default_chat_fetch_begin');
             const dcRes = await fetch('/api/default-chat');
+            if (!dcRes.ok) throw new Error(`HTTP ${dcRes.status}`);
             dc = await dcRes.json();
             _sendPerf.mark('default_chat_fetch_done');
             if (dc && dc.endpoint_url && dc.model) {
@@ -2650,8 +2674,9 @@ import { invalidateSettings } from './appConfig.js';
               } catch (_) {}
             }
           }
-        } catch (_) {
+        } catch (error) {
           dc = (typeof window !== 'undefined' && window.__odysseusDefaultChat) || null;
+          if (!dc?.endpoint_url || !dc.model) throw error;
         }
         if (dc.endpoint_url && dc.model) {
           _sendPerf.mark('direct_chat_create_begin');
@@ -2661,25 +2686,14 @@ import { invalidateSettings } from './appConfig.js';
           _sendPerf.mark('direct_chat_materialize_done');
           if (!ok || !sessionModule.getCurrentSessionId()) { _releaseSendFlag(); return; }
         } else {
-          el('message').value = '';
-          if (uiModule.autoResize) uiModule.autoResize(el('message'));
-          addMessage('assistant',
-            'No chat session active. You can:\n\n' +
-            '- Open the model picker in the chat box and pick a model\n' +
-            '- Use the `+` button in the model picker to add a model endpoint\n' +
-            '- Use `/help` to see all available commands');
-          _releaseSendFlag();
+          _showNoModelNotice();
+          _releaseUnsent();
           return;
         }
       } catch (e) {
-        el('message').value = '';
-        if (uiModule.autoResize) uiModule.autoResize(el('message'));
-        addMessage('assistant',
-          'No chat session active. You can:\n\n' +
-          '- Open the model picker in the chat box and pick a model\n' +
-          '- Use the `+` button in the model picker to add a model endpoint\n' +
-          '- Use `/help` to see all available commands');
-        _releaseSendFlag();
+        console.warn('Could not start a chat for this message:', e);
+        uiModule.showError('The chat could not be started. Your message is still here, so you can try again.');
+        _releaseUnsent();
         return;
       }
     }
@@ -2699,6 +2713,8 @@ import { invalidateSettings } from './appConfig.js';
     // user wants to compose the next message while the AI is still talking.
     // The `isStreaming` flag is the re-click guard for the send button.
     if (messageInput) messageInput.disabled = false;
+    _lockNobody(false);
+    chatRenderer.hideWelcomeScreen();
     updateSubmitButton('streaming', submitBtn);
     if (submitBtn) submitBtn.classList.remove('send-pending');
     // Per-send generation, reserved SYNCHRONOUSLY before the send gate clears
