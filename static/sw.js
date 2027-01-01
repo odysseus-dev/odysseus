@@ -183,6 +183,7 @@ const PRECACHE = [
   '/static/js/cookbook/domain/running/taskPresentation.js',
   '/static/js/cookbook/domain/running/servePhase.js',
   '/static/js/cookbook/domain/running/stoppedServer.js',
+  '/static/js/cookbook/domain/running/downloadQueueRules.js',
   '/static/js/cookbookAjax.js',
   '/static/js/cookbookFound.js',
   '/static/js/cookbookInstall.js',

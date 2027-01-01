@@ -686,6 +686,10 @@
       "deployment": "js/cookbook/domain/running/stoppedServer.js"
     },
     {
+      "source": "features/cookbook/domain/running/downloadQueueRules.js",
+      "deployment": "js/cookbook/domain/running/downloadQueueRules.js"
+    },
+    {
       "source": "features/documents/ui/panel/panelLifecycle.js",
       "deployment": "js/document/ui/panel/panelLifecycle.js",
       "legacyImports": [
