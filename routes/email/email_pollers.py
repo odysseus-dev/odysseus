@@ -37,7 +37,7 @@ from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, _load_settings, _save_settings, _get_email_config,
     _account_visible_to_owner,
     _send_smtp_message,
-    _imap_connect, _imap, _decode_header,
+    _imap_connect, _imap, _decode_header, _decode_address_header,
     _detect_sent_folder, _detect_spam_folder, _imap_move,
     _extract_attachment_text, _extract_text,
     _pre_retrieve_context,
@@ -982,7 +982,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 # we sent to ourselves — otherwise the alert loop re-flags
                 # its own output and the subject stacks "[HIGH] [HIGH] …".
                 _subj_raw = _decode_header(msg.get("Subject", "") or "")
-                _from_raw = _decode_header(msg.get("From", "") or "")
+                _from_raw = _decode_address_header(msg.get("From", "") or "")
                 _is_alert_echo = bool(re.match(r'^\s*(\[(HIGH|CRITICAL|MEDIUM|LOW)\]\s*)+', _subj_raw, re.IGNORECASE))
                 # Parse the From header into ("name", "addr@host") so a
                 # display-name containing the self addr doesn't false-positive
@@ -1024,7 +1024,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                     await _emit_progress(progress_cb, f"Checked {examined}/{len(uid_list)} · {already_cached} already cached")
                     continue
                 subject = _decode_header(msg.get("Subject", ""))
-                sender = _decode_header(msg.get("From", ""))
+                sender = _decode_address_header(msg.get("From", ""))
                 if need_away_reply:
                     try:
                         sent_away, away_detail = _send_away_reply(
