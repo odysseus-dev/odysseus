@@ -36,6 +36,11 @@ def split_local_time_text(args: dict) -> None:
             args['timezone'] = 'UTC' if zone.upper() == 'Z' else zone
 
 
+# The model gets the first 8000 characters of a tool result. In a longer list, the
+# events that repeat most take one short row each, so that they do not push out the others.
+_MAX_LISTED_CHARS = 7000
+
+
 def _user_clock(value: str) -> str:
     """Show a time stored in UTC on the user's clock, the one that local_start uses."""
     if not str(value).endswith("Z"):
@@ -146,8 +151,9 @@ async def do_manage_calendar(
         _record_caldav_delete_tombstone,
         _delete_calendar_reminders_for_event,
         _calendar_reminder_for_event,
-        _event_to_dict,
+        _expand_rrule,
     )
+    from sqlalchemy import or_
     import uuid as _uuid
 
     def _create_failure(error, status="terminal"):
@@ -451,7 +457,7 @@ async def do_manage_calendar(
 
             q = _event_query().filter(
                 CalendarEvent.dtstart < end_dt,
-                CalendarEvent.dtend > start_dt,
+                or_(CalendarEvent.dtend > start_dt, CalendarEvent.rrule != ""),
                 CalendarEvent.status != "cancelled",
             )
             calendar_filter = args.get("calendar")
@@ -460,29 +466,29 @@ async def do_manage_calendar(
                     (CalendarEvent.calendar_id == calendar_filter) |
                     (CalendarCal.name == calendar_filter)
                 )
-            rows = q.order_by(CalendarEvent.dtstart).all()
-            in_range = len(rows)
+            # A repeating event is stored once. Work out its dates as the Calendar does.
+            found = [_expand_rrule(ev, start_dt, end_dt, db=db, owner=owner) for ev in q.all()
+                     if (ev.rrule or "").strip() or ev.dtend > start_dt]
+            in_range = sum(map(len, found))
             if query_raw:
                 needle = str(query_raw).strip().lower()
                 # The range already covers a date; no title contains one.
                 if needle and not re.fullmatch(r"[\d\s:.,/t+z-]+", needle):
-                    rows = [
-                        ev for ev in rows
-                        if needle in (ev.summary or "").lower()
-                        or needle in (ev.description or "").lower()
-                        or needle in (ev.location or "").lower()
-                        or needle in (ev.event_type or "").lower()
+                    found = [
+                        dates for dates in found
+                        if dates and any(needle in (dates[0][field] or "").lower()
+                                         for field in ("summary", "description", "location", "event_type"))
                     ]
-            events = []
-            for ev in rows:
-                events.append(_event_to_dict(ev, db=db, owner=owner))
+            events = [ev for dates in found for ev in dates]
+            for ev in events:
+                # update_event and delete_event change the whole series.
+                ev["uid"] = ev["series_uid"]
             if not events:
                 response_text = f"No events between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}."
                 if in_range:
                     response_text += f" {in_range} other event(s) in that range do not match the query {str(query_raw).strip()!r}."
             else:
-                lines = [f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}:"]
-                for ev in events:
+                def row(ev):
                     when_str = (f"{ev['dtstart']} (all day)" if ev.get("all_day")
                                 else f"{_user_clock(ev['dtstart'])} -> {_user_clock(ev.get('dtend', ''))}")
                     # Clickable anchor — opens the calendar on the event's day.
@@ -493,6 +499,8 @@ async def do_manage_calendar(
                         line += f" !{ev['importance']}"
                     if ev.get("rrule"):
                         line += f" repeats({ev['rrule']})"
+                    if ev.get("dates_in_range", 1) != 1:
+                        line += f" {ev['dates_in_range']} dates in this range, first one shown"
                     if ev.get("has_reminder"):
                         minutes = ev.get("reminder_minutes")
                         line += f" 🔔 reminder"
@@ -502,13 +510,31 @@ async def do_manage_calendar(
                         line += f" @ {ev['location']}"
                     if ev.get("calendar"):
                         line += f" ({ev['calendar']})"
-                    if ev.get("description"):
+                    if ev.get("description") and "dates_in_range" not in ev:
                         desc = ev["description"].strip().replace("\n", " ")
                         if len(desc) > 120:
                             desc = desc[:117] + "..."
                         line += f"\n    {desc}"
-                    lines.append(line)
-                response_text = "\n".join(lines)
+                    return line
+
+                def length(rows):
+                    # The model gets the list as JSON.
+                    return sum(len(json.dumps(row(ev), ensure_ascii=False)) for ev in rows)
+
+                total = length(events)
+                repeating = [dates for dates in found if dates and dates[0]["is_recurrence"]]
+                for dates in sorted(repeating, key=len, reverse=True):
+                    if total <= _MAX_LISTED_CHARS:
+                        break
+                    total -= length(dates)
+                    count = f"{len(dates)}+" if dates[0]["truncated"] else len(dates)
+                    dates[:] = [{**dates[0], "dates_in_range": count}]
+                    total += length(dates)
+                events = sorted((ev for dates in found for ev in dates), key=lambda ev: ev["dtstart"])
+                heading = f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}"
+                if any(ev["is_recurrence"] for ev in events):
+                    heading += ". Changing or deleting a repeating event changes all of its dates"
+                response_text = "\n".join([f"{heading}:", *map(row, events)])
             return {"response": response_text, "events": events, "exit_code": 0}
 
         elif action == "create_event":
