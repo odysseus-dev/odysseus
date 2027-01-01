@@ -19,14 +19,17 @@ CHANGE_TOOLS = MOVE_TOOLS | {
 _READ_TOOLS = frozenset({
     'list_emails', 'search_emails', 'read_email', 'scan_spam', 'scan_email_unsubscribes',
 })
+# Changes that are hard to notice or undo when they reach the wrong email.
+_REVIEWED = frozenset({'delete_email', 'archive_email', 'junk', 'block_sender', 'unsubscribe_email'})
 _UNCHANGED = 'so nothing changed.'
 _ONE_MAILBOX = 'Do not repeat the call for every account. If it is not clear, ask the user.'
 
 _ROW_START = re.compile(r'^\s*\d+\.\s+\*\*')
-_FIELD = re.compile(r'^\s*(UID|Folder|Account):\s*(.*?)\s*$')
+_SUBJECT = re.compile(r'^\s*\d+\.\s+\*\*(.*)\*\*')
+_FIELD = re.compile(r'^\s*(UID|Folder|Account|From):\s*(.*?)\s*$')
 _SCAN_ROW = re.compile(r'^\s*UID:\s*(\S+)\s{2,}Folder:\s*(.*?)\s*$')
-_READ_FIELD = re.compile(r'^\*\*(UID|Folder|Account):\*\*\s*(.*?)\s*$')
-_READER_FIELD = re.compile(r'^(Message UID|Folder|Account):\s*(.*?)\s*$')
+_READ_FIELD = re.compile(r'^\*\*(UID|Folder|Account|From|Subject):\*\*\s*(.*?)\s*$')
+_READER_FIELD = re.compile(r'^(Message UID|Folder|Account|From|Subject):\s*(.*?)\s*$')
 _CUT = re.compile(r'characters omitted \.\.\.\]|^\[Tool result truncated')
 _ACCOUNT_ROW = re.compile(r'^- \*\*(.*?)\*\*.*\n\s*email:\s*(.*?)\s*\n\s*id:\s*(\S+)', re.M)
 
@@ -99,6 +102,15 @@ class Place:
 
     def __str__(self):
         return f'account "{self.account}", folder "{self.folder}"' if self.account else f'folder "{self.folder}"'
+
+
+class SelectionReview(str):
+    """A refusal that asks the model to look at its selection once more.
+
+    ``selection`` is what the engine passes back as ``reviewed`` after the model
+    has received this text.
+    """
+    selection: tuple = ()
 
 
 def _args(value):
@@ -194,7 +206,7 @@ def _label(value):
 
 
 def _rows(observation):
-    """Yield (uid, Place) from the lines the email server writes, never from mail text."""
+    """Yield (uid, Place, "subject" from sender) from the lines the email server writes, never from mail text."""
     folder = str(observation.args.get('folder') or 'INBOX')
     text = observation.text
     if observation.tool == 'read_email':
@@ -208,7 +220,8 @@ def _rows(observation):
             row = None
             continue
         if _ROW_START.match(line):
-            row = {}
+            subject = _SUBJECT.match(line)
+            row = {'Subject': subject[1]} if subject else {}
             rows.append(row)
             continue
         scan = _SCAN_ROW.match(line) if observation.tool == 'scan_email_unsubscribes' else None
@@ -228,7 +241,13 @@ def _rows(observation):
     for row in rows:
         if row.get('UID') and (not named or row.get('Account')):
             account = row.get('Account') or observation.args.get('account')
-            yield row['UID'], Place(_label(account), row.get('Folder') or folder)
+            yield row['UID'], Place(_label(account), row.get('Folder') or folder), _describe(row)
+
+
+def _describe(row):
+    subject, sender = (re.sub(r'\s+', ' ', str(row.get(key) or '')).strip()[:80] for key in ('Subject', 'From'))
+    return (json.dumps(subject, ensure_ascii=False) if subject else 'subject not shown') + (
+        f' from {json.dumps(sender, ensure_ascii=False)}' if sender else '')
 
 
 class EmailTargets:
@@ -236,6 +255,7 @@ class EmailTargets:
 
     def __init__(self, observations=(), reader=None):
         self.places = {}
+        self.emails = {}
         self.account_ids = {}
         self.observations = list(observations)
         for seen in self.observations:
@@ -245,8 +265,9 @@ class EmailTargets:
                 for name, address, account_id in _ACCOUNT_ROW.findall(seen.text):
                     self.account_ids[account_id.casefold()] = _label(f'{name} <{address}>')
             elif seen.tool in _READ_TOOLS:
-                for uid, place in _rows(seen):
+                for uid, place, email in _rows(seen):
                     self.places.setdefault(uid, set()).add(place)
+                    self.emails[uid, place] = email
         if reader:
             fields = {}
             for line in str(reader).split('Message body preview:', 1)[0].splitlines():
@@ -254,8 +275,9 @@ class EmailTargets:
                 if match:
                     fields.setdefault(match[1], match[2])
             if fields.get('Message UID'):
-                self.places.setdefault(fields['Message UID'], set()).add(
-                    Place(_label(fields.get('Account')), fields.get('Folder') or 'INBOX'))
+                place = Place(_label(fields.get('Account')), fields.get('Folder') or 'INBOX')
+                self.places.setdefault(fields['Message UID'], set()).add(place)
+                self.emails[fields['Message UID'], place] = _describe(fields)
 
     def _named_account(self, selector):
         """The one shown account a selector means, or the selector itself."""
@@ -308,6 +330,30 @@ class EmailTargets:
                           f'Use the exact account and folder. {shown}')
         return args, (f'The same UID belongs to different emails, {_UNCHANGED} Pass the account and folder of '
                       f'the emails the user means, and only their UIDs. {_ONE_MAILBOX} {shown}')
+
+
+    def review(self, args, uids, user_text, reviewed):
+        """Ask once to compare the selected emails with the request.
+
+        A model that listed two accounts can take a number from the wrong list.
+        The number, account and folder then belong together, but to another email.
+        """
+        place = Place(str(args.get('account') or ''), str(args.get('folder') or ''))
+        selection = (place.account.casefold(), place.folder.casefold(), frozenset(uids))
+        if any(selection[:2] == seen[:2] and selection[2] <= seen[2] for seen in reviewed):
+            return None
+        elsewhere = [uid for uid in uids if not _named_by_user(uid, user_text) and any(
+            other.account and self._named_account(other.account).casefold() != selection[0]
+            for other in self.places.get(uid, ()))]
+        if not elsewhere or not place.account:
+            return None
+        emails = '; '.join(f'UID {uid}: {self.emails.get((uid, place), "subject not shown")}' for uid in uids)
+        notice = SelectionReview(
+            f'Check the selection first, {_UNCHANGED} Another account has emails with the same UIDs. '
+            f'This call selects, in {place}: {emails}. Compare each one with what the user asked for. '
+            'If all of them are right, send the same call again. If not, send it with only the right uids.')
+        notice.selection = selection
+        return notice
 
 
 def _named_by_user(uid, text):
@@ -372,6 +418,7 @@ def _uids(args):
 def _failed_moves(observations):
     return [seen for seen in observations
             if seen.earlier and seen.ran and not seen.ok and seen.tool in MOVE_TOOLS
+            and seen.args.get('action') != 'unarchive'
             and _UNCHANGED not in seen.text and 'is required' not in seen.text]
 
 
@@ -398,8 +445,12 @@ def _after_failure(tool, args, failures, targets, user_text):
     return False
 
 
-def bind_email_change(name, args, *, user_text='', previous_answer='', observations=(), reader=None):
+def bind_email_change(name, args, *, user_text='', previous_answer='', observations=(), reader=None,
+                      reviewed=()):
     """Check one proposed email change. Returns ``(args, error)``.
+
+    ``reviewed`` holds the selections the model was asked to check earlier in
+    this turn. ``None`` skips that question.
 
     The returned arguments name the account and folder explicitly, so the mail
     server cannot fall back to its default account.
@@ -427,4 +478,7 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     uids = _uids(args)
     if not uids:
         return args, None
-    return targets.bind(args, uids, user_text)
+    bound, error = targets.bind(args, uids, user_text)
+    if not error and reviewed is not None and _operation(tool, args) in _REVIEWED:
+        error = targets.review(bound, uids, user_text, reviewed)
+    return bound, error

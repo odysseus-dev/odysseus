@@ -48,6 +48,10 @@ class Mailbox:
         if command == "SEARCH":
             return "OK", [" ".join(sorted(self.unread & set(box))).encode()]
         uids = [uid for uid in text[0].split(",") if uid in box]
+        if command == "FETCH" and "SUBJECT" in text[1]:
+            return "OK", [part for uid in uids for part in (
+                (f"1 (UID {uid} BODY[HEADER.FIELDS (SUBJECT)] {{9}}".encode(), f"Subject: {box[uid]}\r\n\r\n".encode()),
+                b")")]
         if command == "FETCH":
             return "OK", [f"{uid} (UID {uid} FLAGS ())".encode() for uid in uids] or [None]
         if command in {"MOVE", "COPY"}:
@@ -185,8 +189,8 @@ def exchange(tool, args, text, *, failed=False, call_id="1"):
 BOTH = rows(("Deals", "5", "INBOX", WORK), ("Invoice", "6", "INBOX", HOME), ("Offer", "7", "Archive", WORK))
 
 
-def ajax(tool, args, *, history, said="Delete those emails", turn_start=None):
-    return preview.email_change_target(f"mcp__email__{tool}", args, user_text=said, history=history,
+def ajax(tool, args, *, history, said="Delete those emails", turn_start=None, reviewed=()):
+    return preview.email_change_target(f"mcp__email__{tool}", args, user_text=said, history=history, reviewed=reviewed,
                                        turn_start=len(history) if turn_start is None else turn_start)
 
 
@@ -213,7 +217,7 @@ def test_the_same_number_in_two_accounts_needs_the_account():
     history = exchange("list_emails", {}, rows(("A", "5", "INBOX", WORK), ("B", "5", "INBOX", HOME)))
     _, error = ajax("delete_email", {"uid": "5"}, history=history)
     assert "ask the user" in error and WORK in error and HOME in error
-    args, error = ajax("delete_email", {"uid": "5", "account": "me@home.example"}, history=history)
+    args, error = ajax("delete_email", {"uid": "5", "account": "me@home.example"}, history=history, reviewed=None)
     assert error is None and args["account"] == HOME
 
 
@@ -297,6 +301,54 @@ def test_nothing_else_is_tried_after_a_failure():
     assert call(found + failed + later, "Delete it instead") is None
 
 
+SAME = rows(("Weekly Deals 1", "6", "INBOX", HOME), ("Lunch", "5", "INBOX", HOME),
+            ("Contract 2027", "6", "INBOX", WORK), ("Weekly Deals W1", "5", "INBOX", WORK), ("Budget", "8", "INBOX", WORK))
+
+
+def test_numbers_used_in_two_accounts_are_checked_once():
+    history = exchange("list_emails", {}, SAME)
+    bind = lambda args, reviewed=(), tool="bulk_email", said="Delete the Weekly Deals": preview.email_change_target(  # noqa: E731
+        f"mcp__email__{tool}", args, user_text=said, history=history, turn_start=len(history), reviewed=reviewed)
+    both = {"action": "delete", "uids": ["5", "6"], "account": "Work"}
+    notice = bind(both)[1]
+    assert "nothing changed" in notice and '"Contract 2027" from "A (a@shop.example)"' in notice
+    assert "Lunch" not in notice and "Budget" not in notice
+    seen = [notice.selection]
+    # The same selection or a smaller one is the model's answer; anything else is a new selection.
+    assert bind(both, seen)[1] is None
+    assert bind({"uid": "5", "account": "Work"}, seen, "delete_email")[1] is None
+    assert bind({**both, "account": "Home"}, seen)[1]
+    assert bind({**both, "uids": ["5", "6", "8"]}, seen)[1]
+    # Numbers of one account, read state and a UID from the user need no check.
+    assert bind({"uid": "8", "account": "Work"}, (), "delete_email")[1] is None
+    assert bind({**both, "action": "mark_read"})[1] is None
+    assert bind({"uid": "6", "account": "Work"}, (), "delete_email", "Delete UID 6 in Work")[1] is None
+
+
+@pytest.mark.parametrize("tool,args,named", [
+    ("delete_email", {"uid": "5"}, '"Work 5"'), ("archive_email", {"uid": "5"}, '"Work 5"'),
+    ("delete_email", {"uid": "5", "permanent": True}, '"Work 5"'),
+    ("bulk_email", {"action": "delete", "uids": ["5", "6", "99"]}, '"Work 5", "Work 6"'),
+    ("bulk_email", {"action": "delete", "uids": ["5", "6"], "permanent": True}, '"Work 5", "Work 6"'),
+])
+def test_the_result_names_the_emails_that_were_changed(mail, tool, args, named):
+    text = server(tool, account="Work", **args)
+    assert text.endswith(f"Tell the user which: {named}.")
+
+
+def test_a_mail_server_that_gives_no_subject_still_moves_the_email(mail, monkeypatch):
+    uid = Mailbox.uid
+
+    def refuse(self, command, *args):
+        if command == "FETCH" and "SUBJECT" in str(args[1]):
+            raise OSError("not supported")
+        return uid(self, command, *args)
+
+    monkeypatch.setattr(Mailbox, "uid", refuse)
+    assert server("delete_email", uid="5", account="Work") == "Deleted UID 5."
+    assert contents(mail)["acc-work"]["Trash"] == ["Work 5"]
+
+
 LATER = [{"role": "assistant", "content": None, "tool_calls": [{"id": "9", "function": {
     "name": "mcp__email__bulk_email", "arguments": "{}"}}]}]
 
@@ -314,13 +366,22 @@ def test_a_failed_delete_does_not_become_another_action(tool, args):
     assert error and "tell the user" in error
 
 
+def test_putting_an_email_back_can_be_tried_again():
+    failed = exchange("bulk_email", {"action": "unarchive", "uids": ["5"]}, "Error: it is not in INBOX",
+                      failed=True, call_id="2")
+    history = failed + exchange("list_emails", {"folder": "Archive"}, rows(("A", "9", "Archive", WORK))) + LATER
+    for tool, which in (("bulk_email", {"uids": ["9"]}), ("manage_email_state", {"uid": "9"})):
+        args = {"action": "unarchive", "folder": "Archive", **which}
+        assert ajax(tool, args, history=history, said="put it back", turn_start=0)[1] is None
+
+
 def test_a_second_requested_action_leaves_the_failed_email_alone():
     found = exchange("search_emails", {}, rows(
         ("A", "5", "INBOX", WORK), ("B", "6", "INBOX", WORK), ("C", "5", "INBOX", HOME)))
     failed = exchange("archive_email", {"uid": "5", "account": "Work"}, "Error: no Archive folder",
                       failed=True, call_id="2")
     call = lambda tool, args, said: ajax(  # noqa: E731
-        tool, args, history=found + failed + LATER, said=said, turn_start=0)[1]
+        tool, args, history=found + failed + LATER, said=said, turn_start=0, reviewed=None)[1]
     said = "Archive the first and delete the second"
     assert call("delete_email", {"uid": "5", "account": "Work"}, said)
     assert call("bulk_email", {"action": "delete", "uids": ["5", "6"], "account": "Work"}, said)
@@ -363,6 +424,24 @@ async def test_other_models_stop_after_a_failed_delete(monkeypatch, other_models
         [("search_emails", {"query": "deals"})], [("delete_email", {"uid": "5", "account": "Work"})],
         [("bulk_email", then)]], delete_email={"error": "Error: no Trash folder", "exit_code": 1})
     assert not [tool for tool, _ in loop.dispatched if tool.endswith("bulk_email")]
+
+
+@pytest.mark.asyncio
+async def test_other_models_check_a_selection_once_for_all_calls(monkeypatch, other_models):
+    work = ("bulk_email", {"action": "delete", "uids": ["5", "6"], "account": "Work"})
+    home = ("bulk_email", {"action": "delete", "uids": ["6"], "account": "Home"})
+    fixed = ("bulk_email", {"action": "delete", "uids": ["5"], "account": "Work"})
+    loop = await _run(monkeypatch, "Find the Weekly Deals emails and delete them.", [
+        [("search_emails", {"query": "deals"})], [home, work], [home, fixed]], found=SAME)
+    refused = [str(event.get("output")) for event in loop.events if "Check the selection" in str(event.get("output"))]
+    assert refused and "Contract 2027" in refused[0] and "Weekly Deals 1" in refused[0]
+    from src.tool_approvals import tool_approval_store
+    proposed = [json.loads(content) for tool, content in loop.dispatched if tool.endswith("bulk_email")]
+    for event in loop.events:
+        if event.get("type") == "ask_user" and event["data"].get("approval_id"):
+            proposed.append(json.loads(tool_approval_store.peek(event["data"]["approval_id"]).content))
+    assert proposed and proposed[0]["uids"] == ["6"] and proposed[0]["account"] == HOME
+    assert all(call["uids"] != ["5", "6"] for call in proposed)
 
 
 def test_a_shortened_result_does_not_join_two_emails():
@@ -408,11 +487,16 @@ async def test_other_models_change_only_the_email_that_was_found(monkeypatch, ot
 
 # --- a whole Ajax turn -------------------------------------------------------
 
-@pytest.mark.parametrize("call,ran", [
-    ({"action": "delete", "uids": ["5"], "account": "Home"}, None),
-    ({"action": "delete", "uids": ["5"]}, WORK),
+WRONG, RIGHT = ({"action": "delete", "uids": uids, "account": "Work"} for uids in (["5", "6"], ["5"]))
+
+
+@pytest.mark.parametrize("found,calls,ran", [
+    (BOTH, [{"action": "delete", "uids": ["5"], "account": "Home"}], None),
+    (BOTH, [{"action": "delete", "uids": ["5"]}], WORK),
+    (SAME, [WRONG, RIGHT], WORK),
+    (SAME, [RIGHT, RIGHT], WORK),
 ])
-def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, call, ran):
+def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, found, calls, ran):
     from contextlib import asynccontextmanager
 
     from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
@@ -421,7 +505,7 @@ def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, call, r
     from src.turn_contract import resolve_turn_contract
 
     endpoint = "http://model.invalid/v1/chat/completions"
-    script = [("search_emails", {"query": "deals"}), ("bulk_email", call)]
+    script = [("search_emails", {"query": "deals"}), *(("bulk_email", call) for call in calls)]
     requests, executed = [], []
 
     @asynccontextmanager
@@ -449,7 +533,7 @@ def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, call, r
 
     async def execute(block, *args, **kwargs):
         executed.append((block.tool_type, json.loads(block.content)))
-        return block.tool_type, {"stdout": BOTH if "search" in block.tool_type else "Done", "exit_code": 0}
+        return block.tool_type, {"stdout": found if "search" in block.tool_type else "Done", "exit_code": 0}
 
     monkeypatch.setattr(preview, "preview_model_response", model)
     monkeypatch.setattr(preview, "execute_tool_block", execute)
@@ -467,5 +551,6 @@ def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, call, r
     chunks = asyncio.run(run())
     changes = [args for tool, args in executed if tool.endswith("bulk_email")]
     assert [args["account"] for args in changes] == ([ran] if ran else []), chunks
+    assert all(args["uids"] == ["5"] for args in changes)
     if not ran:
         assert "nothing changed" in "".join(chunks)

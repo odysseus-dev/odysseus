@@ -27,7 +27,10 @@ Example (GigaChat):
 
 Scope:
     `llm_verify()` is consumed by the shared async client in `src/llm_core.py`,
-    endpoint probes in `routes/model_routes.py`, and DNS-pinned requests to
+    endpoint probes in `routes/model_routes.py`, the Ajax agent engine in
+    `src/clean_agent_preview.py`, the context window probe in
+    `src/agent_runtime/context_resolution.py`, the photo editor planner in
+    `src/editor_agent_model.py`, and DNS-pinned requests to
     configured image model endpoints in `src/url_safety.py`. The override
     is NOT threaded into web_fetch, search providers, gallery downloads,
     embeddings, webhook delivery, or anything else that hits arbitrary

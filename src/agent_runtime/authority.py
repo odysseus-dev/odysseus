@@ -231,6 +231,7 @@ class RequestAuthority:
     # True only when built in-memory for a signed-in trusted owner's live chat
     # (never persisted, inherited, delegated, or restored from tasks/jobs).
     live_owner_chat: bool = False
+    personal_chat: bool = False
     full_access_granted: bool = False
     narrowed_authority: "RequestAuthority | None" = field(default=None, repr=False, compare=False)
 
@@ -250,7 +251,7 @@ class RequestAuthority:
                 or len({g.tool for g in self.approval_grants}) != len(self.approval_grants)
                 or any(type(v) is not bool for v in (
                     self.block_all, self.disable_mcp, self.inherited,
-                    self.live_owner_chat, self.full_access_granted))
+                    self.live_owner_chat, self.personal_chat, self.full_access_granted))
                 or type(self.project_scope_known) is not bool
                 or (self.project_id is not None and (not self.project_scope_known
                     or not isinstance(self.project_id, str) or not self.project_id.strip()))
@@ -703,16 +704,10 @@ class SemanticIntent:
     required_read: RequiredReadOperation | None
 
 
-def interpret_request(request_text, *, history=(), workspace=None, active_document=False,
-                      image_attachment=False):
-    if not isinstance(request_text, str):
-        raise TypeError("Intent requires request text")
-    # Routing may use model/tool history. Admission may only inherit intent
-    # from trusted user requests; a model's proposal or attempted tool call
-    # cannot establish a new authorized operation class.
-    history = tuple(history or ())
+def _trusted_user_rows(history):
+    """The user's own earlier messages, without injected context or tool results."""
     trusted_history = []
-    for row in history:
+    for row in history or ():
         get = row.get if isinstance(row, dict) else lambda key, default=None: getattr(row, key, default)
         metadata = get("metadata") or {}
         if isinstance(metadata, str):
@@ -723,6 +718,22 @@ def interpret_request(request_text, *, history=(), workspace=None, active_docume
         if (get("role") == "user" and isinstance(metadata, dict)
                 and metadata.get("trusted") is not False and not metadata.get("tool_gate_untrusted")):
             trusted_history.append({"role": "user", "content": get("content", "")})
+    return trusted_history
+
+
+def _trusted_user_texts(history):
+    return [row["content"] for row in _trusted_user_rows(history) if isinstance(row["content"], str)]
+
+
+def interpret_request(request_text, *, history=(), workspace=None, active_document=False,
+                      image_attachment=False):
+    if not isinstance(request_text, str):
+        raise TypeError("Intent requires request text")
+    # Routing may use model/tool history. Admission may only inherit intent
+    # from trusted user requests; a model's proposal or attempted tool call
+    # cannot establish a new authorized operation class.
+    history = tuple(history or ())
+    trusted_history = _trusted_user_rows(history)
     families = requested_capabilities(request_text, trusted_history,
         active_document=active_document, workspace=bool(workspace), image_attachment=image_attachment)
     selected = selected_tools_for_request(request_text)
@@ -833,13 +844,25 @@ def _trusted_local_mcp_request_tools(request_text: str, intent: SemanticIntent, 
         admitted.add(name)
     return admitted
 
+
+# The owner's own records and mailbox. Email to other people keeps its own "confirm before sending" setting.
+PERSONAL_TOOLS = frozenset({
+    "manage_notes", "manage_calendar", "manage_tasks", "manage_memory", "manage_skills", "manage_contact",
+    "manage_documents", "create_document", "edit_document", "update_document", "suggest_document",
+    "list_email_accounts", "list_emails", "search_emails", "read_email", "download_attachment",
+    "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "draft_email", "draft_email_reply",
+    "ai_draft_email_reply", "send_email", "reply_to_email", "archive_email", "delete_email",
+    "mark_email_read", "manage_email_state", "bulk_email", "block_sender",
+})
+
+
 def create_request_authority(request_text, *, owner=None, session_id=None, workspace=None,
                              history=(), policy=None, active_document=False,
                              image_attachment=False, capabilities=None, client_runtime_context=None,
                              execution_allowed=False, project_id=None, autonomy=None,
                              autonomy_enables_execution=False, canonical_catalog=False,
                              observations=frozenset(),
-                             allow_manager_proposals=False,
+                             allow_manager_proposals=False, personal_changes=False,
                              allow_full_access=False, full_access_default_workspace=False,
                              live_owner_chat=False):
     """Deterministic server policy over semantic facts, never schema inventory.
@@ -852,6 +875,9 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     unchanged; a stale or mismatched binding is dropped.
 
     ``observations`` adds tools for reading only, whatever the wording suggests.
+
+    ``personal_changes`` runs every action of PERSONAL_TOOLS in a live chat without asking.
+    Background and follow-up runs keep the narrower grants.
     """
     if not isinstance(request_text, str):
         raise TypeError("Authority requires trusted request text")
@@ -899,7 +925,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         resolve_capabilities, presentation_text, workspace_presentation, WORKSPACE_TOOLS,
         email_service_intent, workspace_email_tools, explicit_execution_request, explanatory_request,
         EXACT_WORKSPACE_WRITERS, canonical_observation_tools, cookbook_proposals, explicit_manager_write,
-        explicitly_read_only_request)
+        explicitly_read_only_request, requested_email_changes, EMAIL_CHANGE_TOOLS, EMAIL_FLAG_ACTIONS)
     explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None and not full_access else None
     if explicit_write is not None:
         tools.add(explicit_write[0])
@@ -930,6 +956,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     tools.update(autonomy_floor)
     if execution_allowed is True and workspace_execution:
         tools.update(WORKSPACE_TOOLS)
+    if personal_changes:
+        tools |= PERSONAL_TOOLS
     observation_only = frozenset(observations) - tools
     exact_only = frozenset()
     tools.update(observation_only)
@@ -955,7 +983,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             if not read_only:
                 exact_only |= cookbook_proposals(request_text) - tools
         tools.update(exact_only)
-        from src.tool_security import is_public_blocked_tool
+        from src.tool_security import is_tool_blocked_for_owner
 
         if owner_is_admin_or_single_user(owner):
             # Generic API operations still require a separately bound approval.
@@ -967,7 +995,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             else:
                 tools.discard('api_call')
         else:
-            tools = {name for name in tools if not is_public_blocked_tool(name)}
+            tools = {name for name in tools if not is_tool_blocked_for_owner(name, owner)}
     from src.agent_runtime.remote_resources import seal_backends
     backends = seal_backends(sorted(tools), context=client_runtime_context, owner=owner)
     if canonical_catalog:
@@ -992,14 +1020,17 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
               if candidate.tool not in dependent or candidate.tool in AUTONOMOUS_WORKSPACE_TOOLS]
     # An external workspace producer cannot supply the native sandbox boundary.
     approvable = set(resolution.approvable) - autonomy_floor
-    if full_access:
+    if full_access or personal_changes:
         # Trusted owners with Full Access enabled get unrestricted actions on
         # non-denied, non-external-workspace tools within Harness V2's sealed
         # backends and policy ceiling.
         effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
         granted_map = {g.tool: g for g in grants}
+        email_changes = requested_email_changes(request_text, _trusted_user_texts(history))
         for name in sorted(tools):
             canon = canonical_tool(name)
+            if not full_access and canon not in PERSONAL_TOOLS:
+                continue
             if canon in resolution.denied or effective_policy.blocks(canon):
                 continue
             if effective_policy.disable_mcp and canon.startswith("mcp__"):
@@ -1007,6 +1038,18 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             if canon in external_tools and canon in WORKSPACE_TOOLS:
                 continue
             if canon in WORKSPACE_TOOLS and canon not in {"read_file", "grep", "glob", "ls", "get_workspace"} and not execution_allowed:
+                continue
+            if (not personal_changes and canon in EMAIL_CHANGE_TOOLS
+                    and email_changes.get(canon, frozenset()) is not None):
+                # Mail holds text from other people. A change the user did not
+                # order can still be proposed, and the user answers for it.
+                actions = email_changes.get(canon, frozenset())
+                if canon == "manage_email_state":
+                    actions |= EMAIL_FLAG_ACTIONS | {"list_blocked"}
+                granted_map.pop(canon, None)
+                if actions:
+                    granted_map[canon] = OperationGrant(canon, actions)
+                approvable.add(canon)
                 continue
             if canon == "private_browser":
                 granted_map[canon] = OperationGrant(
@@ -1063,7 +1106,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             allow_full_access=False,
             live_owner_chat=live_chat,
         )
-        if full_access
+        if full_access or personal_changes
         else None
     )
     authority = RequestAuthority(uuid4().hex, owner, thread_id,
@@ -1073,10 +1116,11 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         approvable=frozenset(approvable),
         project_id=str(project_id).strip() if project_id else None,
         autonomy=grant.binding() if grant is not None else None,
-        approval_grants=tuple(g for g in resolution.approval_grants
+        approval_grants=() if personal_changes else tuple(g for g in resolution.approval_grants
                               if NativeBackendResource(g.tool) in backends),
         owner_created=_owner_created(owner),
         live_owner_chat=live_chat,
+        personal_chat=personal_changes,
         full_access_granted=full_access,
         narrowed_authority=narrowed)
     return authority.restrict(effective_policy)
