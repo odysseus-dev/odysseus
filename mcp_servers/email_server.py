@@ -1077,6 +1077,11 @@ def _extract_text(msg):
 
 def _get_cached_summaries():
     """Read pre-computed summaries from SQLite cache."""
+    from src.tool_security import owner_is_admin_or_single_user
+
+    # This old table does not say whose mail a summary describes.
+    if not owner_is_admin_or_single_user(_current_owner() or None):
+        return {}
     cfg = _load_config()
     db_path = cfg["cache_db"]
     if not os.path.exists(db_path):
@@ -3190,6 +3195,7 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
         "Draft a reply. Return only the reply body text."
     )
 
+    owner = _current_owner() or None
     candidates = []
     seen = set()
 
@@ -3201,15 +3207,15 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
         candidates.append((url, model, headers))
 
     try:
-        _add(*resolve_endpoint("utility", owner=None))
+        _add(*resolve_endpoint("utility", owner=owner))
     except Exception:
         pass
     try:
-        _add(*resolve_endpoint("default", owner=None))
+        _add(*resolve_endpoint("default", owner=owner))
     except Exception:
         pass
     try:
-        utility_fallbacks = resolve_utility_fallback_candidates(owner=None) or []
+        utility_fallbacks = resolve_utility_fallback_candidates(owner=owner) or []
     except TypeError:
         utility_fallbacks = resolve_utility_fallback_candidates() or []
     for cand in utility_fallbacks:

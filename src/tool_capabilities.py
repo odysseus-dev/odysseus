@@ -20,7 +20,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
-from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool
+from src.tool_security import BUILTIN_EMAIL_TOOLS, is_own_account_tool, is_public_blocked_tool
 
 
 class ToolEffect(str, Enum):
@@ -1370,6 +1370,13 @@ def tool_needs_admin(tool_name: Any, content: Any = None) -> bool:
         content is not None
         and ToolEffect.READ_WORKSPACE in capabilities_for_action(tool_name, content).effects
     )
+
+
+def call_needs_admin(tool_name, content, owner) -> bool:
+    """Whether this account must be an administrator to make this call."""
+    if is_own_account_tool(tool_name, owner):
+        return ToolEffect.READ_WORKSPACE in capabilities_for_action(tool_name, content).effects
+    return tool_needs_admin(tool_name, content)
 
 
 # Compatibility alias for security tests referencing the pre-Harness-V2 helper name.

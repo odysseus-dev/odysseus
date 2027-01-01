@@ -817,10 +817,9 @@ def approval_eligible(authority, operation, *, security=None, contract=None):
     Server-sealed approval eligibility is required whether or not a
     turn contract is bound; the contract can only narrow it further.
     """
-    from src.tool_security import owner_is_admin_or_single_user, is_public_blocked_tool
+    from src.tool_security import is_tool_blocked_for_owner
     if (authority is None or not authority.permits_approval(operation)
-            or (not owner_is_admin_or_single_user(authority.owner)
-                and is_public_blocked_tool(operation.transport_tool))):
+            or is_tool_blocked_for_owner(operation.transport_tool, authority.owner)):
         return False
     if security is not None and security.delegated_credential:
         return False
@@ -848,7 +847,7 @@ def filter_schemas(schemas, authority, *, approval_supported=True, request_scope
     from src.agent_runtime.remote_resources import mcp_dispatch_name, resolve_backend
     from src.agent_runtime.resource_binding import NATIVE_FILESYSTEM_TOOLS
     from src.agent_runtime.resources import ExternalResource, ResourceIdentityError
-    from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool, owner_is_admin_or_single_user
+    from src.tool_security import BUILTIN_EMAIL_TOOLS, is_own_account_tool, is_public_blocked_tool, owner_is_admin_or_single_user
 
     if authority is None or authority.block_all:
         return []
@@ -875,7 +874,7 @@ def filter_schemas(schemas, authority, *, approval_supported=True, request_scope
         if not name:
             continue
         operation = ExactOperation.normalize(name, '{}')
-        if (authority.restricted(operation) or (not admin and is_public_blocked_tool(name))
+        if (authority.restricted(operation) or (not admin and is_public_blocked_tool(name) and not is_own_account_tool(name, authority.owner))
                 or (operation.tool in BUILTIN_EMAIL_TOOLS and operation.tool not in email_backends)):
             continue
         if request_scoped and operation.tool not in grants and not (

@@ -983,7 +983,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             if not read_only:
                 exact_only |= cookbook_proposals(request_text) - tools
         tools.update(exact_only)
-        from src.tool_security import is_public_blocked_tool
+        from src.tool_security import is_tool_blocked_for_owner
 
         if owner_is_admin_or_single_user(owner):
             # Generic API operations still require a separately bound approval.
@@ -995,7 +995,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             else:
                 tools.discard('api_call')
         else:
-            tools = {name for name in tools if not is_public_blocked_tool(name)}
+            tools = {name for name in tools if not is_tool_blocked_for_owner(name, owner)}
     from src.agent_runtime.remote_resources import seal_backends
     backends = seal_backends(sorted(tools), context=client_runtime_context, owner=owner)
     if canonical_catalog:

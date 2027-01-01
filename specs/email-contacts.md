@@ -137,7 +137,7 @@ MCP email account filtering includes owner-owned rows and legacy ownerless rows 
 
 MCP email send behavior is confirmation-first by default: `send_email` and reply send paths stash a `scheduled_emails` row with `status='agent_draft'` when `agent_email_confirm` is true, and browser routes expose pending drafts for approval or cancellation. Separate MCP draft tools create Odysseus compose documents for user review without sending.
 
-MCP email remains a separate local/admin trust boundary. Public and non-admin users must not see or execute email MCP tools. It still needs route-helper parity audits for attachment path containment, sanitization, transport behavior, and pending-draft result text, but global all-account behavior is no longer the current owner model.
+MCP email remains a separate local/admin trust boundary. A signed-in account may use the email tools for its own mailboxes only (`src.tool_security.ACCOUNT_TOOLS`); requests without an account, API tokens and every other MCP server stay admin-only. It still needs route-helper parity audits for attachment path containment, sanitization, transport behavior, and pending-draft result text, but global all-account behavior is no longer the current owner model.
 
 ## Contacts
 
