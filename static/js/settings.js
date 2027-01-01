@@ -40,6 +40,7 @@ import { initShortcuts } from './settings/shortcuts.js';
 import { initAccount } from './settings/account.js';
 import { initEmailAccountsSettings } from './settings/email.js';
 import { initReminderSettings } from './settings/reminders.js';
+import { initTelegramSettings } from './settings/telegram.js';
 import {
   initUnifiedIntegrations as _initUnifiedIntegrations,
   refreshIntegrationsForAccess,
@@ -154,6 +155,7 @@ function initAll() {
   initAccount();
   initEmailAccountsSettings({ openSettings: open });
   initReminderSettings(modalEl, { canManage: _access.canManage, restricted: _access.restricted });
+  initTelegramSettings();
   initUnifiedIntegrations();
   initDocumentWritingStyle();
   initAiDefaultsGallery();

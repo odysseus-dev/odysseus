@@ -202,6 +202,12 @@ export const SETTINGS_PANELS = Object.freeze([
         description: 'All external service connections in one place.',
         keywords: ['integrations', 'connections', 'mcp', 'ntfy', 'webhook', 'calendar', 'caldav', 'carddav', 'contacts', 'vault', 'oauth'],
       },
+      {
+        id: 'telegram',
+        label: 'Telegram',
+        description: 'Write to your Odysseus from Telegram.',
+        keywords: ['telegram', 'bot', 'messages', 'phone', 'chat'],
+      },
     ],
   }),
   definePanel({
