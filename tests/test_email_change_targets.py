@@ -427,6 +427,15 @@ def test_a_failed_delete_does_not_become_another_action(tool, args):
     assert error and "tell the user" in error
 
 
+def test_putting_an_email_back_can_be_tried_again():
+    failed = exchange("bulk_email", {"action": "unarchive", "uids": ["5"]}, "Error: it is not in INBOX",
+                      failed=True, call_id="2")
+    history = failed + exchange("list_emails", {"folder": "Archive"}, rows(("A", "9", "Archive", WORK))) + LATER
+    for tool, which in (("bulk_email", {"uids": ["9"]}), ("manage_email_state", {"uid": "9"})):
+        args = {"action": "unarchive", "folder": "Archive", **which}
+        assert ajax(tool, args, history=history, said="put it back", turn_start=0)[1] is None
+
+
 def test_a_second_requested_action_leaves_the_failed_email_alone():
     found = exchange("search_emails", {}, rows(
         ("A", "5", "INBOX", WORK), ("B", "6", "INBOX", WORK), ("C", "5", "INBOX", HOME)))

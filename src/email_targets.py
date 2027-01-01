@@ -479,6 +479,7 @@ def _uids(args):
 def _failed_moves(observations):
     return [seen for seen in observations
             if seen.earlier and seen.ran and not seen.ok and seen.tool in MOVE_TOOLS
+            and seen.args.get('action') != 'unarchive'
             and _UNCHANGED not in seen.text and 'is required' not in seen.text]
 
 

@@ -34,6 +34,7 @@ from src.tool_security import (
 from src.tool_capabilities import (
     ToolRunSecurityContext,
     blocked_tool_result,
+    call_needs_admin,
     qualified_native_capability,
     tool_needs_admin,
 )
@@ -2566,7 +2567,7 @@ async def _execute_tool_block_impl(
     # container). User-disabled, guide-only, and admin-tool gates above still
     # win; only the deployment-local public restriction is inapplicable.
     if (
-        tool_needs_admin(tool, content)
+        call_needs_admin(tool, content, owner)
         and not _owner_is_admin(owner)
         and not bridge_owns_tool
     ):
@@ -2874,8 +2875,7 @@ async def _execute_tool_block_impl(
         result = await dispatched(do_vault_unlock(content, owner=owner))
     elif tool in BUILTIN_EMAIL_TOOLS:
         # Bare email tool name from fenced-block models (e.g. Ollama) — route to MCP email server.
-        # Non-admin owners never reach here: BUILTIN_EMAIL_TOOLS ⊆ NON_ADMIN_BLOCKED_TOOLS,
-        # so tool_needs_admin() above already rejected them.
+        # The server only sees the accounts of the owner passed below.
         mcp = get_mcp_manager()
         qualified = f"mcp__email__{tool}"
         desc = f"email: {tool}"

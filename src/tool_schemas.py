@@ -67,6 +67,12 @@ def _repair_function_arg_aliases(tool_type: str, args: dict[str, Any]) -> dict[s
                           "update": "update_event", "delete": "delete_event"}.get(action, action)
     elif tool_type == "manage_notes" and action == "create":
         args["action"] = "add"
+    elif tool_type == "manage_memory" and isinstance(action, str):
+        args["action"] = {"create": "add", "save": "add", "remember": "add", "update": "edit",
+                          "remove": "delete", "forget": "delete"}.get(action, action)
+        for alias in ("id", "uid"):
+            if alias in args and not args.get("memory_id"):
+                args["memory_id"] = args.pop(alias)
     elif tool_type == "update_plan" and "steps" in args:
         steps = args.pop("steps")
         if not isinstance(steps, list) or not steps:
@@ -1953,7 +1959,7 @@ FUNCTION_TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["mark_read", "mark_unread", "archive", "delete", "junk"], "description": "Bulk action to perform"},
+                    "action": {"type": "string", "enum": ["mark_read", "mark_unread", "archive", "unarchive", "delete", "junk"], "description": "Bulk action to perform. unarchive puts archived emails back in the inbox (folder=Archive)"},
                     "uids": {"type": "array", "items": {"type": "string"}, "description": "UIDs from the latest list_emails result"},
                     "all_unread": {"type": "boolean", "description": "Operate on all unread messages in folder instead of explicit UIDs"},
                     "folder": {"type": "string", "description": "IMAP folder (default: INBOX)"},

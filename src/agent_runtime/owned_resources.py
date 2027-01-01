@@ -256,9 +256,11 @@ def _memory_record(identifier, owner, thread, *, prefix=False):
         raise ResourceIdentityError("Memory store is unavailable")
     rows = [row for row in _memory_manager.load(owner=owner) if isinstance(row, dict)
             and row.get("owner") == owner and isinstance(row.get("id"), str)
-            and (row["id"].startswith(identifier) if prefix else row["id"] == identifier)]
+            and (row["id"] == identifier or (prefix and len(identifier) >= 8 and row["id"].startswith(identifier)))]
     if len(rows) != 1 or not identifier or rows[0].get("timestamp") is None or rows[0]["id"] in {"", "*"}:
-        raise ResourceIdentityError("Memory selector is missing or ambiguous")
+        raise ResourceIdentityError(
+            "No single saved memory has this memory_id, so nothing was changed. Use action=list for the "
+            "current IDs. To forget something, use action=delete. To save something new, use action=add without an ID.")
     from src.agent_runtime.remote_resources import configuration_incarnation
     row = rows[0]
     # A same-second edit still changes the private revision without serializing content.
@@ -511,7 +513,9 @@ def resolve_owned_operation(operation, *, owner, thread_id, request_id="", docum
             lines[1] = resource.record_id
             execution_input = "\n".join(lines)
         else:
-            raise ResourceIdentityError("Memory operation is unresolved")
+            raise ResourceIdentityError(
+                "Nothing was changed: edit and delete need the memory_id. Use action=list to find it. "
+                "To forget something, use action=delete.")
     elif namespace == "vault":
         identifier = "*"
         if operation.tool == "vault_get":
