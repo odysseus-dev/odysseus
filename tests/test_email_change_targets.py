@@ -123,7 +123,7 @@ def test_an_unclear_account_changes_nothing(mail, tool, args):
 
 @pytest.mark.parametrize("account", ["Work", "me@work.example", WORK, "acc-work"])
 def test_a_named_account_is_the_only_one_changed(mail, account):
-    assert server("delete_email", uid="5", account=account).startswith("Deleted")
+    assert server("delete_email", uid="5", account=account).startswith("Moved UID 5 to Trash")
     assert contents(mail)["acc-work"]["Trash"] == ["Work 5"]
     assert len(mail["acc-home"].folders["INBOX"]) == 3
 
@@ -369,6 +369,13 @@ def test_the_result_names_the_emails_that_were_changed(mail, tool, args, named):
     assert text.endswith(f"Tell the user which: {named}.")
 
 
+@pytest.mark.parametrize("args,said,trash", [
+    ({}, "Moved UID 5 to Trash.", ["Work 5"]), ({"permanent": True}, "Permanently deleted UID 5.", [])])
+def test_the_result_says_whether_the_email_can_still_be_found_in_trash(mail, args, said, trash):
+    assert server("delete_email", uid="5", account="Work", **args).startswith(said)
+    assert contents(mail)["acc-work"].get("Trash", []) == trash
+
+
 def test_a_mail_server_that_gives_no_subject_still_moves_the_email(mail, monkeypatch):
     uid = Mailbox.uid
 
@@ -378,7 +385,7 @@ def test_a_mail_server_that_gives_no_subject_still_moves_the_email(mail, monkeyp
         return uid(self, command, *args)
 
     monkeypatch.setattr(Mailbox, "uid", refuse)
-    assert server("delete_email", uid="5", account="Work") == "Deleted UID 5."
+    assert server("delete_email", uid="5", account="Work") == "Moved UID 5 to Trash."
     assert contents(mail)["acc-work"]["Trash"] == ["Work 5"]
 
 
