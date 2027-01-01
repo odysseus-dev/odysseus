@@ -171,6 +171,10 @@ class ResourceIdentityError(ValueError):
     """An observed execution resource has changed or cannot be resolved."""
 
 
+class RecordNotFoundError(ResourceIdentityError):
+    """No single record of the owner matches the selector."""
+
+
 @dataclass(frozen=True)
 class BrowserSessionObservation:
     producer_namespace: str

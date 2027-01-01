@@ -33,7 +33,7 @@ import memoryModule from './js/memory.js';
 import censorModule from './js/censor.js';
 import galleryModule from './js/gallery.js?v=20261231release104';
 import { SIMPLE_MENU_OFF, UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20270102hftoken1';
-import tasksModule from './js/tasks.js?v=20261231release104';
+import tasksModule from './js/tasks.js?v=20270102taskzone1';
 import calendarModule from './js/calendar.js?v=20261231release104';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
 import adminModule from './js/admin.js?v=20270102hftoken1';

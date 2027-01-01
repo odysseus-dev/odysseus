@@ -349,7 +349,7 @@ const PRECACHE = [
   '/static/js/features/notes/application/workflows.js',
   '/static/js/features/notes/infrastructure/http.js',
   '/static/js/features/notes/infrastructure/storage.js',
-  '/static/js/tasks.js?v=20261231release104',
+  '/static/js/tasks.js?v=20270102taskzone1',
   '/static/js/calendar.js?v=20261231release104',
   '/static/js/calendar/utils.js',
   '/static/js/group.js',

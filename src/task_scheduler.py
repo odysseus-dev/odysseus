@@ -2051,7 +2051,10 @@ class TaskScheduler:
         # direct fallback) so time grounding is never lost on either path.
         tz_name = _resolve_task_timezone(db, task)
         try:
-            from src.user_time import current_datetime_context_message_for_tz
+            from src.user_time import current_datetime_context_message_for_tz, set_user_timezone
+            if tz_name:
+                # The calendar and the other tools answer in this zone too.
+                set_user_timezone(tz_name)
             _dt_msg: dict | None = current_datetime_context_message_for_tz(tz_name)
         except Exception:
             _dt_msg = None
