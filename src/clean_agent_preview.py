@@ -446,7 +446,7 @@ def preview_tool_result_text(result, tool, args):
                            if result.get('partial') or editor_batch_continues(tool, args) else
                            'Suggestions are queued for review.',
         }
-    if (canonical(tool) == 'manage_calendar' and isinstance(result.get('response'), str) and not result.get('output')
+    if (canonical(tool) in {'manage_calendar', 'manage_tasks'} and isinstance(result.get('response'), str) and not result.get('output')
             and ('events' in result or result.get('dtstart'))):
         from src.tools.calendar import calendar_result_for_model
         output = calendar_result_for_model(result)
