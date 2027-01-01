@@ -1278,7 +1278,10 @@ def setup_session_routes(
             raise HTTPException(404, f"Session {session_id} not found")
         _reject_compact_during_active_run(session_id)
 
-        history = list(session.history or [])
+        # A "Discuss" chat keeps its whole report: a summary of it would lose the facts it is asked about.
+        reports = [m for m in session.history or []
+                   if _message_role(m) == "system" and _message_metadata(m).get("research_spinoff_from")]
+        history = [m for m in session.history or [] if m not in reports]
         if len(history) < 6:
             raise HTTPException(400, "Not enough messages to compact")
 
@@ -1348,7 +1351,7 @@ def setup_session_routes(
                 "timestamp": utcnow_naive().isoformat(),
             },
         )
-        new_history = [summary_msg] + recent
+        new_history = reports + [summary_msg] + recent
         if not session_manager.replace_messages(session_id, new_history):
             raise HTTPException(500, "Failed to save compacted history")
 
