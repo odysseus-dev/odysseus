@@ -109,7 +109,7 @@ def _infer_label(page: "fitz.Page", rect: "fitz.Rect", page_words: list) -> str:
             continue
         # Same line, to the left
         if abs((wy0 + wy1) / 2 - (rect.y0 + rect.y1) / 2) < line_tol and wx1 <= rect.x0 + 1:
-            candidates_left.append((rect.x0 - wx1, wx0, text))
+            candidates_left.append((rect.x0 - wx1, wx0, text, wy0, wy1))
         # Above, horizontally overlapping
         elif wy1 <= rect.y0 + 1 and not (wx1 < rect.x0 or wx0 > rect.x1):
             candidates_above.append((rect.y0 - wy1, wx0, text))
@@ -125,9 +125,18 @@ def _infer_label(page: "fitz.Page", rect: "fitz.Rect", page_words: list) -> str:
         same.sort(key=lambda c: c[1])
         return " ".join(c[2] for c in same).strip()
 
-    label = _join_nearest(candidates_left, gap_limit=200.0)
-    if label:
-        return label
+    candidates_left.sort(key=lambda c: c[0])
+    if candidates_left and candidates_left[0][0] <= 200.0:
+        label_words = [candidates_left[0]]
+        for cand in candidates_left[1:]:
+            line_top, line_bottom = label_words[0][3:5]
+            if not line_top < (cand[3] + cand[4]) / 2 < line_bottom:
+                continue
+            # Words of one label sit a space apart; a wider gap is another column.
+            if label_words[-1][1] - (rect.x0 - cand[0]) > cand[4] - cand[3]:
+                break
+            label_words.append(cand)
+        return " ".join(c[2] for c in reversed(label_words)).strip()
     return _join_nearest(candidates_above, gap_limit=40.0)
 
 

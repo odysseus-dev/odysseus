@@ -7,7 +7,7 @@
  */
 
 import { escapeHtml } from '/static/js/shared/domain/html.js';
-import { derivePhotoFallbackName, isVideoUrl } from '../../domain/library/photoMetadata.js';
+import { derivePhotoFallbackName, isVideoUrl, thumbUrl } from '../../domain/library/photoMetadata.js';
 
 const UPLOAD_TILE_HTML = `
     <div class="gallery-card gallery-card-upload" id="gallery-upload-tile" title="Upload photos or videos">
@@ -76,7 +76,7 @@ export function buildPhotoCardHtml(img) {
              <span class="gallery-card-play" aria-hidden="true">
                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
              </span>`
-          : `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.prompt)}" loading="lazy" />`}
+          : `<img src="${escapeHtml(img.thumb_url || thumbUrl(img.url))}" alt="${escapeHtml(img.prompt)}" loading="lazy" decoding="async" fetchpriority="low" />`}
         <div class="gallery-card-overlay" aria-hidden="true">
           ${badges ? `<span class="gallery-card-badges">${badges}</span>` : ''}
         </div>

@@ -132,7 +132,7 @@ class _RouteRequest:
 )
 def test_stream_failure_status_uses_exact_http_statuses(status, expected):
     chunk = f'event: error\ndata: {json.dumps({"status": status})}\n\n'
-    assert chat_routes._stream_failure_status(chunk) == expected
+    assert chat_routes.parse_provider_failure(chunk).status == expected
 
 
 def _chat_stream_endpoint(
@@ -147,7 +147,9 @@ def _chat_stream_endpoint(
     endpoint_url="https://selected.example/v1",
     session_model="selected-model",
     session_history=(),
+    session_incognito=False,
     attachment_meta=(),
+    research_handler=None,
 ):
     def add_message(message):
         captured.setdefault("added_messages", []).append(message)
@@ -159,6 +161,7 @@ def _chat_stream_endpoint(
         headers={"Authorization": "Bearer selected"},
         name="test",
         history=list(session_history),
+        is_incognito=session_incognito,
         add_message=add_message,
     )
     def append_stream_message(session, message, _identity):
@@ -212,6 +215,10 @@ def _chat_stream_endpoint(
         yield "data: [DONE]\n\n"
 
     async def fake_agent_stream(endpoint_url, model, messages, **kwargs):
+        if capture_context:
+            captured["agent_history"] = kwargs["history_session"].history
+            captured["tool_policy"] = kwargs["tool_policy"]
+            captured["contract"] = kwargs.get("turn_contract")
         captured["agent"] = {
             "primary": (endpoint_url, model, kwargs.get("headers")),
             "fallbacks": kwargs.get("fallbacks"),
@@ -278,7 +285,9 @@ def _chat_stream_endpoint(
     monkeypatch.setattr(
         settings,
         "get_setting",
-        lambda key, default=None: default,
+        lambda key, default=None: (
+            True if key == "external_untrusted_context_gate" else default
+        ),
     )
     monkeypatch.setattr(
         settings,
@@ -295,7 +304,7 @@ def _chat_stream_endpoint(
         SimpleNamespace(),
         SimpleNamespace(),
         SimpleNamespace(),
-        SimpleNamespace(),
+        research_handler or SimpleNamespace(),
         SimpleNamespace(),
     )
     return next(route.endpoint for route in router.routes if route.path == "/api/chat_stream")
@@ -320,6 +329,50 @@ async def test_chat_stream_route_keeps_selected_model_strict_with_legacy_data(mo
         assert captured == {"chat": [selected]}
     else:
         assert captured == {"agent": {"primary": selected, "fallbacks": [], "thinking_mode": "off"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "agent"])
+async def test_chat_stream_relays_how_much_of_the_prompt_was_read(monkeypatch, mode):
+    reading = 'data: {"type": "prompt_progress", "processed": 1, "total": 4}\n\n'
+    chunks = [reading, 'data: {"delta": "done"}\n\n', "data: [DONE]\n\n"]
+    endpoint = _chat_stream_endpoint(monkeypatch, mode, {}, chat_chunks=chunks, agent_chunks=chunks)
+
+    response = await endpoint(_RouteRequest(mode))
+    received = [chunk async for chunk in response.body_iterator]
+
+    assert reading in received
+    assert received.index(reading) < next(i for i, chunk in enumerate(received) if '"done"' in chunk)
+
+
+@pytest.mark.asyncio
+async def test_a_teacher_takeover_saves_both_answers_under_their_own_model(monkeypatch):
+    def chunk(data):
+        return f"data: {json.dumps(data)}\n\n"
+
+    def metrics(model, **extra):
+        return chunk({"type": "metrics", "data": {"model": model, "requested_model": model}, **extra})
+
+    takeover = {"type": "teacher_takeover", "teacher_model": "big@Cloud", "model": "big",
+                "student_failure": "it said that it could not do this"}
+    captured = {}
+    endpoint = _chat_stream_endpoint(monkeypatch, "agent", captured, capture_completion=True, agent_chunks=[
+        chunk({"delta": "I can't do this."}), metrics("selected-model"), chunk(takeover),
+        chunk({"type": "model_actual", "model": "big", "teacher": True}),
+        chunk({"delta": "You have one note: Trip.", "teacher": True}), metrics("big", teacher=True),
+        "data: [DONE]\n\n"])
+
+    response = await endpoint(_RouteRequest("agent"))
+    stream = "".join([part async for part in response.body_iterator])
+
+    assert chunk(takeover) in stream
+    assert '"requested_model": "big"' in stream  # not "selected-model -> big"
+    saved = [(args[3], args[4]) for args, _ in captured["saved"]]
+    assert [text for text, _ in saved] == ["I can't do this.", "You have one note: Trip."]
+    assert [metadata["model"] for _, metadata in saved] == ["selected-model", "big"]
+    assert "takeover" not in saved[0][1]
+    assert saved[1][1]["takeover"] == {key: takeover[key] for key in ("model", "student_failure")}
+    assert len(captured["post_processed"]) == 1
 
 
 @pytest.mark.asyncio
@@ -463,6 +516,27 @@ async def test_chat_stream_normal_reply_retires_pending_action_but_keeps_taint(
     assert "exact_approval" not in captured
     assert captured["agent_external_untrusted_context_seen"] is True
     assert chat_routes.tool_approval_store.peek(pending.approval_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "agent"])
+async def test_questions_before_research_are_asked_without_tools(monkeypatch, mode):
+    captured, modes = {}, []
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, mode, captured,
+        research_handler=SimpleNamespace(_get_session_json=lambda _session_id: None),
+    )
+    monkeypatch.setattr(chat_routes, "set_session_mode", lambda _session_id, value, **_kwargs: modes.append(value))
+    request = _RouteRequest(mode)
+    request._form.update({"use_research": "true", "compare_mode": ""})
+
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+
+    assert "chat" in captured
+    assert "agent" not in captured
+    assert modes[-1] == "research_pending"
 
 
 @pytest.mark.asyncio
@@ -883,6 +957,33 @@ async def test_note_chat_saves_the_answer_the_loop_recovers_after_the_error(monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("note_chat", [False, True])
+@pytest.mark.parametrize("answer, saved", [
+    ("The task is incomplete: Model request failed.", ""),
+    ("The task is incomplete: Model request failed.\n\nHalf an answer", "Half an answer\n\n"),
+    ("The task is incomplete: Model request failed. Affected paths: a.md.",
+     "The task is incomplete: Model request failed. Affected paths: a.md.\n\n"),
+])
+async def test_a_failed_request_is_explained_once(monkeypatch, note_chat, answer, saved):
+    captured = {}
+    final = 'data: ' + json.dumps({"type": "final_response", "content": answer}) + '\n\n'
+    terminal = 'data: {"type": "agent_terminal", "data": {"failed": true, "failure": {"status": 502}}}\n\n'
+    error_chunk = 'event: error\ndata: {"status": 502, "error": "boom"}\n\n'
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, "agent", captured, capture_completion=True,
+        agent_chunks=[final, error_chunk] if note_chat else [final, terminal, error_chunk],
+    )
+    if note_chat:
+        _note_scoped(monkeypatch)
+
+    response = await endpoint(_RouteRequest("agent"))
+    [chunk async for chunk in response.body_iterator]
+
+    [(saved_args, _)] = captured["saved"]
+    assert saved_args[3] == saved + "[Agent stopped: Model request failed (HTTP 502)]"
+
+
+@pytest.mark.asyncio
 async def test_note_chat_keeps_the_agent_terminal_sent_after_the_error(monkeypatch):
     # With partial output the loop sends agent_terminal after the error; its
     # save (round texts, tool events) is the one kept, not a second one.
@@ -1253,14 +1354,17 @@ def _chat_endpoint(
     monkeypatch,
     *,
     owner="alice",
+    session_incognito=False,
     endpoint_url="https://selected.example/v1",
+    model="selected-model",
 ):
     saved = []
     session = SimpleNamespace(
         endpoint_url=endpoint_url,
-        model="selected-model",
+        model=model,
         headers={"Authorization": "Bearer selected"},
         history=[],
+        is_incognito=session_incognito,
         add_message=saved.append,
     )
     session_manager = SimpleNamespace(
@@ -1929,6 +2033,41 @@ async def test_model_reconciliation_clears_stale_thinking_toggle(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [None, "off", "on"])
+async def test_stream_turns_ajax_thinking_off(monkeypatch, requested):
+    """Without an explicit off, Ajax reasons by default and spends its reply budget on it."""
+    captured = {}
+    endpoint = _chat_stream_endpoint(monkeypatch, "agent", captured, session_model="Ajax")
+    request = _RouteRequest("agent")
+    if requested:
+        request._form["thinking_mode"] = requested
+
+    response = await endpoint(request)
+    async for _chunk in response.body_iterator:
+        pass
+
+    assert captured["agent"]["primary"][1] == "Ajax"
+    assert captured["agent"]["thinking_mode"] == "off"
+
+
+@pytest.mark.asyncio
+async def test_nonstream_chat_turns_ajax_thinking_off(monkeypatch):
+    modes = []
+    monkeypatch.setattr(foreground_model_routing, "_load_policy_preferences", lambda owner: {})
+
+    async def fake_call(url, model, messages, **kwargs):
+        modes.append((model, kwargs.get("thinking_mode")))
+        return "answer"
+
+    monkeypatch.setattr(llm_core, "llm_call_async", fake_call)
+    endpoint, _saved = _chat_endpoint(monkeypatch, model="Ajax")
+
+    await endpoint(_RouteRequest("chat"), ChatRequest(message="hello", session="session-1"))
+
+    assert modes == [("Ajax", "off")]
+
+
+@pytest.mark.asyncio
 async def test_nonstream_chat_threads_request_endpoint_id_to_descriptor_builder(
     monkeypatch,
 ):
@@ -2415,3 +2554,54 @@ async def test_agent_stream_attributes_model_response_reference_to_round(monkeyp
     ])
     _, events = await run(request(security_admin, "main"))
     assert [item for item in events if item.get("type") == "model_response_ref"] == [{**ref, "round": 2}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored,requested", [(True, False), (False, True)])
+async def test_nonstream_rejects_incognito_before_context(monkeypatch, stored, requested):
+    endpoint, saved = _chat_endpoint(monkeypatch, session_incognito=stored)
+    monkeypatch.setattr(chat_routes, "build_chat_context", lambda *a, **kw: pytest.fail("built context"))
+    with pytest.raises(HTTPException) as error:
+        await endpoint(_RouteRequest("chat"), ChatRequest(
+            message="hello", session="session-1", incognito=requested,
+        ))
+    assert error.value.status_code == 400
+    assert "/api/chat_stream" in error.value.detail
+    assert not saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False])
+async def test_agent_uses_only_ephemeral_incognito_history(monkeypatch, stored):
+    captured = {}
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, "agent", captured, capture_context=True, session_incognito=stored,
+        session_history=[{"role": "user", "content": "regular conversation"}],
+    )
+    monkeypatch.setattr(chat_helpers, "_INCOGNITO_CONTEXTS", {})
+    chat_helpers._append_incognito_message("session-1", "user", "Remember ticket A7")
+    chat_helpers._append_incognito_message("session-1", "assistant", "OK")
+    request = _RouteRequest("agent")
+    request._form["incognito"] = "false" if stored else "true"
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+    assert captured["build_context"]["incognito"] is True
+    assert [m["content"] for m in captured["agent_history"]] == ["Remember ticket A7", "OK"]
+    assert not captured.get("added_messages")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message,blocked", [("Hi!", True), ("Sup", True), ("Hi, search for tulips", False)])
+async def test_ajax_greeting_tool_policy(monkeypatch, message, blocked):
+    captured = {}
+    endpoint = _chat_stream_endpoint(monkeypatch, "agent", captured, session_model="Ajax", capture_context=True)
+    request = _RouteRequest("agent")
+    request._form.update(message=message, compare_mode="false")
+    monkeypatch.setattr(chat_routes, "coerce_message_and_session", lambda *a, **kw: (message, "session-1"))
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+    assert captured["tool_policy"].block_all_tool_calls is blocked
+    if blocked:
+        assert not captured["contract"].offered

@@ -4,7 +4,6 @@ Characterizes return shapes, tie-breaking, repeated-line handling, size guards,
 downstream consumer contracts, and HTML escaping deduplication across:
 - diffLines
 - _computeLineDiff
-- lineDiff
 - _buildDiffSummary
 - _buildDiffChunks
 - _escHtml / _esc
@@ -20,7 +19,6 @@ def _eval_js(expr: str):
     fn_code = "\n".join([
         function_body("diffLines"),
         function_body("_computeLineDiff"),
-        function_body("lineDiff"),
         function_body("_buildDiffSummary"),
         function_body("_buildDiffChunks"),
         function_body("_escHtml"),
@@ -45,7 +43,6 @@ def test_diff_return_shapes_and_types():
     result = _eval_js(
         """({
             compute: _computeLineDiff("alpha\\nbeta", "alpha\\ngamma"),
-            line: lineDiff("alpha\\nbeta", "alpha\\ngamma"),
             summary: _buildDiffSummary("alpha\\nbeta", "alpha\\ngamma"),
         })"""
     )
@@ -55,13 +52,6 @@ def test_diff_return_shapes_and_types():
         {"type": "equal", "line": "alpha"},
         {"type": "delete", "line": "beta"},
         {"type": "insert", "line": "gamma"},
-    ]
-
-    # lineDiff: [{type: 'same'|'del'|'add', text: string}]
-    assert result["line"] == [
-        {"type": "same", "text": "alpha"},
-        {"type": "del", "text": "beta"},
-        {"type": "add", "text": "gamma"},
     ]
 
     # _buildDiffSummary: formatted HTML string
@@ -74,9 +64,7 @@ def test_diff_tie_breaking_and_replacement_ordering():
     result = _eval_js(
         """({
             ambiguousCompute: _computeLineDiff("A\\nB", "B\\nA"),
-            ambiguousLine: lineDiff("A\\nB", "B\\nA"),
             replacementCompute: _computeLineDiff("X\\nA\\nY", "X\\nB\\nY"),
-            replacementLine: lineDiff("X\\nA\\nY", "X\\nB\\nY"),
         })"""
     )
 
@@ -86,11 +74,6 @@ def test_diff_tie_breaking_and_replacement_ordering():
         {"type": "equal", "line": "B"},
         {"type": "insert", "line": "A"},
     ]
-    assert result["ambiguousLine"] == [
-        {"type": "del", "text": "A"},
-        {"type": "same", "text": "B"},
-        {"type": "add", "text": "A"},
-    ]
 
     # On replacement, deletions precede additions
     assert result["replacementCompute"] == [
@@ -98,12 +81,6 @@ def test_diff_tie_breaking_and_replacement_ordering():
         {"type": "delete", "line": "A"},
         {"type": "insert", "line": "B"},
         {"type": "equal", "line": "Y"},
-    ]
-    assert result["replacementLine"] == [
-        {"type": "same", "text": "X"},
-        {"type": "del", "text": "A"},
-        {"type": "add", "text": "B"},
-        {"type": "same", "text": "Y"},
     ]
 
 
@@ -138,15 +115,11 @@ def test_diff_large_input_handling_and_size_guard():
     """Verify that inputs exceeding 500,000 cells are protected against UI freeze."""
     result = _eval_js(
         """({
-            lineDiffOverLimit: lineDiff("x\\n".repeat(800), "y\\n".repeat(800)),
             computeDiffOverLimit: _computeLineDiff("x\\n".repeat(800), "y\\n".repeat(800)),
         })"""
     )
 
     # 801 * 801 = 641,601 cells > 500,000 maxCells
-    # lineDiff must return null so streaming animation gracefully skips
-    assert result["lineDiffOverLimit"] is None
-
     # _computeLineDiff must return fallback delete+insert without freezing
     compute_entries = result["computeDiffOverLimit"]
     assert len(compute_entries) == 1602

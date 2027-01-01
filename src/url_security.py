@@ -75,6 +75,18 @@ def _host_resolves_publicly(hostname: str) -> bool:
     return bool(addrs) and all(not _blocked_ip(addr) for addr in addrs)
 
 
+def is_local_host(host: str) -> bool:
+    """Whether a host is an address or a name for local networks. Any other name can change its address."""
+    host = host.strip("[]").rstrip(".").lower()
+    if host in _INTERNAL_HOSTNAMES or host.endswith(_INTERNAL_SUFFIXES):
+        return True
+    try:
+        ipaddress.ip_address(host.partition("%")[0])
+    except ValueError:
+        return False
+    return True
+
+
 def is_public_http_url(url: str) -> bool:
     parsed = urlparse((url or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:

@@ -24,6 +24,7 @@ from src.tool_policy import ToolPolicy
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 from src.tools.system import do_app_api
 from src.turn_contract import RequiredReadOperation, required_read_operation_for_request
+from tests.helpers.agent_identity import accept_agent_tools
 from tests.hwfit_publication_fixtures import publication_catalog  # noqa: F401
 
 
@@ -82,7 +83,7 @@ async def test_sealed_hwfit_read_reaches_real_ranker(publication_catalog, monkey
         return real_rank(system, **kw)
 
     monkeypatch.setattr(fit, "rank_models", rank)
-    app = FastAPI()
+    app = accept_agent_tools(FastAPI())
     app.include_router(setup_hwfit_routes())
     client_class = httpx.AsyncClient
 

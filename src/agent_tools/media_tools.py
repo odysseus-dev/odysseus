@@ -31,7 +31,7 @@ def _video_encode_args(output_path: Path) -> list[str]:
         # WebM does not permit H.264/AAC, which are the defaults for MP4.
         return ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus"]
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac"]
-_DEFAULT_MODEL_FRAME_DIMENSION = 512
+_DEFAULT_MODEL_FRAME_DIMENSION = 768
 _MIN_MODEL_FRAME_DIMENSION = 256
 _MAX_MODEL_FRAME_DIMENSION = 1024
 _MAX_INLINE_TRANSCRIPT_CHARS = 4000
@@ -189,6 +189,9 @@ def _resolve_workspace_path(
         raise ValueError(f"{tool_name} {field_name} addresses execution-control state")
     if must_exist and not resolved.is_file():
         raise FileNotFoundError(f"media file not found: {raw}")
+    if not must_exist:
+        from src.tool_execution import require_not_own_code
+        require_not_own_code(str(resolved))
     return resolved
 
 
@@ -804,8 +807,8 @@ class InspectMediaTool:
                         }
                     output.parent.mkdir(parents=True, exist_ok=True)
                 else:
-                    temporary = tempfile.NamedTemporaryFile(suffix=".png")
-                    output = Path(temporary.name)
+                    temporary = tempfile.TemporaryDirectory()
+                    output = Path(temporary.name) / "preview.png"
                 rendered = await asyncio.to_thread(
                     _run,
                     (
@@ -839,7 +842,7 @@ class InspectMediaTool:
                 return {"error": str(exc), "exit_code": 1}
             finally:
                 if temporary is not None:
-                    temporary.close()
+                    temporary.cleanup()
         if suffix in _IMAGE_SUFFIXES:
             try:
                 from PIL import Image
@@ -1000,12 +1003,12 @@ class InspectMediaTool:
                 images = []
                 for index in indices:
                     rendered = document[index].render(scale=2.0).to_pil().convert("RGB")
-                    with tempfile.NamedTemporaryFile(suffix=".jpg") as temp:
-                        rendered.save(temp.name, "JPEG", quality=88)
-                        images.append({
-                            "data": base64.b64encode(Path(temp.name).read_bytes()).decode("ascii"),
-                            "mimeType": "image/jpeg",
-                        })
+                    buffer = io.BytesIO()
+                    rendered.save(buffer, "JPEG", quality=88)
+                    images.append({
+                        "data": base64.b64encode(buffer.getvalue()).decode("ascii"),
+                        "mimeType": "image/jpeg",
+                    })
                 pages_text = ", ".join(str(index + 1) for index in indices)
                 extracted_pages = []
                 for index in indices:
@@ -1050,7 +1053,9 @@ class InspectMediaTool:
         ffprobe = shutil.which("ffprobe")
         ffmpeg = shutil.which("ffmpeg")
         if not ffprobe or not ffmpeg:
-            return {"error": "inspect_media requires ffprobe and ffmpeg", "exit_code": 1}
+            return {"error": "Looking at videos needs ffmpeg, which is not installed on the computer running Odysseus. "
+                             "Install it (Windows: winget install Gyan.FFmpeg, macOS: brew install ffmpeg, "
+                             "Linux: sudo apt install ffmpeg), then restart Odysseus.", "exit_code": 1}
         probe = await _run_video_probe(
             [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(path)]
         )

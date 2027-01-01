@@ -10,9 +10,11 @@ legacy dispatch_ai_tool elif.
 """
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import src.ai_interaction as ai_interaction
 import src.database as database
+from core.models import ChatMessage
 from src.agent_tools import TOOL_HANDLERS
 from src.agent_tools import session_tools as st
 
@@ -111,10 +113,9 @@ def test_create_session_inherits_current_working_runtime_for_same_model(monkeypa
     assert created_session.headers == source.headers
 
 
-def test_manage_session_fork_reaches_uuid(monkeypatch):
-    # Regression for the missing `import uuid`: the fork action also mints a new
-    # session id and must not NameError. Mocks the DB query layer so the fork
-    # branch reaches the uuid call without a real sessions table.
+def test_manage_session_fork_copies_messages_with_their_record(monkeypatch):
+    # The names of the tools and of the outside text in a message must not get
+    # lost on the way. Mocks the DB query layer, so no sessions table is needed.
     class FakeDbSession:
         id = "id"
         owner = "owner"
@@ -140,22 +141,31 @@ def test_manage_session_fork_reaches_uuid(monkeypatch):
         name = "Orig"
         endpoint_url = "http://x"
         model = "m"
+        history = [ChatMessage("user", "question"),
+                   ChatMessage("assistant", "answer", {"context_sources": ["web page: https://news.example/a"]}),
+                   ChatMessage("user", "later")]
 
-        def get_context_messages(self):
-            return []
+    created, copied = {}, []
 
-    created = {}
+    def add_message(message):
+        copied.append((message.role, message.content, dict(message.metadata or {})))
+        if message.metadata:
+            message.metadata["_db_id"] = "new"  # as storing the message does
 
     class FakeMgr:
         def get_session(self, sid):
-            return Src() if sid == "abc" else type("S", (), {"add_message": lambda self, m: None})()
+            return Src() if sid == "abc" else SimpleNamespace(add_message=add_message)
 
         def create_session(self, **kw):
             created.update(kw)
 
     monkeypatch.setattr(ai_interaction, "_session_manager", FakeMgr())
-    res = asyncio.run(st.ManageSessionTool().execute('{"action":"fork","session_id":"abc"}', {"owner": "owner"}))
+    res = asyncio.run(st.ManageSessionTool().execute(
+        '{"action":"fork","session_id":"abc","value":"2"}', {"owner": "owner"}))
     assert res.get("action") == "fork"
+    assert copied == [("user", "question", {}),
+                      ("assistant", "answer", {"context_sources": ["web page: https://news.example/a"]})]
+    assert "_db_id" not in Src.history[1].metadata  # the original stays as it is
     assert isinstance(res.get("session_id"), str) and res["session_id"]
     assert created.get("name") == "Fork: Orig"  # uuid-minted new session was created
 

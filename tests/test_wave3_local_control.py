@@ -2,6 +2,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -86,6 +87,7 @@ def control_app(tmp_path, monkeypatch):
     state.write_text(json.dumps({'presets': [{'name': 'preset', 'model': 'samplepkg', 'cmd': 'python -m pip install samplepkg'}]}))
     monkeypatch.setattr(cookbook_routes, 'COOKBOOK_STATE_FILE', str(state))
     monkeypatch.setattr(builtin_actions, 'COOKBOOK_STATE_FILE', str(state))
+    monkeypatch.setattr(cookbook, 'record_started_task', partial(cookbook.record_started_task, state_file=str(state)))
     spawned = []
     async def spawn(command, **kwargs):
         spawned.append(command)

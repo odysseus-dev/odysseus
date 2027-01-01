@@ -551,6 +551,55 @@ def test_relative_data_dir_preserves_only_canonical_roles(
         current_execution._active_workspace.reset(token)
 
 
+def test_shared_workspace_is_readable_only_while_it_is_selected(tmp_path, monkeypatch):
+    current_execution = importlib.import_module("src.tool_execution")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    readable = _configure_test_data_tree(monkeypatch, data_dir)
+    readable["AGENT_WORKSPACE_DIR"].mkdir()
+    shared = data_dir / "workspace"
+    project = shared / "project"
+    project.mkdir(parents=True)
+    note = project / "note.txt"
+    note.write_text("shared", encoding="utf-8")
+    target = os.path.realpath(note)
+
+    token = current_execution._active_workspace.set(None)
+    try:
+        assert os.path.realpath(shared) not in current_execution._tool_path_roots()
+        monkeypatch.setattr(current_execution, "_tool_path_roots",
+                            lambda: list(current_execution._agent_readable_data_subdirs()))
+        with pytest.raises(ValueError):
+            current_execution._resolve_tool_path(target)
+        # It is vetted before it is bound, so it must stay selectable.
+        assert current_execution.vet_workspace(str(shared)) == os.path.realpath(shared)
+    finally:
+        current_execution._active_workspace.reset(token)
+
+    for selected in (shared, project):
+        with current_workspace_at(selected):
+            assert current_execution._resolve_tool_path(target) == target
+            assert current_execution.agent_cwd() == os.path.realpath(selected)
+    # Neither an extra root nor a workspace around the data directory opens it.
+    monkeypatch.setattr(current_execution, "_tool_path_roots", lambda: [os.path.realpath(tmp_path)])
+    for unselected in (None, ""):
+        token = current_execution._active_workspace.set(unselected)
+        try:
+            with pytest.raises(ValueError, match="application state"):
+                current_execution._resolve_tool_path(target)
+        finally:
+            current_execution._active_workspace.reset(token)
+    token = current_execution._active_workspace.set("")  # a tool without a workspace
+    try:
+        assert current_execution._is_denied_tool_path(target)
+        assert not current_execution._can_traverse_tool_path(os.path.realpath(shared))
+    finally:
+        current_execution._active_workspace.reset(token)
+    with current_workspace_at(tmp_path):
+        with pytest.raises(ValueError, match="application state"):
+            current_execution._resolve_tool_path(target)
+
+
 @pytest.mark.parametrize(
     "bad_kind", ["equal", "ancestor", "root", "empty", "dot", "symlink"]
 )

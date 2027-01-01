@@ -57,6 +57,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     nodejs \
     npm \
     chromium \
+    ffmpeg \
     fontconfig \
     fonts-noto-cjk \
     tmux \
@@ -174,7 +175,7 @@ RUN groupadd -g 1000 odysseus \
     && chmod -R a+rX /app \
     && mkdir -p services/cache \
     && chmod 0755 /app /app/services /app/services/cache \
-    && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm bin .config llama.cpp services/cache/search \
+    && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm bin .config .agent-browser llama.cpp services/cache/search \
     && install -m 0644 .env.example .env
 # CUDA JIT and Triton otherwise default to new top-level directories under
 # the protected HOME. Keep their writable state in the existing cache root.

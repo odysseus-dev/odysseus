@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from unittest.mock import AsyncMock
 
-from routes.chat_routes import _agent_turn_cwd
 import routes.chat_routes as chat_routes
 from src import tool_execution as _te
 from tests.runtime_evidence_helpers import server_authorized_executor
@@ -53,8 +52,6 @@ def test_client_bridge_extracts_valid_bridge_only():
     assert _client_bridge({"host_shell_bridge": {"url": "http://x/run"}}) is None
     assert _client_bridge(None) is None
     assert _client_bridge({"host_shell_bridge": "nope"}) is None
-
-
 
 
 def _run(coro):
@@ -587,18 +584,6 @@ def test_routed_discovery_tools_reject_malformed_arguments_without_host_call():
             assert result["exit_code"] == 1
 
     assert calls == []
-
-
-def test_agent_turn_cwd_prefers_raw_host_cwd_when_bridge_advertised():
-    sess = SimpleNamespace(cwd="/workspace/project")  # translated container path
-    assert _agent_turn_cwd(sess, dict(BRIDGE_CTX)) == "/home/pewds/project"
-
-
-def test_agent_turn_cwd_keeps_session_cwd_without_bridge():
-    sess = SimpleNamespace(cwd="/workspace/project")
-    ctx = {"surface": "odysseus-tui", "session_cwd": "/home/pewds/project"}
-    assert _agent_turn_cwd(sess, ctx) == "/workspace/project"
-    assert _agent_turn_cwd(sess, {"surface": "webui"}) == "/workspace/project"
 
 
 def test_bridge_post_targets_endpoint_paths():

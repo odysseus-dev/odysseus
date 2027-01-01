@@ -39,8 +39,16 @@ deployment detail.
 * :data:`MODE_REPORT_ONLY` — the same shortfall is recorded on the grant as
   ``unenforced_required``, logged once, and the command runs.
 
-The shipped default is enforcing. Hosts without functional namespaces refuse
-native agent execution requiring filesystem and process-tree containment.
+The shipped default is enforcing. Linux hosts without functional namespaces,
+such as a Docker container, use Landlock instead (``landlock_launcher``). Hosts
+with neither refuse native agent execution requiring filesystem and process-tree
+containment.
+
+Windows and macOS have no such mechanism at all. There the admin setting
+``agent_unsandboxed_commands`` decides: on, the default, a signed-in administrator's live
+chat runs them report-only and every grant says so; off, they are refused like
+anywhere else. It never applies to
+Linux, and the agent cannot change it.
 Report-only remains an explicit internal diagnostic posture, never a tool or
 deployment setting. Networking is inherited unless the spec requests isolation.
 """
@@ -56,6 +64,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager
@@ -70,10 +79,14 @@ from core.platform_compat import IS_WINDOWS, find_bash, pid_alive
 
 from src import process_lifecycle, process_ownership
 from src.constants import (
+    BASE_DIR,
     CONTAINMENT_STATE_FILE,
+    DATA_DIR,
     MAX_OUTPUT_CHARS,
     WORKSPACE_MOUNT,
 )
+from src.owner_identity import auth_disabled
+from src.tool_utils import left_out_note
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +97,73 @@ MODE_REPORT_ONLY = "report_only"
 
 #: Required containment must be established before model-controlled code runs.
 CONTAINMENT_MODE = MODE_ENFORCING
+
+
+def _platform_has_sandbox() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def _effective_mode() -> str:
+    if CONTAINMENT_MODE != MODE_ENFORCING or _platform_has_sandbox():
+        return CONTAINMENT_MODE
+    try:
+        from src.agent_runtime.authority import active_request_authority
+        from src.settings import get_setting
+        from src.tool_security import owner_is_admin_or_single_user
+        authority = active_request_authority()
+        if (authority is not None
+                and not authority.inherited
+                and authority.live_owner_chat
+                and owner_is_admin_or_single_user(authority.owner)
+                and get_setting("agent_unsandboxed_commands", False) is True):
+            return MODE_REPORT_ONLY
+    except Exception:
+        return MODE_ENFORCING
+    return MODE_ENFORCING
+
+
+#: What a refused call tells the model, so the user learns how to change it.
+NO_LOGIN_HELP = (
+    "Only a signed-in administrator can use Full Access or run commands without a sandbox. "
+    "This install has no login, so Bash and Python need an install with login."
+)
+COMMANDS_OFF_HELP = (
+    'Bash and Python are off, because this system has no sandbox for them, so nothing was run. '
+    'Do not guess the output. Tell the user that commands can reach all their files, including '
+    'Odysseus\'s own data and logins, once they turn on "Run commands without a sandbox" here, and '
+    'include this link exactly: [Open Agent settings](#settings-tools--agent-limits)'
+)
+ASK_ADMIN_HELP = (
+    "Bash and Python can only run in a signed-in administrator's live chat on this system, so nothing "
+    "was run. Do not guess the output. Tell the user to ask an administrator."
+)
+LIVE_CHAT_HELP = "Commands without a sandbox can only run in a signed-in administrator's live chat."
+
+
+def unsandboxed_command_help() -> str:
+    """Explain a refusal, and offer the setting only to someone it would help."""
+    if auth_disabled():
+        return NO_LOGIN_HELP
+    try:
+        from src.agent_runtime.authority import active_request_authority
+        from src.tool_security import owner_is_admin_or_single_user
+        authority = active_request_authority()
+        if authority is not None:
+            if not owner_is_admin_or_single_user(authority.owner):
+                return ASK_ADMIN_HELP
+            if authority.inherited or not authority.live_owner_chat:
+                return LIVE_CHAT_HELP
+        from src.settings import get_setting
+        if get_setting("agent_unsandboxed_commands", False) is not True:
+            return COMMANDS_OFF_HELP
+    except Exception:
+        logger.warning("Could not read the unsandboxed command setting for refusal help")
+    return LIVE_CHAT_HELP
+
+
+def commands_turned_off() -> bool:
+    """True when this caller cannot run commands on a platform without a sandbox."""
+    return not _platform_has_sandbox() and _effective_mode() == MODE_ENFORCING
 
 
 # ── Dimensions ──────────────────────────────────────────────────────────────
@@ -284,6 +364,10 @@ class ContainmentResult:
     output_truncated: bool
     grant: ContainmentGrant
     release: Optional["ReleaseOutcome"] = None
+    #: What came after the capture limit, at most as long again: its end, with a
+    #: note in front when even that did not hold everything.
+    stdout_rest: str = ""
+    stderr_rest: str = ""
 
 
 #: The termination receipt is generic lifecycle evidence, not a containment
@@ -324,6 +408,41 @@ def _bwrap_available() -> bool:
         return probe.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+_LANDLOCK_LAUNCHER = str(Path(__file__).with_name("landlock_launcher.py"))
+_LANDLOCK_WORKS = False
+
+
+def _landlock_argv(spec: "ContainmentSpec", command: list[str], marker: Optional[str] = None) -> list[str]:
+    boundary = {
+        "workspace": os.path.realpath(spec.workspace),
+        "readable": list(spec.readonly_extra),
+        "writable": list(spec.writable_extra),
+        "marker": marker,
+        "parent": os.getpid(),
+    }
+    return [sys.executable, "-I", "-S", _LANDLOCK_LAUNCHER, json.dumps(boundary), *command]
+
+
+def _landlock_available() -> bool:
+    """Whether the launcher can establish, and itself verify, its boundary here."""
+    global _LANDLOCK_WORKS
+    if IS_WINDOWS or not sys.platform.startswith("linux"):
+        return False
+    if _LANDLOCK_WORKS:
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            spec = ContainmentSpec(workspace=folder, env={}, wall_clock_s=1)
+            probe = subprocess.run(
+                _landlock_argv(spec, ["/bin/true"]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, env={}, timeout=5, check=False, start_new_session=True,
+            )
+        _LANDLOCK_WORKS = probe.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return _LANDLOCK_WORKS
 
 
 def _posix_group_available() -> bool:
@@ -399,6 +518,13 @@ def _bwrap_provides(spec: ContainmentSpec) -> frozenset[str]:
     return frozenset(provided)
 
 
+def _landlock_provides(spec: ContainmentSpec) -> frozenset[str]:
+    # Landlock limits file access to the workspace, and the launcher's
+    # supervisor ends every descendant, daemonized or not, before it exits.
+    # The network stays inherited; there is no namespace to cut it off with.
+    return frozenset({FILESYSTEM, PROCESS_TREE, WALL_CLOCK} | _rlimit_dimensions(spec))
+
+
 def _posix_group_provides(spec: ContainmentSpec) -> frozenset[str]:
     # Groups support escalating teardown, but a descendant can call setsid()
     # and escape. They cannot truthfully establish process-tree containment.
@@ -418,6 +544,7 @@ def _windows_provides(spec: ContainmentSpec) -> frozenset[str]:
 #: deterministically without needing a real sandbox.
 MECHANISMS: tuple[Mechanism, ...] = (
     Mechanism("bubblewrap", 30, _bwrap_available, _bwrap_provides),
+    Mechanism("landlock", 25, _landlock_available, _landlock_provides),
     Mechanism("process_group", 20, _posix_group_available, _posix_group_provides),
     Mechanism("windows_tree", 10, _windows_available, _windows_provides),
 )
@@ -746,7 +873,7 @@ def probe(spec: ContainmentSpec) -> ContainmentProbe:
         enforced=enforced,
         degraded=tuple(sorted(spec.requested - enforced - spec.required)),
         unenforced_required=tuple(sorted(missing_required)),
-        mode=CONTAINMENT_MODE,
+        mode=_effective_mode(),
     )
 
 
@@ -777,7 +904,8 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
     missing_required = frozenset(spec.required) - enforced
     name = mechanism.name if mechanism else "none"
 
-    if missing_required and (CONTAINMENT_MODE == MODE_ENFORCING or network_isolation_required()
+    mode = _effective_mode()
+    if missing_required and (mode == MODE_ENFORCING or network_isolation_required()
                              or _WORKSPACE_VIEW.get() is not None):
         # The command does not run. This is the whole point: "not executed" is
         # the one outcome a model cannot mistake for success.
@@ -792,7 +920,7 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
         degraded=degraded,
         unenforced_required=tuple(sorted(missing_required)),
         owner=owner_id,
-        mode=CONTAINMENT_MODE,
+        mode=mode,
         spec=spec,
     )
     if missing_required:
@@ -853,8 +981,15 @@ def unavailable_tool_result(exc: ContainmentUnavailable, *, tool: str) -> dict[s
     contained run that failed.
     """
     listed = ", ".join(sorted(exc.missing))
+    if _platform_has_sandbox():
+        hint = (
+            ". How to fix it: install bubblewrap (for example `sudo apt install bubblewrap`) and restart "
+            "Odysseus, or use the Docker install"
+        )
+    else:
+        hint = ". " + unsandboxed_command_help()
     return {
-        "error": f"{tool}: containment unavailable ({listed}); command not executed",
+        "error": f"{tool}: containment unavailable ({listed}); command not executed{hint}",
         "exit_code": 1,
         "containment": {
             "mechanism": exc.mechanism_tried,
@@ -868,6 +1003,11 @@ def unavailable_tool_result(exc: ContainmentUnavailable, *, tool: str) -> dict[s
 
 
 # ── Launch plumbing ─────────────────────────────────────────────────────────
+def mounts_workspace(grant: ContainmentGrant) -> bool:
+    """Whether the command sees its workspace at :data:`WORKSPACE_MOUNT`."""
+    return FILESYSTEM in grant.enforced and grant.mechanism != "landlock"
+
+
 def _dir_chain(path: str, mounted: tuple[str, ...] = ()) -> list[str]:
     """``--dir`` args for every ancestor of ``path`` inside the private root.
 
@@ -885,6 +1025,38 @@ def _dir_chain(path: str, mounted: tuple[str, ...] = ()) -> list[str]:
         parent = os.path.dirname(parent)
     for directory in reversed(parents):
         args.extend(("--dir", directory))
+    return args
+
+
+def _own_files_args(source: str, destination: str) -> list[str]:
+    """Keep this installation's files safe in a workspace that contains them.
+
+    The file tools have the same rules: the code can be read and not changed,
+    and of the data directory only the agent's own folders are there.
+    """
+    def within(path: str, root: str) -> bool:
+        return Path(path).is_relative_to(root)
+
+    def mounted(path: str) -> str:
+        return os.path.normpath(os.path.join(destination, os.path.relpath(path, source)))
+
+    source, code, data = (os.path.realpath(path) for path in (source, BASE_DIR, DATA_DIR))
+    if within(source, data) or not (within(source, code) or within(code, source) or within(data, source)):
+        return []
+    from src.tool_execution import _agent_readable_data_subdirs, _is_sensitive_path
+
+    args: list[str] = []
+    if within(source, code) or within(code, source):
+        code = source if within(source, code) else code
+        args.extend(("--ro-bind", code, mounted(code)))
+        for entry in os.scandir(code):  # .env holds the keys of the server
+            if entry.is_file(follow_symlinks=False) and _is_sensitive_path(entry.path):
+                args.extend(("--ro-bind", os.devnull, mounted(entry.path)))
+    if within(data, source):
+        args.extend(("--tmpfs", mounted(data)))
+        for folder in _agent_readable_data_subdirs():
+            if within(folder, data) and os.path.isdir(folder):
+                args.extend(("--bind", folder, mounted(folder)))
     return args
 
 
@@ -922,12 +1094,14 @@ def _bwrap_prefix(spec: ContainmentSpec) -> list[str]:
     # A protected workspace view binds its private copy at the logical path.
     source = workspace_view_source(spec.workspace) or spec.workspace
     args.extend(("--dir", WORKSPACE_MOUNT, "--bind", source, WORKSPACE_MOUNT))
+    args.extend(_own_files_args(source, WORKSPACE_MOUNT))
     # Preserve absolute workspace paths in generated scripts without exposing
     # a writable parent directory.
     workspace = os.path.realpath(spec.workspace)
     if workspace not in _RESERVED_BIND_DESTS and workspace not in {"/usr", "/etc"}:
         args.extend(_dir_chain(workspace, mounted))
         args.extend(("--bind", source, workspace))
+        args.extend(_own_files_args(source, workspace))
     if spec.network == NETWORK_NONE:
         args.append("--unshare-net")
     args.extend(("--chdir", WORKSPACE_MOUNT))
@@ -975,14 +1149,16 @@ def _launch_argv(grant: ContainmentGrant, command: Any, *, argv: bool,
         text = str(command or "")
         if not text.strip():
             raise ValueError("containment: empty command")
-        if grant.mechanism == "bubblewrap":
+        if grant.mechanism in ("bubblewrap", "landlock"):
             # The namespace brings its own /bin/bash via the read-only /usr.
             parts = ["/bin/bash", "-lc", text]
         else:
             shell = find_bash()
             if not shell:
                 if IS_WINDOWS:
-                    raise RuntimeError("Git Bash is required for the Bash tool on Windows; install Git for Windows.")
+                    raise RuntimeError(
+                        "Git Bash is required for the Bash tool on Windows. How to fix it: install "
+                        "[Git for Windows](https://git-scm.com/download/win) and restart Odysseus.")
                 raise RuntimeError(
                     "containment: no POSIX shell available to run a shell command"
                 )
@@ -997,6 +1173,8 @@ def _launch_argv(grant: ContainmentGrant, command: Any, *, argv: bool,
                      "ody-boundary", ready_marker, *parts]
         info_args = ["--info-fd", str(info_fd)] if info_fd is not None else []
         return _bwrap_prefix(spec) + info_args + parts
+    if grant.mechanism == "landlock":
+        return _landlock_argv(spec, parts, ready_marker)
     return parts
 
 
@@ -1016,14 +1194,33 @@ def _spawn_kwargs(grant: ContainmentGrant) -> dict[str, Any]:
     return kwargs
 
 
-async def _drain(stream, buffer: list[str], budget: list[int], output_cb=None) -> None:
+class _Rest:
+    """The end of the text that arrived after a stream's capture limit."""
+
+    def __init__(self, limit: int):
+        self._limit = limit
+        self._text = ""
+        self._left_out = 0
+
+    def feed(self, text: str) -> None:
+        self._text += text
+        extra = len(self._text) - self._limit
+        if extra > 0:
+            self._left_out += extra
+            self._text = self._text[extra:]
+
+    def __str__(self) -> str:
+        return (left_out_note(self._left_out) if self._left_out else "") + self._text
+
+
+async def _drain(stream, buffer: list[str], budget: list[int], rest: _Rest, output_cb=None) -> None:
     """Read a stream to EOF, keeping at most ``budget[0]`` bytes.
 
-    Reading past the cap and discarding is deliberate: stopping the read would
-    block the child on a full pipe, which turns an output cap into a hang.
-    ``budget[0]`` is set to -1 once anything has actually been dropped, so the
-    caller reports truncation only when bytes were lost — output that exactly
-    fills the cap is not truncated.
+    Reading past the cap is deliberate: stopping the read would block the child
+    on a full pipe, which turns an output cap into a hang. ``rest`` keeps the
+    end of what came after it, where a failing command says why.
+    ``budget[0]`` is set to -1 once anything went past the cap, so output that
+    exactly fills it is not reported as truncated.
     Each stream gets its own budget so the split between stdout and stderr does
     not depend on which reader happened to be scheduled first.
     """
@@ -1043,16 +1240,16 @@ async def _drain(stream, buffer: list[str], budget: list[int], output_cb=None) -
     while True:
         line = await stream.read(65536)
         if not line:
-            emit(decoder.decode(b"", final=True))
+            (emit if budget[0] >= 0 else rest.feed)(decoder.decode(b"", final=True))
             break
-        if budget[0] < 0:
-            continue
-        chunk = line[:budget[0]]
-        if chunk:
-            emit(decoder.decode(chunk))
-            if budget[0] < 0:
-                continue
-        budget[0] = budget[0] - len(line) if len(line) <= budget[0] else -1
+        kept = max(budget[0], 0)
+        if kept:
+            emit(decoder.decode(line[:kept]))
+        if len(line) > kept:
+            budget[0] = -1
+            rest.feed(decoder.decode(line[kept:]))
+        elif budget[0] >= 0:
+            budget[0] -= len(line)
 
 
 async def run(
@@ -1090,10 +1287,10 @@ async def run(
         raise ContainmentUnavailable(missing | overclaimed, grant.mechanism)
 
     spec = grant.spec
-    marker = uuid.uuid4().hex if grant.mechanism == "bubblewrap" else None
+    marker = uuid.uuid4().hex if grant.mechanism in ("bubblewrap", "landlock") else None
     info_read = info_write = None
     try:
-        if marker is not None:
+        if grant.mechanism == "bubblewrap":
             info_read, info_write = os.pipe()
             os.set_blocking(info_read, False)
         launch = _launch_argv(grant, command, argv=argv, ready_marker=marker, info_fd=info_write)
@@ -1159,8 +1356,9 @@ async def run(
     err_buf: list[str] = []
     out_budget = [int(spec.max_output_bytes)]
     err_budget = [int(spec.max_output_bytes)]
+    out_rest, err_rest = _Rest(int(spec.max_output_bytes)), _Rest(int(spec.max_output_bytes))
     started = time.time()
-    readers = [asyncio.create_task(_drain(proc.stderr, err_buf, err_budget, output_cb))]
+    readers = [asyncio.create_task(_drain(proc.stderr, err_buf, err_budget, err_rest, output_cb))]
     ready = marker is None
     execution_started = marker is None
     async def _wait() -> None:
@@ -1174,8 +1372,8 @@ async def run(
             if receipt != expected:
                 raise ContainmentUnavailable(spec.required, grant.mechanism)
             await _capture_namespace_identity(proc)
-            live = replace(live, namespace_pid=proc._ody_namespace_pid,
-                           namespace_start_token=proc._ody_namespace_token)
+            live = replace(live, namespace_pid=getattr(proc, "_ody_namespace_pid", None),
+                           namespace_start_token=getattr(proc, "_ody_namespace_token", None))
             # The trusted child is waiting for acknowledgment, so model code
             # cannot exit/recycle the leader before we record its identity.
             _update_record(grant.id, start_token=process_ownership.capture(proc.pid)["start_token"])
@@ -1191,7 +1389,7 @@ async def run(
             execution_started = True
             proc.stdin.write(expected)
             await proc.stdin.drain()
-        readers.append(asyncio.create_task(_drain(proc.stdout, out_buf, out_budget, output_cb)))
+        readers.append(asyncio.create_task(_drain(proc.stdout, out_buf, out_budget, out_rest, output_cb)))
         # Pipe backpressure is execution time too. Feeding a child that never
         # reads stdin must remain inside the same timeout/cancellation scope.
         if (stdin is not None or marker is not None) and proc.stdin is not None:
@@ -1210,7 +1408,8 @@ async def run(
             await asyncio.sleep(2.0)
             if progress_cb:
                 try:
-                    tail = "\n".join(("".join(out_buf) + "".join(err_buf)).splitlines()[-12:])[-8192:]
+                    captured = "".join([*out_buf, str(out_rest), *err_buf, str(err_rest)])
+                    tail = "\n".join(captured.splitlines()[-12:])[-8192:]
                     await progress_cb({"elapsed_s": round(time.time() - started, 1), "tail": tail})
                 except Exception:
                     pass
@@ -1262,6 +1461,8 @@ async def run(
         output_truncated=out_budget[0] < 0 or err_budget[0] < 0,
         grant=live,
         release=outcome,
+        stdout_rest=str(out_rest),
+        stderr_rest=str(err_rest),
     )
 
 
@@ -1731,7 +1932,9 @@ async def _release_awaited_impl(
         gone, send, steps=process_lifecycle.term_kill_steps(grace_s),
         wait=proc.wait, poll_s=_DEATH_POLL_S, precheck=False,
     )
-    outcome = _outcome_for(grant, dead=result.dead, escalated=result.escalated)
+    # The Landlock supervisor proves its tree is gone by exiting; killed, it proved nothing.
+    unproven = grant.mechanism == "landlock" and proc.returncode == -signal.SIGKILL
+    outcome = _outcome_for(grant, dead=result.dead and not unproven, escalated=result.escalated)
     if not namespace_gone():
         outcome = replace(outcome, survivors=tuple(dict.fromkeys((*outcome.survivors, namespace_pid))))
     _finish_release(grant, outcome)

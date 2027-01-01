@@ -1,7 +1,5 @@
 import asyncio
 
-import pytest
-
 
 def test_workspace_alias_rewrite_does_not_duplicate_absolute_host_path():
     from src.agent_tools.subprocess_tools import _replace_workspace_alias
@@ -11,26 +9,6 @@ def test_workspace_alias_rewrite_does_not_duplicate_absolute_host_path():
     assert _replace_workspace_alias(command, cwd) == (
         "cd /runs/task/workspace && python /runs/task/workspace/plot.py"
     )
-
-
-def test_workspace_namespace_preserves_literal_paths_inside_scripts(tmp_path):
-    from pathlib import Path
-    import shlex
-    import subprocess
-    import sys
-
-    from src.agent_tools.subprocess_tools import _wrap_workspace_namespace
-
-    command = _wrap_workspace_namespace(
-        f"{shlex.quote(sys.executable)} -c "
-        "'from pathlib import Path; Path(\"/workspace/result.txt\").write_text(\"ok\")'",
-        str(tmp_path),
-        interpreter_prefix=sys.prefix,
-    )
-    if command is None:
-        pytest.skip("Workspace namespace requires functional bubblewrap")
-    subprocess.run(command, shell=True, check=True)
-    assert (Path(tmp_path) / "result.txt").read_text() == "ok"
 
 
 def test_direct_bash_subprocess_has_closed_stdin(monkeypatch, tmp_path):

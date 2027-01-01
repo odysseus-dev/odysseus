@@ -10,13 +10,32 @@ import shutil
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional, Sequence
+
+from src.model_context import estimate_text_tokens, estimate_tokens
+from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
+
+# Fallback character limits used when the model's context window is unknown.
+DEFAULT_TRANSCRIPT_MAX_CHARS = 8000
+DEFAULT_COMMENTS_MAX_CHARS = 4000
+
+# Fraction of remaining model context (after system prompt, history, user
+# message, and answer reserve) allotted to all pasted YouTube context combined.
+YOUTUBE_CONTEXT_SHARE = 0.50
+# Maximum fraction of the YouTube content budget allotted to video comments.
+YOUTUBE_COMMENTS_SHARE = 0.20
+# Reserve at least trim_for_context's default 512-token floor for the answer,
+# scaling up to 2048 tokens when room allows.
+MIN_ANSWER_RESERVE_TOKENS = 512
+MAX_ANSWER_RESERVE_TOKENS = 2048
+MIN_COMMENTS_BUDGET_TOKENS = 80
+MIN_TRANSCRIPT_SLOT_TOKENS = 60
 
 YOUTUBE_INSTRUCTION_PROMPT = """When the user shares a YouTube video, respond with a structured breakdown:
 
@@ -106,7 +125,7 @@ def extract_youtube_id(url: str) -> Optional[str]:
 
 
 async def extract_transcript_async(
-    url: str, video_id: str, max_retries: int = 3
+    url: str, video_id: str, max_retries: int = 3, max_len: Optional[int] = None
 ) -> Dict[str, Any]:
     """
     Async YouTube transcript extraction with retries.
@@ -115,6 +134,9 @@ async def extract_transcript_async(
         url: Full YouTube URL
         video_id: Extracted video ID
         max_retries: Number of attempts
+        max_len: Optional explicit character cap for the plain-text transcript.
+            When omitted, returns the full transcript so callers can size it
+            against the active model's context window.
 
     Returns:
         Dict with success/error/transcript keys
@@ -142,8 +164,7 @@ async def extract_transcript_async(
                 })
 
             full_text = " ".join(e["text"] for e in formatted)
-            max_len = 8000
-            if len(full_text) > max_len:
+            if max_len is not None and max_len > 0 and len(full_text) > max_len:
                 full_text = full_text[:max_len] + "... [transcript truncated]"
 
             return {
@@ -162,51 +183,427 @@ async def extract_transcript_async(
     return {"success": False, "error": f"Failed after {max_retries} attempts", "transcript": None}
 
 
-def format_transcript_for_context(
-    transcript_data: Dict[str, Any], url: str,
-    title: str = "", channel: str = ""
+def _fits_budget(
+    text: str,
+    max_chars: Optional[int],
+    max_tokens: Optional[int],
+) -> bool:
+    if max_chars is not None and len(text) > max_chars:
+        return False
+    if max_tokens is not None and estimate_text_tokens(text) > max_tokens:
+        return False
+    return True
+
+
+def _truncation_notice(
+    shown_chars: int,
+    total_chars: int,
+    next_offset: int,
+    video_id: str,
+    url: str,
 ) -> str:
-    """Format transcript data for inclusion in LLM context."""
+    target = f'video_id="{video_id}"' if video_id else f'url="{url}"'
+    return (
+        f"\n\n[Transcript truncated: showing {shown_chars} of {total_chars} characters. "
+        f'Use youtube_tool with action="transcript", {target}, offset={next_offset} to read more.]'
+    )
+
+
+def _compact_omitted_stub(video_id: str, url: str) -> str:
+    target = f'video_id="{video_id}"' if video_id else f'url="{url}"'
+    id_line = f"Video ID: {video_id}\n" if video_id else ""
+    return (
+        "\n[YOUTUBE VIDEO TRANSCRIPT]\n"
+        f"{id_line}"
+        f'[Transcript omitted for context limits. Use youtube_tool with action="transcript", '
+        f"{target}, offset=0 to read it.]\n"
+        "[END TRANSCRIPT]\n"
+    )
+
+
+def _truncate_plain_slice(
+    text: str,
+    prefix: str,
+    footer: str,
+    notice_fn,
+    max_chars: Optional[int],
+    max_tokens: Optional[int],
+) -> Optional[str]:
+    """Binary-search the longest prefix of text whose wrapped output fits."""
+    if not text:
+        candidate = prefix + notice_fn(0) + footer
+        return candidate if _fits_budget(candidate, max_chars, max_tokens) else None
+
+    low, high = 0, len(text) - 1
+    best = -1
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = prefix + text[:mid] + notice_fn(mid) + footer
+        if _fits_budget(candidate, max_chars, max_tokens):
+            best = mid
+            low = mid + 1
+        else:
+            high = mid - 1
+
+    if best < 0:
+        return None
+
+    # Snap back to a word boundary when practical so words are not split mid-token.
+    if best > 0 and best < len(text) and not text[best].isspace():
+        ws = text.rfind(" ", max(0, best - 80), best)
+        if ws > 0:
+            candidate = prefix + text[:ws] + notice_fn(ws) + footer
+            if _fits_budget(candidate, max_chars, max_tokens):
+                return candidate
+
+    return prefix + text[:best] + notice_fn(best) + footer
+
+
+def format_transcript_for_context(
+    transcript_data: Dict[str, Any],
+    url: str,
+    title: str = "",
+    channel: str = "",
+    *,
+    max_chars: Optional[int] = None,
+    max_tokens: Optional[int] = None,
+) -> str:
+    """Format transcript data for inclusion in LLM context.
+
+    Prefers the full timestamped transcript when it fits the budget, falls back
+    to the full plain-text transcript if that fits, and otherwise truncates the
+    plain-text transcript with a continuation notice pointing to youtube_tool.
+    When neither max_chars nor max_tokens is specified, uses
+    DEFAULT_TRANSCRIPT_MAX_CHARS (8,000).
+    """
     if not transcript_data.get("success"):
         header = ""
         if title:
-            header = f" \"{title}\""
+            header = f' "{title}"'
             if channel:
                 header += f" by {channel}"
         return f"\n[YouTube Video{header}: Transcript unavailable ({transcript_data.get('error', 'Unknown error')}). Use the comments below if available, do NOT web search for this video.]"
 
-    transcript = transcript_data.get("transcript", "")
-    video_id = transcript_data.get("video_id", "")
+    if max_chars is None and max_tokens is None:
+        max_chars = DEFAULT_TRANSCRIPT_MAX_CHARS
+
+    transcript = str(transcript_data.get("transcript") or "")
+    video_id = str(transcript_data.get("video_id") or "")
     language = transcript_data.get("language", "unknown")
     is_generated = transcript_data.get("is_generated", False)
-    segments = transcript_data.get("segments", [])
+    raw_segments = transcript_data.get("segments") or []
+    valid_segments = [seg for seg in raw_segments if isinstance(seg, dict)]
 
-    ctx = "\n[YOUTUBE VIDEO TRANSCRIPT]\n"
+    header = "\n[YOUTUBE VIDEO TRANSCRIPT]\n"
     if title:
-        ctx += f"Title: {title}\n"
+        header += f"Title: {title}\n"
     if channel:
-        ctx += f"Channel: {channel}\n"
-    ctx += f"Video ID: {video_id}\n"
-    ctx += f"Language: {language}\n"
-    ctx += f"Source: {'Auto-generated' if is_generated else 'Manual'}\n"
-    ctx += f"URL: {url}\n\n"
-    # Include timestamped segments for the LLM to reference
-    if segments:
-        ctx += "Timestamped Transcript:\n"
-        for seg in segments:
-            if not isinstance(seg, dict):
-                continue
-            ctx += f"[{seg['timestamp']}] {seg['text']}\n"
-        # Check length — fall back to plain text if too long
-        if len(ctx) > 12000:
-            ctx = ctx[:ctx.index("Timestamped Transcript:\n")]
-            ctx += "Transcript:\n"
-            ctx += transcript
+        header += f"Channel: {channel}\n"
+    header += f"Video ID: {video_id}\n"
+    header += f"Language: {language}\n"
+    header += f"Source: {'Auto-generated' if is_generated else 'Manual'}\n"
+    header += f"URL: {url}\n\n"
+    footer = "\n[END TRANSCRIPT]\n"
+
+    ts_lines: List[str] = []
+    if valid_segments:
+        ts_lines = [
+            f"[{seg.get('timestamp') or '??:??'}] {seg.get('text') or ''}"
+            for seg in valid_segments
+        ]
+        timestamped_full = header + "Timestamped Transcript:\n" + "\n".join(ts_lines) + "\n" + footer
+        if _fits_budget(timestamped_full, max_chars, max_tokens):
+            return timestamped_full
+
+    if valid_segments:
+        seg_texts = [str(seg.get("text") or "").strip() for seg in valid_segments]
+        plain_text = " ".join(t for t in seg_texts if t) or transcript
     else:
-        ctx += "Transcript:\n"
-        ctx += transcript
-    ctx += "\n[END TRANSCRIPT]\n"
-    return ctx
+        seg_texts = []
+        plain_text = transcript
+
+    plain_prefix = header + "Transcript:\n"
+    plain_full = plain_prefix + plain_text + footer
+    if _fits_budget(plain_full, max_chars, max_tokens):
+        return plain_full
+
+    total_plain_chars = len(plain_text)
+
+    # Prefer cutting at a segment boundary when segments are present so the
+    # youtube_tool continuation offset lands cleanly on the next segment.
+    if valid_segments and len(valid_segments) > 1:
+        ts_offsets = [0]
+        running_ts = 0
+        for line in ts_lines:
+            running_ts += len(line) + 1
+            ts_offsets.append(running_ts)
+
+        low, high = 1, len(valid_segments) - 1
+        best_k = 0
+        while low <= high:
+            mid = (low + high) // 2
+            shown = " ".join(t for t in seg_texts[:mid] if t)
+            notice = _truncation_notice(len(shown), total_plain_chars, ts_offsets[mid], video_id, url)
+            candidate = plain_prefix + shown + notice + footer
+            if _fits_budget(candidate, max_chars, max_tokens):
+                best_k = mid
+                low = mid + 1
+            else:
+                high = mid - 1
+
+        if best_k > 0:
+            shown = " ".join(t for t in seg_texts[:best_k] if t)
+            notice = _truncation_notice(len(shown), total_plain_chars, ts_offsets[best_k], video_id, url)
+            return plain_prefix + shown + notice + footer
+
+        # Even the first segment exceeded the budget; slice plain_text with offset=0.
+        sliced = _truncate_plain_slice(
+            plain_text,
+            plain_prefix,
+            footer,
+            lambda n: _truncation_notice(n, total_plain_chars, 0, video_id, url),
+            max_chars,
+            max_tokens,
+        )
+        if sliced is not None:
+            return sliced
+    else:
+        sliced = _truncate_plain_slice(
+            plain_text,
+            plain_prefix,
+            footer,
+            lambda n: _truncation_notice(n, total_plain_chars, n, video_id, url),
+            max_chars,
+            max_tokens,
+        )
+        if sliced is not None:
+            return sliced
+
+    stub = _compact_omitted_stub(video_id, url)
+    if _fits_budget(stub, max_chars, max_tokens):
+        return stub
+    return stub
+
+
+def compute_youtube_token_budget(
+    context_length: int,
+    used_tokens: int,
+    *,
+    context_known: bool,
+) -> Optional[int]:
+    """Compute the shared token budget for all pasted YouTube context.
+
+    Returns None when the model's context length is unknown so callers keep
+    the fixed 8,000-character fallback.
+    """
+    if not context_known or context_length <= 0:
+        return None
+
+    free_before_reserve = max(0, int(context_length) - max(0, int(used_tokens)))
+    base_reserve = min(
+        MAX_ANSWER_RESERVE_TOKENS,
+        max(MIN_ANSWER_RESERVE_TOKENS, int(context_length) // 8),
+    )
+    answer_reserve = min(
+        base_reserve,
+        max(MIN_ANSWER_RESERVE_TOKENS, free_before_reserve // 2),
+    )
+    remaining = max(0, free_before_reserve - answer_reserve)
+    hard_remaining = max(0, free_before_reserve - MIN_ANSWER_RESERVE_TOKENS)
+    return min(int(remaining * YOUTUBE_CONTEXT_SHARE), hard_remaining)
+
+
+def _allocate_waterfill(demands: Sequence[int], total_budget: int) -> List[int]:
+    """Fairly distribute total_budget across items, redistributing unused share."""
+    n = len(demands)
+    if n == 0:
+        return []
+    budget = max(0, int(total_budget))
+    allocations = [0] * n
+    remaining_indices = list(range(n))
+    remaining_budget = budget
+
+    while remaining_indices and remaining_budget > 0:
+        share = remaining_budget // len(remaining_indices)
+        if share == 0:
+            for idx in remaining_indices:
+                if remaining_budget <= 0:
+                    break
+                if demands[idx] > allocations[idx]:
+                    allocations[idx] += 1
+                    remaining_budget -= 1
+            break
+
+        progressed = False
+        next_indices = []
+        for idx in remaining_indices:
+            need = max(0, int(demands[idx])) - allocations[idx]
+            if need <= share:
+                allocations[idx] += need
+                remaining_budget -= need
+                progressed = True
+            else:
+                next_indices.append(idx)
+
+        if not progressed:
+            extra = remaining_budget % len(next_indices)
+            for pos, idx in enumerate(next_indices):
+                give = share + (1 if pos < extra else 0)
+                allocations[idx] += min(give, max(0, int(demands[idx])) - allocations[idx])
+            break
+        remaining_indices = next_indices
+
+    return allocations
+
+
+def _transcript_full_length(transcript_data: Dict[str, Any], url: str, title: str, channel: str) -> tuple[int, int]:
+    """Return (full_chars, full_tokens) for one video's untruncated transcript block."""
+    if not transcript_data.get("success"):
+        err_text = format_transcript_for_context(transcript_data, url, title, channel)
+        return len(err_text), estimate_text_tokens(err_text)
+
+    # Measure untruncated timestamped (or plain) output to compute exact demand.
+    unbounded = format_transcript_for_context(
+        transcript_data, url, title, channel, max_chars=10**9, max_tokens=10**9
+    )
+    return len(unbounded), estimate_text_tokens(unbounded)
+
+
+def build_youtube_context_messages(
+    video_entries: Sequence[Dict[str, Any]],
+    *,
+    context_length: int = 0,
+    context_known: bool = False,
+    used_tokens: int = 0,
+) -> List[str]:
+    """Format pasted YouTube links (instruction, transcripts, comments) to fit context.
+
+    When context_known is False, keeps the 8,000-character transcript limit and
+    4,000-character comments limit (shared across multiple links). When
+    context_known is True, sizes all items together against the remaining token
+    budget, including untrusted_context_message wrapper overhead.
+    """
+    if not video_entries:
+        return []
+
+    total_yt_tokens = compute_youtube_token_budget(
+        context_length, used_tokens, context_known=context_known
+    )
+
+    # Unknown context window: keep today's fixed character caps, shared across links.
+    if total_yt_tokens is None:
+        n = len(video_entries)
+        if n == 1:
+            t_char_budgets = [DEFAULT_TRANSCRIPT_MAX_CHARS]
+            c_char_budgets = [DEFAULT_COMMENTS_MAX_CHARS]
+        else:
+            t_demands = [
+                _transcript_full_length(
+                    e["transcript_data"], e["url"], e.get("title", ""), e.get("channel", "")
+                )[0]
+                for e in video_entries
+            ]
+            t_char_budgets = _allocate_waterfill(t_demands, DEFAULT_TRANSCRIPT_MAX_CHARS)
+            c_demands = [
+                len(format_comments_for_context(e["comments_data"], e["url"], max_chars=DEFAULT_COMMENTS_MAX_CHARS))
+                for e in video_entries
+            ]
+            c_char_budgets = _allocate_waterfill(c_demands, DEFAULT_COMMENTS_MAX_CHARS)
+
+        out: List[str] = [YOUTUBE_INSTRUCTION_PROMPT]
+        for entry, t_cap, c_cap in zip(video_entries, t_char_budgets, c_char_budgets):
+            out.append(
+                format_transcript_for_context(
+                    entry["transcript_data"],
+                    entry["url"],
+                    entry.get("title", ""),
+                    entry.get("channel", ""),
+                    max_chars=t_cap,
+                )
+            )
+            if c_cap > 0:
+                comments_ctx = format_comments_for_context(
+                    entry["comments_data"], entry["url"], max_chars=c_cap
+                )
+                if comments_ctx:
+                    out.append(comments_ctx)
+        return out
+
+    # Known context window: budget strictly in tokens, accounting for wrappers.
+    wrapper_tokens = estimate_tokens([untrusted_context_message("youtube transcript", "")])
+    instruction_tokens = estimate_tokens(
+        [untrusted_context_message("youtube transcript", YOUTUBE_INSTRUCTION_PROMPT)]
+    )
+
+    n = len(video_entries)
+    min_all_transcripts = n * (wrapper_tokens + MIN_TRANSCRIPT_SLOT_TOKENS)
+    if total_yt_tokens >= instruction_tokens + min_all_transcripts:
+        include_instruction = True
+        remaining = total_yt_tokens - instruction_tokens
+    else:
+        include_instruction = False
+        remaining = total_yt_tokens
+
+    # Reserve wrapper overhead (plus 1 token rounding margin per message for
+    # estimate_text_tokens integer truncation) for every transcript upfront.
+    content_tokens = max(0, remaining - n * (wrapper_tokens + 1))
+
+    # Comments share up to YOUTUBE_COMMENTS_SHARE of the content pool (capped at
+    # DEFAULT_COMMENTS_MAX_CHARS per video). Unused comment tokens stay for transcripts.
+    comment_candidates: List[int] = []
+    comment_demands: List[int] = []
+    for idx, entry in enumerate(video_entries):
+        full_comments = format_comments_for_context(
+            entry["comments_data"], entry["url"], max_chars=DEFAULT_COMMENTS_MAX_CHARS
+        )
+        if full_comments:
+            comment_candidates.append(idx)
+            comment_demands.append(estimate_text_tokens(full_comments) + wrapper_tokens)
+
+    formatted_comments: Dict[int, str] = {}
+    if comment_candidates:
+        comment_pool = int(content_tokens * YOUTUBE_COMMENTS_SHARE)
+        c_allocs = _allocate_waterfill(comment_demands, comment_pool)
+        for idx, alloc in zip(comment_candidates, c_allocs):
+            body_budget = alloc - wrapper_tokens
+            if body_budget < MIN_COMMENTS_BUDGET_TOKENS:
+                continue
+            entry = video_entries[idx]
+            text = format_comments_for_context(
+                entry["comments_data"],
+                entry["url"],
+                max_chars=DEFAULT_COMMENTS_MAX_CHARS,
+                max_tokens=body_budget,
+            )
+            if text:
+                actual_cost = estimate_tokens([untrusted_context_message("youtube transcript", text)])
+                if actual_cost <= content_tokens:
+                    formatted_comments[idx] = text
+                    content_tokens -= actual_cost
+
+    # Distribute all remaining content_tokens across transcripts via water-filling.
+    t_demands = [
+        _transcript_full_length(
+            e["transcript_data"], e["url"], e.get("title", ""), e.get("channel", "")
+        )[1]
+        for e in video_entries
+    ]
+    t_allocs = _allocate_waterfill(t_demands, content_tokens)
+
+    out = [YOUTUBE_INSTRUCTION_PROMPT] if include_instruction else []
+    for idx, (entry, t_tok) in enumerate(zip(video_entries, t_allocs)):
+        out.append(
+            format_transcript_for_context(
+                entry["transcript_data"],
+                entry["url"],
+                entry.get("title", ""),
+                entry.get("channel", ""),
+                max_tokens=t_tok,
+            )
+        )
+        if idx in formatted_comments:
+            out.append(formatted_comments[idx])
+    return out
 
 
 async def fetch_youtube_comments(
@@ -283,24 +680,63 @@ async def fetch_youtube_comments(
         return {"success": False, "error": str(e), "comments": []}
 
 
-def format_comments_for_context(comments_data: Dict[str, Any], url: str) -> str:
+def format_comments_for_context(
+    comments_data: Dict[str, Any],
+    url: str,
+    *,
+    max_chars: Optional[int] = None,
+    max_tokens: Optional[int] = None,
+) -> str:
     """Format YouTube comments for inclusion in LLM context."""
     if not comments_data.get("success") or not comments_data.get("comments"):
         return ""
 
-    comments = comments_data["comments"]
-    ctx = f"\n[YOUTUBE VIDEO COMMENTS — Top {len(comments)} by popularity]\n"
-    ctx += f"URL: {url}\n\n"
+    if max_chars is None:
+        max_chars = DEFAULT_COMMENTS_MAX_CHARS
 
+    comments = [c for c in comments_data["comments"] if isinstance(c, dict)]
+    if not comments:
+        return ""
+
+    header = f"\n[YOUTUBE VIDEO COMMENTS — Top {len(comments)} by popularity]\nURL: {url}\n\n"
+    footer = "[END COMMENTS]\n"
+    trunc_footer = "\n[Comments truncated]\n[END COMMENTS]\n"
+
+    if not _fits_budget(header + trunc_footer, max_chars, max_tokens):
+        return ""
+
+    ctx = header
+    added = 0
+    truncated = False
     for i, c in enumerate(comments, 1):
-        if not isinstance(c, dict):
-            continue
         likes = c.get("likes", 0)
         likes_str = f" [{likes} likes]" if likes else ""
-        ctx += f"{i}. @{c['author']}{likes_str}: {c['text']}\n\n"
+        author = c.get("author") or "Unknown"
+        comment_text = c.get("text") or ""
+        entry = f"{i}. @{author}{likes_str}: {comment_text}\n\n"
+        remaining_after = i < len(comments)
+        needed_footer = trunc_footer if remaining_after else footer
+        if _fits_budget(ctx + entry + needed_footer, max_chars, max_tokens):
+            ctx += entry
+            added += 1
+        else:
+            if added == 0:
+                # Fit a truncated prefix of the top comment if space allows.
+                prefix = f"{i}. @{author}{likes_str}: "
+                text = str(comment_text)
+                low, high, best = 0, len(text), -1
+                while low <= high:
+                    mid = (low + high) // 2
+                    cand = ctx + prefix + text[:mid] + trunc_footer
+                    if _fits_budget(cand, max_chars, max_tokens):
+                        best = mid
+                        low = mid + 1
+                    else:
+                        high = mid - 1
+                if best > 20:
+                    return ctx + prefix + text[:best] + trunc_footer
+                return ""
+            truncated = True
+            break
 
-    if len(ctx) > 4000:
-        ctx = ctx[:4000] + "\n[Comments truncated]\n"
-
-    ctx += "[END COMMENTS]\n"
-    return ctx
+    return ctx + (trunc_footer if truncated else footer)

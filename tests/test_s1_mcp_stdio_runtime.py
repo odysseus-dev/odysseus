@@ -104,7 +104,7 @@ async def test_real_builtin_memory_reconnect_preserves_owner_and_data_dir(monkey
                 assert f"{owner} fixture entry" in result
                 assert f"{other} fixture entry" not in result
                 response = await manager._sessions["memory"].call_tool("manage_memory", {
-                    "action": "add", "text": f"{owner} new fixture entry",
+                    "action": "add", "text": f"The {owner} office opens at nine",
                 })
                 assert "Memory added" in response.content[0].text
             finally:
@@ -112,6 +112,6 @@ async def test_real_builtin_memory_reconnect_preserves_owner_and_data_dir(monkey
                 await manager.disconnect_server("memory")
 
         entries = store.load_all()
-        assert {entry["owner"] for entry in entries if "new fixture" in entry["text"]} == {"alice", "bob"}
+        assert {entry["owner"] for entry in entries if "office opens" in entry["text"]} == {"alice", "bob"}
         assert not manager._sessions
         assert not manager._stacks

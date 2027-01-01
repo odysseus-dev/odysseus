@@ -10,14 +10,7 @@ as a unified-memory CUDA GPU backed by system RAM, while discrete GPUs are
 unchanged.
 """
 
-import pytest
-
 from services.hwfit import hardware
-
-
-@pytest.fixture(autouse=True)
-def _local(monkeypatch):
-    monkeypatch.setattr(hardware, "_remote_host", None)
 
 
 def test_gb10_unified_memory_detected_not_dropped(monkeypatch):
@@ -31,7 +24,7 @@ def test_gb10_unified_memory_detected_not_dropped(monkeypatch):
     assert info["gpu_count"] == 1
     assert info["unified_memory"] is True
     assert info["gpu_vram_gb"] == 128.0          # backed by the unified RAM pool
-    assert hardware._last_gpu_error is None
+    assert hardware._scan.get().gpu_error is None
 
 
 def test_detect_system_reports_gb10_as_gpu(monkeypatch):
@@ -110,6 +103,7 @@ def test_detect_system_cache_separates_same_host_different_ports(monkeypatch):
         }
 
     monkeypatch.setattr(hardware, "_detect_windows", _windows_probe)
+    monkeypatch.setattr(hardware.remote_facts, "gather", lambda host, port: {})
     hardware._cache_by_host.clear()
 
     hardware.detect_system(host="user@wsl-host", ssh_port="22", platform="linux", fresh=False)
@@ -139,6 +133,7 @@ def test_detect_system_cache_hits_when_remote_context_matches(monkeypatch):
     monkeypatch.setattr(hardware, "_detect_nvidia", lambda: None)
     monkeypatch.setattr(hardware, "_detect_amd", lambda: None)
     monkeypatch.setattr(hardware, "_run", lambda _cmd: "x86_64")
+    monkeypatch.setattr(hardware.remote_facts, "gather", lambda host, port: {})
     hardware._cache_by_host.clear()
 
     hardware.detect_system(host="user@wsl-host", ssh_port="22", platform="linux", fresh=False)

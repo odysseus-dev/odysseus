@@ -19,6 +19,7 @@ import imaplib
 import smtplib
 import socket
 import ssl
+from src.tls_overrides import ssl_context_with_bundled_roots
 import email as email_mod
 import email.header
 import email.utils
@@ -32,6 +33,7 @@ from email import encoders
 import mimetypes
 from pathlib import Path
 
+from bs4 import BeautifulSoup
 from fastapi import Query, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional, List
@@ -39,7 +41,6 @@ from typing import Optional, List
 from src.email_mime import decode_text_part as _decode_text_part
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
-from src.secret_storage import decrypt as _decrypt
 from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
 from src.imap_expunge import copy_then_delete_uids
 
@@ -109,7 +110,6 @@ def _refresh_google_token(account_id: str) -> str | None:
     """Exchange the stored refresh token for a new access token and persist it."""
     import httpx
     from core.database import SessionLocal as _SL, EmailAccount as _EA
-    from src.secret_storage import encrypt as _enc, decrypt as _dec
     client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
     client_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
     if not client_id or not client_secret:
@@ -119,19 +119,16 @@ def _refresh_google_token(account_id: str) -> str | None:
         row = db.get(_EA, account_id)
         if not row or not row.oauth_refresh_token:
             return None
-        refresh_token = _dec(row.oauth_refresh_token or "")
-        if not refresh_token:
-            return None
         resp = httpx.post("https://oauth2.googleapis.com/token", data={
             "client_id": client_id,
             "client_secret": client_secret,
-            "refresh_token": refresh_token,
+            "refresh_token": row.oauth_refresh_token,
             "grant_type": "refresh_token",
         }, timeout=10)
         resp.raise_for_status()
         data = resp.json()
         access_token = data["access_token"]
-        row.oauth_access_token = _enc(access_token)
+        row.oauth_access_token = access_token
         row.oauth_token_expiry = str(int(time.time()) + data.get("expires_in", 3600))
         db.commit()
         return access_token
@@ -144,8 +141,7 @@ def _refresh_google_token(account_id: str) -> str | None:
 
 def _get_valid_google_token(account_id: str, cfg: dict) -> str | None:
     """Return a valid Google access token, refreshing if expired or missing."""
-    from src.secret_storage import decrypt as _dec
-    access_token = _dec(cfg.get("oauth_access_token") or "")
+    access_token = cfg.get("oauth_access_token") or ""
     expiry_str = cfg.get("oauth_token_expiry") or ""
     if access_token and expiry_str:
         try:
@@ -196,7 +192,7 @@ def _mail_socket_timeout(timeout):
 
 def _default_mail_ssl_context() -> ssl.SSLContext:
     """Return a verifying TLS context (CA chain and hostname checks enabled)."""
-    return ssl.create_default_context()
+    return ssl_context_with_bundled_roots()
 
 
 class _PolicyIMAP4(imaplib.IMAP4):
@@ -690,12 +686,39 @@ def _email_summary_failure_log_detail(exc: BaseException) -> str:
     return detail
 
 
+_LOADING_ATTRIBUTES = frozenset({"src", "srcset", "poster", "background", "style"})
+
+
+def _without_remote_images(draft: str) -> str:
+    """Keep a drafted reply from loading anything when the editor shows it.
+
+    The mail it answers can ask for an image whose address holds what the model
+    knows. Text stays and loses only its formatting.
+    """
+    draft = re.sub(r"!(?=\[[^\]\n]*\]\()", "", draft)
+    if not re.search(r"<[a-z]", draft, re.IGNORECASE):
+        return draft
+    soup = BeautifulSoup(draft, "html.parser")
+    loading = [tag for tag in soup.find_all(True)
+               if tag.name == "style" or _LOADING_ATTRIBUTES & set(tag.attrs)]
+    for tag in loading:
+        if tag.decomposed:
+            continue
+        if tag.name in {"style", "script"} or not tag.get_text(strip=True):
+            tag.decompose()
+            continue
+        for name in _LOADING_ATTRIBUTES & set(tag.attrs):
+            del tag[name]
+    return str(soup) if loading else draft
+
+
 def _apply_email_style_mechanics(text: str) -> str:
     """Enforce deterministic writing-style mechanics that models often miss."""
     if not text:
         return ""
     return (
-        text.replace("—", "--")
+        _without_remote_images(text)
+        .replace("—", "--")
         .replace("–", "--")
         .replace("’", "'")
         .replace("‘", "'")
@@ -870,8 +893,9 @@ def _confine_compose_upload_path(token: str) -> Optional[Path]:
 def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
     """Read each staged upload token, build a MIMEBase part, and attach to
     `outer`. Tokens are confined inside COMPOSE_UPLOADS_DIR to prevent traversal.
-    Missing files are skipped silently. Used by /send, scheduled delivery,
-    and the agent send pipeline."""
+    A missing staged file raises instead of being skipped: sending a mail
+    without the attachment the user attached is worse than failing the send.
+    Used by /send, scheduled delivery, and the agent send pipeline."""
     if not tokens:
         return
     for token in tokens:
@@ -882,7 +906,8 @@ def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
         safe_token = path.name
         if not path.is_file():
             logger.warning(f"Attachment token not found: {safe_token}")
-            continue
+            original_name = safe_token.split("_", 1)[1] if "_" in safe_token else safe_token
+            raise FileNotFoundError(f"Attachment is no longer available: {original_name}")
         ctype, encoding = mimetypes.guess_type(str(path))
         if ctype is None or encoding is not None:
             ctype = "application/octet-stream"
@@ -951,6 +976,8 @@ OWNER_SCOPED_SCHEDULED_TABLES = (
     "email_event_seen",
     "email_body_preview_cache",
     "email_attachment_metadata_cache",
+    "email_organize_moves",
+    "email_organize_folders",
 )
 
 
@@ -1501,11 +1528,11 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
                     "smtp_port": int(row.smtp_port or 465),
                     "smtp_security": _smtp_security_mode({"smtp_security": getattr(row, "smtp_security", ""), "smtp_port": row.smtp_port}),
                     "smtp_user": row.smtp_user or "",
-                    "smtp_password": _decrypt(row.smtp_password or ""),
+                    "smtp_password": row.smtp_password or "",
                     "imap_host": row.imap_host or "",
                     "imap_port": int(row.imap_port or 993),
                     "imap_user": row.imap_user or "",
-                    "imap_password": _decrypt(row.imap_password or ""),
+                    "imap_password": row.imap_password or "",
                     "imap_starttls": bool(row.imap_starttls),
                     "from_address": row.from_address or row.imap_user or "",
                     "oauth_provider": row.oauth_provider or "",

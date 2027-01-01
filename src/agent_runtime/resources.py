@@ -11,9 +11,13 @@ import os
 from pathlib import Path
 import stat
 import sys
+from typing import TYPE_CHECKING
 
 from src.agent_runtime.path_policy import _is_sensitive_path
 from src.path_confinement import canonical_root, confine
+
+if TYPE_CHECKING:
+    from src.process_lifecycle import ProcessIdentity
 
 
 def _text(value, label, *, optional=False):
@@ -75,6 +79,7 @@ def _control_plane_snapshot():
         "BG_JOBS_FILE", "CONTAINMENT_STATE_FILE", "APP_DB", "AUTH_FILE",
         "SETTINGS_FILE", "SESSIONS_FILE", "USER_PREFS_FILE", "VAULT_FILE",
         "SCHEDULED_EMAILS_DB", "EMAIL_CACHE_DB", "MEMORY_FILE", "INTEGRATIONS_FILE",
+        "COOKBOOK_STARTED_FILE",
     )}
     job_dirs = {canonical_root(constants.BG_JOBS_DIR), canonical_root(constants.PROCESS_RESOURCES_DIR),
                 canonical_root(constants.BROWSER_RESOURCES_DIR)}
@@ -133,14 +138,14 @@ def _control_plane_snapshot():
     return frozenset(job_dirs | effect_dirs), frozenset(protected), frozenset(identities)
 
 
-def _control_plane_path(path, *, snapshot=None):
+def _control_plane_path(path, *, snapshot=None, hardlinks=True):
     # A scan-local snapshot bounds repeated hardlink checks. Ordinary resource
     # resolution always observes fresh state. Neither form is an atomic kernel
     # access policy, and snapshots must never survive a workspace guard call.
     # Public state and hardlink denial also applies to sealed resources. Lazy
     # import avoids coupling inert identity definitions to dispatcher startup.
     from src.tool_execution import _is_app_state_path, _is_hardlinked_regular_file
-    if _is_sensitive_path(path) or _is_app_state_path(path) or _is_hardlinked_regular_file(path):
+    if _is_sensitive_path(path) or _is_app_state_path(path) or (hardlinks and _is_hardlinked_regular_file(path)):
         return True
     directories, protected, identities = _control_plane_snapshot() if snapshot is None else snapshot
     if any(Path(path).is_relative_to(directory) for directory in directories) or path in protected:
@@ -152,7 +157,7 @@ def _control_plane_path(path, *, snapshot=None):
     if (candidate.st_dev, candidate.st_ino) in identities:
         return True
     # Only a multiply linked file can alias the (uninventoried) effect store.
-    return candidate.st_nlink > 1 and _aliases_effect_store(candidate, directories & _effect_store_dirs())
+    return hardlinks and candidate.st_nlink > 1 and _aliases_effect_store(candidate, directories & _effect_store_dirs())
 
 
 class FilesystemScope(str, Enum):
@@ -618,6 +623,7 @@ class ExternalResource:
     external: bool = True
     contained: bool = False
     owner: str = ""
+    configuration_id: str = ""
 
     def __post_init__(self):
         for name in ("namespace", "endpoint_id", "server_id", "tool_id", "incarnation"):
@@ -625,9 +631,13 @@ class ExternalResource:
         if self.external is not True or self.contained is not False:
             raise ValueError("External resource cannot attest local containment")
         _text(self.owner, "external owner", optional=True)
+        _text(self.configuration_id, "backend configuration", optional=True)
 
     def to_dict(self):
-        return {"kind": "external", **asdict(self)}
+        value = {"kind": "external", **asdict(self)}
+        if not self.configuration_id:
+            del value["configuration_id"]
+        return value
 
 
 @dataclass(frozen=True)

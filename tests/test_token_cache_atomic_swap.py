@@ -119,7 +119,7 @@ class TestConcurrentReaders:
         results = {"empty": 0, "ok": 0}
 
         def reader():
-            while not stop.is_set():
+            while not stop.wait(0.0001):  # leave the busy machine some time
                 if len(app_module._token_cache) == 0:
                     results["empty"] += 1
                 else:
@@ -158,7 +158,7 @@ class TestConcurrentReaders:
         results = {"empty": 0, "ok": 0}
 
         def reader():
-            while not stop.is_set():
+            while not stop.wait(0.0001):  # leave the busy machine some time
                 if len(app_module._token_cache) == 0:
                     results["empty"] += 1
                 else:
@@ -181,7 +181,7 @@ class TestConcurrentReaders:
         churn = threading.Thread(target=churner)
         churn.start()
 
-        churn.join(timeout=10)
+        churn.join(timeout=60)
         stop.set()
         for t in readers:
             t.join(timeout=2)

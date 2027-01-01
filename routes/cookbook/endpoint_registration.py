@@ -158,7 +158,8 @@ def _auto_register_llm_endpoint(
     base_url = f"http://{host}:{port}/v1"
 
     short_name = req.repo_id.split("/")[-1] if "/" in req.repo_id else req.repo_id
-    display_name = short_name or "Local model"
+    launch_name = (getattr(req, "launch_name", None) or "").strip()
+    display_name = launch_name or short_name or "Local model"
     is_mlx_deepseek_v4 = (
         "mlx_lm.server" in (req.cmd or "")
         and "deepseek-v4" in ((req.repo_id or "") + " " + (req.cmd or "")).lower()
@@ -179,8 +180,25 @@ def _auto_register_llm_endpoint(
     # deployment alias from /v1/models, and a stale server can answer on the
     # same port while the new launch failed. Keeping the requested model id
     # pinned makes the picker reflect the actual launch intent.
-    launched_model = mlx_shim_model_id or req.repo_id
+    # Ajax is a base model plus an adapter that vLLM serves under its own name;
+    # the folder name would not be a valid model id there.
+    ajax_adapter = re.search(r"\bvllm\s+serve\b.*\s--lora-modules\s+['\"]?(Ajax)=", req.cmd or "", re.S)
+    # mlx-vlm only answers to the exact --model value it was started with.
+    mlx_vlm_model = re.search(r"mlx_vlm_server\.py\b.*?\s--model\s+('[^']+'|\"[^\"]+\"|\S+)", req.cmd or "", re.S)
+    # A server started with its own model name answers to that one, not to the repo.
+    server_name = re.search(r"\s(?:--alias|--served-model-name)[\s=]+['\"]?([^\s'\"]+)", req.cmd or "")
+    launched_model = (
+        mlx_shim_model_id
+        or (ajax_adapter.group(1) if ajax_adapter else "")
+        or (mlx_vlm_model.group(1).strip("'\"") if mlx_vlm_model else "")
+        or (server_name.group(1) if server_name else "")
+        or req.repo_id
+    )
     pinned_models = [launched_model] if launched_model else []
+    # Ajax was built to work with the tool router. The mode only takes effect while a router answers,
+    # and the router may start after this registration.
+    from src.ajax_model import is_ajax_model
+    tool_modes = {launched_model: "spec"} if is_ajax_model(launched_model or short_name) else {}
 
     # Launch registration must not delete other endpoints.
     # Matching names, model pins, and failed probes do not prove that
@@ -194,7 +212,9 @@ def _auto_register_llm_endpoint(
             existing.model_type = "llm"
             # Follow the newly served model unless the user renamed the endpoint.
             pinned_names = {m.split("/")[-1] for m in _normalize_model_ids(existing.pinned_models)}
-            if existing.name in pinned_names:
+            # Ajax is pinned as "Ajax" but listed under its download name.
+            from_ajax = any(map(is_ajax_model, pinned_names)) and re.fullmatch(r"Ajax-9B(?:-[\w.]+)*", existing.name or "")
+            if launch_name or existing.name in pinned_names or from_ajax:
                 existing.name = display_name
             existing.endpoint_kind = "local"
             existing.model_refresh_mode = "auto"
@@ -205,6 +225,9 @@ def _auto_register_llm_endpoint(
                 existing_pins = _normalize_model_ids(
                     existing.pinned_models
                 )
+                if launched_model != req.repo_id and req.repo_id in existing_pins:
+                    # Saved by an older version: the same model under a second name.
+                    existing_pins.remove(req.repo_id)
                 if launched_model not in existing_pins:
                     existing_pins.append(launched_model)
                 existing.pinned_models = json.dumps(existing_pins)
@@ -214,6 +237,13 @@ def _auto_register_llm_endpoint(
                     existing.cached_models = json.dumps(pinned_models)
             if supports_tools is not None:
                 existing.supports_tools = supports_tools
+            if tool_modes:
+                # A mode the user already chose for this model wins.
+                try:
+                    chosen = json.loads(existing.model_tool_modes or "{}")
+                except ValueError:
+                    chosen = {}
+                existing.model_tool_modes = json.dumps({**tool_modes, **chosen})
             db.commit()
             logger.info(f"Updated existing local model endpoint: {base_url}")
             # Re-probe so cached_models matches what the server actually
@@ -248,6 +278,7 @@ def _auto_register_llm_endpoint(
             cached_models=json.dumps(pinned_models) if pinned_models else None,
             pinned_models=json.dumps(pinned_models) if pinned_models else None,
             supports_tools=supports_tools,
+            model_tool_modes=json.dumps(tool_modes) if tool_modes else None,
             cookbook_serve_session_id=serve_session_id,
         )
         db.add(ep)

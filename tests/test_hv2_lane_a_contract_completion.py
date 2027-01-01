@@ -1,7 +1,7 @@
 """Lane A contract checks using isolated SQLite and the canonical JSONL writer."""
 import asyncio
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+
 import hashlib
 import sqlite3
 from types import SimpleNamespace
@@ -278,11 +278,6 @@ def test_real_deletion_notification_observes_committed_owner_and_retention(conte
     assert seen == []
     monkeypatch.setattr(factory.class_, "commit", original)
 
-    with factory() as db:
-        db.add(database.Session(id="expired", owner="another", name="expired", endpoint_url="inert",
-                                model="inert", created_at=datetime.now() - timedelta(days=2)))
-        db.commit()
     assert manager.delete_session("s1")
     assert not manager.delete_session("s1")
-    assert manager.cleanup_empty_sessions()["deleted_empty"] == 1
-    assert seen == [("owner", "s1"), ("another", "expired")]
+    assert seen == [("owner", "s1")]

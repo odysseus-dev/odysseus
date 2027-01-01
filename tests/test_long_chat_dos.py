@@ -129,6 +129,32 @@ async def test_chat_stream_rejects_oversized_message_before_intent_regexes():
     assert elapsed < 0.1, f"oversized /api/chat_stream took too long before rejection: {elapsed:.3f}s"
 
 
+@pytest.mark.parametrize(("content", "display"), [
+    (None, None),
+    ({"role": "user"}, {"role": "user"}),
+    ("  ordinary  text  ", "ordinary  text"),
+    (" before \n<LOCAL_CONTEXT mode='tui'>a\nb</local_context> \tafter ", "beforeafter"),
+    ("a<local_context>x</local_context> b <local_context>y</LOCAL_CONTEXT>c", "abc"),
+    ("<local_context>only metadata</local_context>", ""),
+    (" <local_context_extra>note</local_context> ", "<local_context_extra>note</local_context>"),
+    (" first <local_context>unfinished ", "first <local_context>unfinished"),
+    (" a <local_context>done</local_context> b <local_context", "ab <local_context"),
+])
+def test_tui_context_stripping_preserves_the_visible_message(content, display):
+    from routes.chat_helpers import strip_tui_local_context
+
+    assert strip_tui_local_context(content) == display
+
+
+def test_tui_context_stripping_handles_long_pasted_whitespace():
+    from routes.chat_helpers import strip_tui_local_context
+
+    message = "first page" + "\n" * 32_000 + "last page"
+    start = time.thread_time()
+    assert strip_tui_local_context(message) == message
+    assert time.thread_time() - start < 0.5
+
+
 def test_agent_unsubscribe_intent_check_is_linear():
     # Verify routes/chat_routes.py no longer uses the quadratic DOTALL regex
     src = Path(__file__).resolve().parent.parent / "routes" / "chat_routes.py"

@@ -4,6 +4,9 @@ import asyncio
 import shlex
 from collections.abc import Awaitable, Callable
 
+from core.platform_compat import posix_shell_command
+from services.hwfit.hardware import drm_card_names
+
 _ShellRunner = Callable[..., Awaitable[tuple[str | None, str | None]]]
 
 
@@ -51,17 +54,10 @@ async def _run_gpu_shell(
         return None, "POSIX GPU probe unavailable on native Windows"
     try:
         if host:
-            quoted_cmd = shlex.quote(cmd_text)
-            remote_cmd = (
-                f"if command -v sh >/dev/null 2>&1; then sh -lc {quoted_cmd}; "
-                f"elif command -v bash >/dev/null 2>&1; then bash -lc {quoted_cmd}; "
-                f"elif command -v zsh >/dev/null 2>&1; then zsh -lc {quoted_cmd}; "
-                "else echo 'No POSIX shell found for GPU probe' >&2; exit 127; fi"
-            )
             rc, stdout, stderr = await run_ssh(
                 host,
                 ssh_port,
-                remote_cmd,
+                posix_shell_command(cmd_text, shell="sh -l"),
                 timeout=timeout,
                 connect_timeout=5,
                 strict_host_key_checking=False,
@@ -146,13 +142,13 @@ async def _probe_amd_sysfs(run_shell: _ShellRunner) -> list[dict]:
         # detected (e.g. minimal sysfs read on a fresh box).
         _amd_runtime = "rocm"
     gpus = []
-    for entry in out.split():
-        if not entry.startswith("card") or "-" in entry:
-            continue
+    amd_index = -1
+    for entry in drm_card_names(out.split()):
         base = f"/sys/class/drm/{entry}/device"
         vendor = await _gpu_read_file(f"{base}/vendor", run_shell)
         if vendor != "0x1002":
             continue
+        amd_index += 1
         vram_raw = await _gpu_read_file(f"{base}/mem_info_vram_total", run_shell)
         vis_raw = await _gpu_read_file(f"{base}/mem_info_vis_vram_total", run_shell)
         gtt_raw = await _gpu_read_file(f"{base}/mem_info_gtt_total", run_shell)
@@ -184,7 +180,7 @@ async def _probe_amd_sysfs(run_shell: _ShellRunner) -> list[dict]:
         gtt_used_raw = await _gpu_read_file(f"{base}/mem_info_gtt_used", run_shell)
         gtt_used_mb = max(0, int(int(gtt_used_raw) / (1024 * 1024))) if (gtt_used_raw and gtt_used_raw.isdigit()) else 0
         gpus.append({
-            "index": len(gpus), "name": name, "uuid": entry,
+            "index": amd_index, "name": name, "uuid": entry,
             "free_mb": free_mb, "total_mb": total_mb, "used_mb": used_mb,
             "gtt_used_mb": gtt_used_mb,
             "util_pct": 0, "busy": bool(total_mb and (free_mb / total_mb) < 0.85),

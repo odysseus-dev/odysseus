@@ -4,7 +4,7 @@
 import { esc } from '../../html.js';
 import { byId as el } from '../../dom.js';
 import { copyText } from '../../../shared/platform/clipboard.js';
-import uiModule from '../../../ui.js?v=20260916largetoolscroll1';
+import uiModule from '../../../ui.js?v=20261231release104';
 import { bindMenuDismiss } from '../../../escMenuStack.js';
 import { notifyIntegrationsChanged } from '../events.js';
 
@@ -402,7 +402,7 @@ export async function showEmailForm({ formEl, renderList, setNotice, closeForm }
     // Use the canonical whirlpool spinner so this matches Probe / Test
     // elsewhere; fall back to the inline CSS ring if the module fails.
     try {
-      const sp = window.spinnerModule || (await import('../../../spinner.js')).default;
+      const sp = (await import('../../../spinner.js')).default;
       const wp = sp.createWhirlpool(11);
       wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;position:relative;top:-2px;';
       ico.innerHTML = '';

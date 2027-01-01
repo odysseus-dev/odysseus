@@ -81,7 +81,7 @@ def setup_preset_routes(preset_manager) -> APIRouter:
         """Use AI to expand a rough character description into a full system prompt."""
         if is_delegated_credential(request):
             require_chat_api_token_scope(request)
-        from src.ai_interaction import _resolve_model
+        from src.ai_interaction import _resolve_allowed_model
         from src.llm_core import llm_call_async
 
         data = await request.json()
@@ -111,9 +111,22 @@ def setup_preset_routes(preset_manager) -> APIRouter:
         try:
             model_spec = data.get("model") or ""
             user = effective_user(request)
-            url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=user)
+            app_state = getattr(getattr(request, "app", None), "state", None)
+            req_auth_manager = getattr(app_state, "auth_manager", None) if app_state is not None else None
+            if req_auth_manager is not None:
+                from src.ai_interaction import _resolve_model
+                url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=user)
+                from src.model_policy import require_model_allowed_for_owner
+                require_model_allowed_for_owner(user, model, auth_manager=req_auth_manager)
+            else:
+                try:
+                    url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=user)
+                except ValueError:
+                    return {"success": False, "message": "This model is not available to your account."}
             result = await llm_call_async(url, model, messages, temperature=0.8, max_tokens=500, headers=headers)
             return {"success": True, "prompt": result.strip()}
+        except HTTPException:
+            raise
         except Exception as e:
             from core.log_safety import safe_error_message
             return {"success": False, "message": safe_error_message("Expand prompt failed", e, logger=logger)}

@@ -16,8 +16,6 @@ export const _TALON_WROTE = '(?:wrote|écrit|escribió|scrisse|schrieb|skrev|sch
 
 export const _TALON_FROM = '(?:From|Från|Von|De|Da|От|Od|Van|差出人|发件人|寄件人|Ut|Frá|Lähettäjä|Avsender|Pošiljatelj|Од|Від|Posiljatelj|Frå)';
 export const _TALON_SENT = '(?:Sent|Skickat|Gesendet|Envoy[ée]|Inviato|Enviado|Verzonden|Отправлено|Wysłane|Date|送信日時|发送时间|寄件日期|Sendt|Lähetetty|Tarih|Datum|Data|Datum)';
-export const _TALON_SUBJ = '(?:Subject|Ämne|Betreff|Objet|Oggetto|Asunto|Onderwerp|Тема|Temat|件名|主题|主旨|Emne|Aihe|Onderwerp|Konu)';
-export const _TALON_TO   = '(?:To|Till|An|À|A|Voor|Para|Naar|Кому|Do|宛先|收件人|Emri|Komu)';
 export const _TALON_ORIG_RE = /(?:^|\n)[\s>]*[-_=]{3,}\s*(?:Original\s+Message|Forwarded\s+message|Ursprüngliche\s+Nachricht|Mensaje\s+original|Messaggio\s+originale|Message\s+d['’]origine|Oorspronkelijk\s+bericht|Original\s+meddelande|Vor[ ]asal[a]\s+meddelande|原文|原始邮件|転送)\s*[-_=]{3,}/i;
 
 // Minimum plain-text length of a "signature" before we bother folding it.
@@ -30,7 +28,8 @@ export const _SIG_BLOAT_MIN_CHARS = 200;
 export function _esc(text) {
   const div = document.createElement('div');
   div.textContent = text || '';
-  return div.innerHTML;
+  // innerHTML leaves quotes alone, and callers use this inside attributes.
+  return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 const _EMAIL_SUMMARY_ERROR_MESSAGES = Object.freeze({
@@ -95,10 +94,16 @@ export function _escLinkify(text) {
 // Pull display name out of "Name <email@x>"; fallback to local-part of
 // the email; final fallback to the input string.
 export function _extractName(addr) {
-  const m = addr.match(/^"?([^"<]+?)"?\s*<([^>]+)>\s*$/);
-  if (m) return m[1].trim();
-  const localPart = addr.split('@')[0];
-  return localPart || addr;
+  const text = String(addr || '').trim();
+  const angle = text.match(/^(?:"?([^"<]*)"?\s*)?<([^>]+)>$/);
+  if (angle) {
+    const display = (angle[1] || '').trim();
+    if (display) return display;
+    const inner = angle[2].trim();
+    return inner.split('@')[0] || inner;
+  }
+  const localPart = text.split('@')[0];
+  return localPart || text;
 }
 
 // Parse the "Author <email> · Date" metadata string emitted by the
@@ -117,6 +122,28 @@ export function _parseTurnMeta(meta) {
   } else {
     author = _htmlToPlainText(m).trim();
   }
+  // A broken parser turn can stuff the whole quoted body into the metadata.
+  // Only keep a date that actually looks like one, and never let a runaway
+  // author string push the bubble header outside its container.
+  if (!date || date.length > 40 || !/(?:\b(?:19|20)\d{2}\b|\b\d{1,2}:\d{2}\b|\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b)/i.test(date)) {
+    // Some quoted headers arrive with the whole reply body merged into the
+    // metadata. Recover the first real-looking date from anywhere in the
+    // fragment instead of losing the timestamp entirely.
+    const candidates = [
+      /(?:On\s+)?((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*[,.]?\s+[A-Z][a-z]+\s+\d{1,2},?\s+(?:19|20)\d{2}(?:\s*(?:at|,)?\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?)?)/i,
+      /((?:19|20)\d{2}年\d{1,2}月\d{1,2}日[^\n]{0,24}\d{1,2}:\d{2})/,
+      /((?:19|20)\d{2}-\d{2}-\d{2}[T ][^\s]{0,16})/,
+      /(\d{1,2}\/\d{1,2}\/\d{4}(?:[^,]{0,20}\d{1,2}:\d{2}(?:\s*(?:AM|PM))?)?)/i,
+    ];
+    for (const re of candidates) {
+      const found = m.match(re);
+      if (found && found[1]) { date = found[1].trim(); break; }
+    }
+    if (date.length > 40) date = date.slice(0, 40).trim();
+  }
+  author = author.replace(/\s+/g, ' ').trim();
+  if (author.length > 80) author = author.slice(0, 80).trimEnd() + '…';
+  if (!author) author = email || '';
   return { author, email, date };
 }
 
@@ -157,11 +184,12 @@ export function _formatRecipients(raw) {
 export function _senderColor(name) {
   if (!name) return 'hsl(220, 55%, 65%)';
   const key = String(name).toLowerCase();
-  let hash = 0;
+  let hash = 2166136261;
   for (let i = 0; i < key.length; i++) {
-    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-  const hue = ((hash % 360) + 360) % 360;
+  const hue = (hash >>> 0) % 360;
   return `hsl(${hue}, 55%, 65%)`;
 }
 
@@ -176,6 +204,16 @@ export function _initials(s) {
   return (first + last).toUpperCase();
 }
 
+// A mail may not carry the ids, classes and data attributes that this page's own
+// click handlers and styles look for. Those that mail programs put on signatures
+// and quotes stay, because signatureFold.js needs them.
+const _MAIL_MARK = /^(?:gmail_[\w-]+|(?:moz|yahoo)[\w-]*|[Ss]ignature|divRplyFwdMsg)$/;
+function _keepMailMark(el, name, value) {
+  const kept = value.split(/\s+/).filter(token => _MAIL_MARK.test(token)).join(' ');
+  if (kept) el.setAttribute(name, kept);
+  else el.removeAttribute(name);
+}
+
 // HTML sanitizer for rendering remote email bodies. Strips script/iframe/
 // form/style/etc., kills `on*` handlers, blocks `javascript:`/`vbscript:`/
 // `data:` URLs on every known URL attribute, scrubs inline colour/font/
@@ -185,10 +223,23 @@ function _sanitizeHtmlOnce(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll(
     'script, iframe, object, embed, form, style, link, ' +
-    'svg, math, base, meta, noscript, frame, frameset, applet, portal'
+    'svg, math, base, meta, noscript, frame, frameset, applet, portal, template'
   ).forEach(el => el.remove());
 
+  // The reader still edits the cleaned HTML as text. With no comments and no
+  // angle brackets inside attributes, such an edit cannot turn text into a tag.
+  const comments = doc.createTreeWalker(doc, 128 /* SHOW_COMMENT */);
+  const dropped = [];
+  while (comments.nextNode()) dropped.push(comments.currentNode);
+  dropped.forEach(node => node.remove());
+
   const URL_ATTRS = ['href', 'src', 'xlink:href', 'srcset', 'action', 'formaction', 'background', 'poster', 'data'];
+  // A mail's button may not submit the app's forms or open its popovers.
+  const STRIP_ATTRS = new Set([
+    'name', 'is', 'contenteditable', 'srcdoc',
+    'form', 'formaction', 'formmethod', 'formtarget',
+    'popover', 'popovertarget', 'popovertargetaction', 'command', 'commandfor',
+  ]);
 
   const STRIP_CSS_PROPS = ['color', 'background', 'background-color',
                            'font-family', 'font', '-webkit-text-fill-color',
@@ -202,11 +253,16 @@ function _sanitizeHtmlOnce(html) {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('on')) { el.removeAttribute(attr.name); continue; }
-      if (name === 'srcdoc') { el.removeAttribute(attr.name); continue; }
+      if (STRIP_ATTRS.has(name)) { el.removeAttribute(attr.name); continue; }
+      if (name === 'id' || name === 'class' || name.startsWith('data-')) {
+        _keepMailMark(el, attr.name, attr.value);
+        continue;
+      }
       if (URL_ATTRS.includes(name) && (name === 'srcset' ? _isDangerousSrcset(attr.value) : _isDangerousUrl(attr.value))) {
         el.removeAttribute(attr.name);
         continue;
       }
+      if (/[<>]/.test(attr.value)) el.setAttribute(attr.name, attr.value.replace(/[<>]/g, ''));
     }
     el.removeAttribute('color');
     const bgcolor = el.getAttribute('bgcolor');

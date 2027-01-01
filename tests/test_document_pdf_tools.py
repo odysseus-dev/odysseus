@@ -56,7 +56,6 @@ def test_pdf_tools_functions_are_modularly_defined():
         "_renderPdfPane",
         "_buildAnnotation",
         "_removeAnnotation",
-        "_aiFillAnnotations",
         "_schedulePdfPaneSave",
         "_setPdfSaveStatus",
         "_savePdfPaneToMarkdown",

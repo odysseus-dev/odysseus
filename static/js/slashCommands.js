@@ -6,19 +6,20 @@ window.cancelActiveTour = function cancelActiveTour(reason) {
 };
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import sessionModule from './sessions.js';
 import modelsModule from './models.js';
-import chatRenderer from './chatRenderer.js?v=20261218captionsource2';
+import chatRenderer from './chatRenderer.js?v=20270101simplemenu2';
 import spinnerModule from './spinner.js';
-import themeModule from './theme.js?v=20260911organsrain1';
-import documentModule from './document.js?v=20260916docctx2';
-import workspaceModule from './workspace.js';
-import settingsModule from './settings.js?v=20260912writingstyle3';
+import themeModule from './theme.js?v=20261231release104';
+import documentModule from './document.js?v=20261231release104';
+import workspaceModule from './workspace.js?v=20261231release104';
+import settingsModule from './settings.js?v=20261231release104';
 import cookbookModule from './cookbook.js';
-import { EVAL_PROMPTS } from './compare/index.js?v=20261218captionsource2';
+import { EVAL_PROMPTS } from './compare/index.js?v=20261231release104';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
 import { getSettings } from './appConfig.js';
+import markdownModule from './markdown.js?v=20261231release104a';
 import { _htmlToPlainText } from './document/domain/documentKinds.js';
 import {
   COOKBOOK_TOUR,
@@ -83,7 +84,6 @@ const SETUP_PROVIDER_HINT_NAMES = SETUP_PROVIDER_NAMES.concat(SETUP_DEVICE_AUTH_
 const SETUP_PROVIDER_HINT = SETUP_PROVIDER_HINT_NAMES.slice(0, -1).join(', ') + ', or ' + SETUP_PROVIDER_HINT_NAMES[SETUP_PROVIDER_HINT_NAMES.length - 1];
 const SETUP_LOCAL_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>';
 const SETUP_API_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
-const SETUP_SETTINGS_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 
 function _setupApiProviderChips() {
   return SETUP_PROVIDER_NAMES.map(name =>
@@ -181,10 +181,6 @@ function _clearSetupGuideMessages() {
   Storage.remove('odysseus-setup-guide-messages');
 }
 
-async function _showSetupRetryPrompt() {
-  _showSetupEndpointChoices();
-  setupMode = 'endpoint-provider-first';
-}
 
 function _showSetupUserBubble(input, isUrl) {
   const masked = isUrl ? input : maskKey(input);
@@ -300,16 +296,28 @@ function _setupProviderPrompt() {
 // Slash commands — execute directly without AI
 // -----------------------------------------------------------------------
 
+function _isIncognitoActive() {
+  try {
+    const chk = document.getElementById('incognito-toggle');
+    if (chk && chk.checked) return true;
+    const state = Storage.loadToggleState?.();
+    if (state && state.incognito) return true;
+  } catch (_) {}
+  return false;
+}
+
 /** Persist a message to the current session (fire-and-forget) */
-async function _persistMsg(role, content, metadata) {
-  let sid = sessionModule.getCurrentSessionId();
-  if (!sid && sessionModule.hasPendingChat?.()) {
+async function _persistMsg(role, content, metadata, targetSessionId = null) {
+  if (_isIncognitoActive()) return;
+  let sid = targetSessionId || sessionModule.getCurrentSessionId();
+  if (!sid && !targetSessionId && sessionModule.hasPendingChat?.()) {
     try {
       await sessionModule.materializePendingSession?.();
       sid = sessionModule.getCurrentSessionId();
     } catch (_) {}
   }
   if (!sid || !content) return;
+  if (_isIncognitoActive()) return;
   const payload = { role, content };
   if (metadata) payload.metadata = metadata;
   fetch(`${API_BASE}/api/session/${sid}/message`, {
@@ -319,7 +327,7 @@ async function _persistMsg(role, content, metadata) {
   }).catch(() => {});
 }
 
-function slashReply(text) {
+function slashReply(text, options = {}) {
   _hideWelcomeScreen();
   const chatBox = document.getElementById('chat-history');
   const div = document.createElement('div');
@@ -337,6 +345,7 @@ function slashReply(text) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'copy-code';
+      btn.setAttribute('aria-label', 'Copy code');
       btn.setAttribute('data-code', pre.textContent);
       btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
       pre.appendChild(btn);
@@ -344,11 +353,57 @@ function slashReply(text) {
   });
   div.appendChild(body);
   div.dataset.raw = body.textContent;
-  div.appendChild(_slashFooter(div));
+  if (options.showFooter !== false) div.appendChild(_slashFooter(div));
   chatBox.appendChild(div);
   uiModule.scrollHistory();
-  _persistMsg('assistant', body.textContent, { source: 'slash' });
+  if (options.persist !== false) {
+    _persistMsg('assistant', body.textContent, { source: 'slash' });
+  }
   return { el: div, body };
+}
+
+function _stripSearchPreviewChrome(el) {
+  if (!el) return;
+  el.classList.add('searxng-search-preview');
+  const role = el.querySelector(':scope > .role');
+  if (role) {
+    role.textContent = 'SearxNG';
+    const quickTag = document.createElement('span');
+    quickTag.className = 'searxng-quick-search-tag';
+    quickTag.textContent = '(Quick Search)';
+    role.appendChild(quickTag);
+  }
+}
+
+function _replaceSlashReply(reply, html) {
+  if (!reply || !reply.body || !reply.el) return;
+  reply.body.innerHTML = html;
+  reply.el.dataset.raw = reply.body.textContent;
+  uiModule.scrollHistory();
+}
+
+function _spinnerReply(message, options = {}) {
+  const reply = slashReply('', { persist: false, showFooter: false });
+  const spinner = spinnerModule.create(message, 'right', options.kind || 'whirlpool');
+  reply.body.appendChild(spinner.createElement());
+  spinner.start();
+  let timer = null;
+  if (options.elapsed) {
+    const started = performance.now();
+    timer = setInterval(() => {
+      try {
+        spinner.updateMessage(`${message} · ${((performance.now() - started) / 1000).toFixed(1)}s`);
+      } catch (_) {}
+    }, 100);
+  }
+  if (timer) {
+    const destroy = spinner.destroy.bind(spinner);
+    spinner.destroy = () => {
+      clearInterval(timer);
+      destroy();
+    };
+  }
+  return { reply, spinner };
 }
 
 let _skillCatalogCache = { at: 0, items: [] };
@@ -542,6 +597,7 @@ function typewriterBlocksReply(blocks, options = {}) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'copy-code';
+        btn.setAttribute('aria-label', 'Copy code');
         btn.setAttribute('data-code', copyText);
         btn.title = 'Copy';
         btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
@@ -958,6 +1014,24 @@ async function _applyToggle(name, val) {
   await typewriterReply(`${name}: ${newState ? 'on' : 'off'}`);
 }
 
+async function _cmdPlan(args, ctx) {
+  const arg = (args[0] || '').toLowerCase();
+  if (arg && arg !== 'on' && arg !== 'off') {
+    slashReply('Usage: <code>/plan [on|off]</code>');
+    return true;
+  }
+  const st = Storage.getJSON(Storage.KEYS.TOGGLES, {});
+  const next = arg === 'on' ? true : arg === 'off' ? false : !st.plan_mode;
+  if (typeof window.__odysseusSetPlanMode === 'function') {
+    window.__odysseusSetPlanMode(next);
+  } else {
+    st.plan_mode = next;
+    Storage.setJSON(Storage.KEYS.TOGGLES, st);
+  }
+  slashReply(`Plan mode: ${next ? 'on — next message proposes a plan only' : 'off'}`);
+  return true;
+}
+
 // ── Extracted handler functions ─────────────────────────────────────
 // Each _cmd* receives (args, ctx) where args is the remaining tokens
 // and ctx = { sid, esc }.  They return true to signal "handled".
@@ -1051,7 +1125,7 @@ async function _cmdSessionDelete(args, ctx) {
     let deleted = 0, failed = 0;
     for (const s of targets) {
       const res = await fetch(`${API_BASE}/api/session/${s.id}`, { method: 'DELETE', credentials: 'same-origin' });
-      if (res.ok) deleted++; else failed++;
+      if (res.ok) { sessionModule.notifySessionDeleted?.(s.id); deleted++; } else failed++;
     }
     await sessionModule.loadSessions();
     let msg = `Deleted ${deleted} session${deleted !== 1 ? 's' : ''}`;
@@ -1069,6 +1143,7 @@ async function _cmdSessionDelete(args, ctx) {
   const label = sess ? `"${ctx.esc(sess.name || target.slice(0,8))}"` : target.slice(0,8);
   const res = await fetch(`${API_BASE}/api/session/${target}`, { method: 'DELETE', credentials: 'same-origin' });
   if (res.ok) {
+    sessionModule.notifySessionDeleted?.(target);
     await typewriterReply(`Deleted ${label}`);
     await sessionModule.loadSessions();
   } else if (res.status === 403) {
@@ -1145,18 +1220,6 @@ async function _cmdSessionTruncate(args, ctx) {
   return true;
 }
 
-async function _cmdSessionList(args, ctx) {
-  const sessions = sessionModule.getSessions();
-  const active = sessions.filter(s => !s.archived);
-  if (!active.length) { slashReply('No active sessions'); return true; }
-  const lines = active.slice(0, 40).map(s => {
-    const current = s.id === ctx.sid ? ' <b>(current)</b>' : '';
-    return `${ctx.esc(s.name || 'Untitled')} <span style="opacity:0.5">${s.id.slice(0,8)}</span>${current}`;
-  });
-  if (active.length > 40) lines.push(`... and ${active.length - 40} more`);
-  slashReply(`<pre>${lines.join('\n')}</pre>`);
-  return true;
-}
 
 async function _cmdSessionSwitch(args, ctx) {
   const query = args.join(' ').toLowerCase();
@@ -1235,19 +1298,7 @@ async function _cmdSessionExport(args, ctx) {
 
 async function _cmdToggleWeb(args, ctx) { const v = (args[0]||'').toLowerCase(); if (v === 'on' || v === 'off') _applyToggle('web', v); else _quickToggle('web'); return true; }
 async function _cmdToggleBash(args, ctx) { const v = (args[0]||'').toLowerCase(); if (v === 'on' || v === 'off') _applyToggle('bash', v); else _quickToggle('bash'); return true; }
-async function _cmdToggleRag(args, ctx) { const v = (args[0]||'').toLowerCase(); if (v === 'on' || v === 'off') _applyToggle('rag', v); else _quickToggle('rag'); return true; }
 async function _cmdToggleResearch(args, ctx) { const v = (args[0]||'').toLowerCase(); if (v === 'on' || v === 'off') _applyToggle('research', v); else _quickToggle('research'); return true; }
-async function _cmdToggleIncognito(args, ctx) {
-  const sessions = sessionModule.getSessions();
-  const sess = ctx.sid ? sessions.find(s => s.id === ctx.sid) : null;
-  if (sess && sess.message_count > 0) {
-    slashReply(`Can't toggle Nobody mode mid-conversation — start a new session first`);
-    return true;
-  }
-  const v = (args[0]||'').toLowerCase();
-  if (v === 'on' || v === 'off') _applyToggle('incognito', v); else _quickToggle('incognito');
-  return true;
-}
 
 async function _cmdToggleDoc(args, ctx) {
   if (documentModule) {
@@ -1288,7 +1339,7 @@ async function _cmdWorkspace(args, ctx) {
     // folder, sensitive dir, filesystem root).
     workspaceModule.vetAndSetWorkspace(path).then(({ ok, path: resolvedPath }) => {
       if (ok) slashReply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
-      else slashReply(`Not a usable workspace folder on the Odysseus backend: <code>${uiModule.esc(path)}</code>. If Odysseus is running in Docker, use the container path, usually <code>/app</code>, or use <code>/workspace pick</code>.`);
+      else slashReply(`Can't use <code>${uiModule.esc(path)}</code> as the workspace. Choose a folder with <code>/workspace pick</code>, or type its full path, like <code>/workspace /app/data/workspace</code>. In Docker, Odysseus only sees its own folders until you share one: type <code>/workspace pick</code>, then choose <strong>Share a folder of this computer</strong>.`);
     });
     return true;
   };
@@ -1619,15 +1670,21 @@ async function _cmdMemoryDelete(args, ctx) {
   if (cleanArg === 'all' || (force && !cleanArg)) {
     const listRes = await fetch(`${API_BASE}/api/memory`, { credentials: 'same-origin' });
     const listData = await listRes.json();
-    const mems = listData.memory || [];
+    let mems = listData.memory || [];
     if (!mems.length) { slashReply('No memories to delete'); return true; }
     if (!force) {
       slashReply(`This will delete all ${mems.length} memories. Use <code>/m rm -rf</code> to confirm.`);
       return true;
     }
+    // The server does not delete by an id that several memories share.
+    const shared = new Set(mems.map(m => m.id).filter((id, index, all) => all.indexOf(id) !== index));
+    for (const id of shared) {
+      await fetch(`${API_BASE}/api/memory/${encodeURIComponent(id)}/separate`, { method: 'POST', credentials: 'same-origin' });
+    }
+    if (shared.size) mems = (await (await fetch(`${API_BASE}/api/memory`, { credentials: 'same-origin' })).json()).memory || [];
     let deleted = 0;
     for (const m of mems) {
-      const res = await fetch(`${API_BASE}/api/memory/${m.id}`, { method: 'DELETE', credentials: 'same-origin' });
+      const res = await fetch(`${API_BASE}/api/memory/${encodeURIComponent(m.id)}`, { method: 'DELETE', credentials: 'same-origin' });
       if (res.ok) deleted++;
     }
     await typewriterReply(`Deleted ${deleted}/${mems.length} memories`);
@@ -1644,9 +1701,9 @@ async function _cmdMemoryDelete(args, ctx) {
     const match = (listData.memory || []).find(m => m.id.startsWith(memId));
     if (match) { memId = match.id; preview = match.text.slice(0, 50); }
   }
-  const res = await fetch(`${API_BASE}/api/memory/${memId}`, { method: 'DELETE', credentials: 'same-origin' });
+  const res = await fetch(`${API_BASE}/api/memory/${encodeURIComponent(memId)}`, { method: 'DELETE', credentials: 'same-origin' });
   if (res.ok) await typewriterReply(`Deleted: ${preview}${preview.length >= 50 ? '...' : ''}`);
-  else slashReply('Delete failed — check the ID');
+  else slashReply(res.status === 409 ? 'Several memories share this ID. Separate them on the memory page first.' : 'Delete failed — check the ID');
   return true;
 }
 
@@ -1986,24 +2043,910 @@ async function _cmdWebSearch(args, ctx) {
   return false; // fall through to normal chat submit
 }
 
+function _safeHttpUrl(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.href;
+  } catch (_) {}
+  return '';
+}
+
+const _AUTO_LOOKUP_FILE_HOST = /\.(?:md|markdown|txt|json|ya?ml|toml|ini|cfg|conf|log|csv|tsv|py|js|mjs|cjs|jsx|tsx?|css|scss|sass|html?|xml|pdf|png|jpe?g|gif|webp|svg|ico|zip|gz|tgz|tar|bz2|xz|7z|rar|mp3|mp4|mov|wav|sh|bash|zsh|fish|go|rs|java|c|cpp|h|hpp|rb|php|sql|db|sqlite|lock)$/i;
+const _AUTO_LOOKUP_NAV_PREFIX = /^(?:open|launch|go\s+to|goto|visit|take\s+me\s+to|show\s+me|pull\s+up|search\s+for|search|look\s+up|lookup|find)\s+(.+)$/i;
+const _AUTO_LOOKUP_NAV_ONLY = /^(?:open|launch|go|goto|visit|search|lookup|find|show|pull)\s*$/i;
+const _AUTO_LOOKUP_TASK_VERB = /^(?:write|make|create|explain|summari[sz]e|translate|code|fix|help|tell|show|give|list|generate|draw|compare|analy[sz]e|continue|draft|compose|rewrite|review|debug|build|implement|refactor|plan|design|calculate|solve|read|check|remind|schedule|send|email|call|run|execute|delete|remove|update|change|add|set|start|stop|save|load|import|export|install|deploy|test|print|return)\b/i;
+const _AUTO_LOOKUP_STOPWORDS = new Set([
+  'a','an','the','and','or','but','if','then','than','so','to','of','in','on','at','for','from','by','with','without','about','as',
+  'is','are','was','were','be','been','being','am','do','does','did','can','could','would','should','will','shall','may','might','must',
+  'i','im','me','my','we','our','you','your','he','she','it','they','them','their','this','that','these','those','here','there',
+  'what','who','when','where','why','how','which','whose','please','just','really','very','some','any','not','no','yes','ok','okay',
+  'hello','hi','hey','yo','sup','howdy','thanks','thank','morning','evening','today','tomorrow','yesterday','now','current','time','date','day','lol','test'
+]);
+
+function _autoLookupBareTarget(value) {
+  const raw = String(value || '').trim();
+  if (!raw || /\s/.test(raw)) return false;
+  if (/^https?:\/\/\S+$/i.test(raw)) return true;
+  const host = raw.split(/[/?#]/, 1)[0].split(':', 1)[0];
+  if (!host.includes('.') || _AUTO_LOOKUP_FILE_HOST.test(host)) return false;
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::\d{1,5})?(?:[/?#]\S*)?$/i.test(raw);
+}
+
+function _autoLookupTarget(value) {
+  const raw = String(value || '').trim().replace(/^please\s+/i, '');
+  if (!raw) return '';
+  if (_autoLookupBareTarget(raw)) return raw;
+  if (_AUTO_LOOKUP_NAV_ONLY.test(raw)) return '';
+  const nav = raw.match(_AUTO_LOOKUP_NAV_PREFIX);
+  let target = (nav ? nav[1] : raw).trim().replace(/^the\s+/i, '');
+  if (!target) return '';
+  if (_autoLookupBareTarget(target)) return target;
+  if (_AUTO_LOOKUP_FILE_HOST.test(target)) return '';
+  if (/[?!]/.test(raw)) return '';
+  if (!nav && _AUTO_LOOKUP_TASK_VERB.test(raw)) return '';
+  const words = target.split(/\s+/).filter(Boolean);
+  if (!words.length || words.length > 6) return '';
+  const tokens = words.map(word => word.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ''));
+  if (tokens.some(token => !token || _AUTO_LOOKUP_STOPWORDS.has(token))) return '';
+  return target;
+}
+
+function _autoLookupTokens(query) {
+  return String(query || '').toLowerCase().split(/[^a-z0-9]+/).filter(token => token.length >= 2);
+}
+
+function _autoLookupMatches(query, result) {
+  const tokens = _autoLookupTokens(query);
+  if (!tokens.length) return false;
+  const topUrl = _safeHttpUrl(result?.url);
+  if (!topUrl) return false;
+  if (result?.domain && typeof result.domain === 'object' && _safeHttpUrl(result.domain.url)) return true;
+  let url;
+  try { url = new URL(topUrl); } catch (_) { return false; }
+  const host = url.hostname.replace(/^www\./i, '').toLowerCase();
+  const path = (url.pathname || '').toLowerCase();
+  const title = String(result?.title || '').toLowerCase();
+  const snippet = String(result?.snippet || '').toLowerCase();
+  const locationText = `${host} ${path}`;
+  const haystack = `${locationText} ${title} ${snippet}`;
+  const hostHits = tokens.filter(token => locationText.includes(token));
+  const present = tokens.filter(token => haystack.includes(token));
+  const titleWords = title.replace(/[^a-z0-9]+/g, ' ').trim();
+  const titleStarts = titleWords.startsWith(tokens.join(' '));
+  if (!hostHits.length && !titleStarts) return false;
+  return present.length >= Math.ceil(tokens.length * 0.6);
+}
+
+async function _fetchSearchPayload(query, limit = 3, timeoutMs = 8000, options = {}) {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const externalSignal = options.signal || null;
+  const forwardAbort = () => { try { controller?.abort(); } catch (_) {} };
+  if (externalSignal) {
+    if (externalSignal.aborted) forwardAbort();
+    else externalSignal.addEventListener('abort', forwardAbort, { once: true });
+  }
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const body = { query, limit };
+    if (options.skipDomain) body.skip_domain = true;
+    if (options.requireDomain) body.require_domain = true;
+    const noSave = options.noSave !== undefined ? !!options.noSave : _isIncognitoActive();
+    if (noSave) body.no_save = true;
+    const res = await fetch(`${API_BASE}/api/search/top`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller?.signal || externalSignal || undefined,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || data?.error) {
+      throw new Error(data?.error || `Search failed (${res.status})`);
+    }
+    return data || {};
+  } finally {
+    if (timer) clearTimeout(timer);
+    externalSignal?.removeEventListener?.('abort', forwardAbort);
+  }
+}
+
+async function _fetchTopResult(query, timeoutMs = 8000, signal = null) {
+  // Instant lookup is only a shortcut for a query that already matches the
+  // domain/RAG vector store. Unknown queries stay with the agent, which
+  // decides whether to call web_search.
+  const data = await _fetchSearchPayload(query, 3, timeoutMs, { requireDomain: true, signal });
+  if (!data?.domain) return null;
+  const results = Array.isArray(data?.results) ? data.results : [];
+  return results.find(item => _safeHttpUrl(item?.url)) || null;
+}
+
+function _summarizeButtonMarkup(url, ctx) {
+  return `<button type="button" data-summarize-url="${ctx.esc(url)}" title="Open in Browser" aria-label="Open in Browser" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--red);cursor:pointer;opacity:.75"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></button>`;
+}
+
+function _snippetBlockMarkup(url, snippet, ctx) {
+  const text = String(snippet || '').trim();
+  if (!text) return '';
+  const truncated = /(?:…|\.\.\.)\s*$/.test(text);
+  return `<div data-snippet-block data-url="${ctx.esc(url)}" style="margin-top:4px;font-size:1em;line-height:1.45;opacity:.9"><span data-snippet-text style="white-space:pre-line">${ctx.esc(text)}</span>${truncated ? ` <button type="button" data-snippet-more style="display:inline-flex;align-items:center;gap:5px;background:none;border:0;padding:0;margin-left:2px;cursor:pointer;color:var(--red);font:inherit;font-size:.92em;font-weight:600;opacity:.85">Show more</button>` : ''}</div>`;
+}
+
+function _moreResultMarkup(item, ctx, index) {
+  const url = _safeHttpUrl(item?.url);
+  if (!url) return '';
+  const title = String(item?.title || url).trim() || url;
+  const snippet = String(item?.snippet || '').trim();
+  const divider = index ? 'margin-top:10px;' : '';
+  return `<div style="${divider}">
+    <div style="display:flex;align-items:flex-start;gap:6px">
+      <a href="${ctx.esc(url)}" target="_blank" rel="noopener noreferrer" data-direct-open="1" style="flex:1;min-width:0;font-size:1em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc(title)}</a>
+      ${_summarizeButtonMarkup(url, ctx)}
+    </div>
+    ${_snippetBlockMarkup(url, snippet, ctx)}
+  </div>`;
+}
+
+function _imageResultMarkup(item, ctx) {
+  const href = _safeHttpUrl(item?.page_url) || _safeHttpUrl(item?.image) || _safeHttpUrl(item?.thumbnail);
+  const src = _safeHttpUrl(item?.thumbnail) || _safeHttpUrl(item?.image);
+  if (!href || !src) return '';
+  const title = String(item?.title || 'Image').trim() || 'Image';
+  return `<a href="${ctx.esc(href)}" target="_blank" rel="noopener noreferrer" data-direct-open="1" title="${ctx.esc(title)}" style="display:block;aspect-ratio:1;border-radius:8px;overflow:hidden;background:color-mix(in srgb,var(--fg) 8%,transparent)"><img src="${ctx.esc(src)}" alt="${ctx.esc(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="display:block;width:100%;height:100%;object-fit:cover"></a>`;
+}
+
+function _imageResultKey(item) {
+  return _safeHttpUrl(item?.image) || _safeHttpUrl(item?.thumbnail) || _safeHttpUrl(item?.page_url);
+}
+
+function _imageGridMarkup(items, ctx, showMore) {
+  const visible = showMore ? items.slice(0, -1) : items;
+  const cells = visible.map(item => _imageResultMarkup(item, ctx)).filter(Boolean);
+  if (showMore) {
+    cells.push(`<button type="button" data-quick-lookup-images-more class="chat-image-skeleton" aria-label="More Results" title="More Results" style="aspect-ratio:1;width:100%;height:100%;border-radius:8px"><span>More Results</span></button>`);
+  }
+  return `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">${cells.join('')}</div>`;
+}
+
+function _imagesButtonMarkup() {
+  return `<button type="button" data-quick-lookup-images style="background:none;border:0;padding:0;cursor:pointer;color:var(--red);font:inherit;font-size:0.9em;font-weight:600;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;flex:0 0 auto"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5" fill="currentColor" stroke="none"/><path d="m21 15-5-5L5 21"/></svg><span data-quick-lookup-images-label style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0">Search Images</span></button>`;
+}
+
+function _topResultMarkup(query, top, ctx, extras = [], options = {}) {
+  const topUrl = _safeHttpUrl(top.url);
+  const title = String(top.title || topUrl).trim() || topUrl;
+  const snippet = String(top.snippet || '').trim();
+  const extraHtml = extras.map((item, index) => _moreResultMarkup(item, ctx, index)).join('');
+  const hasExtras = !!extraHtml;
+  const showExtras = hasExtras && options.expanded !== false;
+  const html = `<div style="display:flex;align-items:flex-start;gap:6px">
+      <a href="${ctx.esc(topUrl)}" target="_blank" rel="noopener noreferrer" data-direct-open="1" style="flex:1;min-width:0;font-size:1em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc(title)}</a>
+      ${_summarizeButtonMarkup(topUrl, ctx)}
+    </div>
+    ${_snippetBlockMarkup(topUrl, snippet, ctx)}
+    <div data-quick-lookup-results${hasExtras ? ' data-loaded="true"' : ''} style="display:${showExtras ? 'block' : 'none'};margin-top:10px">${extraHtml}</div>
+    <div data-quick-lookup-image-results style="display:none;margin-top:12px"></div>
+    <div style="margin-top:10px;font-size:1em;display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+      <button type="button" data-quick-lookup-more style="display:inline-flex;align-items:center;gap:5px;background:none;border:0;padding:0;cursor:pointer;color:var(--red);font:inherit;font-size:0.9em;font-weight:600;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;">${showExtras ? 'Show less' : 'More Results'}</button>
+      <span data-quick-lookup-search-more-sep aria-hidden="true" style="display:${showExtras ? 'inline' : 'none'};color:var(--red);opacity:.45;font-size:0.9em">|</span>
+      <button type="button" data-quick-lookup-search-more style="display:${showExtras ? 'inline-flex' : 'none'};align-items:center;gap:5px;background:none;border:0;padding:0;cursor:pointer;color:var(--red);font:inherit;font-size:0.9em;font-weight:600;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;flex:0 0 auto"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg><span data-quick-lookup-search-more-label>Search more</span></button>
+      ${_imagesButtonMarkup()}
+    </div>`;
+  return {
+    html,
+    finalText: [title, topUrl, snippet].filter(Boolean).join('\n'),
+  };
+}
+
+function _wireQuickLookupImages(reply, query) {
+  if (!reply || !reply.body) return;
+  const btn = reply.body.querySelector('[data-quick-lookup-images]');
+  const panel = reply.body.querySelector('[data-quick-lookup-image-results]');
+  if (!btn || !panel) return;
+  const setImagesLabel = (label) => {
+    const labelEl = btn.querySelector('[data-quick-lookup-images-label]');
+    if (labelEl) labelEl.textContent = label;
+    else btn.textContent = label;
+  };
+  const ctx = _makeCtx();
+  const images = [];
+  const seen = new Set();
+  const BATCH_SIZE = 9;
+  let expanded = false;
+  let loading = false;
+  let exhausted = false;
+  let imagesSpinner = null;
+
+  const setImagesBusy = (busy) => {
+    const icon = btn.querySelector('svg');
+    if (busy) {
+      if (imagesSpinner) return;
+      if (icon) icon.style.display = 'none';
+      imagesSpinner = spinnerModule.createWhirlpool(13);
+      imagesSpinner.element.style.cssText += ';margin:0;flex:0 0 auto;transform:translateY(-2px);';
+      btn.insertBefore(imagesSpinner.element, btn.firstChild);
+      return;
+    }
+    if (icon) icon.style.display = '';
+    if (!imagesSpinner) return;
+    const el = imagesSpinner.element;
+    imagesSpinner.destroy();
+    el?.remove();
+    imagesSpinner = null;
+  };
+
+  const render = () => {
+    const showMore = !exhausted && images.length > 1;
+    panel.innerHTML = _imageGridMarkup(images, ctx, showMore);
+    panel.dataset.loaded = 'true';
+    panel.style.display = 'block';
+  };
+
+  const fetchImages = async (count) => {
+    const res = await fetch(`${API_BASE}/api/search/images?q=${encodeURIComponent(query)}&count=${count}`, {
+      credentials: 'same-origin',
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || data?.error) throw new Error(data?.error || `Image search failed (${res.status})`);
+    const incoming = Array.isArray(data?.images) ? data.images : [];
+    let added = 0;
+    for (const item of incoming) {
+      const key = _imageResultKey(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      images.push(item);
+      added++;
+    }
+    return { incoming, added };
+  };
+
+  btn.addEventListener('click', async () => {
+    if (loading) return;
+    if (expanded) {
+      panel.style.display = 'none';
+      setImagesLabel('Search Images');
+      expanded = false;
+      _scrollQuickLookupToBottom(reply);
+      return;
+    }
+    if (panel.dataset.loaded === 'true') {
+      panel.style.display = 'block';
+      setImagesLabel('Hide images');
+      expanded = true;
+      return;
+    }
+    loading = true;
+    btn.disabled = true;
+    setImagesLabel('Search Images');
+    expanded = true;
+    panel.innerHTML = '';
+    panel.style.display = 'none';
+    setImagesBusy(true);
+    try {
+      await fetchImages(BATCH_SIZE);
+      if (!images.length) {
+        exhausted = true;
+        panel.innerHTML = '<div style="font-size:12px;opacity:.55">No images</div>';
+        panel.style.display = 'block';
+        setImagesLabel('No images');
+        return;
+      }
+      if (images.length < BATCH_SIZE || images.length >= 50) exhausted = true;
+      render();
+      setImagesLabel('Hide images');
+    } catch (_) {
+      panel.innerHTML = '<div style="font-size:12px;opacity:.55">Image search failed</div>';
+      panel.style.display = 'block';
+      setImagesLabel('Retry images');
+      expanded = false;
+    } finally {
+      loading = false;
+      setImagesBusy(false);
+      btn.disabled = false;
+    }
+  });
+
+  panel.addEventListener('click', async (event) => {
+    const more = event.target && event.target.closest ? event.target.closest('[data-quick-lookup-images-more]') : null;
+    if (!more || loading || exhausted) return;
+    event.preventDefault();
+    loading = true;
+    more.disabled = true;
+    more.dataset.loading = 'true';
+    more.setAttribute('aria-busy', 'true');
+    const imageMoreSpinner = spinnerModule.createWhirlpool(16);
+    imageMoreSpinner.element.style.cssText += ';margin:0;flex:0 0 auto;transform:translateY(-2px);';
+    more.insertBefore(imageMoreSpinner.element, more.firstChild);
+    const nextTarget = Math.min(50, images.length + BATCH_SIZE);
+    try {
+      const { added } = await fetchImages(nextTarget);
+      if (!added || images.length < nextTarget || images.length >= 50) exhausted = true;
+      render();
+    } catch (_) {
+      render();
+    } finally {
+      loading = false;
+      imageMoreSpinner.destroy();
+    }
+  });
+}
+
+function _wireQuickLookupSnippets(reply) {
+  if (!reply || !reply.body) return;
+  const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const stream = (el, text, done) => {
+    if (el._snippetTimer) clearInterval(el._snippetTimer);
+    el._snippetTimer = null;
+    if (reduce || !text) { el.textContent = text || ''; if (done) done(); return; }
+    el.textContent = '';
+    let i = 0;
+    const step = Math.max(24, Math.ceil(text.length / 18));
+    el._snippetTimer = setInterval(() => {
+      i = Math.min(text.length, i + step);
+      el.textContent = text.slice(0, i);
+      if (i >= text.length) {
+        clearInterval(el._snippetTimer);
+        el._snippetTimer = null;
+        if (done) done();
+      }
+    }, 16);
+  };
+  const setButtonState = (btn, state) => {
+    if (btn._snippetSpinner) {
+      btn._snippetSpinner.destroy();
+      btn._snippetSpinner = null;
+    }
+    btn.dataset.snippetState = state;
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+    btn.textContent = state === 'expanded' ? 'Show less' : 'Show more';
+  };
+  const setButtonBusy = (btn) => {
+    if (btn._snippetSpinner) return;
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    const spinner = spinnerModule.createWhirlpool(12);
+    spinner.element.style.cssText += ';margin:0;flex:0 0 auto;';
+    btn.textContent = '';
+    btn.appendChild(spinner.element);
+    btn.appendChild(document.createTextNode('Loading'));
+    btn._snippetSpinner = spinner;
+  };
+  reply.body.querySelectorAll('[data-snippet-block]').forEach((block) => {
+    if (block.dataset.snippetWired === 'true') return;
+    block.dataset.snippetWired = 'true';
+    const textEl = block.querySelector('[data-snippet-text]');
+    if (!textEl) return;
+    const original = textEl.textContent;
+    textEl.dataset.full = original;
+    const storeKey = 'ody-quick-snippet:' + String(block.dataset.url || '');
+    let saved = '';
+    try { saved = sessionStorage.getItem(storeKey) || ''; } catch (_) {}
+    const btn = block.querySelector('[data-snippet-more]');
+    let expanded = false;
+    const remember = (text) => { try { if (text) sessionStorage.setItem(storeKey, text); else sessionStorage.removeItem(storeKey); } catch (_) {} };
+    if (saved) {
+      expanded = true;
+      if (btn) setButtonState(btn, 'expanded');
+      stream(textEl, saved, () => _scrollQuickLookupToBottom(reply));
+    } else {
+      if (btn) setButtonState(btn, 'collapsed');
+      stream(textEl, original, () => _scrollQuickLookupToBottom(reply));
+    }
+    if (!btn) return;
+    btn.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (expanded) {
+        expanded = false;
+        setButtonState(btn, 'collapsed');
+        remember('');
+        stream(textEl, textEl.dataset.full || original, () => _scrollQuickLookupToBottom(reply));
+        return;
+      }
+      setButtonBusy(btn);
+      try {
+        let res = null;
+        let data = null;
+        let content = '';
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          res = await fetch(`${API_BASE}/api/search/page`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: block.dataset.url }),
+          });
+          data = await res.json().catch(() => null);
+          content = String(data?.content || '').trim();
+          if (res.ok && content) break;
+          const err = String(data?.error || '');
+          const transient = res.status === 429 || res.status >= 500 ||
+            /rate limit|networkerror|timed? ?out/i.test(err);
+          if (attempt === 0 && transient) {
+            await new Promise(resolve => setTimeout(resolve, 650));
+            continue;
+          }
+          break;
+        }
+        if (!res || !res.ok || !content) {
+          setButtonState(btn, 'collapsed');
+          const err = String(data?.error || '');
+          const blocked = /\b(40[13]|challenge|blocked)\b/i.test(err);
+          if (uiModule.showToast) {
+            uiModule.showToast(blocked
+              ? 'This site blocked the fetch; open it in a new tab instead'
+              : 'Could not load more text', 2600);
+          }
+          return;
+        }
+        expanded = true;
+        setButtonState(btn, 'expanded');
+        remember(content);
+        stream(textEl, content, () => _scrollQuickLookupToBottom(reply));
+      } catch (_) {
+        setButtonState(btn, 'collapsed');
+        if (uiModule.showToast) uiModule.showToast('Could not load more text', 2600);
+      }
+    });
+  });
+}
+
+function _wireQuickLookupSummarize(reply) {
+  if (!reply || !reply.body || reply.body.dataset.summarizeWired === 'true') return;
+  reply.body.dataset.summarizeWired = 'true';
+  reply.body.addEventListener('click', (event) => {
+    const btn = event.target && event.target.closest ? event.target.closest('[data-summarize-url]') : null;
+    if (!btn) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const url = _safeHttpUrl(btn.dataset.summarizeUrl);
+    if (!url) return;
+    if (typeof window.openPrivateBrowser === 'function') {
+      window.openPrivateBrowser(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  });
+}
+
+function _scrollQuickLookupToBottom(reply) {
+  if (!reply?.el) return;
+  requestAnimationFrame(() => {
+    const scroller = reply.el.closest('#chat-history, .chat-history');
+    if (!scroller) {
+      try { reply.el.scrollIntoView({ behavior: 'smooth', block: 'end' }); } catch (_) {}
+      return;
+    }
+    const rect = reply.el.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    const target = scroller.scrollTop + (rect.bottom - scrollerRect.bottom) + 12;
+    try {
+      scroller.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+    } catch (_) {
+      scroller.scrollTop = Math.max(0, target);
+    }
+  });
+}
+
+function _wireQuickLookupMore(reply, query, top) {
+  if (!reply || !reply.body) return;
+  const btn = reply.body.querySelector('[data-quick-lookup-more]');
+  const searchMoreBtn = reply.body.querySelector('[data-quick-lookup-search-more]');
+  const searchMoreSep = reply.body.querySelector('[data-quick-lookup-search-more-sep]');
+  const searchMoreLabel = reply.body.querySelector('[data-quick-lookup-search-more-label]');
+  const panel = reply.body.querySelector('[data-quick-lookup-results]');
+  if (!btn || !panel) return;
+  const topUrl = _safeHttpUrl(top?.url);
+  const seen = new Set(topUrl ? [topUrl] : []);
+  panel.querySelectorAll('a[href]').forEach(link => {
+    const url = _safeHttpUrl(link.getAttribute('href'));
+    if (url) seen.add(url);
+  });
+  let expanded = panel.dataset.loaded === 'true' && panel.style.display !== 'none';
+  let loading = false;
+  let exhausted = false;
+  let searchMoreSpinner = null;
+  let moreSpinner = null;
+
+  const setMoreBusy = (busy) => {
+    if (busy) {
+      if (moreSpinner) return;
+      moreSpinner = spinnerModule.createWhirlpool(13);
+      moreSpinner.element.style.cssText += ';margin:0;flex:0 0 auto;transform:translateY(-2px);';
+      btn.insertBefore(moreSpinner.element, btn.firstChild);
+      return;
+    }
+    if (!moreSpinner) return;
+    const el = moreSpinner.element;
+    moreSpinner.destroy();
+    el?.remove();
+    moreSpinner = null;
+  };
+
+  const setSearchMoreVisible = (visible) => {
+    if (searchMoreBtn) searchMoreBtn.style.display = visible ? 'inline-flex' : 'none';
+    if (searchMoreSep) searchMoreSep.style.display = visible ? 'inline' : 'none';
+  };
+  setSearchMoreVisible(expanded);
+
+  const setSearchMoreLabel = (label, disabled = false) => {
+    if (searchMoreLabel) searchMoreLabel.textContent = label;
+    if (searchMoreBtn) searchMoreBtn.disabled = disabled;
+  };
+
+  const setSearchMoreBusy = (busy) => {
+    if (!searchMoreBtn) return;
+    const icon = searchMoreBtn.querySelector('svg');
+    if (busy) {
+      if (searchMoreSpinner) return;
+      if (icon) icon.style.display = 'none';
+      searchMoreSpinner = spinnerModule.createWhirlpool(13);
+      searchMoreSpinner.element.style.cssText += ';margin:0;flex:0 0 auto;transform:translateY(-2px);';
+      searchMoreBtn.insertBefore(searchMoreSpinner.element, searchMoreBtn.firstChild);
+      return;
+    }
+    if (icon) icon.style.display = '';
+    if (!searchMoreSpinner) return;
+    const el = searchMoreSpinner.element;
+    searchMoreSpinner.destroy();
+    el?.remove();
+    searchMoreSpinner = null;
+  };
+
+  const load = async (append) => {
+    if (loading || exhausted) return;
+    loading = true;
+    btn.disabled = true;
+    if (searchMoreBtn) searchMoreBtn.disabled = true;
+    const ctx = _makeCtx();
+    if (append) {
+      setSearchMoreBusy(true);
+    } else {
+      btn.textContent = 'More Results';
+      setMoreBusy(true);
+      panel.innerHTML = '';
+      panel.style.display = 'none';
+    }
+    try {
+      let results;
+      if (append) {
+        const res = await fetch(`${API_BASE}/api/search/query`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, provider: 'auto', count: 20 }),
+        });
+        const data = await res.json().catch(() => null);
+        results = Array.isArray(data?.results) ? data.results : [];
+      } else {
+        const data = await _fetchSearchPayload(query, 10, 8000, { noSave: _isIncognitoActive() });
+        results = Array.isArray(data?.results) ? data.results : [];
+      }
+      const extra = results.map(item => ({ item, url: _safeHttpUrl(item?.url) }))
+        .filter(({ url }) => url && url !== topUrl && !seen.has(url));
+      if (!extra.length) {
+        exhausted = true;
+        if (append) {
+          setSearchMoreLabel('No more results', true);
+        } else {
+          panel.innerHTML = '';
+          panel.style.display = 'none';
+          btn.textContent = 'No more results';
+          setSearchMoreLabel('No more results', true);
+        }
+        return;
+      }
+      const start = append ? panel.children.length : 0;
+      const html = extra.map(({ item }, index) => _moreResultMarkup(item, ctx, start + index)).join('');
+      if (append) panel.insertAdjacentHTML('beforeend', html);
+      else panel.innerHTML = html;
+      _wireQuickLookupSnippets(reply);
+      extra.forEach(({ url }) => seen.add(url));
+      panel.dataset.loaded = 'true';
+      panel.style.display = 'block';
+      btn.textContent = 'Show less';
+      expanded = true;
+      setSearchMoreVisible(true);
+      setSearchMoreLabel('Search more');
+      _scrollQuickLookupToBottom(reply);
+    } catch (_) {
+      if (append) {
+        setSearchMoreLabel('Search more');
+      } else {
+        panel.innerHTML = '';
+        panel.style.display = 'none';
+        btn.textContent = 'More Results';
+      }
+    } finally {
+      loading = false;
+      setMoreBusy(false);
+      setSearchMoreBusy(false);
+      const hasLoaded = panel.dataset.loaded === 'true';
+      if (hasLoaded || !exhausted) {
+        btn.disabled = false;
+      }
+      if (!exhausted && searchMoreBtn) {
+        searchMoreBtn.disabled = false;
+      }
+    }
+  };
+
+  btn.addEventListener('click', async () => {
+    if (loading) return;
+    if (expanded) {
+      panel.style.display = 'none';
+      btn.textContent = 'More Results';
+      expanded = false;
+      setSearchMoreVisible(false);
+      _scrollQuickLookupToBottom(reply);
+      return;
+    }
+    if (panel.dataset.loaded === 'true') {
+      panel.style.display = 'block';
+      btn.textContent = 'Show less';
+      expanded = true;
+      setSearchMoreVisible(true);
+      _scrollQuickLookupToBottom(reply);
+      return;
+    }
+    await load(false);
+  });
+
+  if (searchMoreBtn) {
+    searchMoreBtn.addEventListener('click', () => load(panel.dataset.loaded === 'true'));
+  }
+}
+
+export async function autoQuickLookup(value, options = {}) {
+  const target = _autoLookupTarget(value);
+  if (!target) return null;
+  try {
+    const top = await _fetchTopResult(target, 5000, options.signal || null);
+    if (!top || !_autoLookupMatches(target, top)) return null;
+    return { query: target, top };
+  } catch (_) {
+    return null;
+  }
+}
+
+export function showQuickLookupCard(lookup, options = {}) {
+  if (!lookup) return null;
+  const originSessionId = options.sessionId || sessionModule.getCurrentSessionId();
+  const shouldPersist = options.persist === true && !_isIncognitoActive();
+  const { reply, spinner } = _spinnerReply('Searching', { kind: 'wave', elapsed: true });
+  _stripSearchPreviewChrome(reply.el);
+  Promise.resolve(lookup).then(result => {
+    spinner.destroy();
+    const currentSessionId = sessionModule.getCurrentSessionId();
+    if (!reply.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
+      reply.el.remove();
+      return;
+    }
+    if (!result || !result.top) {
+      reply.el.remove();
+      return;
+    }
+    const ctx = _makeCtx();
+    const markup = _topResultMarkup(result.query, result.top, ctx);
+    _replaceSlashReply(reply, markup.html);
+    reply.el.dataset.quickLookupReady = 'true';
+    _wireQuickLookupMore(reply, result.query, result.top);
+    _wireQuickLookupImages(reply, result.query);
+    _wireQuickLookupSummarize(reply);
+    _wireQuickLookupSnippets(reply);
+    _scrollQuickLookupToBottom(reply);
+    if (shouldPersist) {
+      _persistMsg('assistant', markup.finalText, {
+        source: 'slash',
+        quick_lookup: {
+          query: result.query,
+          top: result.top,
+          extras: [],
+          label: 'Top web result',
+          expanded: false,
+        },
+      }, originSessionId);
+    }
+  }).catch(() => {
+    spinner.destroy();
+    reply.el.remove();
+  });
+  return reply;
+}
+
+async function _cmdGo(args, ctx) {
+  const query = args.join(' ').trim();
+  if (!query) { slashReply('Usage: /go &lt;domain or search&gt;'); return true; }
+
+  const originSessionId = sessionModule.getCurrentSessionId();
+  const shouldPersist = !_isIncognitoActive();
+  const { reply: pending, spinner } = _spinnerReply(`Searching ${query}`, { kind: 'wave', elapsed: true });
+  _stripSearchPreviewChrome(pending.el);
+  let finalText = '';
+  let top = null;
+  let abortedForSwitch = false;
+  try {
+    const data = await _fetchSearchPayload(query, 10, 8000, { noSave: !shouldPersist });
+    const currentSessionId = sessionModule.getCurrentSessionId();
+    if (!pending.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
+      abortedForSwitch = true;
+      pending.el.remove();
+      return true;
+    }
+    const results = Array.isArray(data?.results) ? data.results : [];
+    top = results.find(item => _safeHttpUrl(item?.url)) || null;
+    if (!top) {
+      finalText = `No results for "${query}".`;
+      _replaceSlashReply(pending, `<span>${ctx.esc(finalText)}</span>`);
+    } else {
+      const topUrl = _safeHttpUrl(top.url);
+      const extras = results.filter(item => {
+        const url = _safeHttpUrl(item?.url);
+        return url && url !== topUrl;
+      });
+      const markup = _topResultMarkup(query, top, ctx, extras);
+      finalText = markup.finalText;
+      _replaceSlashReply(pending, markup.html);
+      _wireQuickLookupMore(pending, query, top);
+      _wireQuickLookupImages(pending, query);
+      _wireQuickLookupSummarize(pending);
+      _wireQuickLookupSnippets(pending);
+    }
+  } catch (err) {
+    const currentSessionId = sessionModule.getCurrentSessionId();
+    if (!pending.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
+      abortedForSwitch = true;
+      pending.el.remove();
+      return true;
+    }
+    finalText = `Lookup failed: ${err?.message || err}`;
+    _replaceSlashReply(pending, `<span>${ctx.esc(finalText)}</span>`);
+  } finally {
+    spinner.destroy();
+  }
+  if (abortedForSwitch || !shouldPersist) return true;
+  const persistMeta = { source: 'slash' };
+  if (top) {
+    persistMeta.quick_lookup = {
+      query,
+      top,
+      extras: [],
+      label: 'Top web result',
+      expanded: false,
+    };
+  }
+  _persistMsg('assistant', finalText, persistMeta, originSessionId);
+  return true;
+}
+
+export async function runInlineSearch(query) {
+  const trimmed = String(query || '').trim();
+  if (!trimmed) return false;
+  const originSessionId = sessionModule.getCurrentSessionId();
+  _hideWelcomeScreen();
+  _addMessage('user', trimmed);
+  if (!_isIncognitoActive()) {
+    _persistMsg('user', trimmed, { source: 'slash' }, originSessionId);
+  }
+  await _cmdGo([trimmed], _makeCtx());
+  return true;
+}
+
+export async function showInlineSearchPreview(query, options = {}) {
+  const trimmed = String(query || '').trim();
+  if (!trimmed) return null;
+  const originSessionId = options.sessionId || sessionModule.getCurrentSessionId();
+  const shouldPersist = options.persist === true && !_isIncognitoActive();
+  const { reply, spinner } = _spinnerReply(`Searching ${trimmed}`, { kind: 'wave', elapsed: true });
+  _stripSearchPreviewChrome(reply.el);
+  try {
+    const data = await _fetchSearchPayload(trimmed, 10, 8000, { skipDomain: true });
+    const currentSessionId = sessionModule.getCurrentSessionId();
+    if (!reply.el.isConnected || (originSessionId && currentSessionId && currentSessionId !== originSessionId)) {
+      reply.el.remove();
+      return null;
+    }
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const top = results.find(item => _safeHttpUrl(item?.url)) || null;
+    if (!top) {
+      reply.el.remove();
+      return null;
+    }
+    const topUrl = _safeHttpUrl(top.url);
+    const extras = results.filter(item => {
+      const url = _safeHttpUrl(item?.url);
+      return url && url !== topUrl;
+    });
+    const ctx = _makeCtx();
+    const markup = _topResultMarkup(trimmed, top, ctx, extras, {
+      expanded: options.expanded === true,
+      label: options.label || 'SearXNG',
+    });
+    _replaceSlashReply(reply, markup.html);
+    _wireQuickLookupMore(reply, trimmed, top);
+    _wireQuickLookupImages(reply, trimmed);
+    _wireQuickLookupSummarize(reply);
+    _wireQuickLookupSnippets(reply);
+    _scrollQuickLookupToBottom(reply);
+    if (shouldPersist) {
+      _persistMsg('assistant', markup.finalText, {
+        source: 'slash',
+        quick_lookup: {
+          query: trimmed,
+          top,
+          extras,
+          label: options.label || 'SearXNG',
+          expanded: options.expanded === true,
+        },
+      }, originSessionId);
+    }
+    return reply;
+  } catch (_) {
+    reply.el.remove();
+    return null;
+  } finally {
+    spinner.destroy();
+  }
+}
+
+export function hydrateInlineSearchPreview(el, data) {
+  if (!el || !data?.query || !data?.top) return;
+  const body = el.querySelector('.body');
+  if (!body) return;
+  const ctx = _makeCtx();
+  const markup = _topResultMarkup(
+    String(data.query || ''),
+    data.top,
+    ctx,
+    Array.isArray(data.extras) ? data.extras : [],
+    {
+      expanded: data.expanded === true,
+      label: data.label || 'SearXNG',
+    },
+  );
+  _stripSearchPreviewChrome(el);
+  body.innerHTML = markup.html;
+  el.dataset.raw = body.textContent;
+  _wireQuickLookupMore({ el, body }, String(data.query || ''), data.top);
+  _wireQuickLookupImages({ el, body }, String(data.query || ''));
+  _wireQuickLookupSummarize({ el, body });
+  _wireQuickLookupSnippets({ el, body });
+}
+
+if (typeof window !== 'undefined') {
+  window.__odysseusHydrateQuickLookup = hydrateInlineSearchPreview;
+  try {
+    const pending = window.__odysseusPendingQuickLookups || [];
+    window.__odysseusPendingQuickLookups = [];
+    pending.forEach((el) => {
+      if (!el || !el.isConnected || el.dataset.savedQuickLookup === '1') return;
+      try {
+        hydrateInlineSearchPreview(el, JSON.parse(el.dataset.quickLookupJson || 'null'));
+        el.dataset.savedQuickLookup = '1';
+      } catch (err) {
+        console.warn('Failed to hydrate queued SearXNG preview:', err);
+      }
+    });
+  } catch (_) {}
+}
+
 // ── Search ──
 
 async function _cmdSearch(args, ctx) {
   const query = args.join(' ');
-  if (!query) { slashReply('Usage: /find &lt;query&gt;'); return true; }
+  if (!query) { slashReply('Usage: /find &lt;query&gt;', { showFooter: false }); return true; }
   const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(query)}&limit=20`, { credentials: 'same-origin' });
   if (res.ok) {
     const data = await res.json();
     const results = Array.isArray(data) ? data : (data.results || []);
-    if (!results.length) { slashReply(`No results for "${ctx.esc(query)}"`); return true; }
+    if (!results.length) { slashReply(`No results for "${ctx.esc(query)}"`, { showFooter: false }); return true; }
     const lines = results.slice(0, 20).map(r => {
       const name = ctx.esc(r.session_name || r.name || 'Untitled');
       const snippet = ctx.esc((r.content_snippet || r.content || r.snippet || '').slice(0, 100));
       const sid = r.session_id || '';
       return `<a href="#${sid}" style="color:var(--red);text-decoration:none">${name}</a>  ${snippet}`;
     });
-    slashReply(`<pre>${lines.join('\n')}</pre>`);
-  } else { slashReply('Search failed'); }
+    slashReply(`<pre>${lines.join('\n')}</pre>`, { showFooter: false });
+  } else { slashReply('Search failed', { showFooter: false }); }
   return true;
 }
 
@@ -2105,27 +3048,6 @@ async function _cmdCompact(args, ctx) {
 
 // ── TTS ──
 
-async function _cmdTts(args, ctx) {
-  const text = args.join(' ');
-  if (!text) { slashReply('Usage: /tts &lt;text to speak&gt;'); return true; }
-  slashReply('Synthesizing...');
-  try {
-    const res = await fetch(`${API_BASE}/api/tts/synthesize`, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, format: 'base64' })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.audio) {
-        const audio = new Audio('data:audio/wav;base64,' + data.audio);
-        audio.play();
-        slashReply('Playing...');
-      } else { slashReply('No audio returned'); }
-    } else { slashReply('TTS failed (is Kokoro running?)'); }
-  } catch(e) { slashReply('TTS service unavailable'); }
-  return true;
-}
 
 // ── Demo ──
 
@@ -2987,8 +3909,7 @@ async function _cmdTourTheme(args, ctx) {
   let modal = document.getElementById('theme-modal');
   if (!modal || modal.classList.contains('hidden')) {
     const opener = document.getElementById('tool-theme-btn')
-      || document.getElementById('rail-theme')
-      || document.getElementById('open-theme-btn');
+      || document.getElementById('rail-theme');
     if (opener) opener.click();
     for (let i = 0; i < 25 && run.isActive(); i++) {
       const stillActive = await run.delay(80);
@@ -3120,8 +4041,7 @@ async function _cmdTourSettings(args, ctx) {
   // Open the settings modal.
   let modal = document.getElementById('settings-modal');
   if (!modal || modal.classList.contains('hidden')) {
-    const opener = document.getElementById('rail-settings')
-      || document.getElementById('tool-settings-btn');
+    const opener = document.getElementById('rail-settings');
     if (opener) opener.click();
     for (let i = 0; i < 25 && run.isActive(); i++) {
       const stillActive = await run.delay(80);
@@ -3315,209 +4235,6 @@ async function _cmdTourGallery(args, ctx) {
   _clickTab(GALLERY_TOUR.finalTab);
   run.finish();
   await typewriterReply(GALLERY_TOUR.doneText);
-  return true;
-}
-
-// ── Notes tour ──
-async function _cmdTourNotes(args, ctx) {
-  // Clear the chat input so "/tour-notes" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
-
-  // Open the notes pane (it's a side sheet, not a .modal).
-  let pane = document.getElementById('notes-pane');
-  if (!pane) {
-    const opener = document.getElementById('tool-notes-btn')
-      || document.getElementById('rail-notes');
-    if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
-      pane = document.getElementById('notes-pane');
-      if (pane) break;
-    }
-  }
-  if (!pane) {
-    slashReply('Could not open Notes. Try clicking the Notes tool first.');
-    return true;
-  }
-
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    const _tStart = performance.now();
-    let _rafId = 0;
-    const tick = () => {
-      update();
-      if (performance.now() - _tStart < 500) _rafId = requestAnimationFrame(tick);
-    };
-    _rafId = requestAnimationFrame(tick);
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      if (_rafId) cancelAnimationFrame(_rafId);
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
-        const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(_makeHalo(target));
-        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-        tooltip.classList.remove('tour-fade-in');
-        tooltip.innerHTML =
-          '<div class="tour-text">' + text + '</div>' +
-          '<div class="tour-nav">' +
-            '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-            '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-            '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-          '</div>';
-        requestAnimationFrame(() => {
-          _positionTooltip(target, placement);
-          tooltip.classList.add('tour-fade-in');
-        });
-
-        const onClick = (e) => {
-          const hit = e.target.closest && e.target.closest('[data-act]');
-          const act = hit && hit.dataset.act;
-          if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
-        };
-        tooltip.addEventListener('click', onClick);
-      }, before ? 160 : 0);
-    });
-  }
-
-  const steps = [
-    { sel: '#notes-pane',
-      text: '<b>Notes</b> is your basic todo list, and also where reminders are managed.',
-      placement: 'center-above' },
-    { sel: '#notes-pane .notes-pane-body',
-      text: 'Your notes show up here. You can also <b>ask Odysseus in chat</b> to take a note for you.' },
-    { sel: '#notes-search',
-      text: '<b>Search</b> across every note — title, body, tags, the works.' },
-    { sel: '#notes-view-toggle',
-      text: 'Switch between <b>grid</b> and <b>list</b> views — pick whichever fits your brain.' },
-    { sel: '#notes-archive-toggle',
-      text: '<b>Archive</b> stashes old notes you don\'t want cluttering the active view but still want to keep.' },
-    { sel: '#notes-select-btn',
-      text: '<b>Select</b> drops you into multi-select mode for bulk archive or delete.' },
-  ];
-
-  for (let i = 0; i < steps.length; i++) {
-    const step = steps[i];
-    const res = await _showStep(step.sel, step.text, {
-      isFirst: i === 0,
-      isLast: i === steps.length - 1,
-      before: step.before,
-      placement: step.placement,
-    });
-    if (res === 'skip') { _clear(); return true; }
-    if (res === 'back') { if (i > 0) i -= 2; continue; }
-  }
-
-  _clear();
-  await typewriterReply('That\'s Notes. Write down whatever you want to remember.');
   return true;
 }
 
@@ -4237,92 +4954,6 @@ async function _cmdPrompt(args, ctx) {
 
 // ── Setup ──
 
-function _ensureSetupSpotlightStyles() {
-  if (document.getElementById('setup-spotlight-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'setup-spotlight-styles';
-  s.textContent = `
-    .setup-spotlight-halo{position:fixed;z-index:10000;pointer-events:none;border:2px solid var(--accent,var(--red));
-      border-radius:10px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent,var(--red)) 18%,transparent),
-      0 0 22px color-mix(in srgb,var(--accent,var(--red)) 42%,transparent);
-      opacity:0;transition:opacity .22s ease-out,transform .22s ease-out;transform:scale(.985)}
-    .setup-spotlight-halo.visible{opacity:1;transform:scale(1)}
-    .setup-spotlight-halo.breathing{animation:setupSpotlightBreathe 1.65s ease-in-out infinite}
-    @keyframes setupSpotlightBreathe{
-      0%,100%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,var(--red)) 14%,transparent),0 0 16px color-mix(in srgb,var(--accent,var(--red)) 30%,transparent);transform:scale(.992)}
-      50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--accent,var(--red)) 24%,transparent),0 0 30px color-mix(in srgb,var(--accent,var(--red)) 54%,transparent);transform:scale(1.006)}
-    }
-    .setup-inline-link{appearance:none;border:0;background:transparent;color:var(--accent,var(--red));font:inherit;font-weight:700;
-      padding:0;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
-    .setup-inline-link:hover{color:var(--fg)}
-  `;
-  document.head.appendChild(s);
-}
-
-function _visibleSetupTarget(selector) {
-  const targets = Array.from(document.querySelectorAll(selector));
-  return targets.find(el => {
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
-  });
-}
-
-function _showSetupSpotlight(selector, duration = 1800, options = {}) {
-  _ensureSetupSpotlightStyles();
-  const target = _visibleSetupTarget(selector);
-  if (!target) return Promise.resolve();
-  target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-  const halo = document.createElement('div');
-  halo.className = 'setup-spotlight-halo';
-  if (options.breathe) halo.classList.add('breathing');
-  document.body.appendChild(halo);
-  const update = () => {
-    const r = target.getBoundingClientRect();
-    halo.style.top = (r.top - 5) + 'px';
-    halo.style.left = (r.left - 5) + 'px';
-    halo.style.width = (r.width + 10) + 'px';
-    halo.style.height = (r.height + 10) + 'px';
-  };
-  update();
-  window.addEventListener('resize', update);
-  window.addEventListener('scroll', update, true);
-  requestAnimationFrame(() => halo.classList.add('visible'));
-  return new Promise(resolve => {
-    let done = false;
-    let timer = null;
-    const inputEl = document.getElementById('message');
-    const cleanup = () => {
-      if (done) return;
-      done = true;
-      halo.classList.remove('visible');
-      setTimeout(() => {
-        window.removeEventListener('resize', update);
-        window.removeEventListener('scroll', update, true);
-        if (options.cancelOnType && inputEl) {
-          inputEl.removeEventListener('input', cleanup);
-          inputEl.removeEventListener('keydown', cleanup);
-          inputEl.removeEventListener('paste', cleanup);
-          inputEl.removeEventListener('focus', cleanup);
-          inputEl.removeEventListener('pointerdown', cleanup);
-          inputEl.removeEventListener('mousedown', cleanup);
-        }
-        if (timer) clearTimeout(timer);
-        halo.remove();
-        resolve();
-      }, 240);
-    };
-    if (options.cancelOnType && inputEl) {
-      inputEl.addEventListener('input', cleanup);
-      inputEl.addEventListener('keydown', cleanup);
-      inputEl.addEventListener('paste', cleanup);
-      inputEl.addEventListener('focus', cleanup);
-      inputEl.addEventListener('pointerdown', cleanup);
-      inputEl.addEventListener('mousedown', cleanup);
-    }
-    timer = setTimeout(cleanup, duration);
-  });
-}
 
 function _runSetupEndpointSpotlight() {
   const input = document.getElementById('message');
@@ -4583,6 +5214,7 @@ async function _cmdShortcuts(args, ctx) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'copy-code';
+  btn.setAttribute('aria-label', 'Copy code');
   btn.setAttribute('data-code', pre.textContent);
   btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   pre.appendChild(btn);
@@ -5147,6 +5779,13 @@ const COMMANDS = {
     noUserBubble: true,
     usage: '/workspace [set <path> | clear | pick]',
   },
+  plan: {
+    alias: ['planmode'],
+    category: 'Agent',
+    help: 'Toggle plan mode (propose a plan only)',
+    handler: _cmdPlan,
+    usage: '/plan [on|off]',
+  },
   memory: {
     alias: ['m'],
     category: 'Memory',
@@ -5422,6 +6061,14 @@ const COMMANDS = {
     help: 'List available models',
     handler: _cmdModels,
     usage: '/models'
+  },
+  go: {
+    alias: ['top', 'lookup'],
+    category: 'Utility',
+    help: 'Top web result (no AI answer)',
+    handler: _cmdGo,
+    noUserBubble: true,
+    usage: '/go google maps  ·  /go grok.com'
   },
   search: {
     alias: ['ws', 'websearch'],
@@ -5863,6 +6510,11 @@ const slashCommands = {
   handleSlashCommand,
   handleSetupInput,
   handleSetupWizard,
+  autoQuickLookup,
+  showQuickLookupCard,
+  runInlineSearch,
+  showInlineSearchPreview,
+  hydrateInlineSearchPreview,
   slashReply,
   typewriterReply,
   typewriterInto,

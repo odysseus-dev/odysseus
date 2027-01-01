@@ -811,17 +811,35 @@ def to_http_exception(exc: Exception) -> HTTPException:
     return HTTPException(502, "ChatGPT Subscription request failed.")
 
 
+def _response_parts(content: Any, *, from_assistant: bool) -> list[dict]:
+    """Message content in the form that the Responses API takes. Images stay images."""
+    text_type = "output_text" if from_assistant else "input_text"
+    if not isinstance(content, list):
+        return [{"type": text_type, "text": "" if content is None else str(content)}]
+    texts, images = [], []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        image = part.get("image_url")
+        url = image.get("url") if isinstance(image, dict) else image
+        if part.get("type") in ("image_url", "input_image") and isinstance(url, str) and url:
+            images.append({"type": "input_image", "image_url": url})
+        else:
+            texts.append(str(part.get("text") or part.get("content") or ""))
+    if from_assistant:
+        images = []
+    parts = [{"type": text_type, "text": "\n".join(texts)}] if texts or not images else []
+    return parts + images
+
+
 def build_responses_input(messages: list[dict]) -> list[dict]:
     input_items: list[dict] = []
     for msg in messages or []:
         role = msg.get("role") or "user"
         if role == "tool":
             role = "user"
-        content = msg.get("content")
-        if isinstance(content, list):
-            text = "\n".join(str(part.get("text") or part.get("content") or "") for part in content if isinstance(part, dict))
-        else:
-            text = "" if content is None else str(content)
-        input_type = "output_text" if role == "assistant" else "input_text"
-        input_items.append({"role": role, "content": [{"type": input_type, "text": text}]})
+        input_items.append({
+            "role": role,
+            "content": _response_parts(msg.get("content"), from_assistant=role == "assistant"),
+        })
     return input_items

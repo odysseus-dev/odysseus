@@ -78,3 +78,25 @@ def test_hand_edits_are_credited_to_their_author_and_the_gallery_shows_it():
     assert "function _captionSourceLabel(source, esc)" in js
     assert "User: ${esc(who || 'unknown')}" in js and "Vision: ${esc(who.split('/').pop())}" in js
     assert "${_captionSourceLabel(img.caption_source, _esc)}" in js
+
+
+def test_gallery_ocr_replaces_the_author_with_its_own(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.gallery import gallery_routes
+    from src.agent_tools import ocr_engine
+    image = tmp_path / "p.png"
+    image.write_bytes(b"png")
+    with isolated_session_database(tmp_path) as (_manager, database):
+        _gallery_row(database, source="user:bob")
+        monkeypatch.setattr(gallery_routes, "SessionLocal", database.SessionLocal)
+        monkeypatch.setattr(gallery_routes, "get_current_user", lambda request: "bob")
+        monkeypatch.setattr(gallery_routes, "_gallery_image_path", lambda name: image)
+        monkeypatch.setattr(ocr_engine, "extract_image_text", lambda path: {"lines": [{"t": "Closed on Sunday"}]})
+        app = FastAPI()
+        app.include_router(gallery_routes.setup_gallery_routes())
+        reply = TestClient(app).post("/api/gallery/photo/ocr?mode=local").json()
+        assert reply["ok"] and reply["caption_source"] == "vision:local-ocr"
+        with database.SessionLocal() as db:
+            row = db.get(database.GalleryImage, "photo")
+            assert (row.caption, row.caption_source) == ("Closed on Sunday", "vision:local-ocr")

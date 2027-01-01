@@ -287,7 +287,7 @@ def test_calendar_visual_asset_versions_are_bumped():
     versions = []
     for src in [
         (ROOT / rel).read_text()
-        for rel in ("static/app.js", "static/js/chatRenderer.js", "static/js/emailInbox.js")
+        for rel in ("static/app.js", "static/js/chatRenderer.js")
     ] + [email_library_source()]:
         match = re.search(r"calendar\.js\?v=([A-Za-z0-9_-]+)", src)
         assert match

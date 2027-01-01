@@ -143,28 +143,43 @@ export function toggleFullscreen() {
     if (mdToolbar?._syncOverflow) requestAnimationFrame(mdToolbar._syncOverflow);
   }
 
+/**
+ * Tapping a pane button while a field is focused must not blur the field, or the
+ * on-screen keyboard closes. Cancelling the pointerdown does that. Some touch
+ * browsers then drop the native click and others still send it, so send one here
+ * and swallow the native one if it follows.
+ */
 export function bindPaneLayoutPointerSupport({ pane }) {
-{
-      let _kbBtn = null;
-      pane.addEventListener('pointerdown', (e) => {
-        _kbBtn = null;
-        if (e.pointerType !== 'touch') return;
-        const btn = e.target.closest && e.target.closest('button');
-        if (!btn) return;
-        const ae = document.activeElement;
-        if (!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA'))) return;
-        e.preventDefault();   // keep focus; this cancels the native touch click
-        _kbBtn = btn;
-      }, true);
-      pane.addEventListener('pointerup', (e) => {
-        const btn = _kbBtn; _kbBtn = null;
-        if (!btn) return;
-        if (e.target.closest && e.target.closest('button') === btn) {
-          btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-        }
-      }, true);
-      pane.addEventListener('pointercancel', () => { _kbBtn = null; }, true);
-    }
+    const NATIVE_CLICK_WINDOW_MS = 700;
+    let pressed = null;
+    let sentAt = 0;
+    pane.addEventListener('pointerdown', (e) => {
+      pressed = null;
+      sentAt = 0;
+      if (e.pointerType !== 'touch') return;
+      const btn = e.target.closest?.('button');
+      if (!btn) return;
+      const ae = document.activeElement;
+      if (!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA'))) return;
+      e.preventDefault();
+      pressed = btn;
+    }, true);
+    pane.addEventListener('pointerup', (e) => {
+      const btn = pressed;
+      pressed = null;
+      if (!btn || e.target.closest?.('button') !== btn) return;
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      sentAt = Date.now();
+    }, true);
+    pane.addEventListener('pointercancel', () => { pressed = null; }, true);
+    pane.addEventListener('click', (e) => {
+      if (!e.isTrusted || !sentAt) return;
+      const duplicate = Date.now() - sentAt < NATIVE_CLICK_WINDOW_MS;
+      sentAt = 0;
+      if (!duplicate) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
 }
 
 export function bindPaneLayoutControls({ divider, pane, paneLifetime, isRight }) {

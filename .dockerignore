@@ -21,6 +21,7 @@ secrets.env~
 **/#secrets.env#
 !secrets.env.example
 /data/
+/cookbook-data/
 /logs/
 .git/
 .claude/
