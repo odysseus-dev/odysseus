@@ -177,7 +177,7 @@ export const SETTINGS_PANELS = Object.freeze([
         scope: 'server',
         label: 'Web search',
         description: 'Search provider, API keys and fallback providers.',
-        keywords: ['web', 'provider', 'searxng', 'duckduckgo', 'brave', 'google', 'tavily', 'serper', 'you.com', 'api key', 'results', 'fallback'],
+        keywords: ['web', 'provider', 'searxng', 'duckduckgo', 'brave', 'google', 'tavily', 'serper', 'you.com', 'keenable', 'exa', 'parallel', 'api key', 'results', 'fallback'],
       },
       {
         id: 'deep-research',

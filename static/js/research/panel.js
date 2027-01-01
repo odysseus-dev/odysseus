@@ -365,7 +365,7 @@ export function closePanel() {
 }
 
 function _buildPanelHTML() {
-  const searchProviders = ['', 'searxng', 'duckduckgo', 'tavily', 'brave', 'google', 'serper', 'you_com'];
+  const searchProviders = ['', 'searxng', 'duckduckgo', 'tavily', 'brave', 'google', 'serper', 'you_com', 'keenable', 'exa', 'parallel'];
   const providerOpts = searchProviders.map(p =>
     `<option value="${p}">${p || 'Default'}</option>`
   ).join('');

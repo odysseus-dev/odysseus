@@ -21,9 +21,7 @@ from src.search_passages import search_excerpt
 import httpx
 
 from .analytics import (
-    NetworkError,
-    ParseError,
-    RateLimitError,
+    SearchEngineError,
     error_logger,
     _record_query,
 )
@@ -47,6 +45,7 @@ from .providers import (
     _get_provider_key,
     _get_result_count,
 )
+from .mcp_providers import exa_search, keenable_search, parallel_search
 from .content import (
     fetch_webpage_content,
     extract_key_points,
@@ -125,6 +124,12 @@ def _call_provider(provider_name: str, query: str, count: int, time_filter: str 
         return serper_search(query, count, time_filter)
     elif provider_name == "you_com":
         return you_com_search(query, count, time_filter)
+    elif provider_name == "keenable":
+        return keenable_search(query, count, time_filter)
+    elif provider_name == "exa":
+        return exa_search(query, count, time_filter)
+    elif provider_name == "parallel":
+        return parallel_search(query, count, time_filter)
     return []
 
 
@@ -921,8 +926,11 @@ def searxng_search_results(query: str, count: int = 10, time_filter: str = None)
                 # failure. Advance to another provider rather than repeating
                 # the exact request and spending the tool deadline twice.
                 break
-            except (NetworkError, ParseError, RateLimitError) as e:
-                error_logger.error(f"{provider_name} search error (attempt {attempt + 1}): {e}")
+            except SearchEngineError as e:
+                # The provider said why. Asking again at once gets the same
+                # answer and spends the tool deadline twice.
+                error_logger.error(f"{provider_name} search error: {e}")
+                break
             except Exception as e:
                 error_logger.error(f"Unexpected error during {provider_name} search (attempt {attempt + 1}): {e}")
         if results:
@@ -1059,6 +1067,8 @@ def comprehensive_web_search(
             except Exception as e:
                 last_err = e
                 logger.warning(f"Comprehensive search: {provider_name} attempt {attempt + 1} failed: {e}")
+                if isinstance(e, SearchEngineError):
+                    break
         if search_results:
             break
         if last_err is not None:

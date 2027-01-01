@@ -10,7 +10,8 @@ const SURFACE_LABELS = {
 };
 const SEARCH_LABELS = {
   searxng: 'SearXNG', duckduckgo: 'DuckDuckGo', brave: 'Brave', google_pse: 'Google PSE',
-  google: 'Google', tavily: 'Tavily', serper: 'Serper', you_com: 'You.com', disabled: 'Disabled',
+  google: 'Google', tavily: 'Tavily', serper: 'Serper', you_com: 'You.com',
+  keenable: 'Keenable', exa: 'Exa', parallel: 'Parallel', disabled: 'Disabled',
 };
 
 function jst(date) {

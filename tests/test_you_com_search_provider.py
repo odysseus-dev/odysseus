@@ -436,7 +436,7 @@ def test_frontend_optional_key_behavior():
     settings_js = (root / "static/js/settings/searchProviders.js").read_text(encoding="utf-8")
 
     # 1. You.com is registered as an optional-key provider
-    assert "_searchOptionalKey = { you_com: 1 };" in settings_js
+    assert "_searchOptionalKey = { you_com: 1, " in settings_js
 
     # 2. Keyless mode is not flagged as misconfigured in Deep Research
     assert "!hasKey && !_searchOptionalKey[prov]" in settings_js

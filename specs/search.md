@@ -37,7 +37,9 @@ Research provider naming is not fully normalized in the UI: some frontend select
 
 `services/search/service.py` owns `SearchService`, the async facade exported by `services.search` and `services`. It wraps the synchronous comprehensive search path off the event loop and maps route-style output into service result rows.
 
-`services/search/providers.py` owns provider-specific calls for SearXNG, Brave, DuckDuckGo, Google PSE, Tavily, Serper, and You.com. `PROVIDER_INFO`, provider availability, missing-key behavior, and provider dispatch live there.
+`services/search/providers.py` owns provider-specific calls for SearXNG, Brave, DuckDuckGo, Google PSE, Tavily, Serper, and You.com. `PROVIDER_INFO`, provider availability, and missing-key behavior live there; `_call_provider()` in `core.py` dispatches.
+
+`services/search/mcp_providers.py` owns Keenable, Exa, and Parallel; see [Hosted MCP Providers](#hosted-mcp-providers).
 
 `services/search/query.py` owns query enhancement and sanitization, including stripping markdown/code-fence noise from model- or user-supplied queries before provider calls and extracting Unicode/non-ASCII capitalized entity names. `services/search/ranking.py` owns result ranking, including word-boundary title/snippet/subject matching so short query terms do not match unrelated substrings.
 
@@ -51,9 +53,22 @@ Runtime behavior:
 
 - disabled search returns disabled/unavailable text in the comprehensive path;
 - missing keyed-provider secrets return empty provider results instead of exposing secrets;
+- providers in `OPTIONAL_KEY_PROVIDERS` (You.com, Keenable, Exa, Parallel) are always available, use a key only when one is added, and ignore the legacy shared `search_api_key`;
 - SearXNG retries through JSON variants before HTML fallback, pins English/general-engine defaults where needed, and maps news/recency settings into provider time filters;
 - comprehensive search retries providers and then walks the fallback chain;
 - `/api/search/query` is a direct provider test/query path and does not use the comprehensive fallback chain. Direct provider result limits can be controlled dynamically by the caller.
+
+### Hosted MCP Providers
+
+Keenable, Exa, and Parallel publish search as hosted MCP servers. Each search is one JSON-RPC `tools/call` POST: no handshake, no MCP SDK session, and no server registered in Settings. They are opt-in: neither the default provider nor the default fallback chain sends them a query. Their page-reading tools are not used; `web_fetch` stays on the local fetcher.
+
+| Provider | Tool | Publication window | SafeSearch | Optional key |
+| --- | --- | --- | --- | --- |
+| `keenable` | `search_web_pages` at `api.keenable.ai/mcp` | `published_after` | `moderation`, left out when the query is a URL because Keenable refuses it there | `KEENABLE_API_KEY`, sent as `X-API-Key` |
+| `exa` | `web_search_advanced_exa` at `mcp.exa.ai/mcp`, named in the URL's `tools` parameter because the default tool has no filters | `startPublishedDate` | `moderation`, on or off | `EXA_API_KEY`, sent as a bearer token |
+| `parallel` | `web_search` at `mcp.parallel.ai/mcp` | asked for in the objective; hits dated outside it are dropped and undated ones kept | none | `PARALLEL_API_KEY`, sent as a bearer token |
+
+A failed search raises a `SearchEngineError` subclass that says why, never repeating the key; most other providers log a failure and return empty. The search loops take the next provider at once, and the reason reaches the agent's "Tried:" line and deep research's `_last_search_error`. A spent free quota can be an HTTP 429 or an HTTP 200 with a failed tool call. A hit without a usable link is skipped. The timeout is 10 seconds, below the general request timeout, because the agent's `web_search` has 30 seconds for the whole chain.
 
 ## Content Fetching
 

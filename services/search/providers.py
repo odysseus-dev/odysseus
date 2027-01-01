@@ -1,4 +1,7 @@
-"""Search provider implementations: SearXNG, Brave, DuckDuckGo, Google PSE, Tavily, Serper, You.com."""
+"""Search provider implementations: SearXNG, Brave, DuckDuckGo, Google PSE, Tavily, Serper, You.com.
+
+Also the provider registry and key lookup. Keenable, Exa and Parallel are in mcp_providers.py.
+"""
 
 import json
 import logging
@@ -28,8 +31,15 @@ PROVIDER_INFO = {
     # Keyless by default (free agent search); optional YDC_API_KEY upgrades
     # to the keyed Search API. needs_key stays False so fresh installs work.
     "you_com":  ("You.com",           False, False),
+    # Keyless through their hosted MCP servers (see mcp_providers.py).
+    "keenable": ("Keenable",          False, False),
+    "exa":      ("Exa",               False, False),
+    "parallel": ("Parallel",          False, False),
     "disabled": ("Disabled",          False, False),
 }
+
+# Providers that work without a key and use one only when it is added.
+OPTIONAL_KEY_PROVIDERS = frozenset({"you_com", "keenable", "exa", "parallel"})
 
 
 # ── Settings helpers ──
@@ -68,17 +78,20 @@ def _get_provider_key(provider: str) -> str:
         "tavily": "tavily_api_key",
         "serper": "serper_api_key",
         "you_com": "ydc_api_key",
+        "keenable": "keenable_api_key",
+        "exa": "exa_api_key",
+        "parallel": "parallel_api_key",
     }
     field = key_map.get(provider, "")
     if field:
         val = (settings.get(field) or "").strip()
         if val:
             return val
-    # Legacy fallback: old shared search_api_key field. Skipped for You.com:
-    # its key is optional, and a stale key from another provider would turn
-    # a working keyless setup into 401s on the keyed endpoint.
+    # Legacy fallback: old shared search_api_key field. Skipped where the key is
+    # optional: a stale key from another provider would turn a working keyless
+    # setup into 401s.
     legacy = (settings.get("search_api_key") or "").strip()
-    if legacy and provider != "you_com":
+    if legacy and provider not in OPTIONAL_KEY_PROVIDERS:
         return legacy
     env_map = {
         # DATA_BRAVE_API_KEY is the historical Odysseus name; BRAVE_API_KEY is
@@ -88,6 +101,9 @@ def _get_provider_key(provider: str) -> str:
         "tavily": ("TAVILY_API_KEY",),
         "serper": ("SERPER_API_KEY",),
         "you_com": ("YDC_API_KEY",),
+        "keenable": ("KEENABLE_API_KEY",),
+        "exa": ("EXA_API_KEY",),
+        "parallel": ("PARALLEL_API_KEY",),
     }
     for env_name in env_map.get(provider, ()):
         value = (os.environ.get(env_name) or "").strip()
@@ -110,7 +126,7 @@ def provider_configured(provider: str) -> bool:
     if provider in {"searxng", "searxng_yep"}:
         # Only the Docker install brings its own search server.
         return local_server.answers(_get_search_instance())
-    if provider in {"duckduckgo", "you_com"}:
+    if provider == "duckduckgo" or provider in OPTIONAL_KEY_PROVIDERS:
         return True
     if provider not in {"brave", "google_pse", "tavily", "serper"}:
         return False
@@ -158,6 +174,10 @@ def _safesearch_for(provider: str) -> Optional[str]:
     if provider == "you_com":
         # You.com Search API: safesearch=off|moderate|strict
         return level
+    if provider == "keenable":
+        return None if level == "off" else level
+    if provider == "exa":
+        return None if level == "off" else "on"
     return None
 
 
