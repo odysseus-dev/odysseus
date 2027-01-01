@@ -132,6 +132,9 @@ class ActionReceipt:
         }
         # The app's tools name the record they changed here.
         self._reported = str(result.get('response') or result.get('results') or '')[:500]
+        if self.tool.startswith('mcp__email__'):
+            # The built-in email server says in its text what the mail server confirmed.
+            self._reported = str(result.get('stdout') or result.get('error') or result.get('stderr') or '')[:500]
         if self.tool == 'write_file' and result.get('write_noop') is True:
             self.outcome['write_noop'] = True
         if unverified_patch:

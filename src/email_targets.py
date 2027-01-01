@@ -81,7 +81,9 @@ _YES_WORDS = frozenset(
     "yes yeah yep yup sure ok okay go ahead do it them that those all please thanks thank you confirmed delete remove "
     "permanently forever oui ja si sí merci danke gracias".split())
 # The app adds these lines below an answer.
-_OUTCOME_NOTE = re.compile(r"External operation\b.*")
+_OUTCOME_NOTE = re.compile(
+    r"External operation\b.*|(?:The email(?: to \S+)?|No emails|\d+ of \d+ emails|It is not known whether the emails?(?: to \S+)?)"
+    r" (?:was|were)\b.*")
 
 
 @dataclass(frozen=True)

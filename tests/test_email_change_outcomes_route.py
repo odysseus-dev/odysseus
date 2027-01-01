@@ -1,0 +1,199 @@
+"""What a chat shows after a mail change, through the real chat route and both engines.
+
+The real app runs in its own process with throwaway data. Only the model (a
+local HTTP server that plays a script) and the mail server are stand-ins.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+MODELS = ("Ajax", "regular")
+
+PROBE = r'''
+import asyncio, json, os, sys, threading, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+sys.modules['fastembed'] = MagicMock()
+SCRIPTS, RESULTS, CALLS, REPORTS = {}, {}, [], []
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        script = SCRIPTS.get(body['model'], [])
+        step = script.pop(0) if body.get('tools') and script else 'Finished.'
+        if isinstance(step, str):
+            delta, finish = {'content': step}, 'stop'
+        else:
+            delta, finish = {'tool_calls': [
+                {'index': 0, 'id': 'call-' + uuid.uuid4().hex[:8], 'type': 'function',
+                 'function': {'name': step[0], 'arguments': json.dumps(step[1])}}]}, 'tool_calls'
+        chunks = [{'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]},
+                  {'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}]}]
+        self.send_response(200)
+        self.send_header('content-type', 'text/event-stream')
+        self.end_headers()
+        self.wfile.write((''.join('data: ' + json.dumps(c) + '\n\n' for c in chunks) + 'data: [DONE]\n\n').encode())
+
+
+server = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+URL = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
+
+import app
+import routes.chat_routes as chat_routes
+from httpx import ASGITransport, AsyncClient
+from mcp_servers import email_server
+from src.mcp_manager import McpManager
+from src.settings import load_settings, save_settings
+from src.tool_utils import set_mcp_manager
+
+LISTING = """Found 2 emails:
+UID: 41
+From: Weekly Deals <deals@example.com>
+Subject: Offers
+UID: 42
+From: Weekly Deals <deals@example.com>
+Subject: More offers"""
+
+
+class Mailbox:
+    async def call_tool(self, name, arguments):
+        if name in {'list_email_accounts', 'list_emails', 'search_emails', 'read_email'}:
+            return SimpleNamespace(content=[SimpleNamespace(text=LISTING)], isError=False)
+        CALLS.append(name)
+        if REPORTS[0] is None:
+            raise TimeoutError('timed out')
+        return SimpleNamespace(content=[SimpleNamespace(text=REPORTS[0])], isError=False)
+
+
+async def connect_mailbox():
+    mail = McpManager()
+    mail._sessions['email'] = Mailbox()
+    mail._connections['email'] = {'status': 'connected', 'name': 'Email', 'transport': 'stdio'}
+    mail._tools['email'] = [{'name': t.name, 'description': t.description, 'input_schema': t.inputSchema}
+                            for t in await email_server.list_tools()]
+    mail._resource_endpoints['email'] = ('stdio:email', 'throwaway')
+    mail._register_resource_connection('email', mail._sessions['email'])
+    set_mcp_manager(mail)
+
+
+chat_routes._post_response_extraction_allowed = lambda **k: False
+chat_routes._clear_orphaned_session_endpoint = lambda *a, **k: False
+
+
+async def main():
+    await connect_mailbox()
+    manager, auth = app.app.state.session_manager, app.app.state.auth_manager
+    async with AsyncClient(transport=ASGITransport(app=app.app), base_url='http://testserver', timeout=60) as client:
+        assert auth.setup('alice', 'alice-password-1234')
+        login = await client.post('/api/auth/login', json={'username': 'alice', 'password': 'alice-password-1234'})
+        assert login.status_code == 200
+        save_settings({**load_settings(), 'preview_full_access': True})
+        for label, message, script, report in json.loads(os.environ['PROBE_CASES']):
+            for kind in ('Ajax', 'regular'):
+                sid, model = 's' + uuid.uuid4().hex, kind + '-' + uuid.uuid4().hex[:8]
+                manager.create_session(sid, sid, URL, model, owner='alice')
+                # Each engine lists the mail tools under its own names.
+                SCRIPTS[model] = [step if isinstance(step, str) or kind == 'Ajax'
+                                  else [step[0].removeprefix('mcp__email__'), step[1]] for step in script]
+                REPORTS[:], CALLS[:] = [report], []
+                response = await client.post('/api/chat_stream', data={
+                    'session': sid, 'mode': 'agent', 'use_rag': 'false', 'no_memory': 'true',
+                    'no_documents': 'true', 'message': message})
+                assert response.status_code == 200, response.text[-1500:]
+                events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: {')]
+                metrics = next((e['data'] for e in events if e.get('type') == 'metrics'), {})
+                saved = (await client.get(f'/api/history/{sid}')).json()
+                saved = saved.get('history', saved) if isinstance(saved, dict) else saved
+                RESULTS.setdefault(label, {})[kind] = {
+                    'calls': list(CALLS), 'own_engine': bool(metrics.get('clean_v3_preview')),
+                    'saved': [m['content'] for m in saved if m.get('role') == 'assistant'][-1],
+                    'shown': [e['content'] for e in events if e.get('type') == 'final_response'][-1:]}
+
+asyncio.run(main())
+Path(os.environ['PROBE_RESULT']).write_text(json.dumps(RESULTS), encoding='utf-8')
+'''
+
+SEARCH = ["mcp__email__search_emails", {"query": "Weekly Deals"}]
+BOTH = {"uids": ["41", "42"]}
+CHANGES = {
+    "delete": ("Delete the emails from Weekly Deals", [SEARCH], ["mcp__email__bulk_email", {"action": "delete", **BOTH}]),
+    "archive": ("Archive the emails from Weekly Deals", [SEARCH], ["mcp__email__bulk_email", {"action": "archive", **BOTH}]),
+    "send": ("Send an email to bob@example.com saying hello", [],
+             ["mcp__email__send_email", {"to": "bob@example.com", "subject": "Hello", "body": "hello"}]),
+}
+LEFT = " 1 of the 2 requested were not in INBOX and were not changed."
+OUTCOMES = {
+    ("delete", "done"): ("Done — 2 email(s) moved to Trash.", "2 emails were moved to Trash."),
+    ("archive", "done"): ("Done — 2 email(s) archived.", "2 emails were archived."),
+    ("send", "done"): ("Sent email to ['bob@example.com'] with subject 'Hello'.", "The email to bob@example.com was sent."),
+    ("delete", "partial"): ("Done — 1 email(s) moved to Trash." + LEFT,
+                            "1 of 2 emails was moved to Trash. The rest was not changed."),
+    ("archive", "partial"): ("Done — 1 email(s) archived." + LEFT, "1 of 2 emails was archived. The rest was not changed."),
+    ("send", "partial"): ("Sent email to 1 of 2 recipients (the mail server refused eve@example.com) with subject 'Hello'.",
+                          "The email was sent to 1 of 2 recipients. The mail server did not accept the others."),
+    ("delete", "failed"): ("Error: No matching UIDs found in INBOX; 0 of 2 email(s) moved to Trash.",
+                           "No emails were moved to Trash."),
+    ("archive", "failed"): ("Error: No matching UIDs found in INBOX; 0 of 2 email(s) archived.", "No emails were archived."),
+    ("send", "failed"): ("Error: The email was not sent: Connection refused", "The email to bob@example.com was not sent."),
+    ("delete", "unknown"): (None, "It is not known whether the emails were moved to Trash. Check the mailbox first."),
+    ("archive", "unknown"): (None, "It is not known whether the emails were archived. Check the mailbox first."),
+    ("send", "unknown"): (None, "It is not known whether the email to bob@example.com was sent. Check your Sent folder "
+                                "first, because sending it again could deliver it twice."),
+}
+
+
+@pytest.fixture(scope="module")
+def played(tmp_path_factory):
+    base = tmp_path_factory.mktemp("email-outcomes")
+    data, result = base / "data", base / "result.json"
+    data.mkdir()
+    cases = []
+    for (change, outcome), (report, _fact) in OUTCOMES.items():
+        message, before, call = CHANGES[change]
+        # A model that is told to go on makes the same change a second time.
+        cases.append([f"{change} {outcome}", message, [*before, call, "Done.", call, "Done."], report])
+    environment = {
+        **{name: value for name, value in os.environ.items() if name != "ODYSSEUS_SPEC_ROUTER_URL"},
+        "ODYSSEUS_DATA_DIR": str(data), "DATABASE_URL": "sqlite:///" + (data / "app.db").as_posix(),
+        "AUTH_ENABLED": "true", "LOCALHOST_BYPASS": "false", "CHROMADB_PORT": "59999",
+        "PROBE_RESULT": str(result), "PROBE_CASES": json.dumps(cases),
+        "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8",
+    }
+    run = subprocess.run([sys.executable, "-B", "-c", PROBE], env=environment, cwd=ROOT,
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    assert run.returncode == 0, run.stdout[-1500:] + run.stderr[-4000:]
+    return json.loads(result.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("change, outcome", OUTCOMES)
+def test_the_chat_says_what_happened_to_the_mail(played, change, outcome, model):
+    turn = played[f"{change} {outcome}"][model]
+    fact = OUTCOMES[change, outcome][1]
+    assert turn["shown"] == [fact] and turn["saved"] == fact
+    # Nothing asks the model to make the change again.
+    assert turn["calls"] == [CHANGES[change][2][0].removeprefix("mcp__email__")]
+
+
+def test_both_engines_were_used(played):
+    for turns in played.values():
+        assert [turns[model]["own_engine"] for model in MODELS] == [True, False]

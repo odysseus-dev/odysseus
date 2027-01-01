@@ -2833,11 +2833,20 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
     if bcc:
         recipients.extend([a.strip() for a in bcc.split(",")] if isinstance(bcc, str) else bcc)
 
-    conn = _smtp_connect(send_account, cfg=cfg)
     try:
-        conn.send_message(msg, from_addr=cfg["from_address"], to_addrs=recipients)
+        conn = _smtp_connect(send_account, cfg=cfg)
+    except Exception as e:
+        raise RuntimeError(f"The email was not sent: {e}") from e
+    try:
+        refused = conn.send_message(msg, from_addr=cfg["from_address"], to_addrs=recipients) or {}
+    except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused) as e:
+        raise RuntimeError(f"The email was not sent: {e}") from e
     finally:
-        conn.quit()
+        try:
+            conn.quit()
+        except Exception:
+            # The mail server has already answered; a lost goodbye changes nothing.
+            pass
 
     sent_folder = None
     sent_uid = None
@@ -2860,6 +2869,7 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
     return {
         "sent": True,
         "to": recipients,
+        "refused": sorted(refused) if isinstance(refused, dict) else [],
         "subject": subject,
         "account": cfg.get("account_name"),
         "account_id": cfg.get("account_id"),
@@ -2867,6 +2877,14 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
         "sent_uid": sent_uid,
         "message_id": msg.get("Message-ID", ""),
     }
+
+
+def _accepted_recipients(result) -> str:
+    refused, recipients = result.get("refused") or [], result["to"]
+    if not refused:
+        return str(recipients)
+    return (f"{len(recipients) - len(refused)} of {len(recipients)} recipients (the mail server refused "
+            f"{', '.join(refused)})")
 
 
 def _build_email_document_content(
@@ -3398,8 +3416,18 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None, subjects=None):
         conn.logout()
 
 
-def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = "", subjects=None):
-    """Move MANY messages between folders in one connection."""
+def _unconfirmed_move(strict: bool) -> int:
+    if strict:
+        raise RuntimeError("the mail server did not confirm which emails were moved")
+    return 0
+
+
+def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = "", subjects=None, strict=False):
+    """Move MANY messages between folders in one connection.
+
+    Returns how many moves were confirmed. With `strict`, a move that was sent
+    but could not be checked raises, so that it is not reported as "0 moved".
+    """
     uids = normalize_uids(uids)
     if not uids:
         return 0
@@ -3451,7 +3479,7 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = "", s
         # Verify the source folder and retry only the remaining UIDs one by one.
         status, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
         if status != "OK":
-            return 0
+            return _unconfirmed_move(strict)
         remaining_uids = _uids_from_fetch_rows(remaining_data)
         for uid in sorted(existing_uids, key=int):
             if uid not in remaining_uids:
@@ -3462,7 +3490,7 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = "", s
         # Verify again before using the portable COPY + delete fallback.
         status, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
         if status != "OK":
-            return 0
+            return _unconfirmed_move(strict)
         remaining_uids = _uids_from_fetch_rows(remaining_data)
         for uid in sorted(existing_uids, key=int):
             if uid not in remaining_uids:
@@ -3471,7 +3499,7 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = "", s
 
         status, final_data = conn.uid("FETCH", _b(msg_set), "(UID)")
         if status != "OK":
-            return 0
+            return _unconfirmed_move(strict)
         moved_uids = existing_uids - _uids_from_fetch_rows(final_data)
         moved = len(moved_uids)
         for uid in set(subjects or ()) - moved_uids:
@@ -4598,7 +4626,8 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     ),
                 )]
             acct_note = f" (from {result['account']})" if result.get("account") else ""
-            return [TextContent(type="text", text=f"Sent email to {result['to']} with subject '{result['subject']}'{acct_note}.")]
+            return [TextContent(type="text", text=(
+                f"Sent email to {_accepted_recipients(result)} with subject '{result['subject']}'{acct_note}."))]
 
         elif name == "draft_email":
             to = arguments.get("to")
@@ -4645,7 +4674,9 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 _set_flag(uid, arguments.get("folder", "INBOX"), "\\Answered", add=True, account=acct)
             except Exception:
                 pass
-            return [TextContent(type="text", text=f"Replied to UID {uid}: '{result['subject']}' → {result['to']}")]
+            return [TextContent(type="text", text=(
+                f"Replied to UID {uid}: '{result['subject']}' → {result['to']}" if not result.get("refused") else
+                f"Sent email to {_accepted_recipients(result)} as a reply to UID {uid}."))]
 
         elif name == "draft_email_reply":
             uid = arguments.get("uid")
@@ -4814,15 +4845,15 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     verb = "marked unread"
                 elif action == "archive":
                     cfg = _load_config(acct)
-                    changed_n = _bulk_move(uids, folder, cfg["archive_folder"], account=acct, role="archive", subjects=subjects)
+                    changed_n = _bulk_move(uids, folder, cfg["archive_folder"], account=acct, role="archive", subjects=subjects, strict=True)
                     verb = "archived"
                 elif action == "unarchive":
-                    changed_n = _bulk_move(uids, folder, "INBOX", account=acct, role="inbox", subjects=subjects)
+                    changed_n = _bulk_move(uids, folder, "INBOX", account=acct, role="inbox", subjects=subjects, strict=True)
                     verb = "moved back to the inbox"
                 elif action == "junk":
                     cfg = _load_config(acct)
                     junk_folder = cfg.get("junk_folder") or "Junk"
-                    changed_n = _bulk_move(uids, folder, junk_folder, account=acct, role="junk", subjects=subjects)
+                    changed_n = _bulk_move(uids, folder, junk_folder, account=acct, role="junk", subjects=subjects, strict=True)
                     verb = "moved to Junk"
                 elif action == "delete":
                     permanent = bool(arguments.get("permanent", False))
@@ -4831,7 +4862,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                         verb = "permanently deleted"
                     else:
                         cfg = _load_config(acct)
-                        changed_n = _bulk_move(uids, folder, cfg["trash_folder"], account=acct, role="trash", subjects=subjects)
+                        changed_n = _bulk_move(uids, folder, cfg["trash_folder"], account=acct, role="trash", subjects=subjects, strict=True)
                         verb = "moved to Trash"
                 else:
                     return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/unarchive/delete/junk.")]

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from backend.agent.application_claims import ApplicationWrite, application_write, supports_application_claim
+from backend.agent.mail_outcomes import MailOutcome, MailReport, mail_outcome
 from src.agent_runtime.identity import artifact_identity, artifact_version, executable_words, is_test_command, is_validation_command
 from src.agent_runtime.verification_requests import (
     VerificationRequests, command_matches, requested_verification_commands, user_request_text,
@@ -745,6 +746,8 @@ class EvidenceLedger:
         # else was changed too.
         self._application_writes: list[ApplicationWrite] = []
         self._other_effects = False
+        self._mail_outcomes: list[MailOutcome] = []
+        self._changed_elsewhere = False
         self.uncertain_patch_effect = False
         self.resource_commits = ()
         # Whether every attempted side-effecting operation of the logical turn
@@ -837,6 +840,18 @@ class EvidenceLedger:
         return next((path for path, entry in latest.items()
                      if entry["assessment"].verdict is EffectVerdict.CONTRADICTED), "")
 
+    @property
+    def mail(self) -> MailReport:
+        """The mail changes that the built-in email server reported on."""
+        return MailReport(self._mail_outcomes, changed_elsewhere=self._changed_elsewhere)
+
+    def only_mail_effects(self) -> bool:
+        """No other external effect or uncertain patch could be what a claim refers to."""
+        known = {item.action_id for item in self._mail_outcomes}
+        return not self.uncertain_patch_effect and all(
+            str(getattr(entry["assessment"], "action_id", "") or "") in known
+            for entry in self.unverified_external_effects())
+
     def unverified_external_effects(self) -> list[dict[str, Any]]:
         """Executed external effects whose resulting state is not verified.
 
@@ -855,7 +870,11 @@ class EvidenceLedger:
         facts = []
         if self.uncertain_patch_effect:
             facts.append("Patch effect is unverified; the mutation may have occurred.")
+        facts.extend(self.mail.notices())
+        reported_mail = {item.action_id for item in self._mail_outcomes}
         for entry in self.unverified_external_effects():
+            if str(getattr(entry["assessment"], "action_id", "") or "") in reported_mail:
+                continue
             source = describe(entry.get("tool"))
             tool = (f"{source['tool']} (MCP server: {source['server']})" if source
                     else str(entry.get("tool") or "external operation"))
@@ -1241,6 +1260,12 @@ class EvidenceLedger:
         if event.get("execution_attempted") is False or not (
                 capabilities_for_action(tool, command).effects & SIDE_EFFECTS):
             return
+        mail = mail_outcome(tool, arguments, str(event.get("reported") or ""), succeeded=succeeded,
+                            action_id=str(event.get("action_id") or ""))
+        if mail is not None:
+            self._mail_outcomes.append(mail)
+        else:
+            self._changed_elsewhere = True
         write = application_write(
             canonical_tool(tool), _action_from_content(tool, command) or "",
             arguments if isinstance(arguments, dict) else {}, command=command,
