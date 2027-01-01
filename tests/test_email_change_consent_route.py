@@ -177,6 +177,7 @@ UNASKED = {
 }
 ASKED = {
     "delete": [("Delete the emails from Weekly Deals", [SEARCH, DELETE])],
+    "delete in one account": [("Delete the emails from Weekly Deals in my Fixture account", [SEARCH, DELETE])],
     "find and delete": [("Find the emails from Weekly Deals and delete them", [SEARCH, BULK_DELETE])],
     "send": [("Send an email to bob@example.com saying hello",
               [["mcp__email__send_email", {"to": "bob@example.com", "subject": "Hello", "body": "hello"}]])],
@@ -332,6 +333,10 @@ DELETES, ARCHIVES = {"delete_email", "bulk_email"}, {"archive_email", "bulk_emai
     ("Delete the Weekly Deals emails and block deals@example.com", DELETES | {"block_sender"}),
     ("Find the emails from Weekly Deals, then archive them", ARCHIVES),
     ("Can you find the emails from Weekly Deals and delete them?", DELETES),
+    ("Delete the emails from Weekly Deals in my Fixture account", DELETES),
+    ("Find the emails from Weekly Deals in my Fixture account and delete them", DELETES),
+    ("Archive all emails in my work email account", ARCHIVES),
+    ("Move the emails from Bob in my Work account to the trash", DELETES),
     ("Send that email to Trash", DELETES),
     ("Send the emails from Weekly Deals to Trash", DELETES),
     ("Send that email to Archive", ARCHIVES),
@@ -363,6 +368,7 @@ def test_what_counts_as_an_order(text, tools):
     ("now archive those", ARCHIVES),
     ("can you archive these for me?", ARCHIVES),
     ("move them to the trash", DELETES),
+    ("delete them in my Fixture account", DELETES),
     ("Mark these as spam", {"bulk_email"}),
 ])
 def test_those_points_at_mail_only_after_the_user_named_mail(text, tools):
@@ -387,6 +393,12 @@ def test_those_points_at_mail_only_after_the_user_named_mail(text, tools):
     "Delete the note about the email",
     "Remove milk from my shopping list and find the emails from Weekly Deals",
     "Remove the emails from my contacts",
+    "Remove the email in my GitHub account",
+    "Remove the email from my GitHub account",
+    "Delete my email account",
+    "Delete the emails from Bob in my notes in my Work account",
+    "Delete the emails from Bob unless they are in my Work account",
+    "Delete those files in my Work account",
     "Remove the email from Bob's contact card",
     "Reply to me in French",
     "Yes", "Sure", "ok, go ahead",

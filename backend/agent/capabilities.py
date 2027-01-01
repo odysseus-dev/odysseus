@@ -327,6 +327,10 @@ _MAIL_TARGET = re.compile(
 _POINTER_TARGET = re.compile(
     r"(?:(?:all|both)\s+(?:of\s+)?)?(?:it|them|those|these|that|this|all|both|everything"
     r"|(?:" + _DETERMINER + r"\s+)+(?:ones?|messages?|threads?|\d+|two|three))" + _SHORT_TAIL, re.I)
+# "The emails from Bob in my Work account" names where the mail is. "The email in my
+# GitHub account" may be a setting of that account, so one bare "email" is not enough.
+_IN_ACCOUNT = re.compile(r"\s+in\s+(?:my|the)\s+(?:[\w&.@'-]+\s+){0,3}?account" + _SHORT_TAIL + r"$", re.I)
+_SEVERAL_MAILS = re.compile(r"\b(?:e-?mails|mails|newsletters|from|by|about|them|those|these)\b", re.I)
 _ADDRESS = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
 # A capitalized word is a person, unless it is a mail folder: "send that email to Trash".
 _NAME = r"(?!(?:trash|bin|junk|spam|archive|drafts?|inbox)\b)(?-i:[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2})"
@@ -374,6 +378,9 @@ _HOLD = re.compile(
 
 def _mail_target(target, about_mail):
     """Whether the object of a change is mail, and not a note, a file or the like."""
+    account = _IN_ACCOUNT.search(target)
+    if account and not _UNCLEAR.search(account[0]) and _SEVERAL_MAILS.search(target[:account.start()]):
+        target = target[:account.start()]
     if about_mail and _POINTER_TARGET.fullmatch(target):
         return True
     # "That" in front of the noun points at a message. Elsewhere it starts a quotation.
