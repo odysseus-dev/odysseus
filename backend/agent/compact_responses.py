@@ -44,7 +44,7 @@ def preview_tool_result_text(result, tool, args):
     output = result.get('output') or result.get('error') or result
     if canonical(tool) == 'edit_document' and result.get('doc_id') and not result.get('error'):
         output = {
-            'action': 'edit', 'applied': result.get('applied', 0),
+            'action': 'edit', 'title': result.get('title'), 'applied': result.get('applied', 0),
             'skipped': result.get('skipped', 0), 'version': result.get('version'),
             'partial': bool(result.get('partial')),
         }

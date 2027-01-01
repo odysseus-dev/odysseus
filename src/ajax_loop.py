@@ -692,21 +692,51 @@ def _blocks_before_inference(turn_contract) -> bool:
     )
 
 
-def _spec_unavailable_reply(unavailable, owner=None) -> str:
+def _tools_off_note(unavailable, owner=None) -> str:
+    """What Ajax is told when the tool for a request is off. Ajax writes the answer, never the app."""
     blocked = set(unavailable or ())
     from src.settings import get_setting
     turned_off = blocked & set(get_setting("disabled_tools", []) or [])
-    if not turned_off and blocked & (set(WEB_TOOL_NAMES) | {"private_browser", "youtube_tool"}):
-        return ("Web or browser access is unavailable for this chat. Enable Web search "
-                "in the chat controls, if available, and ask me to check again. "
-                "I have not opened the page or verified its contents.")
-    names = ", ".join(sorted(turned_off or blocked)).replace("private_browser", "the private browser") or "the needed tool"
     from src.tool_security import blocked_tools_for_owner
-    if blocked & set(blocked_tools_for_owner(owner)):
-        return (f"I did not do this, because {names} is only available to administrators here. "
-                "Ask an administrator of this server to do it, or to make your account an administrator.")
-    return (f"I did not do this, because {names} is turned off. Turn it on here and ask again: "
-            "[Open Built-in Tools](#settings-tools--builtin-tools)")
+    names = ", ".join(sorted(turned_off or blocked)).replace("private_browser", "the private browser")
+    if not turned_off and blocked & (set(WEB_TOOL_NAMES) | {"private_browser", "youtube_tool"}):
+        names = "web search"
+        fix = "turn on Web search in the chat controls"
+    elif blocked & set(blocked_tools_for_owner(owner)):
+        fix = "ask an administrator of this server"
+    else:
+        fix = "turn it on here: [Open Built-in Tools](#settings-tools--builtin-tools)"
+    return (f"{names} is off in this chat. Answer from what you know and do what your other tools can do. "
+            "Only if the answer depends on something you cannot know without it, such as news, scores, weather, "
+            f"prices or who holds a job now, say that you could not check it and that the user can {fix}. "
+            "Never make up a result.")
+
+
+async def _say_when_not_checked(stream, note):
+    """Without Web search and without another tool the answer may be out of date: say so under it."""
+    text, used_tool = "", False
+    web_off = note.startswith(("web search", "web_search"))
+    hint = " Turn it on in the chat controls to check." if note.startswith("web search") else ""
+    async for chunk in stream:
+        if web_off and chunk.startswith("data: {"):
+            data = json.loads(chunk[6:])
+            used_tool = used_tool or data.get("type") == "tool_start"
+            text += str(data.get("delta") or "")
+        elif (chunk.startswith("data: [DONE]") and web_off and text.strip() and not used_tool and "web search" not in text.lower()):
+            yield "data: " + json.dumps({"delta": f"\n\n*Web search is off, so this may be out of date.{hint}*"}) + "\n\n"
+        yield chunk
+
+
+def _without_tools_that_are_off(turn_contract, unavailable):
+    from src.turn_contract import _ACTIVE_CONTRACT
+    off = set(unavailable or ())
+    contract = replace(
+        turn_contract, unavailable=frozenset(), routing_experiment="spec-tool-off",
+        required=frozenset(turn_contract.required) - off, offered=frozenset(turn_contract.offered) - off,
+        schema_json=tuple(s for s in turn_contract.schema_json if json.loads(s)["function"]["name"] not in off),
+        required_read_operation=None)
+    _ACTIVE_CONTRACT.set(contract)
+    return contract
 
 
 def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy, messages=None):
@@ -859,7 +889,7 @@ def _spec_round_contract(turn_contract, routed, model):
     """
     from src.ajax_model import round_granularity
     if (routed is turn_contract or not round_granularity(model)
-            or getattr(routed, "routing_experiment", "") == "spec-policy-denied"):
+            or getattr(routed, "routing_experiment", "") in {"spec-policy-denied", "spec-web-off"}):
         return routed
     from src.turn_contract import _ACTIVE_CONTRACT
     _ACTIVE_CONTRACT.set(turn_contract)
@@ -914,15 +944,26 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
     except Exception:
         return turn_contract
     try:
+        from src.spec_router import can_answer_from_memory_async
         from src.spec_router import spec_route_tools_async as _spec_route_tools_early_async
+        question = _extract_last_user_message(messages)
         picks, decided = await _spec_route_tools_early_async(
-            _extract_last_user_message(messages), _spec_router_menu(turn_contract), set(), messages, return_decision=True)
+            question, _spec_router_menu(turn_contract), set(), messages, return_decision=True)
         # The router shapes the visible menu for everyone. For a full-access
         # owner the un-narrowed contract is kept aside so an off-menu call is
         # still admitted at the enforcement point (seen != allowed).
         _spec_keep_pre_router_contract(turn_contract, owner)
         routed = _apply_spec_decision_to_contract(
             turn_contract, picks, decided, disabled_tools, tool_policy, messages)
+        if (getattr(routed, "routing_experiment", "") == "spec-policy-denied"
+                and set(routed.unavailable) == {"web_search"}
+                and set(turn_contract.capabilities or ()) <= {"unknown"}
+                and await can_answer_from_memory_async(question, messages)):
+            # The router also picks web search for plain knowledge ("Who wrote Hamlet?"). With Web search off the
+            # model answers that by itself, without tools: it would only look for the answer in files and calendars.
+            from src.turn_contract import _ACTIVE_CONTRACT
+            routed = replace(routed, unavailable=frozenset(), routing_experiment="spec-web-off")
+            _ACTIVE_CONTRACT.set(routed)
         return _spec_round_contract(turn_contract, routed, model)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
@@ -1005,18 +1046,16 @@ async def stream_ajax_turn(
         yield 'data: [DONE]\n\n'
         return
 
+    base_contract = turn_contract
+    tools_off_note = ""
     turn_contract = await _spec_router_contract_async(
         turn_contract, messages, disabled_tools, endpoint_url, model, owner, headers,
         tool_policy=tool_policy)
     if (turn_contract is not None
             and getattr(turn_contract, "routing_experiment", "") == "spec-policy-denied"):
-        # A selected but disallowed tool is a policy outcome, not an invitation
-        # to generate an ungrounded answer with an empty tool menu.
-        reply = _spec_unavailable_reply(turn_contract.unavailable, owner)
-        yield 'data: ' + json.dumps({"type": "turn_contract", **turn_contract.audit()}) + '\n\n'
-        yield 'data: ' + json.dumps({"delta": reply}) + '\n\n'
-        yield 'data: [DONE]\n\n'
-        return
+        tools_off_note = _tools_off_note(turn_contract.unavailable, owner)
+        turn_contract = _without_tools_that_are_off(
+            base_contract, set(base_contract.unavailable) | set(turn_contract.unavailable))
 
     try:
         _spec_turn = _configured_model_tool_surface_raw(endpoint_url, model, owner, headers=headers) == "spec"
@@ -1025,12 +1064,8 @@ async def stream_ajax_turn(
     # Without a turn contract (scheduled, skill and monitor runs) no Spec
     # routing applies; the turn runs on the compact surface as usual.
     if _spec_turn and _blocks_before_inference(turn_contract):
-        unavailable = ", ".join(sorted(turn_contract.unavailable))
-        yield 'data: ' + json.dumps({"type": "turn_contract", **turn_contract.audit()}) + '\n\n'
-        yield 'data: ' + json.dumps({"delta": "I can’t perform this request with the currently permitted tools "
-                                   f"(unavailable: {unavailable}). I haven’t substituted another tool."}) + '\n\n'
-        yield 'data: [DONE]\n\n'
-        return
+        tools_off_note = _tools_off_note(turn_contract.unavailable, owner)
+        turn_contract = _without_tools_that_are_off(turn_contract, turn_contract.unavailable)
 
     if is_compact_preview_contract(turn_contract):
         from src.clean_agent_preview import stream_preview
@@ -1042,7 +1077,7 @@ async def stream_ajax_turn(
         from src.turn_contract import _ACTIVE_CONTRACT
         _ACTIVE_CONTRACT.set(turn_contract)
         with staged_attachments(uploaded_files if is_ajax_model(model) else None, workspace) as turn_files:
-            async for chunk in stream_preview(
+            async for chunk in _say_when_not_checked(stream_preview(
                 endpoint_url=endpoint_url, model=model, messages=messages, headers=headers,
                 turn_contract=turn_contract, session_id=session_id, owner=owner,
                 disabled_tools=set(disabled_tools) | _caller_hard_denials, tool_policy=tool_policy,
@@ -1053,6 +1088,7 @@ async def stream_ajax_turn(
                 external_origin_seen=external_origin_seen,
                 inherited_sources=inherited_sources,
                 own_data_read=own_data_read,
+                tools_off_note=tools_off_note,
                 workload=workload,
                 delegated_credential=delegated_credential,
                 workspace=workspace,
@@ -1067,7 +1103,7 @@ async def stream_ajax_turn(
                 context_resolution=context_resolution,
                 uploaded_files=turn_files,
                 files_attached=bool(uploaded_files),
-            ):
+            ), tools_off_note):
                 yield chunk
         return
     raise NotAnAjaxTurn

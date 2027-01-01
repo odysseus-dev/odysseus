@@ -415,7 +415,7 @@ def preview_tool_result_text(result, tool, args):
     output = result.get('output') or result.get('error') or result
     if canonical(tool) == 'edit_document' and result.get('doc_id') and not result.get('error'):
         output = {
-            'action': 'edit', 'applied': result.get('applied', 0),
+            'action': 'edit', 'title': result.get('title'), 'applied': result.get('applied', 0),
             'skipped': result.get('skipped', 0), 'version': result.get('version'),
             'partial': bool(result.get('partial')),
         }
@@ -1824,18 +1824,19 @@ def today_line(now=None):
     today = now_user_local(now).date()
     zone = get_user_tz_name()
     area = f' (time zone {zone})' if zone else ''
-    # Small models miscount weekdays, so the coming week is written out.
-    week = ', '.join(f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(1, 8)))
-    return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
+    # Small models miscount days, so the coming week is written out and the next two days are named.
+    days = [f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(8))]
+    return (f'Today is {days[0]} for the user{area}. Tomorrow is {days[1]}. The day after tomorrow is {days[2]}. '
+            f'After that: {", ".join(days[3:])}.')
 
 
-def add_clock(history):
+def add_clock(history, note=''):
     """Put the time next to the request: in the system prompt it would empty the prompt cache every minute."""
     from src.user_time import clock_label, now_user_local, timezone_label
     now = now_user_local()
     clock = {
         'role': 'user', 'metadata': {'trusted': False, 'source': 'clock'},
-        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]',
+        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]' + (f'\n[Context: {note}]' if note else ''),
     }
     for index in range(len(history) - 1, -1, -1):
         message = history[index]
@@ -3449,6 +3450,12 @@ def compact_schemas(schemas, *, model=None):
                 edits['maxItems'] = 12
                 parameters['properties'] = {'edits': edits, 'more': properties['more']}
                 parameters['required'] = ['edits']
+                if 'title' in properties:
+                    properties['title']['description'] = (
+                        'New document title. To rename the document, send only this. The title is not part of the text.'
+                    )
+                    parameters['properties']['title'] = properties['title']
+                    parameters['required'] = []
         elif function.get('name') == 'suggest_document':
             function['description'] = (
                 'Propose inline improvements to the active document without applying them. '
@@ -6605,7 +6612,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
                          context_resolution=None, uploaded_files=None, files_attached=False,
-                         request_authority=MISSING_AUTHORITY, **ignored):
+                         request_authority=MISSING_AUTHORITY, tools_off_note='', **ignored):
     if spec_driver_active(endpoint_url, model, owner, headers):
         yield event({'delta': 'Spec driver mode is unavailable because its authority and completion checks are not supported. No action was performed.'})
         yield 'data: [DONE]\n\n'
@@ -6889,7 +6896,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 (Note.title.like('ody-multinote-%') | (Note.label == 'ody-multinote-fixture')),
             ).all()]
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
-    add_clock(history)
+    add_clock(history, tools_off_note)
     initial_length = len(history)
     reviewed_selections = []
     round_reviews = []
