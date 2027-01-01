@@ -370,12 +370,71 @@ async def test_changing_settings_leaves_one_poller(telegram):
 async def test_a_second_process_on_the_same_data_does_not_poll(telegram):
     first, second = make_service(), make_service()
     await first.configure(token=TOKEN, enabled=True)
+    await until(lambda: first.state == "running")
     await second.start()
-    assert second._poller is None and "Another Odysseus process" in second.error
+    await until(lambda: second.state == "error")
+    assert "Another Odysseus process" in second.error and second._lock is None
     await first.stop()
-    await second.start()
-    assert second._poller is not None
-    await second.stop()
+    try:
+        await until(lambda: second.state == "running")  # It takes over by itself.
+    finally:
+        await second.stop()
+
+
+async def test_one_failed_message_does_not_silence_the_next(telegram, asked, monkeypatch):
+    service = make_service()
+    await service.configure(token=TOKEN, enabled=True)
+    link("alice", ALICE, 1.0)
+    answer, calls = service._answer, []
+
+    async def fails_once(bot, person, text):
+        calls.append(text)
+        if text == "first":
+            await until(lambda: len(service._waiting[str(ALICE)]) == MAX_WAITING)
+            raise OSError("disk")
+        return await answer(bot, person, text)
+
+    monkeypatch.setattr(service, "_answer", fails_once)
+    try:
+        for text in ("first", "a", "b", "c"):
+            telegram.write(ALICE, text)
+            await until(lambda: calls)
+        await until(lambda: len(telegram.replies(ALICE)) == 3)
+    finally:
+        await service.stop()
+    assert calls == ["first", "a", "b", "c"]
+
+
+async def test_an_endless_answer_is_stopped(telegram, monkeypatch):
+    from src.telegram import service as module
+
+    service = make_service()
+    monkeypatch.setattr(module, "ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(turn, "ask", lambda *_: asyncio.Event().wait())
+    monkeypatch.setattr(turn, "open_chat", lambda *_: "chat")
+    await service.configure(token=TOKEN, enabled=True)
+    link("alice", ALICE, 1.0)
+    try:
+        telegram.write(ALICE, "hello")
+        await until(lambda: telegram.replies(ALICE))
+    finally:
+        await service.stop()
+    assert telegram.replies(ALICE)[0].startswith("This took too long")
+
+
+async def test_unlink_is_confirmed_even_right_after_another_command(telegram):
+    service = make_service()
+    store.save_bot(TOKEN, 1, "bot")
+    store.set_enabled(True)
+    link("alice", ALICE, 1.0)
+    telegram.write(ALICE, "/status")
+    telegram.write(ALICE, "/unlink")
+    await service.start()
+    try:
+        await until(lambda: len(telegram.replies(ALICE)) == 2)
+    finally:
+        await service.stop()
+    assert "is disconnected" in telegram.replies(ALICE)[1]
 
 
 def test_the_token_is_stored_encrypted_and_never_used_as_plain_text(telegram):

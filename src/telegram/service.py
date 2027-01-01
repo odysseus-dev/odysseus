@@ -125,8 +125,6 @@ class TelegramService:
                 self.state, self.error = "off", ""
                 return
             token = store.token()
-            if token:
-                self._lock = _lock_poller()
         except TelegramError as error:
             self.state, self.error = "error", str(error)
             return
@@ -201,6 +199,8 @@ class TelegramService:
         async with BotApi(token) as bot:
             while not shutdown.is_shutting_down():
                 try:
+                    if self._lock is None:
+                        self._lock = _lock_poller()
                     updates = await bot.call(
                         "getUpdates", read_timeout=constants.TELEGRAM_POLL_SECONDS + 15,
                         # The first request returns at once, to show that the bot works.
@@ -234,7 +234,9 @@ class TelegramService:
         if sender is None:
             return
         telegram_id = str(sender["id"])
+        linked = False
         try:
+            linked = self.linked(telegram_id) is not None  # Before /unlink changes it.
             reply = await self._reply(bot, telegram_id, sender, message)
         except TelegramError as error:
             reply = str(error)
@@ -242,7 +244,7 @@ class TelegramService:
             logger.warning("Telegram: handling a message failed (%s)", type(error).__name__)
             return
         if reply:
-            self._reply_later(bot, telegram_id, reply, linked=self.linked(telegram_id) is not None)
+            self._reply_later(bot, telegram_id, reply, linked=linked)
 
     def _reply_later(self, bot: BotApi, telegram_id: str, text: str, *, linked: bool) -> None:
         """Send a direct reply without holding up the loop.
@@ -263,11 +265,14 @@ class TelegramService:
 
     async def _send_replies(self, bot: BotApi, telegram_id: str, *, attempts: int) -> None:
         replies = self._replies[telegram_id]
-        while replies:
-            await self._send(bot, telegram_id, replies.popleft(), attempts=attempts)
-        # No await since the check above, so no reply can be left behind.
-        self._replies.pop(telegram_id, None)
-        self._senders.pop(telegram_id, None)
+        try:
+            while replies:
+                await self._send(bot, telegram_id, replies.popleft(), attempts=attempts)
+        finally:
+            # No await since the check above, so no reply can be left behind.
+            if self._senders.get(telegram_id) is asyncio.current_task():
+                self._senders.pop(telegram_id)
+                self._replies.pop(telegram_id, None)
 
     async def _reply(self, bot: BotApi, telegram_id: str, sender: dict, message: dict) -> str:
         """The direct answer to a message, or nothing when a model answers it later."""
@@ -321,26 +326,29 @@ class TelegramService:
         """Answer the waiting messages of one person, one after the other."""
         while waiting := self._waiting.get(telegram_id):
             text = waiting.popleft()
-            async with self._slots:
-                link = self.linked(telegram_id)
-                if link is None:
-                    self._waiting.pop(telegram_id, None)
-                    break
-                answer = await self._answer(bot, link, text)
-                now = self.linked(telegram_id)
-                if now and (now.owner_created, now.linked_at) == (link.owner_created, link.linked_at):
-                    await self._send(bot, telegram_id, answer)
+            try:
+                async with self._slots:
+                    link = self.linked(telegram_id)
+                    if link is None:
+                        break
+                    answer = await self._answer(bot, link, text)
+                    now = self.linked(telegram_id)
+                    if now and (now.owner_created, now.linked_at) == (link.owner_created, link.linked_at):
+                        await self._send(bot, telegram_id, answer)
+            except Exception as error:
+                # One failed message must not silence the ones after it.
+                logger.warning("Telegram: a message was not answered (%s)", type(error).__name__)
         # No await since the last check. An unlinked account was already taken out.
         if self._workers.get(telegram_id) is asyncio.current_task():
             self._workers.pop(telegram_id)
             self._waiting.pop(telegram_id, None)
 
     async def _answer(self, bot: BotApi, link: Link, text: str) -> str:
-        if text == "/new":
-            store.set_session(link, "")
-            return "Your next message starts a new chat."
         typing = asyncio.create_task(self._typing(bot, link.telegram_id))
         try:
+            if text == "/new":
+                store.set_session(link, "")
+                return "Your next message starts a new chat."
             session_id = await asyncio.to_thread(turn.open_chat, self._sessions, link)
             async with asyncio.timeout(ANSWER_SECONDS):
                 answer = await turn.ask(self._app, link, session_id, text)

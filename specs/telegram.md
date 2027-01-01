@@ -18,7 +18,7 @@ It uses the official Bot API over HTTPS. Messages pass through Telegram, and cha
 
 The bot is off by default. An administrator saves one bot token and turns it on. While it is off there is no task and no request to Telegram; the chats already made stay. Removing the bot deletes the token, every link and every code.
 
-Updates are fetched with long polling, so no public address is needed. `TelegramService` keeps one polling task and holds a lock on `data/telegram.json.poller`, so a second process on the same data cannot poll, on Windows too. If another program or a webhook uses the same token, Telegram answers 409; the card says so and the bot retries. A refused token stops the loop until the settings change.
+Updates are fetched with long polling, so no public address is needed. `TelegramService` keeps one polling task and holds a lock on `data/telegram.json.poller`, so a second process on the same data cannot poll, on Windows too. It takes over when the first one ends. If another program or a webhook uses the same token, Telegram answers 409; the card says so and the bot retries. A refused token stops the loop until the settings change.
 
 ## Linking and Identity
 
