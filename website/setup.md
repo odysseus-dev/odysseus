@@ -71,8 +71,9 @@ only when you intentionally want LAN/reverse-proxy access.
 A Helm chart in [`charts/odysseus`](../charts/odysseus) deploys Odysseus and its
 bundled services (ChromaDB, SearXNG, ntfy) into a single namespace. It defaults
 to the GHCR image published by CI (`ghcr.io/odysseus-dev/odysseus:latest`) and
-declares cert-manager as a Helm dependency. Build the dependency first when
-installing from a git checkout:
+declares cert-manager as a Helm dependency and vendors its CRDs in the parent
+chart's `crds/` directory, so a single install works on a fresh cluster. Build
+the dependency first when installing from a git checkout:
 
 ```bash
 helm repo add jetstack https://charts.jetstack.io
@@ -111,10 +112,23 @@ helm upgrade --install ody charts/odysseus \
   --set letsencrypt.email=you@example.com
 ```
 
-Set `cert-manager.enabled=false` if the cluster already has cert-manager, and
-set `certificate.issuerRef.name` to use an existing issuer instead of letting
-the chart create a `ClusterIssuer`. `.env` variables map to chart values —
-non-secret ones under `odysseus.config`, secrets under `odysseus.secrets`. See
+On a fresh cluster, Helm installs the vendored cert-manager CRDs from
+`charts/odysseus/crds/` first, then cert-manager's startup check waits for its
+webhook before the chart's `Certificate`/`ClusterIssuer` hooks are applied, so
+no separate cert-manager install is needed. The chart's HTTP-01 solver also
+sets `waitInsteadOfSelfCheck: 30s` by default so issuance works behind NAT
+loopback or split-horizon DNS, where cert-manager pods cannot reach the public
+hostname that Let's Encrypt resolves; this requires cert-manager >= v1.21 (the
+bundled dependency is v1.22.0), and
+`--set letsencrypt.waitInsteadOfSelfCheck=` restores the self-check. Helm does
+not upgrade or delete `crds/` resources on later `helm upgrade`/`helm
+uninstall`, and hook-created `Certificate`/`ClusterIssuer` resources are not
+removed by `helm uninstall`; apply updated CRD manifests manually if the
+chart's cert-manager version changes. Set `cert-manager.enabled=false` if the
+cluster already has cert-manager, and set `certificate.issuerRef.name` to use an
+existing issuer instead of letting the chart create a `ClusterIssuer`. `.env`
+variables map to chart values — non-secret ones under `odysseus.config`,
+secrets under `odysseus.secrets`. See
 [`charts/odysseus/README.md`](../charts/odysseus/README.md) for routing/TLS
 options, persistence, and scaling notes.
 

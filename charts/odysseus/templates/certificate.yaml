@@ -11,6 +11,13 @@ metadata:
   labels:
     {{- include "odysseus.labels" . | nindent 4 }}
     app.kubernetes.io/component: odysseus
+  annotations:
+    # The cert-manager webhook is created in this same release and needs time
+    # to become ready. Apply this after cert-manager's startupapicheck hook
+    # (weight 1) so validation succeeds on a fresh install.
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
   secretName: {{ include "odysseus.tlsSecretName" . }}
   {{- with $cert.commonName }}

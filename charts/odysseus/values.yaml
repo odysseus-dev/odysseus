@@ -23,8 +23,19 @@ serviceAccount:
 # installation (the CRDs must already be present in that case).
 cert-manager:
   enabled: true
-  crds:
+  startupapicheck:
+    # Waits for the cert-manager webhook to be serving. The chart's
+    # Certificate and ClusterIssuer are post-install hooks with a higher
+    # weight so they are applied after this check when cert-manager is
+    # installed by this chart. Do not disable it in that case.
     enabled: true
+  crds:
+    # The cert-manager v1.22.0 CRDs are bundled in charts/odysseus/crds/ so
+    # Helm installs them before rendering this release's Certificate and
+    # ClusterIssuer resources. Keep the subchart's templated CRDs disabled to
+    # avoid a duplicate install (and because templated CRDs cannot be applied
+    # in time for custom resources in the same release).
+    enabled: false
 
 # ---------------------------------------------------------------------------
 # odysseus — the main application (app.py / uvicorn on :7000)
@@ -408,6 +419,13 @@ letsencrypt:
   # HTTP-01 challenges are solved through temporary Kubernetes Ingress
   # resources served by Traefik.
   ingressClassName: traefik
+  # Skip cert-manager's HTTP-01 self-check and wait this long after presenting
+  # the challenge before asking the ACME server to validate it. This makes
+  # issuance work behind NAT loopback or split-horizon DNS, where cert-manager
+  # pods cannot reach the public hostname that Let's Encrypt resolves. Requires
+  # cert-manager >= v1.21 (the bundled dependency is v1.22.0). Set to "" to
+  # restore cert-manager's self-check.
+  waitInsteadOfSelfCheck: "30s"
   # Defaults to "<name>-account-key".
   privateKeySecretName: ""
   annotations: {}

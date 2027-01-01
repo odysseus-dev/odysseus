@@ -92,8 +92,9 @@ Open `http://localhost:7011` when the containers are healthy and create your acc
 
 A Helm chart lives in [`charts/odysseus`](charts/odysseus). It deploys Odysseus with
 ChromaDB, SearXNG, and ntfy into a single namespace, bundles cert-manager as a
-Helm dependency, and uses Traefik `IngressRoute` + cert-manager `Certificate`
-resources for HTTPS (with optional Let's Encrypt `ClusterIssuer`).
+Helm dependency (with its CRDs in the parent chart's `crds/` directory), and uses
+Traefik `IngressRoute` + cert-manager `Certificate` resources for HTTPS (with
+optional Let's Encrypt `ClusterIssuer`).
 
 ```bash
 helm repo add jetstack https://charts.jetstack.io
@@ -106,6 +107,17 @@ helm upgrade --install ody charts/odysseus \
   --set letsencrypt.createClusterIssuer=true \
   --set letsencrypt.email=you@example.com
 ```
+
+The chart's `crds/` directory makes the single command above work on a fresh
+cluster: Helm installs the cert-manager CRDs first, and cert-manager's
+`startupapicheck` hook waits for its webhook before the chart's
+`Certificate`/`ClusterIssuer` hooks are applied. The HTTP-01 solver sets
+`waitInsteadOfSelfCheck: 30s` by default so issuance also works behind NAT
+loopback or split-horizon DNS (requires cert-manager >= v1.21; set
+`letsencrypt.waitInsteadOfSelfCheck=""` to restore the self-check). Helm does
+not upgrade or delete `crds/` resources, and hook-created
+`Certificate`/`ClusterIssuer` resources are not removed by `helm uninstall`; see
+the [chart README](charts/odysseus/README.md#cert-manager-crds) for details.
 
 Set `cert-manager.enabled=false` when the cluster already has cert-manager, or
 point `certificate.issuerRef.name` at an existing issuer. See the

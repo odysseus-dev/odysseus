@@ -28,7 +28,9 @@ sources:
 
 dependencies:
   # Installs cert-manager when cert-manager.enabled is true. Set it to false
-  # when the cluster already has a cert-manager release.
+  # when the cluster already has a cert-manager release. The matching v1.22.0
+  # CRDs are vendored in charts/odysseus/crds/ so a single Helm install can
+  # create the Certificate and ClusterIssuer in the same release.
   - name: cert-manager
     version: "v1.22.0"
     repository: https://charts.jetstack.io

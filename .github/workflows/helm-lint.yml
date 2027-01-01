@@ -48,6 +48,15 @@ jobs:
       - name: Render (default values)
         run: helm template release charts/odysseus --namespace odysseus > /dev/null
 
+      # The parent chart must ship the cert-manager CRDs in crds/ and the
+      # subchart must not render a duplicate copy (CRDs have to exist before
+      # Certificate/ClusterIssuer in the same install).
+      - name: Verify cert-manager CRDs are bundled once
+        run: |
+          rendered=$(helm template release charts/odysseus --namespace odysseus --include-crds)
+          count=$(printf '%s\n' "$rendered" | grep -c '^kind: CustomResourceDefinition$')
+          test "$count" -eq 6
+
       - name: Render (cert-manager dependency disabled)
         run: |
           helm template release charts/odysseus --namespace odysseus \
@@ -55,11 +64,32 @@ jobs:
 
       - name: Render (IngressRoute + Certificate + Let's Encrypt)
         run: |
-          helm template release charts/odysseus --namespace odysseus \
+          rendered=$(helm template release charts/odysseus --namespace odysseus \
             --set ingressRoute.enabled=true \
             --set ingressRoute.hosts[0]=odysseus.example.com \
             --set letsencrypt.createClusterIssuer=true \
             --set letsencrypt.email=ops@example.com \
             --set searxng.secretKey=test \
             --set chromadb.enabled=false \
-            --set ntfy.enabled=false > /dev/null
+            --set ntfy.enabled=false)
+          case "$rendered" in
+            *'waitInsteadOfSelfCheck: "30s"'*) ;;
+            *) echo 'waitInsteadOfSelfCheck was not rendered' >&2; exit 1 ;;
+          esac
+
+          # An explicit empty value restores cert-manager's own self-check.
+          without_wait=$(helm template release charts/odysseus --namespace odysseus \
+            --set ingressRoute.enabled=true \
+            --set ingressRoute.hosts[0]=odysseus.example.com \
+            --set letsencrypt.createClusterIssuer=true \
+            --set letsencrypt.email=ops@example.com \
+            --set letsencrypt.waitInsteadOfSelfCheck= \
+            --set searxng.secretKey=test \
+            --set chromadb.enabled=false \
+            --set ntfy.enabled=false)
+          case "$without_wait" in
+            *waitInsteadOfSelfCheck*)
+              echo 'waitInsteadOfSelfCheck was rendered despite empty value' >&2
+              exit 1
+              ;;
+          esac

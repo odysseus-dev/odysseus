@@ -33,8 +33,10 @@ always points at what the chart deploys.
   ```
 
 - `cert-manager` is declared as a chart dependency (`v1.22.0`) and installed by
-  default with its CRDs. Set `cert-manager.enabled=false` if your cluster
-  already runs cert-manager.
+  default. Its CRDs are vendored in `charts/odysseus/crds/`, so a fresh-cluster
+  install creates the CRDs before the `Certificate` and `ClusterIssuer` in the
+  same release. Set `cert-manager.enabled=false` if your cluster already runs
+  cert-manager (existing CRDs are reused).
 
 ## Install
 
@@ -112,6 +114,15 @@ Notes:
   `letsencrypt-prod`).
 - The default ACME solver is HTTP-01 through temporary Kubernetes `Ingress`
   resources served by Traefik (`letsencrypt.ingressClassName: traefik`).
+- The solver renders `waitInsteadOfSelfCheck: 30s` by default. This skips
+  cert-manager's HTTP-01 self-check and asks the ACME server to validate 30
+  seconds after presenting the challenge, which avoids failures behind NAT
+  loopback or split-horizon DNS where cert-manager pods cannot reach the public
+  hostname that Let's Encrypt resolves. It requires cert-manager >= v1.21 (the
+  bundled dependency is v1.22.0). Set
+  `letsencrypt.waitInsteadOfSelfCheck=""` to restore cert-manager's self-check,
+  or raise the duration (for example `1m`) if your ingress needs longer to
+  propagate the temporary solver route.
 - To use a pre-existing TLS Secret instead of cert-manager, set
   `certificate.enabled=false` and `ingressRoute.tls.secretName=<secret-name>`.
 - `ingressRoute.middlewares` attaches existing Traefik Middlewares in the
@@ -124,6 +135,64 @@ the cluster):
 ```sh
 --set cert-manager.enabled=false
 ```
+
+### cert-manager CRDs
+
+The chart contains the cert-manager v1.22.0 CRDs under `charts/odysseus/crds/`
+and sets `cert-manager.crds.enabled=false` so the subchart does not render a
+second copy. Helm installs top-level `crds/` files before rendering templates,
+which is why `Certificate` and `ClusterIssuer` work in the same fresh install:
+
+```sh
+# Fresh cluster, single command (no separate cert-manager install):
+helm upgrade --install ody charts/odysseus \
+  --namespace odysseus --create-namespace \
+  --set odysseus.secrets.ODYSSEUS_ADMIN_PASSWORD=<password> \
+  --set ingressRoute.enabled=true \
+  --set 'ingressRoute.hosts[0]=odysseus.example.com' \
+  --set letsencrypt.createClusterIssuer=true \
+  --set letsencrypt.email=you@example.com
+```
+
+Helm behavior to keep in mind:
+
+- CRDs in `crds/` are installed only on initial release creation and are
+  skipped when the CRD already exists. Helm does **not** upgrade or delete
+  `crds/` resources on `helm upgrade` or `helm uninstall`. Before upgrading the
+  chart across a cert-manager CRD version bump, apply the updated files
+  manually, for example `kubectl apply -f charts/odysseus/crds/`.
+- If you disable the subchart with `cert-manager.enabled=false`, the `crds/`
+  files still install on a fresh release (Helm skips them if the cluster
+  already has them). This is harmless when reusing an existing cert-manager and
+  required when the CRDs are not present yet.
+- Do not also set `cert-manager.crds.enabled=true`; the subchart's templated
+  CRDs would conflict with the CRDs bundled in `crds/`.
+
+### Webhook readiness and hook lifecycle
+
+Creating a cert-manager `Certificate` or `ClusterIssuer` invokes cert-manager's
+validating webhook, which is not reachable until its Pod/Service are ready. To
+avoid a failed first install, both resources are rendered as Helm
+`post-install,post-upgrade` hooks with weight `5`:
+
+- The chart keeps `cert-manager.startupapicheck.enabled=true`. Its post-install
+  Job (weight `1`) waits for cert-manager's API/webhook before the chart's
+  weight-`5` hooks run. Do not disable it when using the bundled cert-manager.
+- When `cert-manager.enabled=false`, the existing cert-manager webhook is
+  expected to be ready; the same hooks still run after other release resources.
+- Helm does not track hook resources as part of the release manifest, so
+  `helm uninstall` does **not** delete the `Certificate` or `ClusterIssuer`.
+  Remove them manually if needed:
+
+  ```sh
+  kubectl -n <namespace> delete certificate <release>-<chart>-tls
+  kubectl delete clusterissuer <letsencrypt.name>
+  ```
+
+- `helm upgrade` re-applies the hooks. Helm's default `before-hook-creation`
+  policy deletes and recreates the hook resources before applying them; the TLS
+  Secret is left intact by cert-manager's default secret policy, so Traefik
+  keeps serving the existing certificate while the `Certificate` reconciles.
 
 ## Notes
 
@@ -153,10 +222,12 @@ the cluster):
   add hosts to `odysseus.config.ALLOWED_ORIGINS` if you use cross-origin clients.
 - The application health checks use `GET /api/health`; SearXNG uses
   `GET /healthz`; ntfy uses `GET /v1/health`.
-- `Chart.lock` pins the cert-manager dependency. After checkout, add the
-  Jetstack repo and run `helm dependency build charts/odysseus` (or use
+- `Chart.lock` pins the cert-manager dependency, and the matching v1.22.0 CRDs
+  are vendored in `crds/`. After checkout, add the Jetstack repo and run
+  `helm dependency build charts/odysseus` (or use
   `helm dependency update charts/odysseus`); dependency tarballs under `charts/`
-  are generated artifacts and are not committed.
+  are generated artifacts and are not committed. When bumping the dependency
+  version, update the vendored CRDs from the matching cert-manager release.
 
 See also the [setup guide](../../website/setup.md#kubernetes-helm) and
 [backup notes](../../website/backup-restore.md#docker-vs-native-vs-kubernetes-installs).

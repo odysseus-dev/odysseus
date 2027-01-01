@@ -6,10 +6,15 @@ metadata:
   name: {{ $le.name }}
   labels:
     {{- include "odysseus.labels" . | nindent 4 }}
-  {{- with $le.annotations }}
   annotations:
+    # See certificate.yaml: apply after cert-manager's startupapicheck hook
+    # so the webhook is serving before this custom resource is validated.
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation
+    {{- with $le.annotations }}
     {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- end }}
 spec:
   acme:
     email: {{ required "letsencrypt.email is required when letsencrypt.createClusterIssuer is true" $le.email | quote }}
@@ -20,4 +25,7 @@ spec:
       - http01:
           ingress:
             ingressClassName: {{ $le.ingressClassName | quote }}
+        {{- with $le.waitInsteadOfSelfCheck }}
+        waitInsteadOfSelfCheck: {{ . | quote }}
+        {{- end }}
 {{- end }}
