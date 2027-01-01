@@ -1254,29 +1254,60 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) { Write-Host "ERROR: Ollama not found. Install from https://ollama.com/download/windows"; exit 127 }')
                 ps_lines.append(f"$null | ollama pull '{_ps_squote(req.repo_id)}'")
                 ps_lines.append('if ($LASTEXITCODE -eq 0) { Write-Host ""; Write-Host "DOWNLOAD_OK" } else { Write-Host ""; Write-Host "DOWNLOAD_FAILED (exit $LASTEXITCODE)" }')
+            
             else:
-                # Try hf CLI, fall back to Python huggingface_hub, then auto-install
-                ps_lines.append('try {{')
+                # Try hf CLI, fall back to Python huggingface_hub, then auto-install.
+                # Preserve the actual exit code from every external command.
+                import json
+
+                repo_py = json.dumps(req.repo_id)
+
+                ps_lines.append('try {')
+                ps_lines.append('  $downloadExit = 1')
                 ps_lines.append('  $hfPath = Get-Command hf -ErrorAction SilentlyContinue')
-                ps_lines.append('  if ($hfPath) {{')
-                # Pipe $null to stdin to suppress interactive "update available? [Y/n]" prompt
+
+                ps_lines.append('  if ($hfPath) {')
+                ps_lines.append('    Write-Host "Using Hugging Face CLI..."')
                 ps_lines.append(f'    $null | {hf_cmd}')
-                ps_lines.append('  }} else {{')
+                ps_lines.append('    $downloadExit = $LASTEXITCODE')
+                ps_lines.append('  } else {')
+
                 ps_lines.append('    python -c "import huggingface_hub" 2>$null')
-                ps_lines.append('    if ($LASTEXITCODE -eq 0) {{')
-                ps_lines.append('      Write-Host "hf CLI not found, using Python huggingface_hub..."')
-                ps_lines.append(f"      python -c \"import os; from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
-                ps_lines.append('    }} else {{')
+                ps_lines.append('    $hubCheckExit = $LASTEXITCODE')
+
+                ps_lines.append('    if ($hubCheckExit -ne 0) {')
                 ps_lines.append('      Write-Host "Installing huggingface-hub..."')
                 ps_lines.append('      python -m pip install -q huggingface-hub')
-                ps_lines.append(f"      python -c \"import os; from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
-                ps_lines.append('    }}')
-                ps_lines.append('  }}')
-                ps_lines.append('  if ($LASTEXITCODE -eq 0) {{ Write-Host ""; Write-Host "DOWNLOAD_OK" }}')
-                ps_lines.append('  else {{ Write-Host ""; Write-Host "DOWNLOAD_FAILED (exit $LASTEXITCODE)" }}')
-                ps_lines.append('}} catch {{')
-                ps_lines.append('  Write-Host ""; Write-Host "DOWNLOAD_FAILED ($_)"')
-                ps_lines.append('}}')
+                ps_lines.append('      $installExit = $LASTEXITCODE')
+
+                ps_lines.append('      if ($installExit -ne 0) {')
+                ps_lines.append('        throw "Failed to install huggingface-hub (exit $installExit)"')
+                ps_lines.append('      }')
+                ps_lines.append('    } else {')
+                ps_lines.append('      Write-Host "hf CLI not found, using Python huggingface_hub..."')
+                ps_lines.append('    }')
+
+                ps_lines.append(
+                    f'    python -c "from huggingface_hub import snapshot_download; '
+                    f'snapshot_download({repo_py}{_dl_pyarg}, max_workers={workers})"'
+                )
+                ps_lines.append('    $downloadExit = $LASTEXITCODE')
+                ps_lines.append('  }')
+
+                ps_lines.append('  if ($downloadExit -eq 0) {')
+                ps_lines.append('    Write-Host ""')
+                ps_lines.append('    Write-Host "DOWNLOAD_OK"')
+                ps_lines.append('  } else {')
+                ps_lines.append('    Write-Host ""')
+                ps_lines.append('    Write-Host "DOWNLOAD_FAILED (exit $downloadExit)"')
+                ps_lines.append('  }')
+
+                ps_lines.append('} catch {')
+                ps_lines.append('  Write-Host ""')
+                ps_lines.append('  Write-Host "DOWNLOAD_FAILED ($_)"')
+                ps_lines.append('  $downloadExit = 1')
+                ps_lines.append('}')
+
             ps_lines.append(f'Remove-Item -Force "$HOME\\{remote_runner}" -ErrorAction SilentlyContinue')
             runner_path = TMUX_LOG_DIR / f"{session_id}_run.ps1"
             # Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page,
