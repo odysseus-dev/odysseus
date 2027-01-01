@@ -4848,7 +4848,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             suffix = "" if rest <= 0 else (
                 f" {rest} of the {requested_n} requested were not in {folder} and were not changed. "
                 "A UID belongs to one folder: search again and pass the folder shown for each email.")
-            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}.{_named_subjects(subjects, changed_n)}{suffix}")]
+            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}.{suffix}{_named_subjects(subjects, changed_n)}")]
 
         elif name == "block_sender":
             _clear_email_list_cache()
