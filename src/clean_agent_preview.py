@@ -1875,11 +1875,11 @@ def split_local_times(name, args, user_text=''):
         match_named_weekday(args, user_text)
         match_named_day(args, user_text, 'local_start', 'local_end')
         match_relative_start(args, user_text)
-    elif tool == 'manage_tasks' and any(args.get(key) for key in LOCAL_TASK_TIMES):
-        from src.user_time import get_user_tz_name
-        if get_user_tz_name():
-            args['timezone'] = get_user_tz_name()
+    elif tool == 'manage_tasks':
         match_one_off_task(args, user_text)
+        from src.user_time import get_user_tz_name
+        if get_user_tz_name() and any(args.get(key) for key in LOCAL_TASK_TIMES):
+            args['timezone'] = get_user_tz_name()
 
 
 _COUNT = r'(\d{1,3}|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|half\s+an)'
@@ -1934,10 +1934,30 @@ def match_named_day(args, user_text, *keys):
             args[key] = {**value, 'date': moved} if isinstance(value, dict) else moved + str(value)[10:]
 
 
+_REPEATS = re.compile(
+    r'\b(?:every|each|daily|weekly|monthly|yearly|hourly|nightly|weekdays|weekends|repeat\w*|recurring|'
+    r'(?:morning|evening|night|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s)\b', re.I)
+
+
 def match_one_off_task(args, user_text):
-    """Save "in 20 minutes" and a full date in scheduled_time as a task that runs once."""
-    if args.get('action') != 'create' or any(args.get(key) for key in ('weekdays', 'cron_expression', 'day_of_month')):
+    """Save a reminder for one moment as a task that runs once. A task without a schedule runs every day."""
+    if (args.get('action') != 'create' or args.get('trigger_type') not in (None, '', 'schedule')
+            or any(args.get(key) for key in ('weekdays', 'cron_expression', 'day_of_month'))):
         return
+    text = str(user_text or '')
+    if not _REPEATS.search(text) and args.get('schedule') in (None, '', 'daily'):
+        clock = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', str(args.get('scheduled_time') or ''))
+        if _delayed_start(text) is not None and not _LEAD_TIME.search(text):
+            args['schedule'] = 'once'
+        elif clock and not _WEEKDAY.search(text) and (
+                _NAMED_DAY.search(text) or not args.get('schedule') and re.search(r'\bremind\b', text, re.I)):
+            from src.user_time import now_user_local
+            now = now_user_local().replace(tzinfo=None)
+            start = now.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
+            args['schedule'] = 'once'
+            args['scheduled_date'] = f'{start + timedelta(days=start <= now):%Y-%m-%dT%H:%M}'
+        if args.get('schedule') == 'once' and clock:
+            args.pop('scheduled_time')
     if re.match(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d', str(args.get('scheduled_time') or '')):
         clock = args.pop('scheduled_time')
         args.setdefault('scheduled_date', clock)

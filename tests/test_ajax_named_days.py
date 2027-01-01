@@ -44,3 +44,35 @@ def test_calendar_event_moves_with_its_end():
     preview.split_local_times("manage_calendar", args, "Put gym in my calendar tonight at 9")
     assert args["local_start"] == {"date": "2027-01-01", "time": "21:00"}
     assert args["local_end"] == {"date": "2027-01-01", "time": "22:00"}
+
+
+@pytest.mark.parametrize("text, given, saved", [
+    ("Remind me in an hour to call Tom", {}, "2027-01-01T18:30"),
+    ("Remind me in 4 minutes to check the oven", {"scheduled_time": "21:07"}, "2027-01-01T17:34"),
+    ("Remind me in 4 minutes to check the oven", {"schedule": "daily", "scheduled_time": "21:07"}, "2027-01-01T17:34"),
+    ("Remind me at 9pm to lock up", {"scheduled_time": "21:00"}, "2027-01-01T21:00"),
+    ("Remind me at 9 to call", {"scheduled_time": "09:00"}, "2027-01-02T09:00"),
+    ("Tomorrow at 8 send me the news", {"schedule": "daily", "scheduled_time": "08:00"}, "2027-01-02T08:00"),
+    ("Tonight at 11 check the backup", {"scheduled_time": "23:00"}, "2027-01-01T23:00"),
+    ("Remind me the day after tomorrow at 9 to call", {"scheduled_time": "09:00"}, "2027-01-03T09:00"),
+])
+def test_a_reminder_for_one_moment_does_not_run_every_day(text, given, saved):
+    args = {"action": "create", "prompt": "Call", **given}
+    preview.split_local_times("manage_tasks", args, text)
+    assert args == {"action": "create", "prompt": "Call", "schedule": "once", "scheduled_date": saved, "timezone": "UTC"}
+
+
+@pytest.mark.parametrize("text, given", [
+    ("Every day at 9 remind me to stretch", {"scheduled_time": "09:00"}),
+    ("Remind me daily at 9 to stretch", {"schedule": "daily", "scheduled_time": "09:00"}),
+    ("Send me the news at 8", {"schedule": "daily", "scheduled_time": "08:00"}),
+    ("Remind me on Sundays at 9 to call", {"scheduled_time": "09:00"}),
+    ("Starting tomorrow, remind me each morning at 7", {"scheduled_time": "07:00"}),
+    ("In 5 minutes start checking my email every hour", {"schedule": "daily", "scheduled_time": "09:00"}),
+    ("Remind me in 10 minutes when I open a chat", {"trigger_type": "event", "trigger_event": "session_created"}),
+])
+def test_other_tasks_keep_their_schedule(text, given):
+    args = {"action": "create", **given}
+    preview.split_local_times("manage_tasks", args, text)
+    args.pop("timezone", None)
+    assert args == {"action": "create", **given}
