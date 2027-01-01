@@ -98,3 +98,51 @@ async def test_repeats_do_not_push_a_one_time_event_out_of_the_result(add, count
     }), owner="alice")
     assert "[Dentist](#event-dentist)" in preview_tool_result_text(result, "manage_calendar", {})
     assert " 1 dates" not in result["response"]
+
+
+@pytest.mark.parametrize("query, found", [("gym", True), ("next week", False), ("friday", False)])
+async def test_a_name_is_searched_without_dates(add, query, found):
+    add("gym", datetime.utcnow() + timedelta(days=60))
+    result = await do_manage_calendar(json.dumps({"action": "list_events", "query": query}), owner="alice")
+    assert [event["uid"] for event in result.get("events", [])] == (["gym"] if found else [])
+    assert ("needs explicit start/end" in result.get("error", "")) is not found
+
+
+@pytest.mark.parametrize("engine", ["backend.agent.compact_responses", "src.clean_agent_preview"])
+async def test_the_model_gets_each_time_once_on_the_users_clock(add, engine):
+    from importlib import import_module
+    from src.user_time import clear_user_time_context, set_user_timezone
+
+    set_user_timezone("Asia/Tokyo", 540)
+    try:
+        created = await do_manage_calendar(json.dumps({
+            "action": "create_event", "summary": "Gym", "local_start": {"date": "2027-03-09", "time": "18:00"}}), owner="alice")
+        listed = await do_manage_calendar(json.dumps({
+            "action": "list_events", "start": "2027-03-09", "end": "2027-03-10"}), owner="alice")
+        texts = [import_module(engine).preview_tool_result_text(result, "manage_calendar", {}) for result in (created, listed)]
+    finally:
+        clear_user_time_context()
+    for text in texts:
+        assert "Tuesday 2027-03-09 18:00" in text and "09:00" not in text and created["uid"] in text
+    assert created["dtstart"] == "2027-03-09T09:00:00Z"
+
+
+async def test_the_list_in_the_reply_is_easy_to_read(add):
+    from src.ajax_loop import _calendar_list_summary_from_tool_output
+    from src.clean_agent_preview import preview_tool_result_text
+    from src.user_time import clear_user_time_context, set_user_timezone
+
+    set_user_timezone("Asia/Tokyo", 540)
+    try:
+        await do_manage_calendar(json.dumps({
+            "action": "create_event", "summary": "Gym", "local_start": {"date": "2027-03-09", "time": "18:00"}}), owner="alice")
+        listed, empty = [await do_manage_calendar(json.dumps({
+            "action": "list_events", "start": start, "end": end}), owner="alice")
+            for start, end in (("2027-03-09", "2027-03-10"), ("2027-03-20", "2027-03-21"))]
+        text = preview_tool_result_text(listed, "manage_calendar", {})
+        reply = _calendar_list_summary_from_tool_output(json.loads(text)["response"])
+    finally:
+        clear_user_time_context()
+    assert "Mar 9, 6:00 PM–7:00 PM" in reply and "Tuesday" not in reply
+    assert "between 2027-03-09 and 2027-03-10" in listed["response"]
+    assert "between 2027-03-20 and 2027-03-21" in empty["response"]

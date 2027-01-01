@@ -80,6 +80,17 @@ _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s
 _YES_WORDS = frozenset(
     "yes yeah yep yup sure ok okay go ahead do it them that those all please thanks thank you confirmed delete remove "
     "permanently forever oui ja si sí merci danke gracias".split())
+# "Reply to me in French" is about the answer in the chat.
+_REPLY_ORDER = re.compile(
+    r"\b(?:reply|respond|write\s+back|answer\s+(?:it|him|her|them|(?:that|this)(?:\s+(?:e-?mail|message|one))?)\b)"
+    r"(?!\s+(?:to\s+)?me\b)", re.I)
+_NO_REPLY = re.compile(r"\b(?:not|never|don['’]?t|without|instead\s+of)\s+(?:\w+\s+)?(?:repl(?:y|ying)|respond|answer)", re.I)
+# "Reply, and also write a separate new email to her" asks for two emails.
+_SEPARATE_EMAIL = re.compile(
+    r"\b(?:write|send|draft|compose|create|prepare)\s+(?:(?:him|her|them|[\w.+-]+@[\w.-]+|(?-i:[A-Z])\w+)\s+)?"
+    r"(?:another|an?\s+(?:\w+,?\s+){0,2}?(?:new|separate|second|different))\s+(?:\w+\s+){0,2}?(?:e-?mail|mail|message|draft|one)\b", re.I)
+_DESCRIBED_SENDER = re.compile(r' from ("(?:[^"\\]|\\.)*")$')
+_ADDRESS = re.compile(r'[^\s<>(),;"]+@[^\s<>(),;"]+')
 # The app adds these lines below an answer.
 _OUTCOME_NOTE = re.compile(r"External operation\b.*")
 
@@ -482,3 +493,83 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     if not error and reviewed is not None and _operation(tool, args) in _REVIEWED:
         error = targets.review(bound, uids, user_text, reviewed)
     return bound, error
+
+
+def asks_for_reply(user_text, previous_answer='', previous_request=''):
+    """Whether the user wants an email answered, now or in the request the assistant just asked about."""
+    texts = [str(user_text or '')]
+    if str(previous_answer or '').rstrip().endswith('?'):
+        texts.append(str(previous_request or ''))
+    return not _NO_REPLY.search(texts[0]) and any(_REPLY_ORDER.search(text) for text in texts)
+
+
+def chat_shows_email(session):
+    """Whether the last answer that used tools looked at email."""
+    for item in reversed(getattr(session, 'history', None) or ()):
+        metadata = item.get('metadata') if isinstance(item, dict) else getattr(item, 'metadata', None)
+        turn = metadata.get('clean_v3_turn') if isinstance(metadata, dict) else None
+        used = {canonical_tool((call.get('function') or {}).get('name') or '')
+                for message in (turn if isinstance(turn, list) else ()) if isinstance(message, dict)
+                for call in message.get('tool_calls') or ()}
+        if used:
+            return bool(used & _READ_TOOLS)
+    return False
+
+
+def _described_sender(email):
+    """The address in a description, which ends with the sender the email server printed."""
+    described = _DESCRIBED_SENDER.search(email)
+    addresses = _ADDRESS.findall(json.loads(described[1])) if described else ()
+    return addresses[-1].casefold() if addresses else ''
+
+
+def senders_of(uid, observations=(), reader=None):
+    """Who wrote the emails shown with this UID."""
+    emails = EmailTargets(observations, reader).emails
+    return {_described_sender(email) for (shown, _place), email in emails.items() if shown == str(uid)} - {''}
+
+
+def addresses_in(value):
+    return {address.casefold() for address in _ADDRESS.findall(str(value or ''))}
+
+
+def asks_for_separate_email(user_text):
+    """Whether the user also wants a new email, besides a reply."""
+    return bool(_SEPARATE_EMAIL.search(str(user_text or '')))
+
+
+def has_reply_subject(args):
+    return bool(re.match(r'\s*re\s*:', str(args.get('subject') or ''), re.I))
+
+
+def reply_as_new_email(name, args, *, observations=(), reader=None, reviewed=(), answered=(), user_text=''):
+    """Ask once before a requested reply starts a new conversation.
+
+    ``answered`` holds the people this turn already wrote a reply to. A new email to
+    them is fine when the user asked for one and it does not look like the reply.
+    """
+    tool = canonical_tool(name)
+    if tool not in {'send_email', 'draft_email'} or not isinstance(args, dict):
+        return None
+    to = addresses_in(args.get('to'))
+    if to & set(answered):
+        selection = ('separate', tool, frozenset(to))
+        if selection in reviewed or asks_for_separate_email(user_text) and not has_reply_subject(args):
+            return None
+        notice = SelectionReview(
+            'The reply to this person is already written, so this email was not. If the user also asked for a separate '
+            'new email to them, call the tool again with the subject and text of that email. If not, finish.')
+        notice.selection = selection
+        return notice
+    emails = [f'UID {uid} in {place}: {email}'
+              for (uid, place), email in EmailTargets(observations, reader).emails.items() if _described_sender(email) in to]
+    selection = ('reply', tool, frozenset(to))
+    if not emails or selection in reviewed:
+        return None
+    reply_tool = name.replace(tool, {'send_email': 'reply_to_email', 'draft_email': 'draft_email_reply'}[tool])
+    notice = SelectionReview(
+        f'The user asked for a reply, and {tool} would start a new conversation, so nothing was written. '
+        f'Use {reply_tool} with the uid, account and folder of the email the user means. '
+        f'Shown from this person: {"; ".join(emails[-5:])}')
+    notice.selection = selection
+    return notice

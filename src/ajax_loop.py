@@ -404,6 +404,8 @@ def _calendar_list_summary_from_tool_output(
 
     def format_when(value: str) -> str:
         raw_when = re.sub(r"\s+", " ", value or "").strip()
+        # The model reads each time with its weekday. The list shows the date alone.
+        raw_when = re.sub(r"\b[A-Z][a-z]+day (?=\d{4}-)", "", raw_when)
         all_day_match = re.match(r"^(\d{4}-\d{2}-\d{2})\s*\(all day\)$", raw_when, re.IGNORECASE)
         if all_day_match:
             try:
