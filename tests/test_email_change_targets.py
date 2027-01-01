@@ -756,6 +756,38 @@ def test_a_count_means_the_emails_of_the_last_answer(said, uids, account, refuse
         assert "UID 5" in error and "UID 7" in error and WORK in error
 
 
+@pytest.mark.parametrize("said", [
+    "In my Work account, delete the first one.", "Starting from the newest, delete the first two.", "For Home, delete the last one",
+    "Delete the last one. I mean Home", "In each account, delete the last one", "Of the unread ones, delete the first one",
+    "Of the Deals, delete the first two", "From the bottom up, delete the first one", "Delete the last two, newest first",
+    "Delete the first one and the last one in Work", "Delete the last one and the one from Work", "Sort by date and delete the last one",
+    "Delete the last one, but only if it is read", "Delete the last one unless it is from a shop", "If you can, delete the last two",
+])
+def test_other_words_can_change_what_is_counted(said):
+    history = [*exchange("search_emails", {}, TWO_INBOXES), {"role": "assistant", "content": TWO_ANSWER}]
+    for uid, account in (("5", "Work"), ("7", "Work"), ("6", "Home"), ("8", "Home"), ("9", "Home")):
+        assert ajax("delete_email", {"uid": uid, "account": account}, history=history, said=said)[1] is None, (said, uid)
+
+
+@pytest.mark.parametrize("said", [
+    "Delete the last two", "Can you please delete the last two?", "Ok, now delete the last two emails. Thanks!",
+    "I'd like you to move the last two to the trash", "Yes, please go ahead and delete the last two permanently",
+    "Delete the last two and the invoice from Billing", "Please mark the last two as read", "Delete the last two and this email",
+])
+def test_plain_wording_keeps_the_count(said):
+    found = TWO_INBOXES + "\n\n" + dated_rows(("Invoice from Billing", "4", HOME, "14:00")).split("\n\n", 1)[1]
+    history = [*exchange("search_emails", {}, found), {"role": "assistant", "content": TWO_ANSWER}]
+    assert "UID 9 in" in ajax("delete_email", {"uid": "9", "account": "Home"}, history=history, said=said)[1]
+    assert ajax("delete_email", {"uid": "7", "account": "Work"}, history=history, said=said)[1] is None
+
+
+def test_an_account_name_does_not_name_an_email():
+    history = exchange("search_emails", {}, rows(("New laptop", "6", "INBOX", HOME)).replace("a@shop.example", "hr@work.example"))
+    history.append(preview.active_email_context_message(OPEN))
+    said = "Please delete this email, it clutters my Work account"
+    assert "does not name UID 6" in ajax("delete_email", {"uid": "6"}, history=history, said=said)[1]
+
+
 LISTS = {
     "numbered": "1. **Deals 1**\n   From: Deals\n2. **Deals 2**\n3. **Deals 3**",
     "bold number": "Found 3 emails:\n\n**1. Deals 1**\nDate: x\n\n---\n\n**2. Deals 2**\n**Body:**\nHello\n\n**3. Deals 3**",

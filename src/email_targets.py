@@ -118,8 +118,15 @@ _COUNT_ORDER = re.compile(
     r"\b(?:delete|remove|trash|erase|archive|junk|move|mark|block|bin|get\s+rid\s+of|throw\s+away|unsubscribe\s+from)"
     r"(?:\s+(?:just|only|also|please|the|my|those|these))*\s+(?=(?:" + '|'.join([*_RANKS, 'last']) + r")\b)", re.I)
 _COUNT_MORE = re.compile(r"\s*(?:,\s*and|,|and)\s+(?:also\s+)?(?:the\s+)?(?=(?:" + '|'.join([*_RANKS, 'last']) + r")\b)", re.I)
-# "List my inbox, then delete the last two" counts emails that are not in the last answer.
-_LOOKUP = re.compile(r"\b(?:find|list|show|search|look|check|(?<!as )read|get(?!\s+rid)|fetch|open|summari[sz]e)\b", re.I)
+# What may stand around such an order without changing what it counts. Any other word can:
+# "in my Work account, delete the first one", "starting from the newest, delete the first two".
+_COUNT_FILLER = frozenset(
+    "please can could would will you just only also now yes yeah ok okay hi hello hey thanks thank great good perfect nice "
+    "and then so i i'd want need like to the my me for go ahead ajax permanently forever trash bin archive junk spam folder "
+    "as read unread".split())
+# "... and the invoice from Billing" names one more email.
+_COUNT_PLUS = re.compile(r"\s*(?:,\s*(?:and|plus)?|and|plus)\s", re.I)
+_NAMING_WORDS = frozenset("and plus also the a an my one email mail message from by about".split())
 # How a line of an answer can lead up to the subject of an email it lists.
 _ENTRY_START = re.compile(
     r"(?:[\s>*_`\"'\u201c\u2018|#\u2022+\[-]|\(?\d+[.)]|\d+\s*\||(?:e-?mail|message)\s*#?\d+\s*[:.\u2013\u2014-]|subject\s*:)*", re.I)
@@ -127,7 +134,6 @@ _ENTRY_END = re.compile(
     r"[\s*_`]*(?:$|[\"'\u201d\u2019*_`(\[\])|,;:.\u2013\u2014-]|(?:from|on|at|by|received|sent|dated|uid|in)\b)", re.I)
 _FIELD_LINE = re.compile(r"[\s>*_`+\u2022-]*[A-Za-z][\w -]{0,18}[*_`]*:", re.I)
 _MAILBOX_WORD = re.compile(r"\b(?:accounts?|inbox(?:es)?|mailbox(?:es)?|folder)\b", re.I)
-_ALL_BUT = re.compile(r"\b(?:except|but|keep|leave|not|don't|without)\b", re.I)
 # An answer that reports changes lists emails that are no longer there to count.
 _REPORTS_CHANGE = re.compile(r"\b(?:deleted|archived|moved|removed|trashed|marked|blocked|unsubscribed)\b", re.I)
 _ANSWER_CUT = '[Earlier answer shortened for context.]'
@@ -318,7 +324,8 @@ def shown_email_list(turn, answer=''):
                   *(f'{number}. {text}' for number, text in enumerate(named[:_LISTED_EMAILS], 1))]
         if 2 < len(named) <= _LISTED_EMAILS:
             parts.append('The numbers count over all accounts together: "the first two" are 1 and 2, '
-                         f'"the last two" are {len(named) - 1} and {len(named)}.')
+                         f'"the last two" are {len(named) - 1} and {len(named)}. This does not hold if the user names '
+                         'an account or another order, such as "the first one in Work" or "from the newest".')
     if others and len(named) < _LISTED_EMAILS:
         parts += [f'Other emails seen in that turn, not {"in that list" if listed else "named in the answer"}:' if named else 'Emails seen in that turn:',
                   *others[:_LISTED_EMAILS - len(named)]]
@@ -487,22 +494,28 @@ def _answer_order(emails, answer, dates, listed):
     return sorted(emails, key=places.get), unordered
 
 
-def _counted(text, total):
-    """``(positions, rest)``: what "delete the last two" means in a list, and the other words."""
-    text = str(text or '').replace('\u2019', "'")
-    if _ALL_BUT.search(text) or _LOOKUP.search(text):
-        return None, text
-    wanted, rest, end = set(), '', 0
+def _plain_words(text):
+    return re.findall(r"[^\W_]+(?:['-][^\W_]+)*", text.casefold())
+
+
+def _counted(text, total, known):
+    """``(positions, named)``: what "delete the last two" means in a list.
+
+    ``named`` holds the words for other emails the request adds. ``known`` are
+    the words of the shown emails. Nothing if the request says anything else,
+    since that can change which emails are counted.
+    """
+    text = _OPEN_EMAIL.sub(' ', str(text or '').replace('\u2019', "'"))
+    wanted, end = set(), 0
     for order in _COUNT_ORDER.finditer(text):
-        if order.start() < end:
-            continue
-        rest += text[end:order.start()] + ' '
+        if not _COUNT_FILLER.issuperset(_plain_words(text[end:order.start()])):
+            return None, set()
         end = order.end()
         while match := _COUNTED.match(text, end):
             word, count = match[1].casefold(), (match[2] or '').casefold()
             number = _COUNTS.get(count) or int(count or 1)
             if not 0 < number <= total or (count and word not in {'first', 'last'}) or _RANKS.get(word, 1) > total:
-                return None, text
+                return None, set()
             if word == 'last':
                 wanted.update(range(total - number, total))
             else:
@@ -514,8 +527,15 @@ def _counted(text, total):
             end = more.end()
         else:
             # "Delete the last two from Bob" names them in another way.
-            return None, text
-    return wanted or None, rest + text[end:]
+            return None, set()
+    rest = text[end:]
+    if _COUNT_FILLER.issuperset(_plain_words(rest)):
+        return wanted or None, set()
+    named = _telling_words(rest)
+    if (_COUNT_PLUS.match(rest) and named and named <= known
+            and all(word in _NAMING_WORDS or _telling_words(word) for word in _plain_words(rest))):
+        return wanted or None, named
+    return None, set()
 
 
 def _in_answer(email, answer):
@@ -712,7 +732,7 @@ class EmailTargets:
         if _OTHER_EMAILS.search(request):
             return None
         place = Place(str(args.get('account') or ''), str(args.get('folder') or ''))
-        words = _telling_words(request)
+        words = _telling_words(request) - self._account_words()
         others = [uid for uid in uids if (uid, place) != self.open and not _named_by_user(uid, user_text)
                   and not words & _telling_words(self.emails.get((uid, place)))]
         if not others:
@@ -743,21 +763,27 @@ class EmailTargets:
         found, unordered = _answer_order(named, answer, self.dates, listed)
         return found, unordered, bool(listed)
 
+    def _account_words(self):
+        """Words that name a mailbox. "In my Work account" names no email from work.example."""
+        return set().union(*(_telling_words(place.account) for _, place in self.emails))
+
     def miscounted(self, args, uids, user_text, previous_answer):
         """Refuse emails other than the ones the user counted in the last answer."""
         opening = str(previous_answer or '').strip().split('\n', 1)[0]
         if _ANSWER_CUT in str(previous_answer or '') or _REPORTS_CHANGE.search(opening) or not _COUNT_ORDER.search(str(user_text or '')):
             return None
         found, unordered, listed = self.in_answer(previous_answer)
-        wanted, rest = _counted(user_text, len(found)) if len(found) > 1 else (None, '')
-        if not wanted or _OTHER_EMAILS.search(rest):
+        if len(found) < 2:
+            return None
+        known = set().union(*map(_telling_words, self.emails.values())) - self._account_words()
+        wanted, words = _counted(user_text, len(found), known)
+        if not wanted:
             return None
         place = Place(str(args.get('account') or ''), str(args.get('folder') or ''))
         expected = [found[index] for index in sorted(wanted)]
-        words = _telling_words(rest)
         wrong = [uid for uid in uids if not _named_by_user(uid, user_text)
                  and (unordered & set(found) if unordered else (uid, place) not in expected)
-                 and not ((uid, place) == self.open and mentions_open_email(rest))
+                 and not ((uid, place) == self.open and mentions_open_email(user_text))
                  and not words & _telling_words(self.emails.get((uid, place)))]
         if not wrong:
             return None
