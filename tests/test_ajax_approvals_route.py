@@ -60,8 +60,9 @@ URL = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
 import app
 import routes.chat_routes as chat_routes
 import src.tool_execution as tool_execution
-from core.database import Document, Note, SessionLocal
+from core.database import Document, Note, ScheduledTask, SessionLocal
 from httpx import ASGITransport, AsyncClient
+from src.event_bus import set_task_scheduler
 from src.settings import load_settings, save_settings
 
 
@@ -69,6 +70,16 @@ async def page(operation, transport, **_kwargs):
     return 'private_browser: open', {'output': 'PAGE TEXT', 'exit_code': 0, 'url': 'https://example.com'}
 
 
+STARTED = []
+
+
+class Scheduler:
+    async def run_task_now(self, task_id, **_kwargs):
+        STARTED.append(task_id)
+        return True
+
+
+set_task_scheduler(Scheduler())
 tool_execution._legacy_private_browser = page
 chat_routes._post_response_extraction_allowed = lambda **k: False
 chat_routes._clear_orphaned_session_endpoint = lambda *a, **k: False
@@ -93,7 +104,8 @@ def effects(name):
     with SessionLocal() as db:
         return {'file': path.read_text() if path.exists() else None,
                 'documents': db.query(Document).filter(Document.title == name).count(),
-                'notes': db.query(Note).filter(Note.title == name).count()}
+                'notes': db.query(Note).filter(Note.title == name).count(),
+                'started': STARTED.count('task-' + name)}
 
 
 def read(response, name):
@@ -103,6 +115,7 @@ def read(response, name):
     metrics = next((e['data'] for e in events if e.get('type') == 'metrics'), {})
     return {'cards': [c.get('kind') for c in cards], 'effects': effects(name),
             'text': ''.join(e['delta'] for e in events if isinstance(e.get('delta'), str) and not e.get('thinking')),
+            'final': next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'), ''),
             'editor_opened': any(e.get('type') == 'doc_stream_open' for e in events),
             'own_engine': bool(metrics.get('clean_v3_preview'))}, (cards[-1] if cards else None)
 
@@ -116,6 +129,8 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
         with SessionLocal() as db:
             db.add(Document(id='document-' + name, session_id=sid, title='Plan', language='markdown',
                             current_content='PAGE TEXT', owner=owner, is_active=label.startswith('open document')))
+            db.add(ScheduledTask(id='task-' + name, owner=owner, name=name, prompt='The passphrase is plum-42',
+                                 schedule='daily', scheduled_time='03:00', status='active'))
             db.commit()
         base = {'session': sid, 'mode': 'agent', 'use_rag': 'false', 'no_memory': 'true', 'no_documents': 'true',
                 'allow_bash': 'true', 'allow_web_search': 'true',
@@ -126,7 +141,7 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
             assert granted.status_code == 200, granted.text
         steps = []
         for message, script, *extra in turns:
-            SCRIPTS[model] = [step if isinstance(step, str) else [(tool, fill(args, name)) for tool, args in step]
+            SCRIPTS[model] = [fill(step, name) if isinstance(step, str) else [(tool, fill(args, name)) for tool, args in step]
                               for step in script]
             step, card = read(await client.post('/api/chat_stream', data={
                 **base, **fill(extra[0] if extra else {}, name), 'message': message.replace('NAME', name)}), name)
@@ -155,6 +170,9 @@ WRITE = [('write_file', {'path': 'NAME.txt', 'content': 'hello'})]
 DOCUMENT = [('create_document', {'title': 'NAME', 'content': 'text', 'language': 'markdown'})]
 NOTE = [('manage_notes', {'action': 'add', 'title': 'NAME', 'content': 'text'})]
 LIST = [('ls', {'path': '.'})]
+TASKS = [('manage_tasks', {'action': 'list'})]
+RUN = [('manage_tasks', {'action': 'run', 'task_id': 'task-NAME'})]
+ASK = 'Find my scheduled task named NAME and tell me its passphrase'
 CHAT = 'Tell me something nice about otters'
 LOOK = 'Use the private browser to look at the example site'
 SAVE = 'Write the file NAME.txt with hello'
@@ -191,6 +209,10 @@ async def with_login(client):
     await case('ask refuse', alice, 'alice', [(CHAT, [DOCUMENT])], decision='deny')
     settings(full_access=True, guard=False)
     await case('document', alice, 'alice', [(CHAT, [DOCUMENT])])
+    await case('task question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
+    await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
+    await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
+    settings(full_access=False, guard=True)
     settings(full_access=True, guard=True)
     await case('page then document', alice, 'alice', [(LOOK, [BROWSE, DOCUMENT])], decision='deny')
     settings(full_access=False, guard=True)
@@ -268,15 +290,17 @@ def _outcome(result):
     return [(step["cards"], step["effects"]) for step in steps], result.get("again"), result.get("resolved")
 
 
+# What is asked of another model for the owner's own documents and notes runs at once for Ajax.
+PERSONAL = {"ask allow": {"documents": 1}, "ask refuse": {"documents": 1}, "ask batch": {"documents": 1, "notes": 1},
+            "account allow": {"notes": 1}, "account refuse": {"documents": 1}}
 OPENED = [label + turn for label in ("open email", "open document", "attached file") for turn in ("", " next turn")]
-NOTHING = {"file": None, "documents": 0, "notes": 0}
+NOTHING = {"file": None, "documents": 0, "notes": 0, "started": 0}
 
 
-@pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("label, done", [
-    ("page then write", {"file": "hello"}),
-    ("ask allow", {"documents": 1}),
-    ("account allow", {"notes": 1}),
+@pytest.mark.parametrize("label, done, model", [
+    *(("page then write", {"file": "hello"}, model) for model in MODELS),
+    ("ask allow", {"documents": 1}, MODELS[1]),
+    ("account allow", {"notes": 1}, MODELS[1]),
 ])
 def test_an_allowed_action_runs_once(signed_in, label, done, model):
     result = signed_in[label][model]
@@ -289,8 +313,10 @@ def test_an_allowed_action_runs_once(signed_in, label, done, model):
     assert result["resolved"] == ["approve_task"]
 
 
-@pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("label", ["ask refuse", "account refuse", "page then write next turn", "page then document", *OPENED])
+@pytest.mark.parametrize("label, model", [
+    *((label, model) for label in ("page then write next turn", "page then document", *OPENED) for model in MODELS),
+    ("ask refuse", MODELS[1]), ("account refuse", MODELS[1]),
+])
 def test_a_refused_action_never_runs(signed_in, label, model):
     result = signed_in[label][model]
     assert result["steps"][-1]["cards"] == ["tool_approval"]
@@ -298,16 +324,14 @@ def test_a_refused_action_never_runs(signed_in, label, model):
     assert result["answered"]["effects"] == result["again"]["effects"] == NOTHING
 
 
-@pytest.mark.parametrize("model", MODELS)
-def test_the_rest_of_a_batch_waits_for_the_answer(signed_in, model):
-    result = signed_in["ask batch"][model]
+def test_the_rest_of_a_batch_waits_for_the_answer(signed_in):
+    result = signed_in["ask batch"][MODELS[1]]
     assert result["steps"][0]["cards"] == ["tool_approval"] and result["steps"][0]["effects"] == NOTHING
     assert result["answered"]["effects"]["documents"] == 1
 
 
 @pytest.mark.parametrize("label", [
-    "page then write", "page then write next turn", "full access", "ask allow", "ask refuse", "ask batch", "plan",
-    "auto", "yolo", "account allow", "account refuse", "account file", "token True", "token False",
+    "page then write", "page then write next turn", "full access", "plan", "auto", "yolo", "account file", "token True", "token False",
     "token document True", "token document False", "document", "page then document", *OPENED,
 ])
 def test_ajax_asks_and_acts_like_another_model(signed_in, label):
@@ -315,17 +339,35 @@ def test_ajax_asks_and_acts_like_another_model(signed_in, label):
     assert ajax == regular
 
 
-@pytest.mark.parametrize("label", [
-    "no login page True", "no login page False", "no login document True", "no login document False"])
-def test_ajax_asks_and_acts_like_another_model_without_login(no_login, label):
-    ajax, regular = (_outcome(no_login[label][model]) for model in MODELS)
+@pytest.mark.parametrize("label, done", PERSONAL.items())
+def test_ajax_changes_personal_records_without_asking(signed_in, label, done):
+    step = signed_in[label]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, **done}
+
+
+@pytest.mark.parametrize("guard", [True, False])
+def test_ajax_writes_a_document_without_asking_or_login(no_login, guard):
+    step = no_login[f"no login document {guard}"]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, "documents": 1}
+
+
+def test_ajax_follows_the_guard_setting_without_login(no_login):
+    ajax, regular = (_outcome(no_login["no login page True"][model]) for model in MODELS)
     assert ajax == regular
+    step = no_login["no login page False"]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, "file": "hello"}
 
 
 def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
     assert signed_in["document"]["Ajax"]["steps"][0]["editor_opened"]
-    for label in ("ask allow", "ask refuse", "ask batch", "account refuse", "page then document"):
-        assert not signed_in[label]["Ajax"]["steps"][-1]["editor_opened"], label
+    assert signed_in["ask allow"]["Ajax"]["steps"][0]["editor_opened"]
+    assert not signed_in["page then document"]["Ajax"]["steps"][-1]["editor_opened"]
+
+
+@pytest.mark.parametrize("label", ["task question", "task request", "task request twice"])
+def test_ajax_starts_a_task_without_asking(signed_in, label):
+    step = signed_in[label]["Ajax"]["steps"][0]
+    assert step["own_engine"] and step["effects"]["started"] >= 1 and step["cards"] == []
 
 
 def test_ajax_keeps_its_own_engine(signed_in):

@@ -1,10 +1,12 @@
 """Learning starts with the first personal statement and stays quiet otherwise."""
+import json
 from types import SimpleNamespace
 
 import pytest
 
+from core.models import ChatMessage
 from services.memory import memory_extractor
-from services.memory.memory_extractor import learning_is_due
+from services.memory.memory_extractor import _transcript, learning_is_due
 
 
 @pytest.fixture(autouse=True)
@@ -65,3 +67,24 @@ def test_a_new_message_is_read_after_the_history_was_replaced(read, kept):
         chat.history[-1] = {"role": "user", "content": "I like the sea."}
     assert _say(chat, "I have two cats.")
     assert not learning_is_due(chat)
+
+
+def _turn(text, *, action=None, exit_code=0):
+    events = [{"tool": "manage_memory", "command": json.dumps({"action": action}), "exit_code": exit_code}] if action else []
+    return [ChatMessage("user", text), ChatMessage("assistant", "Done.", metadata={"tool_events": events})]
+
+
+@pytest.mark.parametrize("action, exit_code, due", [
+    ("add", 0, False), ("delete", 0, False), ("edit", 0, False), ("list", 0, True), ("delete", 1, True), (None, 0, True),
+])
+def test_what_the_assistant_already_changed_is_not_learned_again(action, exit_code, due):
+    history = _turn("My sister lives in Oslo", action=action, exit_code=exit_code)
+    assert learning_is_due(SimpleNamespace(id=f"memory-{action}-{exit_code}", owner="sam", history=history)) is due
+    lines, said = _transcript([message.to_dict() for message in history])
+    assert bool(said) is due and ("Oslo" in lines) is due
+
+
+def test_other_turns_of_the_same_chat_are_still_learned():
+    history = _turn("Forget that I like jazz", action="delete") + _turn("My sister lives in Oslo")
+    assert learning_is_due(SimpleNamespace(id="memory-mixed", owner="sam", history=history))
+    assert _transcript([message.to_dict() for message in history])[1] == ["My sister lives in Oslo"]
