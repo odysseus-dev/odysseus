@@ -148,3 +148,12 @@ def test_signed_reply_draft_uses_server_headers_when_read_fails():
     assert fields["Cc"] == "Bob Example <bob@example.net>"
     assert fields["Subject"] == "Re: Contract for review"
     assert "Previous message" not in body
+
+
+@pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
+@pytest.mark.parametrize("original", [{**_ORIGINAL, "reply_to": "Contracts <contracts@example.com>"}, None])
+def test_signed_reply_draft_goes_to_the_reply_to_address(original):
+    reply = {**_REPLY, "reply_to": "Contracts <contracts@example.com>"}
+    fields, _ = _header(_build(reply, original, ["me@example.org"]))
+    assert fields["To"] == "Contracts <contracts@example.com>"
+    assert fields["Cc"] == "Bob Example <bob@example.net>"

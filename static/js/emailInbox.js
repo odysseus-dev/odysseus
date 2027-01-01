@@ -11,7 +11,7 @@ import {
 } from './emailLibrary.js?v=20261205bubbleactions2';
 import * as Modals from './modalManager.js';
 import { applyEdgeDock } from './modalSnap.js';
-import { buildReplyAllCc, extractEmail } from './emailLibrary/replyRecipients.js';
+import { buildReplyAllCc, extractEmail, replyToAddress } from './emailLibrary/replyRecipients.js';
 import { emailApiUrl } from './emailShared.js';
 import { _htmlToPlainText } from './document/domain/documentKinds.js';
 
@@ -586,9 +586,11 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
     const originalToWithoutMe = _withoutMyAddresses(data.to, myAddresses);
     const originalCcWithoutMe = _withoutMyAddresses(data.cc, myAddresses);
 
+    const replyAddress = replyToAddress(data, myAddresses);
+
     let toAddress = fromIsMe
-      ? (originalToWithoutMe.join(', ') || originalCcWithoutMe[0] || data.from_address)
-      : data.from_address;
+      ? (originalToWithoutMe.join(', ') || originalCcWithoutMe[0] || replyAddress)
+      : replyAddress;
     let ccAddresses = '';
     let subjectPrefix = 'Re: ';
 
@@ -596,11 +598,11 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
       if (fromIsMe) {
         // Replying from Sent should go back to the people I originally wrote
         // to, not to myself. Keep original Cc recipients on Cc.
-        toAddress = originalToWithoutMe.join(', ') || originalCcWithoutMe[0] || data.from_address;
+        toAddress = originalToWithoutMe.join(', ') || originalCcWithoutMe[0] || replyAddress;
         ccAddresses = originalCcWithoutMe.filter(addr => !originalToWithoutMe.some(t => extractEmail(t) === extractEmail(addr))).join(', ');
       } else {
-        // Build reply-all: TO = original sender, CC = everyone else (To + Cc minus me)
-        ccAddresses = buildReplyAllCc(data, myAddresses);
+        // Build reply-all: TO = Reply-To or sender, CC = everyone else (To + Cc minus me)
+        ccAddresses = buildReplyAllCc(data, [...myAddresses, ...replyAddress.split(',').map(extractEmail)]);
       }
     } else if (mode === 'forward') {
       toAddress = '';

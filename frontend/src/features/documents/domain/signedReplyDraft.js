@@ -1,5 +1,5 @@
 // Pure builder for the signed-reply email draft. No DOM, no fetch.
-import { buildReplyAllCc, extractEmail, REPLY_SEPARATOR } from './replyRecipients.js';
+import { buildReplyAllCc, extractEmail, replyToAddress, REPLY_SEPARATOR } from './replyRecipients.js';
 import { _htmlToPlainText } from './documentKinds.js';
 
 function _formatQuoteDate(raw) {
@@ -12,7 +12,7 @@ function _formatQuoteDate(raw) {
   }
 
 /**
- * Build the signed-reply draft: To = original sender, Cc = the other
+ * Build the signed-reply draft: To = Reply-To or original sender, Cc = the other
  * original recipients minus the user's own addresses, and the original
  * message quoted below the new text, matching a normal Reply All.
  * `original` is the /api/email/read payload; `reply` is the server's
@@ -24,11 +24,9 @@ export function _buildSignedReplyContent(reply, original, myAddresses = []) {
     const mine = (Array.isArray(myAddresses) ? myAddresses : [myAddresses]).filter(Boolean);
     const fromAddress = o.from_address || r.to || '';
     const fromName = o.from_name || r.to_name || '';
-    const to = fromAddress;
-    const cc = buildReplyAllCc({ to: o.to ?? r.orig_to ?? '', cc: o.cc ?? r.orig_cc ?? '' }, mine)
-      .split(',').map(s => s.trim()).filter(Boolean)
-      .filter(addr => extractEmail(addr) !== extractEmail(fromAddress))
-      .join(', ');
+    const to = replyToAddress({ reply_to: o.reply_to ?? r.reply_to, from_address: fromAddress }, mine);
+    const cc = buildReplyAllCc({ to: o.to ?? r.orig_to ?? '', cc: o.cc ?? r.orig_cc ?? '' },
+      [...mine, ...to.split(',').map(extractEmail)]);
     let subject = (o.subject || r.subject || '').trim();
     if (subject && !/^re\s*:/i.test(subject)) subject = 'Re: ' + subject;
     const messageId = o.message_id || r.in_reply_to || '';

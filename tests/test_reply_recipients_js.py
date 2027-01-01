@@ -64,3 +64,21 @@ def test_reply_all_excludes_all_of_my_addresses():
     """
     cc = json.loads(_run(js))
     assert cc == "Alice <alice@x.com>, bob@x.com"
+
+
+@pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
+@pytest.mark.parametrize("reply_to, expected", [
+    ("Maria <maria@customer.com>", "Maria <maria@customer.com>"),
+    ("list@x.com, help@x.com", "list@x.com, help@x.com"),
+    ("me@x.com, help@x.com", "help@x.com"),
+    ("me@x.com", "noreply@shop.com"),
+    ("", "noreply@shop.com"),
+    (None, "noreply@shop.com"),
+])
+def test_a_reply_goes_to_the_reply_to_address(reply_to, expected):
+    data = {"from_address": "noreply@shop.com", "reply_to": reply_to}
+    js = f"""
+    import {{ replyToAddress }} from '{_HELPER.as_posix()}';
+    console.log(JSON.stringify(replyToAddress({json.dumps(data)}, ['me@x.com'])));
+    """
+    assert json.loads(_run(js)) == expected
