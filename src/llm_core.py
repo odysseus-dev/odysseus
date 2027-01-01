@@ -4437,6 +4437,12 @@ def _note_precontent_http_failure(attempt, response):
         attempt["retry_after"] = (getattr(response, "headers", {}) or {}).get("Retry-After", "")
 
 
+def _is_refused_image(err_chunk: str) -> bool:
+    """Most servers refuse an image with 400, OpenRouter with 404, llama.cpp with 500."""
+    return (_stream_error_status(err_chunk) in {400, 404, 413, 415, 422, 500}
+            and re.search(r"image|vision|multi-?modal|content must be a string", _stream_error_text(err_chunk), re.I) is not None)
+
+
 async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Optional[float] = None,
                      max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS, headers: Optional[Dict] = None,
                      timeout: int = LLMConfig.STREAM_TIMEOUT, prompt_type: Optional[str] = None,
@@ -4467,6 +4473,10 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
 
             reasoning_retry = (_d13_submission is None and _detect_provider(url) == "openrouter"
                                and _normalize_thinking_mode(thinking_mode) == "off")
+            # A refused image stays in the chat. Without this, every later message fails because of it.
+            from src.context_compactor import without_refused_images
+
+            fewer_images = [] if _d13_submission is not None else without_refused_images(messages)
             while True:
                 # Every provider attempt is a new outbound request for the
                 # admitted account, including a pre-content retry.
@@ -4495,6 +4505,10 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                     **strict_options,
                 )) as stream:
                     async for chunk in stream:
+                        if fewer_images and not emitted and chunk.startswith("event: error") and _is_refused_image(chunk):
+                            logger.warning("model=%s refused an image; retrying with fewer earlier ones", model)
+                            messages, delay = fewer_images.pop(0), 0
+                            break
                         if attempt and not emitted and chunk.startswith("event: error"):
                             if attempt.get("mandatory_reasoning") and reasoning_retry:
                                 reasoning_retry = False

@@ -109,6 +109,39 @@ def prune_multimodal_images(
     return pruned
 
 
+def without_refused_images(messages: List[Dict]) -> List[List[Dict]]:
+    """Versions of *messages* to try in turn when the server refuses an image.
+
+    It does not say which one it was. So first leave out those that never got an
+    answer, then all before the newest user message. That message keeps its own.
+    """
+    messages = list(messages or [])
+    newest = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+    versions = [messages]
+    for every in (False, True):
+        kept = []
+        for message, reply in zip(messages[:newest], messages[1:newest + 1]):
+            kept.append(message)
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            parts = [p for p in content if not (isinstance(p, dict) and p.get("type") in _MULTIMODAL_IMAGE_TYPES)]
+            no_answer = reply.get("role") == "user"  # agent mode leaves a note instead
+            failed = no_answer or str(reply.get("content") or "").startswith("[Agent stopped")
+            if len(parts) == len(content) or not (every or failed):
+                continue
+            parts.append({"type": "text", "text": "[You cannot see this image. The model server did not accept it.]"})
+            if all(isinstance(p, dict) and p.get("type") == "text" for p in parts):
+                parts = "\n".join(str(p.get("text") or "") for p in parts)  # text-only servers want a string
+            kept[-1] = {**message, "content": parts}
+            if no_answer:  # else a small model answers the open question with an invented image
+                kept.append({"role": "assistant", "content": "I could not see this image. The model server did not accept it."})
+        kept += messages[newest:]
+        if kept != versions[-1]:
+            versions.append(kept)
+    return versions[1:]
+
+
 COMPACT_THRESHOLD = 0.85  # Trigger compaction at 85% of context window
 SUMMARY_MAX_TOKENS = 1024
 # Summaries may take up to one part in this many of the context window.
