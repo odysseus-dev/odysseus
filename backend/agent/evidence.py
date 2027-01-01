@@ -851,7 +851,7 @@ class EvidenceLedger:
     def effect_disclosures(self) -> tuple[str, ...]:
         """Server-authored facts for unverified mutations."""
         from src.agent_runtime.effects import ExecutionOutcome
-        from src.agent_runtime.user_mcp import describe
+        from src.agent_runtime.user_mcp import describe, only_looks_up
         facts = []
         if self.uncertain_patch_effect:
             facts.append("Patch effect is unverified; the mutation may have occurred.")
@@ -863,6 +863,8 @@ class EvidenceLedger:
             if (execution is ExecutionOutcome.REPORTED_SUCCESS
                     and str(entry.get("tool") or "").startswith("mcp__email__")):
                 # The built-in email server reports what the mail server confirmed.
+                continue
+            if execution is ExecutionOutcome.REPORTED_SUCCESS and only_looks_up(entry.get("tool")):
                 continue
             if execution is ExecutionOutcome.REPORTED_SUCCESS:
                 facts.append(f"External operation {tool} reported success; any external change it made was "
