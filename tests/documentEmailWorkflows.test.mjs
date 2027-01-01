@@ -590,6 +590,35 @@ describe('Document Editor Email Workflows', () => {
       assert.equal(sendPosts.length, 1);
     });
 
+    it('sends and saves a draft from its own account, not the one open in the mail list', async () => {
+      const used = [];
+      globalThis.fetch = async (url, options) => {
+        const action = /\/api\/email\/(send|draft)$/.exec(url)?.[1];
+        if (action) used.push(`${action} ${JSON.parse(options.body).account_id}`);
+        return { ok: true, status: 200, json: async () => ({ success: true, accounts: [] }) };
+      };
+      const before = window.__odysseusActiveEmailAccount;
+      window.__odysseusActiveEmailAccount = 'acc-home';
+      try {
+        for (const [id, sourceEmailAccountId] of [['reply-work', 'acc-work'], ['typed', null]]) {
+          for (const run of [_saveDraft, _sendEmail]) {
+            registerDocument({ id, language: 'email', content: 'draft', sourceEmailAccountId });
+            setActiveDocId(id);
+            elementsById.get('doc-email-to').value = 'carla@example.com';
+            elementsById.get('doc-editor-textarea').value = 'Hello there';
+            await run();
+          }
+        }
+      } finally {
+        window.__odysseusActiveEmailAccount = before;
+      }
+      // Send also saves a recovery copy first.
+      assert.deepEqual(used, [
+        'draft acc-work', 'draft acc-work', 'send acc-work',
+        'draft acc-home', 'draft acc-home', 'send acc-home',
+      ]);
+    });
+
     it('recovers gracefully from send error and retains draft in docs map', async () => {
       globalThis.fetch = async (url) => {
         if (url.includes('/api/email/send')) {
