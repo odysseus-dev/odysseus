@@ -3620,7 +3620,7 @@ body.bg-pattern-ascii-fireflies {
       color: var(--fg);
     }
     .model-picker-btn #model-picker-label {
-      max-width: 120px;
+      max-width: min(480px, 35vw);
       overflow: hidden;
       text-overflow: ellipsis;
     }
