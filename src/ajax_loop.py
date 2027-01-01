@@ -857,7 +857,7 @@ def _spec_round_contract(turn_contract, routed, model):
     """
     from src.ajax_model import round_granularity
     if (routed is turn_contract or not round_granularity(model)
-            or getattr(routed, "routing_experiment", "") == "spec-policy-denied"):
+            or getattr(routed, "routing_experiment", "") in {"spec-policy-denied", "spec-web-off"}):
         return routed
     from src.turn_contract import _ACTIVE_CONTRACT
     _ACTIVE_CONTRACT.set(turn_contract)
@@ -912,15 +912,26 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
     except Exception:
         return turn_contract
     try:
+        from src.spec_router import can_answer_from_memory_async
         from src.spec_router import spec_route_tools_async as _spec_route_tools_early_async
+        question = _extract_last_user_message(messages)
         picks, decided = await _spec_route_tools_early_async(
-            _extract_last_user_message(messages), _spec_router_menu(turn_contract), set(), messages, return_decision=True)
+            question, _spec_router_menu(turn_contract), set(), messages, return_decision=True)
         # The router shapes the visible menu for everyone. For a full-access
         # owner the un-narrowed contract is kept aside so an off-menu call is
         # still admitted at the enforcement point (seen != allowed).
         _spec_keep_pre_router_contract(turn_contract, owner)
         routed = _apply_spec_decision_to_contract(
             turn_contract, picks, decided, disabled_tools, tool_policy, messages)
+        if (getattr(routed, "routing_experiment", "") == "spec-policy-denied"
+                and set(routed.unavailable) == {"web_search"}
+                and set(turn_contract.capabilities or ()) <= {"unknown"}
+                and await can_answer_from_memory_async(question, messages)):
+            # The router also picks web search for plain knowledge ("Who wrote Hamlet?"). With Web search off the
+            # model answers that by itself, without tools: it would only look for the answer in files and calendars.
+            from src.turn_contract import _ACTIVE_CONTRACT
+            routed = replace(routed, unavailable=frozenset(), routing_experiment="spec-web-off")
+            _ACTIVE_CONTRACT.set(routed)
         return _spec_round_contract(turn_contract, routed, model)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
