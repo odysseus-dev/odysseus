@@ -21,7 +21,7 @@ import {
   settleSessionHydration
 } from './js/startupShell.js';
 import markdownModule from './js/markdown.js?v=20261231release104a';
-import chatRenderer from './js/chatRenderer.js?v=20261231release104';
+import chatRenderer from './js/chatRenderer.js?v=20270101emailapproval';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate
 // current-session state, so the picker can display one model while chat sends

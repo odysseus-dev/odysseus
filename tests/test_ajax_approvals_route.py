@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 sys.modules['fastembed'] = MagicMock()
-SCRIPTS, RESULTS = {}, {}
+SCRIPTS, RESULTS, LEAKS = {}, {}, []
 
 
 class Model(BaseHTTPRequestHandler):
@@ -36,6 +36,8 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        if 'Stored subject' in json.dumps(body):
+            LEAKS.append(body['model'])
         script = SCRIPTS.get(body['model'], [])
         step = script.pop(0) if body.get('tools') and script else 'Finished.'
         if isinstance(step, str):
@@ -141,8 +143,12 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
             assert granted.status_code == 200, granted.text
         steps = []
         for message, script, *extra in turns:
-            SCRIPTS[model] = [fill(step, name) if isinstance(step, str) else [(tool, fill(args, name)) for tool, args in step]
-                              for step in script]
+            SCRIPTS[model] = [
+                fill(step, name) if isinstance(step, str) else [
+                    (tool if kind == 'Ajax' else tool.removeprefix('mcp__email__'), fill(args, name))
+                    for tool, args in step
+                ] for step in script
+            ]
             step, card = read(await client.post('/api/chat_stream', data={
                 **base, **fill(extra[0] if extra else {}, name), 'message': message.replace('NAME', name)}), name)
             steps.append(step)
@@ -152,6 +158,9 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
             saved = [event['ask_user'] for message in history['history']
                      for event in (message.get('metadata') or {}).get('tool_events') or () if event.get('ask_user')]
             result['reloaded'] = [c['approval_id'] == card['approval_id'] and not c.get('resolved') for c in saved]
+            if label.startswith('email '):
+                result['email'] = card['action']['email']
+                assert saved[0]['action'] == card['action'] and saved[0]['available']
         if decision and card:
             answer = {**base, 'message': '', 'tool_approval_id': card['approval_id'],
                       'tool_approval_decision': decision}
@@ -241,6 +250,49 @@ async def with_login(client):
         settings(full_access=full_access, guard=False)
         await case(f'token {full_access}', token, 'alice', [(SAVE, [WRITE])], workspace=True)
         await case(f'token document {full_access}', token, 'alice', [(CHAT, [DOCUMENT])])
+
+    # Use the real email schemas and both chat routes, with a disposable mailbox.
+    from mcp_servers import email_server
+    from src.mcp_manager import McpManager
+    from src.tool_utils import set_mcp_manager
+    from types import SimpleNamespace
+
+    class Mailbox:
+        async def call_tool(self, name, arguments):
+            assert name == 'list_emails'
+            text = ('Found 2 email(s):\n\n'
+                    '1. **Other**\n   From: Shop (shop@example.invalid)\n   Date: Today\n'
+                    '   UID: 41\n   Folder: INBOX\n   Account: Other <other@example.invalid>\n\n'
+                    '2. **Fresh news**\n   From: News (news@example.invalid)\n   Date: Today\n'
+                    '   UID: 41\n   Folder: INBOX\n   Account: Work <work@example.invalid>')
+            return SimpleNamespace(content=[SimpleNamespace(text=text)], isError=False)
+
+    mail = McpManager()
+    mail._sessions['email'] = Mailbox()
+    mail._connections['email'] = {'status': 'connected', 'name': 'Email', 'transport': 'stdio'}
+    mail._tools['email'] = [{'name': t.name, 'description': t.description, 'input_schema': t.inputSchema}
+                            for t in await email_server.list_tools()]
+    mail._resource_endpoints['email'] = ('stdio:email', 'throwaway')
+    mail._register_resource_connection('email', mail._sessions['email'])
+    set_mcp_manager(mail)
+    os.environ['ODYSSEUS_EMAIL_FIXTURE'] = '1'
+    Path(os.environ['ODYSSEUS_DATA_DIR'], 'fixture_email_messages.json').write_text(json.dumps({'messages': [
+        {'owner': 'alice', 'account_id': 'work', 'account': 'Work', 'account_email': 'work@example.invalid',
+         'uid': '42', 'subject': 'Stored subject', 'from': 'News <news@example.invalid>'},
+        {'owner': 'alice', 'account_id': 'other', 'account': 'Other', 'account_email': 'other@example.invalid',
+         'uid': '42', 'subject': 'Other account'},
+    ]}))
+    settings(full_access=False, guard=True)
+    await case('email stored', alice, 'alice', [
+        ('Delete email UID 42 in my work account.', [[('mcp__email__delete_email', {'account': 'work', 'uid': '42'})]]),
+    ], decision='deny')
+    await case('email listed', alice, 'alice', [
+        ('List my emails, then delete email UID 41 from my work account.', [
+            [('mcp__email__list_emails', {})],
+            [('mcp__email__delete_email', {'account': 'Work <work@example.invalid>', 'uid': '41'})],
+        ]),
+    ], decision='deny')
+    assert not LEAKS, LEAKS
 
 
 async def without_login(client):
@@ -415,3 +467,20 @@ def test_full_access_follows_the_request(monkeypatch, granted, inherited, settin
     authority = RequestAuthority("request", "alice", "chat", "", inherited=inherited, full_access_granted=granted)
     with bind_request_authority(authority):
         assert clean_agent_preview.preview_admin_full_access_enabled("alice") is expected
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_email_approval_identifies_the_same_message_after_reload(signed_in, model):
+    result = signed_in["email stored"][model]
+    assert result["steps"][0]["own_engine"] == (model == "Ajax")
+    assert result.get("reloaded") == [True], result
+    assert result["email"]["messages"] == [
+        {"uid": "42", "sender": "News <news@example.invalid>", "subject": "Stored subject"},
+    ]
+    assert result["resolved"] == ["deny"]
+
+    listed = signed_in["email listed"][model]
+    assert listed.get("reloaded") == [True], listed
+    assert listed["email"]["messages"] == [
+        {"uid": "41", "sender": "News (news@example.invalid)", "subject": "Fresh news"},
+    ]

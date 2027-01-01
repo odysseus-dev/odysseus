@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1223-amd-router';
+const CACHE_NAME = 'odysseus-v1224-email-approval';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -80,7 +80,8 @@ const PRECACHE = [
   '/static/js/model/matchKey.js',
   '/static/js/chatDebugInfo.js',
   '/static/js/memory.js',
-  '/static/js/skills.js?v=20261231release104',
+  '/static/js/emailApproval.js',
+  '/static/js/skills.js?v=20270101emailapproval',
   '/static/js/skillsMetrics.js?v=20260908autonomousskills1',
   '/static/js/tourHints.js',
   '/static/js/fileHandler.js?v=20260909mobileattachmentedit1',
@@ -170,7 +171,7 @@ const PRECACHE = [
   '/static/js/gallery.js?v=20261231release104',
   '/static/js/gallery/domain/library/photoMetadata.js',
   '/static/js/gallery/ui/library/photoGrid.js',
-  '/static/js/chatRenderer.js?v=20261231release104',
+  '/static/js/chatRenderer.js?v=20270101emailapproval',
   '/static/js/generatedImageResult.js',
   '/static/js/codeRunner.js?v=20261231release104',
   '/static/js/chatStream.js?v=20261231release104',
