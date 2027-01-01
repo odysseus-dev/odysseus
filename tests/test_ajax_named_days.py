@@ -134,7 +134,10 @@ def test_a_reminder_task_reminds_and_does_not_act(text, given):
     assert args["prompt"].count("remind the user of this: Drink water\n") == 1 and args["output_target"] == "notification"
 
 
-async def test_a_single_reminder_rings_without_the_model(monkeypatch):
+@pytest.mark.parametrize("given", [
+    {"name": "Email Anna", "prompt": "Write to her"}, {"prompt": "Email Anna"},
+    {"prompt": "Remind me in 2 minutes to email Anna."}])
+async def test_a_single_reminder_rings_without_the_model(monkeypatch, given):
     import json
 
     from src.tools import calendar, system
@@ -145,7 +148,7 @@ async def test_a_single_reminder_rings_without_the_model(monkeypatch):
         return {"response": "Created event", "exit_code": 0}
 
     monkeypatch.setattr(calendar, "do_manage_calendar", create)
-    args = {"action": "create", "name": "Email Anna", "prompt": "Email Anna"}
+    args = {"action": "create", **given}
     preview.split_local_times("manage_tasks", args, "Remind me in 2 minutes to email Anna")
     assert (await system.do_manage_tasks(json.dumps(args), owner="alice"))["exit_code"] == 0
     assert saved == [({"action": "create_event", "summary": "Email Anna", "reminder_minutes": 0,
