@@ -1825,6 +1825,21 @@ def today_line(now=None):
     return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
 
 
+def add_clock(history):
+    """Put the time next to the request: in the system prompt it would empty the prompt cache every minute."""
+    from src.user_time import clock_label, now_user_local, timezone_label
+    now = now_user_local()
+    clock = {
+        'role': 'user', 'metadata': {'trusted': False, 'source': 'clock'},
+        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]',
+    }
+    for index in range(len(history) - 1, -1, -1):
+        message = history[index]
+        if message.get('role') == 'user' and (message.get('metadata') or {}).get('trusted') is not False:
+            history.insert(index, clock)
+            return
+
+
 def fit_preview_size(name, args, schema):
     """Use the nearest allowed preview size instead of refusing the whole call."""
     size = args.get('max_dimension')
@@ -1849,10 +1864,37 @@ def split_local_times(name, args, user_text=''):
         from src.tools.calendar import split_local_time_text
         split_local_time_text(args)
         match_named_weekday(args, user_text)
+        match_relative_start(args, user_text)
     elif tool == 'manage_tasks' and any(args.get(key) for key in LOCAL_TASK_TIMES):
         from src.user_time import get_user_tz_name
         if get_user_tz_name():
             args['timezone'] = get_user_tz_name()
+
+
+_COUNT = r'(\d{1,3}|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|half\s+an)'
+_DELAY = re.compile(
+    r'\bin\s+' + _COUNT + r'\s*(minutes?|mins?|hours?|hrs?)\b|\b' + _COUNT + r'\s*(minutes?|mins?|hours?|hrs?)\s+from\s+now\b', re.I)
+_COUNT_WORDS = {'a': 1, 'an': 1, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'ten': 10,
+                'fifteen': 15, 'twenty': 20, 'thirty': 30}
+_LEAD_TIME = re.compile(r'\b(?:before|beforehand|prior|early|earlier|ahead|advance)\b', re.I)
+
+
+def match_relative_start(args, user_text):
+    """Set the start of "in 20 minutes" from the clock, and remind at that time unless told otherwise."""
+    text = str(user_text or '')
+    if args.get('action') != 'create_event' or _LEAD_TIME.search(text):
+        return
+    delays = _DELAY.findall(text)
+    if len(delays) == 1:
+        count, unit = [part.lower() for part in delays[0] if part]
+        amount = 0.5 if count.startswith('half') else _COUNT_WORDS.get(count) or int(count)
+        from src.user_time import now_user_local
+        start = now_user_local() + timedelta(**{'hours' if unit.startswith('h') else 'minutes': amount})
+        for key in ('dtstart', 'dtend', 'local_end', 'timezone', 'all_day'):
+            args.pop(key, None)
+        args['local_start'] = {'date': start.date().isoformat(), 'time': f'{start:%H:%M}'}
+    if re.search(r'\bremind(?:er)?\b', text, re.I):
+        args['reminder_minutes'] = 0
 
 
 _WEEKDAY = re.compile(r'\b(mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b', re.I)
@@ -7089,6 +7131,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 (Note.title.like('ody-multinote-%') | (Note.label == 'ody-multinote-fixture')),
             ).all()]
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
+    add_clock(history)
     initial_length = len(history)
     security = ToolRunSecurityContext(
         external_untrusted_context_seen=bool(external_untrusted_context_seen),
