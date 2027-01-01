@@ -103,6 +103,7 @@ _OTHER_EMAILS = re.compile(
 _THOSE_EMAILS = re.compile(
     r"\b(?:those|these|them|both|ces|ceux|celles|diese|sie|esos|estos)\b", re.I)
 _LISTED_EMAILS = 40
+_LIST_ITEM = re.compile(r"[ \t>]*(?:\d+[.)]|[-*+|#\u2022])")
 # Words that say nothing about which email is meant, even if a subject has them too.
 _PLAIN_WORDS = _ORDER_WORDS | frozenset(
     "an any anymore more longer no not don't dont doesn't isn't won't can't never need needs needed want wants like get got "
@@ -258,19 +259,24 @@ def stored_email_results(session):
 
 
 def shown_email_list(turn, answer=''):
-    """A short list of the emails one stored turn showed, those named in its answer first.
+    """A short list of the emails one stored turn showed, those named in its answer first and in its order.
 
     It stands in for tool results that are cut from a long turn, so the model
     does not have to guess which email a UID was.
     """
     targets = EmailTargets(observations_from_messages(_mail_lookups(turn)))
-    named, others = [], []
-    for (uid, place), email in targets.emails.items():
-        line = f'UID {uid}, {place}: {email}'
-        (named if _in_answer(email, answer) else others).append(line)
+    line = {key: f'UID {key[0]}, {key[1]}: {email}' for key, email in targets.emails.items()}
+    found = {key: email for key, email in targets.emails.items() if _in_answer(email, answer)}
+    places = _answer_order(found, answer)
+    named = [line[key] for key in sorted(found, key=places.get)]
+    others = [line[key] for key in targets.emails if key not in found]
     parts = []
     if named:
-        parts += ['Emails named in that answer:', *named[:_LISTED_EMAILS]]
+        # "The first two" counts in the order the user read, not in the order of the search.
+        parts += ['Emails named in that answer, in the order the user saw them:', *named[:_LISTED_EMAILS]]
+        if len(set(places.values())) < len(named):
+            parts.append('Some of these have the same subject, so their order in the answer is not known. '
+                         'If the user counts them, ask which one they mean.')
     if others and len(named) < _LISTED_EMAILS:
         parts += ['Other emails seen in that turn, not named in the answer:' if named else 'Emails seen in that turn:',
                   *others[:_LISTED_EMAILS - len(named)]]
@@ -280,13 +286,47 @@ def shown_email_list(turn, answer=''):
     return '\n'.join(parts)
 
 
+def _subject_of(email):
+    """The subject out of a ``_describe`` text, or nothing."""
+    try:
+        return json.JSONDecoder().raw_decode(email)[0].strip()
+    except ValueError:
+        return ''
+
+
+def _answer_order(emails, answer):
+    """Where an answer lists each email: ``{key: offset}``.
+
+    A list item counts before a mention in the text around it. Emails that
+    share a subject are told apart by their UID, if the answer shows it.
+    """
+    answer = str(answer or '')
+    plain = re.sub(r'[*_`]', ' ', answer)
+
+    def offset(pattern, text):
+        hits = [match.start() for match in re.finditer(pattern, text, re.I)]
+        items = [hit for hit in hits if _LIST_ITEM.match(answer, answer.rfind('\n', 0, hit) + 1)]
+        return (items or hits or [None])[0]
+
+    subjects = {key: tuple(re.sub(r'[*_`]', ' ', _subject_of(email)).casefold().split())
+                for key, email in emails.items()}
+    places = {}
+    # Longest first, so "Weekly Deals" is not found inside "Weekly Deals 1".
+    for subject in sorted(set(subjects.values()), key=lambda words: -len(' '.join(words))):
+        pattern = r'(?<!\w)' + r'[^\S\n]+'.join(map(re.escape, subject)) + r'(?!\w)'
+        same = [key for key in subjects if subjects[key] == subject]
+        for key in same:
+            at = offset(rf'\buid\W{{0,4}}{re.escape(key[0])}(?!\w)', plain) if len(same) > 1 else None
+            places[key] = at if at is not None else offset(pattern, plain)
+        plain = re.sub(pattern, lambda match: '\0' * len(match[0]), plain, flags=re.I)
+    return {key: len(answer) if at is None else at for key, at in places.items()}
+
+
 def _in_answer(email, answer):
     """Whether an answer names an email by its subject."""
-    try:
-        subject = json.JSONDecoder().raw_decode(email)[0].strip()
-    except ValueError:
-        return False
-    plain = re.sub(r'[\s*_`]+', ' ', str(answer or ''))
+    subject = _subject_of(email)
+    # Line by line: a subject does not run on into the number of the next list item.
+    plain = re.sub(r'(?:[^\S\n]|[*_`])+', ' ', str(answer or ''))
     subject = re.sub(r'[\s*_`]+', ' ', subject).strip()
     return bool(subject and re.search(rf'(?<!\w){re.escape(subject)}(?!\w)', plain, re.I))
 

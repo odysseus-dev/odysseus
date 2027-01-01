@@ -639,6 +639,41 @@ def test_a_shortened_turn_keeps_a_list_of_its_emails(extra_turns, listed):
         assert "99" not in message["content"]
 
 
+NEWEST_FIRST = rows(("Weekly Deals 3", "9", "INBOX", HOME), ("Weekly Deals 2", "8", "INBOX", HOME),
+                    ("Invoice", "7", "INBOX", HOME), ("Weekly Deals 1", "6", "INBOX", HOME), ("Weekly Deals", "5", "INBOX", HOME))
+
+
+@pytest.mark.parametrize("answer,order", [
+    ("1. **Weekly Deals 1**\n2. **Weekly Deals 2**\n3. **Weekly Deals 3**", ["6", "8", "9"]),
+    ("1. Weekly Deals 3\n2. Weekly Deals 2\n3. Weekly Deals 1", ["9", "8", "6"]),
+    ("Newest is Weekly Deals 3.\n\n- Weekly Deals 1\n- Weekly Deals 2\n- Weekly Deals 3", ["6", "8", "9"]),
+    ("| 1 | Weekly Deals 2 |\n| 2 | weekly deals 1 |", ["8", "6"]),
+    ("I read Weekly Deals 2, then Weekly Deals 1.", ["8", "6"]),
+    ("Three Weekly Deals emails:\n1. Weekly Deals 1\n2. Weekly Deals\n3. Weekly Deals 2", ["6", "5", "8"]),
+])
+def test_the_list_follows_the_order_of_the_answer(answer, order):
+    import re
+
+    from src.email_targets import shown_email_list
+
+    text = shown_email_list(exchange("search_emails", {}, NEWEST_FIRST), answer)
+    named = text.split("Other emails")[0]
+    assert "in the order the user saw them" in named and "same subject" not in named
+    found = re.findall(r"^UID (\d+)", named, re.M)
+    # A plain "Weekly Deals" is also named by the other subjects; only its place matters here.
+    assert [uid for uid in found if uid in order] == order
+
+
+def test_emails_with_one_subject_are_ordered_by_uid_or_marked():
+    from src.email_targets import shown_email_list
+
+    turn = exchange("search_emails", {}, rows(("Deals", "9", "INBOX", HOME), ("Deals", "6", "INBOX", HOME),
+                                              ("Invoice", "7", "INBOX", HOME)))
+    shown = shown_email_list(turn, "1. Deals (UID 6)\n2. Invoice (UID 7)\n3. Deals (**UID:** 9)")
+    assert shown.index("UID 6") < shown.index("UID 7") < shown.index("UID 9") and "same subject" not in shown
+    assert "ask which one" in shown_email_list(turn, "1. Deals\n2. Deals")
+
+
 def test_a_short_turn_or_one_without_mail_gets_no_list():
     from types import SimpleNamespace
 
