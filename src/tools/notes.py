@@ -161,6 +161,25 @@ def _record_note_commit(note, action, written_at=None, *, guarded=False):
         record_resource_commit(ResourceCommit("note", note.owner, note.id, note_revision(note), note.title, action))
 
 
+def _due_for_user(raw) -> Optional[str]:
+    """The due date as ISO on the user's clock, or None when it cannot be read. A date kept as text never rings."""
+    from routes.calendar_routes import parse_due_for_user
+
+    text = str(raw or "").strip()
+    without_remark = text.rpartition("(")[0] if text.endswith(")") else text
+    for candidate in (text, without_remark):
+        try:
+            return parse_due_for_user(candidate)
+        except Exception:
+            continue
+    return None
+
+
+def _unreadable_due(raw) -> str:
+    return (f"Nothing was saved. due_date {str(raw)[:80]!r} could not be read as a time, so the reminder would never "
+            "ring. Send it again as YYYY-MM-DD HH:MM on the user's clock.")
+
+
 async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_notes tool calls: CRUD on notes and checklists."""
     import uuid as _uuid
@@ -571,11 +590,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                         due_raw = temporal.group(0)
             due_iso = None
             if due_raw:
-                try:
-                    from routes.calendar_routes import parse_due_for_user as _pdt_user
-                    due_iso = _pdt_user(due_raw)
-                except Exception:
-                    due_iso = due_raw  # fall through; trust the model
+                due_iso = _due_for_user(due_raw)
+                if due_iso is None:
+                    return {"error": _unreadable_due(due_raw), "exit_code": 1}
             if due_iso and title:
                 # Calendar event reminders are represented as Notes. If the
                 # model creates a calendar event with reminder_minutes and then
@@ -803,12 +820,11 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             # value here left updated reminders as unparseable literals that
             # never fired.
             if args.get("due_date") is not None:
-                due_raw = args["due_date"]
-                try:
-                    from routes.calendar_routes import parse_due_for_user as _pdt_user
-                    note.due_date = _pdt_user(due_raw)
-                except Exception:
-                    note.due_date = due_raw  # fall through; trust the model
+                due_iso = _due_for_user(args["due_date"])
+                if due_iso is None:
+                    db.rollback()
+                    return _own({"error": _unreadable_due(args["due_date"]), "exit_code": 1}, note)
+                note.due_date = due_iso
             # checklist_items is the complete remaining list: it rewrites the
             # task lines in content, appending new ones and dropping the rest.
             if new_items is not None:
