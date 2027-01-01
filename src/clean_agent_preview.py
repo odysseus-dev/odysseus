@@ -5455,6 +5455,8 @@ _EMAIL_WRITE_TOOL_NAMES = frozenset({
     'send_email', 'reply_to_email', 'draft_email', 'draft_email_reply',
     'ai_draft_email_reply',
 })
+_EMAIL_DRAFT_TOOL_NAMES = frozenset({'draft_email', 'draft_email_reply', 'ai_draft_email_reply'})
+_EMAIL_LOOKUP_TOOL_NAMES = frozenset({'list_emails', 'search_emails', 'read_email'})
 
 
 def router_picked_email():
@@ -7060,6 +7062,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             + '\nUse the permitted browser first; if access fails, use permitted read-only '
             'retrieval alternatives. Do not claim success without relevant page evidence.'
         )
+    all_offered, withheld_email_writers = offered, []
     email_context = active_email_context_message(active_email)
     email_drafting = email_writing_turn(
         direct_user_text,
@@ -7069,6 +7072,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     )
     if not email_drafting and not router_picked_email():
         offered = without_email_write_schemas(offered)
+        withheld_email_writers = [schema for schema in all_offered
+                                  if canonical(schema['function']['name']) in _EMAIL_DRAFT_TOOL_NAMES]
     if email_drafting and not native_workspace_enabled:
         from src.email_task_intent import EMAIL_COMPOSITION_GUIDANCE, email_style_context, email_composition_schemas
         offered = email_composition_schemas(offered)
@@ -7441,6 +7446,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     yield event({'type': 'final_response', 'content': answer})
                 else:
                     offered = scope_email_tools(offered, intent, active_editor=active_document is not None)
+                    withheld_email_writers = scope_email_tools(withheld_email_writers, intent)
                     intent_accounting.update(operation=intent.operation,
                                              dependencies=list(intent.dependencies),
                                              needs_clarification=intent.needs_clarification)
@@ -7691,6 +7697,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         keep_recent_image_turns(history, keep=2), max_images=3
                     )
                 )
+                if withheld_email_writers and any(
+                        canonical(str(e.get('tool') or '')) in _EMAIL_LOOKUP_TOOL_NAMES for e in executions):
+                    # "Reply to Anna" names no email; looking in the mailbox shows that it is about one.
+                    # A draft is enough: the user reviews and sends it.
+                    offered = offered + withheld_email_writers
+                    withheld_email_writers = []
                 if prior_summary_answer or force_no_tools_next_round or reserve_final_synthesis:
                     round_offered = []
                     force_no_tools_next_round = False
