@@ -219,3 +219,37 @@ def test_rembg_uses_shared_verified_adapter_and_never_saves_rejected_result(monk
     assert result["image_url"].startswith("data:image/png;base64,")
     assert not db.committed and not db.added
     assert list(tmp_path.iterdir()) == [source_path]
+
+
+@pytest.fixture
+def gallery(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from core.database import Base, GalleryImage
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)
+    db = session()
+    for image_id, owner, caption in (
+        ("cat-1", "alice", "A cat on a sofa"), ("dog-1", "alice", "A dog in the snow"), ("cat-2", "bob", "Secret cat"),
+    ):
+        db.add(GalleryImage(id=image_id, filename=f"{image_id}.png", owner=owner, caption=caption, prompt=""))
+    db.commit()
+    monkeypatch.setattr("core.database.SessionLocal", session)
+    monkeypatch.setattr("src.tools.image.auth_disabled", lambda: False)
+
+
+@pytest.mark.parametrize("words, owner, shown, hidden", [
+    ("cat", "alice", ["cat-1", "match"], ["dog-1", "cat-2", "Secret"]),
+    ("horse", "alice", ["No gallery image matches", "cat-1", "dog-1"], ["cat-2"]),
+    ("cat", "carol", ["gallery is empty"], ["cat-1", "cat-2"]),
+    ("cat", None, ["Image not found"], ["cat-1", "cat-2"]),
+])
+def test_an_unknown_image_id_lists_only_the_owners_matches(gallery, words, owner, shown, hidden):
+    result = asyncio.run(do_edit_image(json.dumps({"image_id": words, "action": "upscale"}), owner=owner))
+
+    assert result["exit_code"] == 1
+    assert all(text in result["error"] for text in shown)
+    assert not any(text in result["error"] for text in hidden)

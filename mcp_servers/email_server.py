@@ -371,7 +371,7 @@ def _load_config(account: str | None = None) -> dict:
     rows = _filter_accounts_for_owner(raw_rows)
     row = _resolve_account_from_rows(rows, account)
     if (_current_owner() or raw_rows) and not rows:
-        raise ValueError("No email account is configured for the authenticated owner")
+        raise ValueError("No email account is configured for the authenticated owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")
     if account and not row:
         available = ", ".join(_account_label(r) for r in rows)
         raise ValueError(f"Email account not found for selector {account!r}. Available accounts: {available}")
@@ -4102,7 +4102,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 rows = _fixture_account_rows()
             if not rows:
                 if _current_owner():
-                    return [TextContent(type="text", text="No email accounts configured for this owner.")]
+                    return [TextContent(type="text", text="No email accounts configured for this owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")]
                 return [TextContent(
                     type="text",
                     text=(
