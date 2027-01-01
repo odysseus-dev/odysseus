@@ -1259,6 +1259,7 @@ async def get_debug_info(request: Request):
     import subprocess
     from datetime import timedelta
     from core.constants import APP_BUILD_VERSION, APP_SOURCE_COMMIT, APP_VERSION
+    from services.search.providers import OPTIONAL_KEY_PROVIDERS
     from src.settings import load_settings
 
     root = os.path.dirname(os.path.abspath(__file__))
@@ -1294,9 +1295,10 @@ async def get_debug_info(request: Request):
     key_fields = {
         "brave": "brave_api_key", "google_pse": "google_pse_key", "tavily": "tavily_api_key",
         "serper": "serper_api_key", "you_com": "ydc_api_key",
+        "keenable": "keenable_api_key",
     }
     legacy = bool(str(s.get("search_api_key") or "").strip())
-    keys = {p: bool(str(s.get(f) or "").strip()) or (legacy and p != "you_com") for p, f in key_fields.items()}
+    keys = {p: bool(str(s.get(f) or "").strip()) or (legacy and p not in OPTIONAL_KEY_PROVIDERS) for p, f in key_fields.items()}
     env_names = (
         "ODYSSEUS_SEARCH_PROVIDER", "ODYSSEUS_SPEC_ROUTER_MODEL", "ODYSSEUS_SPEC_MODE",
         "ODYSSEUS_SPEC_TOOL_FORMAT", "ODYSSEUS_SPEC_THINK_ROUTER", "ODYSSEUS_SPEC_THINK_MODEL",

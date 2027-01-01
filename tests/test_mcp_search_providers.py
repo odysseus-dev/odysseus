@@ -1,0 +1,294 @@
+"""Keenable search through its hosted MCP server.
+
+No network. The canned answers have the shapes the live server was seen to
+send; only ``httpx.post`` is replaced, so the real response decoding runs.
+"""
+
+import json
+
+import httpx
+import pytest
+
+from services.search import core, mcp_providers, providers
+from services.search.analytics import SearchEngineError
+
+PAGE = "https://docs.example.org/guide"
+KEYLESS = ("keenable",)
+SEARCH = {"keenable": mcp_providers.keenable_search}
+HOSTS = {"keenable": "api.keenable.ai"}
+KEY_ENV = {"keenable": "KEENABLE_API_KEY"}
+KEY_SETTING = {"keenable": "keenable_api_key"}
+
+
+@pytest.fixture(autouse=True)
+def settings(monkeypatch):
+    """Empty settings and environment; a test fills in what it needs."""
+    values = {}
+    monkeypatch.setattr(providers, "_get_search_settings", lambda: values)
+    monkeypatch.setattr(core, "_get_search_settings", lambda: values)
+    for name in KEY_ENV.values():
+        monkeypatch.delenv(name, raising=False)
+    return values
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """Answers every request with ``server.reply`` and keeps what was sent."""
+
+    class Server:
+        def __init__(self):
+            self.reply = None
+            self.sent = []
+
+        @property
+        def arguments(self):
+            return self.sent[-1]["json"]["params"]["arguments"]
+
+    fake = Server()
+
+    def post(url, **kwargs):
+        fake.sent.append({"url": url, **kwargs})
+        if isinstance(fake.reply, Exception):
+            raise fake.reply
+        return fake.reply
+
+    monkeypatch.setattr(mcp_providers.httpx, "post", post)
+    return fake
+
+
+def failure(name):
+    """The kind and the words of the error that one search ends in."""
+    with pytest.raises(SearchEngineError) as caught:
+        SEARCH[name]("q", 2)
+    return type(caught.value).__name__, str(caught.value)
+
+
+def rpc(answer, **result):
+    """A tool's text, or JSON document, in the JSON-RPC response around it."""
+    text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+    result = {"content": [{"type": "text", "text": text}], **result}
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}, ensure_ascii=False)
+
+
+def plain(answer, **result):
+    """How Keenable answers: the JSON-RPC response itself."""
+    return body(rpc(answer, **result))
+
+
+def body(text, status=200, kind="application/json", **headers):
+    return httpx.Response(
+        status,
+        content=text.encode(),
+        headers={"content-type": kind, **{k.replace("_", "-"): v for k, v in headers.items()}},
+    )
+
+
+def keenable_answer(*hits):
+    return {"session_id": "ks_1", "id": "srh_1", "query": "q", "mode": "pro", "results": list(hits)}
+
+
+KEENABLE_HIT = {
+    "id": "srh_1.1",
+    "title": "A guide",
+    "url": PAGE,
+    "snippet": "How it\n\n works.",
+    "published_at": "2026-03-26T08:13:10Z",
+    "acquired_at": "2026-12-23T08:13:10Z",
+}
+GOOD = {"keenable": lambda: plain(keenable_answer(KEENABLE_HIT))}
+NOTHING = {"keenable": lambda: plain(keenable_answer())}
+
+
+# ── What every provider does ──
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_a_hit_has_the_shape_other_providers_return(server, name):
+    server.reply = GOOD[name]()
+    assert SEARCH[name]("path glob", 3) == [
+        {"title": "A guide", "url": PAGE, "snippet": "How it works.", "age": "2026-03-26"}
+    ]
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_one_request_calls_the_tool_without_a_handshake_or_a_key(server, name):
+    server.reply = GOOD[name]()
+    SEARCH[name]("path glob", 3)
+    (request,) = server.sent
+    assert httpx.URL(request["url"]).host == HOSTS[name]
+    assert request["json"]["method"] == "tools/call"
+    assert request["headers"]["Accept"] == "application/json, text/event-stream"
+    assert not {"Authorization", "X-API-Key"} & set(request["headers"])
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_an_empty_query_is_not_sent(server, name):
+    assert SEARCH[name]("") == SEARCH[name]("  \n") == []
+    assert server.sent == []
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_no_results_is_empty_and_not_a_failure(server, name):
+    server.reply = NOTHING[name]()
+    assert SEARCH[name]("zzqxv", 3) == []
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+@pytest.mark.parametrize("reply, kind, reason", [
+    (body("", 429, retry_after="48073"), "RateLimitError", "rate limited, retry in 48073s"),
+    (body('{"error": "requires_auth", "message": "Malformed API key."}', 401),
+     "SearchEngineError", "HTTP 401: Malformed API key."),
+    (body("<html>Bad gateway</html>", 502), "SearchEngineError", "HTTP 502: Bad Gateway"),
+    (body('{"jsonrpc": "2.0", "id": 1, "error": {"code": -32603}}'),
+     "SearchEngineError", "an error with no details"),
+    (body(rpc("The tool changed.", isError=True)), "SearchEngineError", "The tool changed."),
+    (body("<html>"), "ParseError", "unreadable answer (JSONDecodeError)"),
+    (body("[1, 2]"), "ParseError", "unreadable answer"),
+    (body("event: ping\n\n", kind="text/event-stream"), "ParseError", "unreadable answer"),
+    (httpx.ReadTimeout("timed out"), "NetworkError", "connection failed (ReadTimeout)"),
+])
+def test_a_failure_says_what_went_wrong(server, name, reply, kind, reason):
+    server.reply = reply
+    assert failure(name) == (kind, reason)
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_an_error_never_repeats_the_key(server, settings, name):
+    settings[KEY_SETTING[name]] = "secret-1"
+    server.reply = body('{"message": "Invalid API key: secret-1."}', 401)
+    assert failure(name) == ("SearchEngineError", "HTTP 401: Invalid API key: [key].")
+    # What httpx says of a header it refuses to send quotes the header.
+    server.reply = httpx.LocalProtocolError("Illegal header value b'Bearer secret-1'")
+    assert failure(name) == ("NetworkError", "connection failed (LocalProtocolError)")
+
+
+# ── Keenable ──
+
+def test_keenable_asks_for_json_and_names_the_app(server):
+    server.reply = GOOD["keenable"]()
+    SEARCH["keenable"]("path glob", 2)
+    assert server.sent[0]["json"]["params"]["name"] == "search_web_pages"
+    assert server.sent[0]["headers"]["X-Keenable-Title"] == "odysseus"
+    assert server.arguments == {
+        "query": "path glob", "max_results": 2, "snippet_max_length": 1200, "output_format": "json",
+        "moderation": "strict",
+    }
+
+
+@pytest.mark.parametrize("level, query, sent", [
+    ("strict", "q", "strict"), ("moderate", "q", "moderate"), ("off", "q", None),
+    # It opens a query that is a URL, and refuses to moderate that.
+    ("strict", PAGE, None), ("strict", f"what is {PAGE}", "strict"),
+])
+def test_keenable_follows_the_safesearch_setting(server, settings, level, query, sent):
+    settings["search_safesearch"] = level
+    server.reply = GOOD["keenable"]()
+    SEARCH["keenable"](query, 2)
+    assert server.arguments.get("moderation") == sent
+
+
+@pytest.mark.parametrize("window, sent", [
+    ("day", "1d"), ("week", "7d"), ("month", "1mo"), ("year", "1y"), (None, None), ("decade", None),
+])
+def test_keenable_filters_by_publication_date_itself(server, window, sent):
+    server.reply = GOOD["keenable"]()
+    SEARCH["keenable"]("q", 2, window)
+    assert server.arguments.get("published_after") == sent
+
+
+def test_keenable_key_goes_in_its_own_header(server, settings):
+    settings["keenable_api_key"] = "secret-1"
+    server.reply = GOOD["keenable"]()
+    SEARCH["keenable"]("q", 2)
+    assert server.sent[0]["headers"]["X-API-Key"] == "secret-1"
+    assert "Authorization" not in server.sent[0]["headers"]
+
+
+@pytest.mark.parametrize("asked, sent", [(None, 5), (0, 1), (-5, 1), (50, 50), (500, 50)])
+def test_keenable_count_stays_within_its_limits(server, asked, sent):
+    server.reply = GOOD["keenable"]()
+    SEARCH["keenable"]("q", asked)
+    assert server.arguments["max_results"] == sent
+
+
+def test_keenable_spent_quota_is_a_rate_limit(server):
+    server.reply = plain(
+        "Error: Rate limit exceeded (public_rate_limit_hourly) Fix: Wait, or send an API key. Retry after: 1520s",
+        isError=True,
+    )
+    assert failure("keenable") == ("RateLimitError", "rate limited, retry in 1520s")
+
+
+def test_keenable_hit_without_a_usable_link_does_not_lose_the_others(server):
+    server.reply = plain(keenable_answer(
+        {**KEENABLE_HIT, "url": None},
+        {**KEENABLE_HIT, "url": "javascript:alert(1)"},
+        {**KEENABLE_HIT, "title": None, "snippet": None, "published_at": None},
+    ))
+    assert SEARCH["keenable"]("q", 3) == [{"title": "", "url": PAGE, "snippet": "", "age": ""}]
+
+
+def test_keenable_second_text_part_is_not_part_of_the_answer(server):
+    reply = json.loads(rpc(keenable_answer(KEENABLE_HIT)))
+    reply["result"]["content"].append({"type": "text", "text": "session_id: ks_1 (send this back)"})
+    server.reply = body(json.dumps(reply))
+    assert len(SEARCH["keenable"]("q", 3)) == 1
+
+
+def test_a_long_snippet_is_cut(server):
+    server.reply = plain(keenable_answer({**KEENABLE_HIT, "snippet": "word " * 1000}))
+    assert len(SEARCH["keenable"]("q", 3)[0]["snippet"]) == 1200
+
+
+# ── Wiring ──
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_the_provider_is_ready_without_a_key(settings, name):
+    label, needs_key, needs_url = providers.PROVIDER_INFO[name]
+    assert (needs_key, needs_url) == (False, False)
+    assert providers.provider_configured(name)
+    settings["search_fallback_chain"] = [name]
+    assert core._build_provider_chain("duckduckgo") == ["duckduckgo", name]
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_the_settings_key_comes_before_the_environments(settings, monkeypatch, name):
+    # A shared key saved for another provider would be refused here.
+    settings["search_api_key"] = "another-providers-key"
+    assert providers._get_provider_key(name) == ""
+    monkeypatch.setenv(KEY_ENV[name], " env-key\n")
+    assert providers._get_provider_key(name) == "env-key"
+    settings[KEY_SETTING[name]] = "settings-key"
+    assert providers._get_provider_key(name) == "settings-key"
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_the_key_is_a_saved_setting_that_is_never_shown(settings, name):
+    from src.settings import DEFAULT_SETTINGS
+    from src.settings_scrub import scrub_settings
+
+    assert DEFAULT_SETTINGS[KEY_SETTING[name]] == ""
+    assert scrub_settings({KEY_SETTING[name]: "secret-1"}) == {KEY_SETTING[name]: ""}
+    settings.update({"search_provider": name, KEY_SETTING[name]: "secret-1"})
+    config = core.get_search_config()
+    assert (config["active_provider"], config["has_api_key"]) == (name, True)
+    assert "secret-1" not in json.dumps(config)
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_the_search_pipeline_calls_the_provider(server, name):
+    server.reply = GOOD[name]()
+    assert core._call_provider(name, "path glob", 4, "year")[0]["url"] == PAGE
+    assert httpx.URL(server.sent[0]["url"]).host == HOSTS[name]
+
+
+@pytest.mark.parametrize("name", KEYLESS)
+def test_the_chain_moves_on_at_once_and_says_why(server, settings, name):
+    settings.update({"search_provider": name, "search_fallback_chain": ["disabled"]})
+    server.reply = body("", 429, retry_after="60")
+    message, sources = core.comprehensive_web_search("zzqxv gizmo", return_sources=True)
+    assert sources == []
+    assert f"Tried: {name}:error: rate limited, retry in 60s" in message
+    # A refusal is not asked for twice.
+    assert len(server.sent) == 1
+    assert core.searxng_search_results("zzqxv gizmo", 3) == []
+    assert len(server.sent) == 2
