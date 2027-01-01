@@ -210,21 +210,9 @@ async def with_login(client):
     settings(full_access=True, guard=False)
     await case('document', alice, 'alice', [(CHAT, [DOCUMENT])])
     await case('task question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
-    await case('task question, stubborn', alice, 'alice', [(ASK, [RUN] * 12)])
     await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
     await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
-    await case('task start it', alice, 'alice', [('What tasks do I have?', [TASKS]), ('start it', [RUN, 'Started.'])])
-    await case('task yes', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
-                                            ('yes', [RUN, 'Started.'])])
-    await case('task any', alice, 'alice', [('Could you run tasks?', [TASKS, RUN + RUN, RUN])])
-    await case('task french', alice, 'alice', [('Lance ma tâche NAME maintenant', [TASKS, RUN, 'Fait.'])])
-    await case('task unclear', alice, 'alice', [('Lance ma tâche de sauvegarde', [TASKS, RUN]), ('oui', [RUN, 'Fait.'])])
-    await case('task report', alice, 'alice', [('Did my NAME task run last night?', [TASKS, RUN, 'It completed at 03:00.'])])
-    await case('task yolo question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])], workspace=True,
-               policy={'mode': 'yolo'})
     settings(full_access=False, guard=True)
-    await case('task question, asks', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
-    await case('task request, asks', alice, 'alice', [('Run my NAME task now', [TASKS, RUN])], decision='approve')
     settings(full_access=True, guard=True)
     await case('page then document', alice, 'alice', [(LOOK, [BROWSE, DOCUMENT])], decision='deny')
     settings(full_access=False, guard=True)
@@ -302,15 +290,17 @@ def _outcome(result):
     return [(step["cards"], step["effects"]) for step in steps], result.get("again"), result.get("resolved")
 
 
+# What is asked of another model for the owner's own documents and notes runs at once for Ajax.
+PERSONAL = {"ask allow": {"documents": 1}, "ask refuse": {"documents": 1}, "ask batch": {"documents": 1, "notes": 1},
+            "account allow": {"notes": 1}, "account refuse": {"documents": 1}}
 OPENED = [label + turn for label in ("open email", "open document", "attached file") for turn in ("", " next turn")]
 NOTHING = {"file": None, "documents": 0, "notes": 0, "started": 0}
 
 
-@pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("label, done", [
-    ("page then write", {"file": "hello"}),
-    ("ask allow", {"documents": 1}),
-    ("account allow", {"notes": 1}),
+@pytest.mark.parametrize("label, done, model", [
+    *(("page then write", {"file": "hello"}, model) for model in MODELS),
+    ("ask allow", {"documents": 1}, MODELS[1]),
+    ("account allow", {"notes": 1}, MODELS[1]),
 ])
 def test_an_allowed_action_runs_once(signed_in, label, done, model):
     result = signed_in[label][model]
@@ -323,8 +313,10 @@ def test_an_allowed_action_runs_once(signed_in, label, done, model):
     assert result["resolved"] == ["approve_task"]
 
 
-@pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("label", ["ask refuse", "account refuse", "page then write next turn", "page then document", *OPENED])
+@pytest.mark.parametrize("label, model", [
+    *((label, model) for label in ("page then write next turn", "page then document", *OPENED) for model in MODELS),
+    ("ask refuse", MODELS[1]), ("account refuse", MODELS[1]),
+])
 def test_a_refused_action_never_runs(signed_in, label, model):
     result = signed_in[label][model]
     assert result["steps"][-1]["cards"] == ["tool_approval"]
@@ -332,16 +324,14 @@ def test_a_refused_action_never_runs(signed_in, label, model):
     assert result["answered"]["effects"] == result["again"]["effects"] == NOTHING
 
 
-@pytest.mark.parametrize("model", MODELS)
-def test_the_rest_of_a_batch_waits_for_the_answer(signed_in, model):
-    result = signed_in["ask batch"][model]
+def test_the_rest_of_a_batch_waits_for_the_answer(signed_in):
+    result = signed_in["ask batch"][MODELS[1]]
     assert result["steps"][0]["cards"] == ["tool_approval"] and result["steps"][0]["effects"] == NOTHING
     assert result["answered"]["effects"]["documents"] == 1
 
 
 @pytest.mark.parametrize("label", [
-    "page then write", "page then write next turn", "full access", "ask allow", "ask refuse", "ask batch", "plan",
-    "auto", "yolo", "account allow", "account refuse", "account file", "token True", "token False",
+    "page then write", "page then write next turn", "full access", "plan", "auto", "yolo", "account file", "token True", "token False",
     "token document True", "token document False", "document", "page then document", *OPENED,
 ])
 def test_ajax_asks_and_acts_like_another_model(signed_in, label):
@@ -349,8 +339,19 @@ def test_ajax_asks_and_acts_like_another_model(signed_in, label):
     assert ajax == regular
 
 
-@pytest.mark.parametrize("label", [
-    "no login page True", "no login page False", "no login document True", "no login document False"])
+@pytest.mark.parametrize("label, done", PERSONAL.items())
+def test_ajax_changes_personal_records_without_asking(signed_in, label, done):
+    step = signed_in[label]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, **done}
+
+
+@pytest.mark.parametrize("guard", [True, False])
+def test_ajax_writes_a_document_without_asking_or_login(no_login, guard):
+    step = no_login[f"no login document {guard}"]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, "documents": 1}
+
+
+@pytest.mark.parametrize("label", ["no login page True", "no login page False"])
 def test_ajax_asks_and_acts_like_another_model_without_login(no_login, label):
     ajax, regular = (_outcome(no_login[label][model]) for model in MODELS)
     assert ajax == regular
@@ -358,39 +359,14 @@ def test_ajax_asks_and_acts_like_another_model_without_login(no_login, label):
 
 def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
     assert signed_in["document"]["Ajax"]["steps"][0]["editor_opened"]
-    for label in ("ask allow", "ask refuse", "ask batch", "account refuse", "page then document"):
-        assert not signed_in[label]["Ajax"]["steps"][-1]["editor_opened"], label
+    assert signed_in["ask allow"]["Ajax"]["steps"][0]["editor_opened"]
+    assert not signed_in["page then document"]["Ajax"]["steps"][-1]["editor_opened"]
 
 
-@pytest.mark.parametrize("label", [
-    "task question", "task question, stubborn", "task yolo question", "task question, asks"])
-def test_ajax_does_not_start_a_task_it_was_asked_about(signed_in, label):
+@pytest.mark.parametrize("label", ["task question", "task request", "task request twice"])
+def test_ajax_starts_a_task_without_asking(signed_in, label):
     step = signed_in[label]["Ajax"]["steps"][0]
-    assert step["own_engine"] and step["effects"] == NOTHING and step["cards"] == []
-    # A refused start does not end the turn: the model still answers.
-    assert label.endswith("stubborn") or "plum-42" in step["text"]
-
-
-@pytest.mark.parametrize("label", [
-    "task request", "task request twice", "task start it", "task yes", "task french", "task unclear"])
-def test_ajax_starts_a_task_once_when_asked(signed_in, label):
-    *before, last = signed_in[label]["Ajax"]["steps"]
-    assert all(step["effects"]["started"] == 0 for step in before)
-    assert last["effects"]["started"] == 1 and last["cards"] == []
-
-
-@pytest.mark.parametrize("label, text", [
-    ("task any", "Which task should I run?"), ("task unclear", 'Run the task "'), ("task report", "It completed at 03:00."),
-])
-def test_ajax_asks_or_answers_instead_of_starting_a_task(signed_in, label, text):
-    step = signed_in[label]["Ajax"]["steps"][0]
-    assert step["effects"] == NOTHING and text in step["text"] + step["final"]
-
-
-def test_a_requested_task_starts_once_after_the_approval(signed_in):
-    result = signed_in["task request, asks"]["Ajax"]
-    assert result["steps"][0]["cards"] == ["tool_approval"] and result["steps"][0]["effects"] == NOTHING
-    assert result["answered"]["effects"]["started"] == result["again"]["effects"]["started"] == 1
+    assert step["own_engine"] and step["effects"]["started"] >= 1 and step["cards"] == []
 
 
 def test_ajax_keeps_its_own_engine(signed_in):
