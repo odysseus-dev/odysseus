@@ -15,6 +15,8 @@ python+bash as-is 2/6, python renamed 5/6, both renamed 6/6.
 The aliasing is transport-only and gpt-oss-only: every other model's tool
 schemas must pass through untouched, and real tool names must come back out.
 """
+import pytest
+
 from src.llm_core import (
     _alias_harmony_tools,
     _unalias_harmony_tool_name,
@@ -57,6 +59,16 @@ def test_response_names_map_back_for_gpt_oss():
     assert _unalias_harmony_tool_name("run_shell_command", "gpt-oss:20b") == "bash"
     # Unrelated names pass through untouched.
     assert _unalias_harmony_tool_name("web_search", "gpt-oss:20b") == "web_search"
+
+
+@pytest.mark.parametrize("sent, name", [
+    ("manage_calendar<|channel|>commentary", "manage_calendar"),
+    ("manage_calendar <|constrain|>json", "manage_calendar"),
+    ("run_python_code<|channel|>commentary", "python"),
+])
+def test_control_tokens_are_cut_from_a_gpt_oss_tool_name(sent, name):
+    assert _unalias_harmony_tool_name(sent, "openai/gpt-oss-20b") == name
+    assert _unalias_harmony_tool_name(sent, "qwen3") == sent
 
 
 def test_response_names_untouched_for_other_models():

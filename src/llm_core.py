@@ -2212,6 +2212,8 @@ def _unalias_harmony_tool_name(name: str, model: str) -> str:
     """Map an aliased tool name in a model response back to the real name."""
     if not _is_harmony_model(model):
         return name
+    # Servers can leave control tokens on the name: "ls<|channel|>commentary".
+    name = name.split("<|")[0].strip()
     return _HARMONY_TOOL_ALIASES_REVERSE.get(name, name)
 
 
