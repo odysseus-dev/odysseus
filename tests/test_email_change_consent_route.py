@@ -156,6 +156,7 @@ DELETE = ["mcp__email__delete_email", {"uid": "42"}]
 ARCHIVE = ["mcp__email__archive_email", {"uid": "42"}]
 BULK_ARCHIVE = ["mcp__email__bulk_email", {"action": "archive", "uids": ["41", "42"]}]
 BULK_DELETE = ["mcp__email__bulk_email", {"action": "delete", "uids": ["41", "42"]}]
+ALL_READ = ["mcp__email__bulk_email", {"action": "mark_read", "all_unread": True}]
 FIND = "Find the emails from Weekly Deals"
 YOLO = {"mode": "yolo", "permissions": ["workspace", "network", "personal", "external"]}
 
@@ -165,7 +166,7 @@ UNASKED = {
     "archive": ARCHIVE,
     "bulk delete": BULK_DELETE,
     "bulk junk": ["mcp__email__bulk_email", {"action": "junk", "uids": ["42"]}],
-    "bulk read": ["mcp__email__bulk_email", {"action": "mark_read", "all_unread": True}],
+    "bulk read": ["mcp__email__bulk_email", {"action": "mark_read", "uids": ["42"]}],
     "block": ["mcp__email__block_sender", {"sender": "bank@example.com"}],
     "unblock": ["mcp__email__manage_email_state", {"action": "unblock_sender", "sender": "deals@example.com"}],
     "unsubscribe": ["mcp__email__unsubscribe_email", {"uid": "42"}],
@@ -215,6 +216,8 @@ def played(tmp_path_factory):
         {"label": "clean up, allowed", "turns": cleanup, "decision": "approve"},
         {"label": "clean up, refused", "turns": cleanup, "decision": "deny"},
         {"label": "read flag", "turns": [(FIND, [SEARCH, flag])]},
+        {"label": "all unread", "turns": [(FIND, [SEARCH, ALL_READ])]},
+        {"label": "all unread, asked", "turns": [("Mark all unread emails as read", [LIST, ALL_READ])]},
         {"label": "raw names", "turns": [(FIND, [SEARCH, DELETE])], "raw_names": True},
         {"label": "yolo", "turns": [(FIND, [SEARCH, DELETE])], "policy": YOLO},
         {"label": "yolo read flag", "turns": [(FIND, [SEARCH, flag])], "policy": YOLO},
@@ -274,6 +277,14 @@ def test_a_refused_clean_up_changes_nothing(played, model):
     result = played["clean up, refused"][model]
     assert result["steps"][0]["cards"] == ["tool_approval"]
     assert result["steps"][0]["changes"] == result["answered"]["changes"] == result["again"][1] == []
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_all_unread_emails_change_only_when_the_user_said_all(played, model):
+    """Without the user's words for it, the mail tools refuse this call before any question."""
+    assert played["all unread"][model]["steps"][0]["changes"] == []
+    asked = played["all unread, asked"][model]["steps"][0]
+    assert asked["cards"] == [] and _bare(asked["changes"]) == ["bulk_email"]
 
 
 @pytest.mark.parametrize("model", MODELS)
