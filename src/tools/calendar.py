@@ -409,7 +409,8 @@ async def do_manage_calendar(
             # still upcoming, create an immediate Note reminder instead of
             # silently dropping it.
             remind_at = now
-        start_fmt = dtstart.strftime("%a %b %d") if all_day else dtstart.strftime("%a %b %d %H:%M")
+        shown = datetime.fromisoformat(_user_clock(dtstart.isoformat() + ("Z" if is_utc and not all_day else "")))
+        start_fmt = shown.strftime("%a %b %d") if all_day else shown.strftime("%a %b %d %H:%M")
         loc = f" @ {location}" if location else ""
         text = f"{summary}{loc} — {start_fmt}"
         due_date = remind_at.isoformat() + ("Z" if is_utc else "")

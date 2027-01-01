@@ -86,6 +86,40 @@ async def test_messages_name_the_saved_time_on_the_users_clock(tokyo_offset):
         assert result['response'].endswith('on 2026-10-06T09:00:00'), result['response']
 
 
+async def test_reminder_text_names_the_start_on_the_users_clock(tokyo_offset):
+    from core.database import Note
+    from src.tools.calendar import do_manage_calendar
+
+    owner = 'reminder-clock-' + uuid.uuid4().hex
+    created = await do_manage_calendar(json.dumps(dict(
+        action='create_event', summary='Meeting with Lee', dtstart='2036-10-06T09:00:00', reminder_minutes=15,
+    )), owner=owner)
+    with _TS() as db:
+        note = db.get(Note, created['reminder_note_id'])
+        assert note.content.endswith('Meeting with Lee — Mon Oct 06 09:00'), note.content
+        assert note.due_date == '2036-10-05T23:45:00Z'
+
+
+@pytest.mark.parametrize('sent,shown', [
+    ('2036-10-06T14:00:00-05:00', 'Mon Oct 06 14:00'),   # the calendar page sends the user's offset
+    (None, 'Tue Oct 07 04:00'),                          # only the reminder changed: the user's clock
+])
+def test_calendar_page_reminder_text_names_the_start_on_the_users_clock(tokyo_offset, sent, shown):
+    from datetime import datetime
+
+    from core.database import Note
+    from routes.calendar_routes import _create_calendar_reminder_for_event
+
+    event = CalendarEvent(uid=uuid.uuid4().hex, summary='Meeting', dtstart=datetime(2036, 10, 6, 19),
+                          dtend=datetime(2036, 10, 6, 20), is_utc=True, all_day=False)
+    with _TS() as db:
+        made = _create_calendar_reminder_for_event(db, 'alice', event, 15, sent)
+        db.flush()
+        assert db.get(Note, made['note_id']).content.endswith('Meeting — ' + shown)
+        assert made['due_date'] == '2036-10-06T18:45:00Z'
+        db.rollback()
+
+
 @pytest.mark.parametrize('start,zone', [
     ('2027-03-14T02:30:00', 'America/New_York'),
     ('2027-11-07T01:30:00', 'America/New_York'),
