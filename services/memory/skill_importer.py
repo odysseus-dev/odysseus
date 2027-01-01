@@ -303,7 +303,11 @@ def _get_checked(
 
 
 def parse_skill_source(url: str) -> ResolvedSource:
-    """Normalize skills.sh / GitHub web URLs into owner/repo/ref/path."""
+    """Normalize skills.sh / GitHub web URLs into owner/repo/ref/path.
+
+    ``ref`` is left empty when the URL names no branch (a repository root);
+    ``fetch_skill_bundle`` resolves the repository's default branch for it.
+    """
     url = (url or "").strip()
     if not url:
         raise SkillImportError("URL is required")
@@ -365,7 +369,7 @@ def parse_skill_source(url: str) -> ResolvedSource:
     if len(bits) < 2:
         raise SkillImportError("Invalid GitHub URL")
     owner, repo = bits[0], bits[1]
-    ref = "main"
+    ref = ""
     path = ""
 
     if len(bits) >= 4 and bits[2] in ("tree", "blob"):
@@ -472,9 +476,40 @@ def _list_github_dir(src: ResolvedSource, rel_dir: str, out: Dict[str, str], *, 
         out[rel] = text
 
 
+def _resolve_default_branch(src: ResolvedSource) -> ResolvedSource:
+    """Fill an empty ``ref`` with the repository's default branch.
+
+    ``parse_skill_source`` leaves ``ref`` empty for a repository-root URL, which
+    names no branch. Reading ``default_branch`` from the GitHub API imports repos
+    whose default branch is not ``main`` (for example ``master``) instead of
+    requesting a non-existent ``main`` ref. Any lookup failure falls back to
+    ``main`` so existing links keep working.
+    """
+    if src.ref:
+        return src
+    api_url = f"https://api.github.com/repos/{src.owner}/{src.repo}"
+    try:
+        r = _get_checked(
+            api_url,
+            headers={"Accept": "application/vnd.github+json"},
+            timeout=30.0,
+        )
+        if r.status_code < 400:
+            _assert_github_url(str(r.url), context="redirect target")
+            data = r.json()
+            branch = data.get("default_branch") if isinstance(data, dict) else None
+            if isinstance(branch, str) and branch.strip():
+                return ResolvedSource(src.owner, src.repo, branch.strip(), src.path)
+    except Exception as e:
+        logger.debug(
+            "default branch lookup failed for %s/%s: %s", src.owner, src.repo, e
+        )
+    return ResolvedSource(src.owner, src.repo, "main", src.path)
+
+
 def fetch_skill_bundle(url: str) -> Tuple[Dict[str, str], ResolvedSource]:
     """Download SKILL.md and sibling text assets. Returns relative_path → content."""
-    src = parse_skill_source(url)
+    src = _resolve_default_branch(parse_skill_source(url))
     files: Dict[str, str] = {}
 
     path = _safe_relpath(src.path) if src.path else ""

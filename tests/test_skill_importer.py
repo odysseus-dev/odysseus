@@ -176,3 +176,121 @@ def test_fetch_bytes_surfaces_github_error_detail(monkeypatch):
     _mock_httpx_client(monkeypatch, _Resp())
     with pytest.raises(SkillImportError, match="GitHub request failed \\(403\\): Forbidden"):
         _fetch_bytes("https://raw.githubusercontent.com/o/r/main/SKILL.md")
+
+
+def test_parse_github_repo_root_leaves_ref_for_resolution():
+    src = parse_skill_source("https://github.com/example/my-skills")
+    assert (src.owner, src.repo, src.ref, src.path) == ("example", "my-skills", "", "")
+
+
+def test_fetch_skill_bundle_resolves_default_branch(monkeypatch):
+    import services.memory.skill_importer as skill_importer
+
+    class _Resp:
+        url = "https://api.github.com/repos/example/my-skills"
+        status_code = 200
+
+        def json(self):
+            return {"default_branch": "master"}
+
+    requested = []
+
+    def _get(url, headers=None, timeout=None):
+        requested.append(url)
+        return _Resp()
+
+    monkeypatch.setattr(skill_importer, "_get_checked", _get)
+    seen = []
+
+    def _list(src, rel_dir, out, *, depth=0):
+        seen.append(src)
+        out["SKILL.md"] = "# skill\n"
+
+    monkeypatch.setattr(skill_importer, "_list_github_dir", _list)
+
+    files, src = skill_importer.fetch_skill_bundle(
+        "https://github.com/example/my-skills"
+    )
+
+    assert requested == ["https://api.github.com/repos/example/my-skills"]
+    assert src.ref == "master"
+    assert seen and seen[0].ref == "master"
+    assert files["SKILL.md"] == "# skill\n"
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        "exception",
+        "not_found",
+        "malformed",
+        "empty",
+    ],
+)
+def test_fetch_skill_bundle_falls_back_to_main_when_branch_lookup_fails(monkeypatch, lookup):
+    import services.memory.skill_importer as skill_importer
+
+    class _Resp:
+        url = "https://api.github.com/repos/example/my-skills"
+
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    if lookup == "exception":
+        def _get(url, headers=None, timeout=None):
+            raise OSError("network down")
+    elif lookup == "not_found":
+        def _get(url, headers=None, timeout=None):
+            return _Resp(404, {"message": "Not Found"})
+    elif lookup == "malformed":
+        def _get(url, headers=None, timeout=None):
+            return _Resp(200, ["not", "a", "dict"])
+    else:
+        def _get(url, headers=None, timeout=None):
+            return _Resp(200, {"default_branch": "  "})
+
+    monkeypatch.setattr(skill_importer, "_get_checked", _get)
+    seen = []
+
+    def _list(src, rel_dir, out, *, depth=0):
+        seen.append(src)
+        out["SKILL.md"] = "# skill\n"
+
+    monkeypatch.setattr(skill_importer, "_list_github_dir", _list)
+
+    files, src = skill_importer.fetch_skill_bundle(
+        "https://github.com/example/my-skills"
+    )
+
+    assert src.ref == "main"
+    assert seen and seen[0].ref == "main"
+    assert files["SKILL.md"] == "# skill\n"
+
+
+def test_fetch_skill_bundle_keeps_explicit_branch_without_lookup(monkeypatch):
+    import services.memory.skill_importer as skill_importer
+
+    def _no_lookup(*args, **kwargs):
+        raise AssertionError("an explicit branch must not trigger a default-branch lookup")
+
+    monkeypatch.setattr(skill_importer, "_get_checked", _no_lookup)
+    monkeypatch.setattr(skill_importer, "_fetch_text", lambda url: "# skill\n")
+    seen = []
+
+    def _list(src, rel_dir, out, *, depth=0):
+        seen.append(src)
+        out["skills/foo/SKILL.md"] = "# skill\n"
+
+    monkeypatch.setattr(skill_importer, "_list_github_dir", _list)
+
+    files, src = skill_importer.fetch_skill_bundle(
+        "https://github.com/example/my-skills/tree/develop/skills/foo"
+    )
+
+    assert src.ref == "develop"
+    assert seen and seen[0].ref == "develop"
+    assert "skills/foo/SKILL.md" in files
