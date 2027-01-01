@@ -76,7 +76,7 @@ def _chat(monkeypatch, said, steps=(), history=(), result=STAGED, model_name="Aj
     monkeypatch.setattr(preview, "execute_tool_block", execute)
     monkeypatch.setattr(preview, "preview_admin_full_access_enabled", lambda owner: True)
     contract = resolve_turn_contract(
-        capabilities={"email", "shell_files", "cookbook_admin"}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
+        capabilities={"email", "shell_files", "cookbook_admin", "documents"}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
 
     answers = []
 
@@ -118,6 +118,9 @@ def test_a_second_email_can_still_be_written(monkeypatch):
     ("Send an email to anna@example.com saying I will run the tests and check the code", False),
     ("Send an email to anna@example.com with the subject API files, saying the shell script works", False),
     ('Email anna@example.com "Please run the script"', False),
+    ("Email anna@example.com: I will run the tests tomorrow, please check the data.", False),
+    ("Send an email to anna@example.com with this: please use the new code", False),
+    ("Email anna@example.com: noon works. Then run my script", True),
 ])
 def test_only_an_order_outside_the_email_keeps_the_scripts(monkeypatch, said, scripts):
     assert ("python" in _chat(monkeypatch, said, [SEND])[0][1]) is scripts
@@ -146,6 +149,7 @@ def test_other_models_keep_their_menu(monkeypatch):
 @pytest.mark.parametrize("said", [
     "Send it now", "yes", "Go ahead", "Try again", "Send it to her now", "Please send it, it's urgent", "Send the email!",
     "It hasn't arrived, please send it now", "Anna didn’t get it. Send it again", "Send the Lunch email to Anna",
+    "Looks good, send it", "OK, ship it", "Perfect, send it please", "Anna didn't get it", "It never arrived",
     "Why is it not sent?", "Did the script send it?", "Use a script to send it", "Do it another way", "Envoie-le maintenant",
 ])
 def test_the_app_answers_a_message_that_is_only_about_sending(monkeypatch, said, result, expected):
@@ -156,7 +160,8 @@ def test_the_app_answers_a_message_that_is_only_about_sending(monkeypatch, said,
 
 @pytest.mark.parametrize("said", [
     "Send it to Bob instead", "Send an email to Anna", "Change the subject to Dinner and send it", "Delete it",
-    "Send it, I need to run", "Thanks",
+    "Send it, I need to run", "Thanks", "Do I have mail?", "Did I get mail?", "Get my mail", "Has my mail arrived?",
+    "Do I still have to reply to Anna?", "Did Anna send the email?", "Did she approve it?",
 ])
 def test_ajax_answers_anything_else_without_another_way_to_send(monkeypatch, said):
     offered, _, requests = _chat(monkeypatch, said, history=_earlier(DRAFTED, "The draft is waiting for you."))
@@ -168,6 +173,44 @@ def test_ajax_answers_anything_else_without_another_way_to_send(monkeypatch, sai
     "Created Odysseus reply draft [Re: Lunch](#document-1) for UID 1", "Generated AI reply and created Odysseus compose draft [Re: Lunch](#document-1)"])
 def test_every_kind_of_draft_waits(monkeypatch, result):
     assert "#document-1" in _chat(monkeypatch, "Send it now", history=_earlier(result))[2][0]
+
+
+def _actions(request, tool):
+    return next((set(item["function"]["parameters"]["properties"]["action"]["enum"]) for item in request["tools"]
+                 if preview.canonical(item["function"]["name"]) == tool), set())
+
+
+@pytest.mark.parametrize("said, removes", [
+    ("Brilliant wording, send it", False), ("Change the subject to Dinner and send it", False),
+    ("Send it to Bob and delete the draft", True), ("Archive the emails from Weekly Deals", True),
+])
+def test_an_unknown_send_it_cannot_remove_anything(monkeypatch, said, removes):
+    offered, ran, requests = _chat(
+        monkeypatch, said, [("manage_documents", {"action": "delete", "document_id": "1"})], history=_earlier(DRAFTED))
+    assert ("delete_email" in offered[0]) is removes
+    assert ("delete" in _actions(requests[0], "manage_documents")) is removes
+    assert ("tidy" in _actions(requests[0], "manage_documents")) is removes
+    assert "read" in _actions(requests[0], "manage_documents")
+    assert ran == (["manage_documents"] if removes else [])
+
+
+@pytest.mark.parametrize("said", ["Try again", "Try the script again", "Go ahead"])
+def test_try_again_after_other_work_goes_to_ajax(monkeypatch, said):
+    history = _earlier(STAGED, "The script failed. The email is waiting for your approval.")
+    assert _chat(monkeypatch, said, history=history)[0]
+    history[-1]["content"] = "The email is waiting for your approval."
+    history[-1]["metadata"]["clean_v3_turn"][1]["tool_calls"].append(
+        {"id": "script", "type": "function", "function": {"name": "python", "arguments": "{}"}})
+    offered = _chat(monkeypatch, said, history=history)[0]
+    assert offered and ("python" in offered[0]) is ("script" in said)
+
+
+def test_a_waiting_email_and_an_open_draft_are_both_named(monkeypatch):
+    history = _earlier(DRAFTED)
+    history[-1]["metadata"]["clean_v3_turn"].insert(
+        3, {"role": "tool", "tool_call_id": "second", "content": json.dumps({"stdout": STAGED, "exit_code": 0})})
+    answer = _chat(monkeypatch, "Send them both now", history=history)[2][0]
+    assert "waiting for your approval" in answer and "#document-1" in answer
 
 
 def test_yes_answers_the_last_question(monkeypatch):

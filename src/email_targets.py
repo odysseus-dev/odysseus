@@ -502,7 +502,7 @@ def waiting_email(session):
                         words |= _words(str(args.get('to') or '').split('@')[0]) | _words(args.get('subject'))
             result = _stored_result(message.get('content')) if message.get('role') == 'tool' else None
             if written := written_email(result):
-                state = written
+                state = 'staged' if (state, written) == ('staged', 'draft') else written
                 drafts += re.findall(r'\(#document-([\w-]+)\)', str(result.get('stdout') or result.get('output')))
         if state:
             waiting = WaitingEmail('' if state == 'sent' else state, tuple(dict.fromkeys(drafts)), frozenset(words))
@@ -510,18 +510,46 @@ def waiting_email(session):
 
 
 _SEND_WORDS = frozenset(
-    'send sent sending deliver delivered arrive arrived approve approved resend envoie envoyer envoyez schick sende senden '
+    'send sent sending ship deliver delivered approve approved resend envoie envoyer envoyez schick sende senden '
     'envía envia enviar manda'.split())
-_AGREE_WORDS = frozenset(
-    'yes yeah yep yup sure ok okay go ahead do try retry again now proceed continue confirm confirmed please oui ja si sí'.split())
-_SEND_FILLERS = frozenset(
-    'it its them both all that this those these the email emails mail mails message messages draft drafts reply replies '
-    'to for him her i you we they he she my your is was has have had did does do not isnt wasnt hasnt havent didnt dont doesnt '
-    'never no yet still get got gotten received receive why when then just really already can could would will should '
-    'want need needs be been urgent important asap immediately right away straight anyway so and but with by thanks thank '
-    'use using out off le la les lo moi maintenant jetzt ahora es sie bitte'.split())
+_ARRIVED_WORDS = frozenset('arrive arrived get got gotten receive received'.split())
+_NOT_WORDS = frozenset('not never no hasnt havent didnt isnt wasnt'.split())
+_AGREE_WORDS = frozenset('yes yeah yep yup sure ok okay oui ja si sí'.split())
+_SEND_FILLERS = _NOT_WORDS | frozenset(
+    'it its them both all that thats this those these the email emails mail mails message messages draft drafts reply replies '
+    'to for him her i im you we they he she my your is was has have had did does do dont doesnt go ahead try retry again '
+    'proceed continue confirm confirmed please yet still why then just really already can could would will should '
+    'want need needs be been urgent important asap now immediately right away straight anyway so and but with by thanks thank '
+    'use using out off looks look sounds reads seems good great perfect fine nice excellent awesome lovely cool correct ready '
+    'happy lgtm well very absolutely definitely of course le la les lo moi maintenant jetzt ahora es sie bitte'.split())
+_AGREED = re.compile(
+    r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|just|now|then|so|go\s+ahead|do\s+(?:it|that|so)|try(?:\s+(?:it|that))?|retry|again|"
+    r"proceed|continue|confirm(?:ed)?|use|with|and|oui|ja|s[ií])\b[\s,.!]*)+", re.I)
 _ANOTHER_WAY = re.compile(
     r'\b(?:(?:some|an)\s*other\s+way|differently|(?:an?|the|your)?\s*(?:python\s+)?script|python|bash|(?:the\s+)?api|tools?)\b', re.I)
+# "Did Anna send it?" and "send me ..." are about somebody else's email.
+_OTHER_SENDER = re.compile(
+    r"\b(?:did|does|has|have|had)(?:n['’]?t)?\s+(?!(?:you|i|we|it|they|the|that|this|these|those|my|your)\b)\w+\s+(?:\w+\s+)?(?:send|sent|approve|approved)\b", re.I)
+
+
+def says_send(text):
+    return bool(_words(text) & _SEND_WORDS)
+
+
+def _last_answer(session):
+    """The last answer's text, and whether it was also about other work, such as a script."""
+    for item in reversed(getattr(session, 'history', None) or ()):
+        role, content, metadata = (item.get(key) if isinstance(item, dict) else getattr(item, key, None)
+                                   for key in ('role', 'content', 'metadata'))
+        if role != 'assistant':
+            continue
+        turn = metadata.get('clean_v3_turn') if isinstance(metadata, dict) else None
+        used = {canonical_tool((call.get('function') or {}).get('name') or '')
+                for message in (turn if isinstance(turn, list) else ()) if isinstance(message, dict)
+                for call in message.get('tool_calls') or ()}
+        text = str(content or '').strip()
+        return text, any('email' not in tool for tool in used) or bool(re.search(r'\b(?:scripts?|failed|errors?)\b', text, re.I))
+    return '', False
 
 
 def only_asks_to_send(user_text, session, waiting):
@@ -529,31 +557,38 @@ def only_asks_to_send(user_text, session, waiting):
 
     Every word has to fit, so a new recipient, a change or another task never counts.
     """
-    words = _words(_ANOTHER_WAY.sub(' ', str(user_text or '')))
-    another_way = bool(_ANOTHER_WAY.search(str(user_text or '')))
-    if not waiting or not (words or another_way) or words - _SEND_WORDS - _AGREE_WORDS - _SEND_FILLERS - waiting.words:
+    text = str(user_text or '')
+    plain = _ANOTHER_WAY.sub(' ', text)
+    words = _words(plain)
+    if not waiting or _OTHER_SENDER.search(text) or words - _SEND_WORDS - _ARRIVED_WORDS - _AGREE_WORDS - _SEND_FILLERS - waiting.words:
         return False
     if words & _SEND_WORDS:
         return True
-    answer = next((str(content or '') for role, content in (
-        (item.get('role'), item.get('content')) if isinstance(item, dict) else
-        (getattr(item, 'role', None), getattr(item, 'content', None))
-        for item in reversed(getattr(session, 'history', None) or ())) if role == 'assistant'), '').strip()
+    if words & _ARRIVED_WORDS:
+        # "It hasn't arrived", "Anna didn't get it", but not "did I get mail?".
+        return bool(words & _NOT_WORDS and words & {'it', 'them', 'the', 'this', 'that'} and not words & {'i', 'my', 'we'})
     # "Yes" and "try again" mean what the last answer was about, or the question it ended with.
-    about = re.split(r'(?<=[.!?])\s+', answer)[-1] if answer.endswith('?') else answer
-    return bool((words & _AGREE_WORDS or another_way or 'get' in words or 'got' in words)
+    if not _AGREED.fullmatch(plain.strip()) and not (plain != text and not plain.strip()):
+        return False
+    answer, other_work = _last_answer(session)
+    asked = answer.endswith('?')
+    about = re.split(r'(?<=[.!?])\s+', answer)[-1] if asked else answer
+    return bool((asked and words & _AGREE_WORDS or not other_work)
                 and re.search(r'\b(?:send|sent|approv\w*|waiting)\b', about, re.I))
 
 
 def waiting_email_answer(waiting):
     """The app's own answer to a request to send an email that only the user can send."""
+    links = ' and '.join(
+        f'[{"the draft" if len(waiting.drafts) == 1 else f"draft {number}"}](#document-{document})'
+        for number, document in enumerate(waiting.drafts, 1)) or 'the draft'
     if waiting.state == 'draft':
-        links = [f'[{"the draft" if len(waiting.drafts) == 1 else f"draft {number}"}](#document-{document})'
-                 for number, document in enumerate(waiting.drafts, 1)]
-        return ('I have not sent it, because "confirm before sending" is on. To send it yourself, open '
-                + (' and '.join(links) or 'the draft') + ' in Odysseus and press Send.')
+        return ('I have not sent it, because "confirm before sending" is on. '
+                f'To send it yourself, open {links} in Odysseus and press Send.')
     return ('I have not sent it. The email is waiting for your approval, because "confirm before sending" is on. '
-            'It goes out once you approve it.')
+            'It goes out once you approve it.'
+            + (f' There is also an open draft: to send that yourself, open {links} in Odysseus and press Send.'
+               if waiting.drafts else ''))
 
 
 def bind_email_change(name, args, *, user_text='', previous_answer='', observations=(), reader=None,

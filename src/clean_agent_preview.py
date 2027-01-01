@@ -5462,11 +5462,15 @@ _OTHER_WAYS_TO_SEND = frozenset({'python', 'bash', 'host_shell', 'app_api', 'api
 _SCRIPT_WORK = r'(?:python|bash|shell|scripts?|commands?|terminal|code|programs?|tests?|api|files?|csv|data)'
 _SCRIPT_ORDER = re.compile(
     r'(?:^|[.;,!?\n]|\b(?:and|then|also|please|you)\b)\s*(?:please\s+)?'
-    r'(?:run|re-?run|execute|start|launch|use|call|write|test|check|read|calculate|compute|count)\b'
+    r'(?:run|re-?run|(?:re-?)?try(?=\s+(?:the|my|that)\b)|execute|start|launch|use|call|write|test|check|read|calculate|compute|count)\b'
     r'(?:\s+[\w./-]+){0,4}?\s+' + _SCRIPT_WORK + r'\b', re.I)
 # The words of the email itself are not an order: "saying I will run the tests", up to ", then ...".
+# After "email anna@example.com: ..." the email goes on until a new sentence starts with "then".
 _DICTATED = re.compile(
-    r'"[^"]*"|“[^”]*”|\b(?:saying|says?|tell|telling|that|asking|ask|about|subject|text|body|message|with)\b'
+    r'"[^"]*"|“[^”]*”|'
+    r'\b(?:e-?mail|mail|send|write|reply|message|tell)\b(?:(?![.!?]\s)[^:\n])*:\s'
+    r'(?:(?![.!?\n]\s*(?:and\s+)?(?:then|afterwards|after\s+that)\b).)*|'
+    r'\b(?:saying|says?|tell|telling|that|asking|ask|about|subject|text|body|message|with)\b'
     r'(?:(?!\b(?:then|afterwards|after\s+that)\b).)*', re.I | re.S)
 _ABOUT_SENDING = re.compile(r'\b(?:send\w*|sent|deliver\w*|arriv\w*|e-?mails?|mails?|drafts?|it|again)\b', re.I)
 
@@ -5482,6 +5486,29 @@ def without_other_ways_to_send(offered, user_text, *, earlier=False):
             earlier and re.search(rf'\b{_SCRIPT_WORK}\b', text, re.I) and not _ABOUT_SENDING.search(text)):
         return offered
     return [schema for schema in offered if canonical(schema['function']['name']) not in _OTHER_WAYS_TO_SEND]
+
+
+_REMOVES = re.compile(r'(?:^|_)(?:delete|archive|unarchive|junk|remove|trash|move|block|unsubscribe|tidy|truncate)(?:_|$)')
+_ASKS_TO_REMOVE = re.compile(
+    r'\b(?:delet|remov|archiv|trash|junk|spam|discard|cancel|throw|drop|mov|clear|clean|tid[yi]|truncat|block|unsubscrib|supprim|l[oö]sch|borr)\w*', re.I)
+
+
+def without_removals(offered):
+    """The menu without deleting, archiving or moving, for a message that asks for none of it."""
+    kept = []
+    for schema in offered:
+        function = schema['function']
+        if _REMOVES.search(canonical(function['name'])):
+            continue
+        action = ((function.get('parameters') or {}).get('properties') or {}).get('action') or {}
+        allowed = [value for value in action.get('enum') or () if not _REMOVES.search(str(value))]
+        if len(allowed) < len(action.get('enum') or ()):
+            if not allowed:
+                continue
+            schema = copy.deepcopy(schema)
+            schema['function']['parameters']['properties']['action']['enum'] = allowed
+        kept.append(schema)
+    return kept
 
 
 def waiting_email_note(state, confirm):
@@ -6878,7 +6905,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         active_email=active_email,
         required_tools=getattr(turn_contract, 'required', ()) or (),
     )
-    from src.email_targets import only_asks_to_send, waiting_email, waiting_email_answer, written_email
+    from src.email_targets import only_asks_to_send, says_send, waiting_email, waiting_email_answer, written_email
     from src.settings import get_setting
     confirm_emails = bool(get_setting('agent_email_confirm', True))
     waiting = waiting_email(history_session) if is_ajax_model(model) else None
@@ -6888,6 +6915,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     # Nothing is left to do for such a message, so the app answers it and no tool can go looking for another way.
     waiting_answer = (waiting_email_answer(waiting) if user_sends and not uploaded_files
                       and only_asks_to_send(direct_user_text, history_session, waiting) else '')
+    # A "send it" in words the app does not know must not end in a deleted draft.
+    keep_everything = user_sends and says_send(direct_user_text) and not _ASKS_TO_REMOVE.search(str(direct_user_text or ''))
     if email_waits:
         history[0]['content'] += waiting_email_note(email_waits, confirm_emails)
     if not email_drafting and not router_picked_email() and not (email_waits and not user_sends):
@@ -7536,6 +7565,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if email_waits:
                     round_offered = without_other_ways_to_send(
                         round_offered, direct_user_text, earlier=email_waited_before)
+                if keep_everything:
+                    round_offered = without_removals(round_offered)
                 ajax_file_work = is_ajax_model(model) and bool(uploaded_files or any(
                     canonical(str(e.get('tool') or '')) in AJAX_WORK_TOOLS for e in executions))
                 round_offered = await spec_router_narrow_round(
