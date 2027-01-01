@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Mock Telegram</title>
+<h1>Mock Telegram</h1>
+<p>Nothing here reaches the real Telegram. Each number is a different person.</p>
+<form>
+  <label>Person <input name="from" value="1001" size="6" inputmode="numeric"></label>
+  <label>Message <input name="text" size="50" autofocus></label>
+  <button>Send</button>
+</form>
+<pre id="log" aria-live="polite" style="white-space:pre-wrap"></pre>
+<script>
+  const form = document.querySelector('form');
+  const written = [];
+  let shown = 0;
+  function show(line) {
+    written.push(line);
+    document.getElementById('log').textContent = written.join('\n\n');
+  }
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(form));
+    show(`${body.from} > bot\n${body.text}`);
+    form.text.value = '';
+    await fetch('/mock/write', { method: 'POST', body: JSON.stringify(body) });
+  });
+  setInterval(async () => {
+    const { sent } = await (await fetch('/mock/messages')).json();
+    sent.slice(shown).forEach((item) => show(`bot > ${item.chat_id}\n${item.text}`));
+    shown = sent.length;
+  }, 700);
+</script>

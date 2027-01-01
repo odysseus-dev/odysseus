@@ -107,6 +107,7 @@ from core.constants import (
 )
 from core.database import SessionLocal, ApiToken, hv2_bootstrap_ownership
 from core.middleware import (
+    InProcessCredential,
     RejectCrossSiteWritesMiddleware,
     SecurityHeadersMiddleware,
     get_application_route_path,
@@ -564,6 +565,18 @@ if AUTH_ENABLED:
                 return await call_next(request)
             if _is_auth_exempt(path):
                 request.state.skipped_login = True
+                return await call_next(request)
+            # A call from inside this server for one user, such as a Telegram
+            # message. wrap() has already set the state of an API token.
+            in_process = request.scope.get(InProcessCredential.SCOPE_KEY)
+            if isinstance(in_process, InProcessCredential):
+                auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
+                created = auth_mgr.get_user_created_stamp(in_process.owner)
+                if created is None or created != in_process.owner_created:
+                    return JSONResponse(status_code=401, content={"error": "Account is inactive or pending deletion"})
+                decision = authorize_api_token_request(request.method, request.scope, in_process.scopes)
+                if not decision.allowed:
+                    return JSONResponse(status_code=403, content={"error": decision.error})
                 return await call_next(request)
             # In-process internal-tool token bypass. Used by the agent
             # tool layer when it HTTP-loopbacks to admin-gated routes
@@ -1046,15 +1059,6 @@ set_task_scheduler(task_scheduler)
 from routes.task.task_routes import setup_task_routes
 app.include_router(setup_task_routes(task_scheduler))
 
-from src.remote_control import RemoteControlManager
-remote_control_manager = RemoteControlManager(
-    session_manager=session_manager,
-    task_scheduler=task_scheduler,
-    auth_manager=auth_manager,
-    api_key_manager=api_key_manager,
-    app=app,
-)
-
 from routes.assistant_routes import setup_assistant_routes
 app.include_router(setup_assistant_routes(task_scheduler))
 
@@ -1131,11 +1135,12 @@ app.include_router(setup_webhook_routes(webhook_manager, auth_manager, session_m
 from routes.api_token_routes import setup_api_token_routes
 app.include_router(setup_api_token_routes())
 
-# Telegram remote control adapter
-from routes.remote_control_routes import setup_remote_control_routes
-app.include_router(setup_remote_control_routes(remote_control_manager, auth_manager))
+from routes.telegram_routes import setup_telegram_routes
+from src.telegram.service import TelegramService
+telegram_service = TelegramService(app=app, session_manager=session_manager, auth_manager=auth_manager)
+app.include_router(setup_telegram_routes(telegram_service, auth_manager))
 
-logger.info("Webhook, API token, and remote control routes initialized")
+logger.info("Webhook & API token routes initialized")
 
 # Notes (Google Keep-style notes/todos)
 from routes.note.note_routes import setup_note_routes
@@ -1567,7 +1572,8 @@ async def _startup_event():
     _startup_tasks.append(app.state.background_tool_delivery_task)
     if upload_cleanup_func:
         upload_cleanup_task = asyncio.create_task(upload_cleanup_func())
-    _startup_tasks.append(asyncio.create_task(remote_control_manager.start()))
+    # Does nothing unless an administrator turned Telegram on.
+    await telegram_service.start()
     # Always-on monitor that auto-continues the agent when a background bash
     # job (#!bg) finishes — re-invokes the turn with the job output.
     try:
@@ -1867,11 +1873,11 @@ async def _shutdown_application(application):
     except Exception as e:
         completed = False
         logger.warning(f"Webhook manager shutdown error: {e}")
-    # Close remote-control adapters
     try:
-        await remote_control_manager.close()
+        completed = await shutdown.close_resource(telegram_service.stop()) and completed
     except Exception as e:
-        logger.warning(f"Remote control shutdown error: {e}")
+        completed = False
+        logger.warning("Telegram shutdown error: %s", type(e).__name__)
     # Disconnect all MCP servers
     try:
         completed = await shutdown.close_resource(mcp_manager.disconnect_all()) and completed

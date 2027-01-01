@@ -4,6 +4,7 @@
 import os
 import secrets
 from collections.abc import Mapping
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
@@ -21,6 +22,27 @@ from src.owner_identity import INTERNAL_TOOL_USER, auth_disabled
 # same value from this module. Never persisted or exposed externally.
 INTERNAL_TOOL_TOKEN = os.environ.get("ODYSSEUS_INTERNAL_TOKEN") or secrets.token_hex(32)
 INTERNAL_TOOL_HEADER = "X-Odysseus-Internal-Token"
+
+
+@dataclass(frozen=True)
+class InProcessCredential:
+    """Lets a part of this server call the app for a user, with an API token's limits.
+
+    It is an object in the ASGI scope, so no request from outside can carry one.
+    """
+
+    owner: str
+    owner_created: float | None
+    scopes: tuple[str, ...] = ("chat",)
+
+    SCOPE_KEY = "odysseus.in_process_credential"
+
+    def wrap(self, app):
+        async def call(scope, receive, send):
+            state = {"current_user": "api", "api_token": True, "api_token_owner": self.owner,
+                     "owner_created": self.owner_created, "api_token_scopes": list(self.scopes)}
+            await app({**scope, "state": state, self.SCOPE_KEY: self}, receive, send)
+        return call
 
 
 def get_application_route_path(scope: Mapping[str, object]) -> str:

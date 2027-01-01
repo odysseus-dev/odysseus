@@ -23,6 +23,7 @@ _SENSITIVE_FILE_PATTERNS: tuple[str, ...] = (
     "id_ed25519_sk", "id_ecdsa_sk",
     "known_hosts", "auth.json", "sessions.json", "vault.json",
     "embedding_endpoint.json", "cookbook_state.json", "integrations.json",
+    "telegram.json",
     "app.db", "app.db-wal", "app.db-shm", "app.db-journal",
     "odysseus.db", "odysseus.db-wal", "odysseus.db-shm", "odysseus.db-journal",
     "settings.json",
