@@ -296,3 +296,25 @@ async def test_list_events_query_without_range_does_not_default_to_two_weeks():
     }), owner="list-" + uuid.uuid4().hex[:6])
     assert listed.get("exit_code") == 1, listed
     assert "explicit start/end" in listed["error"]
+
+
+async def test_an_end_before_the_start_changes_nothing():
+    from src.tool_implementations import do_manage_calendar
+
+    owner = "tester-" + uuid.uuid4().hex[:6]
+    made = await do_manage_calendar(json.dumps({
+        "action": "create_event", "summary": "Dentist",
+        "dtstart": "2026-07-01T15:00:00+09:00", "dtend": "2026-07-01T16:00:00+09:00"}), owner=owner)
+    early = await do_manage_calendar(json.dumps({
+        "action": "update_event", "uid": made["uid"], "summary": "Moved",
+        "dtend": "2026-07-01T14:00:00+09:00"}), owner=owner)
+    assert early["exit_code"] == 1 and "nothing was changed" in early["error"]
+
+    later = await do_manage_calendar(json.dumps({
+        "action": "update_event", "uid": made["uid"], "dtend": "2026-07-01T17:00:00+09:00"}), owner=owner)
+    assert "Dentist" in later["response"] and "only the end changed" in later["response"]
+    assert later["dtstart"] == made["dtstart"]
+
+    moved = await do_manage_calendar(json.dumps({
+        "action": "update_event", "uid": made["uid"], "dtstart": "2026-07-01T18:00:00+09:00"}), owner=owner)
+    assert "only the end changed" not in moved["response"]

@@ -806,6 +806,15 @@ async def do_manage_calendar(
                     ev.all_day = False
             if args.get("all_day") is not None:
                 ev.all_day = args["all_day"]
+            if args.get("dtend") is not None and bool(_eu) == bool(ev.is_utc) and ev.dtend < ev.dtstart:
+                db.rollback()
+                return {
+                    "error": "The event would end before it starts, so nothing was changed. "
+                             "To move the event, set its start; the end follows.",
+                    "exit_code": 1,
+                }
+            end_only = "; only the end changed, the start is the same" if (
+                args.get("dtend") is not None and args.get("dtstart") is None) else ""
             # Tag/category + importance updates (any of these aliases).
             _tag = (args.get("event_type") or args.get("tag")
                     or args.get("category") or args.get("type"))
@@ -852,7 +861,7 @@ async def do_manage_calendar(
             if is_caldav:
                 await _push_caldav_event_after_commit(owner, base_uid, "update")
             return {
-                "response": f"Updated event [{ev.summary or uid}](#event-{base_uid}){reminder_text}",
+                "response": f"Updated event [{ev.summary or uid}](#event-{base_uid}){end_only}{reminder_text}",
                 "uid": base_uid,
                 **_saved_event_times(ev),
                 "anchor": f"[{ev.summary or uid}](#event-{base_uid})",
