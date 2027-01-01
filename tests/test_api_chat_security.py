@@ -54,6 +54,34 @@ def test_public_url_validator_blocks_dns_to_private(monkeypatch):
         url_security.validate_public_http_url("https://api.example.com/v1")
 
 
+@pytest.mark.parametrize("host", ["box.internal", "box.internal.", "printer.lan.", "metadata.google.internal."])
+def test_public_url_validator_refuses_internal_names_with_or_without_final_dot(monkeypatch, host):
+    from src import url_security
+
+    monkeypatch.setattr(
+        url_security,
+        "_resolve_hostname_ips",
+        lambda name: [ipaddress.ip_address("93.184.216.34")],
+    )
+
+    assert url_security.is_public_http_url(f"https://{host}/v1") is False
+
+
+def test_public_url_validator_allows_public_name_with_final_dot(monkeypatch):
+    from src import url_security
+
+    looked_up = []
+
+    def _resolve(name):
+        looked_up.append(name)
+        return [ipaddress.ip_address("93.184.216.34")]
+
+    monkeypatch.setattr(url_security, "_resolve_hostname_ips", _resolve)
+
+    assert url_security.is_public_http_url("https://api.example.com./v1") is True
+    assert looked_up == ["api.example.com."]
+
+
 def _load_webhook_routes_for_test(monkeypatch):
     # Load under a unique module name so each test gets a fresh module object
     # rather than a cached one from a previous monkeypatch run.
