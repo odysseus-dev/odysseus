@@ -1726,7 +1726,8 @@ class PrivateBrowserTool:
                 return [*prefix, "wait", str(min(120_000, duration_ms))], None, None
             return [], None, "private_browser wait: selector/target or timeout_ms is required"
         if action in {"click", "press"}:
-            target = str(args.get("selector") or args.get("target") or args.get("key") or "").strip()
+            target = str((action == "press" and args.get("key")) or args.get("selector") or args.get("target")
+                         or args.get("key") or "").strip()
             if not target:
                 return [], None, f"private_browser {action}: selector/target/key is required"
             if action == "click":

@@ -63,3 +63,10 @@ def test_a_page_cut_short_keeps_its_picture():
 
     page = "\n".join(f'- link "A long story about the harbour {n}" [ref=e{n}]' for n in range(1, 900))
     assert page_text_is_enough("private_browser", {"action": "open"}, {"output": json.dumps({"snapshot": page})}) is False
+
+
+@pytest.mark.parametrize("arguments, pressed", [
+    ({"key": "Enter"}, "Enter"), ({"selector": "@e5", "key": "Enter"}, "Enter"), ({"target": "Escape"}, "Escape")])
+def test_press_sends_the_key(arguments, pressed):
+    command, _stdin, error = browser_tools.PrivateBrowserTool()._command_for_action(["cli"], "press", arguments)
+    assert (command, error) == (["cli", "press", pressed], None)

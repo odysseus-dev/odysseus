@@ -29,3 +29,18 @@ def test_value_is_read_in_the_type_the_tool_takes(rule, given, used):
     args = {"value": given}
     fit_argument_types(args, {"function": {"parameters": {"properties": {"value": rule, "other": STRINGS}}}})
     assert args == {"value": used} and type(args["value"]) is type(used)
+
+
+@pytest.mark.parametrize("action, read_as", [("key", "press"), ("press_key", "press"), ("press", "press"), ("fly", "fly")])
+def test_pressing_a_key_under_another_name(action, read_as):
+    schema = {"function": {"parameters": {"properties": {"action": {"type": "string", "enum": ["open", "press"]}}}}}
+    args = {"action": action, "key": "Enter"}
+    fit_argument_types(args, schema)
+    assert args == {"action": read_as, "key": "Enter"}
+
+
+def test_key_stays_as_it_is_for_tools_that_press_nothing():
+    schema = {"function": {"parameters": {"properties": {"action": {"type": "string", "enum": ["list", "set"]}}}}}
+    args = {"action": "key"}
+    fit_argument_types(args, schema)
+    assert args == {"action": "key"}
