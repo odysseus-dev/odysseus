@@ -18,7 +18,7 @@ from typing import Any, Optional
 from src.tool_capabilities import qualified_native_capability
 from src.tool_types import ToolBlock, TOOL_TAGS
 from src.tool_parsing import StrictJSONContractError, _TOOL_NAME_MAP, _strict_json_loads
-from src.tool_security import BUILTIN_EMAIL_TOOLS
+from src.tool_security import BUILTIN_EMAIL_TOOLS, PLAN_MODE_READONLY_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +190,11 @@ def _schema_properties_for_tool(name: str, tool_type: str) -> dict[str, dict[str
     return {}
 
 
+# Not "search" and "find": a null there can be the thing to look for, and without it
+# the search returns everything.
+_LOOKUPS = frozenset({"list", "get", "read", "view"})
+
+
 def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[str, Any]) -> dict[str, Any]:
     """Coerce transport-rendered scalar strings back to schema types.
 
@@ -223,6 +228,12 @@ def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[st
     properties = _schema_properties_for_tool(name, tool_type)
     if not properties:
         return args
+    tool = _schema_name_for_tool(name, tool_type)
+    verb = str(args.get("action") or tool).split("_")[0]
+    if verb in _LOOKUPS or tool in PLAN_MODE_READONLY_TOOLS:
+        # Some models fill every field they do not need with null. Other calls stay
+        # refused: there a default could do something that the model did not mean.
+        args = {key: value for key, value in args.items() if value is not None}
     for key, spec in properties.items():
         value = args.get(key)
         if not isinstance(spec, dict):
