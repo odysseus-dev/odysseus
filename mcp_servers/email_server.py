@@ -2841,6 +2841,10 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
         refused = conn.send_message(msg, from_addr=cfg["from_address"], to_addrs=recipients) or {}
     except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused) as e:
         raise RuntimeError(f"The email was not sent: {e}") from e
+    except Exception as e:
+        raise RuntimeError(
+            f"The email may have been sent: {e}. Do not send it again. "
+            "Tell the user that the result is unknown and to check the Sent folder first.") from e
     finally:
         try:
             conn.quit()

@@ -843,13 +843,18 @@ class EvidenceLedger:
     @property
     def mail(self) -> MailReport:
         """The mail changes that the built-in email server reported on."""
-        return MailReport(self._mail_outcomes, changed_elsewhere=self._changed_elsewhere)
+        return MailReport(
+            self._mail_outcomes, changed_elsewhere=self._changed_elsewhere,
+            mail_was_read=any(ok and tool in {"mcp__email__list_emails", "mcp__email__search_emails", "mcp__email__read_email"}
+                              for tool, _action, ok, _id, _arguments in self._operations))
 
     def only_mail_effects(self) -> bool:
-        """No other external effect or uncertain patch could be what a claim refers to."""
-        known = {item.action_id for item in self._mail_outcomes}
+        """Nothing outside the built-in email server could be what a claim refers to.
+
+        Its other changes, such as a blocked sender, have their own line when they fail.
+        """
         return not self.uncertain_patch_effect and all(
-            str(getattr(entry["assessment"], "action_id", "") or "") in known
+            str(entry.get("tool") or "").startswith("mcp__email__")
             for entry in self.unverified_external_effects())
 
     def unverified_external_effects(self) -> list[dict[str, Any]]:

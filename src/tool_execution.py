@@ -1764,7 +1764,8 @@ def _unverified_patch_result(result: Dict[str, Any]) -> Dict[str, Any]:
     })
     return reported
 
-from src.agent_runtime.journal import current_action_receipt, dispatched, mark_authorized, mark_dispatch, record_action, record_dispatch_result
+from backend.agent.mail_outcomes import SEND_AFTER_UNKNOWN, SEND_TOOLS, send_result_unknown
+from src.agent_runtime.journal import current_action_receipt, current_journal, dispatched, mark_authorized, mark_dispatch, record_action, record_dispatch_result
 from src.agent_runtime.authority import (
     MISSING_AUTHORITY, ExactOperation, RequestAuthority, active_request_authority,
     bind_request_authority,
@@ -1856,6 +1857,9 @@ async def execute_tool_block(
             "error": "The account for this operation is no longer active.",
             "exit_code": 1, "blocked": True, "failure_kind": "request_authority_denied",
         }
+    if (exact_approval is None and str(getattr(block, "tool_type", "")).removeprefix("mcp__email__") in SEND_TOOLS
+            and (journal := current_journal()) is not None and send_result_unknown(journal.evidence_events())):
+        return f"{block.tool_type}: NOT SENT", {"error": SEND_AFTER_UNKNOWN, "exit_code": 1}
     try:
         operation = ExactOperation.normalize(getattr(block, "tool_type", None), getattr(block, "content", None))
         if exact_approval is not None and exact_approval.pending.mailbox_message is not None:

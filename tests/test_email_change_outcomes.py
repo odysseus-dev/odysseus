@@ -11,7 +11,9 @@ import smtplib
 
 import pytest
 
-from backend.agent.mail_outcomes import MailReport, MailState, mail_outcome
+from backend.agent.mail_outcomes import (
+    _RESULTS, MailOutcome, MailReport, MailState, _fact, is_outcome_note, mail_outcome,
+)
 from mcp_servers import email_server
 from src import clean_agent_preview as preview
 from src.agent_evidence import CompletionRequirements, CompletionStatus
@@ -27,6 +29,9 @@ from src.tool_types import ToolBlock
 
 BULK = "mcp__email__bulk_email"
 SEND = "mcp__email__send_email"
+DRAFT_BOB = ("mcp__email__draft_email", {"to": "bob@example.com", "subject": "Hello", "body": "hello"})
+DRAFTED = ("Created Odysseus email draft [Hello](#document-19e5690d) (document ID: 19e5690d) from Home. "
+           "It has not been sent; open the document in Odysseus to review and send.")
 DELETE_TWO = (BULK, {"action": "delete", "uids": ["41", "42"]})
 ARCHIVE_TWO = (BULK, {"action": "archive", "uids": ["41", "42"]})
 SEND_BOB = (SEND, {"to": "bob@example.com", "subject": "Hello", "body": "hello"})
@@ -144,6 +149,79 @@ def test_an_email_that_waits_for_approval_is_not_sent(tmp_path, monkeypatch):
     assert shown == "The email to bob@example.com is waiting for your approval. It has not been sent yet."
 
 
+@pytest.mark.parametrize("text, shown", [
+    ("Email sent to bob@example.com.", "Email sent to bob@example.com."),
+    ("Done.", "The email to bob@example.com was sent."),
+])
+def test_a_draft_before_the_send_does_not_hide_the_result(tmp_path, monkeypatch, text, shown):
+    assert answer(tmp_path, monkeypatch, [(DRAFT_BOB, DRAFTED), (SEND_BOB, SENT)], text) == (shown, "")
+
+
+@pytest.mark.parametrize("text", [
+    "The email couldn't be sent.", "The email could not be sent.", "I failed to send the email.",
+    "The send operation failed with a connection error twice, so the email wasn't delivered.",
+    "Would you like me to try sending it again, or is this draft acceptable?",
+    "Would you like me to try sending it again, or would you prefer to review the draft in your email client?",
+])
+def test_a_draft_before_an_unknown_send_keeps_the_warning_clear(tmp_path, monkeypatch, text):
+    steps = [(DRAFT_BOB, DRAFTED), (SEND_BOB, "Error: The email may have been sent: Connection unexpectedly closed.")]
+    assert answer(tmp_path, monkeypatch, steps, text)[0] == MAYBE_SENT
+
+
+def test_only_a_draft_is_reported_as_a_draft(tmp_path, monkeypatch):
+    steps = [(DRAFT_BOB, DRAFTED)]
+    text = ("I've created a draft email to bob@example.com saying you'll be 10 minutes late. "
+            "Would you like me to send it now, or would you like to review/edit it first?")
+    assert answer(tmp_path, monkeypatch, steps, text) == (text, "")
+    fact = "A draft to bob@example.com was saved. It has not been sent."
+    for claim in ("Done.", "I sent the email to Bob.", "Email sent to bob@example.com."):
+        assert answer(tmp_path, monkeypatch, steps, claim)[0] == fact
+    shown, _ = answer(tmp_path, monkeypatch, [(DRAFT_BOB, "Error: database is locked")], "I saved a draft.")
+    assert shown == "The draft was not saved."
+
+
+def test_another_change_by_the_email_server_does_not_hide_the_result(tmp_path, monkeypatch):
+    block = ("mcp__email__block_sender", {"sender": "deals@example.com"})
+    steps = [(block, "Blocked sender(s): deals@example.com"), (DELETE_TWO, TRASHED)]
+    assert answer(tmp_path, monkeypatch, steps, "I deleted the 2 emails.") == ("I deleted the 2 emails.", "")
+    steps = [(block, "Error: Block sender failed: no"), (DELETE_TWO, TRASHED)]
+    shown, _ = answer(tmp_path, monkeypatch, steps, "Done.")
+    assert shown.startswith("2 emails were moved to Trash.") and "block_sender reported failure" in shown
+
+
+def test_an_email_that_the_answer_describes_is_not_a_claim(tmp_path, monkeypatch):
+    read = (("mcp__email__search_emails", {"query": "Budget"}), "Found 1 email(s)")
+    text = ("The **Budget meeting** email was sent on **Thursday, 31 December 2026 at 10:00 UTC**. "
+            "The three **Weekly Deals** emails have been deleted.")
+    done = "Done — 3 email(s) moved to Trash."
+    assert answer(tmp_path, monkeypatch, [read, (DELETE_TWO, done)], text) == (text, "")
+    for text in ("**Budget meeting email** sent Thursday, 31 December 2026 at 10:00 UTC.",
+                 "**Subject:** Invoice 4411\n**Sent:** Thursday, 31 December 2026 at 17:00 UTC"):
+        assert text in answer(tmp_path, monkeypatch, [read, (DELETE_TWO, done)], text)[0]
+    for claim in ("I sent the email on Thursday.", "Email sent to Bob.", "The email was sent to Bob.", "The email was sent."):
+        assert claim not in answer(tmp_path, monkeypatch, [read, (DELETE_TWO, done)], claim)[0]
+    # Nothing was read, or this turn tried to send: then it may well be a claim.
+    described = "The email was sent on Thursday."
+    assert described not in answer(tmp_path, monkeypatch, [(DELETE_TWO, done)], described)[0]
+    assert answer(tmp_path, monkeypatch, [read, (SEND_BOB, TimeoutError("timed out"))], described)[0] == MAYBE_SENT
+
+
+def test_where_the_emails_are_now_is_checked_too(tmp_path, monkeypatch):
+    part = "Done — 2 email(s) moved to Trash. 1 of the 3 requested were not in INBOX and were not changed."
+    claim = 'The three Weekly Deals emails are now in your Trash.'
+    assert claim not in answer(tmp_path, monkeypatch, [(DELETE_TWO, part)], claim)[0]
+    assert claim not in answer(tmp_path, monkeypatch, [(DELETE_TWO, TimeoutError("timed out"))], claim)[0]
+    assert claim in answer(tmp_path, monkeypatch, [(DELETE_TWO, "Done — 3 email(s) moved to Trash.")], claim)[0]
+
+
+def test_a_number_in_a_subject_is_not_a_count(tmp_path, monkeypatch):
+    one = ("mcp__email__delete_email", {"uid": "42"})
+    for text in ("Weekly Deals 3 was moved to Trash.", "I moved the Weekly Deals 3 to Trash."):
+        assert answer(tmp_path, monkeypatch, [(one, "Deleted UID 42.")], text) == (text, "")
+    assert answer(tmp_path, monkeypatch, [(one, "Deleted UID 42.")], "All 3 were moved to Trash.")[0] == (
+        "1 email was moved to Trash.")
+
+
 def test_several_changes_are_told_apart(tmp_path, monkeypatch):
     steps = [(DELETE_TWO, TRASHED), (SEND_BOB, TimeoutError("timed out"))]
     assert answer(tmp_path, monkeypatch, steps, "Done.")[0] == "2 emails were moved to Trash. " + MAYBE_SENT
@@ -188,6 +266,24 @@ def test_mail_content_cannot_write_the_result(arguments, report):
 def test_a_note_about_the_result_does_not_hide_the_question_before_it():
     for note in ("No emails were moved to Trash.", "The email was not moved to Trash.", MAYBE_SENT):
         assert _request("yes", "Should I delete it permanently?\n\n" + note).endswith("permanently?")
+
+
+def test_the_question_survives_on_the_same_line_as_a_similar_sentence():
+    line = "The email was not moved to Trash because there is no Trash folder. Should I delete it permanently?"
+    for text in (line, "No emails were moved to Trash. Should I delete them permanently?"):
+        assert _request("yes", text).endswith("permanently?")
+
+
+@pytest.mark.parametrize("state", MailState)
+@pytest.mark.parametrize("operation", ["send", "draft", *_RESULTS])
+def test_every_note_of_the_app_is_recognised(operation, state):
+    for changed, requested in ((1, 1), (1, 2), (2, 3)):
+        for recipient in ("", "bob.smith@example.co.uk") if operation in {"send", "draft"} else ("",):
+            if operation in _RESULTS and state is MailState.WAITING:
+                continue
+            fact = _fact(MailOutcome(operation, state, changed, requested, recipient=recipient))
+            assert is_outcome_note(fact) and is_outcome_note(fact + " 2 emails were archived.")
+            assert not is_outcome_note(fact + " Shall I go on?")
 
 
 def test_a_blocked_step_after_an_unknown_change_claims_nothing():

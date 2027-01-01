@@ -79,6 +79,10 @@ class Mailbox:
         if name in {'list_email_accounts', 'list_emails', 'search_emails', 'read_email'}:
             return SimpleNamespace(content=[SimpleNamespace(text=LISTING)], isError=False)
         CALLS.append(name)
+        if name == 'draft_email':
+            return SimpleNamespace(content=[SimpleNamespace(text=(
+                'Created Odysseus email draft [Hello](#document-1) (document ID: 19e5690d-8bd6) from Home. '
+                'It has not been sent; open the document in Odysseus to review and send.'))], isError=False)
         if REPORTS[0] is None:
             raise TimeoutError('timed out')
         return SimpleNamespace(content=[SimpleNamespace(text=REPORTS[0])], isError=False)
@@ -106,7 +110,7 @@ async def main():
         assert auth.setup('alice', 'alice-password-1234')
         login = await client.post('/api/auth/login', json={'username': 'alice', 'password': 'alice-password-1234'})
         assert login.status_code == 200
-        save_settings({**load_settings(), 'preview_full_access': True})
+        save_settings({**load_settings(), 'preview_full_access': True, 'agent_email_confirm': False})
         for label, message, script, report in json.loads(os.environ['PROBE_CASES']):
             for kind in ('Ajax', 'regular'):
                 sid, model = 's' + uuid.uuid4().hex, kind + '-' + uuid.uuid4().hex[:8]
@@ -140,6 +144,9 @@ CHANGES = {
     "send": ("Send an email to bob@example.com saying hello", [],
              ["mcp__email__send_email", {"to": "bob@example.com", "subject": "Hello", "body": "hello"}]),
 }
+SEND = CHANGES["send"][2]
+DRAFT = ["mcp__email__draft_email", SEND[1]]
+OTHER_SENDS = [[SEND[0], {**SEND[1], "body": "hello again"}], [SEND[0], {**SEND[1], "to": "me@example.com"}]]
 LEFT = " 1 of the 2 requested were not in INBOX and were not changed."
 OUTCOMES = {
     ("delete", "done"): ("Done — 2 email(s) moved to Trash.", "2 emails were moved to Trash."),
@@ -171,6 +178,11 @@ def played(tmp_path_factory):
         message, before, call = CHANGES[change]
         # A model that is told to go on makes the same change a second time.
         cases.append([f"{change} {outcome}", message, [*before, call, "Done.", call, "Done."], report])
+    message = CHANGES["send"][0]
+    cases += [
+        ["draft, sent", message, [DRAFT, SEND, "Email sent to bob@example.com."], OUTCOMES["send", "done"][0]],
+        ["draft, unknown", message, [DRAFT, SEND, *OTHER_SENDS, "It couldn't be sent. Shall I try again?"], None],
+    ]
     environment = {
         **{name: value for name, value in os.environ.items() if name != "ODYSSEUS_SPEC_ROUTER_URL"},
         "ODYSSEUS_DATA_DIR": str(data), "DATABASE_URL": "sqlite:///" + (data / "app.db").as_posix(),
@@ -192,6 +204,20 @@ def test_the_chat_says_what_happened_to_the_mail(played, change, outcome, model)
     assert turn["shown"] == [fact] and turn["saved"] == fact
     # Nothing asks the model to make the change again.
     assert turn["calls"] == [CHANGES[change][2][0].removeprefix("mcp__email__")]
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_draft_before_the_send(played, model):
+    turn = played["draft, sent"][model]
+    assert turn["saved"] == "Email sent to bob@example.com." and turn["calls"] == ["draft_email", "send_email"]
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_nothing_more_is_sent_after_an_unknown_send(played, model):
+    turn = played["draft, unknown"][model]
+    assert turn["calls"] == ["draft_email", "send_email"]
+    assert OUTCOMES["send", "unknown"][1] in turn["saved"] and "couldn't" not in turn["saved"]
+    assert "try again" not in turn["saved"]
 
 
 def test_both_engines_were_used(played):

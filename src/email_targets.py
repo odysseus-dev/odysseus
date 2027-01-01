@@ -10,6 +10,7 @@ import json
 import re
 from dataclasses import dataclass
 
+from backend.agent.mail_outcomes import is_outcome_note
 from src.turn_contract import canonical_tool
 
 MOVE_TOOLS = frozenset({'delete_email', 'archive_email', 'bulk_email'})
@@ -80,10 +81,6 @@ _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s
 _YES_WORDS = frozenset(
     "yes yeah yep yup sure ok okay go ahead do it them that those all please thanks thank you confirmed delete remove "
     "permanently forever oui ja si sí merci danke gracias".split())
-# The app adds these lines below an answer.
-_OUTCOME_NOTE = re.compile(
-    r"External operation\b.*|(?:The email(?: to \S+)?|No emails|\d+ of \d+ emails|It is not known whether the emails?(?: to \S+)?)"
-    r" (?:was|were)\b.*")
 
 
 @dataclass(frozen=True)
@@ -384,7 +381,7 @@ def _request(user_text, previous_answer):
     if not _YES.match(user_text.strip()) or not _YES_WORDS.issuperset(words):
         return user_text
     lines = str(previous_answer or '').strip().splitlines()
-    while lines and (not lines[-1].strip() or _OUTCOME_NOTE.match(lines[-1].strip())):
+    while lines and (not lines[-1].strip() or is_outcome_note(lines[-1])):
         lines.pop()
     # Only the question itself; the text before it may quote an email.
     question = re.split(r'(?<=[.!?])\s+', lines[-1].strip())[-1] if lines else ''

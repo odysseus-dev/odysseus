@@ -44,7 +44,7 @@ from src.tool_schemas import (
 )
 from src.tool_types import ToolBlock
 from src.email_targets import SelectionReview
-from backend.agent.mail_outcomes import MailState, mail_outcome
+from backend.agent.mail_outcomes import SEND_AFTER_UNKNOWN, SEND_TOOLS, MailState, mail_outcome
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
 from src.text_scanning import iter_prefixed_token_matches
@@ -6976,7 +6976,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     context_recovery = {'budget_limit': context_resolution.budget_limit}
     successful_write = False
     # Mail changes that ran, and whether one of them has no known result.
-    mail_change_ran = mail_uncertain = False
+    mail_change_ran = mail_uncertain = send_uncertain = False
     written_emails = {}
     editor_batch_pending = False
     editor_suggested_finds = []
@@ -9263,6 +9263,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             private_browser_success_repeat_limit(args)
                             if tool_type == 'private_browser' else 1
                         )
+                        if send_uncertain and canonical(name) in SEND_TOOLS:
+                            # Without tools it cannot look for another way to send it.
+                            force_no_tools_next_round = True
+                            raise ValueError(SEND_AFTER_UNKNOWN)
                         if is_ajax_model(model) and email_written_twice(name, args, written_emails):
                             force_no_tools_next_round = True
                             raise ValueError(EMAIL_ALREADY_WRITTEN)
@@ -9572,9 +9576,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             block.tool_type, args,
                             str(result.get('stdout') or result.get('error') or result.get('stderr') or ''),
                             succeeded=result.get('exit_code', 0) == 0 and not result.get('error'))
-                        if mail is not None:
+                        if mail is not None and mail.operation != 'draft':
                             mail_change_ran = True
                             mail_uncertain |= mail.state is MailState.UNKNOWN
+                            send_uncertain |= mail.operation == 'send' and mail.state is MailState.UNKNOWN
                         if (
                             execution_has_write_effect(
                                 block.tool_type,

@@ -224,6 +224,8 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
         for claim, scope, original in _current_run_claims(scoped, statement, execution_required=terminal_claims,
                                                           conversational=conversational):
             paths = tuple(match.group().rstrip('.') for match in _CLAIM_PATH.finditer(scope))
+            if mail_facts and claim == 'mutation' and mail.describes_received(scope):
+                continue
             if mail_facts and not mail_wrong and claim in {'terminal', 'mutation', 'execution'}:
                 shown = mail.verdict(scope)
                 if shown:

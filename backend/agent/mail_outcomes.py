@@ -1,18 +1,25 @@
 """What the built-in email server reported about this turn's mail changes.
 
 The server's own result text decides what the chat may say about a delete,
-archive, move, read flag or send: done, partly done, not done, waiting for the
+archive, move, read flag, draft or send: done, partly done, not done, waiting for the
 user, or unknown. Subjects and other mail content are never copied from it.
 """
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Iterable, Mapping
 
+from backend.agent.capabilities import EMAIL_DRAFT_TOOLS
+
 PREFIX = 'mcp__email__'
+SEND_TOOLS = frozenset({'send_email', 'reply_to_email'})
+SEND_AFTER_UNKNOWN = (
+    'An earlier email in this turn may already have arrived, so this one was not sent. Do not send it in any other way. '
+    'Tell the user that the result is unknown and to check the Sent folder first.')
 
 
 class MailState(str, Enum):
@@ -31,6 +38,7 @@ class MailOutcome:
     requested: int = 0
     targets: frozenset = frozenset()
     recipient: str = ''
+    people: frozenset = frozenset()
     action_id: str = ''
 
 
@@ -47,13 +55,16 @@ _NOTHING_DONE = re.compile(
     r'(?:Error:\s*)?(?:Failed to (?:delete|archive|unarchive|mark|move|fetch) |No matching UIDs |There are no unread emails |'
     r'The email was not sent\b|uid is required|uid and body are required|to, subject, and body are required|'
     r'MCP server not connected|Email account [^\n]{0,200} has no SMTP configured|No SMTP-capable email account |[^\n]{0,300}\bso nothing changed\b)', re.I)
+_DRAFTED = re.compile(r'Created Odysseus (?:email|reply) draft |Generated AI reply and created ')
 _ADDRESS = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
 
 
 def _operation(tool: str, arguments: Mapping[str, Any]) -> str:
     action = str(arguments.get('action') or '')
-    if tool in {'send_email', 'reply_to_email'}:
+    if tool in SEND_TOOLS:
         return 'send'
+    if tool in EMAIL_DRAFT_TOOLS:
+        return 'draft'
     if tool == 'archive_email':
         return 'archive'
     if tool == 'mark_email_read':
@@ -74,7 +85,7 @@ def mail_outcome(tool: str, arguments: Any, report: str, *, succeeded: bool, act
         return None
     place = (str(arguments.get('account') or ''), str(arguments.get('folder') or ''))
     recipient = ''
-    if operation == 'send':
+    if operation in {'send', 'draft'}:
         selected = [str(arguments.get('to') or arguments.get('uid') or '')]
         recipient = selected[0] if _ADDRESS.fullmatch(selected[0]) else ''
         place = (str(arguments.get('subject') or ''), str(arguments.get('body') or ''))
@@ -82,8 +93,14 @@ def mail_outcome(tool: str, arguments: Any, report: str, *, succeeded: bool, act
         uids = arguments.get('uids')
         selected = [str(uid) for uid in (uids if isinstance(uids, (list, tuple)) else [arguments.get('uid')]) if uid]
     outcome = MailOutcome(operation, MailState.UNKNOWN, 0, len(set(selected)),
-                          frozenset((*place, uid) for uid in selected), recipient, action_id)
+                          frozenset((*place, uid) for uid in selected), recipient,
+                          frozenset(address.casefold() for address in _ADDRESS.findall(str(arguments.get('to') or ''))),
+                          action_id)
     report = str(report or '').strip()
+    if operation == 'draft':
+        if succeeded and _DRAFTED.match(report):
+            return replace(outcome, state=MailState.CHANGED, changed=1, requested=1)
+        return replace(outcome, state=MailState.UNCHANGED) if report.startswith('Error:') else outcome
     if succeeded and operation == 'send' and report.startswith('Draft staged for approval'):
         return replace(outcome, state=MailState.WAITING)
     done = _DONE.match(report) if succeeded else None
@@ -107,6 +124,10 @@ def _emails(count: int) -> str:
 
 def _fact(outcome: MailOutcome) -> str:
     state, changed, requested = outcome.state, outcome.changed, outcome.requested
+    if outcome.operation == 'draft':
+        to = f' to {outcome.recipient}' if outcome.recipient else ''
+        return {MailState.CHANGED: f'A draft{to} was saved. It has not been sent.',
+                MailState.UNCHANGED: 'The draft was not saved.'}.get(state, 'It is not known whether the draft was saved.')
     if outcome.operation == 'send':
         email = 'The email' + (f' to {outcome.recipient}' if outcome.recipient else '')
         return {
@@ -129,15 +150,68 @@ def _fact(outcome: MailOutcome) -> str:
             'Check the mailbox first.')
 
 
+_TO = r'(?: to [\w.+-]+@[\w.-]+)?'
+_RESULT = '(?:' + '|'.join(_RESULTS.values()) + ')'
+_FACT = (
+    rf'(?:A draft{_TO} was saved\. It has not been sent\.|The draft was not saved\.|'
+    r'It is not known whether the draft was saved\.|'
+    rf'The email{_TO} was (?:not )?sent\.|'
+    r'The email was sent to \d+ of \d+ recipients\. The mail server did not accept the others\.|'
+    rf'The email{_TO} is waiting for your approval\. It has not been sent yet\.|'
+    rf'It is not known whether the email{_TO} was sent\. Check your Sent folder first, '
+    r'because sending it again could deliver it twice\.|'
+    rf'\d+ emails? (?:was|were) {_RESULT}\.|'
+    rf'\d+ of \d+ emails (?:was|were) {_RESULT}\. The rest was not changed\.|'
+    rf'(?:The email was not|No emails were) {_RESULT}\.|'
+    rf'It is not known whether the emails? (?:was|were) {_RESULT}\. Check the mailbox first\.)')
+_NOTE = re.compile(rf'(?:{_FACT}(?: |$))*(?:External operation\b.*)?')
+
+
+def is_outcome_note(line: str) -> bool:
+    """Whether a line holds only what the app itself writes below an answer."""
+    return bool(line.strip()) and _NOTE.fullmatch(line.strip()) is not None
+
+
+def send_result_unknown(events: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether an email of this run may have been sent without a confirmation."""
+    for event in events:
+        if event.get('execution_attempted') is False or str(event.get('tool') or '').removeprefix(PREFIX) not in SEND_TOOLS:
+            continue
+        try:
+            arguments = json.loads(str(event.get('command') or ''))
+        except ValueError:
+            continue
+        outcome = mail_outcome(str(event['tool']), arguments, str(event.get('reported') or ''),
+                               succeeded=event.get('operation_success') is True)
+        if outcome is not None and outcome.state is MailState.UNKNOWN:
+            return True
+    return False
+
+
 _VERB = re.compile(
-    r'\b(?:(permanently\s+)?(deleted|removed)|(trashed|archived|sent|replied|moved)|marked\b[^.;!?\n]{0,60}?\b(?:as\s+)?(read|unread))\b', re.I)
+    r'\b(?:(permanently\s+)?(deleted|removed)|(trashed|archived|sent|replied|moved|created|saved|drafted|prepared|wrote|written)|marked\b[^.;!?\n]{0,60}?\b(?:as\s+)?(read|unread))\b', re.I)
 # A past action of the assistant, or the resulting state of the emails.
 _REPORT = re.compile(
     r"(?:^\W*(?:(?:all\s+)?done\W+)?(?:successfully\s+)?|\b(?:I|we)(?:['’]ve|\s+have)?\s+(?:\w+ly\s+|just\s+|now\s+|also\s+)*|"
     r"\b(?:and|then|also)\s+(?:successfully\s+)?|"
-    r"\b(?:e-?mails?|mails?|messages?|repl(?:y|ies)|they|it|all|both|them|\d+)\b[^.;!?\n]{0,80}?)$", re.I)
+    r"\b(?:e-?mails?|mails?|messages?|repl(?:y|ies)|drafts?|they|it|all|both|them|\d+)\b[^.;!?\n]{0,80}?)$", re.I)
 _HEDGED = re.compile(
     r"\b(?:if|when|whenever|unless|until|can|could|may|might|should|would|will|must|whether|shall|to\s+be)\b", re.I)
+# A mail that is described, such as "The invoice email was sent on Monday".
+_RECEIVED = re.compile(
+    r"\s+(?:by\s+(?!me\b|us\b)|from\b|on\b|in\b|last\b|yesterday\b|(?:mon|tues|wednes|thurs|fri|satur|sun)day\b)", re.I)
+# "was sent", "Budget meeting email sent", or the "Sent:" line of a described email.
+_DESCRIBED_SENT = re.compile(r"\b(?:was|were|e-?mail|message)\s+sent\b|^\W*sent:", re.I)
+_ACTIVE = re.compile(r"\b(?:I|we)(?:['’]ve)?\b[^.;!?\n]*$", re.I)
+_DENIAL = r"(?:\b(?:not|never|failed\s+to|unable\s+to|cannot)\b|n['’]t\b)[^.;!?\n]{0,30}"
+_NOT_SENT = re.compile(
+    _DENIAL + r"\b(?:sen[dt]|deliver(?:ed)?|go(?:ne)?\s+(?:out|through))\b|"
+    r"\b(?:send|sending|delivery)\b[^.;!?\n]{0,30}\bfailed\b", re.I)
+_NOT_MOVED = re.compile(_DENIAL + r"\b(?:deleted?|archived?|moved?)\b", re.I)
+_ADVICE = re.compile(r"\W*(?:please\s+)?(?:do\s+not|don['’]t)\b", re.I)
+# "The three emails are now in your Trash" says the same as "were moved to Trash".
+_NOW_IN = re.compile(r"(?:\b(?:is|are)|['’](?:s|re))\s+(?:(?:all|both|now)\s+)*in\s+(?:your\s+|the\s+)?(trash|archive|junk|spam)\b", re.I)
+_DRAFT_WORD = re.compile(r"\bdraft(?:s|ed)?\b", re.I)
 _DENIED = re.compile(r"\b(?:not|never|no|none|nothing|unable|failed)\b|n['’]t\b", re.I)
 _NO_SUBJECT = re.compile(r"\b(?:no|none|nothing)\b", re.I)
 _NO_CHANGE = re.compile(
@@ -155,15 +229,23 @@ _OTHER_RECORD = re.compile(
 _WORDS = ('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
 _COUNT = re.compile(
     rf"\b(\d+|{'|'.join(_WORDS)})\s+(?:of\s+(?:the\s+|your\s+)?(?:\d+|{'|'.join(_WORDS)})\b|"
-    r"(?:[\w'’&-]+\s+){0,4}?(?:e-?mails?|mails?|messages?)\b|(?=(?:was|were|have|has)\b))", re.I)
+    r"(?:[\w'’&-]+\s+){0,4}?(?:e-?mails?|mails?|messages?)\b)|"
+    # "3 were moved", but not "Weekly Deals 3 was moved".
+    rf"(?:^\W*|\b(?:all|the|these|those)\s+)(\d+|{'|'.join(_WORDS)})\s+(?:was|were|have|has)\b", re.I)
 
 
 class MailReport:
     """The mail changes of one turn, and what an answer may say about them."""
 
-    def __init__(self, outcomes: Iterable[MailOutcome] = (), *, changed_elsewhere: bool = False) -> None:
-        outcomes = list(outcomes)
+    def __init__(self, outcomes: Iterable[MailOutcome] = (), *, changed_elsewhere: bool = False,
+                 mail_was_read: bool = False) -> None:
+        sends = [item for item in outcomes if item.operation == 'send']
+        # A draft is not worth a word once an email to the same people was sent, or may have been.
+        outcomes = [item for item in outcomes if item.operation != 'draft' or not any(
+            item.people & send.people or not (item.people and send.people) for send in sends)]
         self.changed_elsewhere = changed_elsewhere
+        # Only then can an answer describe an email that someone else sent.
+        self.mail_was_read = mail_was_read and not sends
         # A later success for the same emails settles an earlier refusal.
         self.outcomes = [
             item for index, item in enumerate(outcomes)
@@ -176,7 +258,7 @@ class MailReport:
 
     @property
     def something_done(self) -> bool:
-        """A change was made, or a send now waits for the user."""
+        """A change was made, or a draft or send now waits for the user."""
         return any(item.state in {MailState.CHANGED, MailState.PARTIAL, MailState.WAITING} for item in self.outcomes)
 
     def facts(self) -> str:
@@ -199,24 +281,37 @@ class MailReport:
 
     def verdict(self, statement: str) -> bool | None:
         """True if the outcomes show what a statement says, False if they do not, None if it is not about them."""
-        if self.changed_elsewhere and _OTHER_RECORD.search(statement) and not _MAIL_WORD.search(statement):
-            return None
+        statement = re.sub(r'[*_]{2,}', '', statement)
         states = {item.state for item in self.outcomes}
         unknown = MailState.UNKNOWN in states
         if _NO_CHANGE.fullmatch(statement) and states - {MailState.UNCHANGED, MailState.WAITING}:
             return False
         if unknown and _REPEAT.search(statement) and not _CAUTION.search(statement):
             return False
+        # "It was not delivered" is as wrong as "delivered" when nobody knows.
+        if not _ADVICE.match(statement) and any(
+                (_NOT_SENT if item.operation == 'send' else _NOT_MOVED).search(statement)
+                for item in self.outcomes if item.state is MailState.UNKNOWN):
+            return False
+        if self.changed_elsewhere and _OTHER_RECORD.search(statement) and not _MAIL_WORD.search(statement):
+            return None
+        place = _NOW_IN.search(statement)
+        if place and not _HEDGED.search(statement[:place.start()]) and not _DENIED.search(statement[:place.start()]):
+            name = {'spam': 'junk'}.get(place[1].lower(), place[1].lower())
+            moved = [item for item in self.outcomes if item.operation == name]
+            if any(item.state is MailState.UNKNOWN for item in moved) or (
+                    moved and _COUNT.search(statement) and not self._shown(moved, statement)):
+                return False
         supported = None
         for verb in _VERB.finditer(statement):
             before = statement[:verb.start()]
             if _HEDGED.search(before):
                 continue
             matching = self._named(verb)
+            if matching is None or self.describes_received(statement[:verb.end() + 20]):
+                continue
             if _DENIED.search(before):
-                # "The email was not sent" is as wrong as "sent" when nobody knows.
-                if any(item.state is MailState.UNKNOWN for item in matching) or (
-                        matching and all(item.state is MailState.CHANGED for item in matching)
+                if (matching and all(item.state is MailState.CHANGED for item in matching)
                         and (matching[0].operation == 'send' or _NO_SUBJECT.search(before))):
                     return False
                 continue
@@ -227,10 +322,21 @@ class MailReport:
             supported = True
         return supported
 
-    def _named(self, verb: re.Match[str]) -> list[MailOutcome]:
+    def describes_received(self, statement: str) -> bool:
+        """Whether a sentence tells when or by whom an email was sent that the model read."""
+        if not self.mail_was_read:
+            return False
+        statement = re.sub(r'[*_]{2,}', '', statement)
+        sent = _DESCRIBED_SENT.search(statement)
+        return bool(sent and _RECEIVED.match(statement, sent.end()) and not _ACTIVE.search(statement[:sent.start()]))
+
+    def _named(self, verb: re.Match[str]) -> list[MailOutcome] | None:
         permanently, deleted, other, flag = verb.groups()
         word = (deleted or other or '').lower()
         rest = verb.string[verb.end():]
+        if word in {'created', 'saved', 'drafted', 'prepared', 'wrote', 'written'}:
+            drafts = [item for item in self.outcomes if item.operation == 'draft']
+            return drafts if drafts and _DRAFT_WORD.search(verb.string) else None
         if permanently:
             names = {'delete'}
         elif deleted or word == 'trashed':
@@ -259,5 +365,6 @@ class MailReport:
         count = _COUNT.search(statement)
         if count is None:
             return clean
-        number = int(count[1]) if count[1].isdigit() else _WORDS.index(count[1].lower())
+        value = (count[1] or count[2]).lower()
+        number = int(value) if value.isdigit() else _WORDS.index(value)
         return number in {sum(item.changed for item in matching), *(item.changed for item in matching)} and number > 0
