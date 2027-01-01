@@ -287,7 +287,8 @@ export async function _openEmailAsTab(em, folder) {
       showFailedTab(`Failed to load email: ${data.error}`);
       return;
     }
-    data = _normalizeEmailStateFlags({ ...em, ...data });
+    // The list can switch to another account while this tab stays open.
+    data = _normalizeEmailStateFlags({ ...em, ...data, account_id: data.account_id || acctId || '' });
     Object.assign(em, data);
     _syncEmailDoneState(em.uid, data.is_answered);
     _syncEmailReadState(em.uid, true);

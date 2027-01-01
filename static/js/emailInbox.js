@@ -411,6 +411,7 @@ async function _findServerReplyDraftDocId(em, folder, data) {
       folder: String(folder || 'INBOX'),
     });
     if (data?.message_id) params.set('message_id', String(data.message_id));
+    if (data?.account_id) params.set('account_id', String(data.account_id));
     const res = await fetch(`${API_BASE}/api/email/reply-draft?${params.toString()}`, {
       credentials: 'same-origin',
     });
@@ -493,6 +494,8 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
       cc: _fallback(data.cc, em.cc),
       date: _fallback(data.date, em.date),
       message_id: _fallback(data.message_id, em.message_id),
+      // An email open in a tab can be in another account than the mail list.
+      account_id: String(data.account_id || em.account_id || accountAtStart || ''),
     };
     // A Drafts mailbox item is already a composed message. Opening it should
     // load that message into the composer, never create a reply to the draft.
@@ -503,7 +506,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
     if (wantsAiReply && _docModule?.generateEmailReply) {
       const opened = await _openEmail(em, itemEl, data, 'reply-all', '', '', mailboxContext);
       if (!opened) return false;
-      return await _docModule.generateEmailReply({ mode: 'ai-reply-fast', noteHint, originalBody: data.body, sourceUid: em.uid, sourceFolder: folderAtStart }) === true;
+      return await _docModule.generateEmailReply({ mode: 'ai-reply-fast', noteHint, originalBody: data.body, sourceUid: em.uid, sourceFolder: folderAtStart, sourceAccountId: data.account_id, sourceMessageId: data.message_id }) === true;
     }
     if (wantsAiReply) {
       const activeReplyAccount = data.account_id || em.account_id || accountAtStart;
@@ -689,7 +692,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
       let existingDocId = null;
       if (mode !== 'forward') {
         existingDocId = _docModule.findEmailDocId
-          ? _docModule.findEmailDocId(em.uid, folderAtStart)
+          ? _docModule.findEmailDocId(em.uid, folderAtStart, data.account_id, data.message_id)
           : null;
         if (!existingDocId) {
           existingDocId = await _findServerReplyDraftDocId(em, folderAtStart, data);
@@ -703,7 +706,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
         await _docModule.loadDocument(existingDocId);
         if (!isCurrentOpen()) return;
         if (typeof _docModule.ensureEmailDraftEnvelope === 'function') {
-          await _docModule.ensureEmailDraftEnvelope(existingDocId, content);
+          await _docModule.ensureEmailDraftEnvelope(existingDocId, content, data.account_id);
           if (!isCurrentOpen()) return;
         }
         if (aiSuggestedBody && typeof _docModule.replaceEmailReplyBody === 'function') {
@@ -739,6 +742,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
             title: data.subject,
             content: content,
             language: 'email',
+            source_email_account_id: data.account_id,
           }),
         });
         let docRes = await createReplyDoc(activeSid);

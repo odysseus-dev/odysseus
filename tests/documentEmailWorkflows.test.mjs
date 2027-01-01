@@ -109,7 +109,10 @@ import {
   _hideEmailFields
 } from '../frontend/src/features/documents/ui/email/composerFields.js';
 
-import '../frontend/src/features/documents/ui/email/emailDocuments.js';
+import {
+  ensureEmailDraftEnvelope,
+  findEmailDocId
+} from '../frontend/src/features/documents/ui/email/emailDocuments.js';
 
 // Setup Mock DOM and Environment
 class MockStorage {
@@ -515,6 +518,31 @@ describe('Document Editor Email Workflows', () => {
     });
   });
 
+  describe('Reply drafts of several accounts', () => {
+    const draft = (id, sourceEmailAccountId, inReplyTo) => registerDocument({
+      id, language: 'email', sourceEmailAccountId,
+      content: _buildEmailContentFromFields({ to: 'x@example.com', inReplyTo, sourceUid: '5', sourceFolder: 'INBOX' }, 'Hi'),
+    });
+
+    it('finds the open draft of the same account, UID and folder', () => {
+      draft('to-anna', 'home', '<anna>');
+      assert.equal(findEmailDocId('5', 'INBOX', 'work', '<carla>'), null);
+      draft('to-carla', 'work', '<carla>');
+      assert.equal(findEmailDocId('5', 'INBOX', 'work', '<carla>'), 'to-carla');
+      assert.equal(findEmailDocId('5', 'INBOX', 'home', '<anna>'), 'to-anna');
+    });
+
+    it('matches a draft without an account by its message and gives it the account', async () => {
+      draft('old', null, '<carla>');
+      assert.equal(findEmailDocId('5', 'INBOX', 'home', '<anna>'), null);
+      assert.equal(findEmailDocId('5', 'INBOX', 'work', '<carla>'), 'old');
+      await ensureEmailDraftEnvelope('old', docs.get('old').content, 'work');
+      assert.equal(docs.get('old').sourceEmailAccountId, 'work');
+      await ensureEmailDraftEnvelope('old', docs.get('old').content, 'home');
+      assert.equal(docs.get('old').sourceEmailAccountId, 'work');
+    });
+  });
+
   describe('2. Message Formatting & Quote Conversion', () => {
     it('splits quote blocks from reply text', () => {
       const fullText = 'Sounds good, let us meet at 3pm.\n\nOn 2026-11-10, Alice wrote:\n> Can we meet today?';
@@ -617,6 +645,22 @@ describe('Document Editor Email Workflows', () => {
         'draft acc-work', 'draft acc-work', 'send acc-work',
         'draft acc-home', 'draft acc-home', 'send acc-home',
       ]);
+    });
+
+    it('says that the account of a draft was removed when saving or sending it', async () => {
+      const removed = { ok: false, status: 404, json: async () => ({ detail: 'Account not found' }) };
+      globalThis.fetch = async (url) => url.includes('/api/email/accounts')
+        ? { ok: true, status: 200, json: async () => ({ accounts: [] }) } : removed;
+      registerDocument({ id: 'orphan', language: 'email', content: 'draft', sourceEmailAccountId: 'acc-gone' });
+      setActiveDocId('orphan');
+      elementsById.get('doc-email-to').value = 'carla@example.com';
+      elementsById.get('doc-editor-textarea').value = 'Hello there';
+
+      await _saveDraft();
+      assert.equal(errorLog.at(-1), 'The email account of this draft was removed');
+      await _sendEmail();
+      assert.match(errorLog.at(-1), /^Send cancelled: The email account of this draft was removed\./);
+      assert.ok(docs.has('orphan'));
     });
 
     it('recovers gracefully from send error and retains draft in docs map', async () => {

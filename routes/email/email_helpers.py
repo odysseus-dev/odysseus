@@ -1463,6 +1463,30 @@ def _save_settings(settings):
     write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
 
 
+def reply_source_account(account_id: str | None, owner: str) -> str:
+    """The account an email being replied to was read from, or "" if there is none.
+
+    Without an id, mail is read from the default account. An id the owner can't
+    use is never stored on a draft."""
+    account_id = str(account_id or "").strip()
+    try:
+        if account_id:
+            _assert_owns_account(account_id, owner)
+            return account_id
+        return str(_get_email_config(None, owner=owner).get("account_id") or "")
+    except (HTTPException, EmailNotConfiguredError):
+        return ""
+
+
+def same_source_account(stored: str | None, account_id: str, same_message: bool) -> bool:
+    """Whether a draft with this UID and folder answers the email in this account.
+
+    A UID names a different email in each account. Drafts from before the account
+    was stored only match when they answer the same Message-ID."""
+    stored = stored or ""
+    return stored == account_id or (not (stored and account_id) and same_message)
+
+
 def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
     """Return IMAP/SMTP config as a dict.
 

@@ -120,6 +120,13 @@ function _composeAccountId(doc = activeDocId ? docs.get(activeDocId) : null) {
     return doc?._draftAccountId || doc?.sourceEmailAccountId || window.__odysseusActiveEmailAccount || null;
   }
 
+// The server answers 404 when the account of the request no longer exists.
+function _removedAccountError(res, accountId, doc) {
+    return res.status === 404 && accountId && accountId === doc?.sourceEmailAccountId
+      ? 'The email account of this draft was removed'
+      : '';
+  }
+
 async function _resolveComposeSendAccountId() {
     const activeAccountId = _composeAccountId();
     if (!activeAccountId) return null;
@@ -162,6 +169,7 @@ export async function _saveDraft() {
     if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 18000);
+    const accountId = _composeAccountId(doc);
     try {
       const res = await fetch(`${API_BASE}/api/email/draft`, {
         method: 'POST',
@@ -176,7 +184,7 @@ export async function _saveDraft() {
           body_html: bodyHtml,
           in_reply_to: inReplyTo || null,
           references: references || null,
-          account_id: _composeAccountId(doc),
+          account_id: accountId,
           attachments: (doc._composeAtts || []).map(a => a.token),
           draft_uid: doc._emailDraftUid || null,
           draft_folder: doc._emailDraftFolder || null,
@@ -192,7 +200,7 @@ export async function _saveDraft() {
         if (uiModule) uiModule.showToast('Draft saved to mailbox');
         return true;
       } else {
-        if (uiModule) uiModule.showError(data.error || 'Failed to save draft');
+        if (uiModule) uiModule.showError(data.error || _removedAccountError(res, accountId, doc) || 'Failed to save draft');
         return false;
       }
     } catch (e) {
@@ -234,7 +242,7 @@ async function _saveEmailDraftForRecovery({
       let data = null;
       try { data = await res.json(); } catch (_) { data = null; }
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Draft save failed (${res.status})`);
+        throw new Error(data?.error || _removedAccountError(res, accountId, doc) || `Draft save failed (${res.status})`);
       }
       if (doc) {
         doc._emailDraftUid = data.draft_uid || doc._emailDraftUid || null;
@@ -416,7 +424,7 @@ export async function _scheduleSend(anchorEl = null) {
           _emailComposeClosingSuppressed = false;
         } else {
           await _saveDraft();
-          if (uiModule) uiModule.showError(data.error || 'Failed to schedule');
+          if (uiModule) uiModule.showError(data.error || _removedAccountError(res, activeAccountId, doc) || 'Failed to schedule');
         }
       } catch (e) {
         await _saveDraft();
