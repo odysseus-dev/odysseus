@@ -5496,7 +5496,7 @@ def scope_active_editor_contract(turn_contract, *, empty=False, whole_draft=Fals
     )
 
 
-def email_written_twice(tool, args, written):
+def email_written_twice(tool, args, written, user_text=''):
     """A second draft to the same people in one turn, or a send on top of a draft the user still has to confirm."""
     from src.settings import get_setting
 
@@ -5507,7 +5507,12 @@ def email_written_twice(tool, args, written):
         earlier = {kind for key, kind in written.items() if isinstance(key, tuple) and key[:2] == (uid, folder)
                    and (key[2] in account or account in key[2])}
     elif tool in {'draft_email', 'send_email'}:
-        earlier = {written.get(str(args.get('to') or '').strip().casefold())} - {None}
+        from src.email_targets import addresses_in, asks_for_separate_email, has_reply_subject
+
+        earlier = {written.get(str(args.get('to') or '').strip().casefold())}
+        if has_reply_subject(args) and not asks_for_separate_email(user_text):
+            earlier |= {written.get(('reply', address)) for address in addresses_in(args.get('to'))}
+        earlier -= {None}
     else:
         return False
     return bool(earlier) and (_email_kind(tool) in earlier or bool(get_setting('agent_email_confirm', True)))
@@ -5533,7 +5538,7 @@ def record_written_email(tool, args, written, history=()):
         written[_reply_target(args)] = _email_kind(tool)
         senders = senders_of(args.get('uid'), observations_from_messages(history), _open_email_text(history))
         if len(senders) == 1:
-            written[senders.pop()] = _email_kind(tool)
+            written['reply', senders.pop()] = _email_kind(tool)
 
 
 def denied_response(changed=False):
@@ -9312,7 +9317,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             private_browser_success_repeat_limit(args)
                             if tool_type == 'private_browser' else 1
                         )
-                        if is_ajax_model(model) and email_written_twice(name, args, written_emails):
+                        if is_ajax_model(model) and email_written_twice(
+                                name, args, written_emails, direct_user_text):
                             force_no_tools_next_round = True
                             from src.settings import get_setting
                             raise ValueError(
@@ -9322,7 +9328,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             from src.email_targets import observations_from_messages, reply_as_new_email
                             not_a_reply = reply_as_new_email(
                                 name, args, observations=observations_from_messages(history),
-                                reader=_open_email_text(history), reviewed=reviewed_selections)
+                                reader=_open_email_text(history), reviewed=reviewed_selections,
+                                answered={key[1] for key in written_emails if isinstance(key, tuple) and key[0] == 'reply'},
+                                user_text=direct_user_text)
                             if not_a_reply:
                                 calls += 1
                                 round_reviews.append(not_a_reply.selection)

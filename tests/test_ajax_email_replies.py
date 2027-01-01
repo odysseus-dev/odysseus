@@ -8,7 +8,7 @@ import pytest
 
 from src import clean_agent_preview as preview
 from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
-from src.email_targets import asks_for_reply
+from src.email_targets import asks_for_reply, asks_for_separate_email
 from src.tool_policy import ToolPolicy
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 from src.turn_contract import resolve_turn_contract
@@ -33,6 +33,7 @@ DRAFT_AGAIN = ("draft_email_reply", {"uid": "41", "body": "Thank you", "account"
 OTHER_DRAFT = ("draft_email_reply", {"uid": "42", "body": "Thanks"})
 NEW_SEND = ("send_email", {"to": "deals@example.com", "subject": "Re: Offers", "body": "Thanks"})
 NEW_DRAFT = ("draft_email", {"to": "deals@example.com", "subject": "Re: Offers", "body": "Thanks"})
+SEPARATE = ("draft_email", {"to": "deals@example.com", "subject": "Your new address", "body": "Where are you now?"})
 TO_ANNA = ("draft_email", {"to": "anna@example.com", "subject": "Offers", "body": "Look"})
 
 
@@ -156,6 +157,35 @@ def test_one_request_leaves_one_reply_per_email(monkeypatch, steps, ran):
     _, executed, text = _chat(monkeypatch, "Reply to that email saying thanks", steps)
     assert executed == [(tool, args["uid"]) for tool, args in ran]
     assert (preview.EMAIL_ALREADY_WRITTEN in text) is (len(steps) > len(ran))
+
+
+@pytest.mark.parametrize("also", [
+    "and also write a separate new email to deals@example.com asking for the new address",
+    "then send them another email asking for the new address",
+])
+@pytest.mark.parametrize("steps, ran", [
+    ([DRAFT, SEPARATE], [DRAFT, SEPARATE]),
+    ([REPLY, SEPARATE], [REPLY, SEPARATE]),
+    ([SEPARATE, DRAFT, SEPARATE], [DRAFT, SEPARATE]),
+    # The reply's subject on the second email is questioned once, and the model can correct it.
+    ([DRAFT, NEW_DRAFT, SEPARATE], [DRAFT, SEPARATE]),
+    ([DRAFT, SEPARATE, SEPARATE], [DRAFT, SEPARATE]),
+])
+def test_a_separate_email_to_the_same_person_is_written_too(monkeypatch, also, steps, ran):
+    executed = _chat(monkeypatch, "Reply to that email saying thanks, " + also, steps)[1]
+    assert executed == [(tool, args.get("uid") or args["to"]) for tool, args in ran]
+
+
+def test_a_second_email_nobody_asked_for_is_questioned_once(monkeypatch):
+    said = "Reply to that email saying thanks"
+    _, ran, text = _chat(monkeypatch, said, [DRAFT, SEPARATE])
+    assert len(ran) == 1 and "already written, so this email was not" in text
+    assert len(_chat(monkeypatch, said, [DRAFT, SEPARATE, SEPARATE])[1]) == 2
+
+
+@pytest.mark.parametrize("said", ["Reply to that new email", "Write back to the new message", "Send a reply to the second email"])
+def test_naming_a_new_email_is_not_asking_for_one(said):
+    assert not asks_for_separate_email(said)
 
 
 def test_without_confirmation_a_draft_can_be_sent_but_nothing_goes_out_twice(monkeypatch):

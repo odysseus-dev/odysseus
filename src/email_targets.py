@@ -85,6 +85,10 @@ _REPLY_ORDER = re.compile(
     r"\b(?:reply|respond|write\s+back|answer\s+(?:it|him|her|them|(?:that|this)(?:\s+(?:e-?mail|message|one))?)\b)"
     r"(?!\s+(?:to\s+)?me\b)", re.I)
 _NO_REPLY = re.compile(r"\b(?:not|never|don['’]?t|without|instead\s+of)\s+(?:\w+\s+)?(?:repl(?:y|ying)|respond|answer)", re.I)
+# "Reply, and also write a separate new email to her" asks for two emails.
+_SEPARATE_EMAIL = re.compile(
+    r"\b(?:write|send|draft|compose|create|prepare)\s+(?:(?:him|her|them|[\w.+-]+@[\w.-]+|(?-i:[A-Z])\w+)\s+)?"
+    r"(?:another|an?\s+(?:\w+,?\s+){0,2}?(?:new|separate|second|different))\s+(?:\w+\s+){0,2}?(?:e-?mail|mail|message|draft|one)\b", re.I)
 _DESCRIBED_SENDER = re.compile(r' from ("(?:[^"\\]|\\.)*")$')
 _ADDRESS = re.compile(r'[^\s<>(),;"]+@[^\s<>(),;"]+')
 # The app adds these lines below an answer.
@@ -525,12 +529,38 @@ def senders_of(uid, observations=(), reader=None):
     return {_sender(email) for (shown, _place), email in emails.items() if shown == str(uid)} - {''}
 
 
-def reply_as_new_email(name, args, *, observations=(), reader=None, reviewed=()):
-    """Ask once for the reply tool when a requested reply would start a new conversation."""
+def addresses_in(value):
+    return {address.casefold() for address in _ADDRESS.findall(str(value or ''))}
+
+
+def asks_for_separate_email(user_text):
+    """Whether the user also wants a new email, besides a reply."""
+    return bool(_SEPARATE_EMAIL.search(str(user_text or '')))
+
+
+def has_reply_subject(args):
+    return bool(re.match(r'\s*re\s*:', str(args.get('subject') or ''), re.I))
+
+
+def reply_as_new_email(name, args, *, observations=(), reader=None, reviewed=(), answered=(), user_text=''):
+    """Ask once before a requested reply starts a new conversation.
+
+    ``answered`` holds the people this turn already wrote a reply to. A new email to
+    them is fine when the user asked for one and it does not look like the reply.
+    """
     tool = canonical_tool(name)
     if tool not in {'send_email', 'draft_email'} or not isinstance(args, dict):
         return None
-    to = {address.casefold() for address in _ADDRESS.findall(str(args.get('to') or ''))}
+    to = addresses_in(args.get('to'))
+    if to & set(answered):
+        selection = ('separate', tool, frozenset(to))
+        if selection in reviewed or asks_for_separate_email(user_text) and not has_reply_subject(args):
+            return None
+        notice = SelectionReview(
+            'The reply to this person is already written, so this email was not. If the user also asked for a separate '
+            'new email to them, call the tool again with the subject and text of that email. If not, finish.')
+        notice.selection = selection
+        return notice
     emails = [f'UID {uid} in {place}: {email}'
               for (uid, place), email in EmailTargets(observations, reader).emails.items() if _sender(email) in to]
     selection = ('reply', tool, frozenset(to))
