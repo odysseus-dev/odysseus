@@ -140,6 +140,8 @@ _CHOICE_VALUE_RE = re.compile(r'\*\*.+?\*\*\s*\[[^\]]*\]\s*:\s*(?P<value>.*)$')
 _CHECKBOX_VALUE_RE = re.compile(r'^\s*\[(?P<state>[xX ])\]')
 
 _PLACEHOLDERS = {"_(empty)_", "_(not selected)_", "_(empty)_.", "_(unsigned)_"}
+# The end of a placeholder, whole or partly overwritten by an edit.
+_PLACEHOLDER_TAIL_RE = re.compile(r"\s*(?:_\((?:empty|not selected|unsigned)\)_\.?|\)?_)$")
 
 
 def sidecar_path(pdf_path: str) -> str:
@@ -306,6 +308,44 @@ def parse_markdown_to_values(content: str) -> dict[str, Any]:
             raw = ""
         values[name] = raw
     return values
+
+
+def repair_form_lines(before: str, after: str) -> str:
+    """Tidy edited form lines: keep the hidden field marker, drop a placeholder left behind a value."""
+    old_lines, new_lines = (before or "").splitlines(), (after or "").splitlines()
+    if not _FRONT_MATTER_RE.search(before or "") or len(old_lines) != len(new_lines):
+        return after
+    for i, (old, new) in enumerate(zip(old_lines, new_lines)):
+        field = _FIELD_BULLET_RE.match(old)
+        label = re.search(r"\*\*.+?\*\*", old)
+        if old == new or not field or not label or label.group(0) not in new:
+            continue
+        body = new.split("<!--")[0].rstrip()
+        if _PLACEHOLDER_TAIL_RE.search(field.group("body")):
+            filled = _PLACEHOLDER_TAIL_RE.sub("", body)
+            if not filled.endswith((":", "**")):
+                body = filled
+        marker = f'<!-- field={field.group("name")} type={field.group("type")} -->'
+        new_lines[i] = f"{body} {new[new.index('<!--'):] if '<!--' in new else marker}"
+    return "\n".join(new_lines) + ("\n" if after.endswith("\n") else "")
+
+
+def only_form_values_changed(before: str, after: str) -> bool:
+    """Return True if an edit to a fillable PDF form touched nothing but field values."""
+    if not _FRONT_MATTER_RE.search(before or ""):
+        return False
+    old_lines, new_lines = before.splitlines(), (after or "").splitlines()
+    if len(old_lines) != len(new_lines):
+        return False
+    for old, new in zip(old_lines, new_lines):
+        if old == new:
+            continue
+        old_field, new_field = _FIELD_BULLET_RE.match(old), _FIELD_BULLET_RE.match(new)
+        if not old_field or not new_field:
+            return False
+        if old_field.group("name", "type") != new_field.group("name", "type"):
+            return False
+    return True
 
 
 def _checkbox_marker(value: Any) -> str:

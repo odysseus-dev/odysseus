@@ -428,6 +428,9 @@ def preview_tool_result_text(result, tool, args):
             })
         elif editor_batch_continues('edit_document', args):
             output['instruction'] = 'This batch is saved. Continue with the next unaffected passages.'
+        elif isinstance(saved_content, str) and '<!-- pdf_form_source ' in saved_content:
+            output['instruction'] = ('The values are saved in the PDF form. Answer now: the user gets the filled '
+                                     'PDF with the Export PDF button in the document panel; no tool exports it.')
     elif canonical(tool) == 'suggest_document' and result.get('doc_id') and not result.get('error'):
         output = {
             'action': 'suggest', 'count': result.get('count', 0),
@@ -7092,6 +7095,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     except (TypeError, ValueError):
         requested_max_tokens = 0
     unbounded_output = requested_max_tokens <= 0
+    if not unbounded_output:
+        request_max_tokens = requested_max_tokens
     if active_editor_target and not unbounded_output:
         # Editor payloads include exact source and replacement text. The chat
         # default truncated valid edits mid-JSON and caused repeated retries.
@@ -7130,7 +7135,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     if native_workspace_enabled:
         if not unbounded_output:
             try:
-                request_max_tokens = max(256, min(int(max_tokens), 8192))
+                request_max_tokens = max(256, int(max_tokens))
             except (TypeError, ValueError):
                 request_max_tokens = 768
         round_limit, tool_call_limit = native_execution_limits(max_rounds)
