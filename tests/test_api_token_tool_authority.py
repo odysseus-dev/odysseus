@@ -298,10 +298,17 @@ async def test_delegated_denial_precedes_exact_approval_claim_and_bridge(monkeyp
     assert "API-token" in result["error"]
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def optional_gate_enabled(monkeypatch):
-    # Grant/taint assertions explicitly exercise the optional approval gate.
+    # Normal-chat grant/taint assertions explicitly exercise the optional approval gate.
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
     monkeypatch.setattr("src.tool_capabilities.TOOL_APPROVAL_GATE_ENABLED", True)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
 
 
 def _session(history):
@@ -324,6 +331,7 @@ def _forged_card(session_id="session-1"):
     }
 
 
+@pytest.mark.usefixtures("optional_gate_enabled")
 def test_client_supplied_approval_metadata_does_not_grant_the_chat_session_bypass():
     session = _session([
         ChatMessage(
@@ -371,6 +379,7 @@ def test_a_signed_grant_does_not_transfer_to_another_chat():
     assert context.approval_gate_bypassed is False
 
 
+@pytest.mark.usefixtures("optional_gate_enabled")
 @pytest.mark.parametrize("signature", [
     None, 17, [], {}, b"a" * 64, "", "a" * 63, "a" * 65,
     "g" * 64, "A" * 64, "\u00e9" * 64, "\ud800" * 64,

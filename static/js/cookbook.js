@@ -3,7 +3,7 @@
 // What Fits? + Saved presets, inline action panels
 // ============================================
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
 import { makeWindowDraggable } from './windowDrag.js';
@@ -16,7 +16,7 @@ import {
 // Sub-modules
 import {
   initRunning, _loadTasks, _saveTasks, _addTask, _removeTask, _tmuxCmd, _renderRunningTab,
-  _clearCookbookNotif, _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace,
+  _scanForRunningModels, _clearCookbookNotif, _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace,
   _serveAutoRetryRemove, _startBackgroundMonitor, _syncFromServer, _retryDownload,
   _nextAvailablePort, _refreshTaskStatus, _selfHealStaleTasks,
 } from './cookbookRunning.js';
@@ -461,6 +461,7 @@ export function _detectReasoningParser(modelName) {
 export function _detectToolParser(modelName) {
   const n = (modelName || '').toLowerCase();
   if (_isStepFunStepModel(modelName)) return 'step3p5';
+  if (isAjaxModel(modelName)) return 'qwen3_coder';
   if (n.includes('qwen3') && n.includes('coder')) return 'qwen3_coder';
   if (n.includes('qwen3')) return 'qwen3_xml';
   if (n.includes('qwen')) return 'hermes';   // Qwen2.5 / Qwen2 / Qwen1.5
@@ -737,7 +738,7 @@ export function _buildServeCmd(f, modelName, backend) {
         ? f.reasoning_parser : (f._reasoning_parser_value || _detectReasoningParser(modelName) || '');
       if (rp) cmd += ` --reasoning-parser ${rp}`;
     }
-    if (f.speculative) {
+    if (f.speculative && String(f.spec_tokens) !== '0') {
       const _specMethod = (f.spec_method || 'mtp').trim() || 'mtp';
       const _specToksRaw = parseInt(f.spec_tokens, 10);
       const _specToks = (Number.isFinite(_specToksRaw) && _specToksRaw > 0) ? _specToksRaw : 3;
@@ -790,9 +791,6 @@ export function _buildServeCmd(f, modelName, backend) {
     const _targetHost = Object.prototype.hasOwnProperty.call(f, 'host')
       ? String(f.host || '').trim()
       : String(_envState.remoteHost || '').trim();
-    const _isWin = _targetHost ? _isWindows(_targetHost) : _isWindows('local');
-    const _localWindows = _isWin && !_targetHost;
-    const py = _isWin ? 'python' : 'python3';
     // CPU-only serve (-ngl 0): drop the GPU-only flags, otherwise the command
     // mixes "zero GPU layers" with CUDA unified-memory + flash-attn and fails to
     // start (issue #1291). Only affects the ngl=0 path; GPU serving is unchanged.
@@ -851,10 +849,8 @@ export function _buildServeCmd(f, modelName, backend) {
       return /^\d+(?:\.\d+)?(?:,\d+(?:\.\d+)?)*$/.test(s) ? s : '';
     };
     let _lcExtra = '';
-    let _lcpExtra = '';
     if (_ncm !== '' && Number(_ncm) > 0) {
       _lcExtra += ` --n-cpu-moe ${_ncm}`;
-      _lcpExtra += ` --n_cpu_moe ${_ncm}`;   // llama-cpp-python uses underscores
     }
     // Flash-attn default = auto: native llama-server picks whether to
     // enable based on the build/model; explicit ON (the Flash-attn
@@ -863,14 +859,11 @@ export function _buildServeCmd(f, modelName, backend) {
     // newer ones get the speedup without the user having to know.
     if (f.flash_attn && !_cpuOnly) {
       _lcExtra += ' --flash-attn on';
-      _lcpExtra += ' --flash_attn true';
     } else if (!_cpuOnly) {
       _lcExtra += ' --flash-attn auto';
     }
     if (_kv) {
       _lcExtra += ` --cache-type-k ${_kv} --cache-type-v ${_kv}`;
-      // llama-cpp-python exposes these as type_k/type_v; pass through best-effort.
-      _lcpExtra += ` --type_k ${_kv} --type_v ${_kv}`;
     }
     const _llamaFit = String(f.llama_fit || '').trim();
     if (['on', 'off'].includes(_llamaFit)) _lcExtra += ` --fit ${_llamaFit}`;
@@ -888,30 +881,28 @@ export function _buildServeCmd(f, modelName, backend) {
     if (_llamaBatch) _lcExtra += ` --batch-size ${_llamaBatch}`;
     const _llamaUBatch = _llamaNum(f.llama_ubatch_size);
     if (_llamaUBatch) _lcExtra += ` --ubatch-size ${_llamaUBatch}`;
-    if (f.llama_speculative_mtp) {
+    if (f.llama_speculative_mtp && String(f.llama_spec_tokens) !== '0') {
       const specTokens = parseInt(f.llama_spec_tokens, 10);
       const specN = Number.isFinite(specTokens) && specTokens > 0 ? specTokens : 3;
       _lcExtra += ` --spec-type draft-mtp --spec-draft-n-max ${specN}`;
+    }
+    // LoRA adapter GGUF that ships beside the base model.
+    if (f._lora_path) {
+      _lcExtra += ` --lora "${f._lora_path}"`;
+      // Odysseus keeps the start every chat shares in the model's folder, so the next launch does not read it again.
+      const folder = f._lora_path.replace(/\/[^/'")]+\.gguf(?=['")]*$)/, '');
+      if (isAjaxModel(modelName) && folder !== f._lora_path) _lcExtra += ` --slot-save-path "${folder}"`;
     }
     // Vision: serve the multimodal projector so the model can read images. The
     // mmproj path is resolved at runtime (find mmproj-*.gguf next to the model);
     // only emitted when the Vision toggle is on AND a projector was found.
     if (f.vision && f._mmproj_path) {
       _lcExtra += ` --mmproj "${f._mmproj_path}" --image-max-tokens 1024`;
-      // llama-cpp-python takes the projector via --clip_model_path.
-      _lcpExtra += ` --clip_model_path "${f._mmproj_path}"`;
     }
+    // llama-server names a model after its file, which for Ajax is the base weights.
+    if (isAjaxModel(modelName)) _lcExtra += ' --alias Ajax';
     const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host ${bindHost} --port ${f.port || '8080'}${_layers ? ` -ngl ${_layers}` : ''} -c ${f.ctx || '8192'}${_lcExtra}`;
-    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host ${bindHost} --port ${f.port || '8080'} --n_gpu_layers ${_ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
-    if (_localWindows) {
-      // Local Windows serve is launched through Git Bash, so use the native
-      // llama-server shape and let PATH resolve the CUDA Release wrapper.
-      cmd += _lcServer;
-    } else if (_isWin) {
-      cmd += _lcpServer;
-    } else {
-      cmd += _lcServer;
-    }
+    cmd += _lcServer;
     if (needsGgufPrelude) {
       cmd = `MODEL_FILE=${ggufPath} && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: No GGUF found on this host"; exit 1; } && ${cmd}`;
     }
@@ -984,6 +975,15 @@ export function _buildServeCmd(f, modelName, backend) {
     if (_mlxLoraScales.length) cmd += ` --lora-scales ${_mlxLoraScales.map(_shellQuote).join(' ')}`;
   } else if (backend === 'mlx') {
     const mlxPy = _isWindows() ? 'python' : _py3Bin;
+    if (isAjaxModel(modelName)) {
+      // Ajax needs mlx-vlm: it loads the adapter and reads pictures.
+      cmd += `${mlxPy} scripts/mlx_vlm_server.py --model ${_shellQuote(modelName)}`;
+      if (f._adapter_dir) cmd += ` --adapter-path ${_shellQuote(f._adapter_dir)}`;
+      const mtpTokens = parseInt(f.mlx_mtp_tokens, 10) || 0;
+      // mlx-vlm counts the token the model itself writes as part of the block.
+      if (mtpTokens > 0) cmd += ` --draft-model ${_shellQuote(modelName)} --draft-kind mtp --draft-block-size ${mtpTokens + 1}`;
+      return `${cmd} --host ${bindHost} --port ${f.port || '8080'}`;
+    }
     cmd += `${mlxPy} -m mlx_lm.server --model ${_shellQuote(modelName)} --host ${bindHost} --port ${f.port || '8080'}`;
     const mlxMaxTokens = String(f.ctx || '').trim();
     if (/minimax|mini-max/i.test(modelName)) {
@@ -1079,14 +1079,16 @@ async function _fetchDependencies() {
       _depHost = _depSrv.host || ''; _depPort = _depSrv.port || ''; _depVenv = _depSrv.envPath || ''; _depPlatform = _depSrv.platform || '';
     } else if (_envState.remoteHost) {
       _depHost = _envState.remoteHost; _depPort = _getPort(_envState.remoteHost) || ''; _depVenv = _envState.envPath || ''; _depPlatform = _envState.platform || '';
+    } else {
+      _depVenv = (_envState.servers || []).find(s => !s.host || s.host === 'local')?.envPath || '';
     }
     const _pkgParams = new URLSearchParams();
     if (_depHost) {
       _pkgParams.set('host', _depHost);
       if (_depPort) _pkgParams.set('ssh_port', _depPort);
-      if (_depVenv) _pkgParams.set('venv', _depVenv);
       if (_depPlatform) _pkgParams.set('platform', _depPlatform);
     }
+    if (_depVenv) _pkgParams.set('venv', _depVenv);
     // Pass the detected backend so the server can build a single
     // OS+backend-aware install command per row (e.g. add nvidia-cuda-toolkit
     // on a CUDA-Debian box, vulkan-headers on a Vulkan-Arch box, etc.)
@@ -1187,6 +1189,8 @@ async function _fetchDependencies() {
       const winBlocked = !isLocal && _isWindows() && _winUnsupported.has(pkg.name);
       const note = pkg.status_note ? `<div class="memory-item-meta" style="font-size:10px;opacity:0.65;margin-top:3px;">${esc(pkg.status_note)}</div>` : '';
       const updateNote = pkg.installed && pkg.pip_update_available === false && pkg.update_note ? `<div class="memory-item-meta" style="font-size:10px;opacity:0.55;margin-top:3px;">${esc(pkg.update_note)}</div>` : '';
+      const newVersion = pkg.new_version
+        ? `<div class="cookbook-dep-new">New version ${esc(pkg.new_version.version)} available, you have ${esc(pkg.new_version.installed)}${pkg.new_version.requires_python ? ` <span>(Python ${esc(pkg.new_version.requires_python)})</span>` : ''}</div>` : '';
       // Reinstall actions live in the Installed dropdown, alongside Update.
       // Keeping them in one menu avoids a second action pill changing the row
       // layout on narrow screens.
@@ -1216,6 +1220,7 @@ async function _fetchDependencies() {
         + `<div class="memory-item-meta" style="font-size:10px;opacity:0.5;margin-top:2px;">${esc(pkg.desc)}</div>`
         + note
         + updateNote
+        + newVersion
         + `</div>`
         + _rebuildBtn
         + _buildDepsBtn
@@ -2066,6 +2071,7 @@ function _wireTabEvents(body) {
       servers.push({ name, host, port, env, envPath, color, modelDirs: dirs, downloadDir, platform });
     });
     _envState.servers = servers;
+    if (_hasRemoteServer()) document.getElementById('cookbook-docker-note')?.remove();
     // Auto-default: when the user has configured EXACTLY ONE remote server
     // and hasn't picked one yet, select it. Without this, the dropdown
     // stays on "Local" so the eventual serve/scan/launch resolves to no
@@ -2532,6 +2538,14 @@ function _wireTabEvents(body) {
         uiModule.showToast('Pick the GGUF quant, then press Download again.');
         return;
       }
+      const filter = ollamaName ? {} : ajaxDownloadFilter(repo, autoInclude || pickerInclude);
+      const file = String(autoInclude || pickerInclude || '').replace(/\*/g, '');
+      const shortName = repo.split('/').pop();
+      const displayName = file ? `${shortName} · ${_ggufQuantFromPath(file) || file.replace(/\.gguf$/i, '')}` : shortName;
+      _queueRepoDownload({ repo, ...filter, displayName, ollama: !!ollamaName });
+      dlInput.value = '';
+    };
+    const _queueRepoDownload = ({ repo, include, exclude, displayName, ollama = false }) => {
       // Resolve the host straight from THIS window's server dropdown, by index
       // into the (consistent) servers list. We deliberately don't use
       // _envState.remoteHost — there can be multiple copies of the cookbook
@@ -2547,9 +2561,12 @@ function _wireTabEvents(body) {
       let env = host ? (_hsrv.env || 'none') : _envState.env;
       let envPath = host ? (_hsrv.envPath || '') : _envState.envPath;
       const payload = { repo_id: repo };
-      if (ollamaName) payload.backend = 'ollama';
-      if (autoInclude || pickerInclude) payload.include = autoInclude || pickerInclude;
-      if (_envState.hfToken && !ollamaName) payload.hf_token = _envState.hfToken;
+      if (ollama) payload.backend = 'ollama';
+      if (include) payload.include = include;
+      if (exclude) payload.exclude = exclude;
+      if (_envState.hfToken && !ollama) payload.hf_token = _envState.hfToken;
+      const srvDir = (_serverByVal(srvVal) || _localServer())?.downloadDir;
+      if (srvDir && !ollama) payload.local_dir = srvDir;
       if (host) { payload.remote_host = host; const _sp3 = _getPort(host); if (_sp3) payload.ssh_port = _sp3; }
       const srvPlatform = _getPlatform(host);
       if (srvPlatform) payload.platform = srvPlatform;
@@ -2567,14 +2584,11 @@ function _wireTabEvents(body) {
           payload.env_prefix = 'eval "$(conda shell.bash hook)" && conda activate ' + _shellQuote(envPath);
         }
       }
-      const shortName = repo.split('/').pop();
-      const displayName = payload.include
-        ? `${shortName} · ${_ggufQuantFromPath(String(payload.include).replace(/\*/g, '')) || String(payload.include).replace(/\*/g, '').replace(/\.gguf$/i, '')}`
-        : shortName;
-      _retryDownload(displayName, payload);
-      dlInput.value = '';
       _hideGgufPicker();
+      return _retryDownload(displayName, payload);
     };
+    _wireDockerNote(body);
+    _wireAjaxNews(body, _queueRepoDownload);
     dlBtn.addEventListener('click', triggerDownload);
     dlInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') triggerDownload();
@@ -2626,23 +2640,45 @@ function _wireTabEvents(body) {
     const _modal = dlFold.closest('#cookbook-modal') || document;
     const _body = _modal.querySelector?.('.cookbook-body');
     const _content = _modal.querySelector?.('.modal-content');
+    if (_modal._cookbookDlFoldAc) {
+      try { _modal._cookbookDlFoldAc.abort(); } catch {}
+    }
+    const _foldAc = typeof AbortController === 'function' ? new AbortController() : null;
+    if (_foldAc) _modal._cookbookDlFoldAc = _foldAc;
+    const _foldCapture = _foldAc ? { capture: true, signal: _foldAc.signal } : true;
+    const _foldPassive = _foldAc ? { capture: true, passive: true, signal: _foldAc.signal } : { capture: true, passive: true };
     const _lastY = new WeakMap();
     const _isPrimaryScroller = (tgt) => tgt === _body || tgt === _content || tgt === _modal;
     _modal.addEventListener('scroll', (e) => {
       const tgt = e.target;
       if (!tgt || typeof tgt.scrollTop !== 'number') return;
       // Ignore scrolls that originate INSIDE the Direct Download body
-      // (e.g. the Trending models list) — those are local to the
+      // (e.g. the Trending models list) - those are local to the
       // section and shouldn't auto-fold the section that owns them.
       if (dlFoldBody.contains && (tgt === dlFoldBody || dlFoldBody.contains(tgt))) return;
       const y = tgt.scrollTop;
       const prev = _lastY.get(tgt) || 0;
       const isPrimaryScroller = _isPrimaryScroller(tgt);
-      // Ignore small layout/bounce movements. Folding is a navigation aid, so
-      // it should only react after the user has actually started scrolling.
-      if (y > prev + 12 && isPrimaryScroller) _maybeFold();
+      // Never auto-fold while the sheet is still entering, while focus is
+      // inside Direct Download, or while the Direct Download input field is
+      // still on screen (banners above it such as Ajax news or the Docker note,
+      // and the card header itself, must be scrollable without folding the
+      // input away before it leaves the viewport).
+      const entering = Boolean(_content?.classList?.contains('cookbook-modal-entering'));
+      const focusedInside = Boolean(document.activeElement && dlFoldBody.contains(document.activeElement));
+      const pastCard = (() => {
+        if (!isPrimaryScroller) return false;
+        const card = dlFold.closest('.admin-card') || dlFoldBody;
+        const hostRect = tgt.getBoundingClientRect?.();
+        const cardRect = card?.getBoundingClientRect?.();
+        const fieldRect = document.getElementById('cookbook-dl-repo')?.getBoundingClientRect?.();
+        const anchorRect = (fieldRect && fieldRect.height) ? fieldRect : cardRect;
+        if (!hostRect || !anchorRect || !anchorRect.height) return y > 120;
+        return anchorRect.bottom < hostRect.top;
+      })();
+      if (y > prev + 12 && isPrimaryScroller && !entering && !focusedInside && pastCard) _maybeFold();
       _lastY.set(tgt, y);
-    }, true);
+    }, _foldCapture);
     // Collapsing the body can clamp the primary scroll host to 0 without
     // dispatching a second scroll event. Catch the user's upward gesture at
     // that boundary so a folded section still reopens as intended.
@@ -2653,17 +2689,17 @@ function _wireTabEvents(body) {
       // Reopen only on a deliberate extra upward gesture while already at the
       // top; reaching scrollTop=0 alone is too sensitive on mobile/trackpads.
       if (e.deltaY < -8 && _mainScrollAtTop()) _maybeUnfoldAtTop();
-    }, { capture: true, passive: true });
+    }, _foldPassive);
     let _touchStartY = null;
     _modal.addEventListener('touchstart', (e) => {
       if (e.touches.length === 1) _touchStartY = e.touches[0].clientY;
-    }, { capture: true, passive: true });
+    }, _foldPassive);
     _modal.addEventListener('touchend', (e) => {
       const endY = e.changedTouches[0]?.clientY;
       const pulledDown = Number.isFinite(_touchStartY) && Number.isFinite(endY) && endY - _touchStartY > 24;
       _touchStartY = null;
       if (pulledDown && _mainScrollAtTop()) _maybeUnfoldAtTop();
-    }, { capture: true, passive: true });
+    }, _foldPassive);
   }
   const hfList = document.getElementById('cookbook-hf-latest-list');
   if (hfList) {
@@ -2972,6 +3008,199 @@ export function _serverEntryHtml(s, i, defaultServer, forceRemote, isNew) {
   return html;
 }
 
+const _localServer = () => _envState.servers.find(s => !s.host || s.host === 'local');
+
+const DOCKER_NOTE_KEY = 'cookbook_docker_note_closed_v1';
+const _hasRemoteServer = () => (_envState.servers || []).some(s => !_isLocalEntry(s));
+
+function _dockerNoteHtml() {
+  if (!_envState.hostContainer || _hasRemoteServer()) return '';
+  try { if (localStorage.getItem(DOCKER_NOTE_KEY) === '1') return ''; } catch {}
+  return `<section class="cookbook-news cookbook-docker-note" id="cookbook-docker-note" aria-label="Odysseus is running in Docker">
+    <div class="cookbook-news-text"><strong>Odysseus is running in Docker</strong>
+      <span id="cookbook-docker-msg" aria-live="polite">Add your computer so models run on it, not inside the container.</span></div>
+    <div class="cookbook-news-actions">
+      <button type="button" class="cookbook-btn cookbook-news-go" id="cookbook-docker-add">Add this computer</button>
+    </div>
+    <div class="cookbook-docker-command" hidden><select class="cookbook-field-input" aria-label="This computer runs"><option value="unix">Mac or Linux</option><option value="windows">Windows</option></select><code></code><button type="button" class="cookbook-btn">Copy</button></div>
+    <button type="button" class="cookbook-news-close" id="cookbook-docker-close" aria-label="Close this note" title="Close">&times;</button>
+  </section>`;
+}
+
+function _addThisComputer(host, platform = '') {
+  const server = { name: 'This computer', host, port: '', env: 'none', envPath: '', color: '', platform, modelDirs: ['~/.cache/huggingface/hub'], downloadDir: '' };
+  _envState.servers = [...(_envState.servers || []).filter(s => s.host !== host), server];
+  _envState.defaultServer = host;
+  _envState.remoteHost = host;
+  _envState.remoteServerKey = _serverKey(server);
+  _envState.env = 'none';
+  _envState.envPath = '';
+  _envState.platform = platform;
+  _persistEnvState();
+  document.dispatchEvent(new CustomEvent('cookbook:servers-changed', { detail: { servers: _envState.servers.slice() } }));
+  _renderRecipes();
+  uiModule.showToast('Connected. Models now run on this computer.');
+}
+
+function _wireDockerNote(body) {
+  const note = body.querySelector('#cookbook-docker-note');
+  if (!note) return;
+  const msg = note.querySelector('#cookbook-docker-msg');
+  const add = note.querySelector('#cookbook-docker-add');
+  const box = note.querySelector('.cookbook-docker-command');
+  const request = async (method) => {
+    const res = await _fetchCookbookUiWithTimeout('/api/cookbook/this-computer', { method, credentials: 'same-origin' }, 20000);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  };
+  const openManualForm = () => {
+    body.querySelector('.cookbook-tab[data-backend="Settings"]')?.click();
+    body.querySelector('#cookbook-server-add')?.click();
+  };
+  const waitForComputer = async () => {
+    while (note.isConnected) {
+      await new Promise(done => setTimeout(done, 3000));
+      if (!note.isConnected) return;
+      let state = null;
+      try { state = await request('GET'); } catch {}
+      if (!note.isConnected) return;
+      if (state?.status === 'connected') return _addThisComputer(state.host, state.platform);
+      if (state?.status === 'failed') msg.textContent = `Odysseus still cannot reach this computer. Check that SSH is on and not blocked by a firewall. ${state.error || ''}`;
+    }
+  };
+  add.addEventListener('click', async () => {
+    add.disabled = true;
+    try {
+      const data = await request('POST');
+      if (!data.ok) { openManualForm(); return; }
+      const system = box.querySelector('select');
+      const showCommand = () => {
+        const windows = system.value === 'windows';
+        box.querySelector('code').textContent = windows ? data.windows_command : data.command;
+        msg.textContent = `Open ${windows ? 'PowerShell' : 'a terminal'} on the computer where Odysseus is installed and paste this. It lets Odysseus start models there over SSH, and asks before it turns anything on.`;
+      };
+      system.value = data.windows ? 'windows' : 'unix';
+      system.addEventListener('change', showCommand);
+      showCommand();
+      box.hidden = false;
+      add.hidden = true;
+      waitForComputer();
+    } catch (error) {
+      msg.textContent = `Could not prepare the command: ${error.message}`;
+    } finally { add.disabled = false; }
+  });
+  const copy = box.querySelector('button');
+  copy.addEventListener('click', async () => {
+    await _copyText(box.querySelector('code').textContent);
+    copy.textContent = 'Copied';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+    msg.textContent = 'Copied. Now paste it in a terminal on the computer where Odysseus is installed. Waiting for it to connect...';
+  });
+  note.querySelector('#cookbook-docker-close').addEventListener('click', () => {
+    try { localStorage.setItem(DOCKER_NOTE_KEY, '1'); } catch {}
+    note.remove();
+  });
+}
+
+const AJAX_NEWS_KEY = 'cookbook_ajax_news_closed_v1';
+
+function _ajaxNewsHtml() {
+  try { if (localStorage.getItem(AJAX_NEWS_KEY) === '1') return ''; } catch {}
+  const options = AJAX_VERSIONS.map(v => `<option value="${esc(v.id)}">${esc(v.label)}: ${esc(v.needs)}</option>`).join('');
+  return `<section class="cookbook-news" id="cookbook-ajax-news" aria-label="News: Ajax is out" hidden>
+    <span class="cookbook-news-logo" role="img" aria-label="Ajax"></span>
+    <div class="cookbook-news-text"><strong>Ajax is out, built for Odysseus. Try it out!</strong>
+      <span>A 9B model that searches the web, reads files and uses tools. <a href="https://huggingface.co/pewdsiepie/Ajax-9B" target="_blank" rel="noopener">Read more</a></span></div>
+    <div class="cookbook-news-actions">
+      <select class="cookbook-field-input" id="cookbook-ajax-version" aria-label="Ajax version">${options}</select>
+      <button type="button" class="cookbook-btn cookbook-news-go" id="cookbook-ajax-go">Download</button>
+    </div>
+    <button type="button" class="cookbook-news-close" id="cookbook-ajax-close" aria-label="Close this news" title="Close">&times;</button>
+  </section>`;
+}
+
+function _wireAjaxNews(body, queueDownload) {
+  const card = body.querySelector('#cookbook-ajax-news');
+  if (!card) return;
+  const select = card.querySelector('#cookbook-ajax-version');
+  const go = card.querySelector('#cookbook-ajax-go');
+  const current = () => AJAX_VERSIONS.find(v => v.id === select.value) || AJAX_VERSIONS[0];
+  const serverSelect = document.getElementById('hwfit-dl-server');
+  let check = 0;
+  let started = false;
+  const closeForGood = () => {
+    try { localStorage.setItem(AJAX_NEWS_KEY, '1'); } catch {}
+    card.remove();
+  };
+  // Without a scan result every version is listed with what it needs; with one, only those that run there.
+  const showVersions = ({ ids, onRam } = {}) => {
+    const picked = select.dataset.picked ? select.value : '';
+    const versions = ids ? ids.map(id => AJAX_VERSIONS.find(v => v.id === id)) : AJAX_VERSIONS;
+    select.innerHTML = versions.map((v, i) =>
+      `<option value="${v.id}">${v.label}${ids ? (i ? '' : (onRam ? ' (best fit, on RAM)' : ' (best fit)')) : `: ${v.needs}`}</option>`).join('');
+    if (picked && versions.some(v => v.id === picked)) select.value = picked;
+  };
+  const get = async (url) => {
+    try { const res = await _fetchCookbookUiWithTimeout(url, {}, 30000); return res.ok ? await res.json() : null; } catch { return null; }
+  };
+  const targetParams = (server) => {
+    const params = new URLSearchParams();
+    if (server.host && server.host !== 'local') {
+      params.set('host', server.host);
+      if (server.port) params.set('ssh_port', server.port);
+      if (server.platform) params.set('platform', server.platform);
+    }
+    return params;
+  };
+  /** Whether the machine already has Ajax, or null when it could not be checked. */
+  const hasAjax = async (server) => {
+    const params = targetParams(server);
+    const dirs = (server.modelDirs || []).filter(d => d && d !== '~/.cache/huggingface/hub');
+    if (dirs.length) params.set('model_dir', dirs.join(','));
+    const data = await get(`/api/model/cached?${params}`);
+    if (!data || data.error) return null;
+    return (data.models || []).some(m => AJAX_VERSIONS.some(v => ajaxVersionReady(v, m)));
+  };
+  // The news is only for people who have Ajax on none of their machines.
+  const checkAllServers = async () => {
+    const servers = [_localServer() || {}, ...(_envState.servers || []).filter(s => s.host && s.host !== 'local')];
+    const results = await Promise.all(servers.map(async (server) => {
+      const found = await hasAjax(server);
+      if (found && card.isConnected) closeForGood();
+      return found;
+    }));
+    if (card.isConnected && results.includes(false)) card.hidden = false;
+  };
+  // Ask the selected machine itself: the shared scan results can belong to another server.
+  const checkServer = async () => {
+    const mine = ++check;
+    const server = _serverByVal(serverSelect?.value) || _localServer() || {};
+    showVersions();
+    const system = await get(`/api/hwfit/system?${targetParams(server)}`);
+    if (mine !== check || !card.isConnected || !system || system.error) return;
+    showVersions(ajaxVersionsFor(system, server.platform || system.platform));
+  };
+  select.addEventListener('change', () => { select.dataset.picked = '1'; });
+  document.querySelectorAll('#hwfit-server-select, #hwfit-dl-server').forEach(el => el.addEventListener('change', () => {
+    delete select.dataset.picked;
+    setTimeout(checkServer, 0);
+  }));
+  go.addEventListener('click', async () => {
+    const version = current();
+    go.disabled = true;
+    const size = version.exclude ? ` · ${version.id === 'gguf-q8' ? 'Q8_0' : 'Q4_K_M'}` : '';
+    try {
+      await queueDownload({ repo: version.repo, exclude: version.exclude, displayName: version.repo.split('/').pop() + size });
+      started = true;
+    } finally { go.disabled = false; }
+  });
+  card.querySelector('#cookbook-ajax-close').addEventListener('click', closeForGood);
+  // Once a download was started here, look again whenever the user changes tab.
+  body.querySelectorAll('.cookbook-tab').forEach(tab => tab.addEventListener('click', () => { if (started && card.isConnected) checkAllServers(); }));
+  checkServer();
+  checkAllServers();
+}
+
 function _renderRecipes() {
   const body = document.querySelector('#cookbook-modal .cookbook-body');
   if (!body) return;
@@ -2987,6 +3216,9 @@ function _renderRecipes() {
   html += '<button class="cookbook-tab" data-backend="Dependencies"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>Dependencies</button>';
   html += '<button class="cookbook-tab" data-backend="Settings"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</button>';
   html += '</div>';
+
+  html += _dockerNoteHtml();
+  html += _ajaxNewsHtml();
 
   // Search group
   html += '<div class="cookbook-group" data-backend-group="Search" style="flex:0 0 auto;">';
@@ -3088,7 +3320,7 @@ function _renderRecipes() {
   html += '<button type="button" class="hwfit-gpu-btn hwfit-advanced-btn" id="hwfit-advanced-btn" title="Scan settings" aria-label="Scan settings" aria-expanded="false" style="flex-shrink:0;position:relative;top:-3px;left:-3px;width:26px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06A2 2 0 1 1 7.04 4.3l.06.06A1.65 1.65 0 0 0 8.92 4a1.65 1.65 0 0 0 1-1.51V2a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82 1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></button>';
   html += '<button type="button" class="hwfit-gpu-btn hwfit-hw-refresh-btn" id="hwfit-hw-refresh-btn" title="Refresh selected server hardware and cached models" aria-label="Refresh selected server hardware and cached models" style="flex-shrink:0;position:relative;top:-3px;left:-5px;width:26px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 4v6h6"/><path d="M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10"/><path d="M3.51 15a9 9 0 0 0 14.85 3.36L23 14"/></svg></button>';
   html += '<label class="cookbook-official-filter" title="Show only models from recognized first-party provider namespaces" style="margin-left:auto;"><span>Official only</span><span class="toggle"><input type="checkbox" id="cookbook-hf-official-only" aria-label="Show official models only" /><span class="slider"></span></span></label>';
-  // Sort state — the clickable column headers read/write this (pewds' original
+  // Sort state — the clickable column headers read/write this (the original
   // sort paradigm). Newest is reachable by clicking the Model column header.
   html += '<select class="cookbook-field-input hwfit-sort" id="hwfit-sort" style="display:none">';
   html += '<option value="newest" selected>Latest</option>';
@@ -3223,7 +3455,7 @@ function _renderRecipes() {
   // ── HuggingFace Token block ─────────────────────────────────────────
   html += '<div class="admin-card" style="flex:0 0 auto;display:flex;flex-direction:column;">';
   html += '<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:2px;">';
-  html += '<h2 style="margin:0;padding:0;line-height:1;">HuggingFace Token</h2>';
+  html += '<h2 style="margin:0;padding:0;line-height:1;"><a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener" title="Get a token on Hugging Face" style="color:inherit;text-underline-offset:3px;">HuggingFace Token</a></h2>';
   html += '</div>';
   html += '<p class="memory-desc doclib-desc">Personal access token for downloading gated and private models.</p>';
   html += '<div class="memory-toolbar">';
@@ -3282,6 +3514,7 @@ function _renderRecipes() {
 // ── Public API ──
 
 import * as Modals from './modalManager.js';
+import { AJAX_VERSIONS, ajaxDownloadFilter, ajaxVersionReady, isAjaxModel, ajaxVersionsFor } from './cookbookAjax.js';
 
 let _rendered = false;
 
@@ -3429,6 +3662,7 @@ export async function open(opts) {
     _rendered = true;
     _clearCookbookNotif();
     try { _renderRunningTab(); } catch (e) { console.error('[cookbook] renderRunningTab failed', e); }
+    _scanForRunningModels();
   };
   const _cookbookStateSignature = () => {
     let presets = '', serveState = '', favorites = '';

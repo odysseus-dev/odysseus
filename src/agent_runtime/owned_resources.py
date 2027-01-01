@@ -91,6 +91,22 @@ def _owned_by(model, owner):
     return () if is_local_operator(owner) else (model.owner == owner,)
 
 
+def _note_name(title):
+    """A note without a title is listed as (untitled), and asked for by that name."""
+    return str(title or "").strip().strip("()").strip().casefold() or "untitled"
+
+
+def _which_note(rows):
+    if not rows:
+        return ("Note selector is missing or ambiguous: no note matches. "
+                "Call manage_notes with action=list and use an id from it.")
+    options = "; ".join(
+        f"id={note.id} title={note.title or '(untitled)'!r} text={' '.join(str(note.content or '').split())[:60]!r}"
+        for note in rows[:10])
+    return (f"Note selector is missing or ambiguous: {len(rows)} notes match. "
+            f"Repeat the call with the id of each note meant: {options}")
+
+
 def _row(namespace, identifier, owner):
     from core.database import SessionLocal, Document, Session, Note
     model = {"documents": Document, "threads": Session, "notes": Note}[namespace]
@@ -462,8 +478,12 @@ def resolve_owned_operation(operation, *, owner, thread_id, request_id="", docum
                         rows = readable.filter(match, *_owned_by(Note, owner)).limit(2).all()
                         if not rows:
                             rows = readable.filter(match).limit(2).all()
+                    if title and len(rows) != 1:
+                        mine = readable.filter(*_owned_by(Note, owner), Note.archived == False)
+                        rows = [note for note in mine.order_by(Note.updated_at.desc()).all()
+                                if _note_name(note.title) == _note_name(title)] or rows
                 if len(rows) != 1:
-                    raise ResourceIdentityError("Note selector is missing or ambiguous")
+                    raise ResourceIdentityError(_which_note(rows))
                 identifier = rows[0].id
             finally:
                 db.close()

@@ -31,7 +31,6 @@ _BINARY_VISUAL_MEDIA_SUFFIXES = {
 
 _REQUIRED_NATIVE_TOOL_ARGS = {
     "web_search": ("query", "queries"),
-    "get_weather": ("location",),
     "web_fetch": ("url", "urls"),
     "pdf_extract": ("url", "path"),
     "private_browser": ("action",),
@@ -429,8 +428,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "description": "Get current conditions and a three-day forecast for a location from Open-Meteo. No API key. Prefer this over web_search for weather questions.",
             "parameters": {
                 "type": "object",
-                "properties": {"location": {"type": "string", "description": "City or place, optionally with region/country"}},
-                "required": ["location"]
+                "properties": {"location": {"type": "string", "description": "City or place the user named, optionally with region/country. Leave out when they named none: the user's own area is used."}},
+                "required": []
             }
         }
     },
@@ -438,7 +437,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "web_fetch",
-            "description": "Fetch and read one or several known HTTP(S) URLs. Use url for one page or urls for up to 12 pages fetched concurrently (four at a time); batch results remain source-separated and output-bounded. For local file:///workspace HTML, use private_browser instead. For a long page or PDF, pass query with model, metric, or table terms to return matching passages instead of the beginning. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice means the body was cut short and you can re-call with full=true.",
+            "description": "Fetch and read one or several known HTTP(S) URLs. For a single URL, opens the page in the private browser, captures a screenshot, and returns the rendered text (with the screenshot attached for multimodal models). Use url for one page or urls for up to 12 pages fetched concurrently (four at a time); batch results remain source-separated and output-bounded. For local file:///workspace HTML, use private_browser instead. For a long page or PDF, pass query with model, metric, or table terms to return matching passages instead of the beginning. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice means the body was cut short and you can re-call with full=true.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -511,7 +510,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "duration": {"type": "string", "description": "Optional range length from start, in seconds or a compact duration such as 2m30s. Prefer explicit start/end when exact absolute boundaries matter; ignored when end is supplied."},
                     "frames": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Number of video observations. Requests up to 8 return individual frames; denser requests up to 64 preserve the chosen strategy and are packed into bounded timestamped contact sheets. A uniform request above 8 is normalized to overview."},
                     "sampling": {"type": "string", "enum": ["uniform", "scene", "motion", "overview"], "description": "Video frame strategy. uniform covers the timeline evenly; scene finds visual cuts; motion ranks visually active moments; overview packs uniform observations into timestamped row-major contact sheets for coarse navigation. Any strategy requesting more than 8 observations uses contact-sheet transport. Refine candidate intervals afterward for event verification."},
-                    "max_dimension": {"type": "integer", "minimum": 256, "maximum": 1024, "description": "Optional maximum width/height of transient preview images sent to the model; default 512. Increase to 768 or 1024 only for small visual details. Saved exports keep source quality."},
+                    "max_dimension": {"type": "integer", "minimum": 256, "maximum": 1024, "description": "Optional maximum width/height of transient preview images sent to the model; default 768. Increase to 1024 only for small visual details. Saved exports keep source quality."},
                     "query": {"type": "string", "description": "Label describing what to inspect in the returned visuals; it does not search for or filter video events"},
                     "page": {"type": "integer", "minimum": 1, "description": "For PDF only, optional first 1-based page to render"},
                     "pages": {"oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": True, "items": {"type": "integer", "minimum": 1}}], "description": "For PDF only, either the number of consecutive/relevant pages to return (default 2, maximum 4) or an ordered list of up to 12 exact 1-based page numbers"},
@@ -572,11 +571,11 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "youtube_tool",
-            "description": "Read YouTube-specific data without fighting the JS UI. Use for YouTube video comments, transcripts, metadata, or latest video from a channel. For general web lookup use web_search; for interacting with the visible site use private_browser.",
+            "description": "Read YouTube-specific data without fighting the JS UI. Returns full video metadata (description, chapters, tags, stats, caption languages), timestamped transcripts, top comments, or a channel's latest uploads with views. For what a video actually says or covers, use transcript rather than metadata alone. For general web lookup use web_search; for interacting with the visible site use private_browser.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["comments", "transcript", "metadata", "latest_channel_video"], "description": "What YouTube data to retrieve. Use latest_channel_video with max_results for latest N uploads from a channel."},
+                    "action": {"type": "string", "enum": ["comments", "transcript", "metadata", "latest_channel_video"], "description": "What YouTube data to retrieve. metadata returns the full description, chapters, tags, stats and available captions; transcript returns timestamped spoken content; comments returns top comments; latest_channel_video returns latest N uploads with views/durations."},
                     "url": {"type": "string", "description": "YouTube video or channel URL"},
                     "video_url": {"type": "string", "description": "YouTube video URL"},
                     "video_id": {"type": "string", "description": "YouTube video id"},
@@ -866,9 +865,9 @@ FUNCTION_TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Name for the new chat"},
-                    "model": {"type": "string", "description": "Model name or model@endpoint_name"}
+                    "model": {"type": "string", "description": "Model name or model@endpoint_name. Omit to use the current chat's model."}
                 },
-                "required": ["name", "model"]
+                "required": ["name"]
             }
         }
     },
@@ -1108,6 +1107,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "day_of_month": {"type": "integer", "minimum": 1, "maximum": 31,
                                      "description": "Day of month for a monthly task. For weekly tasks use weekdays instead."},
                     "scheduled_date": {"type": "string", "description": "ISO datetime for one-off tasks when schedule is 'once', e.g. 2026-08-23T14:30:00Z."},
+                    "timezone": {"type": "string", "description": "IANA zone, e.g. Europe/Paris. With it, every time in this call is that zone's clock time and must not be converted to UTC."},
                     "trigger_event": {"type": "string", "enum": ["session_created", "message_sent", "document_created", "memory_added", "research_completed", "email_received", "skill_added"],
                                       "description": "Event name (for trigger_type=event)"},
                     "trigger_count": {"type": "integer", "description": "Fire every N events (for trigger_type=event)"},
@@ -1571,6 +1571,42 @@ FUNCTION_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "edit_image",
+            "description": "Edit an existing gallery image, preserving it as the source. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Pass reference_image_ids when the user supplies additional images to combine (for example a garment reference plus a person photo). Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload"},
+                    "action": {"type": "string", "enum": ["prompt", "upscale", "rembg"], "description": "Edit action"},
+                    "prompt": {"type": "string", "description": "For action=prompt: requested changes, preserving the rest of the source image"},
+                    "scale": {"type": "number", "description": "For upscale: scale factor (default 2)"},
+                    "reference_image_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional additional images (gallery IDs or odysseus://attachment/ID refs, max 4) to combine with the source, e.g. a garment plus a person"},
+                },
+                "required": ["image_id", "action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_video",
+            "description": "Generate a short video with the configured video model (xAI grok-imagine-video). Pass image_id to animate an existing gallery image or attachment (image-to-video), and/or a prompt describing the motion. Use for requests like 'make this photo move', 'animate this', 'jump', 'dance'. Returns a saved .mp4.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "image_id": {"type": "string", "description": "Optional source image: gallery image ID or odysseus://attachment/ID reference"},
+                    "prompt": {"type": "string", "description": "Motion/scene description; optional for image-to-video"},
+                    "duration": {"type": "integer", "description": "Clip length in seconds, 1-15 (default 8)"},
+                    "aspect_ratio": {"type": "string", "enum": ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"], "description": "Optional output aspect ratio"},
+                    "resolution": {"type": "string", "enum": ["480p", "720p", "1080p"], "description": "Optional output resolution"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "plan_edit",
             "description": "Plan a photo-editing program for the currently open image editor. Returns an ordered list of editor ops to run against the canvas. Route object removal, added content, or replaced content to ai_edit_image/generate_image; use deterministic ops only for tone/colour/filter/crop/text/selection edits. If no image provider is configured for a generative request, say so instead of planning a substitute deterministic edit. Use the canonical adjustment/filter shapes (adjustments.apply/applyMasked params {\"type\", \"params\"}; filters.apply/applyMasked params {\"id\"}); never invent adjustment types or filter ids. New ops: photo.autoTone; retouch.skin/blemish/teeth; selection.face/background. Portrait/look-better ('fix the skin', 'fix my teeth') -> selection.face then retouch.skin (and retouch.teeth for teeth) then ONE gentle photo.autoTone; never a timid single step. Low-key/'fix the lighting' on a dark image: at most ONE global lift (prefer photo.autoTone once or shadows-highlights); never stack autoTone/brightness/exposure/levels, and keep highlights <= 0. Temperature sign: moody/cool/cinematic -> white-balance temperature NEGATIVE; warm/golden/sunset -> POSITIVE. Background softer -> selection.background then filters.applyMasked {id:'blur-gaussian'} (never a plain global blur). A vague prompt with no concrete defect ('clean this up') -> return {\"reply\": <question>, \"steps\": [], \"ask_user\": {\"question\":..., \"options\":[...]}} with 2-3 concrete options instead of guessing.",
             "parameters": {
@@ -1634,23 +1670,6 @@ FUNCTION_TOOL_SCHEMAS = [
                     "session": {"type": "string", "description": "Editor session id when no turn-bound session is available; the bound session takes precedence"}
                 },
                 "required": ["op"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "edit_image",
-            "description": "Edit an existing gallery image, preserving it as the source. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload"},
-                    "action": {"type": "string", "enum": ["prompt", "upscale", "rembg"], "description": "Edit action"},
-                    "prompt": {"type": "string", "description": "For action=prompt: requested changes, preserving the rest of the source image"},
-                    "scale": {"type": "number", "description": "For upscale: scale factor (default 2)"},
-                },
-                "required": ["image_id", "action"]
             }
         }
     },
@@ -1812,7 +1831,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_emails",
-            "description": "Search email subjects, senders, and message bodies by topic or person, then use read_email with a returned UID when full message content is needed.",
+            "description": "Search email subjects, senders, message bodies, and attachment filenames by topic or person, then use read_email with a returned UID when full message content is needed. For invoices, receipts, payment instructions, or PDF/document questions, also open the matching email attachments with download_attachment and answer from their extracted text.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1846,7 +1865,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "download_attachment",
-            "description": "Read/download an email attachment using the UID, index, account and folder from read_email. Returns extracted PDF, DOCX, XLSX and text contents inline. Open relevant attachments when the email body does not answer the question. Reports extraction limitations explicitly.",
+            "description": "Read/download an email attachment using the UID, index, account and folder from read_email. Returns extracted PDF, DOCX, XLSX and text contents inline. Use this whenever the answer may be inside an attachment (invoice, receipt, payment instructions, statement, PDF, spreadsheet), even if the email body looks empty. Reports extraction limitations explicitly.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2048,7 +2067,7 @@ FUNCTION_TOOL_SCHEMAS = [
     },
 ]
 
-if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}:
+if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() not in {"", "0", "false", "no", "off"}:
     # Restored pre-Wave-3 private_browser (see src.tool_execution._legacy_private_browser).
     from src.private_browser_legacy_schema import PRIVATE_BROWSER_SCHEMA as _PB_LEGACY
 

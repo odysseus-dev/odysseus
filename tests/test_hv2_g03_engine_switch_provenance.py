@@ -12,7 +12,23 @@ The model provider and backend results are scripted.
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from backend.agent.compact_history import conversation, replayed_history_gate_messages
+
+
+@pytest.fixture(autouse=True)
+def _safeguards_enabled(monkeypatch):
+    """Keep dev's strict authority and prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    import src.tool_security as tool_security
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
 from src.tool_approvals import tool_approval_store
 from tests.test_compact_history_provenance import (
     ARMED, FETCH_ARGS, NOTE_ARGS, PAGE, _drive, _tool_round, _turn,

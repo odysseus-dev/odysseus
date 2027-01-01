@@ -860,6 +860,10 @@ class EvidenceLedger:
             tool = (f"{source['tool']} (MCP server: {source['server']})" if source
                     else str(entry.get("tool") or "external operation"))
             execution = entry["assessment"].execution
+            if (execution is ExecutionOutcome.REPORTED_SUCCESS
+                    and str(entry.get("tool") or "").startswith("mcp__email__")):
+                # The built-in email server reports what the mail server confirmed.
+                continue
             if execution is ExecutionOutcome.REPORTED_SUCCESS:
                 facts.append(f"External operation {tool} reported success; any external change it made was "
                              "not independently verified.")

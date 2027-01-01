@@ -9,9 +9,9 @@ Every call fails open (returns None) and is disabled per job unless the job's
 flag is set, so importing/enabling this never changes behaviour on its own.
 
 Env:
-  ODYSSEUS_JEFF_URL      base URL of jeff-serve (default http://127.0.0.1:8765)
-  ODYSSEUS_JEFF_TIMEOUT  per-request timeout in seconds (default 4.0)
-  ODYSSEUS_JEFF_<JOB>    per-job enable flag, e.g. ODYSSEUS_JEFF_EMAIL_URGENCY=1
+  ODYSSEUS_AJAX_JEV_URL      base URL of jeff-serve (default http://127.0.0.1:8765)
+  ODYSSEUS_AJAX_JEV_TIMEOUT  per-request timeout in seconds (default 4.0)
+  ODYSSEUS_AJAX_JEV_<JOB>    per-job enable flag, e.g. ODYSSEUS_AJAX_JEV_EMAIL_URGENCY=1
 """
 
 from __future__ import annotations
@@ -29,25 +29,25 @@ _DEFAULT_URL = "http://127.0.0.1:8765"
 _FALSEY = ("", "0", "false", "off", "no")
 
 
-def jeff_url() -> str:
+def ajax_jev_url() -> str:
     """Base URL of the local jeff-serve (no trailing slash)."""
-    return os.getenv("ODYSSEUS_JEFF_URL", _DEFAULT_URL).strip().rstrip("/")
+    return os.getenv("ODYSSEUS_AJAX_JEV_URL", _DEFAULT_URL).strip().rstrip("/")
 
 
-def jeff_job_enabled(job: str) -> bool:
-    """True when ODYSSEUS_JEFF_<JOB> is set to a truthy value. Default off."""
+def ajax_jev_job_enabled(job: str) -> bool:
+    """True when ODYSSEUS_AJAX_JEV_<JOB> is set to a truthy value. Default off."""
     slug = "".join(c if (c.isalnum() or c == "_") else "_" for c in (job or "")).upper()
-    return os.getenv("ODYSSEUS_JEFF_" + slug, "0").strip().lower() not in _FALSEY
+    return os.getenv("ODYSSEUS_AJAX_JEV_" + slug, "0").strip().lower() not in _FALSEY
 
 
-def jeff_timeout(default: float = 4.0) -> float:
+def ajax_jev_timeout(default: float = 4.0) -> float:
     try:
-        return float(os.getenv("ODYSSEUS_JEFF_TIMEOUT", str(default)))
+        return float(os.getenv("ODYSSEUS_AJAX_JEV_TIMEOUT", str(default)))
     except Exception:
         return default
 
 
-async def jeff_systemone(
+async def ajax_jev_systemone(
     model: str,
     state: Dict[str, Any],
     questions: Dict[str, Any],
@@ -61,13 +61,13 @@ async def jeff_systemone(
     Each question is scored in its own forward pass, so send only questions the
     adapter was trained on. Raises are swallowed and logged (fail open).
     """
-    url = jeff_url()
+    url = ajax_jev_url()
     if not url:
         return None
     payload: Dict[str, Any] = {"model": model, "state": state, "questions": questions}
     if orders and orders != 1:
         payload["orders"] = orders
-    to = timeout if timeout is not None else jeff_timeout()
+    to = timeout if timeout is not None else ajax_jev_timeout()
     try:
         if client is None:
             async with httpx.AsyncClient(timeout=to) as _c:
@@ -78,12 +78,12 @@ async def jeff_systemone(
         answers = (resp.json() or {}).get("answers")
         return answers if isinstance(answers, dict) else None
     except Exception as exc:
-        logger.warning("jeff decision (%s) failed: %s", model, exc)
+        logger.warning("Ajax_jev decision (%s) failed: %s", model, exc)
         return None
 
 
 def score_value(answer: Optional[Dict[str, Any]]) -> Optional[float]:
-    """Expected value (0..n-1) of a jeff ``score`` answer, or None."""
+    """Expected value (0..n-1) of a Ajax_jev ``score`` answer, or None."""
     if not isinstance(answer, dict):
         return None
     try:

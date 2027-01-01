@@ -110,9 +110,13 @@ def test_library_reply_open_carries_immutable_mailbox_context():
     assert "return onEmailClick({ ...options, mailboxContext });" in library_source
     assert "mailboxContext?.messageFolder || _currentFolder" in inbox_source
     assert "mailboxContextIsCurrent()" in inbox_source
+    reply_start = inbox_source.index(
+        "let existingDocId = null;",
+        inbox_source.index("let replyDraftOpened = false;"),
+    )
     reply_branch = inbox_source[
-        inbox_source.index("const reuseExisting = mode !== 'forward'"):
-        inbox_source.index("const createReplyDoc =", inbox_source.index("const reuseExisting = mode !== 'forward'"))
+        reply_start:
+        inbox_source.index("const createReplyDoc =", reply_start)
     ]
     assert reply_branch.index("if (!isCurrentOpen()) return;") < reply_branch.index("_createEmailChat(data")
     assert "let activeSid = sessionModule?.getCurrentSessionId?.() || '';" in reply_branch

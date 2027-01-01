@@ -540,9 +540,9 @@ def test_powershell_statement_passes_validated_words_as_literals():
 def test_powershell_statement_refuses_bash_only_path_subshells():
     from fastapi import HTTPException
 
-    with pytest.raises(HTTPException):
+    with pytest.raises(HTTPException, match="not supported on Windows"):
         cookbook_helpers._powershell_serve_statement(
-            "llama-server --model \"$(printf %s '/models/m.gguf')\""
+            "llama-server --mmproj \"$(find '/m' -iname 'mmproj*.gguf' | sort | head -1)\""
         )
 
 

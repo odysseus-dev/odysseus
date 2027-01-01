@@ -108,3 +108,28 @@ def test_gpu_driver_error_does_not_show_container_no_gpu_warning(monkeypatch):
     assert out["containerized"] is True
     assert out["probe_scope"] == "container"
     assert "hardware_visibility_warning" not in out
+
+
+@pytest.mark.area_services
+@pytest.mark.area_unit
+@pytest.mark.parametrize("containerized,shared,usable", [(True, False, False), (True, True, True), (False, False, True)])
+def test_amd_gpu_counts_in_a_container_only_when_docker_passes_it_on(monkeypatch, containerized, shared, usable):
+    gpu = {"gpu_name": "Radeon", "gpu_vram_gb": 96.0, "gpu_count": 1, "backend": "rocm"}
+    monkeypatch.setattr(hardware, "_detect_apple_silicon", lambda: None)
+    monkeypatch.setattr(hardware, "_detect_nvidia", lambda: None)
+    monkeypatch.setattr(hardware, "_detect_amd", lambda: gpu)
+    monkeypatch.setattr(hardware, "_get_ram_gb", lambda: 31.0)
+    monkeypatch.setattr(hardware, "_get_available_ram_gb", lambda: 9.0)
+    monkeypatch.setattr(hardware, "_is_containerized", lambda: containerized)
+    monkeypatch.setattr(hardware, "_amd_gpu_shared_with_container", lambda: shared)
+    monkeypatch.setattr(hardware, "_cache_by_host", {})
+    monkeypatch.setattr(hardware.os, "name", "posix")
+
+    out = hardware.detect_system(platform="linux", fresh=True)
+
+    assert out["has_gpu"] is usable
+    code = (out.get("hardware_visibility_warning") or {}).get("code")
+    assert (code == "container_gpu_not_shared") is not usable
+    if not usable:
+        assert out["backend"].startswith("cpu_")
+        assert out["gpu_not_shared"] == "Radeon"

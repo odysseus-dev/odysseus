@@ -188,7 +188,7 @@ def test_stream_llm_surfaces_provider_resolved_model(monkeypatch):
     ({"gen_tps": "bad", "prefill_tps": -1}, 4.2, "computed"),
 ])
 async def test_canonical_terminal_speed(monkeypatch, security_admin, timings, expected, source):
-    times = iter([1.0, 11.0])
+    times = iter([1.0, 1.0, 11.0])
     monkeypatch.setattr("src.agent_runtime.canonical_engine.perf_counter", lambda: next(times))
     script(monkeypatch, [[event({"delta": "Reply."}), event({"type": "usage", "data": {
         "input_tokens": 15, "output_tokens": 42, **timings}}), DONE]])

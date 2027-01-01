@@ -342,6 +342,7 @@ def test_call_provider_dispatches_you_com(monkeypatch):
 
 
 def test_you_com_stays_in_fallback_chain_without_key(monkeypatch):
+    monkeypatch.setattr(providers.local_server, "answers", lambda url: True)
     monkeypatch.setattr(core, "_get_search_settings", lambda: {"search_fallback_chain": ["you_com"]})
     monkeypatch.setattr(providers, "_get_search_settings", lambda: {})
     monkeypatch.setattr(providers, "_get_provider_key", lambda name: "")

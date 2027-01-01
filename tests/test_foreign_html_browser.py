@@ -10,7 +10,7 @@ FAKE_BUTTON = (
 MARKDOWN = """async (args) => {
   const md = await import('/static/js/markdown.js');
   document.body.innerHTML = md.mdToHtml(args.source, args.options);
-  return [...document.querySelectorAll('.run-code')].map(md.isOwnRunButton);
+  return [...document.querySelectorAll('.run-code')].map(b => [md.isOwnRunButton(b), md.isTrustedCodeRunButton(b)]);
 }"""
 
 
@@ -19,11 +19,15 @@ def test_only_run_buttons_written_by_the_page_count(page):  # noqa: F811
     for options in (None, {"shortcodes": False, "commonmark": True}, {"images": "notes", "dialect": "notes"}):
         marks = page.evaluate(MARKDOWN, {
             "source": f"{own}\n\n<details><summary>s</summary>{FAKE_BUTTON}</details>\n", "options": options})
-        assert marks[0] is True and not any(marks[1:]), (options, marks)
+        assert marks[0] == [True, True] and not any(map(any, marks[1:])), (options, marks)
     chat = (ROOT / "static/js/chat.js").read_text()
-    guard = "if (!btn || !markdownModule.isOwnRunButton(btn)) return;"
+    # Two checks, and a button must pass both.
+    guard = (
+        "if (!btn || !markdownModule.isOwnRunButton(btn) || "
+        "(typeof markdownModule.isTrustedCodeRunButton === 'function' && !markdownModule.isTrustedCodeRunButton(btn))) return;"
+    )
     assert chat.count("codeRunnerModule.run(") == 1
-    assert chat.index(guard) < chat.index("codeRunnerModule.run(") < chat.index(guard) + 200
+    assert chat.index(guard) < chat.index("codeRunnerModule.run(") < chat.index(guard) + len(guard) + 140
 
 
 def test_kept_html_in_an_answer_has_no_styles_or_page_marks(page):  # noqa: F811
@@ -136,6 +140,8 @@ def test_delegated_handlers_ignore_unowned_controls_matching_their_selectors(pag
       (await import('/static/js/cookbook.js')).default.open();
       (await until(() => document.querySelector('.cookbook-tab[data-backend="Dependencies"]'))).click();
       await until(() => document.querySelector('.cookbook-dep-installed-btn'));
+      // The dependency buttons can render before the cold-start scan makes its last request.
+      await until(() => calls.includes('fetch:GET /api/cookbook/ollama/library'));
       const wired = {
         endpoint: window._modelEndpointLinkWatcherWired === true,
         reinstall: document._cookbookReinstallWired === true,
@@ -343,6 +349,30 @@ def test_mail_keeps_its_signature_mark_and_no_page_marks(page):  # noqa: F811
         assert mark not in html, (mark, html)
     assert 'class="gmail_signature"' in html and 'data-smartmail="gmail_signature"' in html
     assert 'id="Signature"' in html and "View message" in html
+
+
+def test_a_button_in_a_mail_cannot_drive_the_page(page):  # noqa: F811
+    result = page.evaluate("""async (html) => {
+      const {_sanitizeHtml} = await import('/static/js/emailLibrary/utils.js');
+      document.body.innerHTML = '<form id="chat-form"></form><div id="policy" popover>x</div><div id="mail"></div>';
+      let submits = 0;
+      document.getElementById('chat-form').addEventListener('submit', (ev) => { ev.preventDefault(); submits += 1; });
+      const mail = document.getElementById('mail');
+      const click = () => {
+        mail.querySelectorAll('button').forEach((button) => button.click());
+        const seen = {submits, open: document.getElementById('policy').matches(':popover-open')};
+        submits = 0;
+        document.getElementById('policy').hidePopover();
+        return seen;
+      };
+      mail.innerHTML = html;
+      const raw = click();
+      mail.innerHTML = _sanitizeHtml(html);
+      return {raw, cleaned: click(), buttons: mail.querySelectorAll('button').length};
+    }""", '<button form="chat-form">a</button><button popovertarget="policy">b</button>')
+    assert result["raw"] == {"submits": 1, "open": True}
+    assert result["cleaned"] == {"submits": 0, "open": False}
+    assert result["buttons"] == 2
 
 
 def test_diagrams_run_no_code_and_keep_line_breaks(page):  # noqa: F811

@@ -511,6 +511,13 @@ def _pdf_source_upload_id(content: str) -> Optional[str]:
         return None
 
 
+def _needs_pdf_text_copy(before: str, after: str) -> bool:
+    """A PDF's text is edited in a copy; values typed into its form stay in the form."""
+    from src.pdf_form_doc import only_form_values_changed
+
+    return bool(_pdf_source_upload_id(before or "")) and not only_form_values_changed(before, after)
+
+
 def _strip_pdf_editor_markers(content: str) -> str:
     """Turn a PDF-wrapper markdown doc into ordinary editable markdown.
 
@@ -570,6 +577,12 @@ def _create_pdf_text_derivative(db, *, source_doc, content: str, owner: Optional
         "version": 1,
         "source_doc_id": getattr(source_doc, "id", None),
     }
+
+
+_EDITOR_ONLY_NOTE = (
+    "This document is in the editor, not a file in the workspace. "
+    "To run it or use it from a command, save it with write_file first."
+)
 
 
 @dataclass(frozen=True, repr=False)
@@ -751,6 +764,7 @@ class CreateDocumentTool:
                 "language": draft.language,
                 "content": draft.content,
                 "version": 1,
+                "note": _EDITOR_ONLY_NOTE,
             }
         except Exception as e:
             db.rollback()
@@ -810,7 +824,7 @@ class UpdateDocumentTool:
                     "exit_code": 1,
                 }
 
-            if not is_email_doc and _pdf_source_upload_id(doc.current_content or ""):
+            if not is_email_doc and _needs_pdf_text_copy(doc.current_content or "", new_content):
                 return _create_pdf_text_derivative(
                     db,
                     source_doc=doc,
@@ -862,9 +876,26 @@ def _document_find_contexts(content, find):
                 start, end = paragraph, close + len(tag) + 3
                 break
         context = content[start:end]
+        # Repeated lines are only distinguishable with their neighbours.
+        while content.count(context) > 1 and len(context) <= 1200:
+            start = content.rfind('\n', 0, max(start - 1, 0)) + 1
+            if content.count(content[start:end]) > 1:
+                following = content.find('\n', end + 1)
+                end = len(content) if following < 0 else following
+            context = content[start:end]
         if len(context) <= 1200 and content.count(context) == 1:
             contexts.append(context)
     return '\nExact unique anchors from the current document:\n' + '\n'.join(contexts) if contexts else ''
+
+
+def _match_ignoring_blank_lines(content, find):
+    """The one passage that equals FIND except for blank lines and trailing spaces, else ''."""
+    lines = [line.rstrip() for line in find.strip('\n').split('\n') if line.strip()]
+    if len(lines) < 2:
+        return ''
+    pattern = r'[ \t]*\n(?:[ \t]*\n)*'.join(re.escape(line) for line in lines)
+    matches = re.findall(r'(?m)^' + pattern + r'(?=[ \t]*$)', content)
+    return matches[0] if len(matches) == 1 else ''
 
 
 def _document_find_repair_hint(content, find, count):
@@ -1000,9 +1031,20 @@ class EditDocumentTool:
             # Only exact unique matches may be saved; report every rejected
             # entry explicitly so a partial batch cannot masquerade as complete.
             prose = str(doc.language or '').lower() in {'text', 'markdown', 'richtext', 'email', ''}
+            repeats = {}
+            for edit in edits:
+                pair = (edit['find'], edit['replace'])
+                repeats[pair] = repeats.get(pair, 0) + 1
             for edit_number, edit in enumerate(edits, 1):
                 find = edit['find']
                 replacement = edit['replace']
+                pair = (find, replacement)
+                if repeats[pair] > 1 and find != replacement and doc.current_content.count(find) == repeats[pair]:
+                    # One identical edit per occurrence means every occurrence.
+                    edit = {**edit, 'replace_all': True}
+                    repeats[pair] = -1
+                elif repeats[pair] == -1:
+                    continue
                 if find == replacement:
                     skipped += 1
                     no_op_edits += 1
@@ -1011,6 +1053,8 @@ class EditDocumentTool:
                     stripped = "\n".join(re.sub(r"^\d+\t", "", line) for line in find.split("\n"))
                     if stripped != find and stripped in updated_content:
                         find = stripped
+                    elif prose:
+                        find = _match_ignoring_blank_lines(updated_content, find) or find
                 count = updated_content.count(find) if find else 0
                 replace_all = edit.get('replace_all') is True
                 if count == 0 or (count != 1 and not replace_all):
@@ -1056,6 +1100,9 @@ class EditDocumentTool:
                     return {"error": "No edits applied: every FIND and REPLACE pair is identical. Write a changed replacement that fulfills the requested revision; keep FIND copied from the current document."}
                 return {"error": f"No edits applied — none of the FIND blocks matched the document content (skipped {skipped})"}
 
+            from src.pdf_form_doc import repair_form_lines
+            updated_content = repair_form_lines(doc.current_content or "", updated_content)
+
             missing_id = _missing_document_upload(db, owner, updated_content)
             if missing_id:
                 return {
@@ -1063,37 +1110,38 @@ class EditDocumentTool:
                     "exit_code": 1,
                 }
 
-            if _pdf_source_upload_id(doc.current_content or ""):
-                return _create_pdf_text_derivative(
+            if _needs_pdf_text_copy(doc.current_content or "", updated_content):
+                result = _create_pdf_text_derivative(
                     db,
                     source_doc=doc,
                     content=updated_content,
                     owner=owner,
                     summary=f"Created from PDF edit by {_active_model or 'AI'} ({applied} edit(s))",
                 )
+                result.update({"applied": applied, "skipped": skipped})
+            else:
+                new_ver = doc.version_count + 1
+                ver = DocumentVersion(
+                    id=str(uuid.uuid4()),
+                    document_id=target_id,
+                    version_number=new_ver,
+                    content=updated_content,
+                    summary=f"Edited by {_active_model or 'AI'} ({applied} edit(s))",
+                    source="ai",
+                )
+                if not _commit_editor_version(db, doc, ver, language=doc.language):
+                    return _document_revision_conflict()
 
-            new_ver = doc.version_count + 1
-            ver = DocumentVersion(
-                id=str(uuid.uuid4()),
-                document_id=target_id,
-                version_number=new_ver,
-                content=updated_content,
-                summary=f"Edited by {_active_model or 'AI'} ({applied} edit(s))",
-                source="ai",
-            )
-            if not _commit_editor_version(db, doc, ver, language=doc.language):
-                return _document_revision_conflict()
-
-            result = {
-                "action": "edit",
-                "doc_id": target_id,
-                "title": doc.title,
-                "language": doc.language,
-                "content": updated_content,
-                "version": new_ver,
-                "applied": applied,
-                "skipped": skipped,
-            }
+                result = {
+                    "action": "edit",
+                    "doc_id": target_id,
+                    "title": doc.title,
+                    "language": doc.language,
+                    "content": updated_content,
+                    "version": new_ver,
+                    "applied": applied,
+                    "skipped": skipped,
+                }
             if partial_edits:
                 result.update({
                     'partial': True,

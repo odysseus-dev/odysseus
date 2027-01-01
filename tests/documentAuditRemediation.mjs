@@ -1000,7 +1000,7 @@ test('facade: importing and running document module publishes only the documente
     await import('/static/js/ui.js?v=20260916largetoolscroll1');
     await import('/static/js/sessions.js');
     await import('/static/js/markdown.js');
-    await import('/static/js/documentLibrary.js?v=20260911librarybulkdelete1');
+    await import('/static/js/documentLibrary.js?v=20261231release104');
     await import('/static/js/modalManager.js');
     const before = new Set(Object.getOwnPropertyNames(window));
     const mod = await import('/static/js/document.js');

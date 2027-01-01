@@ -41,10 +41,25 @@ import os
 import ssl
 from typing import Optional
 
+import certifi
+
 logger = logging.getLogger(__name__)
 
 
 _extra_bundle_path: Optional[str] = (os.environ.get("LLM_CA_BUNDLE") or "").strip() or None
+
+
+def ssl_context_with_bundled_roots() -> ssl.SSLContext:
+    """Verify against the computer's certificates plus the bundled ones.
+
+    Windows only downloads a root certificate once its own software has needed
+    it, so a fresh install rejects ordinary websites on its own list alone.
+    An operator's SSL_CERT_FILE / SSL_CERT_DIR stays the only list in use.
+    """
+    ctx = ssl.create_default_context()
+    if not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        ctx.load_verify_locations(cafile=certifi.where())
+    return ctx
 
 
 def _build_ssl_context() -> Optional[ssl.SSLContext]:

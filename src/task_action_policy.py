@@ -15,14 +15,14 @@ def is_admin_only_task_action(task_type: str | None, action: str | None) -> bool
 
 
 def admin_only_task_reason(
-    task_type: str | None, action: str | None, output_target: str | None,
+    task_type: str | None, action: str | None, output_target: str | None = None,
 ) -> str | None:
     """Why only an administrator may have this task. None if everybody may."""
     if is_admin_only_task_action(task_type, action):
         return f"Action '{action}' requires admin privileges"
     # Other accounts may use no MCP tool (is_public_blocked_tool), so a task
     # does not call one for them either.
-    if (output_target or "").strip().startswith("mcp__"):
+    if (output_target or "").strip().lower().startswith("mcp__"):
         return "Sending the result through an MCP server requires admin privileges"
     return None
 

@@ -5,7 +5,7 @@ import { isAltGrEvent } from '../platform.js';
 import { byId as el } from './dom.js';
 import { esc } from './html.js';
 import { postSettings as _postSettings } from './api.js';
-import uiModule from '../ui.js?v=20260916largetoolscroll1';
+import uiModule from '../ui.js?v=20261231release104';
 
 const SHORTCUT_DEFAULTS = {
   search:         'ctrl+k',

@@ -614,7 +614,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         from src.agent_runtime.authority import RequestAuthority, request_authority_for_http
         from src.tool_security import owner_is_admin_or_single_user
         request_authority = (request_authority_for_http(request, task, owner=user,
-            execution_allowed=owner_is_admin_or_single_user(user))
+            execution_allowed=owner_is_admin_or_single_user(user), live_owner_chat=False)
                              if task else RequestAuthority.admitted_empty(owner=user))
 
         skills = skills_manager.load(owner=user)

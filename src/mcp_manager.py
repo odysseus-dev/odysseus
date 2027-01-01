@@ -612,6 +612,7 @@ class McpManager:
                                                      self._resource_owners.get(server_id, ""))
 
     def resource_identity(self, qualified_name):
+        from src.agent_runtime.remote_resources import configuration_incarnation
         from src.agent_runtime.resources import ExternalResource
         parts = qualified_name.split("__", 2)
         if len(parts) != 3 or parts[0] != "mcp" or not parts[1] or not parts[2]:
@@ -628,8 +629,10 @@ class McpManager:
                 or self._resource_owners.get(server, "") != record[3]
                 or not any(row.get("name") == tool for row in self._tools.get(server, []))):
             return None
+        # A credential-free origin alone cannot identify the configured server.
+        # Keep the opaque configuration identity separate from the connection.
         return ExternalResource("mcp", record[0][0], server, qualified_name, record[1],
-                                owner=record[3])
+                                owner=record[3], configuration_id=configuration_incarnation(record[0]))
 
     async def call_tool(self, qualified_name: str, arguments: Dict) -> Dict:
         """Call an MCP tool by its qualified name (mcp__{server_id}__{tool_name}).

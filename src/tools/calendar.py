@@ -19,8 +19,26 @@ from core.notes_markdown import items_to_markdown
 logger = logging.getLogger(__name__)
 
 
+def split_local_time_text(args: dict) -> None:
+    """Accept a start or end written as one text, such as 2027-01-14T15:00+09:00."""
+    for field in ('local_start', 'local_end'):
+        value = args.get(field)
+        if not isinstance(value, str):
+            continue
+        parts = re.fullmatch(
+            r'\s*(\d{4}-\d{2}-\d{2})(?:[T ]+(\d{1,2}:\d{2}(?::\d{2})?)(?:\.\d+)?\s*(Z|[+-]\d{2}:\d{2})?)?\s*',
+            value, re.I)
+        if not parts:
+            continue
+        day, clock, zone = parts.groups()
+        args[field] = {'date': day, **({'time': clock if clock[2] == ':' else '0' + clock} if clock else {})}
+        if zone and not args.get('timezone'):
+            args['timezone'] = 'UTC' if zone.upper() == 'Z' else zone
+
+
 def _normalize_local_event_times(args: dict) -> dict:
     args = dict(args)
+    split_local_time_text(args)
     for field, target in (('local_start', 'dtstart'), ('local_end', 'dtend')):
         if field not in args:
             continue
@@ -433,9 +451,11 @@ async def do_manage_calendar(
                     (CalendarCal.name == calendar_filter)
                 )
             rows = q.order_by(CalendarEvent.dtstart).all()
+            in_range = len(rows)
             if query_raw:
                 needle = str(query_raw).strip().lower()
-                if needle:
+                # The range already covers a date; no title contains one.
+                if needle and not re.fullmatch(r"[\d\s:.,/t+z-]+", needle):
                     rows = [
                         ev for ev in rows
                         if needle in (ev.summary or "").lower()
@@ -448,6 +468,8 @@ async def do_manage_calendar(
                 events.append(_event_to_dict(ev, db=db, owner=owner))
             if not events:
                 response_text = f"No events between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}."
+                if in_range:
+                    response_text += f" {in_range} other event(s) in that range do not match the query {str(query_raw).strip()!r}."
             else:
                 lines = [f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}:"]
                 for ev in events:
@@ -784,6 +806,15 @@ async def do_manage_calendar(
                     ev.all_day = False
             if args.get("all_day") is not None:
                 ev.all_day = args["all_day"]
+            if args.get("dtend") is not None and bool(_eu) == bool(ev.is_utc) and ev.dtend < ev.dtstart:
+                db.rollback()
+                return {
+                    "error": "The event would end before it starts, so nothing was changed. "
+                             "To move the event, set its start; the end follows.",
+                    "exit_code": 1,
+                }
+            end_only = "; only the end changed, the start is the same" if (
+                args.get("dtend") is not None and args.get("dtstart") is None) else ""
             # Tag/category + importance updates (any of these aliases).
             _tag = (args.get("event_type") or args.get("tag")
                     or args.get("category") or args.get("type"))
@@ -830,7 +861,7 @@ async def do_manage_calendar(
             if is_caldav:
                 await _push_caldav_event_after_commit(owner, base_uid, "update")
             return {
-                "response": f"Updated event [{ev.summary or uid}](#event-{base_uid}){reminder_text}",
+                "response": f"Updated event [{ev.summary or uid}](#event-{base_uid}){end_only}{reminder_text}",
                 "uid": base_uid,
                 **_saved_event_times(ev),
                 "anchor": f"[{ev.summary or uid}](#event-{base_uid})",

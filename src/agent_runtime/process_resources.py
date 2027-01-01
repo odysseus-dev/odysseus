@@ -417,6 +417,8 @@ def publish_launch(launch, authority, containment_id, *, job=None, processes=())
     launch.validate()
     if authority is None or (authority.owner, authority.request_id) != (launch.owner, launch.request_id):
         raise ResourceIdentityError("Launch authority linkage changed")
+    if job is not None:
+        authority = authority.without_full_access()
     path = launch_path(launch.generation)
     if path.exists():
         raise ResourceIdentityError("Launch reservation has already been used")

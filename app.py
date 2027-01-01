@@ -21,6 +21,7 @@ import asyncio
 import time
 import shutil
 import socket
+from pathlib import Path
 
 MIN_PYTHON_VERSION = (3, 11, 5)
 
@@ -48,6 +49,9 @@ check_python_version()
 # used, regardless of how the process is launched.
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+    from core.platform_compat import prefer_ipv4_localhost
+
+    prefer_ipv4_localhost()
 
 
 def register_static_mime_types() -> None:
@@ -90,7 +94,7 @@ from datetime import datetime, timezone
 from typing import Dict
 
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, Request, HTTPException
+from fastapi import Depends, FastAPI, Request, Response, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -103,9 +107,11 @@ from core.constants import (
 )
 from core.database import SessionLocal, ApiToken, hv2_bootstrap_ownership
 from core.middleware import (
+    RejectCrossSiteWritesMiddleware,
     SecurityHeadersMiddleware,
     get_application_route_path,
     is_cors_preflight,
+    require_admin,
     path_is_route_or_child,
     with_asgi_root_path,
 )
@@ -120,7 +126,11 @@ import bcrypt as _bcrypt
 from src.app_helpers import abs_join, serve_html_with_nonce
 from src.static_assets import CachedStaticFiles
 from src.api_token_capabilities import authorize_api_token_request, check_selected_token_route
-from src.generated_images import GENERATED_IMAGE_HEADERS, resolve_generated_image_path
+from src.generated_images import (
+    GENERATED_IMAGE_HEADERS,
+    build_generated_image_thumbnail_async,
+    resolve_generated_image_path,
+)
 from src.owner_identity import auth_disabled
 from starlette.responses import RedirectResponse
 
@@ -221,6 +231,7 @@ if os.getenv("RESPONSE_COMPRESSION_ENABLED", "true").strip().lower() not in {"0"
 
 # ========= SECURITY HEADERS MIDDLEWARE =========
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RejectCrossSiteWritesMiddleware, allowed_origins=allowed_origins)
 
 
 # ========= REQUEST TIMEOUT (FALLBACK FOR HUNG HANDLERS) =========
@@ -387,6 +398,7 @@ if AUTH_ENABLED:
         "/api/health",
         "/api/version",
         "/login",
+        "/opensearch.xml",
     }
     AUTH_EXEMPT_PREFIXES = ["/static"]
     # Dynamic paths whose own handler proves identity via a path-embedded
@@ -692,8 +704,17 @@ app.mount("/static", _static_files, name="static")
 
 # ========= GENERATED IMAGES =========
 @app.get("/api/generated-image/{filename}")
-async def serve_generated_image(filename: str, request: Request):
-    """Serve generated images from the data directory."""
+async def serve_generated_image(
+    filename: str,
+    request: Request,
+    thumb: bool = False,
+    w: int = 600,
+):
+    """Serve generated images from the data directory.
+
+    ``?thumb=1&w=600`` returns a cached WebP preview for gallery tiles. The
+    original bytes are still served for the full-size viewer and downloads.
+    """
     # 1. Validate filename syntax upfront, rejecting malformed requests (400)
     # without probing the filesystem or database.
     from src.generated_images import GENERATED_IMAGE_RE
@@ -773,6 +794,16 @@ async def serve_generated_image(filename: str, request: Request):
         "mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm",
         "mkv": "video/x-matroska", "m4v": "video/mp4",
     }.get(ext, "application/octet-stream")
+    if thumb and mime.startswith("image/"):
+        try:
+            thumb_path = await build_generated_image_thumbnail_async(img_path, width=w)
+            return FileResponse(
+                str(thumb_path),
+                media_type="image/webp",
+                headers=GENERATED_IMAGE_HEADERS,
+            )
+        except Exception as exc:
+            logger.warning("Thumbnail generation failed for %r: %s", filename, exc)
     return FileResponse(
         str(img_path),
         media_type=mime,
@@ -857,6 +888,13 @@ async def llm_service_error_handler(request: Request, exc: LLMServiceError):
 async def web_search_error_handler(request: Request, exc: WebSearchError):
     return JSONResponse(status_code=502, content={"error": "WEB_SEARCH_ERROR", "message": str(exc)})
 
+from routes.email.email_helpers import EmailNotConfiguredError
+
+@app.exception_handler(EmailNotConfiguredError)
+async def email_not_configured_handler(request: Request, exc: EmailNotConfiguredError):
+    message = f"{exc}. Add or check your email account under Settings > Integrations."
+    return JSONResponse(status_code=409, content={"error": "EMAIL_NOT_CONFIGURED", "message": message, "detail": message})
+
 # ========= WEBHOOK MANAGER =========
 from src.webhook_manager import WebhookManager
 
@@ -940,7 +978,8 @@ app.include_router(history_router)
 
 # Search
 from routes.search.search_routes import setup_search_routes
-app.include_router(setup_search_routes(config))
+from src.domain_vector import get_domain_vector_store
+app.include_router(setup_search_routes(config, domain_store=get_domain_vector_store))
 
 # Presets
 from routes.preset_routes import setup_preset_routes
@@ -1010,6 +1049,10 @@ app.include_router(setup_task_routes(task_scheduler))
 from routes.assistant_routes import setup_assistant_routes
 app.include_router(setup_assistant_routes(task_scheduler))
 
+# Link previews for clicked chat hyperlinks
+from routes.link_preview_routes import setup_link_preview_routes
+app.include_router(setup_link_preview_routes())
+
 # Calendar (CalDAV)
 from routes.calendar_routes import setup_calendar_routes
 calendar_router = setup_calendar_routes(upload_handler=upload_handler)
@@ -1048,6 +1091,10 @@ app.include_router(setup_font_routes())
 # Per-model generation settings (Settings → Added Models)
 from routes.model_customization import setup_model_customization_routes
 app.include_router(setup_model_customization_routes())
+
+# Server-side live browser (login handoff + streaming view)
+from routes.live_browser.live_browser_routes import setup_live_browser_routes
+app.include_router(setup_live_browser_routes())
 
 
 # MCP (Model Context Protocol)
@@ -1112,6 +1159,22 @@ from companion import setup_companion_routes
 app.include_router(setup_companion_routes())
 
 # ========= ROUTES (kept in app.py) =========
+
+@app.get("/opensearch.xml")
+async def opensearch_description(request: Request):
+    """OpenSearch descriptor so Firefox can add Odysseus as a search engine."""
+    base = str(request.base_url).rstrip("/")
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">\n'
+        '  <ShortName>SearxNG</ShortName>\n'
+        '  <Description>Search with SearxNG</Description>\n'
+        '  <InputEncoding>UTF-8</InputEncoding>\n'
+        '  <Image width="16" height="16" type="image/x-icon">' + base + '/static/icon.ico</Image>\n'
+        '  <Url type="text/html" method="get" template="' + base + '/?q={searchTerms}"/>\n'
+        '</OpenSearchDescription>\n'
+    )
+    return Response(content=xml, media_type="application/opensearchdescription+xml")
 
 @app.get("/")
 async def serve_index(request: Request):
@@ -1179,6 +1242,81 @@ async def get_version():
         "version": APP_VERSION,
         "build": APP_BUILD_VERSION,
         "source_commit": APP_SOURCE_COMMIT,
+    }
+
+
+_DEBUG_INFO_GIT = None
+
+
+@app.get("/api/debug-info")
+async def get_debug_info(request: Request):
+    """Non-secret runtime details for the "Copy chat" debug block (key presence only).
+
+    The server's search setup and environment are for administrators.
+    """
+    global _DEBUG_INFO_GIT
+    import os
+    import subprocess
+    from datetime import timedelta
+    from core.constants import APP_BUILD_VERSION, APP_SOURCE_COMMIT, APP_VERSION
+    from src.settings import load_settings
+
+    root = os.path.dirname(os.path.abspath(__file__))
+    if _DEBUG_INFO_GIT is None:
+        try:
+            out = await asyncio.to_thread(
+                subprocess.run,
+                ["git", "-C", root, "status", "--porcelain", "--untracked-files=no"],
+                capture_output=True, text=True, timeout=5,
+            )
+            _DEBUG_INFO_GIT = bool(out.stdout.strip()) if out.returncode == 0 else None
+        except Exception:
+            _DEBUG_INFO_GIT = None
+
+    app_info = {
+        "version": APP_VERSION, "build": APP_BUILD_VERSION,
+        "source_commit": APP_SOURCE_COMMIT, "local_changes": _DEBUG_INFO_GIT,
+    }
+    try:
+        require_admin(request)
+    except HTTPException:
+        return {"app": app_info}
+
+    def _mtime(rel):
+        try:
+            ts = os.path.getmtime(os.path.join(root, rel))
+        except OSError:
+            return None
+        return datetime.fromtimestamp(ts, timezone.utc).astimezone(
+            timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M JST")
+
+    s = dict(load_settings())
+    key_fields = {
+        "brave": "brave_api_key", "google_pse": "google_pse_key", "tavily": "tavily_api_key",
+        "serper": "serper_api_key", "you_com": "ydc_api_key",
+    }
+    legacy = bool(str(s.get("search_api_key") or "").strip())
+    keys = {p: bool(str(s.get(f) or "").strip()) or (legacy and p != "you_com") for p, f in key_fields.items()}
+    env_names = (
+        "ODYSSEUS_SEARCH_PROVIDER", "ODYSSEUS_SPEC_ROUTER_MODEL", "ODYSSEUS_SPEC_MODE",
+        "ODYSSEUS_SPEC_TOOL_FORMAT", "ODYSSEUS_SPEC_THINK_ROUTER", "ODYSSEUS_SPEC_THINK_MODEL",
+        "ODYSSEUS_SPEC_THINK_MIN_P",
+    )
+    return {
+        "app": app_info,
+        "search": {
+            "provider": os.environ.get("ODYSSEUS_SEARCH_PROVIDER", "").strip().lower()
+            or s.get("search_provider") or "searxng",
+            "fallback_chain": list(s.get("search_fallback_chain") or []),
+            "research_provider": s.get("research_search_provider") or "",
+            "result_count": s.get("search_result_count"),
+            "keys": keys,
+        },
+        "harness": {
+            "updated": _mtime("src/agent_runtime/canonical_engine.py"),
+            "ui_updated": _mtime("static/js/chat.js"),
+            "env": {k: os.environ[k] for k in env_names if k in os.environ},
+        },
     }
 
 
@@ -1636,6 +1774,9 @@ async def _startup_event():
     from src.process_reaper import reap_orphans_at_startup
     _startup_tasks.append(asyncio.create_task(reap_orphans_at_startup()))
 
+    from src.browser_tool import ensure_at_startup
+    _startup_tasks.append(asyncio.create_task(ensure_at_startup()))
+
     logger.info("Application startup complete")
 
 def _begin_runtime_shutdown(application=None):
@@ -1700,6 +1841,12 @@ async def _shutdown_application(application):
     except Exception as e:
         completed = False
         logger.warning(f"Private browser shutdown error: {e}")
+    try:
+        from src.live_browser import live_browser
+        completed = await shutdown.close_resource(live_browser.shutdown()) and completed
+    except Exception as e:
+        completed = False
+        logger.warning(f"Browser panel shutdown error: {e}")
     # Close webhook manager
     try:
         completed = await shutdown.close_resource(webhook_manager.close()) and completed

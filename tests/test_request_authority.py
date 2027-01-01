@@ -26,6 +26,17 @@ def authority(*tools, owner="alice", session_id="s", workspace=""):
                             tuple(OperationGrant(tool) for tool in tools))
 
 
+@pytest.fixture(autouse=True)
+def _strict_authority_safeguard_enabled(monkeypatch):
+    """Keep dev's strict per-request authority assertions under the safeguard-on mode.
+
+    Production defaults preview_full_access=True for trusted owners; new default
+    coverage lives in tests/test_request_authority_full_access.py.
+    """
+    import src.tool_security as tool_security
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("offering", ["schema", "bridge", "dynamic"])
 async def test_availability_and_model_selection_do_not_grant_execution(monkeypatch, offering):

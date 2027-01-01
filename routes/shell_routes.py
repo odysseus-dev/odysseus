@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import importlib.metadata
 import json
 import logging
 import os
@@ -47,6 +48,9 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from routes.cookbook.latest_versions import newer_versions
+from routes.cookbook.package_probe import command_version
+from routes.cookbook_helpers import windows_llama_server
 from core.platform_compat import (
     IS_WINDOWS,
     detached_popen_kwargs,
@@ -116,6 +120,23 @@ def _ssh_script_argv(host: str, ssh_port: str | None, script: str) -> list[str]:
     return [*_ssh_base_argv(host, ssh_port), posix_shell_command(script)]
 
 
+def _venv_command(venv: str | None, name: str) -> str | None:
+    """Path of `name` inside a local virtual environment, or None."""
+    if not venv:
+        return None
+    root = os.path.expanduser(venv.strip()).removesuffix("/bin/activate")
+    return shutil.which(name, path=os.path.join(root, "bin"))
+
+
+def _local_command(name: str, venv: str | None) -> dict:
+    """What the package check cannot see: vLLM in the configured environment, llama.cpp from winget."""
+    if name == "vllm" and (path := _venv_command(venv, "vllm")):
+        return {"binaries": {"vllm": path}, "dists": {}, "cli_version": command_version(path, "vllm")}
+    if name == "llama_cpp" and IS_WINDOWS and (path := windows_llama_server()):
+        return {"binaries": {"llama-server": path}}
+    return {}
+
+
 def _venv_activate_prefix(venv: str | None) -> str:
     """Return a remote activation prefix while preserving shell expansion of ~."""
     if not venv:
@@ -145,6 +166,40 @@ def _docker_row_status(
     if local_docker_unavailable:
         return DockerRowStatus(applicable=False, install_hint=DOCKER_IN_CONTAINER_HINT)
     return DockerRowStatus(applicable=True, install_hint=default_hint)
+
+
+def _pip_dist_name(pkg: dict) -> str:
+    """Distribution name for importlib.metadata lookups.
+
+    The Cookbook package catalog carries both the import name (``name``, e.g.
+    ``llama_cpp``) and the pip spec (``pip``, e.g. ``llama-cpp-python[server]``).
+    The distribution is NOT always the import name with underscores swapped for
+    dashes — ``llama_cpp`` ships in the ``llama-cpp-python`` distribution — so
+    derive it from the pip spec (stripping any ``[extras]`` and version markers)
+    and fall back to the munged import name only when no pip spec is declared.
+    """
+    pip = (pkg.get("pip") or "").strip()
+    if pip:
+        base = re.split(r"[\[<>=!~;\s]", pip, maxsplit=1)[0].strip()
+        if base:
+            return base
+    return (pkg.get("name") or "").replace("_", "-")
+
+
+def _installed_dist_version(pkg: dict, probe: dict | None, on_remote: bool) -> str:
+    """Version of the installed Python distribution, or "" when it is not known."""
+    name = _pip_dist_name(pkg)
+    dists = probe.get("dists") if isinstance(probe, dict) else None
+    if isinstance(dists, dict) and dists.get(name):
+        return str(dists[name])
+    if isinstance(probe, dict) and probe.get("cli_version"):
+        return str(probe["cli_version"])
+    if on_remote:
+        return ""
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return ""
 
 
 def _package_pip_update_status(
@@ -1347,6 +1402,7 @@ def setup_shell_routes() -> APIRouter:
             packages = [pkg for pkg in packages if pkg["name"] == only]
         # Remote check: for remote-target packages, probe the selected server's
         # venv over SSH so a remote `pip install` actually reflects here.
+        installed_versions: dict[str, str] = {}
         remote_status: dict = {}
         remote_details: dict = {}
         remote_probe_error = ""
@@ -1537,6 +1593,9 @@ def setup_shell_routes() -> APIRouter:
                     pkg["installed"] = None
                     pkg["status_note"] = pkg["probe_error"] = "The packages of this server could not be checked."
                 else:
+                    own_command = _local_command(pkg["name"], venv)
+                    if own_command:
+                        probe = {**probe, **own_command}
                     pkg["details"] = probe
                     pkg["installed"] = package_status.is_installed(pkg["name"], probe)
                     pkg["status_note"] = package_status.status_note(pkg["name"], probe) or None
@@ -1558,7 +1617,8 @@ def setup_shell_routes() -> APIRouter:
                 # Suppress the "missing build deps" hint when the package
                 # itself is installed — build deps are only relevant if
                 # the user would need to recompile from source.
-                if pkg.get("installed"):
+                # On Windows the ready-made build is installed, nothing is compiled.
+                if pkg.get("installed") or (IS_WINDOWS and not on_remote and pkg["name"] == "llama_cpp"):
                     _missing = []
                 if _missing:
                     # Build a target-specific install command from the
@@ -1583,6 +1643,8 @@ def setup_shell_routes() -> APIRouter:
                 pkg["pip_update_available"] = update_status.available
                 if update_status.note:
                     pkg["update_note"] = update_status.note
+                if update_status.available or (probe or {}).get("cli_version"):
+                    installed_versions[pkg["name"]] = pkg["installed_version"] = _installed_dist_version(pkg, probe, on_remote)
 
             if pkg["name"] == "docker":
                 status = _docker_row_status(
@@ -1596,6 +1658,9 @@ def setup_shell_routes() -> APIRouter:
                 )
                 pkg["applicable"] = status.applicable
                 pkg["install_hint"] = status.install_hint
+        by_dist = {_pip_dist_name(pkg): pkg for pkg in packages if installed_versions.get(pkg["name"])}
+        for dist, latest in (await newer_versions({d: installed_versions[p["name"]] for d, p in by_dist.items()})).items():
+            by_dist[dist]["new_version"] = {**latest, "installed": installed_versions[by_dist[dist]["name"]]}
         result = {"packages": packages}
         if len(_PACKAGE_STATUS_CACHE) >= _PACKAGE_STATUS_CACHE_MAX:
             oldest_key = min(_PACKAGE_STATUS_CACHE, key=lambda key: _PACKAGE_STATUS_CACHE[key][0])

@@ -148,6 +148,7 @@ def _chat_stream_endpoint(
     session_model="selected-model",
     session_history=(),
     attachment_meta=(),
+    research_handler=None,
 ):
     def add_message(message):
         captured.setdefault("added_messages", []).append(message)
@@ -278,7 +279,9 @@ def _chat_stream_endpoint(
     monkeypatch.setattr(
         settings,
         "get_setting",
-        lambda key, default=None: default,
+        lambda key, default=None: (
+            True if key == "external_untrusted_context_gate" else default
+        ),
     )
     monkeypatch.setattr(
         settings,
@@ -295,7 +298,7 @@ def _chat_stream_endpoint(
         SimpleNamespace(),
         SimpleNamespace(),
         SimpleNamespace(),
-        SimpleNamespace(),
+        research_handler or SimpleNamespace(),
         SimpleNamespace(),
     )
     return next(route.endpoint for route in router.routes if route.path == "/api/chat_stream")
@@ -507,6 +510,27 @@ async def test_chat_stream_normal_reply_retires_pending_action_but_keeps_taint(
     assert "exact_approval" not in captured
     assert captured["agent_external_untrusted_context_seen"] is True
     assert chat_routes.tool_approval_store.peek(pending.approval_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "agent"])
+async def test_questions_before_research_are_asked_without_tools(monkeypatch, mode):
+    captured, modes = {}, []
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, mode, captured,
+        research_handler=SimpleNamespace(_get_session_json=lambda _session_id: None),
+    )
+    monkeypatch.setattr(chat_routes, "set_session_mode", lambda _session_id, value, **_kwargs: modes.append(value))
+    request = _RouteRequest(mode)
+    request._form.update({"use_research": "true", "compare_mode": ""})
+
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+
+    assert "chat" in captured
+    assert "agent" not in captured
+    assert modes[-1] == "research_pending"
 
 
 @pytest.mark.asyncio
@@ -1325,11 +1349,12 @@ def _chat_endpoint(
     *,
     owner="alice",
     endpoint_url="https://selected.example/v1",
+    model="selected-model",
 ):
     saved = []
     session = SimpleNamespace(
         endpoint_url=endpoint_url,
-        model="selected-model",
+        model=model,
         headers={"Authorization": "Bearer selected"},
         history=[],
         add_message=saved.append,
@@ -1997,6 +2022,41 @@ async def test_model_reconciliation_clears_stale_thinking_toggle(monkeypatch):
 
     assert captured["agent"]["primary"][1] == "x-ai/grok-4.5"
     assert captured["agent"]["thinking_mode"] == "off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [None, "off", "on"])
+async def test_stream_turns_ajax_thinking_off(monkeypatch, requested):
+    """Without an explicit off, Ajax reasons by default and spends its reply budget on it."""
+    captured = {}
+    endpoint = _chat_stream_endpoint(monkeypatch, "agent", captured, session_model="Ajax")
+    request = _RouteRequest("agent")
+    if requested:
+        request._form["thinking_mode"] = requested
+
+    response = await endpoint(request)
+    async for _chunk in response.body_iterator:
+        pass
+
+    assert captured["agent"]["primary"][1] == "Ajax"
+    assert captured["agent"]["thinking_mode"] == "off"
+
+
+@pytest.mark.asyncio
+async def test_nonstream_chat_turns_ajax_thinking_off(monkeypatch):
+    modes = []
+    monkeypatch.setattr(foreground_model_routing, "_load_policy_preferences", lambda owner: {})
+
+    async def fake_call(url, model, messages, **kwargs):
+        modes.append((model, kwargs.get("thinking_mode")))
+        return "answer"
+
+    monkeypatch.setattr(llm_core, "llm_call_async", fake_call)
+    endpoint, _saved = _chat_endpoint(monkeypatch, model="Ajax")
+
+    await endpoint(_RouteRequest("chat"), ChatRequest(message="hello", session="session-1"))
+
+    assert modes == [("Ajax", "off")]
 
 
 @pytest.mark.asyncio

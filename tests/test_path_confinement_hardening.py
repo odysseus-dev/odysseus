@@ -126,6 +126,61 @@ def test_declared_artifact_observation_ignores_symlink_escape(tmp_path):
         assert artifact_version(declared, str(ws)) == "unobserved"
     assert artifact_identity("/workspace/real.txt", str(ws)) == "workspace:real.txt"
     assert artifact_version("/workspace/real.txt", str(ws)) not in {"unobserved", "missing-or-unreadable"}
+    if hasattr(os, "O_NOFOLLOW") and os.supports_dir_fd:
+        sub = ws / "sub"
+        sub.mkdir()
+        (sub / "a.txt").write_text("in-ws", encoding="utf-8")
+        (ws / "link").symlink_to(sub)
+        assert artifact_version("link/a.txt", str(ws)) == artifact_version("sub/a.txt", str(ws))
+
+
+def test_windows_fallback_reads_regular_files_and_refuses_links(tmp_path, monkeypatch):
+    from src.agent_runtime import identity as rt_identity
+
+    ws = tmp_path / "ws"
+    sub = ws / "sub"
+    sub.mkdir(parents=True)
+    real = sub / "real.txt"
+    real.write_text("hello windows", encoding="utf-8")
+    (ws / "in_ws_link.txt").symlink_to(real)
+    (ws / "dir_link").symlink_to(sub)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (ws / "escape.txt").symlink_to(outside)
+
+    # Simulate Windows where os.supports_dir_fd is empty (no O_NOFOLLOW/dir_fd).
+    monkeypatch.setattr(rt_identity.os, "supports_dir_fd", set())
+
+    regular_ver = rt_identity.artifact_version("sub/real.txt", str(ws))
+    assert regular_ver not in {"unobserved", "missing-or-unreadable"}
+    assert len(regular_ver) == 64
+    assert rt_identity.artifact_write_stamp("sub/real.txt", str(ws)) is not None
+    assert rt_identity.artifact_version("sub/missing.txt", str(ws)) == "missing-or-unreadable"
+    assert rt_identity.artifact_write_stamp("sub/missing.txt", str(ws)) is None
+
+    for linked in ("in_ws_link.txt", "dir_link/real.txt", "escape.txt"):
+        assert rt_identity.artifact_version(linked, str(ws)) == "unobserved"
+        assert rt_identity.artifact_write_stamp(linked, str(ws)) is None
+
+    # Simulate a Windows reparse point / junction flag on lstat.
+    real_lstat = rt_identity.os.lstat
+
+    def fake_reparse_lstat(path, *args, **kwargs):
+        res = real_lstat(path, *args, **kwargs)
+        if str(path).endswith("real.txt"):
+            return SimpleNamespace(
+                st_mode=res.st_mode,
+                st_size=res.st_size,
+                st_ino=res.st_ino,
+                st_dev=res.st_dev,
+                st_mtime_ns=res.st_mtime_ns,
+                st_file_attributes=0x400,
+            )
+        return res
+
+    monkeypatch.setattr(rt_identity.os, "lstat", fake_reparse_lstat)
+    assert rt_identity.artifact_version("sub/real.txt", str(ws)) == "unobserved"
+    assert rt_identity.artifact_write_stamp("sub/real.txt", str(ws)) is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file permission bits")

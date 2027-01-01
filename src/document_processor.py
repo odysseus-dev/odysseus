@@ -305,15 +305,16 @@ def _process_office_document(
 
 def _process_legacy_word_document(path: str, display_name: str) -> str:
     """Extract readable text from an old binary Word ``.doc`` file."""
+    # The tools read the file from stdin, so its path never reaches a command line.
     commands: list[tuple[str, list[str]]] = []
     if shutil.which("antiword"):
-        commands.append(("antiword", ["antiword", path]))
+        commands.append(("antiword", ["antiword", "-"]))
     if shutil.which("catdoc"):
-        commands.append(("catdoc", ["catdoc", path]))
+        commands.append(("catdoc", ["catdoc"]))
     if shutil.which("strings"):
         commands.extend((
-            ("strings", ["strings", "-n", "4", path]),
-            ("strings (UTF-16LE)", ["strings", "-e", "l", "-n", "4", path]),
+            ("strings", ["strings", "-n", "4"]),
+            ("strings (UTF-16LE)", ["strings", "-e", "l", "-n", "4"]),
         ))
 
     collected: list[str] = []
@@ -321,14 +322,16 @@ def _process_legacy_word_document(path: str, display_name: str) -> str:
     used: list[str] = []
     for label, command in commands:
         try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=20,
-                check=False,
-            )
+            with open(path, "rb") as source:
+                result = subprocess.run(
+                    command,
+                    stdin=source,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=20,
+                    check=False,
+                )
         except (OSError, subprocess.SubprocessError) as exc:
             logger.warning("Legacy Word extraction via %s failed for %s: %s", label, path, exc)
             continue

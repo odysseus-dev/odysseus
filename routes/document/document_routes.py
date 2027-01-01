@@ -18,7 +18,7 @@ from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
 from src.rate_limiter import extract_client_ip
 from src.session_search import _escape_like
-from src.upload_handler import reserve_upload_references
+from src.upload_handler import extract_internal_upload_ids, reserve_upload_ids, reserve_upload_references
 from src.upload_limits import EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 logger = logging.getLogger(__name__)
@@ -78,27 +78,122 @@ from routes.document_helpers import (
     DocumentCreate, DocumentUpdate, DocumentPatch,
     _doc_to_dict, _version_to_dict,
     _verify_doc_owner, _owner_session_filter,
-    _slug, _resolve_user_upload_path, _assert_pdf_marker_upload_owned, _derive_title,
+    _slug, _resolve_user_upload_path, _upload_path_inside,
+    _assert_pdf_marker_upload_owned, _derive_title,
     _PDF_RENDER_SCALE,
 )
+
+
+def _source_email_reply_headers(imap, decode_header, quote_folder, *, account_id,
+                                owner, folder, uid, fallback_message_id=""):
+    """Reply context for a source email: sender, original To/Cc/Date,
+    Re: subject and threading headers. Empty fields when the fetch fails."""
+    import email as _email_mod
+    import email.utils  # noqa: F401  (registers email.utils)
+
+    out = {
+        "to": "", "to_name": "", "orig_to": "", "orig_cc": "", "orig_date": "",
+        "subject": "", "in_reply_to": fallback_message_id,
+        "references": fallback_message_id,
+    }
+    if not imap or not uid:
+        return out
+    try:
+        with imap(account_id, owner=owner) as conn:
+            conn.select(quote_folder(folder), readonly=True)
+            # The stored value is an IMAP UID, not a sequence number.
+            status, data = conn.uid("FETCH", str(uid), "(BODY.PEEK[HEADER])")
+        raw_hdr = next(
+            (part[1] for part in (data or []) if isinstance(part, tuple) and len(part) > 1),
+            None,
+        )
+        if status != "OK" or not raw_hdr:
+            return out
+        m = _email_mod.message_from_bytes(raw_hdr)
+        sender = decode_header(m.get("From", ""))
+        from_name, from_addr = _email_mod.utils.parseaddr(sender)
+        out["to"] = from_addr or sender
+        out["to_name"] = from_name
+        out["orig_to"] = decode_header(m.get("To", "") or "")
+        out["orig_cc"] = decode_header(m.get("Cc", "") or "")
+        out["orig_date"] = (m.get("Date") or "").strip()
+        subject = decode_header(m.get("Subject", "") or "")
+        if subject and not subject.lower().startswith("re:"):
+            subject = "Re: " + subject
+        out["subject"] = subject
+        msg_refs = (m.get("References") or "").strip()
+        msg_id = (m.get("Message-ID") or "").strip() or fallback_message_id
+        out["in_reply_to"] = msg_id
+        out["references"] = f"{msg_refs} {msg_id}".strip() if msg_refs else msg_id
+    except Exception as e:
+        logger.warning(f"prepare-signed-reply header fetch failed: {e}")
+    return out
 
 
 def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     router = APIRouter(tags=["documents"])
 
-    def _reserve_document_uploads(db, user: Optional[str], content: str) -> None:
-        missing_id = reserve_upload_references(upload_handler, user, content, db=db)
+    def _reserve_document_uploads(db, user: Optional[str], content: str, allow_unindexed_pdf_id: Optional[str] = None) -> None:
+        if allow_unindexed_pdf_id:
+            upload_ids = extract_internal_upload_ids(content)
+            upload_ids.discard(allow_unindexed_pdf_id)
+            missing_id = reserve_upload_ids(upload_handler, user, upload_ids, db=db)
+        else:
+            missing_id = reserve_upload_references(upload_handler, user, content, db=db)
         if missing_id:
             raise HTTPException(
                 409,
                 f"Referenced upload is no longer available: {missing_id}",
             )
 
+    def _unchanged_unindexed_pdf_id(existing_content: str, incoming_content: str) -> Optional[str]:
+        if upload_handler is None:
+            return None
+        from src.pdf_form_doc import find_source_upload_id
+
+        previous_id = find_source_upload_id(existing_content or "")
+        incoming_id = find_source_upload_id(incoming_content or "")
+        if not incoming_id or incoming_id != previous_id:
+            return None
+        get_info = getattr(upload_handler, "get_upload_info", None)
+        find_path = getattr(upload_handler, "_find_upload_path", None)
+        if not callable(get_info) or not callable(find_path):
+            return None
+        if get_info(incoming_id) is not None:
+            return None
+        candidate = find_path(incoming_id)
+        upload_dir = getattr(upload_handler, "upload_dir", None)
+        if candidate and upload_dir and _upload_path_inside(upload_dir, candidate):
+            return incoming_id
+        return None
+
     def _locate_current_user_upload(request: Request, upload_id: str, user: Optional[str]):
         if upload_handler is None:
             return None
         auth_manager = getattr(getattr(request.app, "state", None), "auth_manager", None)
-        return _resolve_user_upload_path(upload_handler, upload_id, user, auth_manager)
+        path = _resolve_user_upload_path(upload_handler, upload_id, user, auth_manager)
+        if path or not user:
+            return path
+        # Documents can outlive their uploads.json row (legacy imports kept the
+        # file on disk but lost the index entry). The caller has already
+        # verified document ownership, so an unindexed file under the upload
+        # root is still safe to render for this owner. Never fall back when the
+        # upload is indexed (and owned by another user).
+        get_info = getattr(upload_handler, "get_upload_info", None)
+        if callable(get_info) and get_info(upload_id) is not None:
+            return None
+        find_path = getattr(upload_handler, "_find_upload_path", None)
+        if not callable(find_path):
+            return None
+        candidate = find_path(upload_id)
+        upload_dir = getattr(upload_handler, "upload_dir", None)
+        if candidate and upload_dir and _upload_path_inside(upload_dir, candidate):
+            logger.warning(
+                "Using unindexed upload %s referenced by an owned document",
+                upload_id,
+            )
+            return candidate
+        return None
 
     def _load_pdf_viewer_fitz():
         from src.pdf_runtime import load_pymupdf_for_pdf_viewer
@@ -890,8 +985,10 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if doc.current_content == incoming_content and not req.force_version:
                 return _doc_to_dict(doc)
 
-            _reserve_document_uploads(db, user, incoming_content)
-            _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
+            allow_unindexed_pdf_id = _unchanged_unindexed_pdf_id(doc.current_content, incoming_content)
+            _reserve_document_uploads(db, user, incoming_content, allow_unindexed_pdf_id=allow_unindexed_pdf_id)
+            if not allow_unindexed_pdf_id:
+                _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
 
             # Check if we can coalesce with the latest version
             latest_ver = db.query(DocumentVersion).filter(
@@ -1532,6 +1629,149 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         finally:
             pdf_doc.close()
 
+    # ---- POST /api/document/{doc_id}/ai-fill-annotations ----
+    @router.post("/api/document/{doc_id}/ai-fill-annotations")
+    async def ai_fill_annotations(doc_id: str, request: Request) -> Dict[str, Any]:
+        """Ask a vision-capable LLM to locate fillable areas on a flat PDF and
+        propose annotation values for each, given a free-form user instruction.
+
+        Returns a list of annotations: [{page, x, y, w, h, value}] where x/y/w/h
+        are page-percentages (0-100), matching the frontend freeform annotations.
+        """
+        import base64
+        import json
+        import fitz
+        from src.pdf_form_doc import find_source_upload_id
+        from src.document_processor import _resolve_vl_model, _load_vl_settings
+        from src.llm_core import llm_call_async
+
+        body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+        instruction = (body or {}).get("instruction", "").strip()
+        if not instruction:
+            raise HTTPException(400, "instruction is required")
+
+        user = get_current_user(request)
+        db = SessionLocal()
+        try:
+            doc = db.query(Document).filter(Document.id == doc_id).first()
+            if not doc:
+                raise HTTPException(404, "Document not found")
+            _verify_doc_owner(db, doc, user)
+            upload_id = find_source_upload_id(doc.current_content or "")
+            if not upload_id:
+                raise HTTPException(400, "Document is not linked to a source PDF")
+            pdf_path = _locate_current_user_upload(request, upload_id, user)
+            if not pdf_path:
+                raise HTTPException(404, "Source PDF not found")
+        finally:
+            db.close()
+
+        # Resolve VL model (admin-configured or auto-detected vision-capable)
+        settings = _load_vl_settings()
+        vl_model = settings.get("vision_model", "")
+        try:
+            url, model_id, headers = _resolve_vl_model(vl_model, owner=user)
+        except Exception as e:
+            raise HTTPException(503, f"No vision model available: {e}")
+
+        system_prompt = (
+            "You analyze rendered PDF page images and propose values to fill in. "
+            "For each blank line, box, underscore, or labeled space on the page that "
+            "should be filled given the user's instruction, output one annotation. "
+            "Coordinates are percentages (0-100) of the page width/height with the "
+            "origin at top-left. Width/height should match the visible blank box. "
+            "Return ONLY a JSON array, no prose, no markdown fences. Each entry: "
+            '{"x": number, "y": number, "w": number, "h": number, "value": string}. '
+            "If a region should not be filled, omit it. If nothing should be filled, "
+            "return []."
+        )
+
+        all_annotations = []
+        answered = 0
+        pdf_doc = fitz.open(pdf_path)
+        try:
+            for page_index in range(pdf_doc.page_count):
+                page = pdf_doc[page_index]
+                mat = fitz.Matrix(_PDF_RENDER_SCALE, _PDF_RENDER_SCALE)
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                png_bytes = pix.tobytes("png")
+                b64 = base64.b64encode(png_bytes).decode("ascii")
+
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    f"User instruction:\n{instruction}\n\n"
+                                    f"This is page {page_index + 1} of {pdf_doc.page_count}. "
+                                    "Return JSON array of annotations to add to this page."
+                                ),
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/png;base64,{b64}"},
+                            },
+                        ],
+                    },
+                ]
+                try:
+                    raw = await llm_call_async(
+                        url, model_id, messages,
+                        temperature=0.1, max_tokens=2000, headers=headers,
+                    )
+                except Exception as e:
+                    logger.error(f"VL call failed on page {page_index + 1}: {e}")
+                    continue
+
+                raw = (raw or "").strip()
+                if raw.startswith("```"):
+                    raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+                try:
+                    parsed = json.loads(raw)
+                except Exception:
+                    logger.warning(f"AI fill: page {page_index + 1} returned non-JSON: {raw[:200]}")
+                    continue
+                if not isinstance(parsed, list):
+                    continue
+                answered += 1
+                for item in parsed:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        x = float(item.get("x", 0))
+                        y = float(item.get("y", 0))
+                        w = float(item.get("w", 0))
+                        h = float(item.get("h", 0))
+                        value = str(item.get("value", "") or "")
+                    except Exception:
+                        continue
+                    # Clamp + reject zero-size entries
+                    if w <= 0.5 or h <= 0.3:
+                        continue
+                    x = max(0.0, min(99.0, x))
+                    y = max(0.0, min(99.0, y))
+                    w = max(0.5, min(100.0 - x, w))
+                    h = max(0.3, min(100.0 - y, h))
+                    if not value.strip():
+                        continue
+                    all_annotations.append({
+                        "page": page_index + 1,
+                        "x": round(x, 2),
+                        "y": round(y, 2),
+                        "w": round(w, 2),
+                        "h": round(h, 2),
+                        "value": value,
+                    })
+        finally:
+            pdf_doc.close()
+
+        if not answered:
+            raise HTTPException(502, "The vision model did not return a usable answer for any page")
+        return {"annotations": all_annotations}
+
     # ---- GET /api/document/{doc_id}/render-pdf ----
     @router.get("/api/document/{doc_id}/render-pdf")
     async def render_pdf(doc_id: str, request: Request):
@@ -1783,7 +2023,6 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         import tempfile
         import shutil
         import uuid as _uuid
-        import email as _email_mod
         from src.pdf_form_doc import (
             find_source_upload_id, parse_markdown_to_values,
             load_field_sidecar, parse_markdown_annotations,
@@ -1920,32 +2159,14 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 _decode_header = lambda x: x or ""
                 _q = lambda x: x or ""
 
-            to_addr = ""
-            from_name = ""
-            subject = ""
-            in_reply_to = doc.source_email_message_id or ""
-            references = in_reply_to
-            if _imap:
-                try:
-                    with _imap(doc.source_email_account_id or None) as conn:
-                        conn.select(_q(doc.source_email_folder), readonly=True)
-                        status, data = conn.fetch(doc.source_email_uid.encode(), "(RFC822.HEADER)")
-                    if status == "OK" and data and data[0]:
-                        raw_hdr = data[0][1]
-                        m = _email_mod.message_from_bytes(raw_hdr)
-                        sender = _decode_header(m.get("From", ""))
-                        from_name, to_addr = _email_mod.utils.parseaddr(sender)
-                        if not to_addr:
-                            to_addr = sender
-                        subject = _decode_header(m.get("Subject", "") or "")
-                        if subject and not subject.lower().startswith("re:"):
-                            subject = "Re: " + subject
-                        msg_refs = (m.get("References") or "").strip()
-                        msg_in_reply = (m.get("Message-ID") or "").strip() or in_reply_to
-                        in_reply_to = msg_in_reply
-                        references = (msg_refs + " " + msg_in_reply).strip() if msg_refs else msg_in_reply
-                except Exception as e:
-                    logger.warning(f"prepare-signed-reply header fetch failed: {e}")
+            hdr = _source_email_reply_headers(
+                _imap, _decode_header, _q,
+                account_id=doc.source_email_account_id or None,
+                owner=user or "",
+                folder=doc.source_email_folder,
+                uid=doc.source_email_uid,
+                fallback_message_id=doc.source_email_message_id or "",
+            )
 
             return {
                 "ok": True,
@@ -1955,11 +2176,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     "size": dest.stat().st_size,
                 },
                 "reply": {
-                    "to": to_addr,
-                    "to_name": from_name,
-                    "subject": subject,
-                    "in_reply_to": in_reply_to,
-                    "references": references,
+                    **hdr,
                     "account_id": doc.source_email_account_id or None,
                     "source_uid": doc.source_email_uid,
                     "source_folder": doc.source_email_folder,

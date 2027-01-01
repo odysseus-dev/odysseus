@@ -35,6 +35,9 @@ def test_document_ai_reply_does_not_overwrite_an_edited_draft():
     assert "let _emailAiReplyGeneration = 0;" in source
     assert "Writing AI reply" in function
     assert "const draftStillUnchanged = () =>" in function
+    assert "richDraftSnapshot" not in function
+    assert "generationRichHtml" not in function
+    assert "textarea.value === generationBody" in function
     assert "_emailAiReplyGeneration" in function
     assert "_setEmailBodyText(textarea, newBody);" in function
     assert "await _streamEmailBodyText(textarea, newBody);" not in function

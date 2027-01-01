@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import ntpath
 import os
+import posixpath
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -225,7 +227,7 @@ _register(
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
 _register(
-    {"edit_image", "generate_image", "trigger_research"},
+    {"edit_image", "generate_image", "generate_video", "trigger_research"},
     ToolEffect.NETWORK_EGRESS,
     ToolEffect.WRITE_PRIVATE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
@@ -879,11 +881,21 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
         else:
             from src.agent_runtime.resource_binding import local_pdf_selector
 
-            # Malformed local selectors fail closed at Gate08.
+            # Malformed local selectors fail closed at Gate08; also classify
+            # POSIX/Windows absolute and file:// backslash paths as local.
             try:
-                local = [local_pdf_selector(content) is not None]
+                gate_local = local_pdf_selector(content) is not None
             except (TypeError, ValueError):
-                local = [True]
+                gate_local = True
+            local = [
+                gate_local
+                or os.path.isabs(source)
+                or posixpath.isabs(source)
+                or ntpath.isabs(source)
+                or posixpath.isabs(source.replace("\\", "/"))
+                or source.replace("\\", "/").lower().startswith("file://")
+                for source in sources
+            ]
         if any(local):
             effects = {ToolEffect.READ_WORKSPACE}
             if not all(local):
@@ -1065,6 +1077,69 @@ _OWN_DATA_READERS = frozenset({
 })
 # These contact an address that the model chooses, so they could carry data out.
 _CHOSEN_ADDRESS_TOOLS = frozenset({"pdf_extract", "private_browser", "youtube_tool"})
+# What a raw batch command may ask of the page that is already open.
+_BROWSER_LOOKS = frozenset({"text", "title", "url", "count"})
+_BROWSER_SCROLLS = frozenset({"up", "down", "left", "right"})
+
+
+def _browser_command_only_looks(command: Any) -> bool:
+    """One batch entry. A list goes to the browser program almost as written."""
+    if isinstance(command, Mapping):
+        return browser_only_looks(command)
+    if not isinstance(command, list) or not command or not isinstance(command[0], str):
+        return False
+    action, args = command[0].strip().lower(), command[1:]
+    if action == "snapshot":
+        return all(arg in ("-i", "-c", "--interactive", "--compact") for arg in args)
+    if any(isinstance(arg, (list, dict)) or str(arg).lstrip().startswith("-") for arg in args):
+        return False
+    if action == "screenshot":
+        return True  # its arguments are replaced by a new temporary file
+    if action == "read":
+        # Text that is not an address is the selector of an element.
+        return len(args) == 1 and _is_page_selector(args[0])
+    if action == "find":
+        return len(args) == 1  # with more, it can also click and fill
+    if action == "get":
+        return bool(args) and args[0] in _BROWSER_LOOKS
+    if action == "scroll":
+        return not args or args[0] in _BROWSER_SCROLLS
+    return action == "wait"
+
+
+def _is_page_selector(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    return bool(text) and "://" not in text and not text.startswith(("/workspace", "file:"))
+
+
+def browser_only_looks(content: Any) -> bool:
+    """Whether a private_browser call only looks at the page that is already open.
+
+    Everything else opens an address, acts on the page with the user's logins,
+    runs code or writes a file. Unknown actions and arguments count as that too.
+    """
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except (TypeError, ValueError):
+            return False  # the tool opens bare text as an address
+    if not isinstance(content, Mapping) or not isinstance(content.get("action"), str):
+        return False
+    action = content["action"].strip().lower()
+    if action == "batch":
+        commands = content.get("commands")
+        return isinstance(commands, list) and all(map(_browser_command_only_looks, commands))
+    if any(isinstance(value, str) and value.lstrip().startswith("-") for value in content.values()):
+        return False  # it could be taken as an option of the browser program
+    if action == "read":
+        return not content.get("url")
+    if action == "screenshot":
+        return not content.get("path")
+    if action == "scroll":
+        # Top and bottom are key presses, which can also change a form.
+        direction = content.get("direction") or content.get("target") or "down"
+        return str(direction).strip().lower() in _BROWSER_SCROLLS
+    return action in {"snapshot", "find", "wait", "session_info"}
 
 
 # What these return was written by the user, by Odysseus or by the model in this
@@ -1198,6 +1273,9 @@ if TOOL_APPROVAL_GATE_ENV_RETIRED:
         "use a chat's Auto or YOLO execution policy instead")
 
 
+_GUARD_HELP = " (Prompt-injection guard is on: [Open Agent settings](#settings-tools--agent-limits))"
+
+
 @dataclass(frozen=True)
 class ToolGateDecision:
     allowed: bool
@@ -1282,6 +1360,10 @@ def tool_needs_admin(tool_name: Any, content: Any = None) -> bool:
         content is not None
         and ToolEffect.READ_WORKSPACE in capabilities_for_action(tool_name, content).effects
     )
+
+
+# Compatibility alias for security tests referencing the pre-Harness-V2 helper name.
+delegated_tool_is_blocked = tool_needs_admin
 
 
 _SERVER_OWNED_CONTROL_PLANE_SOURCES = frozenset(
@@ -1583,6 +1665,8 @@ class ToolRunSecurityContext:
     # Driven by a bearer API token, not a person at a browser. Privileged
     # tools are refused outright and no approval can lift that.
     delegated_credential: bool = False
+    # Unattended, scheduled, or background invocation (never turns off the guard).
+    unattended: bool = False
     explicit_untrusted_seen: bool = False
     prompt_external_untrusted_seen: bool = False
     # Untrusted content other than the note a chat was started from and the
@@ -1728,6 +1812,18 @@ class ToolRunSecurityContext:
         lift = gate_lift(grant, tool_name, content, external_origin=self.external_origin_seen)
         return lift if lift.allowed else None
 
+    def _can_disable_external_context_gate(self) -> bool:
+        """True only inside a signed-in trusted owner's live interactive chat."""
+        if self.delegated_credential or self.unattended or self.unattended_tools:
+            return False
+        from src.agent_runtime.authority import active_request_authority
+        from src.tool_security import owner_is_admin_or_single_user
+
+        authority = active_request_authority()
+        if authority is None or authority.inherited or not authority.live_owner_chat:
+            return False
+        return owner_is_admin_or_single_user(authority.owner)
+
     def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
                      allow_session_bypass: bool = True) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
@@ -1759,7 +1855,14 @@ class ToolRunSecurityContext:
             if (current_note_edit_scope() is not None
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
-        if not TOOL_APPROVAL_GATE_ENABLED:
+        gate_enabled = TOOL_APPROVAL_GATE_ENABLED
+        if gate_enabled and self._can_disable_external_context_gate():
+            try:
+                from src.settings import get_setting
+                gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
+            except Exception:
+                gate_enabled = True
+        if not gate_enabled:
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (
                 isinstance(tool_name, str) and tool_name in self.unattended_tools)):
@@ -1771,6 +1874,14 @@ class ToolRunSecurityContext:
             return scoped
         if not self.external_untrusted_context_seen:
             return ToolGateDecision(True)
+        # The browser can hold the user's logins, so no Auto or YOLO grant and no
+        # exception for the app's own context below lets it act here.
+        if tool_name == "private_browser" and not browser_only_looks(content):
+            return ToolGateDecision(
+                False,
+                "external untrusted context blocks browser actions other than looking at the open page"
+                + _GUARD_HELP,
+            )
         lift = self._autonomy_lift(tool_name, content, allow_autonomy=allow_autonomy)
         if lift is not None:
             return ToolGateDecision(True, isolate_network=lift.isolate_network)
@@ -1810,11 +1921,14 @@ class ToolRunSecurityContext:
         if not capabilities.known:
             return ToolGateDecision(
                 False,
-                "external untrusted context blocks unknown/high-impact tool",
+                "external untrusted context blocks unknown/high-impact tool" + _GUARD_HELP,
             )
         if (self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS) or (
                 self._private_data_beside_outside_text and _is_open_world_mcp_read_tool(tool_name)):
-            return ToolGateDecision(False, "opening an address after reading private data needs approval")
+            return ToolGateDecision(
+                False,
+                "opening an address after reading private data needs approval" + _GUARD_HELP,
+            )
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
         if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
             return ToolGateDecision(True)
@@ -1822,7 +1936,7 @@ class ToolRunSecurityContext:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))
             return ToolGateDecision(
                 False,
-                f"external untrusted context blocks {effects}",
+                f"external untrusted context blocks {effects}" + _GUARD_HELP,
             )
         return ToolGateDecision(True)
 

@@ -352,6 +352,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Password for the admin account created on first run. Setup refuses a value "
         "shorter than its minimum length rather than silently falling back.",
     ),
+    "ODYSSEUS_AJAX_REQUIRED_SEARCH": ("Agent loop and tool execution", INTERNAL, "Set to 0, false, no or off to stop binding a sole Ajax web_search tool to required."),
+    "ODYSSEUS_FULL_RESEARCH": ("Agent loop and tool execution", INTERNAL, "Lifts the per-turn web search caps for long research questions; the step limit still applies."),
     "ODYSSEUS_SKIP_ADMIN_PROMPT": (
         "Deployment and first run", USER,
         "Any non-empty value suppresses the interactive admin-credential prompt even "
@@ -367,6 +369,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "The same off switch for the in-process email pollers, when "
         "`odysseus-mail poll-scheduled` is the sole external driver.",
     ),
+    "ODYSSEUS_SPEC_FORCE_SEARCH": ("Agent loop and tool execution", INTERNAL, "Default on; force the first call when the router confidently picks web_search alone."),
+    "ODYSSEUS_SPEC_FORCE_SEARCH_MIN_P": ("Agent loop and tool execution", INTERNAL, "Minimum router confidence for forcing the first web_search call."),
+    "ODYSSEUS_SPEC_TOPK": ("Agent loop and tool execution", INTERNAL, "How many router-ranked tools a step keeps when routing runs before every step."),
     "ODYSSEUS_STARTUP_WARMUPS": (
         "Deployment and first run", USER,
         "Opt-in startup pings of the configured model endpoints. Off by default "
@@ -387,6 +392,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Set truthy to make semantic tool-index readiness gate startup. Off by "
         "default so an install stays available on deterministic tool selection.",
     ),
+    "ODYSSEUS_THINK_AFTER_WEB": ("Agent loop and tool execution", INTERNAL, "Default on; enable reasoning on rounds after a web tool has run."),
+    "ODYSSEUS_THINK_MIN_TEMP": ("Agent loop and tool execution", INTERNAL, "Minimum temperature for reasoning rounds; zero disables the floor."),
+    "ODYSSEUS_THINK_TOOLS": ("Agent loop and tool execution", INTERNAL, "Comma-separated tools whose router pick enables reasoning; empty disables the rule."),
     "ODYSSEUS_TOOL_INDEX_PREWARM": (
         "Deployment and first run", USER,
         "Set to 0, false, no or off to skip background initialization of semantic "
@@ -594,6 +602,11 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Truthy refuses to start the browser MCP server unless its npm package is "
         "already in the npx cache, instead of installing it at startup.",
     ),
+    "ODYSSEUS_BROWSER_AUTO_INSTALL": (
+        "Browser automation", USER,
+        "Odysseus downloads the browser tool and a Chrome (about 200 MB) when they "
+        "are missing. Set to 0, false, no, off or empty to turn that off.",
+    ),
     "ODYSSEUS_BROWSER_NAMESPACE": (
         "Browser automation", USER,
         "Namespace for the detached agent-browser daemon's pid files, so two "
@@ -623,8 +636,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_WORKSPACE_DEFAULT": (
         "Container and workspace mounts", USER,
-        "Default workspace path the admin-only workspace route reports. Empty means "
-        "no default is configured.",
+        "Default workspace path the admin-only workspace route reports. Empty uses "
+        "the portable <data>/workspace fallback, created on demand.",
     ),
 
     # -- Email --------------------------------------------------------------
@@ -696,6 +709,14 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Forces the search provider, overriding the Settings value. Empty keeps the "
         "UI authoritative, which is what a normal install wants.",
     ),
+    "ODYSSEUS_SPEC_IMAGES": (
+        "Search", USER,
+        "Enables SearXNG image results after web-search chat turns (default 1; set to 0 or false to disable).",
+    ),
+    "ODYSSEUS_SPEC_IMAGE_COUNT": (
+        "Search", USER,
+        "Maximum number of SearXNG image results requested after a web-search chat turn (default 11, clamped to 1-24).",
+    ),
 
     # -- Memory and skills --------------------------------------------------
     "ODYSSEUS_SKILL_SEMANTIC_RETRIEVAL": (
@@ -752,6 +773,11 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_TEST_PG_URL": (
         "Testing, capture and development tooling", INTERNAL,
         "PostgreSQL connection URL for running concurrent database tests against a live PostgreSQL instance.",
+    ),
+    "ODYSSEUS_TEST_PYTHON": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Python interpreter the browser end-to-end harness starts the app with. "
+        "Unset uses the active interpreter, which is correct for normal test runs.",
     ),
     "ODYSSEUS_SKIP_RUN_HINT": (
         "Testing, capture and development tooling", INTERNAL,
@@ -869,17 +895,25 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Seconds the outpainting proxy waits for the image backend before giving "
         "up on a single request.",
     ),
-    "ODYSSEUS_JEFF_": ("Agent loop and tool execution", INTERNAL, "Prefix for per-job decision adapter opt-ins; each job is disabled by default."),
-    "ODYSSEUS_JEFF_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Timeout in seconds for a decision adapter request."),
-    "ODYSSEUS_JEFF_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional decision adapter service."),
-    "ODYSSEUS_PRIVATE_BROWSER_LEGACY": ("Agent loop and tool execution", INTERNAL, "Explicit opt-in to the legacy browser compatibility transport; disabled by default."),
+    "ODYSSEUS_AJAX_JEV_": ("Agent loop and tool execution", INTERNAL, "Prefix for per-job decision adapter opt-ins; each job is disabled by default."),
+    "ODYSSEUS_AJAX_JEV_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Timeout in seconds for a decision adapter request."),
+    "ODYSSEUS_AJAX_JEV_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional decision adapter service."),
+    "ODYSSEUS_PRIVATE_BROWSER_LEGACY": ("Agent loop and tool execution", INTERNAL, "Lets the agent control the private browser for a signed-in admin with Full Access; set to 0 to turn it off."),
+    "ODYSSEUS_SPEC_IMAGES": ("Search", INTERNAL, "Set to 0, false, no or off to disable image results under web-search answers."),
+    "ODYSSEUS_SPEC_IMAGE_COUNT": ("Search", INTERNAL, "How many image results to show under a web-search answer."),
     "ODYSSEUS_SPEC_BROWSER_FALLBACK": ("Agent loop and tool execution", INTERNAL, "Optional browser routing fallback: mcp, web, or 0 to disable."),
+    "ODYSSEUS_SPEC_GRANULARITY": ("Agent loop and tool execution", INTERNAL, "Set to round to let the router pick tools before every step instead of once per turn."),
     "ODYSSEUS_SPEC_MODE": ("Agent loop and tool execution", INTERNAL, "Spec routing mode for explicitly configured models, including strict and driver."),
     "ODYSSEUS_SPEC_ROUTER_MIN_CONF": ("Agent loop and tool execution", INTERNAL, "Minimum tool-selection confidence accepted from the router."),
     "ODYSSEUS_SPEC_ROUTER_MODEL": ("Agent loop and tool execution", INTERNAL, "Decision adapter model used for tool routing."),
     "ODYSSEUS_SPEC_ROUTER_SECOND": ("Agent loop and tool execution", INTERNAL, "Minimum confidence for adding a secondary tool candidate."),
     "ODYSSEUS_SPEC_ROUTER_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Time budget in seconds for a router decision."),
     "ODYSSEUS_SPEC_ROUTER_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional Spec router; an empty URL disables requests."),
+    "ODYSSEUS_SPEC_ROUTER_MAX_OPTIONS": ("Agent loop and tool execution", INTERNAL, "Maximum tool options sent to the Spec router; larger menus are shortlisted."),
+    "ODYSSEUS_FOLLOWUP_MODEL": ("Search", INTERNAL, "Model override for post-search follow-up generation; defaults to the session model."),
+    "ODYSSEUS_SPEC_FOLLOWUPS": ("Search", INTERNAL, "Set to 0, false, no or off to disable post-search follow-up question chips."),
+    "ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT": ("Search", INTERNAL, "Seconds allowed for follow-up generation before it fails open."),
+    "ODYSSEUS_OCR_TIMEOUT": ("Speech and vision models", INTERNAL, "Seconds allowed for local OCR fallback before it returns no text."),
     "ODYSSEUS_SPEC_THINK_MIN_P": ("Agent loop and tool execution", INTERNAL, "Minimum router confidence for enabling thinking."),
     "ODYSSEUS_SPEC_THINK_MODEL": ("Agent loop and tool execution", INTERNAL, "Optional thinking decision adapter model, falling back to the tool router model."),
     "ODYSSEUS_SPEC_THINK_QUESTION": ("Agent loop and tool execution", INTERNAL, "Thinking classifier question format: binary or kind5."),

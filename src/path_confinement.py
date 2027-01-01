@@ -193,6 +193,9 @@ def confine(root, candidate, *, allow_root: bool = True) -> str:
     prefix = base if base.endswith(os.sep) else base + os.sep
     if not os.path.normcase(resolved).startswith(os.path.normcase(prefix)):
         raise PathEscape(base, candidate)
-    if os.name != "nt" and not resolved.startswith(prefix):
+    if os.name == "nt":
+        # Windows ignores case, so give the path the root's own spelling.
+        resolved = prefix + resolved[len(prefix):]
+    if not resolved.startswith(prefix):
         raise PathEscape(base, candidate)
     return resolved

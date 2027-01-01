@@ -19,7 +19,7 @@ from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, S
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
-from src import tool_capabilities
+from src import containment, tool_capabilities
 from src.settings import (
     load_settings as _load_settings,
     save_settings as _save_settings,
@@ -634,6 +634,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         except Exception as e:
             logger.warning("Failed to rename user prefs %s -> %s: %s", old_username, new_username, e)
 
+        try:
+            from routes.email.email_routes import rename_blocked_senders
+            rename_blocked_senders(old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename blocked senders %s -> %s: %s", old_username, new_username, e)
+
         # In-flight deep-research tasks live in the process-local
         # ResearchHandler registry. They are not covered by the persisted JSON
         # migration above, but the research routes filter and cancel by this
@@ -710,6 +716,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 )
         except Exception as e:
             logger.warning("Failed to rename personal RAG upload owner references %s -> %s: %s", old_username, new_username, e)
+
+        try:
+            domain_store = getattr(request.app.state, "domain_vector_store", None)
+            if domain_store is None:
+                from src.domain_vector import get_domain_vector_store
+                domain_store = get_domain_vector_store()
+            if domain_store is not None and callable(getattr(domain_store, "rename_owner", None)):
+                domain_store.rename_owner(old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename domain vector owner references %s -> %s: %s", old_username, new_username, e)
 
         # skills: SKILL.md frontmatter carries owner: <username>; the usage
         # sidecar (_usage.json) keys entries as owner::skill-name. Both must
@@ -1187,6 +1203,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 failed_stages.append("email_caches")
 
             try:
+                from routes.email.email_routes import purge_blocked_senders
+                purge_blocked_senders(target_owner)
+            except Exception as exc:
+                logger.error("Failed to purge blocked senders for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("blocked_senders")
+
+            try:
                 app_state = getattr(getattr(request, "app", None), "state", None)
                 upload_handler = getattr(app_state, "upload_handler", None) if app_state is not None else None
                 if upload_handler is not None:
@@ -1203,6 +1226,18 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             except Exception as exc:
                 logger.error("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
                 failed_stages.append("uploads")
+
+            try:
+                app_state = getattr(getattr(request, "app", None), "state", None)
+                domain_store = getattr(app_state, "domain_vector_store", None) if app_state is not None else None
+                if domain_store is None:
+                    from src.domain_vector import get_domain_vector_store
+                    domain_store = get_domain_vector_store()
+                if domain_store is not None:
+                    domain_store.delete_owner(target_owner)
+            except Exception as exc:
+                logger.error("Failed to purge domain vector entries for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("domain_vector")
 
             return failed_stages
 
@@ -1395,6 +1430,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Same for an instance that had the retired "Off" approval mode
             # stored: it used to skip the cards, and no longer does.
             settings["tool_approval_mode_off_retired"] = _load_settings().get("tool_approval_mode") == "off"
+            settings["agent_sandbox_available"] = containment._platform_has_sandbox()
             return settings
         return project_user_settings(settings)
 
@@ -1445,6 +1481,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         _require_admin_user(request)
         body = await request.json()
         current = _load_settings()
+        previous = dict(current)
         # Per-key validation for numeric settings: coerce to int and clamp to a
         # sane range so a bad value can't disable the agent or let it run away.
         _INT_RANGES = {
@@ -1453,12 +1490,19 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "auto_compact_threshold_percent": (50, 95),
         }
         _VALID_VALUES = {}
+        _SERVER_MANAGED_KEYS = frozenset({"tts_api_key_endpoint"})
         for key in DEFAULT_SETTINGS:
-            if key in RETIRED_SETTING_KEYS:
+            if key in RETIRED_SETTING_KEYS or key in _SERVER_MANAGED_KEYS:
                 continue
             if key not in body:
                 continue
             val = body[key]
+            if key == "browser_blocklist_url":
+                from src.remote_blocklist import BlocklistError, normalize_blocklist_url
+                try:
+                    val = normalize_blocklist_url(val)
+                except BlocklistError as exc:
+                    raise HTTPException(400, str(exc))
             if key in _INT_RANGES:
                 lo, hi = _INT_RANGES[key]
                 try:
@@ -1466,6 +1510,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{key} must be an integer")
                 val = max(lo, min(val, hi))
+
+            if key == "agent_unsandboxed_commands" and not isinstance(val, bool):
+                raise HTTPException(400, f"{key} must be true or false")
 
             if key in _VALID_VALUES:
                 allowed = _VALID_VALUES[key]
@@ -1476,7 +1523,19 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     )
 
             current[key] = val
+        from src.settings import bind_tts_api_key_to_destination
+        bind_tts_api_key_to_destination(
+            current,
+            prev=previous,
+            explicit_keys=set(body.keys()) if isinstance(body, dict) else set(),
+        )
         _save_settings(current)
+        if "browser_blocklist_url" in body:
+            try:
+                from src.live_browser import live_browser
+                await live_browser.ensure_custom_blocklist(force=True)
+            except Exception as exc:
+                logger.warning("Failed to refresh custom browser blocklist: %s", exc)
         return without_retired_settings(current)
 
     @router.post("/settings/document-style/extract")

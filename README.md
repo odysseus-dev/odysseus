@@ -73,6 +73,8 @@ A 9B model we fine-tuned for agent work in Odysseus: searching, reading files an
 
 Download and start Ajax directly in Odysseus! It can also use the Ajax Router, a small helper model that picks the right tool at each step.
 
+For step-by-step instructions, versions, and hardware requirements, see [Run Ajax](website/setup.md#run-ajax) in the setup guide.
+
 ## Quick Start
 
 You need Docker.
@@ -81,11 +83,10 @@ You need Docker.
 git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 cp .env.example .env
-# Set ODYSSEUS_ADMIN_PASSWORD in .env before first boot.
 docker compose up -d --build
 ```
 
-Open `http://localhost:7011` when the containers are healthy.
+Open `http://localhost:7011` when the containers are healthy and create your account.
 
 For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
 

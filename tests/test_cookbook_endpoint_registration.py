@@ -575,3 +575,74 @@ def test_image_relaunch_names_endpoint_after_served_model_when_not_renamed(endpo
     _launch_image("stabilityai/sdxl-turbo", 8100, monkeypatch)
 
     assert _endpoint(endpoint_db, endpoint).name == "sdxl-turbo (image)"
+
+
+@pytest.mark.parametrize("cmd, name", [
+    ("llama-server --model /m/ajax.gguf --port 8000 --alias Ajax", "Ajax"),
+    ("vllm serve org/Ajax-9B --port 8000 --enable-lora --lora-modules Ajax=/m/adapter", "Ajax"),
+    ("python mlx_vlm_server.py --model '/m/ajax 4bit' --port 8000", "/m/ajax 4bit"),
+    ("vllm serve org/Ajax-9B --served-model-name=mine --port 8000", "mine"),
+    ("vllm serve org/Ajax-9B --port 8000", "org/Ajax-9B"),
+])
+def test_a_launched_model_is_saved_under_the_name_it_answers_to(endpoint_db, cmd, name):
+    import json
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest
+
+    request = ServeRequest(repo_id="org/Ajax-9B", cmd=cmd)
+    first = _auto_register_llm_endpoint(request, None)
+    assert json.loads(_endpoint(endpoint_db, first).pinned_models) == [name]
+    with endpoint_db() as db:
+        import core.database as database
+        db.get(database.ModelEndpoint, first).pinned_models = json.dumps(["org/Ajax-9B", "kept"])
+        db.commit()
+    assert _auto_register_llm_endpoint(request, None) == first
+    pins = json.loads(_endpoint(endpoint_db, first).pinned_models)
+    assert sorted(pins) == sorted({name, "kept"})
+
+    import shutil
+    import subprocess
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    source = _source()
+    start = source.index("function _serveExpectedModel(task)")
+    script = source[start:source.index("\n}\n", start) + 2] + (
+        "\nconsole.log(_serveExpectedModel({ payload: { repo_id: 'org/Ajax-9B', _cmd: process.argv[1] } }));")
+    shown = subprocess.run(["node", "-e", script, cmd], capture_output=True, text=True, timeout=30)
+    assert shown.stdout.strip() == name, shown.stderr
+
+
+def test_the_next_model_on_the_port_replaces_the_ajax_name(endpoint_db):
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest
+
+    ajax = _auto_register_llm_endpoint(
+        ServeRequest(repo_id="org/Ajax-9B-GGUF", cmd="llama-server --model /m/a.gguf --port 8000 --alias Ajax"), None)
+    assert _endpoint(endpoint_db, ajax).name == "Ajax-9B-GGUF"
+    assert _launch_llm("org/other", 8000) == ajax
+    assert _endpoint(endpoint_db, ajax).name == "other"
+
+
+@pytest.mark.asyncio
+async def test_a_launch_that_fails_after_a_long_engine_install_leaves_no_model(endpoint_db, monkeypatch, endpoint_http_api):
+    import asyncio
+    import routes.cookbook_routes as cookbook_routes
+
+    endpoint_id = _launch_llm("organization-a/Model-A", 8001, serve_session_id="serve-slow")
+    serve = next(route.endpoint for route in cookbook_routes.setup_cookbook_routes().routes
+                 if route.path == "/api/model/serve" and "POST" in route.methods)
+    watchdog = dict(zip(serve.__code__.co_freevars, serve.__closure__))["_serve_crash_watchdog"].cell_contents
+    waited = []
+
+    async def fake_sleep(seconds):
+        waited.append(seconds)
+
+    def log(saved, session_id):
+        if sum(waited) < 1200:
+            return {"state": "alive", "output": "[odysseus] Installing vLLM in /engines/vllm."}
+        return {"state": "alive", "output": "=== Process exited with code 1 ==="}
+
+    monkeypatch.setattr(cookbook_routes, "task_log", log)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    await watchdog(endpoint_id=endpoint_id, session_id="serve-slow", remote=None, ssh_port=None, is_windows=False)
+    assert _endpoint(endpoint_db, endpoint_id) is None

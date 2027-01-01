@@ -33,6 +33,7 @@ import {
   isMarkdownVisualModeActive,
   isVisualMarkdownDoc,
   renderMarkdownCompatBanner,
+  setEditorModeSwitcher,
   setMarkdownModePreference,
 } from '../richEditor/markdownVisualSync.js';
 
@@ -108,6 +109,18 @@ export function _syncHeaderActions() {
     // "pdf" (rendered view) and "markdown" (source view).
     if (exportBtn) exportBtn.style.display = 'none';
     if (pdfViewBtn) pdfViewBtn.style.display = 'none';
+    // Every route that shows a document ends here, also an attached PDF.
+    document.querySelectorAll('.md-toolbar-pdf-only').forEach(el => { el.style.display = isForm ? '' : 'none'; });
+    if (isForm) {
+      const toolbar = document.getElementById('doc-md-toolbar');
+      const fontSizeBtn = document.getElementById('doc-fontsize-btn');
+      if (toolbar) {
+        toolbar.style.display = '';
+        if (toolbar.dataset.mode === 'code') toolbar.dataset.mode = 'pdf';
+        if (toolbar._syncOverflow) requestAnimationFrame(toolbar._syncOverflow);
+      }
+      if (fontSizeBtn) fontSizeBtn.style.display = 'none';
+    }
     if (true) {
       const explicit = _pdfViewState.get(activeDocId);
       const active = isForm && explicit !== false;
@@ -392,6 +405,8 @@ function mapCaretTextOffset(from, to, offset) {
  * @param {'visual'|'markdown'} requestedMode
  * @returns {boolean} true when the requested mode is shown
  */
+setEditorModeSwitcher(_setMarkdownEditorMode);
+
 export function _setMarkdownEditorMode(requestedMode, { focus = true, persistPreference = true, notifyBlocked = true, discardVisualDraft: forceDiscard = false } = {}) {
     const doc = activeDocId ? docs.get(activeDocId) : null;
     if (!doc || !isVisualMarkdownDoc(doc)) return false;

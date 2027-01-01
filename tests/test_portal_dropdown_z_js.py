@@ -110,3 +110,22 @@ def test_no_hardcoded_portal_z_literals_remain(rel):
     # guard avoids false-matching an unrelated 1000000 elsewhere.
     hits = re.findall(r"z-index:\s*10000[02](?!\d)", src)
     assert not hits, f"{rel} still has hardcoded portal z: {hits}"
+
+
+def test_editor_model_menu_opens_above_a_raised_editor():
+    source = (ROOT / "static/js/editor/modelMenu.js").read_text(encoding="utf-8")
+    assert "import { topPortalZ } from '../toolWindowZOrder.js';" in source
+    assert "panel.style.zIndex = String(Math.max(10060, topPortalZ()));" in source
+
+
+def test_editor_floating_layers_follow_the_editor_window():
+    css = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
+    block = css.split("/* Everything the editor floats on <body>.", 1)[1]
+    for name in (
+        ".ge-layer-thumb", ".ge-layer-lock-menu", ".ge-layers-merge-menu", ".ge-add-layer-menu",
+        ".ge-swatch-menu", ".ge-fx-menu", ".ge-adj-popup", "#ge-history-panel", ".ge-float-window",
+        ".ge-sam-overlay", ".ge-pcrop-overlay", ".ge-command-palette", "#ge-shortcuts-popover",
+    ):
+        assert name in block, name
+    layers = [int(z) for z in re.findall(r"calc\((\d+) \+ var\(--ge-lift, 0\)\)", block)]
+    assert layers and min(layers) >= 9999 and max(layers) <= 10030

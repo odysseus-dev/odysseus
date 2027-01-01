@@ -925,6 +925,12 @@ async def stream_execution(options, profile):
             inherited_sources=tuple(options.get('inherited_sources') or ()),
             own_data_read=bool(options.get('own_data_read')),
             delegated_credential=bool(options.get('delegated_credential')),
+            unattended=bool(
+                native
+                or unattended_native_runtime(options.get('client_runtime_context'))
+                or options.get('workload') == 'background'
+                or hook is not None
+            ),
             unattended_tools=NATIVE_WORKSPACE_TOOLS if native else frozenset(),
             approval_gate_bypassed=bool(
                 signed_session_grant or (exact_approval and exact_approval.allow_remaining_actions)),
@@ -1563,12 +1569,15 @@ async def stream_execution(options, profile):
                     async with provider_round as provider:
                         finish = finish_event if editor_saved else None
                         while (payload := await provider.next_progress(finish=finish)) is not None:
+                            _prev_gen = (len(result.text), len(result.reasoning), len(result.calls))
                             for chunk in result.observe(payload['chunk'], hold_answer=bool(
                                                             spec_answer_mode or recovering_answer
                                                             or answer_before_reminder is not None),
                                                         round_number=state.rounds,
                                                         hide_text_calls=bool(round_schemas)):
                                 yield chunk
+                            if (len(result.text), len(result.reasoning), len(result.calls)) != _prev_gen:
+                                state.usage.note_delta(perf_counter())
                         provider.generation_failed = bool(result.error)
                         if finish is not None and finish.is_set() and not result.error:
                             finished_editor = True

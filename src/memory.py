@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+_ACTIVE_STATUS = "active"
+
 
 class MemoryStoreUnreadable(RuntimeError):
     """memory.json exists on disk but could not be read or parsed.
@@ -271,7 +273,16 @@ class MemoryManager:
 
         return apply()
 
-    def load(self, owner: str = None) -> List[Dict]:
+    @staticmethod
+    def is_active(entry: Dict) -> bool:
+        """Whether an entry may still be injected into prompts or search."""
+        if not isinstance(entry, dict):
+            return False
+        if (entry.get("status") or _ACTIVE_STATUS) != _ACTIVE_STATUS:
+            return False
+        return not entry.get("invalid_at")
+
+    def load(self, owner: str = None, include_inactive: bool = False) -> List[Dict]:
         """Load memory entries, optionally filtered by owner."""
         entries = self.load_all()
         if owner is None:

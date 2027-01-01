@@ -281,18 +281,61 @@ def _skill_dump(sk) -> Dict:
 # Task management tool
 # ---------------------------------------------------------------------------
 
-def _task_date_utc(value):
-    """Parse the advertised one-off ISO datetime into the DB's naive UTC."""
-    from datetime import datetime, timezone
+def _task_zone(name):
+    """The named IANA zone for a task's times, or None when they are in UTC."""
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(str(name))
+    except Exception as exc:
+        raise ValueError(f"Unknown timezone {name!r}; use an IANA name such as Europe/Paris") from exc
+
+
+def _next_run_text(next_run, zone):
+    """When the task runs next, as the user reads the clock."""
+    from datetime import timezone
+    if not next_run:
+        return ""
+    if not zone:
+        return f". Next run: {next_run.isoformat()}Z"
+    local = next_run.replace(tzinfo=timezone.utc).astimezone(zone)
+    return f". Next run: {local:%A %Y-%m-%d %H:%M} ({zone.key})"
+
+
+def _task_date_utc(value, zone=None):
+    """Parse the one-off ISO datetime into the DB's naive UTC. With a zone it is that zone's clock time."""
+    from datetime import datetime, timedelta, timezone
     if not isinstance(value, str) or not value.strip():
         raise ValueError("scheduled_date is required for a one-off task")
     try:
         parsed = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
     except ValueError as exc:
         raise ValueError("scheduled_date must be an ISO datetime") from exc
+    if zone is not None and parsed.utcoffset() in (None, timedelta(0)):
+        parsed = parsed.replace(tzinfo=zone)
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     return parsed
+
+
+def _crosses_midnight(task, zone):
+    """Whether a UTC schedule that names days falls on other days in this zone."""
+    from datetime import datetime, timezone
+    fields = (task.cron_expression or '').split() if task.schedule == 'cron' else []
+    if task.schedule == 'cron':
+        if len(fields) != 5 or fields[2:] == ['*', '*', '*']:
+            return False
+        if not (fields[0].isdigit() and fields[1].isdigit()):
+            return True
+        hour, minute = int(fields[1]), int(fields[0])
+    elif task.schedule in ('weekly', 'monthly'):
+        hour, minute = (int(part) for part in (task.scheduled_time or '09:00').split(':')[:2])
+    else:
+        return False
+    utc = datetime.now(timezone.utc).replace(hour=hour, minute=minute)
+    return utc.astimezone(zone).date() != utc.date()
+
 
 def _task_structured_schedule(args, fallback_time=None):
     """Translate unambiguous day fields into the scheduler's legacy format."""
@@ -327,7 +370,7 @@ def _task_structured_schedule(args, fallback_time=None):
 
 
 def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], action_name: Optional[str],
-                              output_target: Optional[str]) -> Optional[Dict]:
+                              output_target: Optional[str] = None) -> Optional[Dict]:
     """Apply the shared admin-only task-action policy to a tool call.
 
     ``POST /api/tasks`` and the scheduler both refuse ``run_local``,
@@ -497,16 +540,18 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             # Compute next_run for schedule triggers
             next_run = None
             scheduled_date = None
+            zone = _task_zone(args.get("timezone"))
             if trigger_type == "schedule":
                 schedule = args.get("schedule", "daily")
                 if args.get('scheduled_date') and schedule != 'once':
                     raise ValueError('scheduled_date is only for schedule=once; use day_of_month and scheduled_time for monthly tasks, or weekdays and scheduled_time for weekly tasks')
                 if schedule == "once":
-                    scheduled_date = _task_date_utc(args.get("scheduled_date"))
+                    scheduled_date = _task_date_utc(args.get("scheduled_date"), zone)
                 next_run = compute_next_run(
                     schedule, args.get("scheduled_time", "09:00"),
                     args.get("scheduled_day"), scheduled_date,
                     cron_expression=args.get("cron_expression"),
+                    tz_name=zone.key if zone else None,
                 )
                 if schedule == "once" and next_run is None:
                     return {"error": "scheduled_date must be in the future", "exit_code": 1}
@@ -530,6 +575,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 action=args.get("action_name"),
                 schedule=args.get("schedule", "daily") if trigger_type == "schedule" else None,
                 scheduled_time=args.get("scheduled_time", "09:00") if trigger_type == "schedule" else None,
+                timezone=zone.key if zone and trigger_type == "schedule" and args.get("schedule") != "once" else None,
                 scheduled_day=args.get("scheduled_day"),
                 scheduled_date=scheduled_date,
                 cron_expression=args.get("cron_expression") if trigger_type == "schedule" else None,
@@ -543,7 +589,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             )
             db.add(task)
             db.commit()
-            return {"response": f"Created task '{name}' (id: {task_id})", "task_id": task_id, "exit_code": 0}
+            return {"response": f"Created task '{name}' (id: {task_id}){_next_run_text(next_run, zone)}", "task_id": task_id, "exit_code": 0}
 
         elif action == "edit":
             task, error = _task_by_id_or_exact_name("edit")
@@ -565,6 +611,17 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if denied:
                 return denied
 
+            asked_zone = _task_zone(args.get("timezone"))
+            retimed = any(args.get(field) is not None for field in (
+                "schedule", "scheduled_time", "weekdays", "day_of_month", "scheduled_day", "cron_expression"))
+            if (asked_zone and retimed and (args.get("schedule") or task.schedule) != "once"
+                    and not _resolve_task_timezone(db, task)):
+                named_days = any(args.get(field) is not None for field in (
+                    "weekdays", "day_of_month", "scheduled_day", "cron_expression"))
+                if not named_days and args.get("schedule") in (None, task.schedule) and _crosses_midnight(task, asked_zone):
+                    raise ValueError("This task's days are stored in UTC. Supply its weekdays or day_of_month "
+                                     "together with the new scheduled_time")
+                task.timezone = asked_zone.key
             if 'weekdays' in args or 'day_of_month' in args:
                 clock = task.scheduled_time
                 if task.schedule == 'cron':
@@ -581,7 +638,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 try:
                     clock = datetime.strptime(args['scheduled_time'], '%H:%M')
                 except (TypeError, ValueError) as exc:
-                    raise ValueError('scheduled_time must be HH:MM UTC') from exc
+                    raise ValueError('scheduled_time must be HH:MM') from exc
                 fields = (task.cron_expression or '').split()
                 if len(fields) != 5:
                     raise ValueError('Supply cron_expression to retime a schedule without a five-field cron expression')
@@ -624,7 +681,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if "scheduled_date" in args:
                 if args.get('scheduled_date') and task.schedule != 'once':
                     raise ValueError('scheduled_date is only for schedule=once; use day_of_month and scheduled_time for monthly tasks, or weekdays and scheduled_time for weekly tasks')
-                task.scheduled_date = _task_date_utc(args["scheduled_date"])
+                task.scheduled_date = _task_date_utc(args["scheduled_date"], asked_zone)
                 changed.append("scheduled_date")
                 schedule_changed = True
 
@@ -645,9 +702,14 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
 
             db.commit()
             answer = f"Updated task '{task.name}': {', '.join(changed)}"
-            if zone and task.schedule != "once" and task.next_run:
+            if asked_zone and schedule_changed:
+                answer += _next_run_text(task.next_run, asked_zone)
+            elif zone and task.schedule != "once" and task.next_run:
                 # The model may have converted to UTC, as it does for other tasks.
                 answer += f". Its schedule is in {zone} time, not UTC. Next run: {task.next_run.isoformat()}Z"
+            elif not schedule_changed and task.schedule and task.next_run:
+                shown = _task_zone(_resolve_task_timezone(db, task))
+                answer += f". The schedule was not changed{_next_run_text(task.next_run, shown)}"
             return {"response": answer, "exit_code": 0}
 
         elif action == "delete":

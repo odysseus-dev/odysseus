@@ -2,11 +2,11 @@ import { effectiveTemperature, loadSessionTemperature } from '../sessionTemperat
 // compare/panes.js — pane lifecycle, actions, layout
 import state from './state.js';
 import { _persistSelections } from './models.js';
-import { buildVoteBar } from './vote.js?v=20260828resendcaldrag1';
+import { buildVoteBar } from './vote.js?v=20261231release104';
 import {
   ICON_REROLL, ICON_COPY, ICON_EXPAND, ICON_COLLAPSE, ICON_PLAY, ICON_CODE, ICON_DICE,
 } from './icons.js?v=20260908compareprompts1';
-import uiModule from '../ui.js?v=20260916largetoolscroll1';
+import uiModule from '../ui.js?v=20261231release104';
 import spinnerModule from '../spinner.js';
 import { bindMenuDismiss } from '../escMenuStack.js';
 

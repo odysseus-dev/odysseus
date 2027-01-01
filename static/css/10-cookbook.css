@@ -1376,6 +1376,40 @@
   max-width: none;
   justify-self: start;
 }
+.hwfit-serve-row-core .hwfit-launch-name {
+  grid-column: span 2;
+}
+.hwfit-serve-row-core:has(.hwfit-router-label) {
+  display: flex;
+  flex-wrap: wrap;
+}
+.hwfit-serve-row-core:has(.hwfit-router-label) > label {
+  flex: 0 0 80px;
+}
+.hwfit-serve-row-core:has(.hwfit-router-label) > label:has(.hwfit-sf[data-field]) {
+  left: 0;
+}
+.hwfit-serve-row-core:has(.hwfit-router-label) > :is(.hwfit-context-label, .hwfit-router-label) {
+  flex-basis: 100px;
+}
+.hwfit-serve-row-core:has(.hwfit-router-label) > .hwfit-mtp-label {
+  flex-basis: 84px;
+}
+.hwfit-mtp-label select {
+  width: 100%;
+}
+.hwfit-serve-row-core:has(.hwfit-router-label) > .hwfit-launch-name {
+  flex: 1 1 140px;
+}
+@media (max-width: 768px) {
+  .hwfit-serve-row-core:has(.hwfit-router-label) > .hwfit-context-label {
+    flex-basis: 138px;
+  }
+}
+.hwfit-context-label:has(+ .hwfit-router-label) .hwfit-auto-ctx-note {
+  width: 0;
+  overflow: visible;
+}
 .hwfit-context-control {
   display: block;
   position: relative;
@@ -1439,6 +1473,13 @@
   }
 }
 @media (max-width: 768px) {
+  [data-llama-mode-toggle].mode-toggle.mode-toggle-three .mode-toggle-btn {
+    padding: 0 4px;
+  }
+  .hwfit-context-label:has(+ .hwfit-router-label) .hwfit-auto-ctx-note {
+    width: 100%;
+    white-space: normal;
+  }
   .hwfit-serve-row-core .hwfit-context-label {
     display: flex;
     flex-direction: column;
@@ -2015,6 +2056,46 @@
   background: color-mix(in srgb, var(--color-error, #f44) 8%, var(--bg));
 }
 
+.cookbook-found { margin-top: 10px; }
+.cookbook-found-server {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+.cookbook-btn.cookbook-found-rescan { position: static; margin: 0 0 0 auto; }
+.cookbook-btn.cookbook-found-rescan,
+.cookbook-btn.cookbook-found-add,
+.cookbook-btn.cookbook-found-manage,
+.cookbook-found-key { height: 24px; min-height: 24px; box-sizing: border-box; font-size: 11px; }
+.cookbook-btn.cookbook-found-rescan,
+.cookbook-btn.cookbook-found-add,
+.cookbook-btn.cookbook-found-manage { padding: 0 10px; }
+.cookbook-found-server { color: var(--cookbook-server-accent, var(--cookbook-server-color, var(--fg))); }
+.cookbook-found-row {
+  margin: 0 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--fg) 3%, var(--bg));
+}
+.cookbook-found-row .cookbook-task-header { cursor: default; border-bottom: 0; }
+.cookbook-found-row .cookbook-task-name { flex: 0 1 auto; }
+.cookbook-found-row .cookbook-btn { position: static; margin: 0; padding: 3px 10px; }
+.cookbook-found-row .cookbook-found-add { white-space: nowrap; }
+.cookbook-found-key { width: 150px; min-width: 0; padding: 0 8px; }
+.cookbook-found-logo { display: inline-flex; width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; opacity: 0.5; }
+.cookbook-found-details { flex: 1; min-width: 0; font-size: 11px; color: var(--fg-muted); }
+.cookbook-found-server .cookbook-srv-status { position: static; flex-shrink: 0; }
+@media (max-width: 768px) {
+  .cookbook-found-row .cookbook-task-header { flex-wrap: wrap; }
+  .cookbook-found-row .cookbook-task-name { flex: 1; }
+  .cookbook-found-details { order: 1; flex-basis: 100%; }
+  .cookbook-found-added { display: none; }
+  .cookbook-found-key { order: 2; flex: 1; }
+  .cookbook-found-key + .cookbook-found-add { order: 2; }
+}
+.cookbook-found-added { font-size: 11px; color: var(--fg-muted); white-space: nowrap; }
 .cookbook-task-header {
   display: flex;
   align-items: center;
@@ -4284,4 +4365,72 @@
     padding: 6px 10px;
     font-size: 11px;
   }
+}
+
+/* News card at the top of Cookbook */
+.cookbook-news {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 14px;
+  padding: 12px 34px 12px 14px;
+  margin-bottom: 8px;
+  border: 1px solid var(--accent, var(--red));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent, var(--red)) 8%, var(--bg));
+}
+.cookbook-dep-new { margin-top: 3px; font-size: 11px; color: var(--accent, var(--red)); }
+.cookbook-dep-new span { opacity: 0.7; }
+.cookbook-news[hidden] { display: none; }
+.cookbook-news-logo {
+  flex: 0 0 auto;
+  width: 88px;
+  height: 32px;
+  background: var(--fg);
+  -webkit-mask: url('/static/icons/ajax-logo.png') center / contain no-repeat;
+  mask: url('/static/icons/ajax-logo.png') center / contain no-repeat;
+}
+.cookbook-news-text { flex: 1 1 220px; min-width: 0; font-size: 12px; line-height: 1.45; }
+.cookbook-news-text strong { display: block; font-size: 13px; }
+.cookbook-news-text span { opacity: 0.75; }
+.cookbook-news-text a { color: var(--accent, var(--red)); }
+.cookbook-news-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cookbook-news-actions .cookbook-news-go {
+  position: static;
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 82px;
+  height: 28px;
+  margin: 0;
+  padding: 0 12px;
+  border-color: var(--accent, var(--red));
+  background: var(--accent, var(--red));
+  color: #fff;
+  white-space: nowrap;
+}
+.cookbook-news-actions select { min-width: 0; max-width: 250px; height: 28px; margin: 0; padding-top: 0; padding-bottom: 0; }
+.cookbook-docker-note { flex-wrap: wrap; }
+.cookbook-docker-command { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cookbook-docker-command[hidden], .cookbook-news-actions .cookbook-news-go[hidden] { display: none; }
+.cookbook-docker-command code { flex: 1 1 auto; min-width: 0; padding: 8px 10px; border-radius: 6px; background: var(--bg); font-size: 11px; overflow-wrap: anywhere; user-select: all; }
+.cookbook-docker-command .cookbook-btn { flex: 0 0 auto; position: static; height: 28px; margin: 0; }
+.cookbook-news-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 16px;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.cookbook-news-close:hover { opacity: 1; }
+@media (max-width: 768px) {
+  .cookbook-news { flex-wrap: wrap; gap: 8px 12px; }
+  .cookbook-news-actions { flex: 1 1 100%; }
+  .cookbook-news-actions select { flex: 1 1 auto; max-width: none; }
 }
