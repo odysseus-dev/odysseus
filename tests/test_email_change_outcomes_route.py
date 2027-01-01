@@ -85,9 +85,11 @@ class Mailbox:
             return SimpleNamespace(content=[SimpleNamespace(text=(
                 'Created Odysseus email draft [Hello](#document-1) (document ID: 19e5690d-8bd6) from Home. '
                 'It has not been sent; open the document in Odysseus to review and send.'))], isError=False)
-        if REPORTS[0] is None:
+        # One report for every call, or a list with one for each.
+        report = REPORTS[0].pop(0) if isinstance(REPORTS[0], list) else REPORTS[0]
+        if report is None:
             raise TimeoutError('timed out')
-        return SimpleNamespace(content=[SimpleNamespace(text=REPORTS[0])], isError=False)
+        return SimpleNamespace(content=[SimpleNamespace(text=report)], isError=False)
 
 
 async def connect_mailbox():
@@ -120,7 +122,7 @@ async def main():
                 # Each engine lists the mail tools under its own names.
                 SCRIPTS[model] = [step if isinstance(step, str) or kind == 'Ajax'
                                   else [step[0].removeprefix('mcp__email__'), step[1]] for step in script]
-                REPORTS[:], CALLS[:], TOLD[:] = [report], [], []
+                REPORTS[:], CALLS[:], TOLD[:] = [list(report) if isinstance(report, list) else report], [], []
                 response = await client.post('/api/chat_stream', data={
                     'session': sid, 'mode': 'agent', 'use_rag': 'false', 'no_memory': 'true',
                     'no_documents': 'true', 'message': message})
@@ -171,6 +173,9 @@ OUTCOMES = {
 }
 
 
+WRONG_ACCOUNT = "Error: Email account not found for selector 'bob@example.com'. Available accounts: Home"
+
+
 @pytest.fixture(scope="module")
 def played(tmp_path_factory):
     base = tmp_path_factory.mktemp("email-outcomes")
@@ -186,6 +191,13 @@ def played(tmp_path_factory):
         ["draft, sent", message, [DRAFT, SEND, "Email sent to bob@example.com."], OUTCOMES["send", "done"][0]],
         ["draft, unknown", message, [DRAFT, SEND, *OTHER_SENDS, "It couldn't be sent. Shall I try again?"], None],
     ]
+    wrong = [SEND[0], {**SEND[1], "account": "bob@example.com"}]
+    cases.append(["wrong account, sent", message, [wrong, SEND, "Email sent to bob@example.com."],
+                  [WRONG_ACCOUNT, OUTCOMES["send", "done"][0]]])
+    delete = CHANGES["delete"][2]
+    work = [delete[0], {**delete[1], "account": "Work"}]
+    cases.append(["two accounts", CHANGES["delete"][0], [SEARCH, delete, work, "I deleted the emails."],
+                  [OUTCOMES["delete", "partial"][0], OUTCOMES["delete", "done"][0]]])
     listing = ["mcp__email__list_emails", {"max_results": 20}]
     cases += [[claim, message, [listing, DRAFT, claim, claim, claim], None] for claim in FALSE_CLAIMS]
     environment = {
@@ -239,6 +251,19 @@ def test_a_false_sent_claim_gets_the_result(played, claim, model):
     assert turn["calls"] == ["draft_email"]
     fact = "A draft to bob@example.com was saved. It has not been sent."
     assert turn["saved"] == (f"{claim}\n\n{fact}" if model == "Ajax" else fact)
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_an_email_can_be_sent_after_a_wrong_account(played, model):
+    turn = played["wrong account, sent"][model]
+    assert turn["calls"] == ["send_email", "send_email"] and turn["saved"] == "Email sent to bob@example.com."
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_delete_in_two_accounts_gives_one_total(played, model):
+    turn, total = played["two accounts"][model], "3 of 4 emails were moved to Trash."
+    assert turn["calls"] == ["bulk_email", "bulk_email"]
+    assert turn["saved"] == (f"I deleted the emails.\n\n{total}" if model == "Ajax" else total)
 
 
 def test_both_engines_were_used(played):

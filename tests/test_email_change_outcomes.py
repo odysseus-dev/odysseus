@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from backend.agent.mail_outcomes import (
-    _RESULTS, MailOutcome, MailReport, MailState, _fact, is_outcome_note, mail_outcome,
+    _RESULTS, MailOutcome, MailReport, MailState, _fact, is_outcome_note, mail_outcome, send_result_unknown,
 )
 from mcp_servers import email_server
 from src import clean_agent_preview as preview
@@ -347,7 +347,94 @@ def test_a_success_settles_an_earlier_failure_for_the_same_emails_only(tmp_path,
     done = "I deleted the email."
     assert answer(tmp_path, monkeypatch, [(one, failed), (one, "Deleted UID 42.")], done)[0] == done
     shown, _ = answer(tmp_path, monkeypatch, [(one, failed), (two, "Deleted UID 43.")], "Done.")
-    assert shown == "The email was not moved to Trash. 1 email was moved to Trash."
+    assert shown == "1 of 2 emails was moved to Trash."
+
+
+ACCOUNT_ERRORS = (
+    "Error: Email account not found for selector 'bob@example.com'. Available accounts: Home, Work",
+    "Error: No email account is configured for the authenticated owner. Say so and give the user this link",
+    "Error: Error: email MCP requires an authenticated owner or ODYSSEUS_MCP_EMAIL_OWNER when owner-scoped",
+)
+
+
+@pytest.mark.parametrize("error", ACCOUNT_ERRORS)
+def test_a_wrong_account_means_that_nothing_was_done(tmp_path, monkeypatch, error):
+    send = (SEND, {**SEND_BOB[1], "account": "bob@example.com"})
+    assert answer(tmp_path, monkeypatch, [(send, error)], "Done.")[0] == "The email to bob@example.com was not sent."
+    reworded = (SEND, {**SEND_BOB[1], "body": "hello Bob"})
+    for again in (SEND_BOB, reworded):
+        assert answer(tmp_path, monkeypatch, [(send, error), (again, SENT)], "Email sent.", ajax=True) == "Email sent."
+    delete = (BULK, {**DELETE_TWO[1], "account": "bob@example.com"})
+    assert answer(tmp_path, monkeypatch, [(delete, error)], "Done.")[0] == "No emails were moved to Trash."
+    right = (BULK, {**DELETE_TWO[1], "account": "Home"})
+    steps = [(delete, error), (right, TRASHED)]
+    assert answer(tmp_path, monkeypatch, steps, "Both are deleted.", ajax=True) == "Both are deleted."
+    event = {"tool": SEND, "command": json.dumps(send[1]), "operation_success": False}
+    assert not send_result_unknown([{**event, "reported": error}])
+    assert send_result_unknown([{**event, "reported": "Error: Connection unexpectedly closed"}])
+
+
+def test_a_later_message_that_failed_is_not_hidden_by_an_earlier_one(tmp_path, monkeypatch):
+    second = (SEND, {**SEND_BOB[1], "body": "something else"})
+    steps = [(SEND_BOB, SENT), (second, "Error: The email was not sent: refused")]
+    assert "was not sent" in answer(tmp_path, monkeypatch, steps, "I sent both emails.")[0]
+
+
+def trash(*uids, account="Home", **more):
+    return (BULK, {"action": "delete", "uids": list(uids), "account": account, **more})
+
+
+THREE = "Done — 3 email(s) moved to Trash."
+ONE = "Done — 1 email(s) moved to Trash."
+NO_MATCH = "Error: No matching UIDs found in INBOX; 0 of 3 email(s) moved to Trash."
+TWO_OF_THREE = "2 of 3 emails were moved to Trash."
+REST = " The rest was not changed."
+LOST = TimeoutError("timed out")
+UNKNOWN = "It is not known whether the emails were moved to Trash. Check the mailbox first."
+
+
+@pytest.mark.parametrize("steps, line", [
+    ([(trash("1", "2", "3"), PART), (trash("1", "2", "3", account="Work"), THREE)], "5 of 6 emails were moved to Trash."),
+    ([(trash("1", "2", "3", account=""), PART), (trash("1", "2", "3", account="Work"), THREE)],
+     "5 of 6 emails were moved to Trash."),
+    ([(trash("1", "2", "3", account="Work"), THREE), (trash("1", "2", "3"), PART)],
+     "5 of 6 emails were moved to Trash." + REST),
+    ([(trash("1", "2", "3"), PART), (trash("1", "2", "3"), NO_MATCH)], TWO_OF_THREE + REST),
+    ([(trash("1", "2", "3"), PART), (trash("3"), NO_MATCH)], TWO_OF_THREE + REST),
+    ([(trash("1", "2", "3"), PART), (trash("1", "2", "3", account=""), NO_MATCH)], TWO_OF_THREE + REST),
+    ([(trash("1", "2", "3"), PART), (trash("3"), ONE)], ""),
+    ([(trash("1", "2", "3", account=""), PART), (trash("3"), ONE)], ""),
+    ([(trash("1", "2", "3"), PART), (trash("7"), ONE)], "3 of 4 emails were moved to Trash."),
+    ([(trash("1", "2", "3"), PART), (trash("8", "9"), LOST)], TWO_OF_THREE + " " + UNKNOWN),
+    ([(trash("1", "2"), LOST), (trash("1", "2"), NO_MATCH)], UNKNOWN),
+    ([(trash("1", "2"), LOST), (trash("1", "2"), TRASHED)], ""),
+    ([(trash("1", "2"), LOST), (trash("1", "2", account="Work"), TRASHED)], UNKNOWN),
+])
+def test_several_steps_of_one_change_give_one_line(tmp_path, monkeypatch, steps, line):
+    text = "I deleted the emails you asked about."
+    shown = answer(tmp_path, monkeypatch, steps, text, ajax=True)
+    if line == UNKNOWN and any(report is TRASHED for _, report in steps):
+        line = "2 emails were moved to Trash. " + line
+    assert shown == (f"{text}\n\n{line}" if line else text)
+    assert is_outcome_note(line) or not line
+    total = answer(tmp_path, monkeypatch, steps, "Done.")[0]
+    assert total == (line or ("3 emails were moved to Trash." if len(steps[0][0][1]["uids"]) == 3
+                              else "2 emails were moved to Trash."))
+
+
+def test_a_correct_count_for_one_account_stays_and_the_total_follows(tmp_path, monkeypatch):
+    steps = [(trash("1", "2", "3"), PART), (trash("1", "2", "3", account="Work"), THREE)]
+    text = "I deleted the 3 emails from your Work account."
+    total = "5 of 6 emails were moved to Trash."
+    assert answer(tmp_path, monkeypatch, steps, text) == (text + "\n\n" + total, "")
+    assert answer(tmp_path, monkeypatch, steps, text, ajax=True) == text + "\n\n" + total
+    assert "6 emails were deleted" not in answer(tmp_path, monkeypatch, steps, "All 6 emails were deleted.")[0]
+
+
+def test_marking_the_same_emails_twice_counts_once(tmp_path, monkeypatch):
+    read = (BULK, {"action": "mark_read", "uids": ["1", "2"]})
+    steps = [(read, "Done — 2 email(s) marked read.")] * 2
+    assert answer(tmp_path, monkeypatch, steps, "Done.")[0] == "2 emails were marked as read."
 
 
 def test_a_report_about_another_record_is_not_judged_by_the_mail():
@@ -476,3 +563,53 @@ def test_a_move_that_cannot_be_checked_is_not_reported_as_nothing_changed(monkey
         monkeypatch.setattr(email_server, name, value)
     report = asyncio.run(email_server.call_tool("bulk_email", DELETE_TWO[1]))[0].text
     assert mail_outcome(*DELETE_TWO, report, succeeded=not report.startswith("Error:")).state is MailState.UNKNOWN
+
+
+@pytest.mark.parametrize("tool, arguments", [
+    (SEND, SEND_BOB[1]), ("mcp__email__reply_to_email", {"uid": "42", "body": "hello"}), DELETE_TWO, ARCHIVE_TWO,
+    ("mcp__email__delete_email", {"uid": "42"}), ("mcp__email__archive_email", {"uid": "42"}),
+    (BULK, {"action": "delete", "permanent": True, "uids": ["41"]}), (BULK, {"action": "mark_read", "all_unread": True}),
+    ("mcp__email__mark_email_read", {"uid": "42"}),
+])
+@pytest.mark.parametrize("fails", ["account", "connection", "nothing"])
+def test_a_failure_before_the_mail_server_is_reached_changed_nothing(monkeypatch, tool, arguments, fails):
+    """The same call stays unknown when the connection is lost after that."""
+    class Lost(Imap):
+        def select(self, *args, **kwargs):
+            return "OK", []
+
+        def uid(self, command, *args):
+            if command == "FETCH" and "BODY" in str(args):
+                return "OK", [(b"1", b"From: bob@example.com\r\nSubject: Hi\r\n\r\nHi")]
+            if command in {"FETCH", "SEARCH"}:
+                return "OK", [b"1 (UID 41)", b"2 (UID 42)"] if command == "FETCH" else [b"41 42"]
+            raise OSError("connection lost")
+
+    def config(account=None):
+        if fails == "account":
+            raise email_server._MailAccountError("Email account not found for selector 'x'. Available accounts: Home")
+        return {"trash_folder": "Trash", "archive_folder": "Archive", "from_address": "me@example.com",
+                "smtp_host": "mail.example", "smtp_user": "me", "smtp_password": "x"}
+
+    def connect(account=None, cfg=None):
+        config(account)
+        if fails == "connection":
+            raise ConnectionRefusedError("refused")
+        return Lost()
+
+    for name, value in {
+        "_clear_email_list_cache": lambda: None, "_read_accounts_from_db": lambda: [], "_list_accounts_raw": lambda: [],
+        "_mcp_owner_required": lambda rows: False, "_read_agent_email_confirm_setting": lambda: False,
+        "_fixture_email_enabled": lambda: False, "_load_config": config, "_imap_connect": connect,
+        "_resolve_send_config": lambda account: (account, config()),
+        "_smtp_connect": lambda *args, **kwargs: connect() and Smtp(smtplib.SMTPServerDisconnected("gone")),
+        "_resolve_folder": lambda conn, folder, role: folder, "_note_subjects": lambda *args: None,
+    }.items():
+        monkeypatch.setattr(email_server, name, value)
+    report = asyncio.run(email_server.call_tool(tool.removeprefix("mcp__email__"), arguments))[0].text
+    state = mail_outcome(tool, arguments, report, succeeded=not report.startswith("Error:")).state
+    if fails != "nothing":
+        assert state is MailState.UNCHANGED, report
+    elif not arguments.get("permanent") and not tool.endswith("mark_email_read"):
+        # Those two turn a lost connection into "failed" themselves.
+        assert state is MailState.UNKNOWN, report

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Iterable, Mapping
@@ -41,6 +40,9 @@ class MailOutcome:
     people: frozenset = frozenset()
     action_id: str = ''
     in_place: bool = False   # a move from a folder to the same folder
+    no_account: bool = False   # refused before any mailbox was chosen
+    parts: tuple[int, ...] = ()   # what each call changed, when several were added up
+    rest_unchanged: bool = True   # False once a later call changed more
 
 
 _RESULTS = {
@@ -59,10 +61,13 @@ _DONE = re.compile(r'(?:Done — (\d+) email\(s\) |(?:Deleted|Permanently delete
 _LEFT = re.compile(r'Done — \d+ email\(s\) [^.]*\. (\d+) of the (\d+) requested were not ')
 _SENT_TO_SOME = re.compile(r'Sent email to (\d+) of (\d+) recipients\b')
 # Failures that the server reports before it changed or sent anything.
+_NO_ACCOUNT = re.compile(
+    r'(?:Error:\s*)*(?:Email account not found for selector |No email account is configured |'
+    r'email MCP requires an authenticated owner )', re.I)
 _NOTHING_DONE = re.compile(
     r'(?:Error:\s*)?(?:Failed to (?:delete|archive|unarchive|mark|move|fetch) |No matching UIDs |There are no unread emails |'
     r'The email was not sent\b|uid is required|uid and body are required|to, subject, and body are required|'
-    r'MCP server not connected|Email account [^\n]{0,200} has no SMTP configured|No SMTP-capable email account |[^\n]{0,300}\bso nothing changed\b)', re.I)
+    r'MCP server not connected|Failed to stash draft: |Pending-email storage unavailable|Email account [^\n]{0,200} has no SMTP configured|No SMTP-capable email account |[^\n]{0,300}\bso nothing changed\b)', re.I)
 _DRAFTED = re.compile(r'Created Odysseus (?:email|reply) draft |Generated AI reply and created ')
 _ADDRESS = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
 
@@ -91,7 +96,7 @@ def mail_outcome(tool: str, arguments: Any, report: str, *, succeeded: bool, act
     operation = _operation(tool.removeprefix(PREFIX), arguments)
     if not operation:
         return None
-    place = (str(arguments.get('account') or ''), str(arguments.get('folder') or ''))
+    place = (str(arguments.get('account') or '').strip().casefold(), str(arguments.get('folder') or ''))
     recipient = ''
     if operation in {'send', 'draft'}:
         selected = [str(arguments.get('to') or arguments.get('uid') or '')]
@@ -100,10 +105,14 @@ def mail_outcome(tool: str, arguments: Any, report: str, *, succeeded: bool, act
     else:
         uids = arguments.get('uids')
         selected = [str(uid) for uid in (uids if isinstance(uids, (list, tuple)) else [arguments.get('uid')]) if uid]
+    in_place = operation in _FOLDERS and bool(_FOLDERS[operation].fullmatch(place[1].strip()))
+    if operation not in {'send', 'draft'}:
+        # The server's own default when no folder is given.
+        place = (place[0], place[1].strip().casefold() or ('archive' if operation == 'inbox' else 'inbox'))
     outcome = MailOutcome(operation, MailState.UNKNOWN, 0, len(set(selected)),
                           frozenset((*place, uid) for uid in selected), recipient,
                           frozenset(address.casefold() for address in _ADDRESS.findall(str(arguments.get('to') or ''))),
-                          action_id, operation in _FOLDERS and bool(_FOLDERS[operation].fullmatch(place[1].strip())))
+                          action_id, in_place)
     report = str(report or '').strip()
     if operation == 'draft':
         if succeeded and _DRAFTED.match(report):
@@ -121,6 +130,8 @@ def mail_outcome(tool: str, arguments: Any, report: str, *, succeeded: bool, act
         if some:
             return replace(outcome, state=MailState.PARTIAL, changed=int(some[1]), requested=int(some[2]))
         return replace(outcome, state=MailState.CHANGED, changed=changed, requested=changed)
+    if _NO_ACCOUNT.match(report):
+        return replace(outcome, state=MailState.UNCHANGED, no_account=True)
     if _NOTHING_DONE.match(report):
         return replace(outcome, state=MailState.UNCHANGED)
     return outcome
@@ -151,7 +162,8 @@ def _fact(outcome: MailOutcome) -> str:
     if state is MailState.CHANGED:
         return f"{_emails(changed)} {'was' if changed == 1 else 'were'} {result}."
     if state is MailState.PARTIAL:
-        return f"{changed} of {requested} emails {'was' if changed == 1 else 'were'} {result}. The rest was not changed."
+        return f"{changed} of {requested} emails {'was' if changed == 1 else 'were'} {result}." + (
+            ' The rest was not changed.' if outcome.rest_unchanged else '')
     if state is MailState.UNCHANGED:
         return f"{'The email was not' if requested == 1 else 'No emails were'} {result}."
     return (f"It is not known whether the {'email was' if requested == 1 else 'emails were'} {result}. "
@@ -169,7 +181,7 @@ _FACT = (
     rf'It is not known whether the email{_TO} was sent\. Check your Sent folder first, '
     r'because sending it again could deliver it twice\.|'
     rf'\d+ emails? (?:was|were) {_RESULT}\.|'
-    rf'\d+ of \d+ emails (?:was|were) {_RESULT}\. The rest was not changed\.|'
+    rf'\d+ of \d+ emails (?:was|were) {_RESULT}\.(?: The rest was not changed\.)?|'
     rf'(?:The email was not|No emails were) {_RESULT}\.|'
     rf'It is not known whether the emails? (?:was|were) {_RESULT}\. Check the mailbox first\.)')
 _NOTE = re.compile(rf'(?:{_FACT}(?: |$))*(?:External operation\b.*)?')
@@ -255,6 +267,83 @@ _COUNT = re.compile(
     rf"(?:^\W*|\b(?:all|the|these|those)\s+)(\d+|{'|'.join(_WORDS)})\s+(?:was|were|have|has)\b", re.I)
 
 
+def _same_place(one: tuple[str, str], other: tuple[str, str]) -> bool:
+    """Whether two calls may mean the same mailbox folder. No account means the default one."""
+    return one[1] == other[1] and (one[0] == other[0] or not one[0] or not other[0])
+
+
+@dataclass
+class _Batch:
+    """Emails of one folder that one or more calls were about."""
+    place: tuple[str, str]
+    uids: set
+    changed: int
+    requested: int
+
+    def add(self, item: MailOutcome, place: tuple[str, str], uids: set) -> bool:
+        """Add a later call about the same emails, or leave it for a batch of its own."""
+        common = len(uids & self.uids)
+        if not common or not _same_place(place, self.place):
+            return False
+        # UIDs repeat across accounts, so an unnamed account only matches for what was left over.
+        if place[0] != self.place[0] and not (uids <= self.uids and item.changed <= self.requested - self.changed):
+            return False
+        self.uids |= uids
+        self.requested = len(self.uids)
+        # A moved email has left the folder, but a read flag can be set twice.
+        again = min(common, self.changed, item.changed) if item.operation in {'read', 'unread'} else 0
+        self.changed = min(self.changed + item.changed - again, self.requested)
+        return True
+
+
+def _added_up(calls: list[MailOutcome]) -> list[MailOutcome]:
+    """One outcome for everything a turn did with one action, and one more if a result is unknown."""
+    def selected(item: MailOutcome) -> tuple[tuple[str, str], set]:
+        places = {target[:2] for target in item.targets}
+        return (places.pop() if places else ('', '')), {target[2] for target in item.targets}
+
+    done = [item for item in calls if item.state in {MailState.CHANGED, MailState.PARTIAL}]
+    batches: list[_Batch] = []
+    for item in done:
+        place, uids = selected(item)
+        if not any(batch.add(item, place, uids) for batch in batches):
+            batches.append(_Batch(place, uids, item.changed, max(item.requested, item.changed)))
+
+    def covered(item: MailOutcome, by: list[tuple[tuple[str, str], set]]) -> set:
+        place, uids = selected(item)
+        return {uid for uid in uids if any(
+            uid in others and (_same_place(place, where) or (item.no_account and place[1] == where[1]))
+            for where, others in by)}
+
+    complete = [(batch.place, batch.uids) for batch in batches if batch.changed == batch.requested]
+    unknown = [item for item in calls if item.state is MailState.UNKNOWN
+               and not (item.targets and len(covered(item, complete)) == len(item.targets))]
+    known = [(batch.place, batch.uids) for batch in batches] + [selected(item) for item in unknown]
+    refused, failed = set(), []
+    for item in calls:
+        if item.state is MailState.UNCHANGED:
+            place, uids = selected(item)
+            left = uids - covered(item, known)
+            if left or not uids:
+                failed.append(item)
+                refused |= {(*place, uid) for uid in left}
+    changed = sum(batch.changed for batch in batches)
+    requested = sum(batch.requested for batch in batches) + len(refused)
+    result = []
+    if done:
+        short = [index for index, item in enumerate(calls) if item.state is MailState.PARTIAL or item in failed]
+        later = any(item in done for item in calls[short[0] + 1:]) if short else False
+        result.append(replace(
+            done[0], state=MailState.CHANGED if changed == requested else MailState.PARTIAL, changed=changed,
+            requested=requested, parts=tuple(item.changed for item in done), rest_unchanged=not later and not unknown))
+    elif failed and not unknown:
+        result.append(replace(failed[0], requested=len(refused)))
+    if unknown:
+        targets = frozenset().union(*(item.targets for item in unknown))
+        result.append(replace(unknown[0], requested=len(targets), targets=targets))
+    return result
+
+
 class MailReport:
     """The mail changes of one turn, and what an answer may say about them."""
 
@@ -279,12 +368,24 @@ class MailReport:
         self.changed_elsewhere = changed_elsewhere
         # Only then can an answer describe an email that someone else sent. A turn that wrote one may mean its own.
         self.mail_was_read = mail_was_read and not written
-        # A success for the same emails settles a refusal before or after it.
-        self.outcomes = [
-            item for item in outcomes
-            if not (item.state is MailState.UNCHANGED and item.targets and any(
-                other.operation == item.operation and other.state is MailState.CHANGED and item.targets <= other.targets
-                for other in outcomes))]
+        # A success settles a refusal of the same email before or after it, and of an earlier wording of it.
+        def settled(index: int, item: MailOutcome) -> bool:
+            return item.state is MailState.UNCHANGED and bool(item.targets) and any(
+                other.operation == item.operation and other.state is MailState.CHANGED and (
+                    item.targets <= other.targets or (position > index and item.operation == 'send' and (
+                        {(target[0], target[2]) for target in item.targets}
+                        == {(target[0], target[2]) for target in other.targets})))
+                for position, other in enumerate(outcomes))
+
+        self.outcomes: list[MailOutcome] = []
+        added = set()
+        for index, item in enumerate(outcomes):
+            if item.operation in {'send', 'draft'}:
+                if not settled(index, item):
+                    self.outcomes.append(item)
+            elif item.operation not in added:
+                added.add(item.operation)
+                self.outcomes += _added_up([other for other in outcomes if other.operation == item.operation])
 
     def __bool__(self) -> bool:
         return bool(self.outcomes)
@@ -295,17 +396,8 @@ class MailReport:
         return any(item.state in {MailState.CHANGED, MailState.PARTIAL, MailState.WAITING} for item in self.outcomes)
 
     def facts(self) -> str:
-        """Everything that is known, in order. Equal changes are counted together."""
-        totals = Counter()
-        for item in self.outcomes:
-            if item.state is MailState.CHANGED and item.operation != 'send':
-                totals[item.operation] += item.changed
-        facts = []
-        for item in self.outcomes:
-            if item.operation in totals and item.state is MailState.CHANGED:
-                item = replace(item, changed=totals[item.operation])
-            facts.append(_fact(item))
-        return ' '.join(dict.fromkeys(facts))
+        """Everything that is known, in order, with one sentence for each action."""
+        return ' '.join(dict.fromkeys(_fact(item) for item in self.outcomes))
 
     def notices(self) -> tuple[str, ...]:
         """What the user has to know whatever the model wrote."""
@@ -409,4 +501,5 @@ class MailReport:
             return clean
         value = (count[1] or count[2]).lower()
         number = int(value) if value.isdigit() else _WORDS.index(value)
-        return number in {sum(item.changed for item in matching), *(item.changed for item in matching)} and number > 0
+        return number > 0 and number in {
+            sum(item.changed for item in matching), *(count for item in matching for count in (item.changed, *item.parts))}

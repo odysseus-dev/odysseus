@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -118,6 +118,25 @@ _OWNER_SCOPE_ERROR = (
     "Error: email MCP requires an authenticated owner or ODYSSEUS_MCP_EMAIL_OWNER "
     "when owner-scoped email accounts are configured."
 )
+
+
+class _MailAccountError(ValueError):
+    """No usable email account, found out before any mail server was contacted."""
+
+
+class _NothingDone(RuntimeError):
+    """A failure before anything was changed or sent."""
+
+
+@contextmanager
+def _nothing_done_yet(note="The mailbox could not be opened, so nothing changed"):
+    """Say in the error that this step failed before anything was changed or sent."""
+    try:
+        yield
+    except (_MailAccountError, _NothingDone):
+        raise
+    except Exception as e:
+        raise _NothingDone(f"{note}: {e}") from e
 
 
 def _clean_header_value(value) -> str:
@@ -444,14 +463,14 @@ def _load_config(account: str | None = None) -> dict:
 
     raw_rows = _read_accounts_from_db()
     if _mcp_owner_required(raw_rows):
-        raise ValueError(_OWNER_SCOPE_ERROR)
+        raise _MailAccountError(_OWNER_SCOPE_ERROR)
     rows = _filter_accounts_for_owner(raw_rows)
     row = _resolve_account_from_rows(rows, account)
     if (_current_owner() or raw_rows) and not rows:
-        raise ValueError("No email account is configured for the authenticated owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")
+        raise _MailAccountError("No email account is configured for the authenticated owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")
     if account and not row:
         available = ", ".join(_account_label(r) for r in rows)
-        raise ValueError(f"Email account not found for selector {account!r}. Available accounts: {available}")
+        raise _MailAccountError(f"Email account not found for selector {account!r}. Available accounts: {available}")
     if row:
         # A scoped row never inherits another mailbox's global credentials.
         if _current_owner():
@@ -2642,13 +2661,13 @@ def _resolve_send_config(account=None):
     if _smtp_ready(cfg):
         return account, cfg
     if account:
-        raise ValueError(f"Email account {cfg.get('account_name') or account} has no SMTP configured")
+        raise _MailAccountError(f"Email account {cfg.get('account_name') or account} has no SMTP configured")
     for row in _list_accounts_raw():
         selector = row.get("id") or row.get("name") or row.get("imap_user")
         trial = _load_config(selector)
         if _smtp_ready(trial):
             return selector, trial
-    raise ValueError("No SMTP-capable email account configured")
+    raise _MailAccountError("No SMTP-capable email account configured")
 
 
 def _smtp_connect(account=None, cfg=None):
@@ -2809,42 +2828,43 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
     `agent_draft` row and the user reviews + approves it from the chat
     UI. This closes the auto-send hole that let earlier models invent
     signatures and ship them to real recipients without confirmation."""
-    if _read_agent_email_confirm_setting():
-        # Even confirmation-first sends must resolve the selected account now.
-        # Otherwise a caller could stage a pending draft against another
-        # owner's account selector before browser approval handles it.
-        cfg = _load_config(account)
-        return _stash_agent_draft(
-            to=to, subject=subject, body=body,
-            in_reply_to=in_reply_to, references=references,
-            cc=cc, bcc=bcc, account=cfg.get("account_id") or account,
-        )
-    send_account, cfg = _resolve_send_config(account)
-    msg = EmailMessage()
-    msg["From"] = _clean_header_value(cfg["from_address"])
-    msg["To"] = _clean_header_value(to if isinstance(to, str) else ", ".join(to))
-    msg["Subject"] = _clean_header_value(subject)
-    if cc:
-        msg["Cc"] = _clean_header_value(cc if isinstance(cc, str) else ", ".join(cc))
-    if in_reply_to:
-        msg["In-Reply-To"] = _clean_header_value(in_reply_to)
-    if references:
-        msg["References"] = _clean_header_value(references if isinstance(references, str) else " ".join(references))
-    if "Date" not in msg:
-        msg["Date"] = email.utils.formatdate(localtime=True)
-    if "Message-ID" not in msg:
-        msg["Message-ID"] = email.utils.make_msgid()
-    msg.set_content(body)
+    with _nothing_done_yet("The email was not sent"):
+        if _read_agent_email_confirm_setting():
+            # Even confirmation-first sends must resolve the selected account now.
+            # Otherwise a caller could stage a pending draft against another
+            # owner's account selector before browser approval handles it.
+            cfg = _load_config(account)
+            return _stash_agent_draft(
+                to=to, subject=subject, body=body,
+                in_reply_to=in_reply_to, references=references,
+                cc=cc, bcc=bcc, account=cfg.get("account_id") or account,
+            )
+        send_account, cfg = _resolve_send_config(account)
+        msg = EmailMessage()
+        msg["From"] = _clean_header_value(cfg["from_address"])
+        msg["To"] = _clean_header_value(to if isinstance(to, str) else ", ".join(to))
+        msg["Subject"] = _clean_header_value(subject)
+        if cc:
+            msg["Cc"] = _clean_header_value(cc if isinstance(cc, str) else ", ".join(cc))
+        if in_reply_to:
+            msg["In-Reply-To"] = _clean_header_value(in_reply_to)
+        if references:
+            msg["References"] = _clean_header_value(references if isinstance(references, str) else " ".join(references))
+        if "Date" not in msg:
+            msg["Date"] = email.utils.formatdate(localtime=True)
+        if "Message-ID" not in msg:
+            msg["Message-ID"] = email.utils.make_msgid()
+        msg.set_content(body)
 
-    recipients = []
-    if isinstance(to, str):
-        recipients.extend([a.strip() for a in to.split(",") if a.strip()])
-    else:
-        recipients.extend(to)
-    if cc:
-        recipients.extend([a.strip() for a in cc.split(",")] if isinstance(cc, str) else cc)
-    if bcc:
-        recipients.extend([a.strip() for a in bcc.split(",")] if isinstance(bcc, str) else bcc)
+        recipients = []
+        if isinstance(to, str):
+            recipients.extend([a.strip() for a in to.split(",") if a.strip()])
+        else:
+            recipients.extend(to)
+        if cc:
+            recipients.extend([a.strip() for a in cc.split(",")] if isinstance(cc, str) else cc)
+        if bcc:
+            recipients.extend([a.strip() for a in bcc.split(",")] if isinstance(bcc, str) else bcc)
 
     try:
         conn = _smtp_connect(send_account, cfg=cfg)
@@ -3308,9 +3328,10 @@ def _reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None):
         }
     conn = None
     try:
-        conn = _imap_connect(account)
-        conn.select(_q(folder), readonly=True)
-        status, msg_data = conn.uid("FETCH", _b(uid), "(BODY.PEEK[])")
+        with _nothing_done_yet("The email was not sent"):
+            conn = _imap_connect(account)
+            conn.select(_q(folder), readonly=True)
+            status, msg_data = conn.uid("FETCH", _b(uid), "(BODY.PEEK[])")
     finally:
         if conn:
             try: conn.logout()
@@ -3366,7 +3387,8 @@ def _set_flag(uid, folder, flag, add=True, account=None, subjects=None):
         if flag == "\\Deleted" and add:
             return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Trash")
         return True
-    conn = _imap_connect(account)
+    with _nothing_done_yet():
+        conn = _imap_connect(account)
     op = "+FLAGS" if add else "-FLAGS"
     try:
         if conn.select(_q(folder))[0] != "OK":
@@ -3410,7 +3432,8 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None, subjects=None):
                 if _fixture_update_email(uid=uid, source_folder=folder, account=account, deleted=True):
                     changed += 1
         return changed
-    conn = _imap_connect(account)
+    with _nothing_done_yet():
+        conn = _imap_connect(account)
     try:
         if conn.select(_q(folder))[0] != "OK":
             return 0
@@ -3466,7 +3489,8 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = "", s
             ):
                 changed += 1
         return changed
-    conn = _imap_connect(account)
+    with _nothing_done_yet():
+        conn = _imap_connect(account)
     moved = 0
     try:
         if conn.select(_q(source_folder))[0] != "OK":
@@ -3557,7 +3581,8 @@ def _search_uids(folder="INBOX", criteria="UNSEEN", account=None):
 def _move_message(uid, source_folder, dest_folder, account=None, role: str = "", subjects=None):
     """Move a message between folders. Tries IMAP MOVE, falls back to copy+delete."""
     uid, = normalize_uids([uid])
-    conn = _imap_connect(account)
+    with _nothing_done_yet():
+        conn = _imap_connect(account)
     try:
         if conn.select(_q(source_folder))[0] != "OK":
             return False
@@ -4842,7 +4867,8 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             all_unread = bool(arguments.get("all_unread", False))
             uids = arguments.get("uids") or []
             if all_unread:
-                uids = _search_uids(folder, "UNSEEN", account=acct)
+                with _nothing_done_yet():
+                    uids = _search_uids(folder, "UNSEEN", account=acct)
                 if not uids:
                     return [TextContent(type="text", text=f"There are no unread emails in {folder}; nothing to change.")]
             if not uids:
@@ -4882,7 +4908,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                         verb = "moved to Trash"
                 else:
                     return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/unarchive/delete/junk.")]
-            except _MissingMailFolder:
+            except (_MissingMailFolder, _MailAccountError, _NothingDone):
                 raise
             except Exception as e:
                 return [TextContent(type="text", text=f"Bulk {action} failed after partial work: {e}")]
