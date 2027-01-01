@@ -19,6 +19,7 @@ _ACTIONS = {
     "unsubscribe_email": "unsubscribe", "reply_to_email": "reply", "send_email": "send",
     "block_sender": "block_sender", "bulk_email": "", "manage_email_state": "",
 }
+_LISTINGS = {"list_emails", "search_emails", "scan_spam", "scan_email_unsubscribes"}
 
 
 def _text(value, limit=160):
@@ -53,7 +54,7 @@ def _observed_headers(tool, output):
             return []
         account = f'{match["name"]} <{match["address"]}>'
         return [((account, match["folder"], match["uid"]), match)]
-    if tool not in {"list_emails", "search_emails", "scan_spam", "scan_email_unsubscribes"}:
+    if tool not in _LISTINGS:
         return []
     parts = re.split(r"(?m)^(?=[0-9]+\. \*\*)", output)
     # A query echoed in a no-results response is model input, not a row.
@@ -83,10 +84,54 @@ def remember_headers(backend, tool, output):
     if (not turn or not isinstance(output, str)
             or (turn.owner, turn.session_id) != (backend.owner, backend.session_id)):
         return
+    _collect_headers(turn.email_headers, tool, output)
+
+
+def _collect_headers(headers, tool, output, wanted=None):
     for key, match in _observed_headers(tool, output):
+        if wanted is not None and key not in wanted:
+            continue
         header = (_text(match["sender"]), _text(match["subject"]))
-        if turn.email_headers.setdefault(key, header) != header:
-            turn.email_headers[key] = None
+        if headers.setdefault(key, header) != header:
+            headers[key] = None
+
+
+def _earlier_headers(turn, wanted):
+    """Use completed lookups in this chat only, never provider messages or card text."""
+    from core.models import ChatMessage
+    from src.email_targets import observations_from_events
+    from src.owner_identity import acting_owner
+
+    session = turn.history_session
+    if (not turn.session_id or getattr(session, "id", None) != turn.session_id
+            or acting_owner(getattr(session, "owner", None)) != turn.owner):
+        return {}
+
+    headers = {}
+    for message in getattr(session, "history", None) or ():
+        if not isinstance(message, (dict, ChatMessage)) or message.get("role") != "assistant":
+            continue
+        metadata = message.get("metadata")
+        events = metadata.get("tool_events") if isinstance(metadata, dict) else None
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if (not isinstance(event, dict) or event.get("execution_attempted") is not True
+                    or event.get("exit_code") != 0 or event.get("operation_succeeded") is False
+                    or event.get("ask_user")):
+                continue
+            tool = str(event.get("tool") or "").removeprefix("mcp__email__")
+            if tool != "read_email" and tool not in _LISTINGS:
+                continue
+            try:
+                observations = observations_from_events([event])
+            except RecursionError:
+                # Ignore malformed deeply nested JSON in stored events.
+                continue
+            for seen in observations:
+                if seen.ok and seen.ran:
+                    _collect_headers(headers, seen.tool, seen.text, wanted)
+    return headers
 
 
 @dataclass(frozen=True)
@@ -108,7 +153,7 @@ def _account(accounts, selector):
         return accounts[0] if len(accounts) == 1 else None
     for account in accounts:
         if selector == account.id:
-            # Turn-local results identify accounts by their displayed label.
+            # Mail results identify accounts by their displayed label.
             return account if sum(a.label == account.label for a in accounts) == 1 else None
     key = selector.strip().lower()
     if key == "default" and not any(a.name.strip().lower() == key for a in accounts):
@@ -220,10 +265,16 @@ def email_preview(tool, content, owner, session_id=""):
 
         turn = current_invocation()
         if turn and (turn.owner, turn.session_id) == (owner, session_id):
+            missing = set()
             for uid in uids:
                 key = (account.label, folder, uid)
                 if key in turn.email_headers:
                     headers[uid] = turn.email_headers[key]
+                elif uid not in headers:
+                    missing.add(key)
+            if missing:
+                for (_, _, uid), header in _earlier_headers(turn, missing).items():
+                    headers[uid] = header
 
     preview = {"action": _text(action), "account": _text(account.label if account else selector)}
     if tool == "send_email":

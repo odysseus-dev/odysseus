@@ -23,7 +23,7 @@ def index(tmp_path, monkeypatch):
         monkeypatch.setattr(database, "SessionLocal", factory)
         with factory() as app:
             app.add_all([
-                database.EmailAccount(id="a", owner="alice", name="Work", imap_user="a@example.invalid"),
+                database.EmailAccount(id="a", owner="alice", name="Work", imap_user="a@example.invalid", is_default=True),
                 database.EmailAccount(id="b", owner="alice", name="Work Two", imap_user="b@example.invalid"),
             ])
             app.commit()
@@ -34,6 +34,7 @@ def index(tmp_path, monkeypatch):
             ("alice", "b", "INBOX", "42", "Billing", "bill@example.invalid", "Invoice"),
             ("alice", "b", "Archive", "42", "Other", "", "Receipt"),
             ("bob", "b", "INBOX", "43", "Private", "", "Other owner"),
+            ("alice", "default", "INBOX", "7", "Old default", "", "Unverified account"),
         ])
         db.commit()
         yield db
@@ -104,6 +105,48 @@ def test_card_snapshot_is_clean_and_separate_from_sealed_input(index):
 
 def test_unrelated_tool_cannot_request_a_mail_preview():
     assert preview("mcp__other__delete_email", uid="42") is None
+
+
+def test_earlier_results_require_a_successful_lookup_in_the_same_chat(index):
+    from types import SimpleNamespace
+
+    from core.models import ChatMessage
+    from src.agent_runtime.invocation import ExecutionInvocation, bind_invocation
+    from src.agent_runtime.journal import ActionJournal
+    from src.email_approval import remember_headers
+
+    scope = SimpleNamespace(owner="alice", session_id="chat")
+    row = ('Found 1 email(s):\n\n1. **News**\n   From: Shop\n   Date: Today\n'
+           '   UID: 7\n   Folder: INBOX\n   Account: Work <a@example.invalid>')
+    event = dict(tool="mcp__email__list_emails", output=row, execution_attempted=True, exit_code=0)
+    history = [ChatMessage("user", row, {"tool_events": [event]}), ChatMessage("assistant", row)]
+    session = SimpleNamespace(owner="alice", id="chat", history=history)
+
+    def message(**changes):
+        args = {"uid": "7", "account": "a", **changes}
+        return email_preview("delete_email", json.dumps(args), "alice", "chat")["messages"][0]
+
+    with bind_invocation(ExecutionInvocation(ActionJournal(), scope, history_session=session)):
+        unknown = {"uid": "7"}
+        assert message(account="default") == unknown
+        events = [dict(event, **change) for change in (
+            {"blocked": True}, {"execution_attempted": False}, {"operation_succeeded": False},
+            {"ask_user": True}, {"exit_code": 1}, {"error": "failed"}, {"tool": "mcp__other__list_emails"},
+        )]
+        history.append(ChatMessage("assistant", "", {"tool_events": events}))
+        assert message() == unknown
+        events.append(event)
+        session.owner = "bob"
+        assert message() == unknown
+        session.owner, session.id = "alice", "other"
+        assert message() == unknown
+        session.id = "chat"
+        assert message(account="b") == message(folder="Archive") == unknown
+        assert message()["subject"] == "News"
+        events.append(dict(event, output=row.replace("News", "Conflict")))
+        assert message() == unknown
+        remember_headers(scope, "list_emails", row.replace("News", "Recent"))
+        assert message()["subject"] == "Recent"
 
 
 def test_only_complete_unambiguous_search_rows_from_this_turn_are_used(index):

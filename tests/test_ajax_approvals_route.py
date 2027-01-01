@@ -141,16 +141,22 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
             granted = await client.put(f'/api/sessions/{sid}/execution-policy',
                                        json={'workspace': WORKSPACE, **policy})
             assert granted.status_code == 200, granted.text
-        steps = []
+        steps, card = [], None
         for message, script, *extra in turns:
+            fields = fill(extra[0] if extra else {}, name)
+            if message is None:
+                # Resume a listing approval through the canonical engine.
+                assert card and card['action']['tool'].endswith('list_emails'), steps
+                fields.update(tool_approval_id=card['approval_id'], tool_approval_decision='approve')
+                message = ''
             SCRIPTS[model] = [
                 fill(step, name) if isinstance(step, str) else [
-                    (tool if kind == 'Ajax' else tool.removeprefix('mcp__email__'), fill(args, name))
+                    (tool if kind == 'Ajax' and message else tool.removeprefix('mcp__email__'), fill(args, name))
                     for tool, args in step
                 ] for step in script
             ]
             step, card = read(await client.post('/api/chat_stream', data={
-                **base, **fill(extra[0] if extra else {}, name), 'message': message.replace('NAME', name)}), name)
+                **base, **fields, 'message': message.replace('NAME', name)}), name)
             steps.append(step)
         result = {'steps': steps}
         if card and card.get('approval_id'):
@@ -160,7 +166,7 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
             result['reloaded'] = [c['approval_id'] == card['approval_id'] and not c.get('resolved') for c in saved]
             if label.startswith('email '):
                 result['email'] = card['action']['email']
-                assert saved[0]['action'] == card['action'] and saved[0]['available']
+                assert saved[-1]['action'] == card['action'] and saved[-1]['available']
         if decision and card:
             answer = {**base, 'message': '', 'tool_approval_id': card['approval_id'],
                       'tool_approval_decision': decision}
@@ -265,6 +271,9 @@ async def with_login(client):
                     '   UID: 41\n   Folder: INBOX\n   Account: Other <other@example.invalid>\n\n'
                     '2. **Fresh news**\n   From: News (news@example.invalid)\n   Date: Today\n'
                     '   UID: 41\n   Folder: INBOX\n   Account: Work <work@example.invalid>')
+            if account := arguments.get('account'):
+                rows = text.split('\n\n')
+                text = 'Found 1 email(s):\n\n' + (rows[2].replace('2. **', '1. **') if account == 'work' else rows[1])
             return SimpleNamespace(content=[SimpleNamespace(text=text)], isError=False)
 
     mail = McpManager()
@@ -291,6 +300,20 @@ async def with_login(client):
             [('mcp__email__list_emails', {})],
             [('mcp__email__delete_email', {'account': 'Work <work@example.invalid>', 'uid': '41'})],
         ]),
+    ], decision='deny')
+    listing = [('mcp__email__list_emails', {'account': 'work'})]
+    delete = [('mcp__email__delete_email', {'account': 'Work <work@example.invalid>', 'uid': '41'})]
+    settings(full_access=False, guard=False)
+    await case('email follow up', alice, 'alice', [
+        ('Show my work inbox.', [listing, 'Shall I delete the news email?']),
+        ('Yes, delete it.', [delete]),
+    ], decision='deny')
+    settings(full_access=True, guard=True)
+    await case('email approved listing', alice, 'alice', [
+        ('List both inboxes, then delete email UID 41 from my work account.', [
+            listing, [('mcp__email__list_emails', {'account': 'other'})],
+        ]),
+        (None, [delete]),
     ], decision='deny')
     assert not LEAKS, LEAKS
 
@@ -484,3 +507,15 @@ def test_email_approval_identifies_the_same_message_after_reload(signed_in, mode
     assert listed["email"]["messages"] == [
         {"uid": "41", "sender": "News (news@example.invalid)", "subject": "Fresh news"},
     ]
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("label", ["email follow up", "email approved listing"])
+def test_email_approval_after_a_turn_boundary(signed_in, model, label):
+    result = signed_in[label][model]
+    assert result["steps"][0]["own_engine"] == (model == "Ajax")
+    assert result["reloaded"][-1]
+    assert len(result["steps"]) == 2
+    assert result["email"]["messages"] == [
+        {"uid": "41", "sender": "News (news@example.invalid)", "subject": "Fresh news"},
+    ], result
