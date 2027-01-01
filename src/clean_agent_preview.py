@@ -1829,13 +1829,26 @@ def today_line(now=None):
     return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
 
 
-def add_clock(history):
-    """Put the time next to the request: in the system prompt it would empty the prompt cache every minute."""
+def focus_line(message, earlier=()):
+    """Name the topics of this request; `earlier` lets a short follow-up keep the topic it continues."""
+    from src.turn_contract import requested_capabilities
+    topics = requested_capabilities(message, earlier)
+    if not topics:
+        return ''
+    return (
+        'Current request focus: ' + ', '.join(sorted(topics))
+        + '. Use the offered tools for that domain; do not repeat work from earlier turns unless the user asks for it.'
+    )
+
+
+def add_clock(history, focus=''):
+    """Put the time and topic next to the request: in the system prompt, each change would empty the prompt cache."""
     from src.user_time import clock_label, now_user_local, timezone_label
     now = now_user_local()
     clock = {
         'role': 'user', 'metadata': {'trusted': False, 'source': 'clock'},
-        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]',
+        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]'
+                   + (f'\n{focus}' if focus else ''),
     }
     for index in range(len(history) - 1, -1, -1):
         message = history[index]
@@ -6783,14 +6796,6 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         'next to supported findings. Avoid a wall of text; do not force headings onto simple answers. '
         'Do not expose internal deliberation.'
     )
-    from src.turn_contract import requested_capabilities
-    _focus_caps = requested_capabilities(direct_user_text)
-    if _focus_caps:
-        system += (
-            "\nCurrent request focus: "
-            + ", ".join(sorted(_focus_caps))
-            + ". Use the offered tools for that domain; do not repeat work from earlier turns unless the user asks for it."
-        )
     if whole_draft_target:
         system += (
             ' For an explicit email-reply write, compose a complete sendable reply body grounded '
@@ -6889,7 +6894,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 (Note.title.like('ody-multinote-%') | (Note.label == 'ody-multinote-fixture')),
             ).all()]
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
-    add_clock(history)
+    add_clock(history, focus_line(direct_user_text, getattr(history_session, 'history', None) or messages))
     initial_length = len(history)
     reviewed_selections = []
     round_reviews = []
