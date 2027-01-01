@@ -74,6 +74,14 @@ def _user_clock(value: str) -> str:
     return moment.astimezone(user_timezone()).replace(tzinfo=None).isoformat()
 
 
+def _user_day(moment: datetime) -> str:
+    """The date of a UTC moment on the user's clock."""
+    try:
+        return _user_clock(f"{moment.isoformat()}Z")[:10]
+    except OverflowError:  # the first or last day a date can have
+        return moment.date().isoformat()
+
+
 def _normalize_local_event_times(args: dict) -> dict:
     args = dict(args)
     split_local_time_text(args)
@@ -322,7 +330,8 @@ async def do_manage_calendar(
             desc = str(raw_args.get("description") or "")
             if re.search(r"\b(remind|reminder|alarm)\b", desc, re.I):
                 raw = desc
-        if raw in (None, "", False):
+        # 0 asks for a reminder at the event time. It also equals False.
+        if raw is False or raw in (None, ""):
             return None
         if raw is True:
             return 10
@@ -480,9 +489,21 @@ async def do_manage_calendar(
             if end_dt <= start_dt:
                 end_dt = start_dt + timedelta(days=1)
 
+            # An all-day event has dates and no time zone. Compare it with the dates as they were written.
+            def as_written(raw):
+                return datetime.fromisoformat(parse_due_for_user(str(raw))).replace(tzinfo=None)
+
+            day_start = as_written(start_raw) if start_raw else start_dt
+            day_end = as_written(end_raw) if end_raw else day_start + (end_dt - start_dt)
+            # The end is not in the range, so a range that ends at midnight ends on the day before.
+            moment = timedelta(microseconds=1)
+            first_day_ends = datetime.combine(day_start, datetime.max.time())
+            last_day_ends = datetime.combine(max(day_end, day_start + moment) - moment, datetime.max.time())
+
             q = _event_query().filter(
-                CalendarEvent.dtstart < end_dt,
-                or_(CalendarEvent.dtend > start_dt, CalendarEvent.rrule != ""),
+                CalendarEvent.dtstart < max(end_dt, last_day_ends),
+                or_(CalendarEvent.dtend >= min(start_dt, datetime.combine(day_start, datetime.min.time())),
+                    CalendarEvent.rrule != ""),
                 CalendarEvent.status != "cancelled",
             )
             calendar_filter = args.get("calendar")
@@ -491,9 +512,17 @@ async def do_manage_calendar(
                     (CalendarEvent.calendar_id == calendar_filter) |
                     (CalendarCal.name == calendar_filter)
                 )
-            # A repeating event is stored once. Work out its dates as the Calendar does.
-            found = [_expand_rrule(ev, start_dt, end_dt, db=db, owner=owner) for ev in q.all()
-                     if (ev.rrule or "").strip() or ev.dtend > start_dt]
+            found = []
+            for ev in q.all():
+                start, end = start_dt, end_dt
+                if ev.all_day:
+                    # The end of an all-day event is the day after it, or the same day if it came from the Calendar form.
+                    start, end = first_day_ends, last_day_ends
+                    if ev.dtend.date() <= ev.dtstart.date():
+                        start -= min(timedelta(days=1), start - datetime.min)
+                if (ev.rrule or "").strip() or (ev.dtstart < end and ev.dtend > start):
+                    # A repeating event is stored once. Work out its dates as the Calendar does.
+                    found.append(_expand_rrule(ev, start, end, db=db, owner=owner))
             in_range = sum(map(len, found))
             if query_raw:
                 needle = str(query_raw).strip().lower()
@@ -509,7 +538,7 @@ async def do_manage_calendar(
                 # update_event and delete_event change the whole series.
                 ev["uid"] = ev["series_uid"]
             if not events:
-                response_text = f"No events between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}."
+                response_text = f"No events between {_user_day(start_dt)} and {_user_day(end_dt)}."
                 if in_range:
                     response_text += f" {in_range} other event(s) in that range do not match the query {str(query_raw).strip()!r}."
             else:
@@ -556,7 +585,7 @@ async def do_manage_calendar(
                     dates[:] = [{**dates[0], "dates_in_range": count}]
                     total += length(dates)
                 events = sorted((ev for dates in found for ev in dates), key=lambda ev: ev["dtstart"])
-                heading = f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}"
+                heading = f"Found {len(events)} event(s) between {_user_day(start_dt)} and {_user_day(end_dt)}"
                 if any(ev["is_recurrence"] for ev in events):
                     heading += ". Changing or deleting a repeating event changes all of its dates"
                 response_text = "\n".join([f"{heading}:", *map(row, events)])
