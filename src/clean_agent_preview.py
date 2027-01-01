@@ -82,6 +82,18 @@ class ProviderStreamError(Exception):
     """A provider reported failure inside an otherwise successful SSE response."""
 
 
+_OUT_OF_MEMORY = re.compile(
+    r'out of memory|outofmemory|insufficient memory|memory budget|(?:failed|unable) to allocate', re.IGNORECASE)
+
+
+def provider_stream_error_detail(error):
+    """What the user can do about a failed generation. The provider's own text only goes to the log."""
+    if _OUT_OF_MEMORY.search(str(error)):
+        return ('The model ran out of memory on this request. Close other apps on the computer that runs it, then try again. '
+                'If it keeps happening, switch from Agent to Chat, which needs less memory, or start a smaller model in Cookbook.')
+    return 'The selected model provider failed while generating. Retry or choose another model.'
+
+
 EMAIL_ALREADY_WRITTEN = 'That email is already written and waits for the user. Tell them it is ready to review and send.'
 DETAIL_NOT_GIVEN = ('The user named this detail but did not say what it is, and nothing in the chat says it either. Nothing was '
                     'saved. Ask them for it in one short question. Do not make it up and do not save an empty entry.')
@@ -10981,7 +10993,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 else:
                     yield event({'delta': '\nThe preview reached its round limit. Please narrow the request.'})
     except ProviderStreamError as exc:
-        detail = 'The selected model provider failed while generating. Retry or choose another model.'
+        detail = provider_stream_error_detail(exc)
         logging.getLogger(__name__).warning('Clean v3 provider stream failed: %s', exc, exc_info=True)
         yield f'event: error\ndata: {json.dumps({"status": 502, "error": detail, "error_category": "provider_stream_error"})}\n\n'
         return
