@@ -1,5 +1,6 @@
 """Daily brief must query and display each calendar storage kind in local time."""
 import asyncio
+import json
 import os
 import time
 from contextlib import contextmanager
@@ -14,6 +15,13 @@ from sqlalchemy.pool import StaticPool
 
 from core import database
 from src import builtin_actions
+from tests.helpers.database import disposable_database
+
+
+class FixedNow(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 6, 15, 8, tzinfo=tz)
 
 
 @contextmanager
@@ -81,6 +89,49 @@ def test_daily_brief_selects_local_day_and_orders_mixed_storage(monkeypatch, zon
                 assert excluded not in text, text
     finally:
         engine.dispose()
+
+
+@pytest.mark.skipif(not hasattr(time, 'tzset'), reason='requires changing the process local timezone')
+@pytest.mark.parametrize('zone', ['Europe/Berlin', 'America/Los_Angeles'])
+def test_daily_brief_lists_repeats_of_events_that_began_earlier(monkeypatch, tmp_path, zone):
+    from core.auth import AuthManager
+    from routes import email_helpers
+
+    def no_email(*args, **kwargs):
+        raise RuntimeError('No email account in this calendar-only test')
+
+    monkeypatch.setattr(AuthManager, 'is_configured', property(lambda self: True))
+    monkeypatch.setattr(email_helpers, '_imap_connect', no_email)
+    with disposable_database(tmp_path) as sessions, system_timezone(zone):
+        monkeypatch.setattr(database, 'SessionLocal', sessions)
+        monkeypatch.setattr(builtin_actions, 'datetime', FixedNow)
+        today = datetime(2026, 6, 15)
+        with sessions() as db:
+            db.add(database.CalendarCal(id='calendar', owner='alice', name='Calendar'))
+
+            def add(uid, start, rrule, *, length=timedelta(hours=1), **fields):
+                end = start + length
+                if fields.get('is_utc'):
+                    start, end = (value.astimezone(timezone.utc).replace(tzinfo=None) for value in (start, end))
+                db.add(database.CalendarEvent(uid=uid, calendar_id='calendar', summary=uid,
+                                              dtstart=start, dtend=end, rrule=rrule, **fields))
+
+            add('weekly', today - timedelta(days=14) + timedelta(hours=10), 'FREQ=WEEKLY', is_utc=True, tzid=zone)
+            add('daily', today - timedelta(days=3) + timedelta(hours=12), 'FREQ=DAILY')
+            add('all-day', today - timedelta(days=7), 'FREQ=WEEKLY', length=timedelta(days=1), all_day=True)
+            add('other-weekday', today - timedelta(days=6) + timedelta(hours=10), 'FREQ=WEEKLY')
+            add('finished', today - timedelta(days=5) + timedelta(hours=10), 'FREQ=DAILY;COUNT=2')
+            add('skipped', today - timedelta(days=3) + timedelta(hours=10), 'FREQ=DAILY',
+                recurrence_exdates=json.dumps(['2026-06-15T10:00']))
+            add('blank-rule', today - timedelta(days=1), ' ')
+            add('broken-rule', today - timedelta(days=1), 'FREQ=HOURLY;BYMINUTE=60')
+            db.commit()
+        text, success = asyncio.run(builtin_actions.action_daily_brief('alice'))
+
+    assert success, text
+    calendar = text.split('Calendar:')[1].split('Email:')[0].split('\n')
+    assert [line.strip() for line in calendar if line.strip()] == [
+        'all day  all-day', '10:00  weekly', '12:00  daily']
 
 
 @pytest.mark.parametrize('day, hours', [('2026-03-29', 23), ('2026-10-25', 25)])
