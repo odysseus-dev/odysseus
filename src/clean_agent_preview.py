@@ -1309,13 +1309,34 @@ def open_panel_request_args(text):
     return args
 
 
+_DEFAULT_THEME_REQUEST = re.compile(
+    r"(?:(?:ok(?:ay)?|now|then|hey|please)[,\s]+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
+    r"(?:(?:(?:go|switch|change|revert|return)(?:\s+back)?\s+to|use|set|apply|restore|bring\s+back)\s+"
+    r"(?:the\s+|my\s+)?(?:default|original|standard)\s+theme"
+    r"|(?:set|change|switch|put|reset)\s+(?:the\s+|my\s+)?theme(?:\s+back)?\s+to\s+(?:the\s+)?(?:default|original|standard)"
+    r"|reset\s+(?:the\s+|my\s+)?theme)"
+    r"(?:\s+(?:please|again|for\s+me|now))*[\s.!?]*",
+    re.I,
+)
+_THEME_CHANGE_WORDS = re.compile(
+    r"\b(?:go|switch|change|revert|return|use|set|apply|restore|reset|put|bring|make|undo|create|want)\b", re.I,
+)
+
+
+def default_theme_request_args(text):
+    """Arguments for a message that only asks for the default theme, else None."""
+    if _DEFAULT_THEME_REQUEST.fullmatch(str(text or '').strip()):
+        return {'action': 'set_theme', 'name': 'default'}
+    return None
+
+
 class _ReadyToolCall:
     """A provider response that already holds one tool call."""
 
     headers = {}
 
     def __init__(self, name, args):
-        self._call = {'index': 0, 'id': 'open_panel_1', 'type': 'function',
+        self._call = {'index': 0, 'id': 'ready_call_1', 'type': 'function',
                       'function': {'name': name, 'arguments': json.dumps(args)}}
 
     async def __aenter__(self):
@@ -1331,7 +1352,7 @@ class _ReadyToolCall:
         yield 'data: ' + json.dumps({'choices': [{'delta': {'tool_calls': [self._call]}}]})
 
 
-def ui_panel_terminal_response(raw, *, args=None):
+def ui_panel_terminal_response(raw, *, args=None, user_text=''):
     """Render only UI state confirmed by a successful ui_control result."""
     command = dict(args or {})
     action = str(command.get('action') or '').casefold()
@@ -1349,7 +1370,9 @@ def ui_panel_terminal_response(raw, *, args=None):
     if action == 'create_theme' and confirmed == 'create_theme':
         theme = str(result.get('theme_name') or command.get('name') or command.get('value') or '').strip()
         return f'{theme.replace("_", " ").title()} theme was created and applied.' if theme else ''
-    if action == 'get_theme' and result.get('theme_known') is True:
+    # Reading the theme is only the first step when the user asked to change it.
+    if (action == 'get_theme' and result.get('theme_known') is True
+            and not _THEME_CHANGE_WORDS.search(str(user_text or ''))):
         theme = str(result.get('current_theme') or '').strip()
         return f'Current theme: {theme}.' if theme else ''
     if action == 'get_toggles' and result.get('toggle_states_known') is True:
@@ -3601,7 +3624,8 @@ def compact_schemas(schemas, *, model=None):
             )
             name.pop('enum', None)
             name['description'] = (
-                'Panel name; built-in theme name for set_theme; arbitrary custom name for create_theme.'
+                'Panel name; built-in theme name for set_theme, or default for the default theme; '
+                'arbitrary custom name for create_theme.'
             )
             view['description'] = (
                 'Optional open_panel subview, especially calendar day/week/month/year/agenda.'
@@ -7489,10 +7513,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     if _REVISE_REQUEST.search(str(direct_user_text or '')):
                         round_offered = [schema for schema in round_offered
                                          if schema['function']['name'] != 'manage_notes']
-                panel_args = open_panel_request_args(direct_user_text) if round_number == 1 and is_ajax_model(model) else None
-                panel_tool = next((schema for schema in offered if canonical(schema['function']['name']) == 'ui_control'), None)
-                if panel_args and panel_tool:
-                    round_offered = [panel_tool]
+                ready_args = (
+                    open_panel_request_args(direct_user_text) or default_theme_request_args(direct_user_text)
+                ) if round_number == 1 and is_ajax_model(model) else None
+                ui_tool = next((schema for schema in offered if canonical(schema['function']['name']) == 'ui_control'), None)
+                if ready_args and ui_tool:
+                    round_offered = [ui_tool]
                 if artifact_write_phase and not successful_artifact_write:
                     round_offered = artifact_completion_tool_schemas(
                         round_offered, required_artifacts,
@@ -7958,8 +7984,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     yield 'data: [DONE]\n\n'
                     return
                 await wait_for_warm_up(endpoint_url, model, request)
-                opens_panel = panel_args and any(schema is panel_tool for schema in round_offered)
-                async with (_ReadyToolCall('ui_control', panel_args) if opens_panel else preview_model_response(
+                call_is_ready = ready_args and any(schema is ui_tool for schema in round_offered)
+                async with (_ReadyToolCall('ui_control', ready_args) if call_is_ready else preview_model_response(
                     client, endpoint_url, headers, request, context_recovery,
                     omit_max_tokens=omit_max_tokens_this_round,
                 )) as response:
@@ -10371,7 +10397,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and not failed
                     ):
                         structured_terminal_response = ui_panel_terminal_response(
-                            result, args=args,
+                            result, args=args, user_text=latest_user,
                         ) or structured_terminal_response
                     if (
                         len(proposed) == 1
