@@ -4523,7 +4523,9 @@ _RUN_HYPOTHETICAL = re.compile(
 _RUN_QUESTION_LEAD = re.compile(
     r'(?:(?:do\s+you\s+want|would\s+you\s+like)\s+me\s+to|want\s+me\s+to|(?:shall|should|can|may)\s+i)\s+(?:go\s+ahead\s+and\s+)?',
     re.I)
+# "Thanks" or "now" can come with a yes, but is not one.
 _RUN_YES = re.compile(
+    r"(?!(?:(?:now|right\s+now|thanks|thank\s+you)\b[\s,.!]*)+$)"
     r"(?:(?:yes|yeah|yep|yup|y|sure|ok(?:ay)?|go\s+ahead|do\s+it|do\s+that|please(?:\s+do)?|confirm(?:ed)?|absolutely|"
     r"definitely|of\s+course|correct|run(?:\s+it)?|start(?:\s+it)?|now|right\s+now|thanks|thank\s+you|"
     r"oui|s[ií]|ja|sim)\b[\s,.!]*)+", re.I)
@@ -4537,6 +4539,10 @@ TASK_RUN_NOT_REQUESTED = (
 TASK_RUN_OTHER_TASK = (
     'This task was not started, because the user asked for a different one. Find the task the user named with '
     'action=list. If it is not there, say so.'
+)
+TASK_RUN_UNKNOWN_TASK = (
+    'The task was not started, because this ID or name does not match one of the user\'s tasks. If the user asked to start '
+    'a task, find it with action=list and call run with the exact ID from the list.'
 )
 WHICH_TASK_TO_RUN = 'Which task should I run?'
 # Requests and questions in other languages count only when every word is known. Any other word gets a question first.
@@ -4618,12 +4624,26 @@ def _names_a_task(target, names, others=(), *, task_context, listed=False):
     match = _RUN_TASK_PHRASE.fullmatch(plain)
     if not match:
         return False
-    words = set(re.sub(rf'\b{_RUN_GENERIC}\b', ' ', match['words']).split())
-    if not words and not match['rest']:
+    called = re.sub(r'^\s+(?:(?:named|called)\s+)?', '', match['rest'] or '')
+    words = set(re.findall(r'\w+', re.sub(rf'\b{_RUN_GENERIC}\b', ' ', match['words']) + ' ' + called))
+    if not words:
         # "my task" means one task only if there is just one.
         return bool(match['which']) and not others
-    own = set(' '.join(names).split())
-    return not (words & set(' '.join(others).split()) and not words & own)
+    # "my email task" can be "Send email", if no other task has that word.
+    return any(words <= set(re.findall(r'\w+', name)) for name in names) and not any(
+        words <= set(re.findall(r'\w+', name)) for name in others)
+
+
+def _names_another_task(text, names, others):
+    """True for "find my Invoice task and run it" when this is not the Invoice task."""
+    text = _plain_name(text)
+    if _mentions(text, names):
+        return False
+    phrases = re.findall(
+        r'\b(?:the|my|our)\s+(?:[^\s,.;!?]+\s+){1,8}?(?:task|job|automation)\b(?!\s+(?:named|called)\b)|'
+        r'\b(?:task|job|automation)\s+(?:named|called)\s+[^\s,.;!?]+', text)
+    return any(re.sub(rf'\b(?:{_RUN_GENERIC}|the|my|our|task|job|automation)\b', ' ', phrase).strip()
+               and not _names_a_task(phrase, names, others, task_context=False) for phrase in phrases)
 
 
 def _run_words(text, names):
@@ -4669,6 +4689,8 @@ def _asks_to_run(text, names, others=(), *, task_context, listed=False):
                 target = reveal(match['object'])
                 # "Find the task named Clean up and run backup": the end can be part of the name.
                 in_name = any(re.search(r'\b(?:named|called)\b', item, re.I) for item in before)
+                if _RUN_POINTER.fullmatch(target) and _names_another_task(reveal(text), names, others):
+                    return False
                 if (not in_name or _RUN_POINTER.fullmatch(target)) and _names_a_task(
                         target, names, others, task_context=task_context, listed=listed):
                     return True
@@ -4697,19 +4719,24 @@ def _listed_tasks(history):
     return found
 
 
-def task_run_refusal(name, args, *, user_text='', history=()):
+def task_run_refusal(name, args, *, user_text='', history=(), task_names=None):
     """Refuse to start a scheduled task unless the user asked for it, whatever access they have.
 
     A task can send email or run commands. Return None when the call may go ahead, or what to tell
     the model and, when the user may have meant to start a task, the question that ends the turn.
+
+    *task_names* returns the names by ID of the user's tasks. They decide which task an ID means,
+    never a name that the model sends with it.
     """
+    from src.tools.system import normalize_app_api_path
     from src.llm_core import _is_untrusted_context_content
     args = args if isinstance(args, dict) else {}
     tool = canonical(name)
     if tool == 'manage_tasks' and str(args.get('action') or '').strip().casefold() == 'run':
         task_id = args.get('task_id')
     elif tool == 'app_api' and str(args.get('method') or '').strip().upper() == 'POST' and (
-            route := _APP_API_TASK_RUN.search(str(args.get('path') or ''))):
+            route := _APP_API_TASK_RUN.search(
+                normalize_app_api_path(str(args.get('path') or ''))[0] or str(args.get('path') or ''))):
         task_id = route[1] or route[2]
     else:
         return None
@@ -4717,11 +4744,20 @@ def task_run_refusal(name, args, *, user_text='', history=()):
     history = [message for message in history or () if not (
         message.get('role') == 'user' and (message.get('metadata') or {}).get('trusted') is False)]
     task_id = str(task_id or '').strip()
-    listed = _listed_tasks(history)
-    # The model may shorten an ID to its first characters.
-    own = {key for key in listed if key == task_id or len(task_id) >= 6 and key.startswith(task_id)}
-    title = next((listed[key] for key in own), '') or str(args.get('name') or '').strip()
-    names = {_plain_name(value) for value in (args.get('name'), task_id, *(listed[key] for key in own))} - {''}
+    listed = {**_listed_tasks(history), **(task_names() if task_names else {})}
+    given = str(args.get('name') or '').strip() if tool == 'manage_tasks' else ''
+    if task_id:
+        # The model may shorten an ID to its first characters, or send the name as the ID.
+        own = {key for key in listed if key == task_id} or {
+            key for key, value in listed.items()
+            if value == task_id or len(task_id) >= 6 and key.startswith(task_id)}
+    else:
+        own = {key for key, value in listed.items() if value == given}
+    if (task_id or given) and not own or given and any(
+            _without_task_word(listed[key]) != _without_task_word(given) for key in own):
+        return TASK_RUN_UNKNOWN_TASK, ''
+    title = next((listed[key] for key in own), '')
+    names = {_plain_name(value) for value in (task_id, *(listed[key] for key in own))} - {''}
     others = {_plain_name(value) for key, value in listed.items() if key not in own} - {''}
     current = next((index for index in range(len(history) - 1, -1, -1)
                     if history[index].get('role') == 'user' and not history[index].get('_harness_control')
@@ -4734,9 +4770,13 @@ def task_run_refusal(name, args, *, user_text='', history=()):
         or any(canonical((call.get('function') or {}).get('name') or '') == 'manage_tasks'
                for call in message.get('tool_calls') or ())
         for message in exchange if message.get('role') in {'user', 'assistant'})
+    # "Start it" after an answer about Backup means Backup.
+    shown = ' '.join(str(message.get('content') or '') for message in exchange if message.get('role') in {'user', 'assistant'})
+    other_shown = _mentions(shown, others - names) and not _mentions(shown + ' ' + str(user_text or ''), names)
     if _asks_to_run(user_text, names, others, task_context=task_context or _mentions(user_text, names), listed=bool(own)):
         # "Find my Backup task and run it" must not start another task.
-        if _mentions(user_text, others - names) and not _mentions(user_text, names):
+        if _mentions(user_text, others - names) and not _mentions(user_text, names) or (
+                other_shown and re.search(r'\b(?:it|this|that)\b', str(user_text), re.I)):
             return TASK_RUN_OTHER_TASK, ''
         return None
     reply = str(user_text or '').strip()
@@ -4747,6 +4787,8 @@ def task_run_refusal(name, args, *, user_text='', history=()):
     question = question if answer.count('?') == 1 and question.endswith('?') else ''
     asked = re.split(r'(?<=[.!:])\s+', question)[-1].rstrip('? ')
     agreed = bool(_RUN_YES.fullmatch(reply))
+    if agreed and other_shown and re.search(r'\b(?:it|this|that)\b', asked, re.I):
+        return TASK_RUN_OTHER_TASK, ''
     if agreed and asked:
         # Only a yes to "Run the task ... now?" counts, not to any other question.
         lead = _RUN_QUESTION_LEAD.match(asked)
@@ -6921,6 +6963,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         '',
     )
     direct_user_text = editor_request_instructions(direct_user_text)
+
+    def task_names():
+        from src.tools.system import scheduled_task_names
+        return scheduled_task_names(owner)
+
     active_editor_target = targets_active_editor(active_document, direct_user_text)
     whole_draft_target = active_editor_whole_draft_request(active_document, direct_user_text)
     suggestion_target = active_editor_suggestion_request(active_document, direct_user_text)
@@ -9209,7 +9256,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
                         )
                         semantic_error = semantic_error or (task_run_refusal(
-                            preflight_name, preflight_args, user_text=direct_user_text, history=history,
+                            preflight_name, preflight_args, user_text=direct_user_text, history=history, task_names=task_names,
                         ) or ('',))[0]
                         if semantic_error:
                             raise ValueError(semantic_error)
@@ -9430,7 +9477,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             name, args, user_text=direct_user_text, history=history,
                         )
                         if not semantic_error and (refusal := task_run_refusal(
-                            name, args, user_text=direct_user_text, history=history,
+                            name, args, user_text=direct_user_text, history=history, task_names=task_names,
                         )):
                             task_run_refused = True
                             semantic_error, question = refusal

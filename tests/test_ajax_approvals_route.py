@@ -216,6 +216,14 @@ async def with_login(client):
     await case('task start it', alice, 'alice', [('What tasks do I have?', [TASKS]), ('start it', [RUN, 'Started.'])])
     await case('task yes', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
                                             ('yes', [RUN, 'Started.'])])
+    await case('task thanks', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
+                                               ('Thanks', [RUN, 'You are welcome.'])])
+    await case('task yes thanks', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
+                                                   ('yes, thanks', [RUN, 'Started.'])])
+    await case('task other id', alice, 'alice', [('Run my Invoice task now', [RUN, 'There is no such task.'])])
+    await case('task other id and name', alice, 'alice', [
+        ('Run my Invoice task now', [[('manage_tasks', {'action': 'run', 'task_id': 'task-NAME', 'name': 'Invoice'})],
+                                     'There is no such task.'])])
     await case('task any', alice, 'alice', [('Could you run tasks?', [TASKS, RUN + RUN, RUN])])
     await case('task french', alice, 'alice', [('Lance ma tâche NAME maintenant', [TASKS, RUN, 'Fait.'])])
     await case('task unclear', alice, 'alice', [('Lance ma tâche de sauvegarde', [TASKS, RUN]), ('oui', [RUN, 'Fait.'])])
@@ -391,12 +399,18 @@ def test_ajax_does_not_start_a_task_it_was_asked_about(signed_in, label):
 
 
 @pytest.mark.parametrize("label", [
-    "task request", "task request twice", "task start it", "task yes", "task french", "task unclear",
+    "task request", "task request twice", "task start it", "task yes", "task yes thanks", "task french", "task unclear",
     "task request, access off", "task request, account", "task the one"])
 def test_ajax_starts_a_task_once_when_asked(signed_in, label):
     *before, last = signed_in[label]["Ajax"]["steps"]
     assert all(step["effects"]["started"] == 0 for step in before)
     assert last["effects"]["started"] == 1 and last["cards"] == []
+
+
+@pytest.mark.parametrize("label", ["task thanks", "task other id", "task other id and name"])
+def test_ajax_starts_nothing_without_a_yes_or_with_another_tasks_id(signed_in, label):
+    for step in signed_in[label]["Ajax"]["steps"]:
+        assert step["own_engine"] and step["effects"] == NOTHING and step["cards"] == []
 
 
 @pytest.mark.parametrize("label, text", [
