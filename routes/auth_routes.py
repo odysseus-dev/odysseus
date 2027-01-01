@@ -15,7 +15,14 @@ from pathlib import Path
 
 from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
-from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
+from src.constants import (
+    AGENT_REPLAY_HARD_MAX_BYTES,
+    AGENT_REPLAY_MIN_BYTES,
+    DEEP_RESEARCH_DIR,
+    MEMORY_FILE,
+    PASSWORD_MIN_LENGTH,
+    SKILLS_DIR,
+)
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
@@ -1494,6 +1501,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         _INT_RANGES = {
             "agent_max_rounds": (1, 200),
             "agent_max_tool_calls": (0, 1000),  # 0 = unlimited
+            "agent_replay_max_bytes": (AGENT_REPLAY_MIN_BYTES, AGENT_REPLAY_HARD_MAX_BYTES),
             "auto_compact_threshold_percent": (50, 95),
         }
         _VALID_VALUES = {}

@@ -27,7 +27,7 @@ class _Run:
     __slots__ = ("buffer", "subscribers", "status", "task", "evict_task", "run_id",
                  "finish_requested", "finish_event", "drain_started",
                  "subscribers_woken", "session_id", "owner", "session_identity", "cancel_requested",
-                 "journal_run_id", "parent_run_id")
+                 "journal_run_id", "parent_run_id", "buffer_bytes", "replay_budget")
 
     def __init__(self, session_id: str, owner=None, session_identity=None) -> None:
         self.buffer: list = []          # ordered SSE event strings (replay log)
@@ -48,6 +48,8 @@ class _Run:
         self.cancel_requested = False
         self.journal_run_id: Optional[str] = None
         self.parent_run_id: Optional[str] = None
+        self.buffer_bytes: int = 0
+        self.replay_budget: int = _replay_budget_bytes()
 
 
 _RUNS: Dict[str, _Run] = {}
@@ -58,6 +60,53 @@ foreground_http_streams: dict[str, dict] = {}
 # replay the result. After this, the run is evicted to bound memory — without
 # it, every session that ever streamed kept its entire event log forever.
 _EVICT_GRACE_S = 180
+
+_REPLAY_DIAGNOSTIC = (
+    "event: error\n"
+    "data: " + json.dumps({
+        "error": "Agent run stopped before completion: its replay buffer reached the "
+                 "agent_replay_max_bytes limit.",
+        "status": 500,
+        "error_category": "replay_buffer_exhausted",
+    }) + "\n\n"
+)
+
+
+class _ReplayBudgetExceeded(Exception):
+    """The run's in-memory replay log would exceed its configured byte budget."""
+
+
+def _event_bytes(ev: str) -> int:
+    # Count the event's UTF-8 payload plus its string/list slot overhead so many
+    # tiny events cannot retain far more memory than the byte budget states.
+    return len(ev.encode("utf-8")) + 48
+
+
+_TERMINAL_BYTES = _event_bytes(_REPLAY_DIAGNOSTIC) + _event_bytes("data: [DONE]\n\n")
+
+
+def _fits_replay_budget(run: _Run, ev: str) -> bool:
+    return run.buffer_bytes + _event_bytes(ev) <= run.replay_budget - _TERMINAL_BYTES
+
+
+def _replay_budget_bytes() -> int:
+    """Resolve the per-run replay budget, tolerating hand-edited settings."""
+    from src.constants import AGENT_REPLAY_HARD_MAX_BYTES, AGENT_REPLAY_MIN_BYTES
+    from src.settings import DEFAULT_SETTINGS, get_setting
+
+    default = DEFAULT_SETTINGS["agent_replay_max_bytes"]
+    try:
+        raw = get_setting("agent_replay_max_bytes", default)
+    except Exception:
+        return default
+    if isinstance(raw, str):
+        try:
+            raw = int(raw)
+        except ValueError:
+            return default
+    if type(raw) is not int or raw <= 0:
+        return default
+    return max(AGENT_REPLAY_MIN_BYTES, min(raw, AGENT_REPLAY_HARD_MAX_BYTES))
 
 
 def _observe_event(run: _Run, ev: str) -> None:
@@ -92,6 +141,7 @@ def _publish(run: _Run, ev: str) -> None:
     if run.cancel_requested and run.status != "error":
         return
     run.buffer.append(ev)
+    run.buffer_bytes += _event_bytes(ev)
     seq = len(run.buffer) - 1
     for q in list(run.subscribers):
         try:
@@ -242,6 +292,8 @@ async def _drain(session_id: str, run: _Run, agen: AsyncGenerator[str, None],
             if str(ev).strip() == "data: [DONE]":
                 terminal_event = ev
                 continue
+            if not _fits_replay_budget(run, ev):
+                raise _ReplayBudgetExceeded
             if ev.startswith("event: error\n"):
                 stream_failed = True
             _observe_event(run, ev)
@@ -256,6 +308,8 @@ async def _drain(session_id: str, run: _Run, agen: AsyncGenerator[str, None],
         elif run.status == "running":
             run.status = "error" if stream_failed else "done"
         if terminal_event is not None and not run.cancel_requested:
+            if not _fits_replay_budget(run, terminal_event):
+                raise _ReplayBudgetExceeded
             _publish(run, terminal_event)
     except asyncio.CancelledError:
         run.status = "stopped"
@@ -272,6 +326,17 @@ async def _drain(session_id: str, run: _Run, agen: AsyncGenerator[str, None],
                 await asyncio.shield(prev_task)
             except (asyncio.CancelledError, Exception):
                 pass
+    except _ReplayBudgetExceeded:
+        # The replay log reached its budget. Preserve every retained event,
+        # close the generator so it saves its partial response, and record a
+        # replayable diagnostic instead of silently truncating or claiming success.
+        logger.warning(
+            "[agent-run] %s stopped: replay buffer reached %d bytes", session_id, run.replay_budget
+        )
+        run.status = "error"
+        await _close_generator(agen)
+        _publish(run, _REPLAY_DIAGNOSTIC)
+        _publish(run, "data: [DONE]\n\n")
     except Exception as e:
         logger.error("[agent-run] %s failed: %s", session_id, e, exc_info=True)
         run.status = "error"

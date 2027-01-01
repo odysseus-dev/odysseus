@@ -11,7 +11,7 @@ import logging
 import os
 from typing import Any, Optional
 
-from src.constants import SETTINGS_FILE, FEATURES_FILE
+from src.constants import AGENT_REPLAY_MAX_BYTES, SETTINGS_FILE, FEATURES_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +153,9 @@ DEFAULT_SETTINGS = {
     # authority (explicitly disabled tools and policy restrictions still apply).
     "preview_full_access": True,
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
+    # In-memory SSE replay budget for one detached run. Reaching it stops the
+    # run with a replayable error diagnostic instead of retaining the full log.
+    "agent_replay_max_bytes": AGENT_REPLAY_MAX_BYTES,
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"
     # (#1230) — so long-context models aren't capped at 6000. Set ANY OTHER value
