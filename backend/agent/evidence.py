@@ -1364,6 +1364,10 @@ class EvidenceLedger:
         return tuple(dict.fromkeys(f"{tool} {action}".strip() for tool, action, ok, action_id, _ in self._operations
                                    if ok and tool and action_id not in external))
 
+    def ran_a_tool(self) -> bool:
+        """Whether any operation of this turn reported success."""
+        return any(ok and tool for tool, _, ok, *_ in self._operations)
+
     def _supports_artifact_claim(self, kind: EvidenceKind, paths: Sequence[str]) -> bool:
         """Match every claimed artifact by identity, never by basename."""
         targets = tuple(paths) or self.requirements.required_artifacts
