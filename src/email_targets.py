@@ -75,16 +75,20 @@ _JUNK_ORDER = re.compile(r"\b(?:move|put|send|mark|report|flag)\b[^.;!?\n]*\b(?:
 _READ_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bread\b", re.I)
 _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
 
-# "This email" is the one open in the reader, unless the request names other emails too.
+# "This email" is the one open in the reader.
 _MAIL = r"(?:e-?mail|mail|message|courriel|nachricht|correo|mensaje)"
 _OPEN_EMAIL = re.compile(
     r"\b(?:this|the\s+(?:open|opened|current)|ce|cet|cette|diese|este)\s+(?:(?:open|current)\s+)?" + _MAIL + r"\b"
-    r"|\b(?:delete|remove|trash|archive|junk|move|mark|block|unsubscribe)\s+(?:from\s+)?this(?:\s+one)?"
-    r"(?=\s*(?:$|[.,;!?\n])|\s+(?:to|as|permanently|forever|please|now)\b)", re.I)
-_NOT_THE_TARGET = re.compile(r"\b(?:like|as|than|except|but|besides|before|after|until|since|in)\s+$", re.I)
-_OTHER_EMAILS = re.compile(
-    r"\b(?:" + _MAIL + r"s?|courriels|nachrichten|correos|mensajes|ones?|others?|all|every\w*|both|first|second|third"
-    r"|last|rest|them|those|these|uids?)\b", re.I)
+    r"|\b(?:delete|remove|trash|archive|junk|move|mark|block|unsubscribe|read|open|summari[sz]e|explain|translate)"
+    r"\s+(?:from\s+)?this(?:\s+one)?(?=\s*(?:$|[.,;!?\n])|\s+(?:to|as|permanently|forever|please|now)\b)", re.I)
+# All a request may say besides "this email" to be about nothing else. Any other word
+# can name another email: "keep this email but delete the invoice".
+_ORDER_WORDS = frozenset(
+    "please can could would you just now yes ok okay hi hello thanks thank and then also for me my the it its it's is s as "
+    "to in into from inbox mailbox delete remove trash bin archive junk spam move put send mark read unread report flag "
+    "block sender unsubscribe permanently forever "
+    "supprime supprimer supprimez archiver archivez définitivement merci s'il te plaît stp svp "
+    "lösche löschen bitte archiviere endgültig danke elimina borra archiva por favor gracias".split())
 
 # An answer that accepts the question as it was asked and adds nothing to it.
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
@@ -409,12 +413,15 @@ class EmailTargets:
         return notice
 
 
+def mentions_open_email(text):
+    return bool(_OPEN_EMAIL.search(str(text or '')))
+
+
 def _means_open_email(text):
-    """Whether the request is about the open email and no other one."""
+    """Whether the request is about the open email and names nothing else."""
     text = str(text or '')
-    targets = [match for match in _OPEN_EMAIL.finditer(text)
-               if not _NEGATED.search(text[:match.start()]) and not _NOT_THE_TARGET.search(text[:match.start()])]
-    return bool(targets) and not _OTHER_EMAILS.search(_OPEN_EMAIL.sub(' ', text))
+    rest = _OPEN_EMAIL.sub(' ', text).casefold().replace('\u2019', "'")
+    return mentions_open_email(text) and _ORDER_WORDS.issuperset(re.findall(r"[^\W_]+(?:'[^\W_]+)*", rest))
 
 
 def _named_by_user(uid, text):

@@ -273,13 +273,46 @@ def test_this_email_is_the_open_one(said):
 @pytest.mark.parametrize("said", [
     "Delete the Weekly Deals emails", "Delete this email and the one from Weekly Deals", "Delete them",
     "Delete emails like this email", "Don't delete this email, delete Weekly Deals 2",
-    "Summarize this email and delete the Weekly Deals email",
+    "Summarize this email and delete the Weekly Deals email", "Keep this email but delete the invoice from Billing",
+    "Delete this email and the invoice from Billing", "Delete Weekly Deals 2, not this email",
 ])
 def test_other_emails_can_still_be_changed_while_one_is_open(said):
     call = {"uid": "8", "account": "Home"}
     _, notice = reader_call("delete_email", call, said)
     assert "Check the selection" in notice and 'Open in the reader is another email, UID 8: "Budget' in notice
     assert reader_call("delete_email", call, said, [notice.selection])[1] is None
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"account": WORK}, {"account": "Work"}, {"account": "me@work.example"}, {"account": "acc-work"},
+    {"account": WORK, "folder": "inbox"},
+])
+def test_the_open_email_can_be_read_under_the_account_ajax_is_shown(args):
+    shown = preview.active_email_context_message(OPEN)["content"]
+    assert f"Account: {WORK}" in shown
+    read = lambda args, said="Summarise this email": preview.open_email_read_arguments(  # noqa: E731
+        "mcp__email__read_email", args, active_email=OPEN, user_text=said)
+    exact = {"uid": "8", "folder": "INBOX", "account": "acc-work"}
+    assert read({"uid": "8", **args}) == exact
+    for other in ({"uid": "6"}, {"uid": "8", "account": "Home"}, {"uid": "8", "folder": "Archive"}):
+        assert read(other) == other
+    assert read({"uid": "8"}, "Read the second one") == {"uid": "8"}
+
+
+@pytest.mark.parametrize("account,allowed", [(WORK, True), ("Work", True), ("acc-work", True), ("Home", False)])
+def test_the_reader_permission_accepts_the_account_name(monkeypatch, account, allowed):
+    from src.agent_runtime import mailbox
+    from src.agent_runtime.resources import ResourceIdentityError
+
+    found = {"created_at": 1, "updated_at": 2, "name": "Work", "imap_user": "me@work.example", "from_address": ""}
+    monkeypatch.setattr(mailbox, "_visible_account", lambda owner, key, *columns: tuple(found[c] for c in columns))
+    opened = mailbox.MailboxMessage.from_reader(OPEN, owner="tester", session_id="s")
+    bind = lambda: opened.bind_read(json.dumps({"uid": "8", "account": account}), owner="tester", session_id="s")  # noqa: E731
+    if allowed:
+        assert json.loads(bind()) == {"uid": "8", "folder": "INBOX", "account": "acc-work"}
+    else:
+        with pytest.raises(ResourceIdentityError):
+            bind()
 
 
 def test_the_check_points_out_a_different_sender():
