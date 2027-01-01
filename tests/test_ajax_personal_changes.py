@@ -19,8 +19,20 @@ CHANGES = [
     ("the dentist is at 4 now", "manage_calendar", {"action": "update_event", "uid": "1", "summary": "Dentist"}),
     ("start the joke one", "manage_tasks", {"action": "run", "task_id": "1"}),
     ("I do not eat meat any more", "manage_memory", {"action": "delete", "memory_id": "1"}),
+    ("email anna@example.com saying I am late", "mcp__email__send_email",
+     {"to": "anna@example.com", "subject": "Late", "body": "Late"}),
+    ("delete the emails from Weekly Deals", "mcp__email__bulk_email", {"action": "delete", "uids": ["1"]}),
+    ("anything new?", "mcp__email__search_emails", {"query": "new"}),
+    ("anything new?", "mcp__email__draft_email", {"to": "anna@example.com", "subject": "Late", "body": "Late"}),
+]
+# The message does not order these mail changes, so the user answers first.
+PROPOSALS = [
     ("tell anna I am late", "mcp__email__send_email", {"to": "anna@example.com", "subject": "Late", "body": "Late"}),
     ("get rid of these", "mcp__email__bulk_email", {"action": "delete", "uids": ["1"]}),
+    *(("find the emails from Weekly Deals", "mcp__email__" + tool, arguments) for tool, arguments in (
+        ("delete_email", {"uid": "1"}), ("archive_email", {"uid": "1"}), ("bulk_email", {"action": "junk", "uids": ["1"]}),
+        ("reply_to_email", {"uid": "1", "body": "Late"}), ("block_sender", {"sender": "anna@example.com"}),
+        ("unsubscribe_email", {"uid": "1"}), ("manage_email_state", {"action": "unblock_sender", "sender": "anna@example.com"}))),
 ]
 
 
@@ -46,6 +58,17 @@ def test_a_personal_change_runs_in_the_chat_only(security_admin, text, tool, arg
     plain = _authority(text)
     later = authority.continuation(owner="alice", session_id="chat")
     assert later.permits(operation) == plain.permits(operation)
+
+
+@pytest.mark.parametrize("full_access", [False, True])
+@pytest.mark.parametrize("text, tool, arguments", PROPOSALS)
+def test_a_mail_change_the_user_did_not_order_is_only_proposed(
+        security_admin, monkeypatch, text, tool, arguments, full_access):
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: full_access)
+    operation = ExactOperation.normalize(tool, json.dumps(arguments))
+    authority = _authority(text, personal_changes=True, allow_full_access=True)
+    assert authority.full_access_granted is full_access
+    assert not authority.permits(operation) and authority.permits_approval(operation)
 
 
 @pytest.mark.parametrize("changed, text", [(False, "nothing was changed"), (True, "changes before it were made")])

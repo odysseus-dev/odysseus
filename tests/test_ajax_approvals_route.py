@@ -210,9 +210,25 @@ async def with_login(client):
     settings(full_access=True, guard=False)
     await case('document', alice, 'alice', [(CHAT, [DOCUMENT])])
     await case('task question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
+    await case('task question, stubborn', alice, 'alice', [(ASK, [RUN] * 12)])
     await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
     await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
-    settings(full_access=False, guard=True)
+    await case('task start it', alice, 'alice', [('What tasks do I have?', [TASKS]), ('start it', [RUN, 'Started.'])])
+    await case('task yes', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
+                                            ('yes', [RUN, 'Started.'])])
+    await case('task any', alice, 'alice', [('Could you run tasks?', [TASKS, RUN + RUN, RUN])])
+    await case('task french', alice, 'alice', [('Lance ma tâche NAME maintenant', [TASKS, RUN, 'Fait.'])])
+    await case('task unclear', alice, 'alice', [('Lance ma tâche de sauvegarde', [TASKS, RUN]), ('oui', [RUN, 'Fait.'])])
+    await case('task report', alice, 'alice', [('Did my NAME task run last night?', [TASKS, RUN, 'It completed at 03:00.'])])
+    await case('task yolo question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])], workspace=True,
+               policy={'mode': 'yolo'})
+    settings(full_access=False, guard=False)
+    await case('task when', alice, 'alice', [('When does my NAME task run?', [RUN, 'At 03:00.'])])
+    await case('task question, access off', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
+    await case('task request, access off', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
+    await case('task question, account', bob, 'bob', [('When does my NAME task run?', [TASKS, RUN, 'At 03:00.'])])
+    await case('task request, account', bob, 'bob', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
+    await case('task the one', alice, 'alice', [('start the NAME one', [TASKS, RUN, 'Started.'])])
     settings(full_access=True, guard=True)
     await case('page then document', alice, 'alice', [(LOOK, [BROWSE, DOCUMENT])], decision='deny')
     settings(full_access=False, guard=True)
@@ -364,10 +380,31 @@ def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
     assert not signed_in["page then document"]["Ajax"]["steps"][-1]["editor_opened"]
 
 
-@pytest.mark.parametrize("label", ["task question", "task request", "task request twice"])
-def test_ajax_starts_a_task_without_asking(signed_in, label):
+@pytest.mark.parametrize("label", [
+    "task question", "task question, stubborn", "task yolo question", "task question, access off", "task when",
+    "task question, account"])
+def test_ajax_does_not_start_a_task_it_was_asked_about(signed_in, label):
     step = signed_in[label]["Ajax"]["steps"][0]
-    assert step["own_engine"] and step["effects"]["started"] >= 1 and step["cards"] == []
+    assert step["own_engine"] and step["effects"] == NOTHING and step["cards"] == []
+    # A refused start does not end the turn: the model still answers.
+    assert label.endswith("stubborn") or "plum-42" in step["text"] or "03:00" in step["text"]
+
+
+@pytest.mark.parametrize("label", [
+    "task request", "task request twice", "task start it", "task yes", "task french", "task unclear",
+    "task request, access off", "task request, account", "task the one"])
+def test_ajax_starts_a_task_once_when_asked(signed_in, label):
+    *before, last = signed_in[label]["Ajax"]["steps"]
+    assert all(step["effects"]["started"] == 0 for step in before)
+    assert last["effects"]["started"] == 1 and last["cards"] == []
+
+
+@pytest.mark.parametrize("label, text", [
+    ("task any", "Which task should I run?"), ("task unclear", 'Run the task "'), ("task report", "It completed at 03:00."),
+])
+def test_ajax_asks_or_answers_instead_of_starting_a_task(signed_in, label, text):
+    step = signed_in[label]["Ajax"]["steps"][0]
+    assert step["effects"] == NOTHING and text in step["text"] + step["final"]
 
 
 def test_ajax_keeps_its_own_engine(signed_in):
