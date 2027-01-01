@@ -1824,9 +1824,10 @@ def today_line(now=None):
     today = now_user_local(now).date()
     zone = get_user_tz_name()
     area = f' (time zone {zone})' if zone else ''
-    # Small models miscount weekdays, so the coming week is written out.
-    week = ', '.join(f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(1, 8)))
-    return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
+    # Small models miscount days, so the coming week is written out and the next two days are named.
+    days = [f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(8))]
+    return (f'Today is {days[0]} for the user{area}. Tomorrow is {days[1]}. The day after tomorrow is {days[2]}. '
+            f'After that: {", ".join(days[3:])}.')
 
 
 def add_clock(history):
