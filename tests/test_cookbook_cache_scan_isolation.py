@@ -107,3 +107,43 @@ async def test_abandoned_scan_stops_its_own_process(monkeypatch, tmp_path, cance
             assert (await request).status_code == 500
     assert process.stopped
     assert process.killed == stubborn
+
+
+@pytest.mark.asyncio
+async def test_cached_models_endpoint_filters_internal_gallery_checkpoints(monkeypatch, tmp_path):
+    """GET /api/model/cached omits internal SAM/grounding checkpoints from HF cache (#6365)."""
+    empty_home = tmp_path / "home"
+    empty_home.mkdir()
+    hf_cache = tmp_path / "hf_hub"
+    for repo_id in (
+        "facebook/sam-vit-base",
+        "google/owlvit-base-patch32",
+        "acme/servable-7b",
+    ):
+        snap = hf_cache / ("models--" + repo_id.replace("/", "--")) / "snapshots" / "rev-1"
+        snap.mkdir(parents=True)
+        (snap / "model.safetensors").write_bytes(b"weights")
+        (snap / "config.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setenv("HOME", str(empty_home))
+    monkeypatch.setenv("HUGGINGFACE_HUB_CACHE", str(hf_cache))
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    monkeypatch.delenv("ODYSSEUS_SAM_MODEL", raising=False)
+    monkeypatch.delenv("ODYSSEUS_GROUNDING_MODEL", raising=False)
+    monkeypatch.setattr(routes, "TMUX_LOG_DIR", tmp_path)
+
+    app = accept_agent_tools(FastAPI())
+    app.include_router(routes.setup_cookbook_routes())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN},
+    ) as client:
+        response = await client.get("/api/model/cached")
+
+    assert response.status_code == 200
+    repo_ids = {m["repo_id"] for m in response.json()["models"]}
+    assert "acme/servable-7b" in repo_ids
+    assert "facebook/sam-vit-base" not in repo_ids
+    assert "google/owlvit-base-patch32" not in repo_ids

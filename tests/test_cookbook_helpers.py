@@ -1077,3 +1077,158 @@ def test_dependency_recipe_run_sends_a_valid_pip_repo_id():
     src = (Path(__file__).resolve().parents[1] / "static" / "js" / "cookbook.js").read_text(encoding="utf-8")
     assert "repo_id: `${backend}-setup`," in src
     assert "repo_id: `${backend} setup`" not in src
+
+
+def _seed_hf_repo(cache_dir: Path, repo_id: str, payload: bytes = b"weights") -> Path:
+    repo_dir = cache_dir / ("models--" + repo_id.replace("/", "--"))
+    snap = repo_dir / "snapshots" / "rev-1"
+    snap.mkdir(parents=True, exist_ok=True)
+    weights = snap / "model.safetensors"
+    weights.write_bytes(payload)
+    (snap / "config.json").write_text("{}", encoding="utf-8")
+    return weights
+
+
+def _run_offline_cache_scan(script: str, env: dict[str, str]) -> list[dict]:
+    harness = (
+        "import urllib.request, shutil\n"
+        "def _offline(*args, **kwargs): raise OSError('offline test')\n"
+        "urllib.request.urlopen = _offline\n"
+        "shutil.which = lambda _name: None\n"
+        + script
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", harness],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    return json.loads(proc.stdout)
+
+
+def _clean_scan_env(home: Path, **extra: str) -> dict[str, str]:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {
+            "HF_HOME",
+            "HUGGINGFACE_HUB_CACHE",
+            "HF_HUB_CACHE",
+            "ODYSSEUS_SAM_MODEL",
+            "ODYSSEUS_GROUNDING_MODEL",
+        }
+    }
+    env["HOME"] = str(home)
+    env.update(extra)
+    return env
+
+
+def test_cached_model_scan_hides_internal_gallery_utility_checkpoints(tmp_path, monkeypatch):
+    """Gallery SAM and OWL-ViT checkpoints stay cached for Gallery without
+    appearing as servable models in Cookbook's Launch scan (#6365).
+    """
+    monkeypatch.delenv("ODYSSEUS_SAM_MODEL", raising=False)
+    monkeypatch.delenv("ODYSSEUS_GROUNDING_MODEL", raising=False)
+
+    empty_home = tmp_path / "home"
+    empty_home.mkdir()
+    hf_cache = tmp_path / "hf_hub"
+    sam_weights = _seed_hf_repo(hf_cache, "facebook/sam-vit-base", b"sam-base")
+    _seed_hf_repo(hf_cache, "facebook/sam-vit-large", b"sam-large")
+    _seed_hf_repo(hf_cache, "facebook/sam-vit-huge", b"sam-huge")
+    _seed_hf_repo(hf_cache, "google/owlvit-base-patch32", b"owl-base")
+    _seed_hf_repo(hf_cache, "google/owlvit-large-patch14", b"owl-large")
+    _seed_hf_repo(hf_cache, "Qwen/Qwen3-8B-GGUF", b"qwen-weights")
+    _seed_hf_repo(hf_cache, "facebook/opt-1.3b", b"opt-weights")
+    _seed_hf_repo(hf_cache, "google/gemma-3-12b-it", b"gemma-weights")
+
+    # Separate extra HF cache (e.g. WSL) verifies add_hf_cache and mixed casing
+    # without colliding on case-insensitive filesystems (macOS/Windows).
+    extra_hf_cache = tmp_path / "extra_hf_hub"
+    _seed_hf_repo(extra_hf_cache, "Facebook/SAM-ViT-Base", b"sam-mixed-case")
+    _seed_hf_repo(extra_hf_cache, "acme/extra-hub-3b", b"extra-weights")
+
+    # Also verify a custom model_dir containing a hub/ subfolder hides them.
+    custom_dir = tmp_path / "custom_models"
+    _seed_hf_repo(custom_dir / "hub", "facebook/sam-vit-base", b"sam-custom-hub")
+    _seed_hf_repo(custom_dir / "hub", "acme/custom-hub-7b", b"hub-weights")
+
+    env = _clean_scan_env(empty_home, HUGGINGFACE_HUB_CACHE=str(hf_cache))
+    models = _run_offline_cache_scan(
+        _cached_model_scan_script([str(custom_dir)], add_hf_cache=str(extra_hf_cache)),
+        env,
+    )
+    repo_ids = {m["repo_id"] for m in models}
+
+    assert "Qwen/Qwen3-8B-GGUF" in repo_ids
+    assert "facebook/opt-1.3b" in repo_ids
+    assert "google/gemma-3-12b-it" in repo_ids
+    assert "acme/extra-hub-3b" in repo_ids
+    assert "acme/custom-hub-7b" in repo_ids
+    for hidden in (
+        "facebook/sam-vit-base",
+        "facebook/sam-vit-large",
+        "facebook/sam-vit-huge",
+        "Facebook/SAM-ViT-Base",
+        "google/owlvit-base-patch32",
+        "google/owlvit-large-patch14",
+    ):
+        assert hidden not in repo_ids
+    # Utility checkpoint remains intact on disk for Gallery's SAM wand.
+    assert sam_weights.read_bytes() == b"sam-base"
+
+
+def test_cached_model_scan_hides_env_configured_utility_models(tmp_path, monkeypatch):
+    """Custom ODYSSEUS_SAM_MODEL / ODYSSEUS_GROUNDING_MODEL overrides are hidden
+    whether configured in the server environment or in the scanner environment.
+    """
+    empty_home = tmp_path / "home"
+    empty_home.mkdir()
+    hf_cache = tmp_path / "hf_hub"
+    _seed_hf_repo(hf_cache, "custom-org/sam-alt")
+    _seed_hf_repo(hf_cache, "custom-org/grounding-alt")
+    _seed_hf_repo(hf_cache, "acme/servable-7b")
+
+    # Case 1: configured on the server when the scan script is built.
+    monkeypatch.setenv("ODYSSEUS_SAM_MODEL", "custom-org/sam-alt")
+    monkeypatch.setenv("ODYSSEUS_GROUNDING_MODEL", "custom-org/grounding-alt")
+    server_env_script = _cached_model_scan_script()
+    env_without_overrides = _clean_scan_env(empty_home, HUGGINGFACE_HUB_CACHE=str(hf_cache))
+    repo_ids_server = {m["repo_id"] for m in _run_offline_cache_scan(server_env_script, env_without_overrides)}
+    assert repo_ids_server == {"acme/servable-7b"}
+
+    # Case 2: configured only in the scanner process environment.
+    monkeypatch.delenv("ODYSSEUS_SAM_MODEL", raising=False)
+    monkeypatch.delenv("ODYSSEUS_GROUNDING_MODEL", raising=False)
+    plain_script = _cached_model_scan_script()
+    env_with_overrides = _clean_scan_env(
+        empty_home,
+        HUGGINGFACE_HUB_CACHE=str(hf_cache),
+        ODYSSEUS_SAM_MODEL="custom-org/sam-alt",
+        ODYSSEUS_GROUNDING_MODEL="custom-org/grounding-alt",
+    )
+    repo_ids_runtime = {m["repo_id"] for m in _run_offline_cache_scan(plain_script, env_with_overrides)}
+    assert repo_ids_runtime == {"acme/servable-7b"}
+
+
+def test_cached_model_scan_ignores_non_repo_utility_model_env_values(tmp_path, monkeypatch):
+    """Local filesystem paths or malformed env overrides must not break scanning."""
+    monkeypatch.setenv("ODYSSEUS_SAM_MODEL", str(tmp_path / "local-sam-dir"))
+    monkeypatch.setenv("ODYSSEUS_GROUNDING_MODEL", "--not-a-repo")
+
+    empty_home = tmp_path / "home"
+    empty_home.mkdir()
+    hf_cache = tmp_path / "hf_hub"
+    _seed_hf_repo(hf_cache, "facebook/sam-vit-base")
+    _seed_hf_repo(hf_cache, "acme/servable-7b")
+
+    env = _clean_scan_env(
+        empty_home,
+        HUGGINGFACE_HUB_CACHE=str(hf_cache),
+        ODYSSEUS_SAM_MODEL=str(tmp_path / "local-sam-dir"),
+        ODYSSEUS_GROUNDING_MODEL="--not-a-repo",
+    )
+    repo_ids = {m["repo_id"] for m in _run_offline_cache_scan(_cached_model_scan_script(), env)}
+    assert repo_ids == {"acme/servable-7b"}
