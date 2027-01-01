@@ -75,6 +75,10 @@ _JUNK_ORDER = re.compile(r"\b(?:move|put|send|mark|report|flag)\b[^.;!?\n]*\b(?:
 _READ_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bread\b", re.I)
 _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
 
+# "Delete the emails from Bob in my Work account" names where the emails are.
+_ACCOUNT_IN_REQUEST = re.compile(r"\bin\s+(?:my|the)\s+((?:[\w&.@'-]+\s+){0,3}?)account\b", re.I)
+_ANY_ACCOUNT = re.compile(r"\be-?mail\b|\bmail\b", re.I)
+
 # An answer that accepts the question as it was asked and adds nothing to it.
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
 _YES_WORDS = frozenset(
@@ -291,6 +295,24 @@ class EmailTargets:
         partial = exact or [label for label in known if wanted in label.casefold()]
         return partial[0] if len(partial) == 1 else _label(selector)
 
+    def outside_named_account(self, args, user_text):
+        """An error when the user named an account and the change is for another one."""
+        account = str(args.get('account') or '').strip()
+        names = [' '.join(_ANY_ACCOUNT.sub(' ', name).split())
+                 for name in _ACCOUNT_IN_REQUEST.findall(str(user_text or '').replace('\u2019', "'"))]
+        names = [name for name in names if name]
+        if not account or not names:
+            return None
+        chosen = self._named_account(account)
+        for name in names:
+            # The name is a whole word of this account, and not the full name of another one.
+            if (re.search(rf'(?<!\w){re.escape(name)}(?!\w)', chosen, re.I)
+                    and self._named_account(name).casefold() in {name.casefold(), chosen.casefold()}):
+                return None
+        named = ' or '.join(f'"{name}"' for name in names)
+        return (f'The user named the account {named}, and this change is for the account "{chosen}", {_UNCHANGED} '
+                'Use only emails from the account the user named. If it is not clear which one that is, ask the user.')
+
     def bind(self, args, uids, user_text):
         """Return ``(args, error)`` with the account and folder these UIDs were shown in."""
         common, known = None, False
@@ -463,6 +485,9 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     if failures and _after_failure(tool, args, failures, targets, user_text):
         return args, ('An email could not be deleted or archived in this turn, so this change was not made. '
                       'Stop and tell the user what failed. Do not try another action or other emails.')
+    outside = targets.outside_named_account(args, user_text)
+    if outside:
+        return args, outside
     request = _request(user_text, previous_answer)
     if tool in {'delete_email', 'bulk_email'} and args.get('permanent') and not _asks(_PERMANENT, request):
         return args, (f'The user did not ask to delete permanently, {_UNCHANGED} '
@@ -479,6 +504,8 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     if not uids:
         return args, None
     bound, error = targets.bind(args, uids, user_text)
+    # The call may leave the account out, and binding then adds it.
+    error = error or targets.outside_named_account(bound, user_text)
     if not error and reviewed is not None and _operation(tool, args) in _REVIEWED:
         error = targets.review(bound, uids, user_text, reviewed)
     return bound, error

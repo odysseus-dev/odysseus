@@ -325,6 +325,47 @@ def test_numbers_used_in_two_accounts_are_checked_once():
     assert bind({"uid": "6", "account": "Work"}, (), "delete_email", "Delete UID 6 in Work")[1] is None
 
 
+@pytest.mark.parametrize("said,account,allowed", [
+    ("Delete the deals emails in my Home account", "Home", True),
+    ("Delete the deals emails in my home email account", "Home", True),
+    ("Delete the deals emails in the me@home.example account", "Home", True),
+    ("Delete the deals emails in my email account", "Work", True),
+    ("Delete the deals in my Home account and the offers in my Work account", "Work", True),
+    ("Delete the deals emails in my Home account", "Work", False),
+    ("Delete the deals emails in my Home account", None, False),
+    # No account has this name, so only the user can say which one it is.
+    ("Delete the deals emails in my Holiday account", "Work", False),
+    ("Delete the deals emails in my Hom account", "Home", False),
+])
+def test_a_change_stays_in_the_account_the_user_named(said, account, allowed):
+    found = rows(("Deals", "5", "INBOX", HOME), ("Contract", "8", "INBOX", WORK))
+    history = exchange("list_emails", {}, found)
+    args = {"uid": "5" if account == "Home" else "8", **({"account": account} if account else {})}
+    for reviewed in ((), None):
+        _, error = ajax("delete_email", args, history=history, said=said, reviewed=reviewed)
+        assert (error is None) is allowed, error
+    assert allowed or "nothing changed" in error and "ask the user" in error
+
+
+def test_all_unread_emails_stay_in_the_account_the_user_named():
+    said = "Mark all unread emails in my Home account as read"
+    history = exchange("list_emails", {}, BOTH)
+    for account, allowed in (("Home", True), ("Work", False)):
+        args = {"action": "mark_read", "all_unread": True, "account": account}
+        assert (ajax("bulk_email", args, history=history, said=said)[1] is None) is allowed
+
+
+@pytest.mark.asyncio
+async def test_other_models_stay_in_the_account_the_user_named(monkeypatch, other_models):
+    """Sending the same call again is no way to another account."""
+    wrong = ("bulk_email", {"action": "delete", "uids": ["6"], "account": "Work"})
+    loop = await _run(monkeypatch, "Delete the emails from Weekly Deals in my Home account", [
+        [("search_emails", {"query": "deals"})], [wrong], [wrong]], found=SAME)
+    assert not [tool for tool, _ in loop.dispatched if tool.endswith("bulk_email")]
+    assert not [event for event in loop.events if event.get("type") == "ask_user"]
+    assert "named the account" in str(loop.events)
+
+
 @pytest.mark.parametrize("tool,args,named", [
     ("delete_email", {"uid": "5"}, '"Work 5"'), ("archive_email", {"uid": "5"}, '"Work 5"'),
     ("delete_email", {"uid": "5", "permanent": True}, '"Work 5"'),
@@ -490,13 +531,18 @@ async def test_other_models_change_only_the_email_that_was_found(monkeypatch, ot
 WRONG, RIGHT = ({"action": "delete", "uids": uids, "account": "Work"} for uids in (["5", "6"], ["5"]))
 
 
-@pytest.mark.parametrize("found,calls,ran", [
-    (BOTH, [{"action": "delete", "uids": ["5"], "account": "Home"}], None),
-    (BOTH, [{"action": "delete", "uids": ["5"]}], WORK),
-    (SAME, [WRONG, RIGHT], WORK),
-    (SAME, [RIGHT, RIGHT], WORK),
+FIND_AND_DELETE = "Find the deals email and delete it"
+
+
+@pytest.mark.parametrize("found,calls,ran,said", [
+    (BOTH, [{"action": "delete", "uids": ["5"], "account": "Home"}], None, FIND_AND_DELETE),
+    (BOTH, [{"action": "delete", "uids": ["5"]}], WORK, FIND_AND_DELETE),
+    (SAME, [WRONG, RIGHT], WORK, FIND_AND_DELETE),
+    (SAME, [RIGHT, RIGHT], WORK, FIND_AND_DELETE),
+    (SAME, [RIGHT, RIGHT], WORK, "Delete the emails from Weekly Deals in my Work account"),
+    (SAME, [RIGHT, RIGHT], None, "Delete the emails from Weekly Deals in my Home account"),
 ])
-def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, found, calls, ran):
+def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, found, calls, ran, said):
     from contextlib import asynccontextmanager
 
     from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
@@ -543,7 +589,7 @@ def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, found, 
     async def run():
         return [chunk async for chunk in preview.stream_preview(
             endpoint_url=endpoint, model="Ajax", headers={}, turn_contract=contract, max_rounds=6,
-            messages=[{"role": "user", "content": "Find the deals email and delete it"}],
+            messages=[{"role": "user", "content": said}],
             session_id=None, owner="tester", disabled_tools=set(), tool_policy=None,
             context_resolution=ContextResolution(
                 32768, ContextEvidence.OPERATOR_DECLARED, "test", endpoint_url=endpoint, model="Ajax"))]
