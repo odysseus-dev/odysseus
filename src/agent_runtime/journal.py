@@ -637,7 +637,9 @@ def record_action(func):
                                 if before.get(key) != value or stamps.get(key) != written.get(key)
                             ]
                     if 'BLOCKED' in description and action.execution_id is None:
-                        action.transition('authorization_denied', reason=str(result.get('error', '')))
+                        # A read of a note that does not exist was not refused.
+                        if not result.get('record_not_found'):
+                            action.transition('authorization_denied', reason=str(result.get('error', '')))
                         action.finish({**result, 'blocked': True})
                     else:
                         action.finish(result)
