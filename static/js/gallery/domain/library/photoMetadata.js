@@ -40,3 +40,26 @@ export function formatBatchVisionCost(estimatedCostUsd) {
   if (!Number.isFinite(estimated) || estimated < 0) return '';
   return ` Estimated vision cost: ~$${estimated.toFixed(estimated > 0 && estimated < 0.01 ? 4 : 2)}.`;
 }
+
+// Split a long caption into the part that is always shown and the part behind
+// "show more". Short captions, and those without a blank line, stay whole.
+export function splitCaption(caption) {
+  const text = String(caption || '').trim();
+  const gap = text.search(/\n\s*\n/);
+  if (gap < 0) return { summary: text, rest: '' };
+  const rest = text.slice(gap).trim();
+  return rest.length < 160 ? { summary: text, rest: '' } : { summary: text.slice(0, gap).trim(), rest };
+}
+
+// Model ids from GET /api/models that might read images. This only drops the
+// ones that clearly can't; the server checks the chosen model again.
+export function describeModelIds(items) {
+  const ids = new Set();
+  for (const item of items || []) {
+    if (item.offline || (item.model_type || 'llm') !== 'llm') continue;
+    for (const id of item.models || []) {
+      if (id && !/audio|realtime|tts|whisper|embed|rerank|moderation|dall-e|gpt-image/i.test(id)) ids.add(id);
+    }
+  }
+  return [...ids].sort((a, b) => a.localeCompare(b));
+}

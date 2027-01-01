@@ -14,7 +14,7 @@ import { topPortalZ } from './toolWindowZOrder.js';
 import sessionModule from './sessions.js';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import { escapeHtml } from './shared/domain/html.js';
-import { derivePhotoFallbackName, formatBatchVisionCost, isVideoUrl, thumbUrl as _thumbUrl } from './gallery/domain/library/photoMetadata.js';
+import { derivePhotoFallbackName, describeModelIds, formatBatchVisionCost, isVideoUrl, splitCaption, thumbUrl as _thumbUrl } from './gallery/domain/library/photoMetadata.js';
 import { renderGallerySkeletons, renderGalleryGrid, renderGalleryLoadError } from './gallery/ui/library/photoGrid.js';
 
 const API_BASE = window.location.origin;
@@ -155,11 +155,23 @@ window.addEventListener('gallery-refresh', (e) => {
 let _items = [];
 let _total = 0;
 let _totalTagged = 0;
+let _totalDescribed = 0;
 
 // Update the "X/Y tagged" badge in the AI-tagging settings header.
 function _updateTagCount() {
   const el = document.getElementById('gallery-tag-count');
   if (el) el.textContent = _total ? `${_totalTagged}/${_total} tagged` : '';
+}
+function _updateDescribedCount() {
+  const el = document.getElementById('gallery-describe-count');
+  if (el) el.textContent = _total ? `${_totalDescribed}/${_total} described` : '';
+}
+function _captionHtml(caption) {
+  const { summary, rest } = splitCaption(caption);
+  const more = rest
+    ? `<span id="gallery-caption-rest" hidden>\n\n${_esc(rest)}</span>\n<button type="button" class="gallery-detail-inline-link" id="gallery-caption-more" aria-expanded="false">show more</button>`
+    : '';
+  return `<div class="gallery-detail-prompt">${_esc(summary)}${more}</div>`;
 }
 let _search = '';
 // Stack of active tag filters. Multiple tags AND together — the user
@@ -255,7 +267,9 @@ async function _fetchLibrary(append) {
     } catch (_) {}
     _total = data.total || 0;
     if (typeof data.total_tagged === 'number') _totalTagged = data.total_tagged;
+    if (typeof data.total_described === 'number') _totalDescribed = data.total_described;
     _updateTagCount();
+    _updateDescribedCount();
     _renderGrid();
     _renderTags(data.tags || []);
     _renderModels(data.models || []);
@@ -1575,6 +1589,10 @@ function _openDetail(img) {
             <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></span>
             ${aiTags ? 'Clear AI tags' : 'AI Tag'}
           </button>
+          ${isVideoUrl(img.url) ? '' : `<button class="dropdown-item-compact" id="gallery-describe-btn">
+            <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+            ${img.caption ? 'Replace with AI description' : 'AI description'}
+          </button>`}
           ${img.album_id ? `<button class="dropdown-item-compact" id="gallery-set-cover-btn">
             <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></span>
             Set as album cover
@@ -1621,7 +1639,7 @@ function _openDetail(img) {
             <svg class="gallery-name-enter" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>
           </div>
         </div>
-        ${img.caption ? `<div class="gallery-detail-section"><label>OCR Caption</label><div class="gallery-detail-prompt">${_esc(img.caption)}</div></div>` : ''}
+        ${img.caption ? `<div class="gallery-detail-section"><label>Description</label>${_captionHtml(img.caption)}</div>` : ''}
         ${img.prompt && img.model !== 'imported' ? `<div class="gallery-detail-section gallery-detail-prompt-section"><label>Prompt</label><div class="gallery-detail-prompt">${_esc(img.prompt)}</div><div class="gallery-detail-mini-actions"><button class="gallery-detail-mini-btn" id="gallery-detail-copy-prompt"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button><button class="gallery-detail-mini-btn" id="gallery-detail-reuse-prompt"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>Reuse in chat</button></div></div>` : ''}
         <div class="gallery-detail-meta-grid">
           <div class="gallery-detail-meta-card"><span>Date</span><strong>${date}</strong></div>
@@ -1870,7 +1888,16 @@ function _openDetail(img) {
     }
   });
 
+  document.getElementById('gallery-caption-more')?.addEventListener('click', (e) => {
+    const rest = document.getElementById('gallery-caption-rest');
+    rest.hidden = !rest.hidden;
+    e.currentTarget.textContent = rest.hidden ? 'show more' : 'show less';
+    e.currentTarget.setAttribute('aria-expanded', String(!rest.hidden));
+  });
+
+  // mode: 'vl' and 'local' read the text in the photo, 'describe' describes it.
   const _runGalleryOcr = async (mode, btn) => {
+    const describing = mode === 'describe';
     const stage = document.getElementById('gallery-detail-image-wrap') || document.getElementById('gallery-detail-img')?.parentElement;
     let overlay = null, spinner = null, cleaned = false;
     const cleanup = () => {
@@ -1888,7 +1915,7 @@ function _openDetail(img) {
         overlay.appendChild(spinner.element);
       } catch (_) {}
       const label = document.createElement('div');
-      label.textContent = mode === 'local' ? 'Running OCR…' : 'Reading text…';
+      label.textContent = describing ? 'Describing…' : mode === 'local' ? 'Running OCR…' : 'Reading text…';
       label.style.cssText = 'font-size:11px;opacity:0.7;';
       overlay.appendChild(label);
       if (getComputedStyle(stage).position === 'static') stage.style.position = 'relative';
@@ -1896,19 +1923,26 @@ function _openDetail(img) {
     }
     btn.disabled = true;
     try {
-      const res = await fetch(`${API_BASE}/api/gallery/${img.id}/ocr?mode=${encodeURIComponent(mode)}`, {
+      const model = document.getElementById('gallery-describe-model')?.value || '';
+      const url = describing
+        ? `${API_BASE}/api/gallery/${img.id}/describe?force=1&model=${encodeURIComponent(model)}`
+        : `${API_BASE}/api/gallery/${img.id}/ocr?mode=${encodeURIComponent(mode)}`;
+      const res = await fetch(url, {
         method: 'POST', credentials: 'same-origin',
       });
       const data = await res.json();
       cleanup();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'OCR failed');
-      img.caption = data.text || '';
+      if (!res.ok || !data.ok) throw new Error(data.error || 'no answer');
+      if (!img.caption) _totalDescribed++;
+      img.caption = data.caption || data.text || '';
       img.caption_model = data.model || '';
-      uiModule.showToast(mode === 'local' ? 'Local OCR text added' : 'VL OCR text added');
+      _updateDescribedCount();
+      _renderGrid(); // a photo's label in the grid can come from its caption
+      uiModule.showToast(describing ? 'Description added' : mode === 'local' ? 'Local OCR text added' : 'VL OCR text added');
       _openDetail(img);
     } catch (e2) {
       cleanup();
-      uiModule.showError(`OCR failed: ${e2.message || e2}`);
+      uiModule.showError(`${describing ? 'Description' : 'OCR'} failed: ${e2.message || e2}`);
     } finally {
       btn.disabled = false;
       cleanup();
@@ -1916,6 +1950,7 @@ function _openDetail(img) {
   };
   document.getElementById('gallery-detail-vlocr')?.addEventListener('click', (e) => _runGalleryOcr('vl', e.currentTarget));
   document.getElementById('gallery-detail-localocr')?.addEventListener('click', (e) => _runGalleryOcr('local', e.currentTarget));
+  document.getElementById('gallery-describe-btn')?.addEventListener('click', (e) => _runGalleryOcr('describe', e.currentTarget));
 
   document.getElementById('gallery-download-btn').addEventListener('click', async () => {
     try {
@@ -2353,6 +2388,27 @@ export function openGallery() {
             </div>
           </div>
           <div class="admin-card">
+            <h2>AI Descriptions <span id="gallery-describe-count" class="memory-count" style="font-size:0.6em;opacity:0.6;font-weight:normal;"></span></h2>
+            <p class="memory-desc doclib-desc">Describe what is in your photos with a vision model. Photos that have a description or extracted text are skipped.</p>
+            <div style="display:flex;align-items:center;gap:0.75rem;margin-top:8px;">
+              <label class="settings-label" for="gallery-describe-model">Model</label>
+              <select id="gallery-describe-model" class="settings-select" style="min-width:0;"><option value="">Vision model from Settings</option></select>
+            </div>
+            <div id="gallery-describe-bar" style="display:none;padding:8px 0 0;">
+              <div style="background:var(--border);border-radius:4px;overflow:hidden;height:6px;">
+                <div id="gallery-describe-progress" style="height:100%;background:var(--accent, var(--red));width:0%;transition:width 0.2s;"></div>
+              </div>
+              <div id="gallery-describe-status" style="font-size:10px;opacity:0.5;margin-top:4px;"></div>
+            </div>
+            <div class="memory-toolbar" style="display:flex;flex-direction:row;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:32px;">
+              <button class="memory-toolbar-btn" id="gallery-clear-captions-btn" title="Remove the description and extracted text from every photo">Clear descriptions</button>
+              <button class="memory-toolbar-btn" id="gallery-describe-all-btn" title="Describe all photos without a description (in the current album, if any)">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:5px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                Start AI descriptions
+              </button>
+            </div>
+          </div>
+          <div class="admin-card">
             <h2>Image model</h2>
             <p class="memory-desc doclib-desc">Model used for AI edits and generated content in the editor (Quick Edit). Change it in Settings → AI Defaults → Image Generation.</p>
             <div class="gallery-image-model-current" id="gallery-image-model-current">Loading…</div>
@@ -2777,6 +2833,116 @@ export function openGallery() {
       if (uiModule) uiModule.showToast(`Tagged ${done - failed} photo${(done - failed) !== 1 ? 's' : ''}`);
     });
   }
+
+
+  // ── Describe photos ──
+  const describeModel = document.getElementById('gallery-describe-model');
+  fetch(`${API_BASE}/api/models`, { credentials: 'same-origin' })
+    .then(r => r.json())
+    .then(data => describeModel.append(...describeModelIds(data.items).map(id => new Option(id, id))))
+    .catch(() => {}); // the Settings model still works
+
+  let _describing = false;
+  let _describeCancelled = false;
+  const describeAllBtn = document.getElementById('gallery-describe-all-btn');
+  const _describeAllHTML = describeAllBtn.innerHTML;
+  describeAllBtn.addEventListener('click', async () => {
+    const statusEl = document.getElementById('gallery-describe-status');
+    // While a run is active this button acts as Cancel.
+    if (_describing) {
+      _describeCancelled = true;
+      statusEl.textContent = describeAllBtn.textContent = 'Cancelling…';
+      describeAllBtn.disabled = true;
+      return;
+    }
+    if (describeAllBtn.disabled) return;
+    const scope = _activeAlbum
+      ? (_albums.find(a => a.id === _activeAlbum)?.name || 'this album')
+      : 'the entire gallery';
+    const model = describeModel.value;
+    const params = new URLSearchParams({ model });
+    if (_activeAlbum) params.set('album_id', _activeAlbum);
+    let queue;
+    describeAllBtn.disabled = true;
+    try {
+      const r = await fetch(`${API_BASE}/api/gallery/describe-batch?${params}`, {
+        method: 'POST', credentials: 'same-origin',
+      });
+      queue = await r.json();
+      if (!queue.ok) throw new Error(queue.error || 'could not list the photos');
+    } catch (e) {
+      uiModule.showError(`Description failed: ${e.message || e}`);
+      return;
+    } finally {
+      describeAllBtn.disabled = false;
+    }
+    const total = queue.image_ids.length;
+    if (!total) {
+      uiModule.showToast(`No photos need a description in ${scope}`);
+      return;
+    }
+    if (!await uiModule.styledConfirm(
+      `Describe ${total} of ${queue.total_pending} photo${queue.total_pending === 1 ? '' : 's'} without a description in ${scope}?`
+        + formatBatchVisionCost(queue.estimated_cost_usd),
+      { confirmText: 'Describe All' }
+    )) return;
+
+    const bar = document.getElementById('gallery-describe-bar');
+    const progEl = document.getElementById('gallery-describe-progress');
+    bar.style.display = '';
+    progEl.style.width = '0%';
+    statusEl.textContent = `Describing 1/${total}`;
+    _describing = true;
+    _describeCancelled = false;
+    describeAllBtn.classList.add('active', 'gallery-tag-cancelling');
+    describeAllBtn.textContent = 'Cancel';
+
+    let done = 0, failed = 0, lastError = '';
+    for (const id of queue.image_ids) {
+      if (_describeCancelled) break;
+      try {
+        const r = await fetch(`${API_BASE}/api/gallery/${id}/describe?model=${encodeURIComponent(model)}`, {
+          method: 'POST', credentials: 'same-origin',
+        });
+        const d = await r.json();
+        if (!d.ok) { failed++; lastError = d.error || ''; }
+      } catch (_) { failed++; }
+      done++;
+      progEl.style.width = `${Math.round((done / total) * 100)}%`;
+      statusEl.textContent = `Described ${done - failed}/${total}${failed ? ` — ${failed} failed` : ''}`;
+    }
+
+    _describing = false;
+    describeAllBtn.disabled = false;
+    describeAllBtn.classList.remove('active', 'gallery-tag-cancelling');
+    describeAllBtn.innerHTML = _describeAllHTML;
+    setTimeout(() => { if (!_describing) bar.style.display = 'none'; }, 3000);
+    await _fetchLibrary(false);
+    if (failed && failed === done) uiModule.showError(`Description failed: ${lastError || 'no answer'}`);
+    else uiModule.showToast(`Described ${done - failed} photo${done - failed === 1 ? '' : 's'}${failed ? `, ${failed} failed` : ''}`);
+  });
+
+  const clearCaptionsBtn = document.getElementById('gallery-clear-captions-btn');
+  clearCaptionsBtn.addEventListener('click', async () => {
+    if (!await uiModule.styledConfirm(
+      'Remove the description from every photo? This includes text extracted with OCR.',
+      { confirmText: 'Clear Descriptions', danger: true }
+    )) return;
+    clearCaptionsBtn.disabled = true;
+    try {
+      const r = await fetch(`${API_BASE}/api/gallery/clear-captions`, {
+        method: 'POST', credentials: 'same-origin',
+      });
+      const d = await r.json();
+      if (!d.ok) throw new Error(d.detail || 'Clear failed');
+      uiModule.showToast(`Cleared ${d.cleared} description${d.cleared === 1 ? '' : 's'}`);
+      await _fetchLibrary(false);
+    } catch (e) {
+      uiModule.showError(`Failed to clear descriptions: ${e.message || e}`);
+    } finally {
+      clearCaptionsBtn.disabled = false;
+    }
+  });
 
 
   // ── Clear AI Tags ──

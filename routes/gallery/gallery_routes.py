@@ -30,6 +30,7 @@ from src.optional_deps import patch_realesrgan_torchvision_compat
 from src.model_trust import CheckpointIntegrityError, CheckpointUnavailableError, ModelTrustError
 from src.url_safety import image_http_client
 
+from routes.gallery.gallery_describe import DescribeError, can_describe, describe_image, estimate_cost
 from routes.gallery.gallery_helpers import (
     GalleryPatch, _extract_exif, _image_to_dict, _owner_filter, _human_size,
 )
@@ -1366,6 +1367,9 @@ def setup_gallery_routes() -> APIRouter:
             total_tagged = q.filter(
                 GalleryImage.ai_tags.isnot(None), GalleryImage.ai_tags != ""
             ).count()
+            total_described = q.filter(
+                GalleryImage.caption.isnot(None), GalleryImage.caption != ""
+            ).count()
 
             # Sorting
             if sort == "shuffle":
@@ -1406,6 +1410,7 @@ def setup_gallery_routes() -> APIRouter:
                 "items": items,
                 "total": total,
                 "total_tagged": total_tagged,
+                "total_described": total_described,
                 "tags": sorted(all_tags),
                 "models": all_models,
             }
@@ -1554,6 +1559,40 @@ def setup_gallery_routes() -> APIRouter:
             }
         finally:
             db.close()
+
+    # ---- POST /api/gallery/describe-batch ----
+    # The ids that still need a description. The client sends them to
+    # /{image_id}/describe one by one, so a cancelled run keeps its results.
+    @router.post("/api/gallery/describe-batch")
+    async def describe_batch(
+        request: Request,
+        album_id: Optional[str] = Query(None),
+        model: str = Query(""),
+        limit: int = Query(2000),
+    ):
+        user = get_current_user(request)
+        db = SessionLocal()
+        try:
+            q = db.query(GalleryImage.id, GalleryImage.filename).filter(
+                GalleryImage.is_active == True,
+                (GalleryImage.caption == None) | (GalleryImage.caption == ""),
+            )
+            q = _owner_filter(q, user)
+            if album_id:
+                q = q.filter(GalleryImage.album_id == album_id)
+            pending = [row.id for row in q.all() if can_describe(row.filename)]
+        finally:
+            db.close()
+        ids = pending[:max(1, min(limit, 2000))]
+        cost = None
+        if ids:
+            try:
+                cost = await asyncio.to_thread(estimate_cost, len(ids), model, user)
+            except DescribeError as err:
+                return {"ok": False, "error": type(err).message}
+            except Exception:
+                logger.debug("Description cost estimate unavailable", exc_info=True)
+        return {"ok": True, "total_pending": len(pending), "image_ids": ids, "estimated_cost_usd": cost}
 
     # ---- GET /api/gallery/{image_id} ----
     @router.get("/api/gallery/{image_id}")
@@ -1729,6 +1768,29 @@ def setup_gallery_routes() -> APIRouter:
             db.rollback()
             logger.exception("clear_gallery_ai_tags: failed")
             raise HTTPException(500, "Tag update failed")
+        finally:
+            db.close()
+
+    # ---- POST /api/gallery/clear-captions ----
+    # Descriptions and extracted text share the caption field, so both go.
+    @router.post("/api/gallery/clear-captions")
+    async def clear_gallery_captions(request: Request) -> Dict[str, Any]:
+        user = get_current_user(request)
+        db = SessionLocal()
+        try:
+            q = db.query(GalleryImage).filter(
+                GalleryImage.is_active == True,
+                GalleryImage.caption.isnot(None), GalleryImage.caption != "",
+            )
+            images = _owner_filter(q, user).all()
+            for img in images:
+                img.caption = ""
+            db.commit()
+            return {"ok": True, "cleared": len(images)}
+        except Exception:
+            db.rollback()
+            logger.exception("clear_gallery_captions: failed")
+            raise HTTPException(500, "Caption update failed")
         finally:
             db.close()
 
@@ -3574,6 +3636,47 @@ def setup_gallery_routes() -> APIRouter:
         except Exception:
             logger.exception("Gallery OCR failed")
             return {"ok": False, "error": "OCR failed"}
+        finally:
+            db.close()
+
+    @router.post("/api/gallery/{image_id}/describe")
+    async def describe_gallery_image(
+        request: Request,
+        image_id: str,
+        model: str = Query(""),
+        force: bool = Query(False),
+    ):
+        """Describe a photo with a vision model and save it as the caption."""
+        user = get_current_user(request)
+        db = SessionLocal()
+        try:
+            img = _get_or_404_image(db, image_id, user)
+            if img.caption and not force:
+                return {"ok": True, "skipped": True, "caption": img.caption}
+            path = _gallery_image_path(img.filename)
+        finally:
+            db.close()
+        if not path.exists():
+            raise HTTPException(404, "Image file not found")
+
+        # No database session is held while the model works: it can take minutes.
+        try:
+            text, model_name = await describe_image(path, user, model=model, again=force)
+        except DescribeError as err:
+            return {"ok": False, "error": type(err).message}
+        except Exception:
+            logger.exception("Gallery description failed")
+            return {"ok": False, "error": DescribeError.message}
+
+        db = SessionLocal()
+        try:
+            img = _get_or_404_image(db, image_id, user)
+            if img.caption and not force:
+                # Someone added a caption in the meantime. Keep theirs.
+                return {"ok": True, "skipped": True, "caption": img.caption}
+            img.caption = text
+            db.commit()
+            return {"ok": True, "caption": text, "model": model_name}
         finally:
             db.close()
 
