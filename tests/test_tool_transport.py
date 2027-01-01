@@ -7,9 +7,11 @@ import pytest
 from src import llm_core
 from src.agent_runtime import model_tool_surface, tool_transport
 from tests.approval_security_helpers import security_admin  # noqa: F401
+from tests.test_canonical_durable_cohort import MockRuntimeHook
 from tests.test_canonical_execution_candidate import request, run
 from tests.test_hv2_canonical_provider_wire import (  # noqa: F401
-    ScriptedClient, WireResponse, _answer_round, _openai_round, _sse, _tool_calls, candidate_and_offline,
+    ScriptedClient, WireResponse, _answer_round, _anthropic_round, _openai_round, _sse, _tool_calls,
+    candidate_and_offline,
 )
 
 OPENAI = "https://api.openai.com/v1"
@@ -126,6 +128,96 @@ async def test_another_bad_request_is_not_repeated(monkeypatch, security_admin):
                                   endpoint_url=LOCAL, model="local/display")
     assert len(client.payloads) == 1
     assert any(chunk.startswith("event: error") for chunk in chunks)
+
+
+@pytest.mark.parametrize("make_round, url", [
+    (_openai_round, LOCAL), (_anthropic_round, "https://api.anthropic.com/v1"),
+], ids=["openai", "anthropic"])
+@pytest.mark.parametrize("spoil", [
+    lambda args: args[:-1] + ",}", lambda args: args[:-1], lambda args: args.replace("input", "in\nput"),
+], ids=["extra comma", "no closing brace", "line break in a string"])
+async def test_an_unreadable_call_gets_another_try(monkeypatch, security_admin, spoil, make_round, url):
+    first, second = _tool_calls(security_admin)
+    broken = [{**first, "arguments": spoil(first["arguments"])}, second]
+    client, chunks, events = await ask(
+        monkeypatch, security_admin,
+        [make_round(broken), make_round([first]), _answer_round("anthropic" if "anthropic" in url else "openai")],
+        endpoint_url=url, model="local/display", approved_plan="- [ ] Read the file")
+
+    # Nothing of the broken batch ran, and the model was told so.
+    assert outputs(events) == ["first local evidence"]
+    assert not any(chunk.startswith("event: error") for chunk in chunks)
+    told = json.dumps(client.payloads[1]["messages"][-1])
+    assert "A tool call could not be read" in told
+    # The plan is untrusted text. It stays apart from what the user wrote.
+    assert "Read input.txt in the workspace." in told and "- [ ] Read the file" not in told
+
+
+async def test_unreadable_calls_end_in_an_answer_without_tools(monkeypatch, security_admin):
+    broken = [{**_tool_calls(security_admin)[0], "arguments": "{"}]
+    client, chunks, events = await ask(
+        monkeypatch, security_admin,
+        [_openai_round(broken), _openai_round(broken), text_round("I could not open the file.")],
+        endpoint_url=LOCAL, model="local/display")
+
+    assert outputs(events) == []
+    assert [bool(payload.get("tools")) for payload in client.payloads] == [True, True, False]
+    assert [event["content"] for event in events if event.get("type") == "final_response"] == ["I could not open the file."]
+    assert not any(chunk.startswith("event: error") for chunk in chunks)
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda lines: lines[:-2], lambda lines: lines[:-2] + lines[-1:], lambda lines: lines + ["data: {broken"],
+], ids=["connection cut", "no finish reason", "broken trailer"])
+async def test_an_unreadable_call_in_a_failed_stream_still_fails_the_turn(monkeypatch, security_admin, spoil):
+    broken = [{**_tool_calls(security_admin)[0], "arguments": '{"path": "in'}]
+    client, chunks, events = await ask(
+        monkeypatch, security_admin, [spoil(_openai_round(broken))], endpoint_url=LOCAL, model="local/display")
+
+    assert len(client.payloads) == 1 and outputs(events) == []
+    assert any(chunk.startswith("event: error") for chunk in chunks)
+
+
+async def test_the_request_stays_when_the_retry_has_to_be_trimmed(monkeypatch, security_admin):
+    first, _ = _tool_calls(security_admin)
+    long_text = text_round(" ".join(f"word{number}" for number in range(600)))[:1]
+    client, _, events = await ask(
+        monkeypatch, security_admin,
+        [long_text + _openai_round([{**first, "arguments": "{"}]), _openai_round([first]), _answer_round("openai")],
+        endpoint_url=LOCAL, model="local/display", context_length=4096, max_tokens=2048)
+
+    retry = json.dumps(client.payloads[1]["messages"])
+    assert "Read input.txt in the workspace." in retry and "A tool call could not be read" in retry
+    assert outputs(events) == ["first local evidence"]
+
+
+async def test_a_hook_run_still_fails_on_an_unreadable_call(monkeypatch, security_admin):
+    hook = MockRuntimeHook()
+    monkeypatch.setattr("src.agent_runtime.runtime_hooks.current_runtime_hook",
+                        lambda invocation, *, role, action_id=None: hook if role == "OWNER" else None)
+    client, chunks, _ = await ask(
+        monkeypatch, security_admin, [_openai_round([{**_tool_calls(security_admin)[0], "arguments": "{"}])],
+        endpoint_url=LOCAL, model="local/display")
+
+    assert len(client.payloads) == 1
+    assert any("Incomplete provider stream" in chunk for chunk in chunks)
+
+
+async def test_a_fallback_model_keeps_the_turn_after_an_unreadable_call(monkeypatch, security_admin):
+    monkeypatch.setattr(llm_core.StrictProviderRetry, "next_delay", lambda *args: None)
+    broken = _openai_round([{**_tool_calls(security_admin)[0], "arguments": "{"}])
+    broken.append(_sse({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}))
+    client, _, events = await ask(
+        monkeypatch, security_admin,
+        [WireResponse([], status_code=503, body=b"{}"), broken, _answer_round("openai")],
+        endpoint_url=LOCAL, model="first", fallbacks=[(LOCAL, "second", {})], fallback_statuses={503},
+        fallback_on_empty=False)
+
+    assert [payload["model"] for payload in client.payloads] == ["first", "second", "second"]
+    # What the unreadable reply used is counted too.
+    metrics = next(event["data"] for event in events if event.get("type") == "metrics")
+    assert [bucket["model"] for bucket in metrics["usage_buckets"]] == ["second", "second"]
+    assert (metrics["usage_buckets"][0]["input_tokens"], metrics["usage_buckets"][0]["output_tokens"]) == (100, 20)
 
 
 @pytest.mark.parametrize("deferred", [False, True])
