@@ -77,6 +77,25 @@ def trusted_reads(names: Iterable[str]) -> frozenset[str]:
     return frozenset(name for name in names if _is_trusted_mcp_read_tool(name))
 
 
+def named_servers(request_text: str, history: Iterable[Any] = ()) -> frozenset[str]:
+    """Connected user servers whose names appear in this request or a recent one."""
+    from src.tool_utils import get_mcp_manager
+
+    manager = get_mcp_manager()
+    connections = getattr(manager, "_connections", None)
+    if not isinstance(connections, dict):
+        return frozenset()
+    text = _recent_requests(request_text, history).casefold()
+    named = set()
+    for server, connection in connections.items():
+        if manager.is_builtin(server):
+            continue
+        name = str((connection or {}).get("name") or "").strip()
+        if name and re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", text):
+            named.add(server)
+    return frozenset(named)
+
+
 def proposable_tools(request_text: str, history: Iterable[Any] = (), *, read_only: bool = False) -> frozenset[str]:
     """Names of the user's MCP tools that this turn may propose.
 

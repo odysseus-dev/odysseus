@@ -327,3 +327,38 @@ def test_new_trust_cannot_expand_a_nonempty_inherited_task(harbor, security_admi
         current = restore_task_authority(snapshot, prompt, "llm", None, owner="alice", session_id="s1")
         assert current.grants == sealed.grants
         assert current.backend_resources == sealed.backend_resources
+
+
+def _google_calendar(harbor):
+    harbor._connections["a1b2c3d4"]["name"] = "Google Calendar"
+    harbor._tools["a1b2c3d4"] = [
+        _tool("list-events", "List events on a calendar.", True),
+        _tool("list-colors", "List standard event colors.", True),
+    ]
+    return "mcp__a1b2c3d4__list-events", "mcp__a1b2c3d4__list-colors"
+
+
+def test_a_named_calendar_server_read_stays_available(harbor, security_admin):
+    events, colors = _google_calendar(harbor)
+    authority = _authority(security_admin, "What's on my Google Calendar tomorrow?")
+    assert events in authority.approvable and events not in _granted(authority)
+    assert colors in authority.approvable
+    from src.agent_runtime.canonical_catalog import registered_schemas
+    assert events in {schema["function"]["name"] for schema in registered_schemas(authority)}
+
+
+def test_a_generic_calendar_question_stays_on_the_native_calendar(harbor, security_admin):
+    events, _colors = _google_calendar(harbor)
+    authority = _authority(security_admin, "What's on my calendar tomorrow?")
+    assert events not in authority.approvable and events not in _granted(authority)
+    assert "manage_calendar" in _granted(authority)
+
+
+def test_a_named_read_only_calendar_tool_stays_available(harbor, security_admin):
+    _events, colors = _google_calendar(harbor)
+    authority = _authority(
+        security_admin,
+        "Use Google Calendar list-colors with empty arguments to count standard event colors. "
+        "No calendar IDs, events or other tools. Read only.",
+    )
+    assert colors in authority.approvable and colors not in _granted(authority)

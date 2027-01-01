@@ -973,15 +973,21 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             # An unclassified request can propose a new document in the
             # current owner's collection through Gate08's exact approval.
             exact_only |= {'create_document'}
-        if allow_manager_proposals and owner and session_id and intent.required_read is None:
-            from src.agent_runtime.user_mcp import proposable_tools, trusted_reads
+        if allow_manager_proposals and owner and session_id:
+            from src.agent_runtime.user_mcp import named_servers, proposable_tools, trusted_reads
 
-            read_only = explicitly_read_only_request(request_text)
-            proposed = proposable_tools(request_text, history, read_only=read_only)
-            tools |= trusted_reads(proposed)
-            exact_only |= proposed - tools
-            if not read_only:
-                exact_only |= cookbook_proposals(request_text) - tools
+            # A sealed native read, such as listing calendar events, must not
+            # hide the matching tools of a server the request itself names.
+            named = named_servers(request_text, history) if intent.required_read is not None else None
+            if intent.required_read is None or named:
+                read_only = explicitly_read_only_request(request_text)
+                proposed = proposable_tools(request_text, history, read_only=read_only)
+                if named is not None:
+                    proposed = frozenset(name for name in proposed if name.split("__", 2)[1] in named)
+                tools |= trusted_reads(proposed)
+                exact_only |= proposed - tools
+                if intent.required_read is None and not read_only:
+                    exact_only |= cookbook_proposals(request_text) - tools
         tools.update(exact_only)
         from src.tool_security import is_tool_blocked_for_owner
 
