@@ -67,6 +67,12 @@ def _repair_function_arg_aliases(tool_type: str, args: dict[str, Any]) -> dict[s
                           "update": "update_event", "delete": "delete_event"}.get(action, action)
     elif tool_type == "manage_notes" and action == "create":
         args["action"] = "add"
+    elif tool_type == "manage_memory" and isinstance(action, str):
+        args["action"] = {"create": "add", "save": "add", "remember": "add", "update": "edit",
+                          "remove": "delete", "forget": "delete"}.get(action, action)
+        for alias in ("id", "uid"):
+            if alias in args and not args.get("memory_id"):
+                args["memory_id"] = args.pop(alias)
     elif tool_type == "update_plan" and "steps" in args:
         steps = args.pop("steps")
         if not isinstance(steps, list) or not steps:
@@ -1541,7 +1547,7 @@ FUNCTION_TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["call", "endpoints"], "description": "'call' to hit an endpoint, 'endpoints' to list what's available"},
-                    "path": {"type": "string", "description": "Endpoint path starting with /api/ (e.g. '/api/cookbook/gpus', '/api/gallery/list', '/api/calendar/events')"},
+                    "path": {"type": "string", "description": "Endpoint path starting with /api/ (e.g. '/api/cookbook/gpus', '/api/gallery/library', '/api/calendar/events')"},
                     "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "HTTP method (default GET)"},
                     "body": {"type": "object", "description": "JSON request body for POST/PUT/PATCH"},
                     "query": {"type": "object", "description": "Querystring params as a key-value object"},
@@ -1572,11 +1578,11 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "edit_image",
-            "description": "Edit an existing gallery image, preserving it as the source. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Pass reference_image_ids when the user supplies additional images to combine (for example a garment reference plus a person photo). Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
+            "description": "Edit an existing gallery image, preserving it as the source. Gallery images are not workspace files; do not search the disk for them. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Pass reference_image_ids when the user supplies additional images to combine (for example a garment reference plus a person photo). Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload"},
+                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload. Without an ID: words that describe the picture, such as 'cat'"},
                     "action": {"type": "string", "enum": ["prompt", "upscale", "rembg"], "description": "Edit action"},
                     "prompt": {"type": "string", "description": "For action=prompt: requested changes, preserving the rest of the source image"},
                     "scale": {"type": "number", "description": "For upscale: scale factor (default 2)"},

@@ -36,6 +36,16 @@ def split_local_time_text(args: dict) -> None:
             args['timezone'] = 'UTC' if zone.upper() == 'Z' else zone
 
 
+def _user_clock(value: str) -> str:
+    """Show a time stored in UTC on the user's clock, the one that local_start uses."""
+    if not str(value).endswith("Z"):
+        return str(value)
+    from src.user_time import user_timezone
+
+    moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return moment.astimezone(user_timezone()).replace(tzinfo=None).isoformat()
+
+
 def _normalize_local_event_times(args: dict) -> dict:
     args = dict(args)
     split_local_time_text(args)
@@ -473,8 +483,8 @@ async def do_manage_calendar(
             else:
                 lines = [f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}:"]
                 for ev in events:
-                    when = ev["dtstart"]
-                    when_str = f"{when} (all day)" if ev.get("all_day") else f"{when} -> {ev.get('dtend', '')}"
+                    when_str = (f"{ev['dtstart']} (all day)" if ev.get("all_day")
+                                else f"{_user_clock(ev['dtstart'])} -> {_user_clock(ev.get('dtend', ''))}")
                     # Clickable anchor — opens the calendar on the event's day.
                     line = f"- {when_str}: [{ev['summary']}](#event-{ev['uid']})"
                     if ev.get("event_type"):
@@ -806,6 +816,15 @@ async def do_manage_calendar(
                     ev.all_day = False
             if args.get("all_day") is not None:
                 ev.all_day = args["all_day"]
+            if args.get("dtend") is not None and bool(_eu) == bool(ev.is_utc) and ev.dtend < ev.dtstart:
+                db.rollback()
+                return {
+                    "error": "The event would end before it starts, so nothing was changed. "
+                             "To move the event, set its start; the end follows.",
+                    "exit_code": 1,
+                }
+            end_only = "; only the end changed, the start is the same" if (
+                args.get("dtend") is not None and args.get("dtstart") is None) else ""
             # Tag/category + importance updates (any of these aliases).
             _tag = (args.get("event_type") or args.get("tag")
                     or args.get("category") or args.get("type"))
@@ -852,7 +871,7 @@ async def do_manage_calendar(
             if is_caldav:
                 await _push_caldav_event_after_commit(owner, base_uid, "update")
             return {
-                "response": f"Updated event [{ev.summary or uid}](#event-{base_uid}){reminder_text}",
+                "response": f"Updated event [{ev.summary or uid}](#event-{base_uid}){end_only}{reminder_text}",
                 "uid": base_uid,
                 **_saved_event_times(ev),
                 "anchor": f"[{ev.summary or uid}](#event-{base_uid})",

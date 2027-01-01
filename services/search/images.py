@@ -12,6 +12,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
+from src import local_server
 from src.constants import WEB_FETCH_USER_AGENT
 from src.url_safety import safe_httpx_request
 
@@ -96,6 +97,8 @@ def image_search(
         params["time_range"] = time_filter
 
     try:
+        if not local_server.answers(instance):
+            return []
         response = safe_httpx_request(
             "GET",
             f"{instance}/search",

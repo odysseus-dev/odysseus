@@ -692,15 +692,19 @@ def _blocks_before_inference(turn_contract) -> bool:
     )
 
 
-def _spec_unavailable_reply(unavailable) -> str:
+def _spec_unavailable_reply(unavailable, owner=None) -> str:
     blocked = set(unavailable or ())
     if blocked & (set(WEB_TOOL_NAMES) | {"private_browser", "youtube_tool"}):
         return ("Web or browser access is unavailable for this chat. Enable Web search "
                 "in the chat controls, if available, and ask me to check again. "
                 "I have not opened the page or verified its contents.")
-    return ("The tool needed for this request is unavailable in this chat. "
-            "Enable the required capability, if available, and try again. "
-            "I have not performed the requested lookup or action.")
+    names = ", ".join(sorted(blocked)) or "the needed tool"
+    from src.tool_security import blocked_tools_for_owner
+    if blocked & set(blocked_tools_for_owner(owner)):
+        return (f"I did not do this, because {names} is only available to administrators here. "
+                "Ask an administrator of this server to do it, or to make your account an administrator.")
+    return (f"I did not do this, because {names} is turned off. Turn it on here and ask again: "
+            "[Open Built-in Tools](#settings-tools--builtin-tools)")
 
 
 def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy, messages=None):
@@ -958,6 +962,9 @@ async def stream_ajax_turn(
     uploaded_files: Optional[List[Dict]] = None,
     workload: str = "foreground",
     external_untrusted_context_seen: bool = False,
+    external_origin_seen: Optional[bool] = None,
+    inherited_sources: tuple = (),
+    own_data_read: bool = False,
     delegated_credential: bool = False,
     exact_approval: Optional[ExactToolApproval] = None,
     client_runtime_context: Optional[Dict[str, Any]] = None,
@@ -1003,7 +1010,7 @@ async def stream_ajax_turn(
             and getattr(turn_contract, "routing_experiment", "") == "spec-policy-denied"):
         # A selected but disallowed tool is a policy outcome, not an invitation
         # to generate an ungrounded answer with an empty tool menu.
-        reply = _spec_unavailable_reply(turn_contract.unavailable)
+        reply = _spec_unavailable_reply(turn_contract.unavailable, owner)
         yield 'data: ' + json.dumps({"type": "turn_contract", **turn_contract.audit()}) + '\n\n'
         yield 'data: ' + json.dumps({"delta": reply}) + '\n\n'
         yield 'data: [DONE]\n\n'
@@ -1041,6 +1048,10 @@ async def stream_ajax_turn(
                 active_email=active_email,
                 history_session=history_session,
                 external_untrusted_context_seen=external_untrusted_context_seen,
+                external_origin_seen=external_origin_seen,
+                inherited_sources=inherited_sources,
+                own_data_read=own_data_read,
+                workload=workload,
                 delegated_credential=delegated_credential,
                 workspace=workspace,
                 client_runtime_context=client_runtime_context,
@@ -1053,6 +1064,7 @@ async def stream_ajax_turn(
                 # must not resolve it a second time.
                 context_resolution=context_resolution,
                 uploaded_files=turn_files,
+                files_attached=bool(uploaded_files),
             ):
                 yield chunk
         return

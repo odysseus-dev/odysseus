@@ -45,7 +45,7 @@ from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPExc
 from fastapi.responses import FileResponse, StreamingResponse
 from src.constants import DATA_DIR
 from src.email_thread_parser import THREAD_PARSER_VERSION as _THREAD_PARSER_VERSION
-from src import shutdown as _shutdown
+from src import imap_search, shutdown as _shutdown
 from src.path_confinement import confine
 from src.imap_expunge import copy_then_delete_uids, delete_uids, expunge_uids, mark_deleted_uids
 
@@ -1292,15 +1292,14 @@ def _resolve_current_email_uid(conn, uid: str, message_id: str | None = None) ->
 
 
 def _imap_uid_search(conn, criteria: str):
-    return conn.uid("SEARCH", None, criteria)
+    return imap_search.uid_search(conn, criteria)
 
 
 def _imap_uid_fetch(conn, uid_set: str | bytes, query: str):
     return conn.uid("FETCH", _uid_bytes(uid_set), query)
 
 
-def _imap_search_quote(value: str) -> str:
-    return '"' + str(value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
+_imap_search_quote = imap_search.quote
 
 
 def _message_id_chain(*values: str) -> list[str]:
@@ -1854,30 +1853,8 @@ def _email_search_terms(query: str) -> list[str]:
     return out
 
 
-def _imap_or_many(keys: list[str]) -> str:
-    if not keys:
-        return "ALL"
-    expr = keys[0]
-    for key in keys[1:]:
-        expr = f"OR ({expr}) ({key})"
-    return expr
-
-
 def _email_imap_search_criteria(query: str) -> str:
-    terms = _email_search_terms(query)
-    if not terms:
-        return "ALL"
-    term_exprs = []
-    for term in terms:
-        q = _imap_search_quote(term)
-        # Search both sides of the conversation, plus subject and body. The
-        # older route only searched FROM/SUBJECT/TEXT, so recipient searches
-        # and many sent-message searches felt broken.
-        # Some providers do not include MIME part headers in TEXT searches.
-        # Explicitly search both standard filename-bearing MIME headers so
-        # attachment-name lookup works even when the body does not mention it.
-        term_exprs.append(f"({_imap_or_many([f'FROM {q}', f'TO {q}', f'CC {q}', f'SUBJECT {q}', f'TEXT {q}', f'HEADER Content-Disposition {q}', f'HEADER Content-Type {q}'])})")
-    return "(" + " ".join(term_exprs) + ")"
+    return imap_search.criteria_for_terms(_email_search_terms(query))
 
 
 def _email_index_upsert(owner: str, account_id: str | None, folder: str, emails: list[dict]):

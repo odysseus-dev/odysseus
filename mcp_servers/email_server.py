@@ -36,6 +36,7 @@ from mcp.types import Tool, TextContent
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.email_mime import decode_text_part as _decode_text_part
+from src import imap_search
 from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
@@ -371,7 +372,7 @@ def _load_config(account: str | None = None) -> dict:
     rows = _filter_accounts_for_owner(raw_rows)
     row = _resolve_account_from_rows(rows, account)
     if (_current_owner() or raw_rows) and not rows:
-        raise ValueError("No email account is configured for the authenticated owner")
+        raise ValueError("No email account is configured for the authenticated owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")
     if account and not row:
         available = ", ".join(_account_label(r) for r in rows)
         raise ValueError(f"Email account not found for selector {account!r}. Available accounts: {available}")
@@ -1840,6 +1841,10 @@ def _list_emails(folder="INBOX", max_results=20, unresponded_only=False,
         conn = _imap_connect(account)
         select_status, _ = conn.select(_q(folder), readonly=True)
         if select_status != "OK":
+            # "Trash" is "[Gmail]/Trash" on Gmail, for example.
+            actual = _resolve_folder(conn, folder, _folder_role_from_name(folder))
+            select_status, _ = conn.select(_q(actual), readonly=True)
+        if select_status != "OK":
             raise ValueError(f"IMAP folder not found: {folder}")
 
         if unread_only and unresponded_only:
@@ -2299,14 +2304,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                                      account=account, date_from=date_from, date_to=date_to)
     if indexed:
         return indexed
-    q = str(query).replace("\\", "\\\\").replace('"', '\\"')
-    # MIME filenames live in Content-Disposition or Content-Type parameters.
-    # Several providers omit those part headers from TEXT searches, so include
-    # both explicitly. IMAP OR is binary, hence the nested expression.
-    search_cmd = (
-        f'(OR (OR (OR FROM "{q}" SUBJECT "{q}") TEXT "{q}") '
-        f'(OR HEADER Content-Disposition "{q}" HEADER Content-Type "{q}"))'
-    )
+    search_cmd = imap_search.criteria_for_terms(_email_search_terms(str(query)) or [str(query).strip()])
     search_cmd += _imap_sent_date_criteria(start, end)
     if folders is None:
         folders = ["INBOX", "Sent", "Archive"]
@@ -2320,7 +2318,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                 status, _ = conn.select(_q(folder), readonly=True)
                 if status != "OK":
                     continue
-                status, data = conn.uid("SEARCH", None, search_cmd)
+                status, data = imap_search.uid_search(conn, search_cmd)
                 if status != "OK" or not data or not data[0]:
                     continue
                 uid_list = list(reversed(data[0].split()))
@@ -4102,7 +4100,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 rows = _fixture_account_rows()
             if not rows:
                 if _current_owner():
-                    return [TextContent(type="text", text="No email accounts configured for this owner.")]
+                    return [TextContent(type="text", text="No email accounts configured for this owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")]
                 return [TextContent(
                     type="text",
                     text=(
@@ -4712,8 +4710,11 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                         f"The {requested_n} UIDs may be stale, in another folder, or the mail server rejected the change."
                     ),
                 )]
-            suffix = "" if changed_n == requested_n else f" ({changed_n} of {requested_n} requested UIDs matched)"
-            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}{suffix}.")]
+            rest = requested_n - changed_n
+            suffix = "" if rest <= 0 else (
+                f" {rest} of the {requested_n} requested were not in {folder} and were not changed. "
+                "A UID belongs to one folder: search again and pass the folder shown for each email.")
+            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}.{suffix}")]
 
         elif name == "block_sender":
             _clear_email_list_cache()
