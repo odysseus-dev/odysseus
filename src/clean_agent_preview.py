@@ -4801,7 +4801,7 @@ def document_draft_allowed(security):
 
 
 def question_events(card, *, run_id, call=None, proposed=(), settled=(), content='', reasoning='',
-                    route=()):
+                    route=(), started_tasks=()):
     """End the turn on a question to the user, with the events and saved state of the main engine."""
     from src.agent_runtime.canonical_engine import _DEFERRED_NOTICE
     from src.agent_runtime.invocation import current_invocation
@@ -4822,6 +4822,7 @@ def question_events(card, *, run_id, call=None, proposed=(), settled=(), content
                 'evidence': invocation.journal.pause_evidence(), 'call_id': call['id'], 'native': True,
                 'calls': calls, 'settled': list(settled), 'deferred': deferred, 'route': tuple(route),
                 'text': content, 'reasoning': reasoning, 'recovered_failures': 0,
+                'started_tasks': frozenset(started_tasks),
             })
     events = [event({'type': 'tool_output', 'tool': item['name'], 'output': _DEFERRED_NOTICE,
                      'execution_attempted': False, 'deferred': True, 'tool_call_id': item['id']})
@@ -9707,6 +9708,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         chunks, trace = question_events(
                             result['ask_user'], run_id=security.run_id, call=call, proposed=proposed,
                             settled=settled_calls, content=content, reasoning=round_reasoning,
+                            started_tasks=[key[1] for key in successful_call_signatures if key[0] == 'start task'],
                             route=(endpoint_url, model))
                         history.extend(trace)
                         for chunk in chunks:

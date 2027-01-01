@@ -56,7 +56,7 @@ from core.log_safety import safe_error_message
 from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
 from src.owner_identity import acting_owner, record_owner_for
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
-from src.task_run_request import task_lists_from_events, task_run_refusal, task_to_run
+from src.task_run_request import WHICH_TASK_TO_RUN, task_lists_from_events, task_run_refusal, task_to_run
 from src.tool_history import flatten_tool_history, supports_native_history
 
 logger = logging.getLogger(__name__)
@@ -1183,6 +1183,13 @@ async def stream_execution(options, profile):
             if refusal is None:
                 return ''
             reason, question = refusal
+            if question and question != WHICH_TASK_TO_RUN:
+                from .authority import ExactOperation
+
+                operation = ExactOperation.normalize(block.tool_type, block.content)
+                if not invocation.authority.permits(operation) and effective_authority.permits_approval(operation):
+                    # Without a grant the call cannot run before its card is approved. The card asks the same question.
+                    return ''
             task_run_question = task_run_question or question
             return reason
 
@@ -1296,6 +1303,7 @@ async def stream_execution(options, profile):
                 'text': text,
                 'reasoning': reasoning,
                 'recovered_failures': recovered_failures,
+                'started_tasks': frozenset(started_tasks),
             }
 
         async def run_operation(run, *, round_num, native, continuation_for):
@@ -1388,6 +1396,7 @@ async def stream_execution(options, profile):
                                [{'id': call_id, 'name': approved.tool_name, 'arguments': approved.content}])
                 approved_call = next(call for call in batch_calls if call['id'] == call_id)
                 recovered_failures = continuation['recovered_failures'] if continuation else 0
+                started_tasks.update(continuation.get('started_tasks', ()) if continuation else ())
                 state.tool_calls += 1
                 if continuation is None or batch_native:
                     state.dispatched_ids.update(call['id'] for call in batch_calls)

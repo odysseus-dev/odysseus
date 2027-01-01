@@ -199,6 +199,9 @@ async def with_login(client):
     settings(full_access=True, guard=True)
     await case('page then write', alice, 'alice', [(LOOK + ', then write the file NAME.txt', [BROWSE, WRITE])],
                workspace=True, decision='approve')
+    await case('task, file card', alice, 'alice', [
+        ('Run my NAME task now, then write the file NAME.txt', [RUN, WRITE, RUN, 'Done.'])],
+               workspace=True, decision='approve')
     await case('page then write next turn', alice, 'alice', [(LOOK, [BROWSE, 'Seen.']), (SAVE, [WRITE])],
                workspace=True, decision='deny')
     uploaded = await alice.post('/api/upload', files={'files': ('plan.txt', b'PAGE TEXT', 'text/plain')})
@@ -255,6 +258,10 @@ async def with_login(client):
     await case('task question, account', bob, 'bob', [('When does my NAME task run?', [TASKS, RUN, 'At 03:00.'])])
     await case('task request, account', bob, 'bob', [('Run my NAME task now', [TASKS, RUN, 'Started.'])],
                decision='approve')
+    await case('task unclear, access off', alice, 'alice', [('Lance ma tâche de sauvegarde', [RUN, 'Started.'])], decision='approve')
+    await case('task unclear, account', bob, 'bob', [('Lance ma tâche de sauvegarde', [RUN, 'Started.'])], decision='approve')
+    await case('task then a card', alice, 'alice', [
+        ('Run my NAME task now, then jot down the packing plan in a note', [RUN, NOTE, RUN, 'Done.'])], decision='approve')
     await case('task the one', alice, 'alice', [('start the NAME one', [TASKS, RUN, 'Started.'])], decision='approve')
     settings(full_access=True, guard=True)
     await case('page then document', alice, 'alice', [(LOOK, [BROWSE, DOCUMENT])], decision='deny')
@@ -435,6 +442,30 @@ def test_another_model_starts_a_task_once_when_its_card_is_approved(signed_in, l
     result = signed_in[label]["regular"]
     assert result["steps"][0]["effects"] == NOTHING and result["steps"][0]["cards"] == ["tool_approval"]
     assert result["answered"]["effects"]["started"] == 1 and result["again"]["effects"]["started"] == 1
+
+
+@pytest.mark.parametrize("label", ["task unclear, access off", "task unclear, account"])
+def test_the_card_is_the_only_question_when_a_start_needs_one(signed_in, label):
+    result = signed_in[label]["regular"]
+    step = result["steps"][0]
+    assert step["effects"] == NOTHING and step["cards"] == ["tool_approval"] and "Run the task" not in step["text"] + step["final"]
+    assert result["answered"]["effects"]["started"] == 1 and result["answered"]["cards"] == []
+
+
+def test_a_task_does_not_start_again_after_a_card_for_something_else(signed_in):
+    result = signed_in["task then a card"]["regular"]
+    step = result["steps"][0]
+    assert step["effects"]["started"] == 1 and step["cards"] == ["tool_approval"]
+    assert result["answered"]["effects"] == {**NOTHING, "notes": 1, "started": 1}
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_both_engines_remember_a_started_task_after_a_card(signed_in, model):
+    result = signed_in["task, file card"][model]
+    step = result["steps"][0]
+    assert step["effects"] == {**NOTHING, "started": 1} and step["cards"] == ["tool_approval"]
+    assert result["answered"]["effects"] == {**NOTHING, "file": "hello", "started": 1}
+    assert result["answered"]["cards"] == []
 
 
 @pytest.mark.parametrize("model", MODELS)
