@@ -21,6 +21,7 @@ sys.modules["fastembed"] = MagicMock()
 
 from httpx import ASGITransport, AsyncClient
 from src import constants, settings
+from src.telegram import turn
 from tests.helpers.telegram_mock import TOKEN, TelegramMock
 
 mock = TelegramMock()
@@ -29,7 +30,7 @@ constants.TELEGRAM_POLL_SECONDS = 1
 
 import app
 import routes.chat_routes as chat_routes
-from core.database import ChatMessage, ModelEndpoint, Note, Session, SessionLocal
+from core.database import ChatMessage, Document, ModelEndpoint, Note, Session, SessionLocal
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
 
 chat_routes._post_response_extraction_allowed = lambda **_: False
@@ -40,6 +41,18 @@ with SessionLocal() as db:
 settings.save_settings({**settings.load_settings(), "default_endpoint_id": "mock", "default_model": "mock-model",
                         "preview_full_access": True, "external_untrusted_context_gate": False})
 OUT = {}
+EVENTS = []
+read_answer = turn.read_answer
+
+
+def recorded(stream, *args):
+    rows = [json.loads(line[5:]) for line in stream.splitlines() if line.startswith("data: {")]
+    EVENTS.append([[row["tool"], bool(row.get("blocked") or row.get("approval_required") or row.get("execution_attempted") is False)]
+                   for row in rows if row.get("type") == "tool_output"])
+    return read_answer(stream, *args)
+
+
+turn.read_answer = recorded
 
 
 def browser():
@@ -102,10 +115,16 @@ async def main():
         OUT["after a page"] = await say(
             1001, "read https://example.com and then save a note about it",
             [["web_fetch", {"url": "https://example.com"}]],
-            [["manage_notes", {"action": "add", "title": "from the page", "content": "x"}]], "Saved a note.")
+            [["manage_notes", {"action": "add", "title": "from the page", "content": "x"}]],
+            [["manage_notes", {"action": "list"}]], "Saved a note.")
+        OUT["events after a page"] = EVENTS[-1]
         await say(1001, "/new")
         OUT["command"] = await say(1001, "run ls in the shell", [["bash", {"command": "ls"}]], "I ran it.")
         OUT["offered"] = sorted({tool["function"]["name"] for body in mock.model_requests for tool in body.get("tools") or []})
+        await say(1001, "/new")
+        OUT["document"] = await say(1001, "create a document titled Plan with the text hello",
+                                    [["create_document", {"title": "Plan", "content": "hello", "language": "markdown"}]], "Created.")
+        OUT["documents"] = {owner: [item.title for item in rows(Document, owner)] for owner in ("alice", "bob")}
         OUT["notes after"] = [note.title for note in rows(Note, "alice")]
 
         OUT["unlinked"] = (await bob.delete("/api/telegram/link")).json()["linked_as"]
@@ -123,6 +142,9 @@ async def main():
         OUT["after delete"] = [deleted.status_code, [link["owner"] for link in links.values()]]
         await alice.delete("/api/telegram")
         OUT["file"] = json.loads(open(constants.TELEGRAM_FILE).read())
+        open(constants.TELEGRAM_FILE, "w").write("damaged")
+        OUT["damaged"] = (await alice.get("/api/telegram")).json()
+        OUT["repaired"] = (await alice.delete("/api/telegram")).json()
     await app.telegram_service.stop()
     print("RESULT" + json.dumps(OUT), flush=True)
 
@@ -164,11 +186,13 @@ def test_each_user_gets_their_own_chat(run):
 def test_a_plain_request_still_works(run):
     out, _ = run
     assert out["notes"] == {"alice": ["milk"], "bob": []}
+    assert out["document"][0].startswith("Created.") and out["documents"] == {"alice": ["Plan"], "bob": []}
 
 
 def test_nothing_that_needs_confirmation_runs_even_with_full_access(run):
     out, _ = run
     assert out["notes after"] == ["milk"]
+    assert ["manage_notes", True] in out["events after a page"]
     assert "Open this chat in Odysseus" in out["after a page"][0]
     assert "Open this chat in Odysseus" in out["command"][0]
     assert not {"bash", "python", "read_file", "write_file", "send_email"} & set(out["offered"])
@@ -185,6 +209,12 @@ def test_unlinking_and_removing_leave_nothing_behind(run):
     out, _ = run
     assert out["unlinked"] is None and out["asked after unlink"] == 0
     assert out["file"] == {}
+
+
+def test_an_administrator_can_remove_a_damaged_file(run):
+    out, _ = run
+    assert out["damaged"]["state"] == "error" and out["damaged"]["has_token"] is True
+    assert out["repaired"]["state"] == "off" and out["repaired"]["has_token"] is False
 
 
 def test_the_token_is_in_no_log_line_and_no_answer(run):

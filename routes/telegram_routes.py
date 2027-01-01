@@ -14,7 +14,7 @@ from src.telegram.errors import TelegramError
 
 
 class BotBody(BaseModel):
-    token: str | None = Field(default=None, max_length=200)
+    token: str | None = None
     enabled: bool | None = None
 
 
@@ -48,9 +48,15 @@ def setup_telegram_routes(service, auth_manager) -> APIRouter:
         return owner
 
     def view(owner: str) -> dict:
-        saved = store.settings()
-        link = store.link_for(owner)
         admin = auth_disabled() or auth_manager.is_admin(owner)
+        try:
+            saved, link = store.settings(), store.link_for(owner)
+        except TelegramError as error:
+            if not admin:
+                raise
+            # An administrator can still remove the bot, which replaces a damaged file.
+            return {"enabled": False, "bot": "", "admin": True, "linked_as": None,
+                    "has_token": True, "state": "error", "error": str(error)}
         return {
             "enabled": saved["enabled"], "bot": saved["bot"], "admin": admin,
             "linked_as": link.name if link else None,

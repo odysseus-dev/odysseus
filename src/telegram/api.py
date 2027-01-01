@@ -43,7 +43,7 @@ def _refusal(code: int, answer: dict) -> TelegramError:
     if code in (401, 404):
         return TelegramError("Telegram does not accept this bot token.", kind="token")
     if code == 409:
-        return TelegramError("Another program is already using this bot. Stop it, or make a new bot.", kind="conflict")
+        return TelegramError("Another program or a webhook is already using this bot. Make a new bot for Odysseus.", kind="conflict")
     if code == 429:
         parameters = answer.get("parameters")
         wait = parameters.get("retry_after") if isinstance(parameters, dict) else None

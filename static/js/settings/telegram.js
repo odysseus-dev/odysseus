@@ -32,6 +32,7 @@ export function initTelegramSettings() {
 
   function botStatus() {
     if (!view.has_token) return 'No bot yet.';
+    if (!view.bot) return view.error;
     const name = `@${view.bot}`;
     if (!view.enabled) return `${name} is off.`;
     if (view.state === 'running') return `${name} is running.`;
@@ -61,9 +62,13 @@ export function initTelegramSettings() {
   // Ask again only while something is about to change.
   function schedule() {
     clearTimeout(timer);
-    const connecting = view.admin && view.enabled && view.state === 'connecting';
-    if (!expiresAt && !connecting) return;
+    const settling = view.admin && view.enabled && view.state !== 'running';
+    if (!expiresAt && !settling) return;
     timer = setTimeout(async () => {
+      if (!expiresAt && card.offsetParent === null) { // Settings is closed.
+        schedule();
+        return;
+      }
       if (expiresAt && Date.now() > expiresAt) {
         expiresAt = 0;
         message.textContent = 'The link has expired. Make a new one.';

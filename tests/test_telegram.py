@@ -209,6 +209,79 @@ async def test_unlink_stops_a_running_answer(telegram, monkeypatch):
     assert store.link_of(str(ALICE)) is None
 
 
+async def test_messages_work_after_unlinking_and_linking_again(telegram, asked):
+    """Telegram can deliver a question and /unlink together, after an outage."""
+    service = make_service()
+    store.save_bot(TOKEN, 1, "bot")
+    store.set_enabled(True)
+    link("alice", ALICE, 1.0)
+    telegram.write(ALICE, "question")
+    telegram.write(ALICE, "/unlink")
+    await service.start()
+    try:
+        await until(lambda: telegram.replies(ALICE))
+        link("alice", ALICE, 1.0)
+        telegram.write(ALICE, "after")
+        await until(lambda: "answer for alice" in telegram.replies(ALICE))
+    finally:
+        await service.stop()
+    assert [message for _, _, message in asked] == ["after"]
+    assert not service._workers and not service._senders
+
+
+async def test_a_stranger_cannot_hold_up_the_others(telegram, asked):
+    service = make_service()
+    await service.configure(token=TOKEN, enabled=True)
+    link("alice", ALICE, 1.0)
+    send = service._send
+
+    async def slow_for_strangers(bot, telegram_id, text, **options):
+        if telegram_id == str(STRANGER):
+            assert options["attempts"] == 1
+            await asyncio.Event().wait()
+        await send(bot, telegram_id, text, **options)
+
+    service._send = slow_for_strangers
+    try:
+        for _ in range(4):
+            telegram.write(STRANGER, "/start")
+        telegram.write(ALICE, "/status")
+        await until(lambda: telegram.replies(ALICE), 5)
+        assert len(service._senders) == 1 and not service._replies[str(STRANGER)]
+    finally:
+        await service.stop()
+
+
+async def test_new_chat_starts_after_the_messages_before_it(telegram, monkeypatch):
+    service = make_service()
+    seen = []
+
+    async def ask(_app, _link, session, message):
+        seen.append((message, session))
+        await asyncio.sleep(0.05)
+        return "done"
+
+    def open_chat(_sessions, person):
+        if not person.session_id:
+            store.set_session(person, f"chat {len(seen)}")
+        return store.link_for("alice").session_id
+
+    monkeypatch.setattr(turn, "ask", ask)
+    monkeypatch.setattr(turn, "open_chat", open_chat)
+    store.save_bot(TOKEN, 1, "bot")
+    store.set_enabled(True)
+    link("alice", ALICE, 1.0)
+    for text in ("A", "/new", "B"):
+        telegram.write(ALICE, text)
+    await service.start()
+    try:
+        await until(lambda: len(telegram.replies(ALICE)) == 3)
+    finally:
+        await service.stop()
+    assert seen == [("A", "chat 0"), ("B", "chat 1")]
+    assert telegram.replies(ALICE) == ["done", "Your next message starts a new chat.", "done"]
+
+
 async def test_too_many_waiting_messages_are_refused(telegram, monkeypatch):
     service = make_service()
     release, asked = asyncio.Event(), []
@@ -292,6 +365,17 @@ async def test_changing_settings_leaves_one_poller(telegram):
         assert running == [service._poller]
     finally:
         await service.stop()
+
+
+async def test_a_second_process_on_the_same_data_does_not_poll(telegram):
+    first, second = make_service(), make_service()
+    await first.configure(token=TOKEN, enabled=True)
+    await second.start()
+    assert second._poller is None and "Another Odysseus process" in second.error
+    await first.stop()
+    await second.start()
+    assert second._poller is not None
+    await second.stop()
 
 
 def test_the_token_is_stored_encrypted_and_never_used_as_plain_text(telegram):
@@ -409,6 +493,13 @@ def test_a_refused_tool_is_reported_unless_a_retry_worked():
     assert turn.read_answer(sse(refused, {"delta": "Done."})) == f"Done.\n\n{turn.OPEN_ODYSSEUS}"
     worked = {"type": "tool_output", "tool": "manage_notes", "exit_code": 0}
     assert turn.read_answer(sse(refused, worked, {"delta": "Done."})) == "Done."
+
+
+@pytest.mark.parametrize("mark", ["blocked", "approval_required"])
+def test_a_blocked_action_is_reported_even_if_the_same_tool_works_later(mark):
+    blocked = {"type": "tool_output", "tool": "manage_notes", "command": "add", mark: True}
+    listed = {"type": "tool_output", "tool": "manage_notes", "command": "list", "exit_code": 0}
+    assert turn.OPEN_ODYSSEUS in turn.read_answer(sse(blocked, listed, {"delta": "Saved."}))
 
 
 def test_model_server_errors_are_not_passed_on():

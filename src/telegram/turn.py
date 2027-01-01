@@ -74,7 +74,7 @@ def read_answer(stream: str, saved=lambda _message_id: "") -> str:
     streamed. Errors of the model server are not passed on: they can name
     addresses and keys.
     """
-    text, card, withheld, failed = "", None, set(), False
+    text, card, withheld, refused, failed = "", None, False, set(), False
     message_id = ""
     for line in stream.splitlines():
         if not line.startswith("data:"):
@@ -92,10 +92,12 @@ def read_answer(stream: str, saved=lambda _message_id: "") -> str:
             card = event["data"]
         elif kind == "tool_output":
             tool = str(event.get("tool"))
-            if event.get("blocked") or event.get("approval_required") or event.get("execution_attempted") is False:
-                withheld.add(tool)
+            if event.get("blocked") or event.get("approval_required"):
+                withheld = True  # Stays: another call of the same tool is another action.
+            elif event.get("execution_attempted") is False:
+                refused.add(tool)
             else:
-                withheld.discard(tool)  # A corrected second call went through.
+                refused.discard(tool)  # A corrected second call went through.
         elif kind == "agent_step":
             text = ""
         elif event.get("thinking"):
@@ -114,7 +116,7 @@ def read_answer(stream: str, saved=lambda _message_id: "") -> str:
     if card:
         parts.append("\n".join(f"- {option['label']}" for option in card.get("options") or []
                                if isinstance(option, dict) and option.get("label")))
-    if withheld:
+    if withheld or refused:
         parts.append(OPEN_ODYSSEUS)
     answer = "\n\n".join(part for part in parts if part)
     if answer and not failed:
