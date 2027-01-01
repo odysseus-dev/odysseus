@@ -83,6 +83,8 @@ class ProviderStreamError(Exception):
 
 
 EMAIL_ALREADY_WRITTEN = 'That email is already written and waits for the user. Tell them it is ready to review and send.'
+DETAIL_NOT_GIVEN = ('The user named this detail but did not say what it is, and nothing in the chat says it either. Nothing was '
+                    'saved. Ask them for it in one short question. Do not make it up and do not save an empty entry.')
 # Only these audited, fixed domain messages may cross the exception boundary.
 # Return the canonical constants rather than arbitrary exception text.
 _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
@@ -119,6 +121,7 @@ _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
     COMMANDS_OFF_HELP,
     EMAIL_ALREADY_WRITTEN,
     TOOL_OFF_HELP,
+    DETAIL_NOT_GIVEN,
 )}
 
 
@@ -2579,7 +2582,9 @@ def prior_failed_operation_answer(user_text, history):
     """Ground a referential status follow-up in the latest failed operation."""
     text = str(user_text or '')
     if not (
-        re.search(r'\b(?:that|it|the\s+(?:launch|run|operation|action|request))\b', text, re.I)
+        # "It is 5591" gives the detail that was missing. It does not ask what went wrong.
+        (text.rstrip().endswith('?') or re.match(r"\W*(?:did|does|is|was|what|why|status)\b", text, re.I))
+        and re.search(r'\b(?:that|it|the\s+(?:launch|run|operation|action|request))\b', text, re.I)
         and re.search(
             r"\b(?:did|does|is|was|what(?:['’]?s|\s+is|\s+would)|why|status|happen(?:ed)?)\b",
             text,
@@ -4335,6 +4340,32 @@ def _successful_email_identifiers(history):
         known['uid'].update(extracted['uid'])
         known['message_id'].update(extracted['message_id'])
     return known
+
+
+_NAMES_A_DETAIL = re.compile(
+    r"^\W*(?:(?:please|can\s+you|could\s+you|hey|ok(?:ay)?|ajax)\W+)*"
+    r"(?:remember|save|store|keep|note(?:\s+down)?|write\s+down|memori[sz]e)\s+(?:my|our|[\w'’]+s)\s+"
+    r"(?:[\w'’-]+\s+){0,3}?(?:password|passcode|passphrase|pin|code|number|plate|size|birthday|birth\s*date|address|name)s?"
+    r"(?:\s+(?:in|to|as|for|on)\s+[\w\s'’-]{1,30})?\W*$", re.I)
+
+
+def unsaid_detail_error(name, args, *, user_text='', history=()):
+    """"Remember my wifi password" does not say the password. Small models save one they made up, or an empty entry."""
+    if (canonical(name) not in {'manage_memory', 'manage_notes'} or args.get('action') not in {'add', 'create'}
+            or not _NAMES_A_DETAIL.match(str(user_text or ''))):
+        return ''
+    def words(text):
+        return set(re.findall(r'\w{2,}', str(text or '').casefold()))
+
+    saved = words(json.dumps([value for key, value in args.items() if key not in {'action', 'category', 'note_type'}],
+                             ensure_ascii=False)) - words(user_text) - {'user', 'the', 'is', 'to', 'be', 'of', 'their'}
+    said = set()
+    for message in history:
+        if message.get('role') in {'user', 'assistant', 'tool'} and not message.get('_harness_control'):
+            said |= words(message.get('content'))
+    if saved & said and all(word in said for word in saved if any(letter.isdigit() for letter in word)):
+        return ''
+    return DETAIL_NOT_GIVEN
 
 
 def youtube_reference_error(name, args, *, user_text='', history=()):
@@ -9539,6 +9570,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             str(args.get('url') or '').strip() or args.get('urls')
                         ):
                             raise ValueError('web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.')
+                        unsaid = unsaid_detail_error(name, args, user_text=latest_user, history=history)
+                        if unsaid:
+                            raise ValueError(unsaid)
                         asked = copy.deepcopy(args)
                         split_local_times(name, args, latest_user)
                         fit_preview_size(name, args, schema)
