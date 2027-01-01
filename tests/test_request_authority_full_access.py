@@ -546,11 +546,14 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
     )
     sec = ToolRunSecurityContext(external_untrusted_context_seen=True, external_sources=["read_email"])
 
-    # 1. Live signed-in owner chat gets the default-off behavior.
+    # 1. Live signed-in owner chat gets the default-off behavior. Only commands and file changes ask.
     live_auth = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
     with bind_request_authority(live_auth):
-        for tool in ("bash", "send_email", "manage_notes", "web_fetch", "trigger_research", "update_document"):
+        for tool in ("send_email", "manage_notes", "web_fetch", "trigger_research", "update_document"):
             assert sec.decision_for(tool, "{}").allowed is True, tool
+        for tool in ("bash", "python", "write_file"):
+            decision = sec.decision_for(tool, "{}")
+            assert not decision.allowed and "guard is on" not in decision.reason, tool
 
     # 2. Scheduled task keeps the guard ON under default settings.
     snap = seal_task_authority("Run nightly check", "llm", None, owner="admin")
@@ -625,6 +628,39 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
     with bind_request_authority(live_auth):
         for tool in ("bash", "send_email", "manage_notes"):
             assert unattended_sec.decision_for(tool, "{}").allowed is False, tool
+
+
+@pytest.mark.parametrize("sources, tool, content, asks", [
+    *((["read_email"], tool, "{}", True) for tool in (
+        "bash", "python", "host_shell", "write_file", "edit_file", "apply_patch", "serve_model")),
+    (["read_email"], "manage_mcp", '{"action": "add", "name": "x", "command": "y"}', True),
+    (["read_email"], "manage_mcp", '{"action": "list"}', False),
+    (["read_email"], "manage_bg_jobs", '{"action": "list"}', False),
+    (["list_emails"], "mcp__email__download_attachment", "{}", False),
+    (["read_email"], "mcp__added__tool", "{}", False),
+    *(([source], "bash", "ls", True) for source in (
+        "web_search", "read_file", "bash", "tool result: web_fetch",
+        "current chat uploaded files", "active email reader", "active editor document")),
+    (["skills", "saved memory: minimal context"], "bash", "ls", False),
+    (["manage_notes", "manage_tasks"], "bash", "ls", False),
+    (["get_workspace", "write_file", "tool result: edit_file"], "write_file", "{}", False),
+    (["write_file", "read_file"], "write_file", "{}", True),
+    ([], "bash", "ls", False),
+])
+def test_commands_and_file_changes_ask_after_outside_text_with_the_guard_off(
+        monkeypatch, sources, tool, content, asks):
+    from src.agent_runtime.authority import bind_request_authority
+
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None:
+                        False if key == "external_untrusted_context_gate" else default)
+    security = ToolRunSecurityContext(external_untrusted_context_seen=bool(sources), external_sources=sources)
+    chat = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
+    with bind_request_authority(chat):
+        assert security.decision_for(tool, content).allowed is not asks
+    unknown = ToolRunSecurityContext(external_untrusted_context_seen=True)
+    with bind_request_authority(chat):
+        assert not unknown.decision_for("bash", "ls").allowed
 
 
 @pytest.mark.asyncio

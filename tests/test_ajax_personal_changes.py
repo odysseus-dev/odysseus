@@ -82,7 +82,7 @@ def test_admin_and_shell_tools_are_not_personal(security_admin):
 
 
 @pytest.mark.parametrize("owner, sign_in, tool, asks", [
-    ("alice", False, "manage_notes", False), ("alice", False, "bash", False),
+    ("alice", False, "manage_notes", False), ("alice", False, "bash", True),
     ("bob", True, "manage_notes", False), ("bob", True, "bash", True),
 ])
 @pytest.mark.parametrize("guard", [False, True])

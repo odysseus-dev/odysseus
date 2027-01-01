@@ -64,9 +64,11 @@ def _probe(gate_value, *, setting_enabled=None):
 def test_gate_ships_off_for_live_owner_chat_and_stays_on_outside_live_chat():
     default_result = _probe(None, setting_enabled=None)
     assert default_result["enabled"] is True and default_result["retired"] is False
+    # Commands ask after outside text with the guard off too, and the reason does not blame the guard.
     assert default_result["allowed"] == {
-        "bash": True, "send_email": True, "delete_email": True, "read_file": True,
+        "bash": False, "send_email": True, "delete_email": True, "read_file": True,
     }
+    assert "#settings-tools--agent-limits" not in default_result["reasons"]["bash"]
     assert default_result["unbound_allowed"] == {
         "bash": False, "send_email": False, "delete_email": False, "read_file": True,
     }

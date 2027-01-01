@@ -217,8 +217,14 @@ async def with_login(client):
         await case(label + ' next turn', alice, 'alice', [(CHAT, ['Seen.'], shown), (SAVE, [WRITE])],
                    workspace=True, decision='deny')
     settings(full_access=True, guard=False)
-    await case('full access', alice, 'alice', [(LOOK + ', then write the file NAME.txt', [BROWSE, WRITE])],
+    await case('full access page', alice, 'alice', [(LOOK + ', then write the file NAME.txt', [BROWSE, WRITE])],
+               workspace=True, decision='approve')
+    await case('full access page next turn', alice, 'alice', [(LOOK, [BROWSE, 'Seen.']), (SAVE, [WRITE])],
+               workspace=True, decision='deny')
+    await case('full access', alice, 'alice', [(SAVE, [WRITE]), (SAVE, [WRITE])], workspace=True)
+    await case('full access note then write', alice, 'alice', [('Add a note NAME', [NOTE]), (SAVE, [WRITE])],
                workspace=True)
+    await case('full access page then note', alice, 'alice', [(LOOK + ', then add a note NAME', [BROWSE, NOTE])])
     settings(full_access=False, guard=True)
     await case('ask allow', alice, 'alice', [(CHAT, [DOCUMENT])], decision='approve')
     await case('ask refuse', alice, 'alice', [(CHAT, [DOCUMENT])], decision='deny')
@@ -373,7 +379,7 @@ NOTHING = {"file": None, "documents": 0, "notes": 0, "started": 0}
 
 
 @pytest.mark.parametrize("label, done, model", [
-    *(("page then write", {"file": "hello"}, model) for model in MODELS),
+    *((label, {"file": "hello"}, model) for label in ("page then write", "full access page") for model in MODELS),
     ("ask allow", {"documents": 1}, MODELS[1]),
     ("account allow", {"notes": 1}, MODELS[1]),
 ])
@@ -389,7 +395,8 @@ def test_an_allowed_action_runs_once(signed_in, label, done, model):
 
 
 @pytest.mark.parametrize("label, model", [
-    *((label, model) for label in ("page then write next turn", "page then document", *OPENED) for model in MODELS),
+    *((label, model) for label in (
+        "page then write next turn", "full access page next turn", "page then document", *OPENED) for model in MODELS),
     ("ask refuse", MODELS[1]), ("account refuse", MODELS[1]),
 ])
 def test_a_refused_action_never_runs(signed_in, label, model):
@@ -429,8 +436,9 @@ def test_ajax_writes_a_document_without_asking_or_login(no_login, guard):
 def test_ajax_follows_the_guard_setting_without_login(no_login):
     ajax, regular = (_outcome(no_login["no login page True"][model]) for model in MODELS)
     assert ajax == regular
+    # A file change after a page asks with the guard off too.
     step = no_login["no login page False"]["Ajax"]["steps"][-1]
-    assert step["cards"] == [] and step["effects"] == {**NOTHING, "file": "hello"}
+    assert step["cards"] == ["tool_approval"] and step["effects"] == NOTHING
 
 
 def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
@@ -449,6 +457,22 @@ def test_ajax_keeps_its_own_engine(signed_in):
     ajax, regular = (signed_in["full access"][model]["steps"][0] for model in MODELS)
     assert ajax["own_engine"] and not regular["own_engine"]
     assert ajax["cards"] == [] and ajax["effects"]["file"] == "hello"
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_full_access_without_outside_text_does_not_ask(signed_in, model):
+    for step in signed_in["full access"][model]["steps"]:
+        assert step["cards"] == [] and step["effects"] == {**NOTHING, "file": "hello"}
+
+
+def test_ajax_writes_a_file_after_its_own_note_without_asking(signed_in):
+    step = signed_in["full access note then write"]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, "notes": 1, "file": "hello"}
+
+
+def test_ajax_adds_a_note_after_a_page_without_asking(signed_in):
+    step = signed_in["full access page then note"]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, "notes": 1}
 
 
 @pytest.mark.parametrize("granted, inherited, setting, expected", [

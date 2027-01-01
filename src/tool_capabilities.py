@@ -1166,6 +1166,8 @@ _UNNAMED_RESULT_SOURCES = frozenset({
     "compacted tool context", "malformed history", "merged assistant context",
     "prior tool results", "replayed compact tool context", "replayed context", "tool result",
 })
+# Marks a whole stored turn of Ajax, next to the names of the tools that it used.
+_REPLAYED_TURN_SOURCE = "replayed compact tool context"
 # What a manage_notes result counts as when a note in it has a collaborator.
 SHARED_NOTES_SOURCE = "shared notes"
 # Names of the tools behind one "prior tool results" record, in the order they ran.
@@ -1219,6 +1221,33 @@ def _written_outside(source: str) -> bool:
 def can_hold_outside_text(source: str) -> bool:
     """Like :func:`_written_outside`, and also true for a file or mail that the user opened."""
     return source.casefold() in _OPENED_FILE_SOURCES or _written_outside(source.casefold())
+
+
+# These report the workspace's name or the change that the model just made.
+_OWN_CHANGE_TOOLS = frozenset({"apply_patch", "edit_file", "get_workspace", "write_file"})
+# One saves to a cache folder that the app chooses, the other only looks at jobs or stops them.
+_NO_COMMAND_OR_CHOSEN_FILE_TOOLS = frozenset({"download_attachment", "manage_bg_jobs"})
+
+
+def _asks_before_commands(source: str) -> bool:
+    """Whether commands and file changes ask after this context source, with the guard off too."""
+    return can_hold_outside_text(source) and source.removeprefix("tool result: ") not in _OWN_CHANGE_TOOLS
+
+
+def _runs_code_or_writes_files(tool_name: Any, content: Any) -> bool:
+    """Whether a call runs code or a command, or writes a file where the model chooses.
+
+    Tools of unknown kind, such as those of most added MCP servers, do not count.
+    """
+    if tool_name == "serve_model":
+        return True  # the call contains the command line
+    if tool_name == "manage_mcp":
+        return _action_from_content(tool_name, content) == "add"  # starts the given program
+    if not isinstance(tool_name, str) or tool_name.rsplit("__", 1)[-1] in _NO_COMMAND_OR_CHOSEN_FILE_TOOLS:
+        return False
+    capabilities = capabilities_for_action(tool_name, content)
+    return capabilities.known and bool(
+        capabilities.effects & {ToolEffect.EXECUTE_CODE, ToolEffect.WRITE_WORKSPACE})
 
 
 def gate_sources(metadata: Mapping[str, Any]) -> list[str]:
@@ -1706,6 +1735,8 @@ class ToolRunSecurityContext:
     # A file, document or mail that the user opened or attached is in this run.
     # Tools do not ask because of it, but it can still hold text from outside.
     opened_file_seen: bool = False
+    # A stored turn of Ajax used a tool that can return outside text, or one without a name.
+    replayed_outside_text: bool = False
     # Owner and workspace a replayed observation's signature must match.
     provenance_owner: str = ""
     provenance_workspace: str = ""
@@ -1763,6 +1794,11 @@ class ToolRunSecurityContext:
             for source in gate_sources(metadata) or ["replayed context"]:
                 self._note_private_read(source.removeprefix("tool result: "))
                 source = source.casefold()
+                if source == _REPLAYED_TURN_SOURCE:
+                    from src.tool_history import _compact_trace_gate_sources
+
+                    used = _compact_trace_gate_sources(message)
+                    self.replayed_outside_text |= not used or any(map(_asks_before_commands, used))
                 if source not in self.external_sources:
                     self.external_sources.append(source)
                 # Set with each source: a record can name a page and then a private read.
@@ -1785,6 +1821,14 @@ class ToolRunSecurityContext:
     def _outside_text_seen(self) -> bool:
         return self.external_untrusted_context_seen and (
             not self.all_sources or any(map(_written_outside, self.all_sources)))
+
+    def _asks_with_guard_off(self, tool_name: Any, content: Any) -> bool:
+        """Commands and file changes ask after outside text, whatever the guard setting says."""
+        sources = (*self.inherited_sources, *(
+            source for source in self.external_sources if source != _REPLAYED_TURN_SOURCE))
+        return (self.external_untrusted_context_seen
+                and (self.replayed_outside_text or not self.all_sources or any(map(_asks_before_commands, sources)))
+                and _runs_code_or_writes_files(tool_name, content))
 
     @property
     def images_as_links(self) -> bool:
@@ -1877,14 +1921,16 @@ class ToolRunSecurityContext:
             if (current_note_edit_scope() is not None
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
-        gate_enabled = TOOL_APPROVAL_GATE_ENABLED
-        if gate_enabled and self._can_disable_external_context_gate(tool_name):
+        if not TOOL_APPROVAL_GATE_ENABLED:
+            return ToolGateDecision(True)
+        gate_enabled = True
+        if self._can_disable_external_context_gate(tool_name):
             try:
                 from src.settings import get_setting
                 gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
             except Exception:
                 gate_enabled = True
-        if not gate_enabled:
+        if not gate_enabled and not self._asks_with_guard_off(tool_name, content):
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (
                 isinstance(tool_name, str) and tool_name in self.unattended_tools)):
@@ -1958,7 +2004,7 @@ class ToolRunSecurityContext:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))
             return ToolGateDecision(
                 False,
-                f"external untrusted context blocks {effects}" + _GUARD_HELP,
+                f"external untrusted context blocks {effects}" + (_GUARD_HELP if gate_enabled else ""),
             )
         return ToolGateDecision(True)
 
