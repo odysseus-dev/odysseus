@@ -30,6 +30,7 @@ from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
 from src.first_prompt_warm_up import wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
+from src.tls_overrides import llm_verify
 from src.ajax_loop import command_has_mutation_effect, workspace_artifact_is_usable
 from core.models import Session
 from src.agent_runtime.authority import active_request_authority
@@ -42,6 +43,7 @@ from src.tool_schemas import (
     normalized_native_function_argument_error,
 )
 from src.tool_types import ToolBlock
+from src.email_targets import SelectionReview
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
 from src.text_scanning import iter_prefixed_token_matches
@@ -332,7 +334,7 @@ async def is_llama_server(endpoint_url):
     origin = f'{parts.scheme}://{parts.netloc}'
     if origin not in _LLAMA_SERVERS:
         try:
-            async with httpx.AsyncClient(timeout=1.0) as client:
+            async with httpx.AsyncClient(timeout=1.0, verify=llm_verify()) as client:
                 reply = await client.get(f'{origin}/health')
         except (httpx.HTTPError, httpx.InvalidURL):
             return False
@@ -4296,6 +4298,24 @@ def email_identifier_error(name, args, *, user_text='', history=()):
     return None
 
 
+def email_change_target(name, args, *, user_text='', history=(), turn_start=None, reviewed=()):
+    """Bind an email change to the account and folder its message was shown in."""
+    from src.email_targets import bind_email_change, observations_from_messages
+
+    reader = next((
+        message.get('content') for message in reversed(history or ())
+        if isinstance(message, dict) and message.get('_agent_injected') == 'context'
+        and (message.get('metadata') or {}).get('source') == 'active email reader'), None)
+    before = history[:turn_start] if turn_start is not None else ()
+    previous_answer = next((
+        message.get('content') for message in reversed(before)
+        if message.get('role') == 'assistant' and isinstance(message.get('content'), str)
+        and message['content'].strip()), '')
+    return bind_email_change(
+        name, args, user_text=user_text, previous_answer=previous_answer, reader=reader, reviewed=reviewed,
+        observations=observations_from_messages(history, turn_start))
+
+
 def _latest_successful_tool_arguments(history, tool_name):
     """Return arguments from the latest matching call with successful evidence."""
     calls = {}
@@ -6871,6 +6891,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
     add_clock(history)
     initial_length = len(history)
+    reviewed_selections = []
+    round_reviews = []
     security = ToolRunSecurityContext(
         external_untrusted_context_seen=bool(external_untrusted_context_seen),
         external_origin_seen=external_origin_seen,
@@ -7150,6 +7172,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 native_workspace_enabled=native_workspace_enabled,
             ),
             limits=preview_http_limits(),
+            verify=llm_verify(),
         ) as client:
             _active_caps = set(
                 getattr(turn_contract, 'active_capabilities', ())
@@ -8844,6 +8867,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         yield event({'type': 'final_response', 'content': content,
                                      'render_owner': 'streamed', 'replacement_scope': 'turn'})
                     break
+                # The model has read the questions about its selection from earlier rounds.
+                reviewed_selections.extend(round_reviews)
+                round_reviews = []
                 # Treat a model-proposed call batch atomically for preview
                 # policy. A harmless read followed by blocked mutations must
                 # not partially execute or emit one denial per attempted row.
@@ -8883,6 +8909,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             preflight_name, preflight_args,
                             user_text=direct_user_text, history=history,
                         )
+                        if not semantic_error:
+                            preflight_args, semantic_error = email_change_target(
+                                preflight_name, preflight_args, user_text=direct_user_text,
+                                history=history, turn_start=initial_length, reviewed=reviewed_selections,
+                            )
                         semantic_error = semantic_error or youtube_reference_error(
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
                         )
@@ -8992,6 +9023,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         args = ground_referenced_note_content(
                             name, args, user_text=direct_user_text, history=history,
                         )
+                        args, email_target_error = email_change_target(
+                            name, args, user_text=direct_user_text,
+                            history=history, turn_start=initial_length, reviewed=reviewed_selections,
+                        )
                         # Dispatch the same canonical arguments that policy and
                         # schema validation inspected, including preview-only
                         # transport defaults.
@@ -9091,7 +9126,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         semantic_error = semantic_error or email_identifier_error(
                             name, args, user_text=direct_user_text, history=history,
-                        )
+                        ) or email_target_error
+                        if semantic_error and semantic_error is email_target_error and isinstance(
+                                email_target_error, SelectionReview):
+                            round_reviews.append(email_target_error.selection)
                         semantic_error = semantic_error or youtube_reference_error(
                             name, args, user_text=direct_user_text, history=history,
                         )
