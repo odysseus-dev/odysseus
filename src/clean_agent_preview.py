@@ -5451,21 +5451,43 @@ def document_suggestion_quality_error(name, args, *, user_text):
     return None
 
 
-_OTHER_WAYS_TO_SEND = frozenset({'python', 'bash', 'app_api'})
-_ASKS_FOR_A_SCRIPT = re.compile(
-    r'\b(?:python|bash|shell|script\w*|code|command\w*|terminal|run|execute|calculat\w*|comput\w*|files?|api)\b', re.I)
+_OTHER_WAYS_TO_SEND = frozenset({'python', 'bash', 'host_shell', 'app_api', 'api_call', 'send_to_session'})
+_SCRIPT_WORK = r'(?:python|bash|shell|scripts?|commands?|terminal|code|programs?|tests?|api|files?|csv|data)'
+_SCRIPT_ORDER = re.compile(
+    r'(?:^|[.;,!?\n]|\b(?:and|then|also|please|you)\b)\s*(?:please\s+)?'
+    r'(?:run|re-?run|execute|start|launch|use|call|write|test|check|read|calculate|compute|count)\b'
+    r'(?:\s+[\w./-]+){0,4}?\s+' + _SCRIPT_WORK + r'\b', re.I)
+# The words of the email itself are not an order: "saying I will run the tests", up to ", then ...".
+_DICTATED = re.compile(
+    r'"[^"]*"|“[^”]*”|\b(?:saying|says?|tell|telling|that|asking|ask|about|subject|text|body|message|with)\b'
+    r'(?:(?!\b(?:then|afterwards|after\s+that)\b).)*', re.I | re.S)
+_ABOUT_SENDING = re.compile(r'\b(?:send\w*|sent|deliver\w*|arriv\w*|e-?mails?|mails?|drafts?|it|again)\b', re.I)
 
 
-def without_other_ways_to_send(offered, user_text, executions=()):
-    """The menu once an email waits for the user: no script tools, unless the request needs them for its own work.
+def without_other_ways_to_send(offered, user_text, *, earlier=False):
+    """The menu while an email waits for the user: no script tools, unless the user orders work for them.
 
+    *earlier* means that an earlier turn wrote the email, so this message may be about something else.
     This only shapes the menu. What a call may do is decided where it always was.
     """
-    used = {canonical(str(item.get('tool') or '')) for item in executions}
-    if _ASKS_FOR_A_SCRIPT.search(str(user_text or '')):
+    text = str(user_text or '')
+    if _SCRIPT_ORDER.search(_DICTATED.sub(' ', text)) or (
+            earlier and re.search(rf'\b{_SCRIPT_WORK}\b', text, re.I) and not _ABOUT_SENDING.search(text)):
         return offered
-    return [schema for schema in offered
-            if canonical(schema['function']['name']) not in _OTHER_WAYS_TO_SEND - used]
+    return [schema for schema in offered if canonical(schema['function']['name']) not in _OTHER_WAYS_TO_SEND]
+
+
+def waiting_email_note(state, confirm):
+    """Tell Ajax whose turn it is with the email that an earlier answer wrote."""
+    if state == 'draft' and not confirm:
+        return ('\nAn email draft from earlier in this chat is not sent yet. If the user asks you to send it, use '
+                'send_email, or reply_to_email for a reply, and no other tool.')
+    return (
+        '\nAn email from earlier in this chat is waiting for the user, and only the user can send it. If they ask you to '
+        'send it, or say that it has not arrived, do not write or send it again with any tool. Tell them that it is not '
+        'sent yet and ' + ('goes out once they approve it.' if state == 'staged' else
+                           'that they can open the draft in Odysseus and press Send.')
+        + ' If they already sent it, or ask for something else, go by that.')
 
 
 def scope_active_editor_contract(turn_contract, *, empty=False, whole_draft=False,
@@ -6849,7 +6871,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         active_email=active_email,
         required_tools=getattr(turn_contract, 'required', ()) or (),
     )
-    if not email_drafting and not router_picked_email():
+    from src.email_targets import waiting_email, written_email
+    from src.settings import get_setting
+    email_waits = waiting_email(history_session) if is_ajax_model(model) else ''
+    email_waited_before = bool(email_waits)
+    confirm_emails = bool(get_setting('agent_email_confirm', True))
+    if email_waits:
+        history[0]['content'] += waiting_email_note(email_waits, confirm_emails)
+    if not email_drafting and not router_picked_email() and not (email_waits == 'draft' and not confirm_emails):
         offered = without_email_write_schemas(offered)
     if email_drafting and not native_workspace_enabled:
         from src.email_task_intent import EMAIL_COMPOSITION_GUIDANCE, email_style_context, email_composition_schemas
@@ -6996,12 +7025,6 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     editor_partial_remaining = 0
     editor_partial_applied = 0
     successful_editor_writer = None
-    from src.email_targets import is_staged, orders_staged_email
-    email_waits = is_ajax_model(model) and orders_staged_email(direct_user_text, history_session)
-    if email_waits:
-        history[0]['content'] += (
-            '\nThe email from your last answer was left waiting for the user\'s approval. You cannot approve it. '
-            'Do not write or send it again. Tell the user that it goes out once they approve it.')
     successful_artifact_write = False
     artifact_recovery_attempts = 0
     artifact_body_handoff_attempts = 0
@@ -7495,7 +7518,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         ) < round_number
                     ]
                 if email_waits:
-                    round_offered = without_other_ways_to_send(round_offered, direct_user_text, executions)
+                    round_offered = without_other_ways_to_send(
+                        round_offered, direct_user_text, earlier=email_waited_before)
                 ajax_file_work = is_ajax_model(model) and bool(uploaded_files or any(
                     canonical(str(e.get('tool') or '')) in AJAX_WORK_TOOLS for e in executions))
                 round_offered = await spec_router_narrow_round(
@@ -9582,7 +9606,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 'email_backend_unavailable': True,
                             }
                         policy_denied = bool(result.get('blocked') or result.get('failure_kind') == 'turn_contract_denied')
-                        email_waits = email_waits or is_ajax_model(model) and is_staged(result)
+                        if is_ajax_model(model) and (email_state := written_email(result)):
+                            email_waits = '' if email_state == 'sent' else email_state
+                            email_waited_before = False
                         if isinstance(result, dict) and result.get('policy') == 'external_untrusted_context':
                             terminal_guard_block = True
                         capability = capabilities_for_action(block.tool_type, block.content)

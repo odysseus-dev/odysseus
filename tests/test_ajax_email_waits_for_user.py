@@ -14,9 +14,12 @@ from src.tool_policy import ToolPolicy
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 from src.turn_contract import resolve_turn_contract
 
+DRAFTED = "Created Odysseus email draft [Lunch](#document-1) (document ID: 1) from Home. It has not been sent."
+SENT = "Sent email to anna@example.com"
 STAGED = "Draft staged for approval (pending id: 1). Nothing has been sent yet."
-OTHER_WAYS = {"python", "bash", "app_api"}
+OTHER_WAYS = {"python", "bash", "host_shell", "app_api", "api_call", "send_to_session"}
 SEND = ("send_email", {"to": "anna@example.com", "subject": "Lunch", "body": "Noon works."})
+DRAFT = ("draft_email", SEND[1])
 SEND_BOB = ("send_email", {"to": "bob@example.com", "subject": "Lunch", "body": "Noon works."})
 PYTHON = ("python", {"code": "print(6 * 7)"})
 ASK = "Send an email to anna@example.com saying noon works"
@@ -32,7 +35,7 @@ def _earlier(result=STAGED, answer="It is ready. Would you like me to send it no
             {"role": "assistant", "content": answer, "metadata": {"clean_v3_turn": turn}}]
 
 
-def _chat(monkeypatch, said, steps=(), history=(), result=STAGED, model_name="Ajax"):
+def _chat(monkeypatch, said, steps=(), history=(), result=STAGED, model_name="Ajax", confirm=True):
     """Play one turn with Full Access. Returns the tools offered in each round, the calls that ran and the requests."""
     endpoint = "http://model.invalid/v1/chat/completions"
     script, requests, executed = list(steps), [], []
@@ -63,12 +66,12 @@ def _chat(monkeypatch, said, steps=(), history=(), result=STAGED, model_name="Aj
     async def execute(block, *args, **kwargs):
         name = preview.canonical(block.tool_type)
         executed.append(name)
-        return block.tool_type, {"stdout": result if name == "send_email" else "42", "exit_code": 0}
+        return block.tool_type, {"stdout": {"send_email": result, "draft_email": DRAFTED}.get(name, "42"), "exit_code": 0}
 
     import src.settings as settings
     stored = settings.get_setting
     monkeypatch.setattr(settings, "get_setting", lambda key, *args, **options: (
-        result == STAGED if key == "agent_email_confirm" else stored(key, *args, **options)))
+        confirm if key == "agent_email_confirm" else stored(key, *args, **options)))
     monkeypatch.setattr(preview, "preview_model_response", model)
     monkeypatch.setattr(preview, "execute_tool_block", execute)
     monkeypatch.setattr(preview, "preview_admin_full_access_enabled", lambda owner: True)
@@ -90,10 +93,11 @@ def _chat(monkeypatch, said, steps=(), history=(), result=STAGED, model_name="Aj
     return offered, executed, requests
 
 
-def test_no_other_way_to_send_is_offered_once_an_email_waits(monkeypatch):
-    offered, ran, _ = _chat(monkeypatch, ASK, [SEND])
+@pytest.mark.parametrize("step", [SEND, DRAFT])
+def test_no_other_way_to_send_is_offered_once_an_email_waits(monkeypatch, step):
+    offered, ran, _ = _chat(monkeypatch, ASK, [step])
     assert OTHER_WAYS & offered[0]
-    assert ran == ["send_email"] and not OTHER_WAYS & offered[1]
+    assert ran == [step[0]] and not OTHER_WAYS & offered[1]
 
 
 def test_a_second_email_can_still_be_written(monkeypatch):
@@ -103,13 +107,27 @@ def test_a_second_email_can_still_be_written(monkeypatch):
     assert "send_email" in offered[1] and not OTHER_WAYS & offered[2]
 
 
-@pytest.mark.parametrize("said, steps, result", [
-    (ASK + ", then run my script", [SEND], STAGED),
-    (ASK, [SEND], "Sent email to anna@example.com"),
-    (ASK, [PYTHON, SEND], STAGED),
+@pytest.mark.parametrize("said, scripts", [
+    (ASK + ", then run my script", True),
+    (ASK + ". Then check the log file", True),
+    ("Run my script and send an email to anna@example.com saying it works", True),
+    ("Send an email to anna@example.com saying I will run late", False),
+    ("Send an email to anna@example.com saying I will run the tests and check the code", False),
+    ("Send an email to anna@example.com with the subject API files, saying the shell script works", False),
+    ('Email anna@example.com "Please run the script"', False),
 ])
-def test_scripts_stay_when_the_request_or_the_work_needs_them(monkeypatch, said, steps, result):
-    assert "python" in _chat(monkeypatch, said, steps, result=result)[0][len(steps)]
+def test_only_an_order_outside_the_email_keeps_the_scripts(monkeypatch, said, scripts):
+    assert ("python" in _chat(monkeypatch, said, [SEND])[0][1]) is scripts
+
+
+def test_an_earlier_script_does_not_keep_the_scripts(monkeypatch):
+    assert not OTHER_WAYS & _chat(monkeypatch, ASK, [PYTHON, SEND])[0][2]
+
+
+def test_a_sent_email_changes_nothing(monkeypatch):
+    offered, ran, _ = _chat(monkeypatch, ASK, [DRAFT, SEND], result=SENT, confirm=False)
+    assert ran == ["draft_email", "send_email"]
+    assert "send_email" in offered[1] and "python" in offered[2]
 
 
 def test_the_menu_is_not_a_new_limit_on_scripts(monkeypatch):
@@ -121,27 +139,37 @@ def test_other_models_keep_their_menu(monkeypatch):
     assert OTHER_WAYS & offered[0] == OTHER_WAYS & offered[1]
 
 
-@pytest.mark.parametrize("said", ["Send it", "Yes, send it now", "yes"])
-def test_an_order_to_send_the_waiting_email_does_not_open_another_way(monkeypatch, said):
-    offered, _, requests = _chat(monkeypatch, said, history=_earlier())
-    assert not OTHER_WAYS & offered[0]
-    assert "waiting for the user's approval" in requests[0]["messages"][0]["content"]
-
-
-@pytest.mark.parametrize("said, history, expected", [
-    ("Send it", _earlier(), True),
-    ("ok please send that email now!", _earlier(), True),
-    ("yes please", _earlier(), True),
-    ("yes please", _earlier(answer="It is waiting. Anything else?"), False),
-    ("Send it to Bob as well", _earlier(), False),
-    ("Run my script", _earlier(), False),
-    ("Send it", _earlier(result="Sent email to anna@example.com"), False),
-    ("Send it", [], False),
+@pytest.mark.parametrize("result", [STAGED, DRAFTED])
+@pytest.mark.parametrize("said", [
+    "Send it now", "yes", "Go ahead", "Try again", "Send it to her now", "Please send it, it's urgent",
+    "It hasn't arrived, please send it now", "Envoie-le maintenant", "Send it, I need to run", "Did the script send it?",
 ])
-def test_what_counts_as_an_order_for_the_waiting_email(said, history, expected):
-    from src.email_targets import orders_staged_email
+def test_a_follow_up_does_not_open_another_way(monkeypatch, said, result):
+    offered, _, requests = _chat(monkeypatch, said, history=_earlier(result))
+    assert not OTHER_WAYS & offered[0]
+    assert "only the user can send it" in requests[0]["messages"][0]["content"]
 
-    assert orders_staged_email(said, SimpleNamespace(history=history)) is expected
+
+def test_an_email_still_waits_after_other_work(monkeypatch):
+    history = [*_earlier(DRAFTED), *_earlier("3 notes", answer="You have 3 notes.")]
+    assert not OTHER_WAYS & _chat(monkeypatch, "Send it now", history=history)[0][0]
+
+
+@pytest.mark.parametrize("said", ["Run my script", "Why does my Python code fail?", "Read the csv file and count the rows"])
+def test_other_work_keeps_the_scripts_while_an_email_waits(monkeypatch, said):
+    assert "python" in _chat(monkeypatch, said, history=_earlier(DRAFTED))[0][0]
+
+
+@pytest.mark.parametrize("history", [(), _earlier(SENT), [*_earlier(DRAFTED), *_earlier(SENT)]])
+def test_without_a_waiting_email_nothing_changes(monkeypatch, history):
+    offered, _, requests = _chat(monkeypatch, "Try again", history=history)
+    assert "only the user can send it" not in requests[0]["messages"][0]["content"]
+    assert "python" in offered[0]
+
+
+def test_without_confirmation_a_draft_can_be_sent_with_the_email_tool(monkeypatch):
+    offered, ran, _ = _chat(monkeypatch, "Send it now", [SEND], history=_earlier(DRAFTED), result=SENT, confirm=False)
+    assert "send_email" in offered[0] and not OTHER_WAYS & offered[0] and ran == ["send_email"]
 
 
 @pytest.mark.parametrize("confirm", [True, False])
