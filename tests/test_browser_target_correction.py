@@ -13,7 +13,9 @@ def test_domain_correction_inherits_objective(correction):
                {'role': 'assistant', 'content': 'Navigation failed.'}]
     result = corrected_browser_target(correction, history)
     assert result['objective'] == history[0]['content']
-    assert result['url'].startswith('https://retailer.example')
+    from urllib.parse import urlsplit
+    parsed = urlsplit(result['url'])
+    assert parsed.scheme == 'https' and parsed.hostname == 'retailer.example'
     assert requested_capabilities(correction, history) == {'search_browser'}
 
 

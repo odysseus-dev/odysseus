@@ -4,7 +4,6 @@
  * File attachment and upload handling
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
 import spinnerModule from './spinner.js';
 
 let pendingFiles = [];
@@ -32,7 +31,7 @@ function _isCroppableImage(f) {
   const mime = (f?.type || '').toLowerCase();
   const name = (f?.name || '').toLowerCase();
   if (!(mime.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(name))) return false;
-  return !mime.includes('svg') && !mime.includes('gif') && !/\.svg|\.gif$/i.test(name);
+  return !mime.includes('svg') && !mime.includes('gif') && !/\.(?:svg|gif)$/i.test(name);
 }
 
 function _loadImage(url) {
@@ -428,7 +427,6 @@ export async function cropForMobileUpload(file) {
 }
 
 function _showToast(msg) {
-  if (window.showToast) { window.showToast(msg); return; }
   // Fallback inline toast
   let t = document.getElementById('_attach-toast');
   if (!t) {
@@ -501,8 +499,6 @@ export function cancelUpload() {
     try { _uploadAbortCtrl.abort(); } catch (_) {}
   }
 }
-
-var escapeHtml = uiModule.esc;
 
 const fileHandlerModule = {
   init,

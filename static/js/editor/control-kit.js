@@ -10,8 +10,6 @@
  * Styling lives in static/css/13-image-editor.css (section "Editor control kit").
  */
 
-export const CONTROL_KIT_VERSION = '1.0';
-
 const RANGE_SELECTOR = 'input[type="range"]';
 const NUMBER_SELECTOR = 'input[type="number"]';
 const CHECK_SELECTOR = 'input[type="checkbox"]';
@@ -198,4 +196,4 @@ export function installControlKit() {
   observer.observe(document.body, { childList: true, subtree: true });
 }
 
-export default { CONTROL_KIT_VERSION, initControlKit, installControlKit };
+export default { initControlKit, installControlKit };

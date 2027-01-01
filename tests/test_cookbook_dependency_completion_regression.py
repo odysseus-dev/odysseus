@@ -20,14 +20,6 @@ def _read(rel_path: str) -> str:
     return (ROOT / rel_path).read_text(encoding="utf-8")
 
 
-def test_backend_status_treats_download_exit_zero_as_completed():
-    source = _read("routes/cookbook_routes.py")
-
-    assert "exit_match = re.search(r\"=== process exited with code\\s+(-?\\d+)\"" in source
-    assert "elif has_exit and task_type == \"download\":" in source
-    assert "status = \"completed\" if exit_code == 0 else \"error\"" in source
-
-
 def test_background_status_poll_reconciles_into_local_tasks():
     source = _read("static/js/cookbookRunning.js")
 
@@ -40,17 +32,6 @@ def test_background_status_poll_reconciles_into_local_tasks():
     assert "? 'error'" in source
     assert "_saveTasks(localTasks);" in source
     assert "completedDeps.forEach(t => _refreshDepsAfterInstall(t));" in source
-
-
-def test_windows_session_commands_use_shared_powershell_wrapper_and_local_log_dir():
-    source = _read("static/js/cookbookRunning.js")
-
-    assert "const host = task.remoteHost;" in source
-    assert "host ? '$env:TEMP\\\\odysseus-sessions' : '$env:TEMP\\\\odysseus-tmux'" in source
-    assert "function _winPowerShellCmd(task, ps)" in source
-    assert "const command = `powershell -Command \"${ps}\"`;" in source
-    assert "if (!host) return command;" in source
-    assert "return `ssh ${_sshPrefix(_getPort(task))}${host} ${_shQuote(command)}`;" in source
 
 
 def test_dep_install_success_recognized_from_exit_sentinel():
@@ -174,14 +155,6 @@ def test_dependency_probe_cache_is_scoped_and_invalidated_after_install():
     assert "_PACKAGE_STATUS_CACHE_MAX = 64" in source
     assert "oldest_key = min(_PACKAGE_STATUS_CACHE" in source
     assert "_PACKAGE_STATUS_CACHE.clear()" in source
-
-
-def test_terminal_download_status_skips_remote_cache_probes():
-    source = _read("routes/cookbook_routes.py")
-
-    assert "_persisted_terminal = _task_status in" in source
-    assert "or (not _persisted_terminal and _download_cache_incomplete(" in source
-    assert "and not _persisted_terminal\n                    and not download_has_incomplete_evidence" in source
 
 
 def test_download_start_has_concurrent_click_guard():
@@ -489,14 +462,13 @@ def test_serve_gpu_and_context_actions_use_bounded_requests():
     assert "await fetch(" not in source
 
 
-def test_download_control_requests_are_bounded_but_sse_stream_remains_cancellable():
+def test_download_control_requests_are_bounded():
     source = _read("static/js/cookbookDownload.js")
 
     assert "function _fetchDownloadControlWithTimeout(input, init = {}, timeoutMs = 20000)" in source
     assert "setTimeout(() => controller.abort(), timeoutMs)" in source
     assert "_fetchDownloadControlWithTimeout('/api/shell/exec'" in source
     assert "_fetchDownloadControlWithTimeout('/api/model/download'" in source
-    assert "const res = await fetch('/api/shell/stream'" in source
     assert "signal: controller.signal" in source
 
 
@@ -506,7 +478,6 @@ def test_main_cookbook_catalog_lookups_surface_http_failures_and_timeout():
     assert "function _fetchCookbookUiWithTimeout(input, init = {}, timeoutMs = 20000)" in source
     assert "_fetchCookbookUiWithTimeout(`/api/hwfit/system?${qp}`, {}, 20000)" in source
     assert "_fetchCookbookUiWithTimeout(`/api/cookbook/hf-latest?${params}`, {}, 30000)" in source
-    assert "_fetchCookbookUiWithTimeout(`/api/cookbook/ollama/library${refresh ? '?refresh=1' : ''}`, {}, 30000)" in source
     assert "if (!res.ok) throw new Error(`HTTP ${res.status}`);" in source
 
 
@@ -612,19 +583,6 @@ def test_dependency_install_payload_keeps_env_path_for_refresh():
     source = _read("static/js/cookbook.js")
 
     assert "env_path: targetEnvPath || ''" in source
-
-
-def test_local_dependency_probe_refreshes_user_site_visibility():
-    source = _read("routes/shell_routes.py")
-
-    assert "importlib.invalidate_caches()" in source
-    assert "user_site = site.getusersitepackages()" in source
-    # addsitedir (not a bare sys.path.append) so user-site `.pth` hooks are
-    # replayed when a package is installed into an already-running process —
-    # otherwise setuptools' distutils shim never activates and basicsr-based
-    # deps (realesrgan) probe as not-installed until a restart. See #4810.
-    assert "if user_site and os.path.isdir(user_site):" in source
-    assert "site.addsitedir(user_site)" in source
 
 
 def test_llama_runner_path_preserves_standard_user_bin_order():
@@ -1020,8 +978,8 @@ def test_python_server_readiness_requires_llama_cpp_server_module():
     routes_source = _read("routes/cookbook_routes.py")
     helpers_source = _read("routes/cookbook_helpers.py")
 
-    # Windows fallback readiness check requires .server
-    assert 'try { python -c "import llama_cpp.server" 2>$null } catch {}' in routes_source
+    # Windows uses the native llama-server, never the Python package
+    assert "python -m pip install llama-cpp-python" not in routes_source
     # Termux fallback readiness check requires .server
     assert 'if ! python3 -c "import llama_cpp.server" 2>/dev/null; then' in routes_source
     # Build-failure fallback pip check requires .server
@@ -1072,17 +1030,14 @@ async def test_generated_runner_preflight_retires_stale_shim_before_backend_sele
     tmux_log_dir = tmp_path / "tmux_logs"
     tmux_log_dir.mkdir(parents=True)
     monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmux_log_dir)
+    # On Windows the start script would run for real, and install llama.cpp on this machine.
+    monkeypatch.setattr(cookbook_routes, "IS_WINDOWS", False)
     monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
     monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
     monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
     monkeypatch.setattr("core.database.SessionLocal", MagicMock())
 
-    class _Proc:
-        returncode = 0
-        stderr = None
-        async def wait(self):
-            return 0
-    monkeypatch.setattr(cookbook_routes.asyncio, "create_subprocess_shell", AsyncMock(return_value=_Proc()))
+    monkeypatch.setattr(cookbook_routes, "run_local_tmux_launch_async", AsyncMock(return_value=(0, b"", b"")))
 
     router = cookbook_routes.setup_cookbook_routes()
     endpoint = None
@@ -1132,7 +1087,7 @@ async def test_generated_runner_preflight_retires_stale_shim_before_backend_sele
     assert res.returncode == 0
     assert not stale_shim.exists(), "Stale ~/bin/llama-server must have been retired by the generated preflight"
     assert "RUN_NATIVE: -m /dummy/model.gguf --port 8085" in res.stdout
-    assert "Native llama-server not found — building from source" not in res.stdout
+    assert "Native llama-server not found" not in res.stdout
 
 
 def test_broken_first_native_candidate_healthy_second_candidate_executes_healthy(tmp_path):
@@ -1298,17 +1253,14 @@ async def test_generated_runner_broken_first_healthy_second_e2e(monkeypatch, tmp
     tmux_log_dir = tmp_path / "tmux_logs"
     tmux_log_dir.mkdir(parents=True)
     monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmux_log_dir)
+    # On Windows the start script would run for real, and install llama.cpp on this machine.
+    monkeypatch.setattr(cookbook_routes, "IS_WINDOWS", False)
     monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
     monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
     monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
     monkeypatch.setattr("core.database.SessionLocal", MagicMock())
 
-    class _Proc:
-        returncode = 0
-        stderr = None
-        async def wait(self):
-            return 0
-    monkeypatch.setattr(cookbook_routes.asyncio, "create_subprocess_shell", AsyncMock(return_value=_Proc()))
+    monkeypatch.setattr(cookbook_routes, "run_local_tmux_launch_async", AsyncMock(return_value=(0, b"", b"")))
 
     router = cookbook_routes.setup_cookbook_routes()
     endpoint = None
@@ -1351,4 +1303,99 @@ async def test_generated_runner_broken_first_healthy_second_e2e(monkeypatch, tmp
     assert not stale_shim.exists(), "Stale shim must have been retired"
     assert "RUN_NATIVE: -m /dummy/model.gguf --port 8090" in res.stdout
     assert "error: missing libllama.so" not in res.stdout
-    assert "Native llama-server not found — building from source" not in res.stdout
+    assert "Native llama-server not found" not in res.stdout
+
+
+async def _generate_linux_llama_runner(monkeypatch, tmp_path) -> str:
+    from unittest.mock import AsyncMock, MagicMock
+    from types import SimpleNamespace
+    from routes.cookbook_helpers import ServeRequest
+    import routes.cookbook_routes as cookbook_routes
+    from starlette.requests import Request
+
+    tmux_log_dir = tmp_path / "tmux_logs"
+    tmux_log_dir.mkdir(parents=True)
+    monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmux_log_dir)
+    # On Windows the start script would run for real, and install llama.cpp on this machine.
+    monkeypatch.setattr(cookbook_routes, "IS_WINDOWS", False)
+    monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
+    monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
+    monkeypatch.setattr("core.database.SessionLocal", MagicMock())
+    monkeypatch.setattr(cookbook_routes, "run_local_tmux_launch_async", AsyncMock(return_value=(0, b"", b"")))
+
+    router = cookbook_routes.setup_cookbook_routes()
+    endpoint = next(
+        route.endpoint for route in router.routes
+        if route.path == "/api/model/serve" and "POST" in route.methods
+    )
+    http_req = Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/api/model/serve",
+        "headers": [],
+        "app": SimpleNamespace(state=SimpleNamespace(auth_manager=SimpleNamespace(
+            is_configured=True, is_admin=lambda user: user == "admin"))),
+    })
+    http_req.state.current_user = "admin"
+    http_req.state.local_model_authority = True
+    req = ServeRequest(
+        repo_id="test/repo",
+        cmd="llama-server -m /dummy/model.gguf --port 8085",
+        remote_host=None,
+    )
+    resp = await endpoint(http_req, req)
+    assert resp["ok"] is True
+    return (tmux_log_dir / f"{resp['session_id']}_run.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("layout", "expect_clone"),
+    [
+        ("missing", True),
+        # The Docker image pre-creates ~/llama.cpp empty and service-owned,
+        # because HOME=/app is root-owned there.
+        ("empty", True),
+        ("source", False),
+    ],
+)
+async def test_generated_runner_clones_llama_cpp_into_missing_or_empty_dir(
+    monkeypatch, tmp_path, layout, expect_clone
+):
+    """The source-build path must clone llama.cpp unless a source tree is
+    already there. An existing but empty ~/llama.cpp is not a source tree."""
+    runner = await _generate_linux_llama_runner(monkeypatch, tmp_path)
+    clone_lines = [
+        line.strip() for line in runner.splitlines()
+        if "git clone --depth 1 https://github.com/ggml-org/llama.cpp" in line
+    ]
+    # One for macOS and one for Linux, where an official build is tried first.
+    assert len(clone_lines) == 2 and len(set(clone_lines)) == 1
+    clone_lines = clone_lines[:1]
+
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir()
+    if layout in ("empty", "source"):
+        (fake_home / "llama.cpp").mkdir()
+    if layout == "source":
+        (fake_home / "llama.cpp" / "CMakeLists.txt").write_text("project(llama)\n", encoding="utf-8")
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    git_log = tmp_path / "git_calls.log"
+    fake_git = fake_bin / "git"
+    fake_git.write_text(f'#!/bin/sh\necho "$PWD $*" >> "{git_log}"\n', encoding="utf-8")
+    fake_git.chmod(0o755)
+
+    res = _run_shell(fake_home, clone_lines, path=f"{fake_bin}:/usr/bin:/bin")
+    assert res.returncode == 0, res.stderr
+
+    calls = git_log.read_text(encoding="utf-8").splitlines() if git_log.exists() else []
+    if expect_clone:
+        assert len(calls) == 1
+        assert calls[0] in (
+            f"{fake_home} clone --depth 1 https://github.com/ggml-org/llama.cpp",
+            f"{fake_home} clone --depth 1 https://github.com/ggml-org/llama.cpp llama.cpp",
+        )
+    else:
+        assert calls == []

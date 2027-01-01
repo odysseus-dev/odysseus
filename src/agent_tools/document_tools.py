@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 import hashlib
 import html
@@ -5,6 +6,7 @@ import difflib
 import logging
 import re
 from src.constants import MAX_OUTPUT_CHARS, MAX_READ_CHARS
+from src.owner_identity import auth_disabled
 from src.tool_approvals import document_content_digest
 from src.tool_utils import _parse_tool_args, get_upload_handler
 from src.upload_handler import reserve_upload_references
@@ -44,9 +46,9 @@ def _rank_document_search(docs, search_text: str):
     return [row[0] for row in sorted(candidates, key=lambda row: (-row[2], row[3]))]
 
 
-def _missing_document_upload(owner: Optional[str], content: Any) -> Optional[str]:
+def _missing_document_upload(db, owner: Optional[str], content: Any) -> Optional[str]:
     """Reserve explicit upload URLs before an agent persists document text."""
-    return reserve_upload_references(get_upload_handler(), owner, content)
+    return reserve_upload_references(get_upload_handler(), owner, content, db=db)
 
 # ---------------------------------------------------------------------------
 # Active document state
@@ -91,6 +93,8 @@ def clear_active_document(doc_id: Optional[str] = None) -> bool:
 
 
 def _owned_document_query(query, Document, owner: Optional[str]):
+    if owner is None and auth_disabled():
+        return query  # No sign-in: one operator, who reaches every document.
     if owner is None:
         # A bare Python `False` is not a valid SQL expression — SQLAlchemy 1.4
         # deprecates it and 2.0 raises ArgumentError. Use the SQL `false()`
@@ -114,6 +118,100 @@ def _most_recent_owned_document(db, Document, owner: Optional[str], active_only:
         q = q.filter(Document.is_active == True)
     q = _owned_document_query(q, Document, owner)
     return q.order_by(Document.updated_at.desc()).first()
+
+
+def update_document_if_current(db, document, *, content, version, language, title=None):
+    """Update the selected row only if its observed revision is still current."""
+    from core.database import Document
+
+    with db.no_autoflush:
+        return db.query(Document).filter(
+            Document.id == document.id,
+            Document.owner == document.owner,
+            Document.session_id == document.session_id,
+            Document.is_active == document.is_active,
+            Document.version_count == document.version_count,
+            Document.current_content == document.current_content,
+            Document.updated_at == document.updated_at,
+        ).update({
+            Document.current_content: content,
+            Document.version_count: version,
+            Document.language: language,
+            **({Document.title: title} if title else {}),
+        }, synchronize_session=False) == 1
+
+
+def _commit_editor_version(db, document, version, *, language, title=None):
+    """Publish the row, version history and (only after commit) a receipt binding.
+
+    Standalone and cross-session document tools retain normal persistence. They
+    cannot advance a session's active editor. No public tool result can create
+    this binding.
+    """
+    from src.agent_runtime.journal import ResourceCommit, current_action_receipt, record_resource_commit
+    from src.agent_runtime.owned_resources import EditorCommit, EditorRevision, active_owned_operation
+
+    bound = active_owned_operation()
+    action = current_action_receipt()
+    before = None
+    if (action is not None and action.execution_attempted and bound is not None
+            and bound.operation.tool == action.tool and bound.operation.tool in {'edit_document', 'update_document'}
+            and bound.document_id == document.id and document.session_id == bound.thread_id):
+        before = EditorRevision.from_document(document, owner=bound.owner, session_id=bound.thread_id)
+        before.require(bound)
+    if not update_document_if_current(
+            db, document, content=version.content, version=version.version_number, language=language, title=title):
+        return False
+    db.add(version)
+    if before is not None:
+        db.flush()
+        db.refresh(document)
+        after = EditorRevision.from_document(document, owner=bound.owner, session_id=bound.thread_id)
+        if after.version != before.version + 1 or document.current_content != version.content:
+            raise ValueError('Document version does not match the edited row')
+        commit = EditorCommit(before, after, version.id)
+    document_commit = ResourceCommit("document", document.owner, document.id, version.id,
+                                     document.title, "update")
+    db.commit()
+    record_resource_commit(document_commit)
+    if before is not None:
+        action._editor_commit = commit
+    return True
+
+
+def _rename_document(db, doc, title):
+    import uuid
+    from src.database import DocumentVersion
+
+    version = DocumentVersion(
+        id=str(uuid.uuid4()),
+        document_id=doc.id,
+        version_number=doc.version_count + 1,
+        content=doc.current_content or "",
+        summary=f"Renamed by {_active_model or 'AI'}",
+        source="ai",
+    )
+    doc_id, language = doc.id, doc.language
+    if not _commit_editor_version(db, doc, version, language=language, title=title):
+        return _document_revision_conflict()
+    return {
+        "action": "edit",
+        "doc_id": doc_id,
+        "title": title,
+        "language": language,
+        "content": version.content,
+        "version": version.version_number,
+        "applied": 1,
+        "skipped": 0,
+    }
+
+
+def _document_revision_conflict():
+    return {
+        "error": "The target document changed. Review the latest version and request the edit again.",
+        "exit_code": 1,
+        "document_changed": True,
+    }
 
 
 def _approved_document_version_error(doc: Any, ctx: dict) -> Optional[Dict]:
@@ -288,6 +386,14 @@ def _coerce_email_document_content(existing: str, incoming: str) -> str:
         body = (body.strip() + "\n\n" + old_history).strip()
     return header.rstrip() + "\n---\n" + body
 
+def split_title_block(content: str) -> tuple:
+    """Return the new title and the remaining edit blocks."""
+    match = re.match(r'\s*<<<TITLE>>>[ \t]*\r?\n?(.*?)\r?\n?<<<END>>>[ \t]*\r?\n?', content or '', re.DOTALL)
+    if not match:
+        return None, content
+    return ' '.join(match.group(1).split())[:200] or None, content[match.end():]
+
+
 def parse_edit_blocks(content: str) -> list:
     """Parse canonical or compact FIND/REPLACE edit blocks."""
     edits = []
@@ -442,6 +548,13 @@ def _pdf_source_upload_id(content: str) -> Optional[str]:
         return None
 
 
+def _needs_pdf_text_copy(before: str, after: str) -> bool:
+    """A PDF's text is edited in a copy; values typed into its form stay in the form."""
+    from src.pdf_form_doc import only_form_values_changed
+
+    return bool(_pdf_source_upload_id(before or "")) and not only_form_values_changed(before, after)
+
+
 def _strip_pdf_editor_markers(content: str) -> str:
     """Turn a PDF-wrapper markdown doc into ordinary editable markdown.
 
@@ -484,9 +597,13 @@ def _create_pdf_text_derivative(db, *, source_doc, content: str, owner: Optional
         summary=summary,
         source="ai",
     )
+    from src.agent_runtime.journal import ResourceCommit, record_resource_commit
+
     db.add(new_doc)
     db.add(ver)
+    committed_owner = new_doc.owner
     db.commit()
+    record_resource_commit(ResourceCommit("document", committed_owner, doc_id, ver_id, title, "create"))
     set_active_document(doc_id)
     return {
         "action": "create",
@@ -499,66 +616,148 @@ def _create_pdf_text_derivative(db, *, source_doc, content: str, owner: Optional
     }
 
 
+_EDITOR_ONLY_NOTE = (
+    "This document is in the editor, not a file in the workspace. "
+    "To run it or use it from a command, save it with write_file first."
+)
+
+
+@dataclass(frozen=True, repr=False)
+class _DocumentDraft:
+    title: str
+    language: str
+    content: str
+
+
+_DOCUMENT_FORMATS = frozenset({
+    "python", "javascript", "typescript", "html", "css", "richtext", "markdown", "json",
+    "yaml", "bash", "sql", "rust", "go", "java", "c", "cpp", "xml", "toml",
+    "ini", "ruby", "php", "csv", "email", "text", "plain", "svg",
+})
+_DOCUMENT_LANGUAGE_ALIASES = frozenset({"en", "eng", "english"})
+_DOCUMENT_FIELD_TAG = re.compile(r"</?(?:title|language|content)\b", re.IGNORECASE)
+_DOCUMENT_CONTENT_TAG = re.compile(r"</?content\b", re.IGNORECASE)
+
+
+def _document_creation_fields(arguments: str | dict) -> dict[str, str]:
+    from src.tool_parsing import _strict_json_loads
+
+    if isinstance(arguments, str):
+        arguments = _strict_json_loads(arguments)
+    if not isinstance(arguments, dict):
+        raise ValueError("Document arguments must be a JSON object")
+
+    title = arguments.get("title")
+    content = arguments.get("content")
+    if not isinstance(title, str) or not title.strip() or not isinstance(content, str):
+        raise ValueError("Document creation requires a nonblank title and string content")
+
+    fields = {"title": title.strip(), "content": content}
+    if "language" in arguments:
+        language = arguments["language"]
+        if not isinstance(language, str):
+            raise ValueError("Document format must be a string")
+        language = language.strip().casefold()
+        if language and language not in _DOCUMENT_LANGUAGE_ALIASES:
+            if language not in _DOCUMENT_FORMATS:
+                raise ValueError("Unsupported document format")
+            fields["language"] = language
+    return fields
+
+
+def _parse_document_creation(raw: str) -> _DocumentDraft:
+    """Parse structured, tagged and title-first document creation input."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Document creation requires a nonblank title and string content")
+
+    leading = raw.lstrip()
+    if leading.startswith("{"):
+        fields = _document_creation_fields(raw)
+    elif _DOCUMENT_FIELD_TAG.match(leading):
+        fields = {}
+        remaining = leading
+        while remaining:
+            opening = _DOCUMENT_FIELD_TAG.match(remaining)
+            if (opening is None or remaining.startswith("</")
+                    or not remaining.startswith(">", opening.end())):
+                raise ValueError("Malformed document creation fields")
+            name = opening.group()[1:].casefold()
+            if name in fields:
+                raise ValueError("Ambiguous document creation fields")
+
+            # The next reserved marker must close this field. Document bodies
+            # may contain title and language markup. Keep offsets in the original
+            # string since case folding can change the length of Unicode text.
+            start = opening.end() + 1
+            marker = _DOCUMENT_CONTENT_TAG if name == "content" else _DOCUMENT_FIELD_TAG
+            closing = marker.search(remaining, start)
+            if closing is None or not remaining.startswith(">", closing.end()):
+                raise ValueError("Malformed document creation fields")
+            # As in the previous ignore-case backreference, capital dotted I
+            # matches i in a closing tag, while dotless i stays distinct.
+            expected = "</" + opening.group()[1:].replace("İ", "i").lower()
+            if closing.group().replace("İ", "i").lower() != expected:
+                raise ValueError("Ambiguous document creation fields")
+            fields[name] = remaining[start:closing.start()]
+            remaining = remaining[closing.end() + 1:].lstrip()
+        fields = _document_creation_fields(fields)
+    else:
+        title, _, remainder = raw.partition("\n")
+        if _DOCUMENT_FIELD_TAG.search(title):
+            raise ValueError("Malformed document creation fields")
+        format_line, _, body = remainder.partition("\n")
+        candidate = format_line.strip().casefold()
+        fields = {"title": title, "content": remainder}
+        if candidate in _DOCUMENT_FORMATS:
+            fields.update(language=candidate, content=body)
+        fields = _document_creation_fields(fields)
+
+    title, content = fields["title"], fields["content"]
+    language = fields.get("language") or _sniff_doc_language(content)
+    if _looks_like_email_document(content, title):
+        language = "email"
+    return _DocumentDraft(title, language, content)
+
+
+def _stage_document_creation(db, draft: _DocumentDraft, *, owner, session_id, doc_id, ver_id, summary):
+    """Stage the same document and initial version for both creation modes."""
+    from src.database import Document, DocumentVersion
+
+    doc = Document(
+        id=doc_id,
+        session_id=session_id,
+        title=draft.title,
+        language=draft.language,
+        current_content=draft.content,
+        version_count=1,
+        is_active=True,
+        owner=owner,
+    )
+    ver = DocumentVersion(
+        id=ver_id,
+        document_id=doc_id,
+        version_number=1,
+        content=draft.content,
+        summary=summary,
+        source="ai",
+    )
+    db.add(doc)
+    db.add(ver)
+
+
 class CreateDocumentTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        """Create a new document. Supports two formats:
-        1) Line-based: line 1 = title, line 2 (optional) = language, rest = content
-        2) XML-like tags: <title>...</title><language>...</language><content>...</content>
-        Some models mix them — strip any XML-style tags and fall back to line parsing."""
-        import uuid, re as _re
-        from src.database import SessionLocal, Document, DocumentVersion, Session as DbSession
+        """Validate document fields before staging the document and first version."""
+        try:
+            draft = _parse_document_creation(content)
+        except (ValueError, RecursionError) as error:
+            return {"error": str(error), "exit_code": 1}
 
-        raw = content or ""
+        import uuid
+        from src.database import SessionLocal, Session as DbSession
+
         session_id = ctx.get("session_id")
         owner = ctx.get("owner")
-
-        # Known languages the editor understands (match the <select> in HTML)
-        _KNOWN_LANGS = {
-            "python", "javascript", "typescript", "html", "css", "richtext", "markdown", "json",
-            "yaml", "bash", "sql", "rust", "go", "java", "c", "cpp", "xml", "toml",
-            "ini", "ruby", "php", "csv", "email", "text", "plain", "svg",
-        }
-
-        # Try XML tag extraction first
-        title = None
-        language = None
-        content = None
-        mt = _re.search(r"<title>\s*(.*?)\s*</title>", raw, _re.DOTALL | _re.IGNORECASE)
-        ml = _re.search(r"<language>\s*(.*?)\s*</language>", raw, _re.DOTALL | _re.IGNORECASE)
-        mc = _re.search(r"<content>\s*(.*?)\s*</content>", raw, _re.DOTALL | _re.IGNORECASE)
-        if mt or mc:
-            title = mt.group(1).strip() if mt else None
-            language = ml.group(1).strip().lower() if ml else None
-            content = mc.group(1) if mc else None
-
-        # Fall back to line-based parsing. First strip any stray XML-ish tags.
-        if title is None or content is None:
-            cleaned = _re.sub(r"</?(?:title|language|content)>", "", raw)
-            lines = cleaned.strip().split("\n")
-            if title is None:
-                title = lines[0].strip() if lines else "Untitled"
-                lines = lines[1:]
-            # Only consume second line as language if it looks like a valid short lang token
-            if language is None and lines:
-                candidate = lines[0].strip().lower()
-                if candidate and len(candidate) < 20 and " " not in candidate and candidate in _KNOWN_LANGS:
-                    language = candidate
-                    lines = lines[1:]
-            if content is None:
-                content = "\n".join(lines)
-
-        # Validate language: must be in known set, else default based on content
-        if language and language not in _KNOWN_LANGS:
-            language = None
-        if not language:
-            # No explicit language — sniff it from the content so an SVG / HTML / JSON
-            # / code document isn't silently saved as markdown. Prose → markdown.
-            language = _sniff_doc_language(content)
-        if _looks_like_email_document(content, title):
-            language = "email"
-
-        if not title:
-            title = "Untitled"
 
         if not session_id:
             return {"error": "No session context for document creation"}
@@ -575,35 +774,19 @@ class CreateDocumentTool:
                 return {"error": "Cannot create document in another user's session"}
             _owner = _sess.owner if _sess else None
 
-            missing_id = _missing_document_upload(_owner, content)
+            missing_id = _missing_document_upload(db, _owner, draft.content)
             if missing_id:
                 return {
                     "error": f"Referenced upload is no longer available: {missing_id}",
                     "exit_code": 1,
                 }
 
-            doc = Document(
-                id=doc_id,
-                session_id=session_id,
-                title=title,
-                language=language,
-                current_content=content,
-                version_count=1,
-                is_active=True,
-                owner=_owner,
-            )
-            ver = DocumentVersion(
-                id=ver_id,
-                document_id=doc_id,
-                version_number=1,
-                content=content,
-                summary=f"Created by {_active_model or 'AI'}",
-                source="ai",
-            )
-            db.add(doc)
-            db.add(ver)
+            _stage_document_creation(db, draft, owner=_owner, session_id=session_id, doc_id=doc_id,
+                                     ver_id=ver_id, summary=f"Created by {_active_model or 'AI'}")
             db.commit()
+            from src.agent_runtime.journal import ResourceCommit, record_resource_commit
 
+            record_resource_commit(ResourceCommit("document", _owner, doc_id, ver_id, draft.title, "create"))
             set_active_document(doc_id)
             try:
                 from src.event_bus import fire_event
@@ -614,10 +797,11 @@ class CreateDocumentTool:
             return {
                 "action": "create",
                 "doc_id": doc_id,
-                "title": title,
-                "language": language,
-                "content": content,
+                "title": draft.title,
+                "language": draft.language,
+                "content": draft.content,
                 "version": 1,
+                "note": _EDITOR_ONLY_NOTE,
             }
         except Exception as e:
             db.rollback()
@@ -630,6 +814,8 @@ class UpdateDocumentTool:
         """Update an existing document. Content = full new document text."""
         import uuid
         from src.database import SessionLocal, Document, DocumentVersion
+
+        new_title, content = split_title_block(content)
 
         target_id = ctx.get("doc_id", None) or _active_document_id
         owner = ctx.get("owner")
@@ -660,25 +846,28 @@ class UpdateDocumentTool:
             if version_error:
                 return version_error
 
+            if new_title and not content.strip():
+                return _rename_document(db, doc, new_title)
             is_email_doc = doc.language == "email" or _looks_like_email_document(doc.current_content or "", doc.title or "")
             new_content = _coerce_email_document_content(doc.current_content or "", content) if is_email_doc else content.strip()
-            if is_email_doc:
-                doc.language = "email"
+            language = "email" if is_email_doc else doc.language
 
             if new_content == (doc.current_content or ""):
+                if new_title:
+                    return _rename_document(db, doc, new_title)
                 return {
                     "error": "No update applied — replacement content is unchanged",
                     "exit_code": 1,
                 }
 
-            missing_id = _missing_document_upload(owner, new_content)
+            missing_id = _missing_document_upload(db, owner, new_content)
             if missing_id:
                 return {
                     "error": f"Referenced upload is no longer available: {missing_id}",
                     "exit_code": 1,
                 }
 
-            if not is_email_doc and _pdf_source_upload_id(doc.current_content or ""):
+            if not is_email_doc and _needs_pdf_text_copy(doc.current_content or "", new_content):
                 return _create_pdf_text_derivative(
                     db,
                     source_doc=doc,
@@ -696,15 +885,13 @@ class UpdateDocumentTool:
                 summary=f"Updated by {_active_model or 'AI'}",
                 source="ai",
             )
-            doc.current_content = new_content
-            doc.version_count = new_ver
-            db.add(ver)
-            db.commit()
+            if not _commit_editor_version(db, doc, ver, language=language, title=new_title):
+                return _document_revision_conflict()
 
             return {
                 "action": "update",
                 "doc_id": target_id,
-                "title": doc.title,
+                "title": new_title or doc.title,
                 "language": doc.language,
                 "content": new_content,
                 "version": new_ver,
@@ -732,9 +919,26 @@ def _document_find_contexts(content, find):
                 start, end = paragraph, close + len(tag) + 3
                 break
         context = content[start:end]
+        # Repeated lines are only distinguishable with their neighbours.
+        while content.count(context) > 1 and len(context) <= 1200:
+            start = content.rfind('\n', 0, max(start - 1, 0)) + 1
+            if content.count(content[start:end]) > 1:
+                following = content.find('\n', end + 1)
+                end = len(content) if following < 0 else following
+            context = content[start:end]
         if len(context) <= 1200 and content.count(context) == 1:
             contexts.append(context)
     return '\nExact unique anchors from the current document:\n' + '\n'.join(contexts) if contexts else ''
+
+
+def _match_ignoring_blank_lines(content, find):
+    """The one passage that equals FIND except for blank lines and trailing spaces, else ''."""
+    lines = [line.rstrip() for line in find.strip('\n').split('\n') if line.strip()]
+    if len(lines) < 2:
+        return ''
+    pattern = r'[ \t]*\n(?:[ \t]*\n)*'.join(re.escape(line) for line in lines)
+    matches = re.findall(r'(?m)^' + pattern + r'(?=[ \t]*$)', content)
+    return matches[0] if len(matches) == 1 else ''
 
 
 def _document_find_repair_hint(content, find, count):
@@ -792,8 +996,11 @@ class EditDocumentTool:
         target_id = ctx.get("doc_id", None) or _active_document_id
         owner = ctx.get("owner")
 
+        new_title, content = split_title_block(content)
         edits = parse_edit_blocks(content)
-        if not edits:
+        if new_title:
+            edits = [edit for edit in edits if edit["find"] != edit["replace"]]
+        if not edits and not new_title:
             return {"error": "No valid <<<FIND>>>...<<<REPLACE>>>...<<<END>>> blocks found"}
 
         db = SessionLocal()
@@ -824,6 +1031,9 @@ class EditDocumentTool:
             if version_error:
                 return version_error
 
+            if not edits:
+                return _rename_document(db, doc, new_title)
+
             is_email_doc = doc.language == "email" or _looks_like_email_document(doc.current_content or "", doc.title or "")
             blank_find_edits = [e for e in edits if not (e.get("find") or "").strip()]
             if blank_find_edits:
@@ -834,8 +1044,7 @@ class EditDocumentTool:
                     updated_content = _coerce_email_document_content(doc.current_content or "", replacement_body)
                     applied = 1
                     skipped = max(0, len(edits) - 1)
-                    doc.language = "email"
-                    missing_id = _missing_document_upload(owner, updated_content)
+                    missing_id = _missing_document_upload(db, owner, updated_content)
                     if missing_id:
                         return {
                             "error": f"Referenced upload is no longer available: {missing_id}",
@@ -850,10 +1059,8 @@ class EditDocumentTool:
                         summary=f"Edited email body by {_active_model or 'AI'}",
                         source="ai",
                     )
-                    doc.current_content = updated_content
-                    doc.version_count = new_ver
-                    db.add(ver)
-                    db.commit()
+                    if not _commit_editor_version(db, doc, ver, language="email"):
+                        return _document_revision_conflict()
                     return {
                         "action": "edit",
                         "doc_id": target_id,
@@ -873,9 +1080,20 @@ class EditDocumentTool:
             # Only exact unique matches may be saved; report every rejected
             # entry explicitly so a partial batch cannot masquerade as complete.
             prose = str(doc.language or '').lower() in {'text', 'markdown', 'richtext', 'email', ''}
+            repeats = {}
+            for edit in edits:
+                pair = (edit['find'], edit['replace'])
+                repeats[pair] = repeats.get(pair, 0) + 1
             for edit_number, edit in enumerate(edits, 1):
                 find = edit['find']
                 replacement = edit['replace']
+                pair = (find, replacement)
+                if repeats[pair] > 1 and find != replacement and doc.current_content.count(find) == repeats[pair]:
+                    # One identical edit per occurrence means every occurrence.
+                    edit = {**edit, 'replace_all': True}
+                    repeats[pair] = -1
+                elif repeats[pair] == -1:
+                    continue
                 if find == replacement:
                     skipped += 1
                     no_op_edits += 1
@@ -884,6 +1102,8 @@ class EditDocumentTool:
                     stripped = "\n".join(re.sub(r"^\d+\t", "", line) for line in find.split("\n"))
                     if stripped != find and stripped in updated_content:
                         find = stripped
+                    elif prose:
+                        find = _match_ignoring_blank_lines(updated_content, find) or find
                 count = updated_content.count(find) if find else 0
                 replace_all = edit.get('replace_all') is True
                 if count == 0 or (count != 1 and not replace_all):
@@ -929,46 +1149,48 @@ class EditDocumentTool:
                     return {"error": "No edits applied: every FIND and REPLACE pair is identical. Write a changed replacement that fulfills the requested revision; keep FIND copied from the current document."}
                 return {"error": f"No edits applied — none of the FIND blocks matched the document content (skipped {skipped})"}
 
-            missing_id = _missing_document_upload(owner, updated_content)
+            from src.pdf_form_doc import repair_form_lines
+            updated_content = repair_form_lines(doc.current_content or "", updated_content)
+
+            missing_id = _missing_document_upload(db, owner, updated_content)
             if missing_id:
                 return {
                     "error": f"Referenced upload is no longer available: {missing_id}",
                     "exit_code": 1,
                 }
 
-            if _pdf_source_upload_id(doc.current_content or ""):
-                return _create_pdf_text_derivative(
+            if _needs_pdf_text_copy(doc.current_content or "", updated_content):
+                result = _create_pdf_text_derivative(
                     db,
                     source_doc=doc,
                     content=updated_content,
                     owner=owner,
                     summary=f"Created from PDF edit by {_active_model or 'AI'} ({applied} edit(s))",
                 )
+                result.update({"applied": applied, "skipped": skipped})
+            else:
+                new_ver = doc.version_count + 1
+                ver = DocumentVersion(
+                    id=str(uuid.uuid4()),
+                    document_id=target_id,
+                    version_number=new_ver,
+                    content=updated_content,
+                    summary=f"Edited by {_active_model or 'AI'} ({applied} edit(s))",
+                    source="ai",
+                )
+                if not _commit_editor_version(db, doc, ver, language=doc.language, title=new_title):
+                    return _document_revision_conflict()
 
-            new_ver = doc.version_count + 1
-            ver = DocumentVersion(
-                id=str(uuid.uuid4()),
-                document_id=target_id,
-                version_number=new_ver,
-                content=updated_content,
-                summary=f"Edited by {_active_model or 'AI'} ({applied} edit(s))",
-                source="ai",
-            )
-            doc.current_content = updated_content
-            doc.version_count = new_ver
-            db.add(ver)
-            db.commit()
-
-            result = {
-                "action": "edit",
-                "doc_id": target_id,
-                "title": doc.title,
-                "language": doc.language,
-                "content": updated_content,
-                "version": new_ver,
-                "applied": applied,
-                "skipped": skipped,
-            }
+                result = {
+                    "action": "edit",
+                    "doc_id": target_id,
+                    "title": new_title or doc.title,
+                    "language": doc.language,
+                    "content": updated_content,
+                    "version": new_ver,
+                    "applied": applied,
+                    "skipped": skipped,
+                }
             if partial_edits:
                 result.update({
                     'partial': True,
@@ -1055,6 +1277,9 @@ class SuggestDocumentTool:
                 "action": "suggest",
                 "doc_id": target_id,
                 "suggestions": valid,
+                "reviewed_revision": {"doc_id": doc.id, "session_id": doc.session_id,
+                                      "version": doc.version_count,
+                                      "digest": document_content_digest(doc.current_content)},
                 "count": len(valid),
                 "partial": bool(invalid),
                 "rejected": len(invalid),

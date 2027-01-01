@@ -115,4 +115,7 @@ def test_login_offloads_bcrypt_bearing_calls(monkeypatch):
     auth.create_session_trusted.assert_called_once()
     # The whole point: the expensive bcrypt-bearing calls go through
     # asyncio.to_thread rather than running inline in the request coroutine.
-    assert calls == [auth.verify_password, auth.create_session_trusted]
+    # So does storing the address, which waits for the file lock.
+    assert calls == [auth.verify_password, auth.create_session_trusted, auth.remember_sign_in]
+    auth.remember_sign_in.assert_called_once_with(
+        "alice", "203.0.113.7", expected_generation=auth.get_user_created_stamp.return_value)

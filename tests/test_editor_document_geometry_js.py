@@ -419,13 +419,13 @@ def test_text_layer_stays_retained_through_crop_and_image_resize():
 def test_image_menu_exposes_separate_canvas_and_image_size_commands():
     topbar = (ROOT / "static/js/editor/build/topbar.js").read_text(encoding="utf-8")
     wiring = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text(encoding="utf-8")
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    crop_commands = (ROOT / "static/js/editor/crop-commands.js").read_text(encoding="utf-8")
 
     assert 'data-image-action="canvas-size"' in topbar
     assert 'data-image-action="image-size"' in topbar
     assert "resizeCanvasDocument(state, newW, newH, options)" in wiring
     assert "resizeImageDocument(state, newW, newH, {" in wiring
-    assert "_cropDocument(state, state.cropRect)" in editor
+    assert "_cropDocument(state, state.cropRect)" in crop_commands
 
 
 def test_flip_layer_and_rotate_layer_are_single_layer_and_keep_centre():
@@ -466,6 +466,7 @@ def test_flip_and_rotate_menu_scopes_match_photoshop():
     extra = (ROOT / "static/js/editor/wire-extra-menus.js").read_text(encoding="utf-8")
     topbar = (ROOT / "static/js/editor/build/topbar.js").read_text(encoding="utf-8")
     editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    control_commands = (ROOT / "static/js/editor/control-commands.js").read_text(encoding="utf-8")
     ctxmenu = (ROOT / "static/js/editor/canvas-context-menu.js").read_text(encoding="utf-8")
     # Image menu = whole document (all layers + canvas).
     assert "rotateAllLayers(90)" in wiring
@@ -485,9 +486,10 @@ def test_flip_and_rotate_menu_scopes_match_photoshop():
     # Wrappers + control ops exist.
     assert "function _flipActiveLayer" in editor
     assert "function _rotateActiveLayer" in editor
-    assert "'layer.flip'" in editor and "'layer.rotate'" in editor
+    assert "'layer.flip'" in control_commands and "'layer.rotate'" in control_commands
     # Quick Edit defaults to the active layer but routes whole-image phrasing
     # ("the whole image/canvas/photo") to the document transforms. The hybrid
     # fast path routes these through the control ops so the trace is observable.
-    assert "await _runQuickControlOp(wholeImage ? 'document.rotate' : 'layer.rotate', { degrees: deg });" in editor
-    assert "await _runQuickControlOp(wholeImage ? 'document.flip' : 'layer.flip', { axis });" in editor
+    quick_edit = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
+    assert "await _runQuickControlOp(wholeImage ? 'document.rotate' : 'layer.rotate', { degrees: deg });" in quick_edit
+    assert "await _runQuickControlOp(wholeImage ? 'document.flip' : 'layer.flip', { axis });" in quick_edit

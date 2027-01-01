@@ -35,6 +35,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from src.tls_overrides import llm_verify
+
 logger = logging.getLogger(__name__)
 
 # Upper bound for all provider metadata I/O of one turn preparation. A slow
@@ -250,7 +252,7 @@ def _origin(url: str) -> tuple[str, str, Optional[int]]:
 
 def _http_client(timeout: float):
     # Credentials must never follow a redirect to another location.
-    return httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=llm_verify())
 
 
 def _provider_urls(endpoint_url: str) -> tuple[Optional[str], str]:
@@ -502,18 +504,3 @@ async def resolve_effective_context(
             model, [conflict.to_dict() for conflict in resolution.conflicts],
         )
     return resolution
-
-
-def context_metrics(resolution: Optional[ContextResolution], request_tokens: int) -> dict:
-    """Metrics fields derived only from a stored resolution. Performs no I/O."""
-    resolution = resolution or UNRESOLVED_CONTEXT
-    length = resolution.budget_limit
-    percent = (
-        min(round((request_tokens / length) * 100, 1), 100.0)
-        if length and request_tokens else 0
-    )
-    return {
-        "context_length": length,
-        "context_percent": percent,
-        "context_resolution": resolution.to_dict(),
-    }

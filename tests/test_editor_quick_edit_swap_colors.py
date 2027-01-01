@@ -9,19 +9,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
 
 
 def test_swap_colours_routing_present():
-    assert r"if (/\bswap\b[^.]*\b(?:colou?rs?|foreground|background)\b|\b(?:colou?rs?)\b[^.]*\bswap\b/.test(p)) {" in EDITOR
-    assert "window.geSwapColors?.();" in EDITOR
-    assert "'Swapped the foreground and background colours.'" in EDITOR
+    assert r"if (/\bswap\b[^.]*\b(?:colou?rs?|foreground|background)\b|\b(?:colou?rs?)\b[^.]*\bswap\b/.test(p)) {" in QUICK_EDIT
+    assert "window.geSwapColors?.();" in QUICK_EDIT
+    assert "'Swapped the foreground and background colours.'" in QUICK_EDIT
 
 
 def test_reset_colours_routing_present():
-    assert r"if (/\breset\b[^.]*\bcolou?rs?\b|\bdefault\b[^.]*\bcolou?rs?\b/.test(p)) {" in EDITOR
-    assert "window.geResetColors?.();" in EDITOR
-    assert "'Reset to the default colours.'" in EDITOR
+    assert r"if (/\breset\b[^.]*\bcolou?rs?\b|\bdefault\b[^.]*\bcolou?rs?\b/.test(p)) {" in QUICK_EDIT
+    assert "window.geResetColors?.();" in QUICK_EDIT
+    assert "'Reset to the default colours.'" in QUICK_EDIT
 
 
 def test_helpers_are_defined():
@@ -30,8 +31,8 @@ def test_helpers_are_defined():
 
 
 def test_routing_precedes_view_menu():
-    swap = EDITOR.index(r"/\bswap\b[^.]*\b(?:colou?rs?|foreground|background)\b")
-    view = EDITOR.index("// --- View menu (Photoshop View")
+    swap = QUICK_EDIT.index(r"/\bswap\b[^.]*\b(?:colou?rs?|foreground|background)\b")
+    view = QUICK_EDIT.index("// --- View menu (Photoshop View")
     assert swap < view
 
 

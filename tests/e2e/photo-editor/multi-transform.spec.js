@@ -20,7 +20,9 @@ test('shared transform preserves relative layout, masks, retained text, undo, ca
   await selectTool(page, 'text');
   const canvasBox = await page.locator('.ge-main-canvas').boundingBox();
   await page.mouse.click(canvasBox.x + canvasBox.width * 0.35, canvasBox.y + canvasBox.height * 0.25);
-  await page.locator('#ge-text-content').fill('Transform together');
+  const textEditor = page.locator('.ge-direct-text-editor');
+  await textEditor.fill('Transform together');
+  await textEditor.press('Control+Enter');
   await page.locator('#ge-text-size').fill('30');
   await page.locator('#ge-text-size').press('Enter');
 
@@ -35,6 +37,7 @@ test('shared transform preserves relative layout, masks, retained text, undo, ca
   await page.locator('#ge-select-all-layers').click();
   const initial = await editorState(page);
   expect(initial.selectedLayerIds).toHaveLength(3);
+  expect(initial.layers.find(layer => layer.kind === 'text')?.text?.content).toBe('Transform together');
   const bounds = selectionBounds(initial.layers);
 
   await selectTool(page, 'transform');

@@ -10,7 +10,6 @@
 
 import spinnerModule from '../spinner.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
-import { showToast } from '../ui.js?v=20260916largetoolscroll1';
 import { state } from './state.js';
 import { _esc, _extractName } from './utils.js';
 import { _snapEmailModalToLeftSidebar, _translateEmail } from './index.js';
@@ -19,11 +18,6 @@ const API_BASE = window.location.origin;
 
 export function _aiReplyIcon(data) {
   return '<svg class="email-ai-reply-icon" width="14" height="14" viewBox="0 0 24 24" fill="var(--accent-primary, var(--red))" aria-hidden="true"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>';
-}
-
-function _summaryIcon(data) {
-  const fill = data?.cached_summary ? 'var(--accent-primary, var(--red))' : 'currentColor';
-  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="${fill}"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>`;
 }
 
 async function _emailTranslateLanguage() {
@@ -433,7 +427,7 @@ async function _createEmailReplyReminder(em, dueDate, customText = '') {
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error('Failed');
-    const { showToast } = await import('../ui.js?v=20260916largetoolscroll1');
+    const { showToast } = await import('../ui.js?v=20261231release104');
     if (dueDate) {
       const fmt = dueDate.toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
       showToast(`Todo reminder set for ${fmt}`);
@@ -444,7 +438,7 @@ async function _createEmailReplyReminder(em, dueDate, customText = '') {
       try { Notification.requestPermission(); } catch {}
     }
   } catch (e) {
-    const { showError } = await import('../ui.js?v=20260916largetoolscroll1');
+    const { showError } = await import('../ui.js?v=20261231release104');
     showError('Failed to create reminder');
   }
 }

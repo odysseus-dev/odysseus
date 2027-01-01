@@ -20,9 +20,10 @@ from src.agent_runtime.completion import completion_answer, with_completion_gate
 from src.agent_runtime.identity import artifact_identity, artifact_version, is_test_command, is_validation_command
 from src.agent_runtime.journal import (
     ActionJournal, bind_journal, current_journal, execute_action, mark_dispatch,
-    propose_action, record_action,
+    propose_action, record_action, record_dispatch_result,
 )
 from src.tool_types import ToolBlock
+from tests.helpers.answers import shown_answer
 
 
 @pytest.mark.parametrize('command', [
@@ -179,7 +180,7 @@ def test_unattested_statistics_removed_without_erasing_explanation():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('thinking', [True, 'Checking the result'])
-async def test_mixed_thinking_delta_cannot_publish_success_before_gate(thinking):
+async def test_mixed_thinking_delta_cannot_keep_a_success_claim(thinking):
     @with_completion_gate
     async def stream(messages):
         yield 'data: ' + json.dumps({'delta': 'All tests passed.', 'thinking': thinking}) + '\n\n'
@@ -187,11 +188,12 @@ async def test_mixed_thinking_delta_cannot_publish_success_before_gate(thinking)
         yield 'data: {"type":"metrics","data":{"thinking":"All tests passed."}}\n\n'
         yield 'data: [DONE]\n\n'
     events = decode([chunk async for chunk in stream([{'role': 'user', 'content': 'Run the tests.'}])])
-    assert events[0] == {'type': 'tool_start', 'tool': 'bash'}
-    assert events[1]['type'] == 'completion_decision'
-    assert not events[1]['data']['can_complete']
-    assert 'All tests passed.' not in json.dumps(events)
-    assert any(e.get('type') == 'final_response' and e['content'].startswith('The task is incomplete:') for e in events)
+    decision, final, metrics = events[-3:]
+    assert decision['type'] == 'completion_decision' and not decision['data']['can_complete']
+    assert final['content'].startswith('The task is incomplete:') and 'All tests passed.' not in final['content']
+    # Rejected reasoning goes from the page and from what is saved.
+    assert ('drop_reasoning' in final) is (thinking is True)
+    assert 'thinking' not in metrics['data']
 
 
 @pytest.mark.asyncio
@@ -205,7 +207,10 @@ async def test_mixed_reasoning_and_answer_preserve_saved_response_ownership():
     state = _AgentRenderState()
     for event in events:
         state.consume(event)
+    # Plain prose turns stream live; the completion gate still owns the
+    # canonical answer, so repeated delivery must not double the text.
     assert state.content == 'The parser accepts blank rows.'
+    assert sum(1 for e in events if e.get('delta') == 'The parser accepts blank rows.') == 1
     assert any(e.get('thinking') is True and e['delta'] == 'Considering the input format.' for e in events)
 
 
@@ -224,6 +229,8 @@ async def test_unverified_metadata_claim_does_not_replace_valid_answer():
 @record_action
 async def successful_backend(block):
     mark_dispatch()
+    if block.tool_type == 'bash':
+        record_dispatch_result(succeeded=True, subprocess_exit_code=0)
     return block.tool_type, {'exit_code': 0, 'output': 'OK'}
 
 
@@ -235,10 +242,9 @@ async def test_corrected_answer_preserves_safe_reasoning():
         yield 'data: {"delta":"All tests passed."}\n\n'
         yield 'data: [DONE]\n\n'
     events = decode([chunk async for chunk in stream([])])
-    assert events[0]['type'] == 'completion_decision'
-    assert events[1] == {'delta': 'Considering blank rows.', 'thinking': True}
-    assert events[2]['type'] == 'final_response'
-    assert 'All tests passed.' not in json.dumps(events)
+    assert events[0] == {'delta': 'Considering blank rows.', 'thinking': True}
+    assert 'All tests passed.' not in shown_answer(events)
+    assert 'drop_reasoning' not in events[-1]
 
 
 @pytest.mark.asyncio
@@ -262,7 +268,7 @@ async def test_late_artifact_obligations_cannot_reuse_unobserved_versions(tmp_pa
     decision = next(e['data'] for e in events if e.get('type') == 'completion_decision')
     assert not decision['can_complete']
     assert decision['status'] == 'blocked'
-    assert 'Tests passed.' not in json.dumps(events)
+    assert 'Tests passed.' not in shown_answer(events)
 
 
 @pytest.mark.asyncio
@@ -307,7 +313,7 @@ def decode(chunks):
 
 
 @pytest.mark.asyncio
-async def test_gate_holds_false_claim_until_decision_without_another_round():
+async def test_gate_replaces_a_false_claim_without_another_round():
     invocations = []
     @with_completion_gate
     async def stream(messages, workspace=None, client_runtime_context=None):
@@ -319,12 +325,13 @@ async def test_gate_holds_false_claim_until_decision_without_another_round():
         yield 'data: [DONE]\n\n'
     events = decode([c async for c in stream([{'role': 'user', 'content': 'Run the tests'}])])
     assert invocations == [1]
-    assert events[0]['type'] == 'tool_start'
-    assert events[1]['type'] == 'completion_decision'
-    assert not events[1]['data']['can_complete']
-    assert all('All tests passed' not in str(e) for e in events)
-    assert events[2]['content'].startswith('The task is incomplete:')
-    assert events[3]['data']['round_texts'] == [events[2]['content']]
+    # The draft and the tool show as they come; the check then replaces the draft.
+    assert [e.get('type', 'delta') for e in events] == [
+        'delta', 'tool_start', 'delta', 'completion_decision', 'final_response', 'metrics']
+    decision, final, metrics = events[-3:]
+    assert not decision['data']['can_complete']
+    assert final['content'].startswith('The task is incomplete:') and 'All tests passed' not in final['content']
+    assert metrics['data']['round_texts'] == [final['content']]
 
 
 @pytest.mark.asyncio
@@ -336,14 +343,14 @@ async def test_gate_preserves_verified_answer_and_sse_shape():
         yield 'data: [DONE]\n\n'
     chunks = [c async for c in stream([])]
     events = decode(chunks)
-    assert events[0]['data']['status'] == 'verified'
-    assert events[1] == {'delta': 'Tests passed.'}
+    assert events[0] == {'delta': 'Tests passed.'}
+    assert events[1]['data']['status'] == 'verified'
     assert chunks[-1] == 'data: [DONE]\n\n'
     assert str(signature(stream)) == '(messages)'
 
 
 @pytest.mark.asyncio
-async def test_cancellation_unwinds_bound_journal_without_done_or_claims():
+async def test_cancellation_unwinds_bound_journal_without_done():
     closed = []
     @with_completion_gate
     async def stream(messages):
@@ -354,6 +361,7 @@ async def test_cancellation_unwinds_bound_journal_without_done_or_claims():
         finally:
             closed.append(current_journal() is not None)
     async with aclosing(stream([])) as output:
+        assert json.loads((await anext(output))[6:]) == {'delta': 'Tests passed.'}
         assert json.loads((await anext(output))[6:])['type'] == 'tool_start'
     assert closed == [True]
     assert current_journal() is None
@@ -442,6 +450,73 @@ def test_slice2_matching_verifier_supports_test_claim(claim):
     assert not reason
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["bash", "python", "host_shell"])
+async def test_timestamp_only_change_does_not_prove_subprocess_output(tmp_path, tool):
+    target = tmp_path / "report.txt"
+    target.write_text("old report", encoding="utf-8")
+
+    @record_action
+    async def touch_only(block):
+        mark_dispatch()
+        st = target.stat()
+        os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+        record_dispatch_result(succeeded=True, subprocess_exit_code=0)
+        return block.tool_type, {"exit_code": 0}
+
+    journal = ActionJournal(workspace=str(tmp_path), observed_artifacts=("report.txt",))
+    with bind_journal(journal):
+        await touch_only(ToolBlock(tool, "touch report.txt"))
+
+    requirements = CompletionRequirements(required_artifacts=("report.txt",), workspace_root=str(tmp_path))
+    ledger = EvidenceLedger.from_tool_events(journal.evidence_events(), requirements)
+    assert not ledger.evaluate().can_complete
+    assert journal.actions[0].artifact_changes == []
+
+
+@pytest.mark.asyncio
+async def test_rewriting_file_with_identical_bytes_records_artifact_change(tmp_path):
+    target = tmp_path / 'report.txt'
+    target.write_text('same content', encoding='utf-8')
+    st = target.stat()
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns - 2_000_000_000))
+
+    @record_action
+    async def rewrite_same_text(block):
+        mark_dispatch()
+        target.write_text('same content', encoding='utf-8')
+        return block.tool_type, {'exit_code': 0, 'output': 'wrote'}
+
+    journal = ActionJournal(workspace=str(tmp_path), observed_artifacts=('report.txt',))
+    with bind_journal(journal):
+        await rewrite_same_text(ToolBlock('write_file', '{"path":"report.txt"}'))
+
+    assert journal.actions[0].artifact_changes == ['workspace:report.txt']
+    requirements = CompletionRequirements(required_artifacts=('report.txt',), workspace_root=str(tmp_path))
+    assert EvidenceLedger.from_tool_events(journal.evidence_events(), requirements).evaluate().can_complete
+
+
+def test_usage_accumulator_reports_generation_only_and_wall_tok_per_sec():
+    from src.agent_runtime.provider_stream import UsageAccumulator, UsageObservation
+
+    acc = UsageAccumulator()
+    acc.begin_round()
+    acc.note_delta(10.0)
+    acc.note_delta(10.5)
+    acc.observe(UsageObservation(model='m', input_tokens=100, output_tokens=50))
+    # Simulate a second round after a 4-second tool call gap.
+    acc.begin_round()
+    acc.note_delta(14.5)
+    acc.note_delta(15.0)
+    acc.observe(UsageObservation(model='m', input_tokens=120, output_tokens=50))
+
+    metrics = acc.speed_metrics(elapsed=5.0)
+    assert metrics['tps_source'] == 'generation'
+    assert metrics['tokens_per_second'] == 100.0
+    assert metrics['wall_tokens_per_second'] == 20.0
+    assert metrics['generation_time'] == 1.0
+
+
 @pytest.mark.parametrize('claim', ['I updated config.py.', 'I updated `./config.py` successfully.',
                                   'I updated "config.py".'])
 def test_slice2_matching_mutation_supports_artifact_claim(claim):
@@ -524,28 +599,54 @@ def test_failed_post_edit_inspection_is_not_hidden_by_passing_tests():
     assert ledger.evaluate().status.value == 'failed'
 
 
-@pytest.mark.parametrize('command, expected', [
-    ('"$runner" -m pytest -q tests/test_config.py', True),
-    ('"$runner" -m unittest', True),
-    ('"$runner" -m pytest --collect-only', False),
-    ('"$runner" -m pytest || true', False),
-    ('"$runner" -m pytest; echo passed', False),
-    ('"$runner" -m pytest $FLAGS', False),
-    ('echo pytest passed', False),
-])
-def test_exact_tui_interpreter_selection_preserves_foreground_verifier_status(command, expected):
-    from src.agent_loop import _tui_python_runner_setup
-    assert is_test_command(_tui_python_runner_setup() + command) is expected
 
 
-def test_tui_discovery_fallback_cannot_attest_that_tests_executed():
-    from src.agent_loop import _tui_local_test_runner_command
-    assert not is_test_command(_tui_local_test_runner_command())
 
 
-@pytest.mark.parametrize('command, expected', [('pytest -q', True), ('pytest || true', False)])
-def test_host_shell_native_arguments_use_the_same_verifier_classification(command, expected):
-    from src.agent_evidence import command_is_test, command_is_validation
-    encoded = json.dumps({'command': command, 'timeout': 120})
-    assert command_is_test(encoded) is expected
-    assert command_is_validation(encoded) is expected
+
+
+@pytest.mark.parametrize("disposition", ["committed", "failed", "wrong_owner", "stale"])
+def test_resource_claim_requires_an_authoritative_current_revision(tmp_path, monkeypatch, disposition):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from src import database
+    from src.agent_runtime.journal import ResourceCommit
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'resource-evidence.sqlite'}")
+    database.Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", session_factory)
+    owner = "bob" if disposition == "wrong_owner" else "alice"
+    with session_factory() as db:
+        db.add(database.Document(id="exact-document", owner=owner, title="Design Brief",
+                                 current_content="Committed content", language="text", version_count=1))
+        db.add(database.DocumentVersion(id="exact-revision", document_id="exact-document",
+                                        version_number=1, content="Committed content", source="ai"))
+        db.commit()
+
+    event = {
+        "action_id": "dispatch-1", "tool": "create_document", "execution_attempted": True,
+        "operation_success": disposition != "failed", "operation_authoritative": True,
+        "resource_commit": ResourceCommit(
+            "document", "alice", "exact-document",
+            "missing-revision" if disposition == "stale" else "exact-revision", "Design Brief", "create",
+        ),
+    }
+    ledger = EvidenceLedger.from_tool_events([event], CompletionRequirements())
+    ledger.record_resource_commits([event], owner="alice")
+    decision = ledger.evaluate()
+    answer, reason = completion_answer('I created the document "Design Brief".', ledger, decision)
+    if disposition == "committed":
+        assert not reason and answer == 'I created the document "Design Brief".'
+        assert any(item.kind == EvidenceKind.RESOURCE_MUTATION for item in ledger.events)
+    else:
+        assert reason and 'I created the document' not in answer
+    for wrong_claim in (
+        'I created the document "Different Brief".',
+        'I updated the document "Design Brief".',
+        'I created the note "Design Brief".',
+    ):
+        answer, reason = completion_answer(wrong_claim, ledger, decision)
+        assert reason and wrong_claim not in answer
+    engine.dispose()

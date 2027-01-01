@@ -247,7 +247,7 @@ def test_suggestion_ids_are_stable_for_content_but_distinct_across_suggestions()
 
 
 def test_suggestion_matches_only_requested_email_sentence(monkeypatch):
-    doc = types.SimpleNamespace(id='draft', current_content=(
+    doc = types.SimpleNamespace(id='draft', session_id='draft-chat', version_count=2, current_content=(
         'To: test@example.com\nIn-Reply-To: <fixture@example.com>\n'
         'X-Source-UID: 123\n---\n8am works for me.\nPrevious message stays.'))
     _install_database_stub(monkeypatch, 'src.database', _Query(first_doc=doc))
@@ -259,6 +259,8 @@ def test_suggestion_matches_only_requested_email_sentence(monkeypatch):
     finally:
         set_active_document(None)
     assert result['suggestions'][0]['find'] == '8am works for me.'
+    assert result['reviewed_revision']['session_id'] == 'draft-chat'
+    assert result['reviewed_revision']['version'] == 2
 
 
 def test_document_tool_dispatch_forwards_owner():

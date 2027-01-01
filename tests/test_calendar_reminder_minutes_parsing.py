@@ -55,12 +55,15 @@ async def _create_with_reminder(reminder, owner):
     ("1 hr", 60),
     ("15 minutes", 15),   # regression: long form still works
     ("30m", 30),          # regression: bare unit still works
+    (0, 0),               # at the event time, as "remind me in an hour" asks for
+    ("0", 0),
 ])
 async def test_reminder_minutes_accepts_abbreviations(reminder, expected):
     owner = "tester-" + uuid.uuid4().hex[:6]
     res = await _create_with_reminder(reminder, owner)
     assert res.get("exit_code") == 0, res
-    assert f"reminder {expected} min before" in res.get("response", ""), res
+    when = f"{expected} min before" if expected else "at that time"
+    assert f"reminder {when}" in res.get("response", ""), res
     assert res.get("reminder_note_id"), res
     assert res.get("reminder_minutes") == expected, res
     assert res.get("dtstart") == "2030-01-01T10:00:00", res
@@ -89,6 +92,41 @@ async def test_no_reminder_when_offset_absent():
     res = await do_manage_calendar(json.dumps(payload), owner=owner)
     assert res.get("exit_code") == 0, res
     assert "reminder set" not in res.get("response", ""), res
+
+
+@pytest.mark.parametrize("reminder", [False, "off", None, ""])
+async def test_no_reminder_when_declined(reminder):
+    res = await _create_with_reminder(reminder, "tester-" + uuid.uuid4().hex[:6])
+    assert res.get("exit_code") == 0, res
+    assert res["has_reminder"] is False and "reminder" not in res["response"], res
+
+
+async def test_remind_me_in_an_hour_reminds_at_that_time():
+    """Ajax's "remind me in ..." sends 0 minutes. That saved an event which never reminded."""
+    from src.clean_agent_preview import match_relative_start
+    from src.tool_implementations import do_manage_calendar
+    from src.user_time import now_user_local
+
+    owner = "tester-" + uuid.uuid4().hex[:6]
+    args = {"action": "create_event", "summary": "Call Tom",
+            "local_start": {"date": now_user_local().date().isoformat(), "time": "09:00"}}
+    match_relative_start(args, "Remind me in an hour to call Tom")
+    created = await do_manage_calendar(json.dumps(args), owner=owner)
+    assert created["has_reminder"] is True, created
+
+    db = _TS()
+    try:
+        note = db.query(Note).filter(Note.owner == owner).one()
+        assert note.due_date.rstrip("Z") == created["dtstart"].rstrip("Z")
+    finally:
+        db.close()
+
+    # Moving the reminder to the event time must not remove it.
+    for minutes, kept in ((15, True), (0, True), ("off", False)):
+        updated = await do_manage_calendar(json.dumps({
+            "action": "update_event", "uid": created["uid"], "reminder_minutes": minutes,
+        }), owner=owner)
+        assert updated["has_reminder"] is kept, updated
 
 
 async def test_update_event_can_add_reminder_after_creation():

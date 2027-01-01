@@ -2,20 +2,18 @@
  * Calendar Module — CalDAV-backed month/week/year calendar.
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import * as Modals from './modalManager.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
+import { attachColorPicker } from './colorPicker.js?v=20261231release104';
 import { bindMenuDismiss } from './escMenuStack.js';
+import { escapeHtml } from './shared/domain/html.js';
 import {
-  WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT,
-  CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT, _TYPE_PALETTE,
-  _trashIcon, _moreIcon, _bellIcon,
-  _isCalBgImage, _calBgImageUrl, _calBgCss, _cssUrlEscape,
-  _calReadableTextColor,
-  _ds, _addDays, _shiftDT, _tzOffset, _localDateOf,
+  WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT, CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT,
+  _TYPE_PALETTE, _trashIcon, _moreIcon, _bellIcon, _isCalBgImage, _calBgImageUrl, _cssUrlEscape,
+  _calReadableTextColor, _ds, _shiftDT, _tzOffset, _localDateOf,
 } from './calendar/utils.js';
 
 const API_BASE = window.location.origin;
@@ -257,7 +255,10 @@ function _optimisticEvent(data, uid) {
 // All three flows now inspect `r.ok` and roll back the optimistic
 // state + surface a toast on the failure path.
 async function _createEvent(data) {
-  const tempUid = 'temp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const randomPart = globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : Array.from(globalThis.crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join('');
+  const tempUid = 'temp-' + Date.now() + '-' + randomPart;
   _allEvents[tempUid] = _optimisticEvent(data, tempUid);
   try {
     const r = await fetch(`${API_BASE}/api/calendar/events`, {
@@ -400,9 +401,13 @@ function _eventsForDay(dateStr) {
     }
     // Multi-day timed events: show on each day they span
     const startDate = _localDateOf(e.dtstart);
-    const endDate = _localDateOf(e.dtend);
-    if (startDate !== endDate) return startDate <= dateStr && endDate >= dateStr;
-    return startDate === dateStr;
+    const start = new Date(e.dtstart);
+    const end = new Date(e.dtend || e.dtstart);
+    // DTEND is exclusive, including at local midnight and across DST.
+    const endDate = end > start
+      ? _localDateOf(new Date(end.getTime() - 1).toISOString())
+      : startDate;
+    return startDate <= dateStr && endDate >= dateStr;
   });
 }
 
@@ -498,8 +503,9 @@ function _eventSourceHtml(ev) {
   // Email provenance is useful even with only one calendar (or no loaded
   // calendar name). The calendar-initial badge alone is multi-calendar UI.
   if (ev.source_email_uid && ev.source_email_folder) {
-    const href = `#email=${encodeURIComponent(ev.source_email_folder)}:${encodeURIComponent(ev.source_email_uid)}`;
-    return `<a class="cal-event-source cal-event-source-email" href="${_e(href)}" title="Open source email" aria-label="Open source email" onclick="event.stopPropagation();"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><polyline points="3 7 12 13 21 7"></polyline></svg></a>`;
+    const account = ev.source_email_account_id ? `:${encodeURIComponent(ev.source_email_account_id)}` : '';
+    const href = `#email=${encodeURIComponent(ev.source_email_folder)}:${encodeURIComponent(ev.source_email_uid)}${account}`;
+    return `<a class="cal-event-source cal-event-source-email" href="${_e(href)}" title="Open source email" aria-label="Open source email"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><polyline points="3 7 12 13 21 7"></polyline></svg></a>`;
   }
   if (_calendars.length <= 1) return '';
   const cal = _calendars.find(c => c.href === ev.calendar_href);
@@ -704,17 +710,6 @@ async function _createEventReminder(ev, dueDate) {
 
 // ── Sidebar collapse ──
 
-function _collapseSidebar() {
-  const sb = document.getElementById('sidebar');
-  if (sb && !sb.classList.contains('hidden')) {
-    // Only remember the prior state on desktop. On mobile the sidebar is an
-    // overlay that the user intentionally swipes/taps away when the tool
-    // opens — popping it back on close is unwanted.
-    if (window.innerWidth >= 700) _sidebarWasOpen = true;
-    sb.classList.add('hidden');
-    if (window.syncRailSide) window.syncRailSide();
-  }
-}
 
 function _restoreSidebar() {
   if (_sidebarWasOpen) {
@@ -854,15 +849,6 @@ function _initQuickAddHintCycle() {
 // re-render so background fetches don't kick the user out mid-type. Picked
 // up by _wireAll after the new DOM lands.
 let _qaPendingRestore = null;
-function _saveQuickAddState() {
-  const el = document.getElementById('cal-quickadd');
-  if (!el || document.activeElement !== el) { _qaPendingRestore = null; return; }
-  _qaPendingRestore = {
-    value: el.value,
-    selStart: el.selectionStart,
-    selEnd: el.selectionEnd,
-  };
-}
 
 // True while the user is actively in the quick-add field. On mobile a
 // programmatic re-focus after a DOM rebuild can't reopen the soft keyboard, so
@@ -903,7 +889,7 @@ function _updateDaySearchResults() {
   // Re-wire click handlers on the newly-inserted event rows.
   dayDetail.querySelectorAll('.cal-event-item').forEach(it => {
     it.addEventListener('click', (e) => {
-      if (e.target.closest('.cal-event-more, .cal-event-source')) return;
+      if (e.target.closest('.cal-event-more, .cal-event-source, a')) return;
       const ev = _events.find(x => x.uid === it.dataset.uid);
       if (ev) _showEventForm(ev);
     });
@@ -1004,23 +990,7 @@ function _renderEmpty() {
   document.getElementById('cal-empty-caldav')?.addEventListener('click', (e) => {
     e.preventDefault();
     closeCalendar();
-    // Integrations is an admin tab — settingsModule.open() only sets
-    // the .active class for admin tabs; the actual panel renders via
-    // adminModule.open(). Without the admin-first branch the modal
-    // appears with Integrations highlighted but showing the previous
-    // panel, so the user has to click the tab again to land there.
-    if (window.adminModule && typeof window.adminModule.open === 'function') {
-      try { window.adminModule.open('integrations'); return; } catch (_) {}
-    }
-    if (window.settingsModule && typeof window.settingsModule.open === 'function') {
-      try { window.settingsModule.open('integrations'); return; } catch (_) {}
-    }
-    const modal = document.getElementById('settings-modal');
-    if (modal) {
-      modal.classList.remove('hidden');
-      const tab = modal.querySelector('[data-settings-tab="integrations"]');
-      if (tab) tab.click();
-    }
+    window.settingsModule.open('integrations');
   });
 }
 
@@ -1158,51 +1128,25 @@ async function _renderMonth() {
   const dow = _weekStartSun ? first.getDay() : (first.getDay() + 6) % 7;
   const gs = new Date(y, m, 1 - dow);
 
-  const multiDay = _events.filter(e => {
-    if (!_eventVisible(e)) return false;
-    const startD = new Date(e.dtstart), endD = new Date(e.dtend);
-    return Math.round((endD - startD) / 86400000) > 1 || (!e.all_day && _localDateOf(e.dtstart) !== _localDateOf(e.dtend));
-  });
-  const multiUids = new Set(multiDay.map(e => e.uid));
-
-  // Render 6 week rows. Each row is a positioned container that holds
-  // 7 day cells AND any multi-day bars that span the row, drawn as an
-  // absolute overlay on top of the cells. This avoids the old "each
-  // bar lives inside its start cell and gets clipped at the cell edge"
-  // problem so a multi-day event reads as one continuous line across
-  // every day it covers.
+  // Use the existing inline event rows for every day an event covers.
   for (let row = 0; row < 6; row++) {
-    // Count how many multi-day bars overlap any column in this row so
-    // cells can reserve top padding for them — otherwise the bars
-    // (drawn as absolute overlays) sit on top of the day-number and
-    // single-event rows below.
-    const rowStartCd0 = new Date(gs); rowStartCd0.setDate(gs.getDate() + row * 7);
-    const rowEndCd0 = new Date(gs); rowEndCd0.setDate(gs.getDate() + row * 7 + 6);
-    const rowStart0 = _ds(rowStartCd0);
-    const rowEnd0 = _ds(rowEndCd0);
-    const barsInRow = multiDay.filter(md => {
-      const mdStart = _localDateOf(md.dtstart);
-      const mdEnd = _localDateOf(md.dtend);
-      return !(mdEnd < rowStart0 || mdStart > rowEnd0);
-    }).length;
-    h += `<div class="cal-week-row" style="--bars:${barsInRow}">`;
+    h += '<div class="cal-week-row" style="--bars:0">';
     // Day cells for this row
     for (let col = 0; col < 7; col++) {
       const i = row * 7 + col;
       const cd = new Date(gs); cd.setDate(gs.getDate() + i);
       const d = _ds(cd);
       const isOther = cd.getMonth() !== m;
-      const singles = _eventsForDay(d).filter(e => !multiUids.has(e.uid));
+      const dayEvents = _eventsForDay(d);
       const isWeekend = cd.getDay() === 0 || cd.getDay() === 6;
-      const cls = 'cal-day' + (isOther ? ' cal-other' : '') + (isWeekend ? ' cal-weekend' : '') + (!singles.length ? ' cal-empty-day' : '') + (d === today ? ' cal-today' : '') + (d === _selectedDay ? ' cal-selected' : '');
+      const cls = 'cal-day' + (isOther ? ' cal-other' : '') + (isWeekend ? ' cal-weekend' : '') + (!dayEvents.length ? ' cal-empty-day' : '') + (d === today ? ' cal-today' : '') + (d === _selectedDay ? ' cal-selected' : '');
       h += `<div class="${cls}" data-date="${d}"><span class="cal-day-num">${cd.getDate()}</span>`;
-      // Single events — show up to 3 inline rows (multi-day events are
-      // drawn separately as an overlay below).
-      if (singles.length) {
+      // Reuse the same rows for single-day and continuing events.
+      if (dayEvents.length) {
         const maxInline = window.innerWidth <= 768 ? 2 : 3;
-        const showInline = singles.slice(0, maxInline);
+        const showInline = dayEvents.slice(0, maxInline);
         for (const ev of showInline) {
-          const t = ev.all_day ? '' : _fmtTime(ev.dtstart);
+          const t = ev.all_day || _localDateOf(ev.dtstart) !== d ? '' : _fmtTime(ev.dtstart);
           const _impMark = ev.importance === 'critical' ? '<span style="color:var(--red);margin-right:2px" title="critical">!!</span>'
                          : ev.importance === 'high' ? '<span style="color:var(--orange,#e5a33a);margin-right:2px" title="high">!</span>' : '';
           const _typeBadge = ev.event_type ? `<span class="cal-event-type-badge" data-type="${_e(ev.event_type)}" title="${_e(ev.event_type)}"></span>` : '';
@@ -1213,62 +1157,9 @@ async function _renderMonth() {
             <span class="cal-event-row-name">${_impMark}${_e(ev.summary)}${_eventReminderHtml(ev)}${_eventSourceHtml(ev)}</span>
           </div>`;
         }
-        if (singles.length > maxInline) h += `<div class="cal-event-more">+${singles.length - maxInline} more</div>`;
+        if (dayEvents.length > maxInline) h += `<div class="cal-event-more">+${dayEvents.length - maxInline} more</div>`;
       }
       h += '</div>';
-    }
-    // Multi-day overlay bars for this row. Stack each bar one slot below
-    // the previous so two events on the same row don't overlap.
-    let barSlot = 0;
-    for (const md of multiDay) {
-      const mdStart = _localDateOf(md.dtstart);
-      const mdEnd = _localDateOf(md.dtend);
-      // Compute the row's date range
-      const rowStartCd = new Date(gs); rowStartCd.setDate(gs.getDate() + row * 7);
-      const rowEndCd = new Date(gs); rowEndCd.setDate(gs.getDate() + row * 7 + 6);
-      const rowStart = _ds(rowStartCd);
-      const rowEnd = _ds(rowEndCd);
-      if (mdEnd < rowStart || mdStart > rowEnd) continue; // not in this row
-      // Column within the row where the bar starts and how many days it spans
-      const startCol = mdStart < rowStart ? 0 : ((new Date(mdStart + 'T00:00:00') - rowStartCd) / 86400000);
-      const endCol   = mdEnd > rowEnd     ? 6 : ((new Date(mdEnd   + 'T00:00:00') - rowStartCd) / 86400000);
-      const startColInt = Math.round(startCol);
-      const endColInt = Math.round(endCol);
-      const span = endColInt - startColInt + 1;
-      // Proportional offsets for timed events that span across midnight
-      // (e.g. 8 PM Mon → 5 AM Tue). Without this, an overnight serve
-      // window visually fills the ENTIRE next day even when it only
-      // covers a few hours. All-day events keep the full-day shape.
-      // Bar visually spans from column (col+startFrac) to (col+span-1+endFrac),
-      // so a 8 PM→5 AM run shows ~17% of day 1 + ~21% of day 2, not 200%.
-      let startFrac = 0;
-      let endFrac = 1;
-      if (!md.all_day) {
-        try {
-          const sIso = md.dtstart || '';
-          const eIso = md.dtend || '';
-          const sDate = sIso ? new Date(sIso) : null;
-          const eDate = eIso ? new Date(eIso) : null;
-          // First-visible-day fraction (0 = midnight start). Clamp to 0
-          // when the event started before this row, so the bar still
-          // starts at the row's left edge.
-          if (sDate && !isNaN(sDate) && mdStart >= rowStart) {
-            const midnight = new Date(sDate); midnight.setHours(0, 0, 0, 0);
-            startFrac = Math.max(0, Math.min(1, (sDate - midnight) / 86400000));
-          }
-          if (eDate && !isNaN(eDate) && mdEnd <= rowEnd) {
-            const midnight = new Date(eDate); midnight.setHours(0, 0, 0, 0);
-            endFrac = Math.max(0, Math.min(1, (eDate - midnight) / 86400000));
-            // CalDAV end-times are exclusive: an event ending at exactly
-            // 00:00 on day N really ended at end-of-day N-1, so endFrac=0
-            // would visually paint a zero-width slice. Snap to a small
-            // visible minimum (5% of a day) so the bar still registers.
-            if (endFrac === 0) endFrac = 1;
-          }
-        } catch (_) { startFrac = 0; endFrac = 1; }
-      }
-      h += `<div class="cal-multiday" style="--col:${startColInt};--span:${span};--slot:${barSlot};--start-frac:${startFrac.toFixed(4)};--end-frac:${endFrac.toFixed(4)};background:${_calColor(md)};--cal-event-fg:${_calEventFg(md)}" draggable="true" data-uid="${_e(md.uid)}" title="${_e(md.summary)}">${_e(md.summary)}${_eventReminderHtml(md)}${_eventSourceHtml(md)}</div>`;
-      barSlot++;
     }
     h += '</div>';
   }
@@ -1941,7 +1832,6 @@ async function _renderWeek() {
       const ev = _events.find(x => x.uid === uid);
       if (!ev || !grid || !ds) return;
       const startMin = _timeToMin(ev.dtstart) ?? 0;
-      const initialTop = parseFloat(block.style.top || '0');
       const gridRect = grid.getBoundingClientRect();
       let newEndMin = startMin;
       let resized = false;
@@ -2236,7 +2126,7 @@ async function _renderAgenda() {
   _wireAll(body);
   _wireQuickDelete(body);
   body.querySelectorAll('.cal-agenda-event').forEach(el => el.addEventListener('click', (e) => {
-    if (e.target.closest('.cal-event-more, .cal-event-source')) return;
+    if (e.target.closest('.cal-event-more, .cal-event-source, a')) return;
     const ev = _events.find(e => e.uid === el.dataset.uid);
     if (ev) _showEventForm(ev);
   }));
@@ -2261,58 +2151,6 @@ async function _renderAgenda() {
 
 // ── Search View ──
 
-async function _renderSearch() {
-  const body = document.getElementById('cal-body');
-  if (!body) return;
-  // Search across all events in pool (no fetch needed — use what we have)
-  const q = _searchQuery.toLowerCase();
-  const results = Object.values(_allEvents)
-    .filter(ev => !!_eventVisible(ev))
-    .filter(ev =>
-      (ev.summary || '').toLowerCase().includes(q) ||
-      (ev.description || '').toLowerCase().includes(q) ||
-      (ev.location || '').toLowerCase().includes(q)
-    )
-    .sort((a, b) => a.dtstart < b.dtstart ? -1 : 1);
-
-  let h = _headerHTML() + _filtersRowHTML() + '<div class="cal-search-results">';
-  h += `<div class="cal-search-count">${results.length} result${results.length !== 1 ? 's' : ''} for "${_e(_searchQuery)}"</div>`;
-  if (!results.length) {
-    h += '<div class="cal-empty">No events match your search</div>';
-  } else {
-    for (const ev of results) {
-      const evDate = _localDateOf(ev.dtstart);
-      const t = ev.all_day ? 'All day' : _fmtTime(ev.dtstart) + ' – ' + _fmtTime(ev.dtend);
-      h += `<div class="cal-agenda-event" data-uid="${_e(ev.uid)}">
-        <div class="cal-event-dot" style="background:${_calColor(ev)}"></div>
-        <div class="cal-event-info">
-          <div class="cal-event-name">${_e(ev.summary)}${_eventReminderHtml(ev)}${_eventSourceHtml(ev)}</div>
-          <div class="cal-event-time">${_fmtDate(evDate)} · ${t}${ev.location ? ' · ' + _locHTML(ev.location, ev.description) : ''}</div>
-        </div>
-        <button class="cal-event-more" data-uid="${_e(ev.uid)}" title="More">${_moreIcon}</button>
-      </div>`;
-    }
-  }
-  h += '</div>';
-  // If the user grabbed the quick-add field mid-fetch, skip the swap (which
-  // would destroy the focused input + drop the keyboard) and defer until blur.
-  if (_qaTyping()) { _renderPending = true; return; }
-  body.innerHTML = h;
-  _wireAll(body);
-  _wireQuickDelete(body);
-  body.querySelectorAll('.cal-agenda-event').forEach(el => el.addEventListener('click', (e) => {
-    if (e.target.closest('.cal-event-more, .cal-event-source')) return;
-    const ev = _allEvents[el.dataset.uid];
-    if (ev) _showEventForm(ev);
-  }));
-  // Focus search input after re-render
-  const searchInput = document.getElementById('cal-search');
-  if (searchInput && document.activeElement !== searchInput) {
-    searchInput.focus();
-    searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length);
-  }
-  _applyPendingEventHighlight(body);
-}
 
 // ── Year View ──
 
@@ -2990,7 +2828,7 @@ function _wireAll(body) {
     _render();
   }));
   body.querySelectorAll('.cal-event-item').forEach(it => it.addEventListener('click', (e) => {
-    if (e.target.closest('.cal-event-more, .cal-event-source')) return;
+    if (e.target.closest('.cal-event-more, .cal-event-source, a')) return;
     const ev = _events.find(e => e.uid === it.dataset.uid);
     if (ev) _showEventForm(ev);
   }));
@@ -3247,8 +3085,7 @@ async function _showCalSettings() {
       }, 30);
     } catch (err) {
       btn.disabled = false;
-      if (window.showError) window.showError(err.message || 'Failed to create calendar');
-      else console.error(err);
+      uiModule.showError(err.message || 'Failed to create calendar');
     }
   });
 
@@ -3376,15 +3213,7 @@ async function _showCalSettings() {
   overlay.querySelector('#cal-settings-open-caldav')?.addEventListener('click', (e) => {
     e.preventDefault();
     cleanup();
-    if (window.settingsModule && typeof window.settingsModule.open === 'function') {
-      try { window.settingsModule.open('integrations'); return; } catch (_) {}
-    }
-    const modal = document.getElementById('settings-modal');
-    if (modal) {
-      modal.classList.remove('hidden');
-      const tabBtn = modal.querySelector('[data-settings-tab="integrations"]');
-      if (tabBtn) tabBtn.click();
-    }
+    window.settingsModule.open('integrations');
   });
 }
 
@@ -3429,11 +3258,13 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
       }
     }).catch(() => {});
   }
-  const ds = existing ? _localDateOf(existing.dtstart) : (defaultDate || _today());
-  const de = existing && existing.dtend ? _localDateOf(existing.dtend) : (defaultEndDate || ds);
+  const _safeDateVal = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
+  const _safeTimeVal = (v) => (/^\d{2}:\d{2}$/.test(String(v || '')) ? String(v) : '');
+  const ds = _safeDateVal(existing ? _localDateOf(existing.dtstart) : (defaultDate || _today()));
+  const de = _safeDateVal(existing && existing.dtend ? _localDateOf(existing.dtend) : (defaultEndDate || ds));
   const isMultiDay = ds !== de;
-  const st = existing && !existing.all_day ? _fmtTime(existing.dtstart) : '09:00';
-  const et = existing && !existing.all_day && existing.dtend ? _fmtTime(existing.dtend) : '10:00';
+  const st = _safeTimeVal(existing && !existing.all_day ? _fmtTime(existing.dtstart) : '09:00') || '09:00';
+  const et = _safeTimeVal(existing && !existing.all_day && existing.dtend ? _fmtTime(existing.dtend) : '10:00') || '10:00';
   // Default to all-day when dragging across multiple days
   const ad = existing ? existing.all_day : (defaultEndDate && defaultEndDate !== defaultDate);
 
@@ -3487,18 +3318,18 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
 
     <div class="cal-form-details" id="cal-form-details" aria-hidden="${_expandedAtStart ? 'false' : 'true'}">
       <div class="cal-form-row">
-        <input type="date" id="cal-f-date" value="${ds}" class="cal-input" />
+        <input type="date" id="cal-f-date" value="${_e(ds)}" class="cal-input" />
         <span style="opacity:0.3">to</span>
-        <input type="date" id="cal-f-date-end" value="${de}" class="cal-input" />
+        <input type="date" id="cal-f-date-end" value="${_e(de)}" class="cal-input" />
         <div class="cal-allday-ctrl">
           <span class="cal-allday-label">All day</span>
           <label class="admin-switch cal-allday-switch"><input type="checkbox" id="cal-f-allday" ${ad ? 'checked' : ''} /><span class="admin-slider"></span></label>
         </div>
       </div>
       <div class="cal-form-row" id="cal-time-row" style="${ad ? 'display:none' : ''}">
-        <input type="time" id="cal-f-start" value="${st}" class="cal-input cal-input-time" />
+        <input type="time" id="cal-f-start" value="${_e(st)}" class="cal-input cal-input-time" />
         <span style="opacity:0.3">–</span>
-        <input type="time" id="cal-f-end" value="${et}" class="cal-input cal-input-time" />
+        <input type="time" id="cal-f-end" value="${_e(et)}" class="cal-input cal-input-time" />
       </div>
       <div class="cal-loc-row">
         <div class="cal-loc-input-wrap">
@@ -3605,7 +3436,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     e.preventDefault();
     const taskId = e.currentTarget?.dataset?.taskId || '';
     try {
-      const m = await import('/static/js/tasks.js?v=20260914taskmodel1');
+      const m = await import('/static/js/tasks.js?v=20261231release104');
       const openTasks = m.openTasks || m.default?.openTasks;
       if (typeof openTasks === 'function') { openTasks(taskId); return; }
     } catch (_) {}
@@ -3997,7 +3828,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     const clockEl = document.getElementById('cal-hero-clock');
     const ampmEl = document.getElementById('cal-hero-ampm');
     const dateEl = document.getElementById('cal-hero-date');
-    if (clockEl) clockEl.innerHTML = allday ? '<span class="cal-hero-clock-allday">All day</span>' : _clockFace(startVal);
+    if (clockEl) _renderHeroClock(clockEl, allday, startVal);
     if (ampmEl) ampmEl.textContent = allday ? '' : _clockAmpm(startVal);
     if (dateEl) dateEl.textContent = _clockDate(dateVal);
   };
@@ -4032,19 +3863,47 @@ function _fmtDate(s) { return new Date(s + 'T00:00:00').toLocaleDateString(undef
 // _clockFace returns the colon-separated digits ("HH : MM"), _clockAmpm
 // returns "AM"/"PM"/"" (empty for all-day), _clockDate is a long form
 // "Sat · May 10, 2026". 24-h time stays without an AM/PM marker.
+function _clockFaceParts(hhmm) {
+  if (!hhmm) return { hhStr: '—', mmStr: '—' };
+  const [h, m] = String(hhmm).split(':');
+  const rawH = parseInt(h, 10);
+  const rawM = parseInt(m, 10);
+  if (!Number.isFinite(rawH) || !Number.isFinite(rawM)) return { hhStr: '—', mmStr: '—' };
+  const use12 = (new Date()).toLocaleString().toLowerCase().match(/am|pm/);
+  let hh = rawH;
+  if (use12) { hh = ((hh + 11) % 12) + 1; }
+  return {
+    hhStr: String(hh).padStart(2, '0'),
+    mmStr: String(rawM).padStart(2, '0'),
+  };
+}
 function _clockFace(hhmm) {
   // Return the clock split into hh / separator / mm sub-spans so each
-  // segment is individually clickable. The wrapping #cal-hero-clock has
-  // its innerHTML re-set by _syncHero, so the spans round-trip cleanly.
-  if (!hhmm) {
-    return '<span class="cal-hero-clock-hh" data-seg="hh">—</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">—</span>';
+  // segment is individually clickable.
+  const { hhStr, mmStr } = _clockFaceParts(hhmm);
+  return `<span class="cal-hero-clock-hh" data-seg="hh">${hhStr}</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">${mmStr}</span>`;
+}
+function _renderHeroClock(clockEl, allday, startVal) {
+  if (allday) {
+    const span = document.createElement('span');
+    span.className = 'cal-hero-clock-allday';
+    span.textContent = 'All day';
+    clockEl.replaceChildren(span);
+    return;
   }
-  const [h, m] = hhmm.split(':');
-  const use12 = (new Date()).toLocaleString().toLowerCase().match(/am|pm/);
-  let hh = parseInt(h, 10);
-  if (use12) { hh = ((hh + 11) % 12) + 1; }
-  const hhStr = String(hh).padStart(2, '0');
-  return `<span class="cal-hero-clock-hh" data-seg="hh">${hhStr}</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">${m}</span>`;
+  const { hhStr, mmStr } = _clockFaceParts(startVal);
+  const hhEl = document.createElement('span');
+  hhEl.className = 'cal-hero-clock-hh';
+  hhEl.dataset.seg = 'hh';
+  hhEl.textContent = hhStr;
+  const sepEl = document.createElement('span');
+  sepEl.className = 'cal-hero-sep';
+  sepEl.textContent = ' : ';
+  const mmEl = document.createElement('span');
+  mmEl.className = 'cal-hero-clock-mm';
+  mmEl.dataset.seg = 'mm';
+  mmEl.textContent = mmStr;
+  clockEl.replaceChildren(hhEl, sepEl, mmEl);
 }
 function _clockAmpm(hhmm) {
   if (!hhmm) return '';
@@ -4100,19 +3959,6 @@ function _fmtTime(s) {
   return s.slice(11, 16);
 }
 
-function _fmtTimeSeconds(s) {
-  if (!s || s.length < 16) return '';
-  if (/[Zz]$|[+\-]\d{2}:?\d{2}$/.test(s)) {
-    const d = new Date(s);
-    if (!isNaN(d)) {
-      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-    }
-  }
-  const m = String(s).match(/T(\d{2}:\d{2})(?::(\d{2}))?/);
-  if (!m) return '';
-  return `${m[1]}:${m[2] || '00'}`;
-}
-
 function _timeToMin(iso) {
   const hm = _fmtTime(iso);
   if (!hm) return null;
@@ -4162,7 +4008,7 @@ function _eventDurationMinutes(ev) {
   return Math.max(15, durationMin);
 }
 
-function _e(s) { return uiModule.esc ? uiModule.esc(s || '') : (s || '').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function _e(s) { return uiModule.esc ? uiModule.esc(s || '') : escapeHtml(s || ''); }
 
 // Linkify a location string: URLs become clickable, plain addresses get a Maps link.
 function _locHTML(loc, description = '') {
@@ -4176,7 +4022,7 @@ function _locHTML(loc, description = '') {
   if (meetingMatch && !/https?:\/\/(?:teams\.microsoft\.com|(?:[a-z0-9-]+\.)?zoom\.us|meet\.google\.com|(?:[a-z0-9-]+\.)?webex\.com|meet\.jit\.si)\//i.test(String(loc))) {
     const meetingUrl = meetingMatch[0].replace(/[.,);\]]+$/, '');
     const safeMeetingUrl = _e(meetingUrl);
-    return `<a href="${safeMeetingUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="Join meeting">${safeMeetingUrl}</a>`;
+    return `<a href="${safeMeetingUrl}" target="_blank" rel="noopener" title="Join meeting">${safeMeetingUrl}</a>`;
   }
   const urlRe = /(https?:\/\/[^\s<>"']+)/gi;
   if (urlRe.test(loc)) {
@@ -4188,44 +4034,18 @@ function _locHTML(loc, description = '') {
       const url = match[0];
       html += _e(String(loc).slice(offset, match.index));
       const safe = _e(url);
-      html += `<a href="${safe}" target="_blank" rel="noopener" onclick="event.stopPropagation();">${safe}</a>`;
+      html += `<a href="${safe}" target="_blank" rel="noopener">${safe}</a>`;
       offset = match.index + url.length;
     }
     return (html + _e(String(loc).slice(offset))).replace(/\n/g, '<br>');
   }
   // No URL — link the whole thing to OpenStreetMap.
   const mapUrl = 'https://www.openstreetmap.org/search?query=' + encodeURIComponent(loc);
-  return `<a href="${mapUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="Open in OpenStreetMap">${_e(loc)}</a>`;
+  return `<a href="${mapUrl}" target="_blank" rel="noopener" title="Open in OpenStreetMap">${_e(loc)}</a>`;
 }
 
 // ── Open / Close ──
 
-let _wheelDebounce = 0;
-function _wheelNav(e) {
-  if (!_open) return;
-  // Don't intercept scroll inside the day-detail panel or any other inner scroll area
-  if (e.target.closest('.cal-day-detail') || e.target.closest('.cal-form')) return;
-  const body = document.getElementById('cal-body');
-  if (!body) return;
-  const now = Date.now();
-  if (now - _wheelDebounce < 300) { e.preventDefault(); return; }
-  if (Math.abs(e.deltaY) < 30) return;
-  _wheelDebounce = now;
-  e.preventDefault();
-  if (e.deltaY > 0) {
-    _slideDir = 1;
-    if (_view === 'year') _currentDate = new Date(_currentDate.getFullYear() + 1, 0, 1);
-    else if (_view === 'week') _currentDate.setDate(_currentDate.getDate() + 7);
-    else _currentDate = new Date(_currentDate.getFullYear(), _currentDate.getMonth() + 1, 1);
-  } else {
-    _slideDir = -1;
-    if (_view === 'year') _currentDate = new Date(_currentDate.getFullYear() - 1, 0, 1);
-    else if (_view === 'week') _currentDate.setDate(_currentDate.getDate() - 7);
-    else _currentDate = new Date(_currentDate.getFullYear(), _currentDate.getMonth() - 1, 1);
-  }
-  _selectedDay = null;
-  _render();
-}
 
 function _restoreCalendarFromMinimized() {
   const modal = _getModal();

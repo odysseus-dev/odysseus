@@ -9,22 +9,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 PANEL = (ROOT / "static" / "js" / "editor" / "layer-panel.js").read_text(encoding="utf-8")
 CONTROLS = (ROOT / "static" / "js" / "editor" / "build" / "controls.js").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
 
 
 def test_select_all_layers_routing_present():
-    assert r"if (/\bselect\b[^.]*\b(?:all|every|everything)\b[^.]*\blayers?\b/.test(p)) {" in EDITOR
-    assert "document.getElementById('ge-select-all-layers')?.click();" in EDITOR
-    assert "'Selected all layers.'" in EDITOR
+    assert r"if (/\bselect\b[^.]*\b(?:all|every|everything)\b[^.]*\blayers?\b/.test(p)) {" in QUICK_EDIT
+    assert "document.getElementById('ge-select-all-layers')?.click();" in QUICK_EDIT
+    assert "'Selected all layers.'" in QUICK_EDIT
 
 
 def test_routing_precedes_pixel_select_all():
-    layers = EDITOR.index("document.getElementById('ge-select-all-layers')?.click();")
-    marker = EDITOR.index("// --- Selection commands (deterministic, no model call) ---")
+    layers = QUICK_EDIT.index("document.getElementById('ge-select-all-layers')?.click();")
+    marker = QUICK_EDIT.index("// --- Selection commands (deterministic, no model call) ---")
     assert layers < marker
-    assert layers < EDITOR.index("'Selected all.'")
+    assert layers < QUICK_EDIT.index("'Selected all.'")
 
 
 def test_button_is_wired_to_select_all_layers():

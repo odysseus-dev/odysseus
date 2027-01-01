@@ -11,14 +11,18 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.preset_manager import PresetManager
+from tests.helpers.import_state import preserve_module_trees
 
 
 async def _execute_without_run_context(execute_tool_block, *args, **kwargs):
+    from core.auth import get_auth_manager
     from src.tool_execution import NO_TOOL_SECURITY_CONTEXT
     from tests.runtime_evidence_helpers import server_authorized_executor
 
+    owner_created = get_auth_manager().get_user_created_stamp(kwargs["owner"]) if kwargs.get("owner") else None
     kwargs.setdefault("security_context", NO_TOOL_SECURITY_CONTEXT)
-    return await server_authorized_executor(execute_tool_block)(*args, **kwargs)
+    executor = server_authorized_executor(execute_tool_block, owner_created=owner_created)
+    return await executor(*args, **kwargs)
 
 
 class _FakeColumn:
@@ -69,6 +73,13 @@ class _FakeDb:
         pass
 
 
+@pytest.fixture(autouse=True)
+def _forget_modules_loaded_with_fakes():
+    """Modules first loaded while the database is a fake keep that fake."""
+    with preserve_module_trees("core", "routes", "services", "src"):
+        yield
+
+
 def _default_chat_endpoint():
     from routes.model_routes import setup_model_routes
 
@@ -114,26 +125,25 @@ def _install_model_route_import_stubs(monkeypatch):
 
 def _install_core_auth_stub(monkeypatch):
     """Install the narrow auth surface needed by tool-policy tests."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    auth_mod = types.ModuleType("core.auth")
-    auth_mod.AuthManager = MagicMock()
-    core_mod.auth = auth_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.auth", auth_mod)
+    from core import auth as auth_mod
+
+    def fixture_auth_manager():
+        return SimpleNamespace(
+            is_configured=auth_mod.AuthManager().is_configured,
+            get_user_created_stamp=lambda owner: 100.0 if owner else None,
+        )
+
+    monkeypatch.setattr(auth_mod, "AuthManager", MagicMock())
+    monkeypatch.setattr(auth_mod, "get_auth_manager", fixture_auth_manager)
     return auth_mod
 
 
 def _install_core_middleware_stub(monkeypatch):
     """Install the narrow middleware surface needed by loopback tool tests."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    middleware_mod = types.ModuleType("core.middleware")
-    middleware_mod.INTERNAL_TOOL_HEADER = "X-Internal-Tool"
-    middleware_mod.INTERNAL_TOOL_TOKEN = "test-token"
-    core_mod.middleware = middleware_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.middleware", middleware_mod)
+    from core import middleware as middleware_mod
+
+    monkeypatch.setattr(middleware_mod, "INTERNAL_TOOL_HEADER", "X-Internal-Tool")
+    monkeypatch.setattr(middleware_mod, "INTERNAL_TOOL_TOKEN", "test-token")
     return middleware_mod
 
 
@@ -314,21 +324,6 @@ def test_preset_manager_migrates_legacy_default_custom_preset_disabled(tmp_path)
 
 
 def test_normalize_thinking_handles_lowercase_thinking_process(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
     chat_helpers = importlib.import_module("routes.chat_helpers")
 
     text = (
@@ -347,21 +342,6 @@ def test_normalize_thinking_handles_lowercase_thinking_process(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_build_chat_context_incognito_disables_skills_and_does_not_duplicate_user_message(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
     chat_helpers = importlib.import_module("routes.chat_helpers")
     chat_helpers._INCOGNITO_CONTEXTS.clear()
 
@@ -434,21 +414,6 @@ async def test_build_chat_context_incognito_disables_skills_and_does_not_duplica
 
 @pytest.mark.asyncio
 async def test_build_chat_context_incognito_ignores_saved_session_history(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
     chat_helpers = importlib.import_module("routes.chat_helpers")
     chat_helpers._INCOGNITO_CONTEXTS.clear()
 
@@ -1186,7 +1151,7 @@ async def test_write_file_inline_json_args(monkeypatch):
     from src.tool_execution import execute_tool_block
 
     monkeypatch.setattr(tool_execution, "_owner_is_admin", lambda owner: True)
-    monkeypatch.setattr(tool_execution, "is_public_blocked_tool", lambda t: False)
+    monkeypatch.setattr(tool_execution, "tool_needs_admin", lambda t, content=None: False)
     monkeypatch.setattr(tool_execution, "get_mcp_manager", lambda: None)
 
     captured = {}
@@ -1245,10 +1210,7 @@ async def test_write_file_rejects_missing_content_in_legacy_native_shape(monkeyp
 
 @pytest.mark.asyncio
 async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(monkeypatch):
-    """Plan-mode safety for bare email aliases must hold from the STATIC
-    partition alone — no MCP read-only inventory involved: mutators (the
-    draft/download tools included) are blocked before dispatch, while the
-    explicitly read-only search_emails goes through."""
+    """Unqualified remote email aliases cannot dispatch in plan mode."""
     _install_admin_auth_stub(monkeypatch)
     import src.tool_execution as tool_execution
     from src.tool_execution import execute_tool_block
@@ -1259,7 +1221,8 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
     denied = plan_mode_disabled_tools()
 
     for tool_name in ("draft_email", "draft_email_reply", "ai_draft_email_reply",
-                      "download_attachment", "send_email", "delete_email", "unsubscribe_email"):
+                      "download_attachment", "send_email", "delete_email", "unsubscribe_email",
+                      "search_emails", "scan_email_unsubscribes"):
         desc, result = await _execute_without_run_context(
             execute_tool_block,
             SimpleNamespace(tool_type=tool_name, content="{}"),
@@ -1268,30 +1231,6 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
         )
         assert result["exit_code"] == 1, tool_name
         assert mcp.calls == [], f"{tool_name} reached the MCP server in plan mode"
-
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
-        SimpleNamespace(tool_type="search_emails", content='{"query": "x"}'),
-        owner="admin-user",
-        disabled_tools=denied,
-    )
-    assert result["exit_code"] == 0
-    assert mcp.calls == [
-        ("mcp__email__search_emails", {"query": "x", "_odysseus_owner": "admin-user"}),
-    ]
-
-    mcp.calls.clear()
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
-        SimpleNamespace(tool_type="scan_email_unsubscribes", content='{"limit": 1}'),
-        owner="admin-user",
-        disabled_tools=denied,
-    )
-    assert result["exit_code"] == 0
-    assert mcp.calls == [
-        ("mcp__email__scan_email_unsubscribes", {"limit": 1, "_odysseus_owner": "admin-user"}),
-    ]
-
 
 @pytest.mark.asyncio
 async def test_bare_email_dispatch_empty_content_calls_with_empty_args(monkeypatch):
@@ -1494,61 +1433,19 @@ def test_auth_disabled_configured_mode_keeps_full_tool_access(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_webhook_tool_reuses_private_url_validation():
+async def test_webhook_tool_reuses_private_url_validation(monkeypatch):
+    from src import database
+    from src.agent_tools.admin_tools import do_manage_webhooks
+
     class FakeDb:
         def close(self):
             pass
 
-    fake_core_db = types.ModuleType("core.database")
-    fake_core_db.SessionLocal = lambda: FakeDb()
-    fake_core_db.Webhook = object
-    fake_src_db = types.ModuleType("src.database")
-    fake_src_db.SessionLocal = fake_core_db.SessionLocal
-    fake_src_db.Webhook = object
-    # Importing do_manage_webhooks below re-executes src.webhook_manager bound to
-    # the faked src.database, whose Webhook is plain `object`. Save BOTH the
-    # sys.modules entry AND the parent-package attribute (src.webhook_manager) so
-    # the real module can be restored afterwards. Without this the polluted
-    # module leaks into the cache and breaks sibling tests that call
-    # WebhookManager._deliver (which evaluates `Webhook.id == webhook_id`).
-    _ABSENT = object()
-    _wm_saved_module = sys.modules.get("src.webhook_manager", _ABSENT)
-    _src_pkg = sys.modules.get("src")
-    _wm_saved_attr = (
-        getattr(_src_pkg, "webhook_manager", _ABSENT) if _src_pkg is not None else _ABSENT
+    monkeypatch.setattr(database, "SessionLocal", FakeDb)
+    result = await do_manage_webhooks(
+        '{"action":"add","url":"http://127.0.0.1:8000/hook","events":"chat.completed"}',
+        owner="admin",
     )
-
-    # Drop both bindings so the import re-executes against the fake src.database,
-    # still exercising the intended import path.
-    sys.modules.pop("src.webhook_manager", None)
-    if _src_pkg is not None and hasattr(_src_pkg, "webhook_manager"):
-        delattr(_src_pkg, "webhook_manager")
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setitem(sys.modules, "core.database", fake_core_db)
-    monkeypatch.setitem(sys.modules, "src.database", fake_src_db)
-
-    from src.agent_tools.admin_tools import do_manage_webhooks
-
-    try:
-        result = await do_manage_webhooks(
-            '{"action":"add","url":"http://127.0.0.1:8000/hook","events":"chat.completed"}',
-            owner="admin",
-        )
-    finally:
-        monkeypatch.undo()
-        # Restore src.webhook_manager to its exact pre-test state at BOTH the
-        # sys.modules and parent-package attribute level.
-        if _wm_saved_module is _ABSENT:
-            sys.modules.pop("src.webhook_manager", None)
-        else:
-            sys.modules["src.webhook_manager"] = _wm_saved_module
-        if _src_pkg is not None:
-            if _wm_saved_attr is _ABSENT:
-                if hasattr(_src_pkg, "webhook_manager"):
-                    delattr(_src_pkg, "webhook_manager")
-            else:
-                setattr(_src_pkg, "webhook_manager", _wm_saved_attr)
 
     assert result["exit_code"] == 1
     assert "private/internal" in result["error"]
@@ -1692,3 +1589,25 @@ def test_visible_models_empty_cached_returns_empty(monkeypatch):
 
     result = _visible_models([], None)
     assert result == []
+
+
+@pytest.mark.parametrize("user, allowed", [("internal-tool", True), (None, False), ("member", False)])
+def test_admin_check_needs_the_identity_set_by_the_sign_in_check(monkeypatch, user, allowed):
+    """The token of the agent's tools is only valid where the sign-in check accepted it."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from core import middleware
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = SimpleNamespace(is_configured=True, is_admin=lambda name: False)
+    request = SimpleNamespace(
+        headers={middleware.INTERNAL_TOOL_HEADER: middleware.INTERNAL_TOOL_TOKEN},
+        state=SimpleNamespace(current_user=user),
+        app=SimpleNamespace(state=SimpleNamespace(auth_manager=manager)))
+    if allowed:
+        assert middleware.require_admin(request) is None
+    else:
+        with pytest.raises(HTTPException):
+            middleware.require_admin(request)

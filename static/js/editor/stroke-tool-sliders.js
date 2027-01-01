@@ -66,7 +66,7 @@ function wireToolSliders(prefix, fields) {
   });
 }
 
-export function wireStrokeToolSliders({ onPresetApplied } = {}) {
+export function wireStrokeToolSliders({ onPresetApplied, signal } = {}) {
   wireToolSliders('eraser', { opacity: 'eraserOpacity', flow: 'eraserFlow', softness: 'eraserSoftness' });
   wireToolSliders('brush',  { opacity: 'brushOpacity',  flow: 'brushFlow',  softness: 'brushSoftness'  });
   wireToolSliders('clone',  { opacity: 'cloneOpacity',  flow: 'cloneFlow',  softness: 'cloneSoftness'  });
@@ -117,8 +117,6 @@ export function wireStrokeToolSliders({ onPresetApplied } = {}) {
     }
   });
   blend?.addEventListener('change', (e) => { state.brushBlendMode = e.target.value; });
-  document.getElementById('ge-pressure-size')?.addEventListener('change', e => { state.pressureSize = e.target.checked; });
-  document.getElementById('ge-pressure-opacity')?.addEventListener('change', e => { state.pressureOpacity = e.target.checked; });
   document.getElementById('ge-pressure-flow')?.addEventListener('change', e => { state.pressureFlow = e.target.checked; });
   document.getElementById('ge-eyedropper-sample')?.addEventListener('change', e => { state.eyedropperSample = e.target.value; });
   document.getElementById('ge-eyedropper-sample-size')?.addEventListener('change', e => {
@@ -224,8 +222,8 @@ export function wireStrokeToolSliders({ onPresetApplied } = {}) {
     if (!moreMenu || moreMenu.hidden) return;
     if (moreMenu.contains(event.target) || moreBtn?.contains(event.target)) return;
     closeBrushMore();
-  });
+  }, { signal });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') closeBrushMore();
-  });
+  }, { signal });
 }

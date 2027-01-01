@@ -4,11 +4,13 @@
  * UI utilities for toasts, modals, scrolling, and user feedback
  */
 
-import themeModule from './theme.js?v=20260911organsrain1';
 import * as Modals from './modalManager.js';
 import spinnerModule from './spinner.js';
 import { registerMenuDismiss, dismissTopEscapeLayer, dismissOrRemove } from './escMenuStack.js';
 import { nextToolWindowZ, topToolWindowZ, topPortalZ } from './toolWindowZOrder.js';
+import { escapeHtmlString } from './shared/domain/html.js';
+import { withClipboardTextarea } from './shared/platform/clipboard.js';
+import { debounceTrailing } from './shared/platform/debounce.js';
 
 let toastEl = null;
 let autoScrollEnabled = true;
@@ -165,13 +167,6 @@ function _windowAtPointer() {
   });
 }
 
-function _containsPointer(el) {
-  if (!el || _lastPointerClientX == null || _lastPointerClientY == null) return false;
-  const r = el.getBoundingClientRect();
-  return _lastPointerClientX >= r.left && _lastPointerClientX <= r.right
-    && _lastPointerClientY >= r.top && _lastPointerClientY <= r.bottom;
-}
-
 function _closeHoveredWindow() {
   let win = _windowAtPointer();
   if (!win) {
@@ -278,6 +273,12 @@ function _initHoverCardSpaceToggle() {
     }
     const id = _spaceWindowId(hoveredToggleWindow);
     if (!id) return;
+    // A window that is read or edited in place (a note) counts as in use
+    // while it is open, even when nothing in it has focus.
+    if (hoveredToggleWindow.closest?.('[data-space-minimize="off"]')) return;
+    // The private browser owns Space: it is forwarded to the remote page and
+    // must never minimize the modal (which looked like the window tabbing down).
+    if (id === 'live-browser-modal') return;
     if (_spaceIsBlocked(e, hoveredToggleWindow)) return;
     e.preventDefault();
     Modals.minimize(id);
@@ -295,13 +296,10 @@ export async function copyToClipboard(text) {
     showToast('Copied');
   }
   catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
+    withClipboardTextarea(text, 'position:fixed;left:-9999px;top:-9999px;opacity:0', field => {
+      field.select();
+      document.execCommand('copy');
+    });
     showToast('Copied');
   }
 }
@@ -385,10 +383,14 @@ export function showToast(msg, durationOrOpts) {
   toastEl.classList.remove('toast-ai-reply-progress', 'toast-ai-reply-result', 'toast-sending', 'toast-message-sent', 'toast-transform-hint');
 
   let duration = 1200, actionLabel = null, onAction = null, actionHint = null, actionIcon = null, leadingIcon = null, toastClass = null, aiReplyProgress = false, aiReplyResult = false;
+  let secondaryLabel = null, onSecondaryAction = null;
   if (typeof durationOrOpts === 'object' && durationOrOpts) {
     duration = durationOrOpts.duration || 5000;
     actionLabel = durationOrOpts.action;
     onAction = durationOrOpts.onAction;
+    // An optional second, plain-text action before the main one.
+    secondaryLabel = durationOrOpts.secondaryAction || null;
+    onSecondaryAction = durationOrOpts.onSecondaryAction || null;
     actionHint = durationOrOpts.actionHint || null;
     actionIcon = durationOrOpts.actionIcon || null;
     leadingIcon = durationOrOpts.leadingIcon || null;
@@ -430,6 +432,24 @@ export function showToast(msg, durationOrOpts) {
   const actionGroup = document.createElement('span');
   actionGroup.className = 'toast-actions';
 
+  if (secondaryLabel && onSecondaryAction) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action-btn';
+    const label = document.createElement('span');
+    label.textContent = secondaryLabel;
+    btn.appendChild(label);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      toastEl.classList.remove('show');
+      toastEl.style.pointerEvents = '';
+      onSecondaryAction();
+    });
+    actionGroup.appendChild(btn);
+    toastEl.style.pointerEvents = 'auto';
+  }
+
   if (actionLabel && onAction) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -462,7 +482,7 @@ export function showToast(msg, durationOrOpts) {
     });
     actionGroup.appendChild(btn);
     toastEl.style.pointerEvents = 'auto';
-  } else {
+  } else if (!(secondaryLabel && onSecondaryAction)) {
     toastEl.style.pointerEvents = '';
   }
 
@@ -569,16 +589,66 @@ export function showError(msg) {
 /**
  * Smooth-scroll chat history to bottom using rAF lerp.
  * Throttled during streaming so it doesn't fight user scrolling.
+ *
+ * ``force`` bypasses the 500ms throttle for structural changes (thinking
+ * collapse, tool card insertion, completion) so a followed view re-pins even
+ * when the last streamed token started an animation a moment ago.
  */
+const NEAR_BOTTOM_PX = 120;
 let _scrollThrottleTimer = null;
-export function scrollHistory() {
+let _programmaticScrollDepth = 0;
+let _programmaticScrollUntil = 0;
+
+function _now() {
+  return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+}
+
+function _markProgrammaticScroll(ms = 300) {
+  _programmaticScrollUntil = Math.max(_programmaticScrollUntil, _now() + ms);
+}
+
+/** Mark a layout/animation window whose scroll events are not user intent. */
+export function beginProgrammaticScroll(ms = 1000) {
+  _programmaticScrollDepth++;
+  _markProgrammaticScroll(ms);
+}
+
+export function endProgrammaticScroll(ms = 300) {
+  if (_programmaticScrollDepth > 0) _programmaticScrollDepth--;
+  _markProgrammaticScroll(ms);
+}
+
+/** True while auto-scroll, a snap, or a collapse animation owns scrollTop. */
+export function isProgrammaticScroll() {
+  return _programmaticScrollDepth > 0 || !!_scrollRafId || _now() < _programmaticScrollUntil;
+}
+
+/** Whether the chat viewport is within the near-bottom follow threshold. */
+export function isNearHistoryBottom(threshold = NEAR_BOTTOM_PX) {
+  const box = document.getElementById('chat-history');
+  if (!box) return true;
+  return box.scrollHeight - box.scrollTop - box.clientHeight <= threshold;
+}
+
+export function scrollHistory(options = {}) {
   if (!autoScrollEnabled) return;
+  // Do not animate a hidden tab. The next visible token/repin can resume;
+  // returning to the page must not force a jump on its own.
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   if (!_scrollBox || !_scrollBox.isConnected) {
     _scrollBox = document.getElementById('chat-history');
   }
-  // Throttle: only start a new scroll animation every 500ms
-  if (_scrollThrottleTimer) return;
-  _scrollThrottleTimer = setTimeout(() => { _scrollThrottleTimer = null; }, 500);
+  if (options.force) {
+    if (_scrollThrottleTimer) {
+      clearTimeout(_scrollThrottleTimer);
+      _scrollThrottleTimer = null;
+    }
+  } else {
+    // Throttle: only start a new scroll animation every 500ms
+    if (_scrollThrottleTimer) return;
+    _scrollThrottleTimer = setTimeout(() => { _scrollThrottleTimer = null; }, 500);
+  }
+  _markProgrammaticScroll(300);
   if (!_scrollRafId) {
     _scrollRafId = requestAnimationFrame(_smoothScrollStep);
   }
@@ -599,7 +669,8 @@ export function captureHistoryScroll() {
   return {
     box,
     scrollTop: box.scrollTop,
-    stickToBottom: maxScrollTop - box.scrollTop <= 120,
+    stickToBottom: maxScrollTop - box.scrollTop <= NEAR_BOTTOM_PX,
+    following: autoScrollEnabled,
   };
 }
 
@@ -615,11 +686,18 @@ export function restoreHistoryScroll(snapshot) {
     _scrollThrottleTimer = null;
   }
   _scrollBox = box;
+  // Only re-pin a snapshot that was taken in follow mode AND is still in
+  // follow mode now. If the user scrolled up while the async render was in
+  // flight, autoScrollEnabled is false: leave their viewport exactly where
+  // they put it instead of restoring the pre-render scrollTop.
+  const shouldPin = autoScrollEnabled
+    && snapshot.following !== false
+    && (snapshot.following === true || !!snapshot.stickToBottom);
+  if (!shouldPin) return;
   const apply = () => {
-    if (!box.isConnected) return;
-    box.scrollTop = snapshot.stickToBottom
-      ? Math.max(0, box.scrollHeight - box.clientHeight)
-      : snapshot.scrollTop;
+    if (!box.isConnected || !autoScrollEnabled) return;
+    _markProgrammaticScroll(300);
+    box.scrollTop = Math.max(0, box.scrollHeight - box.clientHeight);
   };
   apply();
   // Footer metrics and highlighted code settle on the following frames.
@@ -631,7 +709,8 @@ export function restoreHistoryScroll(snapshot) {
 
 function _smoothScrollStep() {
   const box = _scrollBox;
-  if (!box || !autoScrollEnabled) {
+  if (!box || !autoScrollEnabled
+      || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
     _scrollRafId = null;
     return;
   }
@@ -642,11 +721,12 @@ function _smoothScrollStep() {
   if (diff <= 1) {
     box.scrollTop = target;
     _scrollRafId = null;
+    _markProgrammaticScroll(200);
     return;
   }
 
   // Lerp: gentle catch-up
-  const factor = window.innerWidth <= 768 ? 0.4 : 0.2;
+  const factor = window.innerWidth <= 768 ? 0.22 : 0.2;
   box.scrollTop = current + diff * factor;
   _scrollRafId = requestAnimationFrame(_smoothScrollStep);
 }
@@ -660,6 +740,15 @@ export function scrollHistoryInstant() {
     _scrollBox = document.getElementById('chat-history');
   }
   if (_scrollBox) {
+    if (_scrollRafId) {
+      cancelAnimationFrame(_scrollRafId);
+      _scrollRafId = null;
+    }
+    if (_scrollThrottleTimer) {
+      clearTimeout(_scrollThrottleTimer);
+      _scrollThrottleTimer = null;
+    }
+    _markProgrammaticScroll(300);
     _scrollBox.scrollTop = _scrollBox.scrollHeight;
   }
 }
@@ -668,14 +757,13 @@ export function scrollHistoryInstant() {
  * Enable/disable auto-scroll
  */
 export function setAutoScroll(enabled) {
-  autoScrollEnabled = enabled;
-}
-
-/**
- * Get auto-scroll state
- */
-export function getAutoScroll() {
-  return autoScrollEnabled;
+  const next = !!enabled;
+  if (autoScrollEnabled === next) return;
+  autoScrollEnabled = next;
+  if (!next) {
+    if (_scrollRafId) { cancelAnimationFrame(_scrollRafId); _scrollRafId = null; }
+    if (_scrollThrottleTimer) { clearTimeout(_scrollThrottleTimer); _scrollThrottleTimer = null; }
+  }
 }
 
 /** True while scrollHistory() is actively moving the chat viewport. */
@@ -695,6 +783,13 @@ export function autoResize(textarea) {
   let clone = textarea._resizeClone;
   if (!clone) {
     clone = textarea.cloneNode(false);
+    clone.removeAttribute('id');
+    clone.removeAttribute('name');
+    clone.removeAttribute('required');
+    clone.removeAttribute('autofocus');
+    clone.removeAttribute('aria-label');
+    clone.setAttribute('aria-hidden', 'true');
+    clone.tabIndex = -1;
     clone.style.cssText = getComputedStyle(textarea).cssText;
     clone.style.position = 'absolute';
     clone.style.visibility = 'hidden';
@@ -718,15 +813,7 @@ export function autoResize(textarea) {
  * Debounce function for performance
  */
 export function debounce(func, wait) {
-  let timeout;
-  return function(...args) {
-    const later = () => {
-      timeout = null;
-      func.apply(this, args);
-    };
-    clearTimeout(timeout);
-    timeout = setTimeout(later, wait);
-  };
+  return debounceTrailing(func, wait);
 }
 
 /**
@@ -742,7 +829,7 @@ export function el(id) {
  * receive true/false; callers that pass alternateText can detect the third
  * action via the string 'alternate'.
  */
-export function styledConfirm(message, { confirmText = 'Confirm', cancelText = 'Cancel', alternateText = '', title = 'Confirm', danger = false } = {}) {
+export function styledConfirm(message, { confirmText = 'Confirm', cancelText = 'Cancel', alternateText = '', title = 'Confirm', danger = false, details = false } = {}) {
   return new Promise(resolve => {
     // Reuse or create the modal
     let overlay = document.getElementById('styled-confirm-overlay');
@@ -775,6 +862,7 @@ export function styledConfirm(message, { confirmText = 'Confirm', cancelText = '
     }
 
     if (titleEl) titleEl.textContent = title || 'Confirm';
+    msgEl.classList.toggle('confirm-details', details);
     msgEl.textContent = message;
     // Labels sit in spans so CSS can nudge the text without moving the button.
     const btnLabel = (text) => Object.assign(document.createElement('span'), { className: 'styled-confirm-btn-label', textContent: text });
@@ -951,15 +1039,9 @@ export function styledPrompt(message, {
   });
 }
 
-// Lookup table for esc(); hoisted out of the replace callback so it is
-// allocated once rather than per matched character.
-const _ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-/**
- * HTML-escape a string to prevent XSS.
- * Canonical implementation — other modules should use uiModule.esc() instead of local copies.
- */
+/** HTML-escape a string for legacy UI consumers. */
 export function esc(s) {
-  return (s || '').replace(/[&<>"']/g, (m) => _ESC_MAP[m]);
+  return escapeHtmlString(s || '');
 }
 
 // ── Mobile: suppress synthetic click/mousedown on backdrop ──
@@ -1041,8 +1123,11 @@ const uiModule = {
   captureHistoryScroll,
   restoreHistoryScroll,
   setAutoScroll,
-  getAutoScroll,
   isAutoScrolling,
+  isProgrammaticScroll,
+  isNearHistoryBottom,
+  beginProgrammaticScroll,
+  endProgrammaticScroll,
   autoResize,
   debounce,
   el,
@@ -1352,6 +1437,9 @@ if ('ontouchstart' in window || window.innerWidth <= 768) {
     const isText = tag === 'INPUT' || tag === 'TEXTAREA' ||
                    (tag === 'DIV' && el.isContentEditable);
     if (!isText) return;
+    // A window that keeps its own fields in view while the keyboard is up
+    // opts out: centring a tall editor, or a title near the top, pans the page.
+    if (el.closest('[data-keyboard-scroll="off"]')) return;
     // Inputs of type button/checkbox/radio/range/etc. don't summon a keyboard
     if (tag === 'INPUT') {
       const t = (el.type || 'text').toLowerCase();
@@ -1386,6 +1474,13 @@ if ('ontouchstart' in window || window.innerWidth <= 768) {
 // Priority: expanded library card → open chat thinking block → topmost modal.
 // Runs capture-phase + stopImmediatePropagation so per-modal ESC listeners
 // never also fire (which would otherwise close several modals at once).
+// True while the Gallery image editor DOM is built. The editor puts the
+// `gallery-editor` class on its container and leaves it there after closing,
+// so only its body element tells a mounted editor from the Edit tab landing.
+function _galleryEditorMounted() {
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
+}
+
 if (!window._odyEscExpandGuard) {
   window._odyEscExpandGuard = true;
 
@@ -1531,7 +1626,7 @@ if (!window._odyEscExpandGuard) {
       galleryModal &&
       !galleryModal.classList.contains('hidden') &&
       getComputedStyle(galleryEditor).display !== 'none' &&
-      galleryEditor.querySelector('.gallery-editor')
+      _galleryEditorMounted()
     );
     if (galleryEditing) {
       e.preventDefault();

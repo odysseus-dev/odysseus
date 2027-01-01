@@ -10,14 +10,15 @@
 //   EYE=/path/eye-scores.json \
 //   node quickedit-bench-grade.js
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const https = require('node:https');
 
-const OUT = process.env.OUT || '/tmp/opencode/qe-bench';
+const OUT = process.env.OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'odysseus-qe-bench-'));
 const MANIFEST = process.env.MANIFEST || path.join(OUT, 'quickedit-bench.json');
 const EYE = process.env.EYE || '';
 const MODEL = process.env.GRADE_MODEL || 'gpt-5.4';
-const KEY_FILE = process.env.OPENAI_KEY_FILE || '/home/pewds/.config/tiger/openai_user_20261009.key';
+const KEY_FILE = process.env.OPENAI_KEY_FILE || '';
 
 function getKey() {
   if (process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY.trim();

@@ -35,13 +35,13 @@ This spec covers the current browser app in:
 
 ## Runtime Shape
 
-The browser runtime is a static native-ES-module SPA served by FastAPI, without a runtime Node/build dependency. Incremental maintained sources now live under `frontend/src/`, with explicit source-to-deployment mappings in `frontend/modules.json`; the map publishes `shared/actionMenuOrder.js`, the Notes feature graph and shared confetti to committed `static/js/` outputs. `scripts/build_frontend.py` publishes/checks those bytes during development, never application startup. Legacy modules remain authored under `static/`; there is no Vite/React/TypeScript bundle.
+The browser runtime is a static native-ES-module SPA served by FastAPI, without a runtime Node/build dependency. Incremental maintained sources now live under `frontend/src/`, with explicit source-to-deployment mappings in `frontend/modules.json`; the map publishes the Notes and Documents feature graphs and shared modules to committed `static/js/` outputs. Shared domain leaves own contextual HTML encoding, URL scheme comparison, and relative age formatting. Shared platform owns clipboard field cleanup, Blob downloads, search debounce, storage, and auth status. Shared UI owns active-option navigation and existing primitives for Escape, overlays, visibility, dragging, and feedback. Promoted modules keep their established runtime URLs. Features own security policy, clock inputs, feedback, and event lifecycles. `scripts/build_frontend.py` publishes/checks those bytes during development, never application startup. Legacy modules remain authored under `static/`; there is no Vite/React/TypeScript bundle.
 
 `app.py` owns:
 
 - stable `.js`/`.mjs` MIME registration;
 - the `/static` mount;
-- no-cache headers for `.js`, `.css`, and `.html` static source files;
+- versioned addresses for scripts and styles in the SPA page, with an import map for modules imported by absolute path (`src/static_assets.py`);
 - nonce-injected SPA/login HTML serving;
 - SPA deep-link routes.
 
@@ -95,7 +95,7 @@ Current major frontend areas include:
 
 - chat, stream handling, rendering, sessions, markdown, uploads, voice recorder, TTS, and keyboard shortcuts;
 - models, provider setup, pure model-key matching helpers, model picker, presets, search, RAG, settings, and admin;
-- settings shell modules under `static/js/settings/`: registry metadata, navigation, finder search, lifecycle/docking, DOM helpers, and persisted sidebar collapse/resize behavior;
+- settings modules under `static/js/settings/`: the shell (registry metadata, navigation, finder search, lifecycle/docking, DOM helpers, persisted sidebar collapse/resize), the shared services (access, endpoint catalog, model-default plumbing) and one module per panel, with `static/js/settings.js` as the entry point and coordinator;
 - compare modules under `static/js/compare/`, including sanitized popup/search/image handling;
 - document editor/library in `static/js/document.js` and `static/js/documentLibrary.js`;
 - image editor integration in `static/js/galleryEditor.js` plus leaves under `static/js/editor/`;
@@ -133,14 +133,14 @@ State mutations belong to `application/state.js`; UI gets live read-only views, 
 - Custom font handling includes bundled OpenDyslexic assets plus user-supplied fonts exposed through `/api/fonts/custom`; font and text-size settings must stay coordinated between settings UI, theme helpers, and CSS variables.
 - Avoid relying on stale module summaries.
 - API shape changes must update the owning JS module and tests.
-- Add behavior to large coordinators such as `static/app.js`, `static/js/chat.js`, `static/js/document.js`, or `static/js/settings.js` only when it matches their existing wiring ownership.
+- Add behavior to large coordinators such as `static/app.js`, `static/js/chat.js`, or `static/js/document.js` only when it matches their existing wiring ownership.
 
 ## Degraded And Platform Behavior
 
-- Server no-cache applies to `.js`, `.css`, and `.html` source files, not every static asset.
-- Service-worker cache changes can affect frontend behavior even when source files revalidate.
+- Versioned scripts and styles are kept by the browser. Plain addresses of `.js`, `.css`, and `.html` files are `no-cache`; other static assets are not.
+- Service-worker cache changes can affect frontend behavior even when source files have new addresses. The worker keeps one copy of each file under its plain address.
 - Mobile behavior uses separate CSS/media/hover/safe-area/`100dvh` handling and JS layout code; check it directly.
-- Browser APIs such as service workers, Blob route manifests, Web Speech, `getUserMedia`, visual viewport, and storage can be absent or restricted.
+- Browser APIs such as service workers, Blob route manifests, Web Speech, visual viewport, and storage can be absent or restricted.
 - Local libraries and CDN globals degrade differently; document, markdown, math, diagrams, and code runner flows should handle missing globals where possible.
 - localStorage migrations and cross-user cleanup are part of compatibility.
 
@@ -164,9 +164,11 @@ Areas that still need explicit behavior verification include:
 
 ## Rendering, Provider UI And Static Checks
 
-`turnRendering.js` reconciles canonical/live ownership with turn replacement metadata while keeping tool activity. Compact corrected/final events can replace earlier prose; the server completion gate can buffer answer deltas, so this is not a promise of immediate streaming. Ordinary ask-user choices have 1–3 keyboard shortcuts; tool approval cards are excluded. Active document state restores the exact chat-bound document; editor rich-only font controls and stats portal z-order are independent of chat tool authority. The research map SVG has an image role and accessible name, without proving complete accessibility.
+`turnRendering.js` reconciles canonical/live ownership with turn replacement metadata while keeping tool activity. Agent answers show as they are written, in the order of the rounds. A corrected or final event replaces the prose of the whole turn when the server's completion check rejects a claim; the reasoning that led to it stays unless the event carries `drop_reasoning`. Ordinary ask-user choices have 1–3 keyboard shortcuts; tool approval cards are excluded. Active document state restores the exact chat-bound document; editor rich-only font controls and stats portal z-order are independent of chat tool authority. The research map SVG has an image role and accessible name, without proving complete accessibility.
 
 Usage ledgers use nested Maps to preserve arbitrary legacy keys as data, while fresh writes require a nonempty session id and reject reserved session/run keys before accounting. JSON conversion preserves wire shape; metrics with a run id replace that run's previous value, while legacy writes without one add to aggregate totals and use per-object recorded/pending guards. Web Locks are used when available and bounded entries fold into totals, so evicted run replay is not forever deduplicated. Admin provider cards hide ChatGPT/recognized Featherless base URLs; optional fingerprints and displayed version/source commit are informational rather than byte attestation. Featherless catalog search is debounced/paginated with bounded results; optimistic pin/tool-mode PATCH saves and load-more handling do not guarantee acknowledged persistence or universal stale-response cancellation. Collapsed account usage cards retain loaded DOM, including errors, rather than proving fresh telemetry.
+
+Chat answers load Markdown images from other `https:` sites only while no outside text is in the chat. After that, `images_as_links` on `turn_mode`, on `agent_step`, on the saved message or on a task run switches `markdown.js` to links for those images and to code for Mermaid diagrams (`setImagesAsLinks` for the open chat, `withImagesAsLinks` for one render). Documents and notes keep their own rules.
 
 Markdown SVG uses an empty-sandbox, no-referrer iframe and restrictive CSP; title extraction is flat escaped text rather than parent-DOM parsing. Fenced and complete raw SVG are separate from generic HTML fences, with bounded aspect ratio. This does not confer the different permissions used by document print/run iframes. Remote mail rendering and image thumbnail assignment retain their own sanitizer/network boundaries.
 
@@ -176,7 +178,7 @@ The website has seven hover/focus/tap preview clips, ambient video, failure plac
 
 ## Current Gaps
 
-- The ordered stylesheet cascade and large coordinators remain high-risk owners: `static/js/document.js`, `static/js/settings.js`, `static/js/chat.js`, and `static/app.js`.
+- The ordered stylesheet cascade and large coordinators remain high-risk owners: `static/js/document.js`, `static/js/chat.js`, and `static/app.js`.
 - There is no general build-time type checking or complete legacy script-order validation. `scripts/check_frontend.mjs` checks maintained-source imports, layer boundaries, explicit legacy exceptions, deployment URL/precache identity, and dependency cycles; its inventory mode reports legacy static imports/cycles. These gates cover the manifest-selected maintained graph, not every legacy module. Service-worker checks also cover stylesheet URLs and the email-library package.
 - Frontend state is mostly module/global/localStorage driven, so cross-session and cross-user behavior needs explicit care.
 - `window.*` compatibility bridges remain widespread.

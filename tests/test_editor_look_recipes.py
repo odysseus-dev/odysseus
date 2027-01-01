@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = (ROOT / "static/js/editor/look-recipes.js").as_uri()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
 
 
 def _recipe_name(prompt: str):
@@ -113,11 +114,30 @@ def test_general_look_deriver_handles_unknown_named_looks():
 
 
 def test_editor_wires_the_look_recipe_branch():
-    assert "import { lookRecipeSteps } from './editor/look-recipes.js';" in EDITOR
-    assert "const _lookRec = lookRecipeSteps(prompt, { strength: _lookStrength() });" in EDITOR
-    assert "for (const step of _lookRec.steps) {" in EDITOR
+    assert "import { lookRecipeSteps } from '../look-recipes.js';" in QUICK_EDIT
+    assert "const _lookRec = lookRecipeSteps(prompt, { strength: _lookStrength() });" in QUICK_EDIT
+    assert "for (const step of _lookRec.steps) {" in QUICK_EDIT
     # Content-change looks route to the model (creative repaint), not a grade.
-    assert r"neon|blade\\s*runner|bloom|holograph" in EDITOR
+    assert r"neon|blade\\s*runner|bloom|holograph" in QUICK_EDIT
     ai_settings = (ROOT / "static/js/editor/ai-settings.js").read_text(encoding="utf-8")
     assert 'id="ge-look-strength"' in ai_settings
     assert "localStorage.setItem('ge-look-strength'" in ai_settings
+
+
+def test_look_strength_locks_for_hosted_api_edit_models():
+    models = (ROOT / "static/js/editor/ai-models.js").read_text(encoding="utf-8")
+    ai_settings = (ROOT / "static/js/editor/ai-settings.js").read_text(encoding="utf-8")
+    # Private / loopback endpoints count as local; everything else is a hosted API.
+    assert "export function isHostedEditEndpoint(endpoint) {" in models
+    assert "192\\." in models
+    assert "127\\." in models
+    assert "host.endsWith('.local')" in models
+    # Tailscale / CGNAT addresses host the local GPU models, so they stay unlocked.
+    assert "100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\." in models
+    # The slider is disabled and labeled when the chosen edit model is hosted.
+    assert "isHostedEditEndpoint, resolveQuickEditModel" in ai_settings
+    assert 'id="ge-look-strength-row"' in ai_settings
+    assert 'id="ge-look-strength-lock"' in ai_settings
+    assert "strengthInput.disabled = locked;" in ai_settings
+    assert "edits run on an API, which ignores this slider" in ai_settings
+    assert "syncLookStrengthLock();" in ai_settings

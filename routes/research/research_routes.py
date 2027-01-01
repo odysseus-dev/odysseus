@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from core.middleware import INTERNAL_TOOL_USER
 from src.endpoint_resolver import resolve_endpoint
 from src.auth_helpers import _auth_disabled, get_current_user
-from src.owner_identity import REQUEST_SENTINEL_OWNERS
+from src.owner_identity import REQUEST_SENTINEL_OWNERS, matches_chat_origin_owner
 from src.constants import DEEP_RESEARCH_DIR
 from src import shutdown as _shutdown
 
@@ -212,10 +212,12 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
     router = APIRouter(tags=["research"])
 
     def _require_user(request: Request) -> str:
-        """All research endpoints require an authenticated user. Research
-        data isn't owner-scoped in the on-disk JSON yet, so we at least
-        block anonymous access. Multi-tenant deploys should additionally
-        verify the session belongs to this user."""
+        """All research endpoints require an interactive authenticated user
+        (or explicit AUTH_ENABLED=false local mode). Delegated API tokens
+        are rejected with HTTP 403 because research has no API-token scope."""
+        from src.auth_helpers import is_delegated_credential
+        if is_delegated_credential(request):
+            raise HTTPException(403, "API tokens cannot access research routes")
         user = get_current_user(request)
         if not user:
             if _auth_disabled():
@@ -537,7 +539,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         search_provider: Optional[str] = None
         endpoint_id: Optional[str] = None
         model: Optional[str] = None
-        max_time: int = Field(default=300, ge=60, le=1800)
+        max_time: Optional[int] = Field(default=None, ge=60, le=1800)
         extraction_timeout: Optional[int] = Field(default=None, ge=15, le=3600)
         extraction_concurrency: Optional[int] = Field(default=None, ge=1, le=12)
         category: Optional[Literal["product", "comparison", "howto", "factcheck"]] = None
@@ -548,7 +550,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         from src.auth_helpers import require_privilege
         user = require_privilege(request, "can_use_research")
         if user == INTERNAL_TOOL_USER:
-            tool_owner = (request.headers.get("X-Odysseus-Owner") or "").strip()
+            tool_owner = (request.headers.get("X-Odysseus-Owner") or "").strip().lower()
             if tool_owner and tool_owner not in REQUEST_SENTINEL_OWNERS:
                 auth_mgr = getattr(request.app.state, "auth_manager", None)
                 if auth_mgr is not None and getattr(auth_mgr, "is_configured", False):
@@ -567,7 +569,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             from core.database import SessionLocal, Session as DbSession
             with SessionLocal() as db:
                 origin = db.get(DbSession, body.origin_chat_id)
-                if origin is None or origin.owner != user:
+                if origin is None or not matches_chat_origin_owner(origin.owner, user):
                     raise HTTPException(404, 'Origin chat not found')
             if delivery is None:
                 raise HTTPException(503, 'Background chat delivery is unavailable')
@@ -620,12 +622,24 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             if body.model:
                 ep_model = body.model
 
+        # Enforce per-user allowed_models / block_all_models policy on research runs.
+        from src.model_policy import require_model_allowed_for_owner
+        require_model_allowed_for_owner(
+            user,
+            ep_model,
+            auth_manager=getattr(request.app.state, "auth_manager", None),
+        )
+
         # 0 = auto research capped at 20.
         effective_max_rounds = body.max_rounds if body.max_rounds != 0 else 20
         if body.origin_chat_id and 'max_rounds' not in body.model_fields_set:
             effective_max_rounds = 2
         if body.origin_chat_id:
-            delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
+            from src.background_tool_jobs import OriginChatNotFound
+            try:
+                delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
+            except OriginChatNotFound as exc:
+                raise HTTPException(404, 'Origin chat not found') from exc
         research_handler.start_research(
             session_id=session_id,
             query=body.query,

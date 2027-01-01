@@ -36,12 +36,6 @@ BUILTIN_EMAIL_TOOLS = frozenset({
     "manage_email_state",
 })
 
-
-# Tools regular/public users must not execute directly. These either expose
-# server/runtime access, sensitive user data, external messaging, persistent
-# state changes, or generic loopback/integration surfaces. All email tools are
-# included (SECURITY.md: email/MCP capabilities are privileged admin
-# functionality).
 NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
     "bash",
     "python",
@@ -78,7 +72,6 @@ NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
     "serve_preset",
     "stop_served_model",
     "cancel_download",
-    "adopt_served_model",
     # Read-only Cookbook inspection tools. They look harmless, but every one
     # of them calls a require_admin route over the internal loopback with the
     # process-wide INTERNAL_TOOL_TOKEN and never checks the session owner, so
@@ -98,6 +91,13 @@ NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
 }
 
 
+# Tools that only ever touch the calling account's own records. Every signed-in
+# account may use them. Without an account (and for API tokens) they stay blocked,
+# because an empty owner would read everybody's rows. Contacts are not here: all
+# accounts share one address book.
+ACCOUNT_TOOLS = frozenset(BUILTIN_EMAIL_TOOLS | {"manage_calendar", "manage_tasks", "manage_memory"})
+
+
 # Plan mode: the agent may investigate but must not mutate anything. Only these
 # read-only/inspection tools stay enabled; everything else (writes, sends,
 # manage_*, model serving, MCP, etc.) is blocked. Allowlist rather than blocklist
@@ -108,6 +108,9 @@ NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
 # mode blocks it outright rather than relying on a prompt to keep it well-behaved.
 # Code/file discovery is covered by the dedicated read-only tools below
 # (read_file, grep, glob, ls) instead of freestyle shell.
+# Carried by existing plan-mode callers through ToolPolicy and sealed authority.
+PLAN_MODE_UNQUALIFIED_DENY = "plan_mode_unqualified_capabilities"
+
 PLAN_MODE_READONLY_TOOLS = {
     "read_file",
     "grep",
@@ -119,21 +122,6 @@ PLAN_MODE_READONLY_TOOLS = {
     "search_chats",
     "list_models",
     "list_sessions",
-    # Read-only email tools. list_email_accounts must be here because the
-    # bare/qualified alias gate in execute_tool_block works both ways: it has
-    # a native function schema, so plan mode's schema-derived bare denylist
-    # contains it — and without this allowlist entry that bare entry would
-    # also block the qualified mcp__email__list_email_accounts call that the
-    # MCP read-only filter deliberately allows.
-    "list_email_accounts",
-    "list_emails",
-    "read_email",
-    # Explicitly read-only rather than allowed-by-omission: this PR makes
-    # every BUILTIN_EMAIL_TOOLS name fence-taggable, so each one must be
-    # classified — see the plan-mode partition test in
-    # tests/test_email_registry_sync.py.
-    "search_emails",
-    "scan_email_unsubscribes",
     "list_served_models",
     "list_downloads",
     "list_cached_models",
@@ -178,8 +166,8 @@ _PLAN_MODE_KNOWN_MUTATORS = {
     "draft_email", "draft_email_reply", "ai_draft_email_reply",
     "download_attachment",
     "download_model", "serve_model",
-    "stop_served_model", "cancel_download", "adopt_served_model", "serve_preset",
-    "generate_image", "edit_image", "trigger_research", "manage_research",
+    "stop_served_model", "cancel_download", "serve_preset",
+    "generate_image", "edit_image", "generate_video", "trigger_research", "manage_research",
     "plan_edit", "run_editor_command", "ai_edit_image",
     # Shell is never read-only-safe; block it explicitly so it stays out of plan
     # mode even if the schema list fails to load.
@@ -196,8 +184,8 @@ def plan_mode_disabled_tools() -> Set[str]:
     return the inverse: every known tool name minus the allowlist. Known names
     come from the function-tool schemas, backstopped by _PLAN_MODE_KNOWN_MUTATORS
     (see above) so XML-only tools and a failed schema import can't leave a mutator
-    enabled. MCP tools are handled separately — the loop drops the MCP manager
-    entirely in plan mode."""
+    enabled. The plan marker also restricts dynamically discovered operations
+    at the authorization boundary, including aliases and backend rewrites."""
     try:
         # agent_tools / tool_parsing / tool_schemas form a mutually-circular
         # cluster that only resolves cleanly when entered via agent_tools.
@@ -217,18 +205,30 @@ def plan_mode_disabled_tools() -> Set[str]:
     # Subtract the allowlist from all known tool names (schema-derived plus the
     # static mutator backstop). Fail closed: if the schema import failed above,
     # the backstop alone still blocks known mutators.
-    return (all_names | _PLAN_MODE_KNOWN_MUTATORS) - PLAN_MODE_READONLY_TOOLS
+    disabled = (all_names | _PLAN_MODE_KNOWN_MUTATORS) - PLAN_MODE_READONLY_TOOLS
+    return disabled | BUILTIN_EMAIL_TOOLS | {PLAN_MODE_UNQUALIFIED_DENY}
+
+
+def plan_read_allowed(tool_name: str, *, backend_namespace: str = "native") -> bool:
+    from src.tool_capabilities import qualified_native_capability
+
+    if backend_namespace != "native":
+        return False
+    qualified = qualified_native_capability(tool_name)
+    if qualified is not None:
+        return qualified.plan_readable
+    return tool_name in PLAN_MODE_READONLY_TOOLS
 
 
 def email_tool_policy_names(tool_name: str) -> frozenset:
-    """All policy-equivalent spellings of a tool name.
+    """All policy-equivalent spellings of an email tool name.
 
-    A bare built-in email tool name and its MCP-qualified mcp__email__<name>
-    form dispatch to the same email server tool, but policy sources spell
-    them either way — plan mode and the MCP settings toggle write qualified
-    names into denylists, chat-level toggles write bare ones. Every gate must
-    match against the full alias set, or a call in one spelling slips past a
-    denylist entry written in the other. Non-email names alias only to
+    A bare built-in integration tool name and its MCP-qualified
+    mcp__<server>__<name> form dispatch to the same server tool, but policy
+    sources spell them either way — plan mode and the MCP settings toggle write
+    qualified names into denylists, chat-level toggles write bare ones. Every
+    gate must match against the full alias set, or a call in one spelling slips
+    past a denylist entry written in the other. Other names alias only to
     themselves.
     """
     if not isinstance(tool_name, str):
@@ -255,6 +255,33 @@ def is_public_blocked_tool(tool_name: Optional[str]) -> bool:
     if not isinstance(tool_name, str):
         return True
     return tool_name in NON_ADMIN_BLOCKED_TOOLS or tool_name.startswith("mcp__")
+
+
+def _is_existing_account(owner: Optional[str]) -> bool:
+    try:
+        from core.auth import AuthManager
+        from src.owner_identity import RESERVED_AUTH_USERNAMES, owner_key
+
+        account = owner_key(owner)
+        if not account or account in RESERVED_AUTH_USERNAMES:
+            return False
+        # None for an account that does not exist or is being deleted.
+        return AuthManager().get_user_created_stamp(account) is not None
+    except Exception as exc:
+        logger.warning("Unable to look up an account: %s", exc)
+        return False
+
+
+def is_own_account_tool(tool_name: Optional[str], owner: Optional[str]) -> bool:
+    """True when this account may use the tool for its own records."""
+    return (isinstance(tool_name, str) and tool_name.removeprefix("mcp__email__") in ACCOUNT_TOOLS
+            and (tool_name in ACCOUNT_TOOLS or tool_name.removeprefix("mcp__email__") in BUILTIN_EMAIL_TOOLS)
+            and _is_existing_account(owner))
+
+
+def is_tool_blocked_for_owner(tool_name: Optional[str], owner: Optional[str]) -> bool:
+    return (is_public_blocked_tool(tool_name) and not owner_is_admin_or_single_user(owner)
+            and not is_own_account_tool(tool_name, owner))
 
 
 def owner_is_admin_or_single_user(owner: Optional[str]) -> bool:
@@ -287,11 +314,56 @@ def owner_is_admin_or_single_user(owner: Optional[str]) -> bool:
         return False
 
 
+def _full_access_setting_enabled() -> bool:
+    """Read the global Full Access opt-in, failing closed on bad settings."""
+    try:
+        from src.settings import load_settings
+
+        return bool(load_settings().get("preview_full_access"))
+    except Exception:
+        return False
+
+
+def signed_in_admin(owner: Optional[str]) -> bool:
+    """Local operator privileges alone do not establish a signed-in chat."""
+    from src.owner_identity import RESERVED_AUTH_USERNAMES, auth_disabled, owner_key
+
+    account = owner_key(owner)
+    if auth_disabled() or not account or account in RESERVED_AUTH_USERNAMES:
+        return False
+    return owner_is_admin_or_single_user(owner)
+
+
+def trusted_full_access(owner: Optional[str]) -> bool:
+    """Only a signed-in administrator can use the Full Access switch."""
+    return signed_in_admin(owner) and _full_access_setting_enabled()
+
+
 def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:
     """Tools to hide/disable for this owner under public-user policy."""
     if owner_is_admin_or_single_user(owner):
         return set()
-    return set(NON_ADMIN_BLOCKED_TOOLS)
+    return set(NON_ADMIN_BLOCKED_TOOLS - ACCOUNT_TOOLS if _is_existing_account(owner) else NON_ADMIN_BLOCKED_TOOLS)
+
+
+TOOL_OFF_HELP = (
+    'This tool is turned off in Settings, so nothing was run. Do not guess its result. If the user needs it, '
+    'tell them to turn it on here, and include this link exactly: '
+    '[Open Built-in Tools](#settings-tools--builtin-tools)'
+)
+
+
+def turned_off_tool_help(tool_name: str, owner: Optional[str]) -> str:
+    """Explain a refused tool when a setting or sign-in requirement applies."""
+    from src.containment import ASK_ADMIN_HELP, commands_turned_off, unsandboxed_command_help
+    if not owner_is_admin_or_single_user(owner):
+        return ASK_ADMIN_HELP if tool_name in {"bash", "python"} and commands_turned_off() else ""
+    from src.settings import get_setting
+    if tool_name in (get_setting("disabled_tools", []) or []):
+        return TOOL_OFF_HELP
+    if tool_name in {"bash", "python"} and commands_turned_off():
+        return unsandboxed_command_help()
+    return ""
 
 
 def delegated_credential_blocked_tools() -> Set[str]:

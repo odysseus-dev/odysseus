@@ -7,7 +7,6 @@ preset is hidden from the preset list/dropdown.
 """
 
 from pathlib import Path
-import re
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,9 +18,8 @@ def _read(rel):
 TOOLBAR = _read("static/js/editor/build/toolbar.js")
 STROKE = _read("static/js/editor/tools/stroke.js")
 PIPELINE = _read("static/js/editor/stroke-pipeline.js")
-EDITOR = _read("static/js/galleryEditor.js")
+WIRE_TOOLBAR = _read("static/js/editor/wire-toolbar.js")
 SLIDERS = _read("static/js/editor/stroke-tool-sliders.js")
-SW = _read("static/sw.js")
 
 
 def test_pixel_is_a_tool_with_an_icon():
@@ -46,15 +44,12 @@ def test_pixel_stroke_is_handled_by_the_shared_pipeline():
 
 
 def test_editor_registers_the_pixel_tool_everywhere():
-    assert "'brush', 'pixel', 'eraser'" in EDITOR  # _pixelPaintTools
-    assert "const needsBrush = ['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn'].includes(toolId);" in EDITOR
-    assert "const strokeTool = (toolId === 'brush' || toolId === 'pixel' || toolId === 'dodge' || toolId === 'burn') ? 'brush'" in EDITOR
-    assert "'brush', 'pixel', 'gradient', 'bucket'" in EDITOR  # hasToolControls
-    assert "'brush', 'pixel', 'eraser', 'inpaint', 'lasso'" in EDITOR  # useCircle
+    rasterize = _read("static/js/editor/rasterize-prompts.js")
+    assert "'brush', 'pixel', 'eraser'" in rasterize  # _pixelPaintTools
+    assert "const needsBrush = ['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn'].includes(toolId);" in WIRE_TOOLBAR
+    assert "const strokeTool = (toolId === 'brush' || toolId === 'pixel' || toolId === 'dodge' || toolId === 'burn') ? 'brush'" in WIRE_TOOLBAR
+    assert "'brush', 'pixel', 'gradient', 'bucket'" in WIRE_TOOLBAR  # hasToolControls
+    assert "'brush', 'pixel', 'eraser', 'inpaint', 'lasso'" in WIRE_TOOLBAR  # useCircle
     # selecting the Pixel tool forces the pixel flag; brush/eraser drop it
-    assert "if (toolId === 'pixel') state.brushPixel = true;" in EDITOR
-    assert "else if (toolId === 'brush' || toolId === 'eraser') state.brushPixel = false;" in EDITOR
-
-
-def test_sw_cache_name_bumped():
-    assert re.search(r"odysseus-v\d+-pr40-editor-precache", SW)
+    assert "if (toolId === 'pixel') state.brushPixel = true;" in WIRE_TOOLBAR
+    assert "else if (toolId === 'brush' || toolId === 'eraser') state.brushPixel = false;" in WIRE_TOOLBAR

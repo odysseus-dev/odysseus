@@ -1,5 +1,4 @@
 import json
-import re
 import subprocess
 import textwrap
 from pathlib import Path
@@ -8,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BATCH_MODULE = (ROOT / "static/js/editor/batch-runner.js").as_uri()
 GALLERY = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
 ACTIONS_PANEL = ROOT / "static/js/editor/actions-panel.js"
 SW = ROOT / "static/sw.js"
 
@@ -80,13 +80,15 @@ def test_batch_runner_tolerates_an_empty_document_list():
 
 def test_gallery_editor_exposes_the_batch_documents_op():
     src = GALLERY.read_text()
-    assert "'actions.batchDocuments':" in src
-    assert "import { runBatchOverDocuments } from './editor/batch-runner.js';" in src
-    assert "import { createActionsPanel, ACTION_COMMANDS } from './editor/actions-panel.js';" in src
-    assert "ACTION_COMMANDS.map(([id, , sel]) => [id, sel])" in src
-    assert "runBatchOverDocuments({ documents: _openDocuments.map((d) => ({ id: d.id, name: d.name }))" in src
-    assert "await invoke('document.switch', { id: doc.id });" in src
-    assert "JSON.parse(localStorage.getItem('ge-actions') || '{}')[name]" in src
+    control_commands = CONTROL_COMMANDS.read_text()
+    assert "'actions.batchDocuments':" in control_commands
+    assert "import { runBatchOverDocuments } from './batch-runner.js';" in control_commands
+    assert "import { createActionsPanel } from './editor/actions-panel.js';" in src
+    assert "import { ACTION_COMMANDS } from './actions-panel.js';" in control_commands
+    assert "ACTION_COMMANDS.map(([id, , sel]) => [id, sel])" in control_commands
+    assert "runBatchOverDocuments({ documents: _openDocuments.map((d) => ({ id: d.id, name: d.name }))" in control_commands
+    assert "await invoke('document.switch', { id: doc.id });" in control_commands
+    assert "JSON.parse(localStorage.getItem('ge-actions') || '{}')[name]" in control_commands
 
 
 def test_actions_panel_has_a_batch_docs_button():
@@ -100,5 +102,4 @@ def test_actions_panel_has_a_batch_docs_button():
 
 def test_service_worker_precaches_the_batch_runner():
     src = SW.read_text()
-    assert re.search(r"odysseus-v\d+-pr40-editor-precache", src)
     assert "'/static/js/editor/batch-runner.js'," in src

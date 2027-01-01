@@ -64,7 +64,7 @@ def test_edit_progress_rejects_an_unsafe_request_id(monkeypatch):
 
 
 def test_edit_progress_returns_provider_payload(monkeypatch):
-    endpoint = SimpleNamespace(base_url="http://100.69.120.65:8188/v1", api_key="k")
+    endpoint = SimpleNamespace(base_url="http://100.64.0.10:8188/v1", api_key="k")
     monkeypatch.setattr(gallery, "SessionLocal", lambda: _fake_db())
     monkeypatch.setattr(gallery, "require_privilege", lambda *a: "alice")
     monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *a: endpoint)
@@ -78,8 +78,7 @@ def test_edit_progress_returns_provider_payload(monkeypatch):
             json={"stage": "editing", "step": 3, "steps": 8, "eta_s": 42.0, "progress": 0.375},
         )
 
-    client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: client(transport=httpx.MockTransport(respond), **k))
+    monkeypatch.setattr("src.url_safety.SafeAsyncTransport", lambda **_: httpx.MockTransport(respond))
     out = asyncio.run(_route("/api/image/edit-progress").endpoint(_Req({"request_id": "abc-123"})))
     assert out["available"] is True
     assert out["stage"] == "editing"  # passed through unchanged
@@ -88,33 +87,28 @@ def test_edit_progress_returns_provider_payload(monkeypatch):
 
 
 def test_edit_progress_available_false_when_provider_has_no_route(monkeypatch):
-    endpoint = SimpleNamespace(base_url="http://100.69.120.65:8188/v1", api_key="k")
+    endpoint = SimpleNamespace(base_url="http://100.64.0.10:8188/v1", api_key="k")
     monkeypatch.setattr(gallery, "SessionLocal", lambda: _fake_db())
     monkeypatch.setattr(gallery, "require_privilege", lambda *a: "alice")
     monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *a: endpoint)
 
-    client = httpx.AsyncClient
     monkeypatch.setattr(
-        httpx, "AsyncClient",
-        lambda **k: client(transport=httpx.MockTransport(lambda req: httpx.Response(404)), **k),
+        "src.url_safety.SafeAsyncTransport",
+        lambda **_: httpx.MockTransport(lambda request: httpx.Response(404)),
     )
     out = asyncio.run(_route("/api/image/edit-progress").endpoint(_Req({"request_id": "abc"})))
     assert out["available"] is False
 
 
 def test_edit_progress_available_false_when_unreachable(monkeypatch):
-    endpoint = SimpleNamespace(base_url="http://100.69.120.65:8188/v1", api_key="k")
+    endpoint = SimpleNamespace(base_url="http://100.64.0.10:8188/v1", api_key="k")
     monkeypatch.setattr(gallery, "SessionLocal", lambda: _fake_db())
     monkeypatch.setattr(gallery, "require_privilege", lambda *a: "alice")
     monkeypatch.setattr(gallery, "_first_visible_image_endpoint", lambda *a: endpoint)
 
-    class Boom:
-        async def __aenter__(self):
-            raise httpx.ConnectError("nope")
+    def unreachable(request):
+        raise httpx.ConnectError("Fixture endpoint unavailable", request=request)
 
-        async def __aexit__(self, *a):
-            return False
-
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: Boom())
+    monkeypatch.setattr("src.url_safety.SafeAsyncTransport", lambda **_: httpx.MockTransport(unreachable))
     out = asyncio.run(_route("/api/image/edit-progress").endpoint(_Req({"request_id": "abc"})))
     assert out["available"] is False

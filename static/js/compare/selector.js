@@ -2,12 +2,12 @@
 import state from './state.js';
 import Storage from '../storage.js';
 import { fetchModels, _persistSelections, getExcludedModels } from './models.js';
-import { showScoreboard } from './scoreboard.js?v=20260909voteconfirmalign1';
+import { showScoreboard } from './scoreboard.js?v=20261231release104';
 import { EYE_OPEN, EYE_CLOSED, ICON_DICE, ICON_PARALLEL, ICON_SEQUENTIAL, SAVE_ICON, WAVE_FRAMES, CHAT_ICON } from './icons.js?v=20260908compareprompts1';
 import { _clearProbeWaves } from './probe.js';
-import uiModule from '../ui.js?v=20260916largetoolscroll1';
+import uiModule from '../ui.js?v=20261231release104';
 import spinnerModule from '../spinner.js';
-import themeModule from '../theme.js?v=20260911organsrain1';
+import themeModule from '../theme.js?v=20261231release104';
 
 const escapeHtml = uiModule.esc;
 
@@ -44,16 +44,6 @@ function disableToolToggles() {
       if (chk.checked) { chk.checked = false; chk.dispatchEvent(new Event('change')); }
     }
   });
-}
-
-/** Restore tool toggles to pre-compare state. */
-function restoreToolToggles() {
-  if (!state._savedToggles) return;
-  Object.entries(state._savedToggles).forEach(([id, wasChecked]) => {
-    const chk = document.getElementById(id);
-    if (chk && wasChecked && !chk.checked) { chk.checked = true; chk.dispatchEvent(new Event('change')); }
-  });
-  state._savedToggles = null;
 }
 
 /** Show model selection modal with dynamic model list + toggles. */
@@ -1417,4 +1407,4 @@ async function showModelSelector() {
   });
 }
 
-export { showModelSelector, disableToolToggles, restoreToolToggles, _syncToolbarIndicator };
+export { showModelSelector, disableToolToggles, _syncToolbarIndicator };

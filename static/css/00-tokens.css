@@ -26,6 +26,10 @@
  *   Syntax:   --hl-keyword, --hl-string, --hl-comment, --hl-function,
  *             --hl-number, --hl-builtin, --hl-variable, --hl-params,
  *             --hl-bg, --hl-fg
+ *   Markdown: --md-heading-1..6, --md-bold, --md-italic, --md-bold-italic,
+ *             --md-strikethrough, --md-inline-code, --md-quote-text,
+ *             --md-quote-border, --md-rule, --md-list-marker, --md-link,
+ *             --md-link-underline, --md-table-header
  *   Accents:  --accent-primary, --accent-error (set by theme.js)
  *   Semantic: --color-error, --color-success, --color-warning, --color-danger,
  *             --color-accent, --color-muted, --color-muted-alt
@@ -63,8 +67,6 @@
   --color-success: #4caf50;
   --color-warning: #f0ad4e;
   --color-danger: #c0392b;
-  --color-recording: #ff3b30;
-  --color-recording-hover: #d63031;
   --color-muted: #888;
   --color-muted-alt: #6b7280;
   --color-accent: #00aaff;
@@ -91,6 +93,10 @@
   /* Full-height sheets start clear of the status-bar blur; flush when there is no inset */
   --sheet-top: calc(var(--safe-top) + min(var(--safe-top), 24px));
   --app-height: 100dvh;
+  /* Height of every full-height sheet on phones. Unlike --app-height it ignores the keyboard in a browser tab,
+     where sheets hang from the bottom of the full page. */
+  --screen-height: 100dvh;
+  --sheet-height: calc(var(--screen-height) - var(--sheet-top));
 }
 /* The on-screen keyboard covers the home indicator */
 :root.keyboard-open { --safe-bottom: 0px; }
@@ -100,7 +106,10 @@
    stops body's background reaching the canvas, so html paints it instead. */
 @media (display-mode: standalone) {
   @supports (-webkit-touch-callout: none) {
-    :root { --app-height: 100lvh; }
+    :root { --app-height: 100lvh; --screen-height: 100lvh; }
+    /* Pages iOS starts below the status bar are not as tall as the screen; lvh would make them slide */
+    :root.below-status-bar { --app-height: 100dvh; --screen-height: 100dvh; }
+    :root.keyboard-open { --screen-height: var(--keyboard-viewport-height, 100lvh); }
     html { height: var(--app-height); background-color: var(--bg); }
     body { contain: layout; overflow: clip; }
   }
@@ -149,6 +158,17 @@ body {
 }
 /* iOS keeps the full height when the keyboard opens; size the shell to what is visible */
 :root.keyboard-open body { height: var(--keyboard-viewport-height, var(--app-height)); }
+@media (max-width: 768px) {
+  html.keyboard-open body {
+    position: fixed;
+    /* iOS can pan the visible area down the page; without this the composer ends that far above the keyboard */
+    top: var(--keyboard-viewport-top, 0px);
+    left: 0;
+    right: 0;
+    width: 100%;
+    overscroll-behavior: none;
+  }
+}
 
 /* Self-hosted Fira Code font */
 @font-face { font-family: 'Fira Code'; font-weight: 300; font-style: normal; font-display: swap; src: url('/static/fonts/FiraCode-Light.woff2') format('woff2'); }

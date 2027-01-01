@@ -1,6 +1,6 @@
 // Pixel-level retouch helpers for the editor. Pure/DOM-free so they can be
 // unit-tested in Node. Each function takes/returns plain typed arrays so the
-// caller (galleryEditor.js control ops) owns the canvas plumbing.
+// caller (control-commands.js) owns the canvas plumbing.
 //
 // Covers: Camera-Raw-style auto tone/colour/white-balance, frequency-separation
 // skin smoothing (keeps texture), blemish removal, teeth whitening, and a
@@ -50,7 +50,6 @@ export function boxBlurRGB(src, width, height, radius) {
 function clampX(v, w) { return v < 0 ? 0 : v >= w ? w - 1 : v; }
 function clampY(v, h) { return v < 0 ? 0 : v >= h ? h - 1 : v; }
 
-function toGray(data, i) { return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]; }
 
 // Camera-Raw-style auto analysis: per-channel clipped black/white points,
 // gray-world + white-patch blended white balance gains, and an exposure/contrast

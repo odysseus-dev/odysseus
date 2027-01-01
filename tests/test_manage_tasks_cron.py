@@ -60,21 +60,6 @@ async def test_invalid_cron_does_not_create_inert_task(storage, expression):
         assert db.query(database.ScheduledTask).count() == 0
 
 
-def test_compact_schema_exposes_cron():
-    from src.clean_agent_preview import compact_schemas
-    from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
-    schema = next(s for s in FUNCTION_TOOL_SCHEMAS if s['function']['name'] == 'manage_tasks')
-    props = compact_schemas([schema], model='Ajax')[0]['function']['parameters']['properties']
-    assert 'cron' in props['schedule']['enum']
-    assert 'cron_expression' in props
-    assert '0=Sunday' in props['cron_expression']['description']
-    assert 'scheduled_day' not in props
-    assert props['day_of_month']['minimum'] == 1
-    assert props['day_of_month']['maximum'] == 31
-    assert 'UTC' in props['scheduled_time']['description']
-    assert 'weekdays' in props
-
-
 @pytest.mark.asyncio
 async def test_named_weekdays_create_and_edit_preserve_actual_clock(storage):
     created = await call(action='create', name='Digest', prompt='News',

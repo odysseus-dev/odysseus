@@ -36,12 +36,14 @@ from .cache import (
 from .query import _cache_duration_for_query
 from .ranking import rank_search_results
 from .providers import (
+    refused_engines,
     searxng_search_api,
     brave_search,
     duckduckgo_search,
     google_pse_search,
     tavily_search,
     serper_search,
+    you_com_search,
     _get_search_settings,
     _get_provider_key,
     _get_result_count,
@@ -122,6 +124,8 @@ def _call_provider(provider_name: str, query: str, count: int, time_filter: str 
         return tavily_search(query, count, time_filter)
     elif provider_name == "serper":
         return serper_search(query, count, time_filter)
+    elif provider_name == "you_com":
+        return you_com_search(query, count, time_filter)
     return []
 
 
@@ -146,7 +150,7 @@ def _build_provider_chain(primary: str) -> List[str]:
     configured = [provider for provider in chain if provider_configured(provider)]
     for provider in set(chain) - set(configured):
         logger.warning("Skipping unconfigured search provider: %s", provider)
-    if primary == "searxng" and "searxng_yep" not in configured:
+    if "searxng" in configured and primary == "searxng" and "searxng_yep" not in configured:
         # The no-key DuckDuckGo fallback can be configured yet unavailable or
         # CAPTCHA-limited. Always retain a distinct engine on the private
         # metasearch instance before reporting retrieval failure.
@@ -1038,6 +1042,7 @@ def comprehensive_web_search(
     provider_chain = _build_provider_chain(search_provider)
 
     search_results = []
+    refused_engines.set({})
     provider_attempts = {}
     for provider_name in provider_chain:
         last_err = None
@@ -1099,7 +1104,17 @@ def comprehensive_web_search(
     if not search_results:
         tally = ", ".join(f"{p}:{r}" for p, r in provider_attempts.items()) or "no providers configured"
         any_errors = any(r.startswith("error") for r in provider_attempts.values())
-        if any_errors:
+        refused = refused_engines.get()
+        if refused:
+            reasons = ", ".join(f"{name}: {reason}" for name, reason in sorted(refused.items()))
+            msg = (
+                f"No search results: some search engines refused the request ({reasons}). "
+                "So this does not mean there is nothing to find. Tell the user that in one short line. "
+                "If you answer from memory, say that you could not check it. "
+                "It often works again after a while. To use another search provider: "
+                "[Open Web Search settings](#settings-search--web-search)"
+            )
+        elif any_errors:
             msg = f"Web search failed — all providers errored or returned empty. Tried: {tally}"
         else:
             msg = (

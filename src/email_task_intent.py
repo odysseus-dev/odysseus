@@ -80,11 +80,10 @@ def email_composition_schemas(schemas):
     return result
 
 
-def email_style_context(settings, *, account=''):
-    """Select the existing per-account preference, then the global fallback."""
-    by_account = settings.get('email_writing_styles_by_account') or {}
-    style = by_account.get(account) if isinstance(by_account, dict) and account else ''
-    style = str(style or settings.get('email_writing_style') or '').strip()
+def email_style_context(settings, *, account='', owner=None):
+    """Select the current owner's authorized email style, never a global member fallback."""
+    from src.document_writing_style import email_style_for_owner
+    style = email_style_for_owner(settings, account, owner)
     if not style:
         return None
     from src.prompt_security import untrusted_context_message

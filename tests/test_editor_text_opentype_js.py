@@ -35,7 +35,7 @@ def test_text_controls_have_opentype_toggles():
 
 
 def test_gallery_wires_opentype_toggles():
-    src = read("static/js/galleryEditor.js")
+    src = read("static/js/editor/text-controls.js")
     for token in [
         "ge-text-small-caps",
         "ge-text-kerning",

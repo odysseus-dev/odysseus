@@ -20,7 +20,7 @@ There are **three** catalogs that must agree:
 
 | Catalog | File | Owner |
 |---|---|---|
-| Client control ops | `static/js/galleryEditor.js` | PHOTOSHOP |
+| Client control ops | `static/js/editor/control-commands.js` | PHOTOSHOP |
 | Server `OP_CATALOG` | `routes/editor_agent_routes.py` | HARNESS |
 | Style guide / planner | `src/editor_style_guide.py` + `nl-edit.js` | HARNESS + PHOTOSHOP |
 
@@ -251,5 +251,5 @@ Kept for provenance. Failures were all the server planner emitting a generic
 
 Recon inventory captured from `static/js/editor/build/topbar.js`,
 `static/js/editor/build/toolbar.js`, `static/js/editor/canvas-context-menu.js`,
-`static/js/galleryEditor.js` (`installEditorControl`), `static/js/editor/nl-edit.js`,
+`static/js/editor/control-commands.js` (`installControlCommands`), `static/js/editor/nl-edit.js`,
 `routes/editor_agent_routes.py`, and `src/editor_style_guide.py`.

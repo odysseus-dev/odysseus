@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTROLS = ROOT / "static/js/editor/build/controls.js"
 RIGHT_PANEL = ROOT / "static/js/editor/build/right-panel.js"
 GALLERY = ROOT / "static/js/galleryEditor.js"
+WIRE_TOOLBAR = ROOT / "static/js/editor/wire-toolbar.js"
 CROP = ROOT / "static/js/editor/tools/crop.js"
 STATE = ROOT / "static/js/editor/state.js"
 CSS = ROOT / "static/css/13-image-editor.css"
@@ -40,8 +41,9 @@ def test_state_and_right_panel_seed_preset():
 
 def test_gallery_shows_section_and_wires_presets():
     src = _read(GALLERY)
-    assert "cropSection.style.display = toolId === 'crop'" in src
-    assert "'gradient', 'bucket', 'crop', 'eraser'" in src
+    wire_toolbar = _read(WIRE_TOOLBAR)
+    assert "cropSection.style.display = toolId === 'crop'" in wire_toolbar
+    assert "'gradient', 'bucket', 'crop', 'eraser'" in wire_toolbar
     assert "applyCropPreset" in src
     # Wiring runs after the controls mount, so it resolves via getElementById.
     assert "document.getElementById('ge-crop-presets')" in src

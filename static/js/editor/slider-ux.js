@@ -20,7 +20,7 @@
  */
 import { state } from './state.js';
 
-export function wireSliderUx({ registerDocClickAway }) {
+export function wireSliderUx({ registerDocClickAway, signal }) {
   const container = state.container;
   if (!container) return;
 
@@ -74,6 +74,10 @@ export function wireSliderUx({ registerDocClickAway }) {
     sliderBubble.hidden = true;
     sliderBubbleSlider = null;
   }
+  signal?.addEventListener('abort', () => {
+    hideSliderBubble();
+    sliderBubble.remove();
+  }, { once: true });
 
   const slidingTimers = new WeakMap();
   // Desktop: only the layer-opacity slider gets the bubble (eraser-
@@ -112,12 +116,12 @@ export function wireSliderUx({ registerDocClickAway }) {
         sliderBubble.textContent = bubbleText(slider);
       });
     }
-  }, true);
+  }, { capture: true, signal });
   document.addEventListener('pointermove', (e) => {
     if (!sliderBubbleSlider) return;
     bubblePos(sliderBubbleSlider, e.clientX);
     sliderBubble.textContent = bubbleText(sliderBubbleSlider);
-  });
+  }, { signal });
   const scheduleSliderRelease = (slider) => {
     if (!slider) return;
     const old = slidingTimers.get(slider);
@@ -131,7 +135,7 @@ export function wireSliderUx({ registerDocClickAway }) {
   document.addEventListener('pointerup', () => {
     container.querySelectorAll('input[type="range"].is-using').forEach(scheduleSliderRelease);
     hideSliderBubble();
-  });
+  }, { signal });
 
   // ── Click value chip to type a number ──
   // Replaces the chip with a tiny inline input until blur/Enter,

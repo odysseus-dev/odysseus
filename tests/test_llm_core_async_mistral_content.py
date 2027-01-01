@@ -41,7 +41,7 @@ def _call(monkeypatch, content):
     ))
 
 
-def test_llm_call_async_normalizes_mistral_structured_content(monkeypatch):
+def test_llm_call_async_returns_only_mistral_text_blocks(monkeypatch):
     out = _call(monkeypatch, [
         {"type": "thinking",
          "thinking": [{"type": "text", "text": "Let me work through this..."}],
@@ -49,21 +49,20 @@ def test_llm_call_async_normalizes_mistral_structured_content(monkeypatch):
         {"type": "text", "text": "The answer is 42."},
     ])
     assert isinstance(out, str), f"expected str, got {type(out).__name__}"
-    assert "The answer is 42." in out
-    assert "Let me work through this..." in out
+    assert out == "The answer is 42."
     # The cache must hold the normalised string, not the raw list,
     # otherwise repeat calls serve the poisoned value.
     assert all(isinstance(v, str) for v in llm_core._response_cache.values())
 
 
-def test_llm_call_async_thinking_only_still_returns_str(monkeypatch):
+def test_llm_call_async_mistral_thinking_only_leaves_answer_empty(monkeypatch):
     out = _call(monkeypatch, [
         {"type": "thinking",
          "thinking": [{"type": "text", "text": "still thinking"}],
          "closed": True},
     ])
     assert isinstance(out, str)
-    assert "still thinking" in out
+    assert out == ""
 
 
 def test_llm_call_async_plain_string_passthrough(monkeypatch):

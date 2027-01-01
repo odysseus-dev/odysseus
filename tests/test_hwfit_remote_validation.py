@@ -87,9 +87,6 @@ def test_detect_system_option_host_never_starts_ssh(monkeypatch):
         )
     finally:
         hardware._cache_by_host.clear()
-        hardware._remote_host = None
-        hardware._remote_port = None
-        hardware._remote_platform = None
 
     assert result == {
         "error": "Cannot connect to -oProxyCommand=sh",

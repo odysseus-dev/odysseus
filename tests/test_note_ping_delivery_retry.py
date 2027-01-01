@@ -31,7 +31,7 @@ def reminder_scan(tmp_path, monkeypatch):
         return httpx.Response(statuses.pop(0))
 
     real_client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(deliver), **kw))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(**{**kw, "transport": httpx.MockTransport(deliver)}))
     monkeypatch.setattr(settings, "load_settings", lambda: channel)
     monkeypatch.setattr(integrations, "load_integrations", lambda: [{"id": "audit", "preset": "ntfy", "base_url": "https://reminder.example.test", "enabled": True}])
     monkeypatch.setattr(note_routes, "_scheduler_ref", SimpleNamespace(add_notification=lambda **kw: notices.append(kw)))
@@ -123,3 +123,20 @@ async def test_pruning_retains_dispatcher_receipt_and_other_due_note(reminder_sc
     assert set(cache) == {"note-1", "later"}
     assert cache["note-1"]["channel"] == "webhook"
     assert cache["later"]["channel"] == "email"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds, rings", [(-80, True), (0, True), (25, True), (45, False), (80, False), (-100, False)])
+async def test_a_reminder_does_not_ring_a_minute_early(reminder_scan, seconds, rings):
+    import contextlib
+
+    from core import database
+    from src.builtin_actions import TaskNoop
+    scan = reminder_scan
+    scan.statuses[:] = [200]
+    with scan.factory() as db:
+        db.get(database.Note, "note-1").due_date = (scan.instant + datetime.timedelta(seconds=seconds)).isoformat()
+        db.commit()
+    with contextlib.suppress(TaskNoop):
+        await scan.scan()
+    assert len(scan.calls) == rings

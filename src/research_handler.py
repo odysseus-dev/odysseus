@@ -44,6 +44,29 @@ def _bounded_int(value, *, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, n))
 
 
+def run_time_limit() -> Optional[int]:
+    """Seconds a whole run may take ("Max time" in Settings), None for no limit."""
+    from src.settings import get_setting
+    try:
+        seconds = int(get_setting("research_run_timeout_seconds", 1800))
+    except (TypeError, ValueError):
+        seconds = 1800
+    return None if seconds <= 0 else _bounded_int(seconds, default=1800, minimum=60, maximum=86400)
+
+
+def search_time_limit(endpoint: str, run_limit: Optional[int]) -> int:
+    """Seconds after which a run starts no further search round.
+
+    Five minutes keep a paid model from searching on and on. A self-hosted one
+    can need them for its plan alone, so it may search for three quarters of the
+    run and has the rest for the report.
+    """
+    from src.model_context import is_local_endpoint
+    if not is_local_endpoint(endpoint):
+        return 300
+    return 1800 if run_limit is None else run_limit * 3 // 4
+
+
 def _format_probe_failure(model: str, exc: Exception) -> str:
     """Turn a failed research model probe into a user-facing message."""
     detail = getattr(exc, "detail", None)
@@ -80,6 +103,8 @@ class ResearchHandler:
     def __init__(self):
         self._legacy_engine = None
         self._active_tasks: Dict[str, dict] = {}
+        self._owned_tasks: set[asyncio.Task] = set()
+        self._shutdown = False
         self._initialize_legacy_engine()
         RESEARCH_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -186,53 +211,6 @@ class ResearchHandler:
 
         return _fallback()
 
-    async def generate_plan(
-        self, query: str, llm_endpoint: str, llm_model: str, llm_headers: dict = None,
-    ) -> Optional[dict]:
-        """Generate a research plan for user review before starting research."""
-        try:
-            from src.deep_research import RESEARCH_PLAN_PROMPT, current_date_context
-            from src.llm_core import llm_call_async
-
-            prompt = current_date_context() + RESEARCH_PLAN_PROMPT.format(question=query)
-            response = await llm_call_async(
-                url=llm_endpoint,
-                model=llm_model,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.3,
-                max_tokens=1024,
-                headers=llm_headers,
-                timeout=30,
-                max_retries=1,
-            )
-            response = strip_thinking(response)
-
-            # Try to parse structured plan
-            import json as _json
-            parsed = None
-            try:
-                # Try to extract JSON from response
-                _clean = response.strip()
-                if _clean.startswith("```"):
-                    _clean = re.sub(r'^```(?:json)?\s*', '', _clean)
-                    _clean = re.sub(r'\s*```$', '', _clean)
-                import re as _re
-                _match = _re.search(r'\{[\s\S]*\}', _clean)
-                if _match:
-                    parsed = _json.loads(_match.group())
-            except Exception:
-                pass
-
-            return {
-                "sub_questions": parsed.get("sub_questions", []) if parsed else [],
-                "key_topics": parsed.get("key_topics", []) if parsed else [],
-                "success_criteria": parsed.get("success_criteria", "") if parsed else "",
-                "raw": response,
-            }
-        except Exception as e:
-            logger.warning(f"Research plan generation failed: {e}")
-            return None
-
     # ------------------------------------------------------------------
     # Task registry — background research with persistence
     # ------------------------------------------------------------------
@@ -259,7 +237,7 @@ class ResearchHandler:
         query: str,
         llm_endpoint: str,
         llm_model: str,
-        max_time: int = 300,
+        max_time: int = None,
         hard_timeout: int = None,
         llm_headers: dict = None,
         on_complete: callable = None,
@@ -278,30 +256,15 @@ class ResearchHandler:
         max_rounds is the safety cap; the AI's _should_stop decision (after
         min_rounds) terminates the loop earlier in normal operation.
         """
+        if getattr(self, '_shutdown', False):
+            raise RuntimeError("Research handler is shut down")
         if _research_json_path(session_id) is None:
             raise ValueError("Invalid research session_id")
 
-        # Resolve the hard wall-clock timeout from settings when the caller
-        # didn't pin one. Local / edge models routinely need more than the
-        # old 600s default to finish a deep-research synthesis. A setting of
-        # 0 disables the cap entirely (unlimited run); any other value is
-        # bounded to [60, 86400] so a misconfigured settings.json can't
-        # explode into a multi-day hang.
         if hard_timeout is None:
-            from src.settings import get_setting
-            try:
-                raw_timeout = int(get_setting("research_run_timeout_seconds", 1800))
-            except (TypeError, ValueError):
-                raw_timeout = 1800
-            if raw_timeout <= 0:
-                hard_timeout = None  # 0 = no wall-clock cap (asyncio.wait_for timeout=None)
-            else:
-                hard_timeout = _bounded_int(
-                    raw_timeout,
-                    default=1800,
-                    minimum=60,
-                    maximum=86400,
-                )
+            hard_timeout = run_time_limit()
+        if max_time is None:
+            max_time = search_time_limit(llm_endpoint, hard_timeout)
 
         # Cancel any existing research for this session
         if session_id in self._active_tasks:
@@ -360,6 +323,8 @@ class ResearchHandler:
                     ),
                     timeout=hard_timeout,
                 )
+                if entry["status"] != "running":
+                    return
                 entry["result"] = result
                 entry["status"] = "done"
                 self._save_result(session_id, entry)
@@ -372,6 +337,8 @@ class ResearchHandler:
                 except Exception as cb_err:
                     logger.error(f"on_complete callback failed: {cb_err}")
             except asyncio.TimeoutError:
+                if entry["status"] != "running":
+                    return
                 logger.error(f"Research hard timeout ({hard_timeout}s) for session {session_id}")
                 entry["status"] = "error"
                 # If we have partial results, save what we have
@@ -396,6 +363,8 @@ class ResearchHandler:
                 entry["status"] = "cancelled"
                 raise
             except Exception as e:
+                if entry["status"] != "running":
+                    return
                 logger.error(f"Background research failed: {e}", exc_info=True)
                 # Preserve partial findings if available (mirrors timeout branch)
                 researcher = entry.get("researcher")
@@ -420,7 +389,31 @@ class ResearchHandler:
 
         task = asyncio.create_task(_run())
         entry["task"] = task
+        # A replacement removes its predecessor from _active_tasks while that
+        # task may still be closing a provider. Retain cleanup ownership too.
+        if not hasattr(self, '_owned_tasks'):
+            self._owned_tasks = set()
+        self._owned_tasks.add(task)
+        task.add_done_callback(self._owned_tasks.discard)
         return {"session_id": session_id, "status": "running", "query": query}
+
+    async def shutdown(self, timeout: float = 10) -> int:
+        """Cancel active research and wait up to timeout seconds for cleanup.
+
+        Returns the number of tasks still pending after the bounded wait.
+        """
+        self._shutdown = True
+        tasks = set(getattr(self, '_owned_tasks', ()))
+        for session_id, entry in list(self._active_tasks.items()):
+            if entry.get("status") == "running":
+                self.cancel_research(session_id)
+            task = entry.get("task")
+            if task is not None and not task.done():
+                tasks.add(task)
+        if not tasks:
+            return 0
+        _, pending = await asyncio.wait(tasks, timeout=max(0, timeout))
+        return len(pending)
 
     def get_status(self, session_id: str) -> Optional[dict]:
         """Get current research status for a session."""
@@ -1047,7 +1040,7 @@ class ResearchHandler:
                 llm_model=llm_model,
                 llm_headers=llm_headers,
                 max_rounds=max_rounds,
-                min_rounds=max(2, max_rounds - 2),
+                min_rounds=min(2, max_rounds),
                 max_time=max_time,
                 max_report_tokens=_max_report_tokens,
                 extraction_timeout=_extraction_timeout,

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests.helpers.document_source import document_source
+from tests.helpers.document_source import document_source, function_body
 from tests.helpers.js_modules import email_library_source, js_function_source
 
 
@@ -110,9 +110,13 @@ def test_library_reply_open_carries_immutable_mailbox_context():
     assert "return onEmailClick({ ...options, mailboxContext });" in library_source
     assert "mailboxContext?.messageFolder || _currentFolder" in inbox_source
     assert "mailboxContextIsCurrent()" in inbox_source
+    reply_start = inbox_source.index(
+        "let existingDocId = null;",
+        inbox_source.index("let replyDraftOpened = false;"),
+    )
     reply_branch = inbox_source[
-        inbox_source.index("const reuseExisting = mode !== 'forward'"):
-        inbox_source.index("const createReplyDoc =", inbox_source.index("const reuseExisting = mode !== 'forward'"))
+        reply_start:
+        inbox_source.index("const createReplyDoc =", reply_start)
     ]
     assert reply_branch.index("if (!isCurrentOpen()) return;") < reply_branch.index("_createEmailChat(data")
     assert "let activeSid = sessionModule?.getCurrentSessionId?.() || '';" in reply_branch
@@ -122,7 +126,7 @@ def test_library_reply_open_carries_immutable_mailbox_context():
 
 def test_attachment_warning_only_checks_authored_reply_text():
     source = document_source()
-    helper = source[source.index("function _bodyMentionsAttachment"):source.index("\n\n  function _clearMissingAttachmentWarnings", source.index("function _bodyMentionsAttachment"))]
+    helper = function_body("_bodyMentionsAttachment")
 
     assert "_emailReplyOwnText(text)" in helper
     assert "text.split(/^>|^On .* wrote:/m)" not in helper
@@ -130,7 +134,7 @@ def test_attachment_warning_only_checks_authored_reply_text():
 
 def test_email_send_saves_recovery_draft_before_send_and_retains_it_on_failure():
     source = document_source()
-    send = source[source.index("async function _sendEmail"):source.index("\n\n  async function _saveDraft", source.index("async function _sendEmail"))]
+    send = function_body("_sendEmail")
 
     assert "async function _saveEmailDraftForRecovery" in source
     assert send.index("_saveEmailDraftForRecovery({") < send.index("fetch(`${API_BASE}/api/email/send`")
@@ -145,7 +149,7 @@ def test_email_send_saves_recovery_draft_before_send_and_retains_it_on_failure()
 @pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
 def test_inbox_late_read_response_cannot_apply_after_newer_open():
     source = _INBOX_JS.read_text(encoding="utf-8")
-    function = _extract_between(source, "async function _openEmail", "\nfunction _showEmailMenu")
+    function = js_function_source("_openEmail", source)
     assert "let _openEmailRequestSeq = 0;" in source
 
     harness = f"""
@@ -201,7 +205,7 @@ realLog(JSON.stringify({{ calls, oldRead: oldEmail.is_read, newerRead: newerEmai
 @pytest.mark.parametrize("context_change", ["account", "folder", "library"])
 def test_inbox_late_read_response_cannot_apply_after_mailbox_switch(context_change):
     source = _INBOX_JS.read_text(encoding="utf-8")
-    function = _extract_between(source, "async function _openEmail", "\nfunction _showEmailMenu")
+    function = js_function_source("_openEmail", source)
 
     changes = {
         "account": "window.__odysseusActiveEmailAccount = 'acct-b';",

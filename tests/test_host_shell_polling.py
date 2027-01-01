@@ -8,7 +8,6 @@ from src.agent_tools.subprocess_tools import (
     _host_shell_requires_detach,
     _host_shell_should_auto_poll,
 )
-from src.agent_loop import _host_bridge_failure_response, _is_host_bridge_failure_result
 from src.tool_execution import format_tool_result
 
 
@@ -69,20 +68,8 @@ def test_detached_result_requires_polling_the_returned_job_id():
     assert "substitute command" in rendered
 
 
-def test_bridge_transport_failure_is_terminal_for_the_turn():
-    assert _is_host_bridge_failure_result(
-        {"error": "host_shell: bridge call failed: connection refused", "exit_code": 1}
-    )
-    assert not _is_host_bridge_failure_result(
-        {"output": "bridge check completed", "exit_code": 0}
-    )
 
 
-def test_bridge_transport_failure_response_is_concise_and_actionable():
-    response = _host_bridge_failure_response()
-    assert "unavailable" in response
-    assert "Restart or reconnect" in response
-    assert len(response) < 180
 
 
 @pytest.mark.asyncio

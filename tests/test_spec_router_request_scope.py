@@ -1,77 +1,11 @@
 """Concurrent Spec decisions must remain bound to their own requests."""
 import io
 import json
-import threading
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from src import agent_loop, clean_agent_preview, spec_router
-
-
-def test_concurrent_identical_requests_do_not_share_router_decisions(monkeypatch):
-    monkeypatch.setenv('ODYSSEUS_SPEC_ROUTER_URL', 'http://router.invalid')
-    monkeypatch.setenv('ODYSSEUS_SPEC_DIRECT_NOTOOLS', '1')
-    monkeypatch.setattr(agent_loop, '_configured_model_tool_surface_raw', lambda *a, **k: 'spec')
-    completed = threading.Barrier(2)
-    first_done = threading.Event()
-
-    def response(request, timeout):
-        if threading.current_thread().name.endswith('_0'):
-            choice, probability = 'answer_directly', .99
-        else:
-            assert first_done.wait(2)
-            choice, probability = 't1', .99
-        return io.BytesIO(json.dumps({'answers': {'tool': {
-            'choice': choice, 'probabilities': {choice: probability},
-        }}}).encode())
-
-    monkeypatch.setattr(spec_router.urllib.request, 'urlopen', response)
-    schemas = [{'function': {'name': 'manage_notes', 'parameters': {'properties': {}}}}]
-
-    def request(owner):
-        spec_router.spec_route_tools('same private question', schemas, return_decision=True)
-        if owner == 'alice':
-            first_done.set()
-        completed.wait(timeout=2)
-        return clean_agent_preview.spec_direct_no_tools_p(
-            'same private question', 'http://fixture', 'fixture', owner, {})
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        alice = pool.submit(request, 'alice')
-        bob = pool.submit(request, 'bob')
-        assert alice.result() == .99
-        assert bob.result() is None
-
-
-@pytest.mark.asyncio
-async def test_concurrent_async_sessions_keep_their_own_decisions(monkeypatch):
-    monkeypatch.setenv('ODYSSEUS_SPEC_ROUTER_URL', 'http://router.invalid')
-    monkeypatch.setenv('ODYSSEUS_SPEC_DIRECT_NOTOOLS', '1')
-    monkeypatch.setattr(agent_loop, '_configured_model_tool_surface_raw', lambda *a, **k: 'spec')
-
-    def response(request, timeout):
-        body = json.loads(request.data)
-        choice = 'answer_directly' if body['state']['user_message'] == 'alice' else 't1'
-        return io.BytesIO(json.dumps({'answers': {'tool': {
-            'choice': choice, 'probabilities': {choice: .99},
-        }}}).encode())
-
-    monkeypatch.setattr(spec_router.urllib.request, 'urlopen', response)
-    ready = asyncio.Event()
-    schemas = [{'function': {'name': 'manage_notes', 'parameters': {'properties': {}}}}]
-
-    async def session(owner):
-        spec_router.spec_route_tools(owner, schemas, return_decision=True)
-        if owner == 'alice':
-            await ready.wait()
-        else:
-            ready.set()
-        return clean_agent_preview.spec_direct_no_tools_p(owner, 'http://fixture', 'fixture', owner, {})
-
-    assert await asyncio.gather(session('alice'), session('bob')) == [.99, None]
-
+from src import spec_router
 
 @pytest.mark.parametrize('response', [
     {'choice': 't0', 'probabilities': {'t0': .99}},

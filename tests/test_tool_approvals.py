@@ -501,36 +501,20 @@ async def test_dispatcher_revalidates_sealed_workspace(monkeypatch, tmp_path):
     assert result["blocked"] is True
     assert result["policy"] == "exact_tool_approval"
 
-def test_tool_approval_mode_defaults_to_ask(monkeypatch):
-    import src.agent_loop as agent_loop
+def test_retired_taint_keeps_its_recorded_origin_and_unknown_is_external():
+    store = ToolApprovalStore()
+    _pending(store, external_origin_seen=False)
+    assert store.retire_for_session_with_origin(owner="alice", session_id="session-1") == (True, False)
+    _pending(store)  # no origin recorded
+    assert store.retire_for_session_with_origin(owner="alice", session_id="session-1") == (True, True)
+    _pending(store, external_untrusted_context_seen=False, external_origin_seen=True)
+    assert store.retire_for_session_with_origin(owner="alice", session_id="session-1") == (False, False)
+    assert store.retire_for_session_with_origin(owner="alice", session_id="session-1") == (False, False)
 
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: (
-            "ask" if key == "tool_approval_mode" else default
-        ),
-    )
 
-    assert agent_loop._tool_approval_gate_bypassed() is False
-
-def test_tool_approval_gate_respects_setting(monkeypatch):
-    import src.agent_loop as agent_loop
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: (
-            "ask" if key == "tool_approval_mode" else default
-        ),
-    )
-    assert agent_loop._tool_approval_gate_bypassed() is False
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: (
-            "off" if key == "tool_approval_mode" else default
-        ),
-    )
-    assert agent_loop._tool_approval_gate_bypassed() is True
+def test_taint_origin_is_bound_into_the_approval_digest():
+    store = ToolApprovalStore()
+    workspace = _pending(store, external_origin_seen=False)
+    external = _pending(ToolApprovalStore(), external_origin_seen=True)
+    assert workspace.external_origin_seen is False and external.external_origin_seen is True
+    assert workspace.digest != external.digest or workspace.created_at != external.created_at

@@ -9,6 +9,7 @@ Connects to local Dovecot IMAP and reads from the AI summary cache.
 import asyncio
 import imaplib
 import smtplib
+import ssl
 import email
 import email.header
 import email.utils
@@ -24,6 +25,7 @@ import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import uuid
+from contextlib import closing
 from contextvars import ContextVar
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -34,13 +36,11 @@ from mcp.types import Tool, TextContent
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.email_mime import decode_text_part as _decode_text_part
+from src import imap_search
+from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
-from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR
-try:
-    from src.constants import SCHEDULED_EMAILS_DB
-except Exception:
-    SCHEDULED_EMAILS_DB = str(DATA_DIR / "scheduled_emails.db")
+from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR, SCHEDULED_EMAILS_DB
 DATA_DIR = Path(_DATA_DIR)
 
 
@@ -49,7 +49,7 @@ def _b(value) -> bytes:
 
 
 def _q(name: str) -> str:
-    """Quote an IMAP mailbox name for commands that take mailbox args."""
+    """Quote one IMAP string, escaping embedded backslashes and quotes."""
     return '"' + (name or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
@@ -65,13 +65,48 @@ def _uids_from_fetch_rows(data) -> set[str]:
             found.add(match.group(1).decode())
     return found
 
+
+_NAMED_SUBJECTS = 20
+
+
+def _note_subjects(conn, uids, subjects) -> None:
+    """Keep the subjects of emails that are about to leave their folder.
+
+    Only for the result text, so a server that refuses this does not stop the change.
+    """
+    if subjects is None:
+        return
+    try:
+        status, data = conn.uid("FETCH", _b(",".join(list(uids)[:_NAMED_SUBJECTS])),
+                                "(UID BODY.PEEK[HEADER.FIELDS (SUBJECT)])")
+    except Exception:
+        return
+    rows = list(data or []) if status == "OK" else []
+    for index, row in enumerate(rows):
+        if not isinstance(row, tuple) or len(row) < 2:
+            continue
+        # The UID can come before or after the header text.
+        after = rows[index + 1] if index + 1 < len(rows) and isinstance(rows[index + 1], bytes) else b""
+        uid = re.search(rb"\bUID\s+(\d+)\b", row[0]) or re.search(rb"\bUID\s+(\d+)\b", after)
+        if uid:
+            subjects[uid.group(1).decode()] = _decode_header(email.message_from_bytes(row[1]).get("Subject"))
+
+
+def _named_subjects(subjects, count) -> str:
+    if not subjects:
+        return ""
+    names = [json.dumps(re.sub(r"\s+", " ", subject or "(no subject)")[:80], ensure_ascii=False)
+             for subject in subjects.values()]
+    more = f" and {count - len(names)} more" if count > len(names) else ""
+    return f" Tell the user which: {', '.join(names)}{more}."
+
+
 # ── Config ──
 # Multi-account aware. Accounts live in data/app.db :: email_accounts.
 # Callers can pass `account=` (match by name, user, or id) to pick a specific
 # inbox; None resolves to the default row. Falls back to env vars / settings.json
 # flat keys when no DB row matches (legacy single-account behaviour).
 
-_ACCOUNT_CACHE: dict = {}  # key = normalized account selector -> config dict
 _EMAIL_LIST_CACHE_TTL_SECONDS = float(os.environ.get("EMAIL_LIST_CACHE_TTL_SECONDS", "20"))
 _EMAIL_LIST_CACHE: dict = {}
 _MCP_OWNER_ARG = "_odysseus_owner"
@@ -126,77 +161,59 @@ def _has_owner_scoped_accounts(rows: list[dict]) -> bool:
 
 
 def _account_visible_to_owner(row: dict, owner: str) -> bool:
-    row_owner = _account_owner(row)
-    if row_owner == owner:
-        return True
-    if row_owner:
-        return False
-    # Legacy ownerless accounts are only visible to a scoped caller when the
-    # mailbox itself matches the owner, mirroring the HTTP email route fallback.
-    owner_l = owner.lower()
-    return owner_l in {
-        str(row.get("imap_user") or "").strip().lower(),
-        str(row.get("from_address") or "").strip().lower(),
-    }
+    row_owner = _account_owner(row).lower()
+    owner = str(owner or "").strip().lower()
+    return bool(owner and row_owner == owner)
 
 
 def _filter_accounts_for_owner(rows: list[dict]) -> list[dict]:
     owner = _current_owner()
     if owner:
-        return [r for r in rows if _account_visible_to_owner(r, owner)]
+        return [r for r in rows if r.get("enabled", True) and _account_visible_to_owner(r, owner)]
 
-    if _has_owner_scoped_accounts(rows):
+    from src.owner_identity import auth_disabled
+    if not auth_disabled() or _has_owner_scoped_accounts(rows):
         return []
-    return rows
+    return [r for r in rows if r.get("enabled", True)]
 
 
 def _mcp_owner_required(rows: list[dict] | None = None) -> bool:
     if _current_owner():
         return False
+    from src.owner_identity import auth_disabled
     rows = rows if rows is not None else _read_accounts_from_db()
-    return _has_owner_scoped_accounts(rows)
+    return not auth_disabled() or _has_owner_scoped_accounts(rows)
 
 
 def _load_email_writing_style(account: str | None = None) -> str:
-    """Return the saved Settings > Email > Writing Style value.
-
-    Prefer the selected account's style when one exists; fall back to the
-    legacy global style so older installs keep behaving as before.
-    """
+    """Resolve style using fresh owner-visible account rows, not cached credentials."""
     try:
         settings_path = DATA_DIR / "settings.json"
         if not settings_path.exists():
             return ""
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-        account_id = ""
-        if account:
-            try:
-                cfg = _load_config(account)
-                account_id = str(cfg.get("account_id") or account or "").strip()
-            except Exception:
-                account_id = str(account or "").strip()
-        by_account = settings.get("email_writing_styles_by_account") or {}
-        if account_id and isinstance(by_account, dict):
-            style = by_account.get(account_id)
-            if isinstance(style, str) and style.strip():
-                return style.strip()
-        return str(settings.get("email_writing_style") or "").strip()
+        from src.document_writing_style import email_conventions, may_use_admin_style
+        from src.owner_identity import auth_disabled, owner_key
+        owner = _current_owner()
+        if not owner and not auth_disabled():
+            return ""
+        rows = _read_accounts_from_db()
+        if _mcp_owner_required(rows):
+            return ""
+        visible = _filter_accounts_for_owner(rows)
+        if owner:
+            visible = [row for row in visible if owner_key(row.get("owner")) == owner_key(owner)]
+        row = _resolve_account_from_rows(visible, account)
+        if account and row is None:
+            return ""
+        return email_conventions(settings, row["id"] if row else None, allow_global=may_use_admin_style(owner))
     except Exception:
         return ""
 
 
 def _writing_style_guidance(account: str | None = None) -> str:
-    style = _load_email_writing_style(account)
-    if not style:
-        return (
-            "No saved writing style is configured in Settings > Email > Writing Style. "
-            "Use a concise, natural tone and do not invent facts."
-        )
-    return (
-        "Use this saved writing style from Settings > Email > Writing Style when "
-        "drafting the body. It overrides generic tone guidance:\n"
-        f"{style}"
-    )
+    # Tool descriptions are cached and shared. Never embed private prose in them.
+    return "Use the caller's authorized writing style when supplied in the request context. Do not invent facts."
 
 
 def _default_document_owner() -> str | None:
@@ -227,34 +244,81 @@ def _default_document_owner() -> str | None:
 
 
 def _read_accounts_from_db() -> list:
-    """Return all enabled email account rows. Empty list if missing. Never raises."""
+    """Read configured accounts, including disabled rows for owner-scope checks."""
+    # Honor the application's configured database instead of consulting a
+    # potentially stale local SQLite copy on PostgreSQL deployments.
+    configured_url = os.environ.get("DATABASE_URL")
+    if configured_url:
+        from sqlalchemy import create_engine, inspect, text
+        from sqlalchemy.engine import make_url
+        from src.runtime_paths import get_app_root
+
+        engine = None
+        try:
+            url = make_url(configured_url)
+            if url.drivername == "postgresql":
+                url = url.set(drivername="postgresql+psycopg2")
+            if url.get_backend_name() == "sqlite":
+                if not url.database or url.database == ":memory:":
+                    return []
+                if not url.database.startswith("file:"):
+                    path = Path(url.database)
+                    if not path.is_absolute():
+                        path = Path(get_app_root()) / path
+                    if not path.is_file():
+                        return []
+                    url = url.set(database=str(path))
+            engine = create_engine(url)
+            with engine.connect() as conn:
+                inspector = inspect(conn)
+                if not inspector.has_table("email_accounts"):
+                    return []
+                columns = {column["name"] for column in inspector.get_columns("email_accounts")}
+                owner_select = "owner" if "owner" in columns else "NULL AS owner"
+                security_select = "smtp_security" if "smtp_security" in columns else "'' AS smtp_security"
+                rows = conn.execute(text(f"""
+                    SELECT id, {owner_select}, name, is_default, enabled,
+                           imap_host, imap_port, imap_user, imap_password, imap_starttls,
+                           smtp_host, smtp_port, {security_select}, smtp_user, smtp_password, from_address
+                    FROM email_accounts
+                    ORDER BY is_default DESC, created_at ASC
+                """)).mappings().all()
+                return [dict(row) for row in rows]
+        except Exception as exc:
+            # Fail closed, but leave an operator diagnostic on stderr (stdout
+            # is the MCP protocol). The type only: no URL or credentials.
+            print(f"email MCP: configured database unavailable ({type(exc).__name__})", file=sys.stderr)
+            return []
+        finally:
+            if engine is not None:
+                engine.dispose()
     path = _db_path()
     if not path.exists():
         return []
-    try:
-        conn = sqlite3.connect(str(path))
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         columns = {r[1] for r in conn.execute("PRAGMA table_info(email_accounts)").fetchall()}
+        if not columns:
+            return []
         owner_select = "owner" if "owner" in columns else "NULL AS owner"
         smtp_security_select = "smtp_security" if "smtp_security" in columns else "'' AS smtp_security"
         rows = conn.execute(f"""
             SELECT id, {owner_select}, name, is_default, enabled,
                    imap_host, imap_port, imap_user, imap_password, imap_starttls,
                    smtp_host, smtp_port, {smtp_security_select}, smtp_user, smtp_password, from_address
-            FROM email_accounts WHERE enabled = 1
+            FROM email_accounts
             ORDER BY is_default DESC, created_at ASC
         """).fetchall()
-        conn.close()
         return [dict(r) for r in rows]
-    except sqlite3.OperationalError:
-        return []
-    except Exception:
-        return []
 
 
 def _list_accounts_raw() -> list:
     """Return owner-visible email account rows for the active MCP call."""
     return _filter_accounts_for_owner(_read_accounts_from_db())
+
+
+def _account_label(row: dict) -> str:
+    return f"{row.get('name') or row.get('imap_user')} <{row.get('imap_user') or row.get('from_address') or '?'}>"
 
 
 def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict | None:
@@ -263,7 +327,8 @@ def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict |
     imap_user + from_address, plus exact id match."""
     if not rows:
         return None
-    if not selector:
+    if not selector or selector.strip().lower() == "default" and not any(
+            (r.get("name") or "").strip().lower() == "default" for r in rows):
         for r in rows:
             if r.get("is_default"):
                 return r
@@ -273,6 +338,9 @@ def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict |
     # Exact id match first
     for r in rows:
         if r["id"] == selector:
+            return r
+    for r in rows:
+        if sel == _account_label(r).lower():
             return r
     for r in rows:
         fields = [r.get("name") or "", r.get("imap_user") or "", r.get("from_address") or ""]
@@ -298,8 +366,44 @@ def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict |
     return None
 
 
-def _resolve_account(selector: str | None) -> dict | None:
-    return _resolve_account_from_rows(_list_accounts_raw(), selector)
+def _searched_account_label(account: str | None) -> str:
+    """The one account a lookup used, for results that do not name it per email."""
+    if _fixture_email_enabled():
+        return ""
+    row = _resolve_account_from_rows(_list_accounts_raw(), account)
+    return _account_label(row) if row else ""
+
+
+_ACCOUNT_BOUND_CHANGES = frozenset({
+    "archive_email", "delete_email", "mark_email_read", "manage_email_state", "bulk_email",
+    "unsubscribe_email", "reply_to_email",
+})
+
+
+def _change_account_error(name: str, arguments: dict) -> str | None:
+    """A UID names a different email in each account, so a change never guesses the account."""
+    selects = arguments.get("uid") or arguments.get("uids") or arguments.get("all_unread")
+    if not selects or not (name in _ACCOUNT_BOUND_CHANGES or name == "block_sender"):
+        return None
+    rows = _fixture_account_rows() if _fixture_email_enabled() else _list_accounts_raw()
+    if len(rows) < 2:
+        return None
+    labels = "; ".join(_account_label(row) for row in rows)
+    selector = str(arguments.get("account") or "").strip()
+    if not selector:
+        return (f"Error: there are several email accounts and none was given, so nothing changed. "
+                f"Pass the account of the emails the user means, and only their UIDs. Do not repeat the call "
+                f"for every account. If it is not clear, ask the user. Accounts: {labels}")
+    wanted = selector.lower()
+    if any(wanted in {str(row.get("id") or "").lower(), _account_label(row).lower()} for row in rows):
+        return None
+    # The resolver takes the first partial or similar name, which can be another account.
+    matching = sum(any(wanted in str(row.get(key) or "").lower() for key in ("name", "imap_user", "from_address"))
+                   for row in rows)
+    if matching != 1 and wanted != "default":
+        return (f"Error: {selector!r} does not name exactly one email account, so nothing changed. "
+                f"Pass the full account name and address. Accounts: {labels}")
+    return None
 
 
 def _load_config(account: str | None = None) -> dict:
@@ -310,9 +414,8 @@ def _load_config(account: str | None = None) -> dict:
       2. env vars + settings.json flat keys (legacy)
       3. hardcoded fallbacks (localhost:31143 etc.)
     """
-    cache_key = (_current_owner(), (account or "").strip().lower() or "__default__")
-    if cache_key in _ACCOUNT_CACHE:
-        return _ACCOUNT_CACHE[cache_key]
+    # Resolve fresh credentials: a cached credential is not evidence of
+    # current mailbox ownership after rename, deletion or revocation.
 
     cfg = {
         "imap_host": os.environ.get("IMAP_HOST", "localhost"),
@@ -344,15 +447,19 @@ def _load_config(account: str | None = None) -> dict:
         raise ValueError(_OWNER_SCOPE_ERROR)
     rows = _filter_accounts_for_owner(raw_rows)
     row = _resolve_account_from_rows(rows, account)
-    if _current_owner() and raw_rows and not rows:
-        raise ValueError("No email account is configured for the authenticated owner")
-    if account and rows and not row:
-        available = ", ".join(
-            f"{r.get('name') or r.get('imap_user')} <{r.get('imap_user') or r.get('from_address') or '?'}>"
-            for r in rows
-        )
+    if (_current_owner() or raw_rows) and not rows:
+        raise ValueError("No email account is configured for the authenticated owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")
+    if account and not row:
+        available = ", ".join(_account_label(r) for r in rows)
         raise ValueError(f"Email account not found for selector {account!r}. Available accounts: {available}")
     if row:
+        # A scoped row never inherits another mailbox's global credentials.
+        if _current_owner():
+            for field in ("imap_host", "imap_user", "imap_password", "smtp_host",
+                          "smtp_user", "smtp_password", "from_address", "smtp_security"):
+                cfg[field] = ""
+            cfg["imap_port"] = 993
+            cfg["smtp_port"] = 465
         cfg["account_id"] = row["id"]
         cfg["account_name"] = row["name"]
         cfg["imap_host"] = row["imap_host"] or cfg["imap_host"]
@@ -396,7 +503,6 @@ def _load_config(account: str | None = None) -> dict:
     if not cfg["from_address"]:
         cfg["from_address"] = cfg["imap_user"]
 
-    _ACCOUNT_CACHE[cache_key] = cfg
     return cfg
 
 
@@ -411,6 +517,7 @@ def _imap_connect(account: str | None = None):
         conn = imaplib.IMAP4_SSL(
             cfg["imap_host"],
             cfg["imap_port"],
+            ssl_context=ssl.create_default_context(),
             timeout=EMAIL_SOCKET_TIMEOUT,
         )
     else:
@@ -421,7 +528,7 @@ def _imap_connect(account: str | None = None):
         )
         if cfg["imap_starttls"]:
             try:
-                conn.starttls()
+                conn.starttls(ssl_context=ssl.create_default_context())
             except Exception:
                 # Don't leak the open plain socket on a rejected STARTTLS. (#3174)
                 try:
@@ -520,6 +627,19 @@ def _resolve_folder(conn, preferred: str, role: str) -> str:
     return preferred
 
 
+def _missing_folder(conn, dest_folder: str) -> str | None:
+    """Explain a refused move when the mailbox does not have the destination."""
+    names = [name for name in map(_folder_name_from_list_line, _list_folder_lines(conn)) if name]
+    if not names or dest_folder in names or dest_folder.upper() == "INBOX":
+        return None
+    return (f"Failed to move the email: this mailbox has no {dest_folder} folder. No email was changed. "
+            "Tell the user. Do not delete permanently or use another action instead unless the user asks for it.")
+
+
+class _MissingMailFolder(Exception):
+    """The mailbox has no folder for this move."""
+
+
 def _folder_role_from_name(name: str) -> str:
     lower = (name or "").lower()
     if "trash" in lower or "bin" in lower or "deleted" in lower:
@@ -541,7 +661,8 @@ def _decode_header(raw):
         # whitespace), and whitespace between two adjacent encoded-words is
         # dropped. The old " ".join produced "Re:  Jose" style double spaces
         # on every non-ASCII subject or sender.
-        return str(email.header.make_header(email.header.decode_header(raw)))
+        # An encoded header can hold line breaks; results print one field per line.
+        return _clean_header_value(email.header.make_header(email.header.decode_header(raw)))
     except Exception:
         # Malformed header or unknown charset: lossy per-part decode
         decoded = []
@@ -553,7 +674,7 @@ def _decode_header(raw):
                     decoded.append(data.decode("utf-8", errors="replace"))
             else:
                 decoded.append(data)
-        return "".join(decoded)
+        return _clean_header_value("".join(decoded))
 
 
 def _uid_from_fetch_meta(meta_b: bytes) -> str:
@@ -927,12 +1048,12 @@ def _extract_text(msg):
         html_parts = []
         for part in msg.walk():
             ct = part.get_content_type()
-            cd = str(part.get("Content-Disposition", ""))
-            if ct == "text/plain" and "attachment" not in cd:
+            cd = part.get_content_disposition()
+            if ct == "text/plain" and cd != "attachment":
                 text = _decode_text_part(part)
                 if text:
                     text_parts.append(text)
-            elif ct == "text/html" and not html_parts and "attachment" not in cd:
+            elif ct == "text/html" and not html_parts and cd != "attachment":
                 raw_html = _decode_text_part(part)
                 if raw_html:
                     text = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.I)
@@ -956,6 +1077,11 @@ def _extract_text(msg):
 
 def _get_cached_summaries():
     """Read pre-computed summaries from SQLite cache."""
+    from src.tool_security import owner_is_admin_or_single_user
+
+    # This old table does not say whose mail a summary describes.
+    if not owner_is_admin_or_single_user(_current_owner() or None):
+        return {}
     cfg = _load_config()
     db_path = cfg["cache_db"]
     if not os.path.exists(db_path):
@@ -1650,7 +1776,10 @@ def _indexed_latest_emails(
                 if str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
                 == str(_account_key(account, owner)).strip()
             ]
-            account_keys = [str(_account_key(account, owner)).strip()]
+            account_keys = [
+                str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
+                for row in account_rows
+            ]
         else:
             account_rows = _list_accounts_raw()
             account_keys = [
@@ -1806,6 +1935,10 @@ def _list_emails(folder="INBOX", max_results=20, unresponded_only=False,
     try:
         conn = _imap_connect(account)
         select_status, _ = conn.select(_q(folder), readonly=True)
+        if select_status != "OK":
+            # "Trash" is "[Gmail]/Trash" on Gmail, for example.
+            actual = _resolve_folder(conn, folder, _folder_role_from_name(folder))
+            select_status, _ = conn.select(_q(actual), readonly=True)
         if select_status != "OK":
             raise ValueError(f"IMAP folder not found: {folder}")
 
@@ -2142,7 +2275,7 @@ def _indexed_search_emails(query, folders=None, max_results=20, account=None,
         if not account_keys:
             account_keys = [_account_key(None, owner)]
 
-    params: list[Any] = [owner or "", *account_keys]
+    params: list = [owner or "", *account_keys]
     account_clause = "account_key IN (" + ",".join("?" for _ in account_keys) + ")"
     folder_values = [str(folder or "").strip() for folder in (folders or []) if str(folder or "").strip()]
     folder_clause = ""
@@ -2266,14 +2399,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                                      account=account, date_from=date_from, date_to=date_to)
     if indexed:
         return indexed
-    q = str(query).replace("\\", "\\\\").replace('"', '\\"')
-    # MIME filenames live in Content-Disposition or Content-Type parameters.
-    # Several providers omit those part headers from TEXT searches, so include
-    # both explicitly. IMAP OR is binary, hence the nested expression.
-    search_cmd = (
-        f'(OR (OR (OR FROM "{q}" SUBJECT "{q}") TEXT "{q}") '
-        f'(OR HEADER Content-Disposition "{q}" HEADER Content-Type "{q}"))'
-    )
+    search_cmd = imap_search.criteria_for_terms(_email_search_terms(str(query)) or [str(query).strip()])
     search_cmd += _imap_sent_date_criteria(start, end)
     if folders is None:
         folders = ["INBOX", "Sent", "Archive"]
@@ -2287,7 +2413,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                 status, _ = conn.select(_q(folder), readonly=True)
                 if status != "OK":
                     continue
-                status, data = conn.uid("SEARCH", None, search_cmd)
+                status, data = imap_search.uid_search(conn, search_cmd)
                 if status != "OK" or not data or not data[0]:
                     continue
                 uid_list = list(reversed(data[0].split()))
@@ -2352,9 +2478,9 @@ def _list_attachments_from_msg(msg):
     for part in msg.walk():
         if part.is_multipart():
             continue
-        cd = str(part.get("Content-Disposition", ""))
+        cd = part.get_content_disposition()
         ct = part.get_content_type()
-        if ct in ("text/plain", "text/html") and "attachment" not in cd:
+        if ct in ("text/plain", "text/html") and cd != "attachment":
             continue
         filename = part.get_filename()
         if filename:
@@ -2381,9 +2507,9 @@ def _extract_attachment_to_disk(msg, index, target_dir):
     for part in msg.walk():
         if part.is_multipart():
             continue
-        cd = str(part.get("Content-Disposition", ""))
+        cd = part.get_content_disposition()
         ct = part.get_content_type()
-        if ct in ("text/plain", "text/html") and "attachment" not in cd:
+        if ct in ("text/plain", "text/html") and cd != "attachment":
             continue
         if idx == index:
             filename = part.get_filename()
@@ -2406,6 +2532,9 @@ def _extract_attachment_to_disk(msg, index, target_dir):
 
 def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
     """Read full email content by UID or message-ID. account = mailbox selector."""
+    if not uid and message_id is not None:
+        if not isinstance(message_id, str) or not message_id.strip() or not message_id.isprintable():
+            return {"error": "Invalid Message-ID"}
     fixture = _fixture_read_email(uid=uid, message_id=message_id, folder=folder, account=account)
     if fixture is not None:
         return fixture
@@ -2416,7 +2545,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
         conn.select(_q(folder), readonly=True)
 
         if message_id and not uid:
-            status, data = conn.uid("SEARCH", None, f'(HEADER Message-ID "{message_id}")')
+            status, data = conn.uid("SEARCH", None, f'(HEADER Message-ID {_q(message_id)})')
             if status != "OK" or not data[0]:
                 return {"error": f"Email not found with Message-ID: {message_id}"}
             uid = data[0].split()[-1]
@@ -2534,7 +2663,7 @@ def _smtp_connect(account=None, cfg=None):
             timeout=EMAIL_SOCKET_TIMEOUT,
         )
         try:
-            conn.starttls()
+            conn.starttls(context=ssl.create_default_context())
         except Exception:
             # Don't leak the open plain socket on a rejected STARTTLS. SMTP has
             # no shutdown(); close() is the low-level socket close (no QUIT). (#3174)
@@ -2547,6 +2676,7 @@ def _smtp_connect(account=None, cfg=None):
         conn = smtplib.SMTP_SSL(
             cfg["smtp_host"],
             port,
+            context=ssl.create_default_context(),
             timeout=EMAIL_SOCKET_TIMEOUT,
         )
     else:
@@ -3056,8 +3186,8 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
 
     style = _load_email_writing_style(account)
     system_prompt = _EMAIL_REPLY_SYS_PROMPT_BASE
-    if style:
-        system_prompt += f"\n\nWRITING STYLE TO MATCH:\n{style}"
+    from src.prompt_security import untrusted_context_message
+    style_messages = [untrusted_context_message("email writing style", style)] if style else []
 
     user_msg = (
         f"Recipient: {to_addr}\nSubject: {reply_subject}\n\n"
@@ -3065,6 +3195,7 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
         "Draft a reply. Return only the reply body text."
     )
 
+    owner = _current_owner() or None
     candidates = []
     seen = set()
 
@@ -3076,15 +3207,15 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
         candidates.append((url, model, headers))
 
     try:
-        _add(*resolve_endpoint("utility", owner=None))
+        _add(*resolve_endpoint("utility", owner=owner))
     except Exception:
         pass
     try:
-        _add(*resolve_endpoint("default", owner=None))
+        _add(*resolve_endpoint("default", owner=owner))
     except Exception:
         pass
     try:
-        utility_fallbacks = resolve_utility_fallback_candidates(owner=None) or []
+        utility_fallbacks = resolve_utility_fallback_candidates(owner=owner) or []
     except TypeError:
         utility_fallbacks = resolve_utility_fallback_candidates() or []
     for cand in utility_fallbacks:
@@ -3097,6 +3228,7 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
             candidates,
             messages=[
                 {"role": "system", "content": system_prompt},
+                *style_messages,
                 {"role": "user", "content": user_msg},
             ],
             temperature=0.7,
@@ -3184,8 +3316,9 @@ def _reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None):
     )
 
 
-def _set_flag(uid, folder, flag, add=True, account=None):
+def _set_flag(uid, folder, flag, add=True, account=None, subjects=None):
     """Add or remove an IMAP flag (e.g. \\Seen, \\Answered, \\Deleted)."""
+    uid, = normalize_uids([uid])
     if _fixture_email_enabled():
         if _fixture_email_action_target(uid=uid, folder=folder, account=account) is None:
             return False
@@ -3199,12 +3332,19 @@ def _set_flag(uid, folder, flag, add=True, account=None):
             return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Trash")
         return True
     conn = _imap_connect(account)
-    conn.select(_q(folder))
     op = "+FLAGS" if add else "-FLAGS"
     try:
-        status, data = conn.uid("STORE", _b(uid), op, flag)
+        if conn.select(_q(folder))[0] != "OK":
+            return False
         if add and flag == "\\Deleted":
-            conn.expunge()
+            # Permanent delete: remove exactly this UID, never every
+            # \\Deleted message in the mailbox.
+            status, data = conn.uid("FETCH", _b(uid), "(UID)")
+            if status != "OK" or not _uid_fetch_rows(data):
+                return False
+            _note_subjects(conn, [uid], subjects)
+            return delete_uids(conn, [uid])
+        status, data = conn.uid("STORE", _b(uid), op, f"({flag})")
         return status == "OK" and bool(data and data[0])
     except Exception:
         return False
@@ -3212,10 +3352,11 @@ def _set_flag(uid, folder, flag, add=True, account=None):
         conn.logout()
 
 
-def _bulk_set_flag(uids, folder, flag, add=True, account=None):
+def _bulk_set_flag(uids, folder, flag, add=True, account=None, subjects=None):
     """Add/remove an IMAP flag on MANY messages in one connection.
     `uids` is a list; we issue a single STORE over the comma-joined set
     (IMAP supports message-set syntax). Returns count attempted."""
+    uids = normalize_uids(uids)
     if not uids:
         return 0
     if _fixture_email_enabled():
@@ -3235,30 +3376,31 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None):
                     changed += 1
         return changed
     conn = _imap_connect(account)
-    touched = []
     try:
-        conn.select(_q(folder))
+        if conn.select(_q(folder))[0] != "OK":
+            return 0
         op = "+FLAGS" if add else "-FLAGS"
-        msg_set = ",".join(str(u) for u in uids)
+        msg_set = ",".join(uids)
         try:
             status, data = conn.uid("FETCH", _b(msg_set), "(UID)")
         except Exception:
             return 0
-        touched = _uid_fetch_rows(data)
-        if status != "OK" or not touched:
+        present = _uids_from_fetch_rows(data).intersection(uids)
+        if status != "OK" or not present:
             return 0
-        status, data = conn.uid("STORE", _b(msg_set), op, flag)
+        confirmed = sorted(present, key=int)
         if add and flag == "\\Deleted":
-            conn.expunge()
-        if status != "OK":
-            return 0
+            _note_subjects(conn, confirmed, subjects)
+            return len(confirmed) if delete_uids(conn, confirmed) else 0
+        status, _ = conn.uid("STORE", _b(",".join(confirmed)), op, f"({flag})")
+        return len(confirmed) if status == "OK" else 0
     finally:
         conn.logout()
-    return len(touched)
 
 
-def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = ""):
+def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = "", subjects=None):
     """Move MANY messages between folders in one connection."""
+    uids = normalize_uids(uids)
     if not uids:
         return 0
     if _fixture_email_enabled():
@@ -3282,59 +3424,58 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = ""):
     conn = _imap_connect(account)
     moved = 0
     try:
-        conn.select(_q(source_folder))
+        if conn.select(_q(source_folder))[0] != "OK":
+            return 0
         dest_folder = _resolve_folder(conn, dest_folder, role or _folder_role_from_name(dest_folder))
         msg_set = ",".join(str(u) for u in uids)
         try:
             status, data = conn.uid("FETCH", _b(msg_set), "(UID)")
         except Exception:
             return 0
-        existing_uids = _uids_from_fetch_rows(data)
-        if not existing_uids:
+        existing_uids = _uids_from_fetch_rows(data).intersection(uids)
+        if status != "OK" or not existing_uids:
             return 0
+        msg_set = ",".join(sorted(existing_uids, key=int))
+        _note_subjects(conn, sorted(existing_uids, key=int), subjects)
         dest_arg = _q(dest_folder)
         status, _ = conn.uid("MOVE", _b(msg_set), dest_arg)
         if status != "OK":
-            # Fallback: UID copy + flag-delete + expunge
-            status, _ = conn.uid("COPY", _b(msg_set), dest_arg)
-            if status != "OK":
+            # Fallback: UID copy, then selectively delete exactly these UIDs.
+            if not copy_then_delete_uids(conn, sorted(existing_uids, key=int), dest_arg):
+                missing = _missing_folder(conn, dest_folder)
+                if missing:
+                    raise _MissingMailFolder(missing)
                 return 0
-            status, _ = conn.uid("STORE", _b(msg_set), "+FLAGS", "\\Deleted")
-            if status != "OK":
-                return 0
-            conn.expunge()
 
         # Some IMAP servers return OK for a multi-UID MOVE without applying it.
         # Verify the source folder and retry only the remaining UIDs one by one.
-        conn.select(_q(source_folder))
-        _, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        status, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        if status != "OK":
+            return 0
         remaining_uids = _uids_from_fetch_rows(remaining_data)
-        for uid in (str(value) for value in uids):
+        for uid in sorted(existing_uids, key=int):
             if uid not in remaining_uids:
                 continue
             conn.uid("MOVE", _b(uid), dest_arg)
 
         # An individual MOVE can also return OK without changing the source.
         # Verify again before using the portable COPY + delete fallback.
-        conn.select(_q(source_folder))
-        _, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        status, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        if status != "OK":
+            return 0
         remaining_uids = _uids_from_fetch_rows(remaining_data)
-        copied_any = False
-        for uid in (str(value) for value in uids):
+        for uid in sorted(existing_uids, key=int):
             if uid not in remaining_uids:
                 continue
-            single_status, _ = conn.uid("COPY", _b(uid), dest_arg)
-            if single_status != "OK":
-                continue
-            single_status, _ = conn.uid("STORE", _b(uid), "+FLAGS", "\\Deleted")
-            copied_any = copied_any or single_status == "OK"
-        if copied_any:
-            conn.expunge()
+            copy_then_delete_uids(conn, [uid], dest_arg)
 
-        conn.select(_q(source_folder))
-        _, final_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        status, final_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        if status != "OK":
+            return 0
         moved_uids = existing_uids - _uids_from_fetch_rows(final_data)
         moved = len(moved_uids)
+        for uid in set(subjects or ()) - moved_uids:
+            del subjects[uid]
         _email_index_delete_uids(account, source_folder, moved_uids)
     finally:
         conn.logout()
@@ -3368,38 +3509,37 @@ def _search_uids(folder="INBOX", criteria="UNSEEN", account=None):
         conn.logout()
 
 
-def _move_message(uid, source_folder, dest_folder, account=None, role: str = ""):
+def _move_message(uid, source_folder, dest_folder, account=None, role: str = "", subjects=None):
     """Move a message between folders. Tries IMAP MOVE, falls back to copy+delete."""
+    uid, = normalize_uids([uid])
     conn = _imap_connect(account)
-    conn.select(_q(source_folder))
     try:
+        if conn.select(_q(source_folder))[0] != "OK":
+            return False
         dest_folder = _resolve_folder(conn, dest_folder, role or _folder_role_from_name(dest_folder))
         try:
             status, data = conn.uid("FETCH", _b(uid), "(UID)")
         except Exception:
             return False
-        existing = _uid_fetch_rows(data)
-        if status != "OK" or not existing:
+        existing = _uids_from_fetch_rows(data)
+        if status != "OK" or uid not in existing:
             return False
+        _note_subjects(conn, [uid], subjects)
         dest_arg = _q(dest_folder)
         status, _ = conn.uid("MOVE", _b(uid), dest_arg)
         if status == "OK":
             return True
-        # Fallback: UID copy + delete
-        status, _ = conn.uid("COPY", _b(uid), dest_arg)
-        if status != "OK":
-            return False
-        status, _ = conn.uid("STORE", _b(uid), "+FLAGS", "\\Deleted")
-        if status != "OK":
-            return False
-        conn.expunge()
-        ok = True
+        # Fallback: UID copy, then selectively delete exactly this UID.
+        ok = copy_then_delete_uids(conn, [uid], dest_arg)
+        missing = None if ok else _missing_folder(conn, dest_folder)
+        if missing:
+            raise _MissingMailFolder(missing)
     finally:
         conn.logout()
     return ok
 
 
-def _delete_email(uid, folder="INBOX", permanent=False, account=None):
+def _delete_email(uid, folder="INBOX", permanent=False, account=None, subjects=None):
     """Delete an email. By default moves to Trash; permanent=True expunges."""
     if _fixture_email_action_target(uid=uid, folder=folder, account=account) is not None:
         if permanent:
@@ -3407,16 +3547,16 @@ def _delete_email(uid, folder="INBOX", permanent=False, account=None):
         return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Trash")
     cfg = _load_config(account)
     if permanent:
-        return _set_flag(uid, folder, "\\Deleted", add=True, account=account)
-    return _move_message(uid, folder, cfg["trash_folder"], account=account, role="trash")
+        return _set_flag(uid, folder, "\\Deleted", add=True, account=account, subjects=subjects)
+    return _move_message(uid, folder, cfg["trash_folder"], account=account, role="trash", subjects=subjects)
 
 
-def _archive_email(uid, folder="INBOX", account=None):
+def _archive_email(uid, folder="INBOX", account=None, subjects=None):
     """Move an email to the archive folder."""
     if _fixture_email_action_target(uid=uid, folder=folder, account=account) is not None:
         return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Archive")
     cfg = _load_config(account)
-    return _move_message(uid, folder, cfg["archive_folder"], account=account, role="archive")
+    return _move_message(uid, folder, cfg["archive_folder"], account=account, role="archive", subjects=subjects)
 
 
 def _unarchive_email(uid, folder="Archive", account=None):
@@ -3886,7 +4026,8 @@ async def list_tools() -> list[Tool]:
             name="manage_email_state",
             description=(
                 "Compact reversible email state manager. Use for favorite/unfavorite, "
-                "unarchive, read/unread, list blocked senders, and unblock. Common "
+                "unarchive (puts an archived email back in the inbox; find its new UID in the Archive folder first), "
+                "read/unread, list blocked senders, and unblock. Common "
                 "one-way actions still have dedicated tools: archive_email, delete_email, "
                 "block_sender, bulk_email."
             ),
@@ -3919,8 +4060,8 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["mark_read", "mark_unread", "archive", "delete", "junk"],
-                        "description": "What to do to every selected message.",
+                        "enum": ["mark_read", "mark_unread", "archive", "unarchive", "delete", "junk"],
+                        "description": "What to do to every selected message. unarchive puts archived emails back in the inbox (folder=Archive).",
                     },
                     "uids": {
                         "type": "array",
@@ -4037,6 +4178,22 @@ async def list_tools() -> list[Tool]:
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+    result = await _run_email_tool(name, arguments)
+    # Callers recognise a failure by the "Error:" prefix; without it a refused change reads as done.
+    if result and _UNMARKED_FAILURE.match(result[0].text):
+        result[0].text = f"Error: {result[0].text}"
+    return result
+
+
+_UNARCHIVE_HELP = (
+    "it is not in {folder}. An archived email gets a new UID. "
+    "Use list_emails with folder=Archive, then unarchive with that UID and folder=Archive.")
+_UNMARKED_FAILURE = re.compile(
+    r"(?:Failed to |No matching UIDs |Unknown (?:bulk|email state) action|Unknown tool"
+    r"|(?:Unsubscribe|Unblock sender|Block sender|Spam scan|Unsubscribe scan|Bulk \w*) failed\b)")
+
+
+async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
     arguments = dict(arguments) if isinstance(arguments, dict) else {}
     owner = str(arguments.pop(_MCP_OWNER_ARG, "") or "").strip()
     session_id = str(arguments.pop(_MCP_SESSION_ARG, "") or "").strip()
@@ -4054,8 +4211,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if not rows:
                 rows = _fixture_account_rows()
             if not rows:
-                if all_db_accounts and owner:
-                    return [TextContent(type="text", text="No email accounts configured for this owner.")]
+                if _current_owner():
+                    return [TextContent(type="text", text="No email accounts configured for this owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")]
                 return [TextContent(
                     type="text",
                     text=(
@@ -4076,6 +4233,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text="\n".join(lines))]
 
         acct = arguments.get("account")  # consumed by all email ops
+        account_error = _change_account_error(name, arguments)
+        if account_error:
+            return [TextContent(type="text", text=account_error)]
 
         if name == "list_emails":
             # Reject invalid ranges once, before fixture/cache/account dispatch;
@@ -4167,14 +4327,18 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 header_lines.append("[EMAIL ACCOUNT ERRORS: " + "; ".join(errors) + "]\n")
 
             if not results:
-                msg = "No unread/unresponded emails found."
+                msg = ("No unread/unresponded emails found." if unread_only or unresponded_only else 
+                       f"No emails found in {arguments.get('folder') or 'INBOX'}.")
                 if header_lines:
                     msg = "\n".join(header_lines) + msg
                 return [TextContent(type="text", text=msg)]
 
             lines = header_lines + [f"Found {len(results)} email(s):\n"]
             for i, em in enumerate(results, 1):
-                line = f"{i}. **{em['subject']}**\n   From: {em['from']} ({em['from_address']})\n   Date: {em['date']}\n   UID: {em['uid']}"
+                line = (
+                    f"{i}. **{em['subject']}**\n   From: {em['from']} ({em['from_address']})\n   Date: {em['date']}\n"
+                    f"   UID: {em['uid']}\n   Folder: {arguments.get('folder', 'INBOX')}"
+                )
                 if em.get("_account"):
                     account_label = em.get("_account")
                     if em.get("_account_email"):
@@ -4208,11 +4372,13 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 f"Found {len(candidates)} unsubscribe candidate(s) from {result.get('scanned', 0)} scanned emails.",
                 "Review these with the user before executing. Mailto methods can use unsubscribe_email; URL methods require browser/web tools after approval.\n",
             ]
+            searched_account = _searched_account_label(acct)
             for i, cand in enumerate(candidates, 1):
                 lines.append(
                     f"{i}. **{cand.get('subject') or '(no subject)'}**\n"
                     f"   From: {cand.get('from_name') or cand.get('from_address') or ''} ({cand.get('from_address') or ''})\n"
                     f"   UID: {cand.get('uid')}  Folder: {cand.get('folder')}\n"
+                    + (f"   Account: {searched_account}\n" if searched_account else "") +
                     f"   Score: {cand.get('score')}  Matching emails: {cand.get('duplicate_count', 1)}  Reasons: {', '.join(cand.get('reasons') or [])}"
                 )
                 for j, method in enumerate(cand.get("methods") or []):
@@ -4271,14 +4437,15 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "Review with the user before moving, deleting, unsubscribing, or blocking senders.\n",
             ]
             for i, item in enumerate(candidates, 1):
-                account_label = item.get("account") or "default"
-                if item.get("account_email"):
+                account_label = item.get("account") or _searched_account_label(acct) or "default"
+                if item.get("account") and item.get("account_email"):
                     account_label += f" <{item['account_email']}>"
                 lines.append(
                     f"{i}. **{item.get('subject') or '(no subject)'}**\n"
                     f"   From: {item.get('from') or item.get('from_address') or '(unknown)'} ({item.get('from_address') or ''})\n"
                     f"   Date: {item.get('date') or ''}\n"
                     f"   UID: {item.get('uid')}\n"
+                    f"   Folder: {arguments.get('folder', 'INBOX')}\n"
                     f"   Account: {account_label}\n"
                     f"   Spam score: {item.get('spam_score', 0)}"
                 )
@@ -4339,6 +4506,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 return [TextContent(type="text", text=f"Error: Search failed: {e}")]
             if not hits:
                 return [TextContent(type="text", text=f'No emails matched "{q}".')]
+            searched_account = _searched_account_label(acct)
             lines = [f'Found {len(hits)} email(s) matching "{q}":\n']
             for i, em in enumerate(hits, 1):
                 lines.append(
@@ -4353,6 +4521,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     if em.get("_account_email"):
                         account_label += f" <{em['_account_email']}>"
                     lines.append(f"   Account: {account_label}")
+                elif searched_account:
+                    lines.append(f"   Account: {searched_account}")
                 if em.get("_source") == "index":
                     lines.append("   Source: cached index")
                 if em.get('to'):
@@ -4388,6 +4558,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 f"**From:** {result['from']} ({result['from_address']})\n"
                 f"**Date:** {result['date']}\n"
                 f"**UID:** {result['uid']}\n"
+                f"**Folder:** {arguments.get('folder', 'INBOX')}\n"
                 f"**Account:** {result.get('account', 'default')} ({result.get('account_email', '')})\n"
                 f"**Message-ID:** {result['message_id']}\n"
             )
@@ -4530,21 +4701,26 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             uid = arguments.get("uid")
             if not uid:
                 return [TextContent(type="text", text="Error: uid is required")]
-            ok = _archive_email(uid, arguments.get("folder", "INBOX"), account=acct)
-            return [TextContent(type="text", text=f"{'Archived' if ok else 'Failed to archive'} UID {uid}")]
+            subjects = {}
+            ok = _archive_email(uid, arguments.get("folder", "INBOX"), account=acct, subjects=subjects)
+            return [TextContent(type="text", text=(
+                f"Archived UID {uid}.{_named_subjects(subjects, 1)}" if ok else f"Failed to archive UID {uid}"))]
 
         elif name == "delete_email":
             _clear_email_list_cache()
             uid = arguments.get("uid")
             if not uid:
                 return [TextContent(type="text", text="Error: uid is required")]
+            subjects = {}
             ok = _delete_email(
                 uid,
                 arguments.get("folder", "INBOX"),
                 permanent=bool(arguments.get("permanent", False)),
                 account=acct,
+                subjects=subjects,
             )
-            return [TextContent(type="text", text=f"{'Deleted' if ok else 'Failed to delete'} UID {uid}")]
+            return [TextContent(type="text", text=(
+                f"Deleted UID {uid}.{_named_subjects(subjects, 1)}" if ok else f"Failed to delete UID {uid}"))]
 
         elif name == "mark_email_read":
             _clear_email_list_cache()
@@ -4607,21 +4783,28 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as undone")]
             if action == "unarchive":
                 ok = _unarchive_email(uid, folder, account=acct)
-                return [TextContent(type="text", text=f"{'Unarchived' if ok else 'Failed to unarchive'} UID {uid}")]
+                if ok:
+                    return [TextContent(type="text", text=f"Moved UID {uid} back to the inbox")]
+                return [TextContent(type="text", text=f"Failed to unarchive UID {uid}: {_UNARCHIVE_HELP.format(folder=folder)}")]
             return [TextContent(type="text", text=f"Unknown email state action: {action!r}")]
 
         elif name == "bulk_email":
             _clear_email_list_cache()
             action = arguments.get("action", "")
-            folder = arguments.get("folder", "INBOX")
+            folder = arguments.get("folder") or ("Archive" if action == "unarchive" else "INBOX")
             all_unread = bool(arguments.get("all_unread", False))
             uids = arguments.get("uids") or []
             if all_unread:
                 uids = _search_uids(folder, "UNSEEN", account=acct)
+                if not uids:
+                    return [TextContent(type="text", text=f"There are no unread emails in {folder}; nothing to change.")]
             if not uids:
-                return [TextContent(type="text", text="No messages selected (pass uids or all_unread=true).")]
+                return [TextContent(type="text", text=(
+                    "Error: no emails were selected, so nothing changed. "
+                    "Pass uids from list_emails or search_emails, or all_unread=true."))]
             requested_n = len(uids)
             changed_n = 0
+            subjects = {}
             try:
                 if action == "mark_read":
                     changed_n = _bulk_set_flag(uids, folder, "\\Seen", add=True, account=acct)
@@ -4631,26 +4814,33 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     verb = "marked unread"
                 elif action == "archive":
                     cfg = _load_config(acct)
-                    changed_n = _bulk_move(uids, folder, cfg["archive_folder"], account=acct, role="archive")
+                    changed_n = _bulk_move(uids, folder, cfg["archive_folder"], account=acct, role="archive", subjects=subjects)
                     verb = "archived"
+                elif action == "unarchive":
+                    changed_n = _bulk_move(uids, folder, "INBOX", account=acct, role="inbox", subjects=subjects)
+                    verb = "moved back to the inbox"
                 elif action == "junk":
                     cfg = _load_config(acct)
                     junk_folder = cfg.get("junk_folder") or "Junk"
-                    changed_n = _bulk_move(uids, folder, junk_folder, account=acct, role="junk")
+                    changed_n = _bulk_move(uids, folder, junk_folder, account=acct, role="junk", subjects=subjects)
                     verb = "moved to Junk"
                 elif action == "delete":
                     permanent = bool(arguments.get("permanent", False))
                     if permanent:
-                        changed_n = _bulk_set_flag(uids, folder, "\\Deleted", add=True, account=acct)
+                        changed_n = _bulk_set_flag(uids, folder, "\\Deleted", add=True, account=acct, subjects=subjects)
                         verb = "permanently deleted"
                     else:
                         cfg = _load_config(acct)
-                        changed_n = _bulk_move(uids, folder, cfg["trash_folder"], account=acct, role="trash")
+                        changed_n = _bulk_move(uids, folder, cfg["trash_folder"], account=acct, role="trash", subjects=subjects)
                         verb = "moved to Trash"
                 else:
-                    return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/delete/junk.")]
+                    return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/unarchive/delete/junk.")]
+            except _MissingMailFolder:
+                raise
             except Exception as e:
                 return [TextContent(type="text", text=f"Bulk {action} failed after partial work: {e}")]
+            if changed_n <= 0 and action == "unarchive":
+                return [TextContent(type="text", text=f"Failed to unarchive: {_UNARCHIVE_HELP.format(folder=folder)}")]
             if changed_n <= 0:
                 return [TextContent(type="text", text=f"No matching UIDs found in {folder}; 0 of {requested_n} email(s) {verb}.")]
             if requested_n and changed_n == 0:
@@ -4661,8 +4851,11 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                         f"The {requested_n} UIDs may be stale, in another folder, or the mail server rejected the change."
                     ),
                 )]
-            suffix = "" if changed_n == requested_n else f" ({changed_n} of {requested_n} requested UIDs matched)"
-            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}{suffix}.")]
+            rest = requested_n - changed_n
+            suffix = "" if rest <= 0 else (
+                f" {rest} of the {requested_n} requested were not in {folder} and were not changed. "
+                "A UID belongs to one folder: search again and pass the folder shown for each email.")
+            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}.{suffix}{_named_subjects(subjects, changed_n)}")]
 
         elif name == "block_sender":
             _clear_email_list_cache()

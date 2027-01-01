@@ -47,12 +47,14 @@ def test_gallery_wires_path_tool():
         "from './editor/tools/pen-path.js'",
         "createPenPathTool(",
         "state.tool === 'path'",
-        "_pathTool.begin(e)",
         "_pathTool.cancel()",
         "_ensurePathLayer",
         "_drawPathDraft",
     ]:
         assert token in src
+    dispatch = read("static/js/editor/draw-dispatch.js")
+    for token in ["state.tool === 'path'", "_pathTool.begin(e)"]:
+        assert token in dispatch
 
 
 def test_pen_path_module_is_precached():

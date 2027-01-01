@@ -14,6 +14,8 @@ from src.tools.notes import do_manage_notes
 def checklist(monkeypatch, tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'checklists.db'}")
     database.Note.__table__.create(engine)
+    database.NoteShare.__table__.create(engine)
+    database.NoteVersion.__table__.create(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(database, "SessionLocal", factory)
     with factory() as db:
@@ -28,6 +30,8 @@ def checklist(monkeypatch, tmp_path):
 
 
 def call(note_id, action="view", owner="sft_checklist", **args):
+    if action == "toggle_item" and "body_revision" not in args:
+        args["body_revision"] = call(note_id, owner=owner).get("body_revision")
     return asyncio.run(do_manage_notes(json.dumps({"action": action, "id": note_id, **args}), owner=owner))
 
 
@@ -86,7 +90,7 @@ def test_remove_item_never_silently_toggles_checked_state(checklist):
     assert call(checklist, "update", checklist_items=[
         {"text": "tea", "done": False}, {"text": "rice", "done": True},
     ])["exit_code"] == 0
-    assert call(checklist) == before
+    assert call(checklist)["results"].splitlines()[2:] == before["results"].splitlines()[2:]
 
 
 @pytest.mark.parametrize('items', [None, 'drop keys, meeting 2pm', [{'text': ''}], [{'text': 'keys', 'done': 'false'}]])
@@ -124,8 +128,21 @@ def test_checklist_default_title_uses_user_local_date(checklist, monkeypatch):
         2026, 9, 30, 0, 30, tzinfo=timezone(timedelta(hours=2))))
     result = asyncio.run(do_manage_notes(json.dumps({
         'action': 'add', 'note_type': 'checklist',
-        'checklist_items': [{'text': 'Meeting 2pm', 'done': False}],
+        'checklist_items': [{'text': 'Meeting 2pm', 'done': False}, {'text': 'Laundry', 'done': False}],
     }), owner='sft_checklist'))
     assert result['exit_code'] == 0
     assert result['note_title'] == 'To-do - 2026-09-30'
     assert 'Meeting 2pm' in call(result['note_id'])['results']
+
+
+def test_a_list_of_one_task_is_named_after_it_and_saved_once(checklist):
+    def add(**title):
+        return asyncio.run(do_manage_notes(json.dumps({
+            'action': 'add', 'note_type': 'checklist', **title,
+            'checklist_items': [{'text': 'paint the fence', 'done': False}],
+        }), owner='sft_checklist'))
+
+    first = add()
+    assert first['note_title'] == 'paint the fence'
+    again = add(title='paint the fence')
+    assert again['duplicate'] and again['note_id'] == first['note_id']

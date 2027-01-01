@@ -42,7 +42,9 @@ def test_daily_brief_selects_local_day_and_orders_mixed_storage(monkeypatch, zon
     from core.auth import AuthManager
     monkeypatch.setattr(AuthManager, 'is_configured', property(lambda self: True))
     from routes import email_helpers
-    def no_email(*args):
+    email_owners = []
+    def no_email(*args, owner=''):
+        email_owners.append(owner)
         raise RuntimeError('No email account in this calendar-only test')
     monkeypatch.setattr(email_helpers, '_imap_connect', no_email)
     try:
@@ -71,6 +73,7 @@ def test_daily_brief_selects_local_day_and_orders_mixed_storage(monkeypatch, zon
                 db.commit()
             text, success = asyncio.run(builtin_actions.action_daily_brief('alice'))
             assert success, text
+            assert email_owners == ['alice']
             lines = ['all day  all-day', '00:30  early', '09:00  local-nine', '10:00  utc-ten']
             assert all(line in text for line in lines), text
             assert [text.index(line) for line in lines] == sorted(text.index(line) for line in lines), text

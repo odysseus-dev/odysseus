@@ -50,17 +50,10 @@ def _launch_llm(
     port: int,
     serve_session_id: str | None = None,
 ) -> str:
-    import routes.cookbook_routes as cookbook_routes
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
     from routes.cookbook_helpers import ServeRequest
 
-    router = cookbook_routes.setup_cookbook_routes()
-    serve = next(
-        route.endpoint for route in router.routes
-        if route.path == "/api/model/serve" and "POST" in route.methods
-    )
-    cells = dict(zip(serve.__code__.co_freevars, serve.__closure__ or ()))
-    register = cells["_auto_register_llm_endpoint"].cell_contents
-    endpoint_id = register(
+    endpoint_id = _auto_register_llm_endpoint(
         ServeRequest(repo_id=repo_id, cmd=f"vllm serve {repo_id} --port {port}"),
         None,
         serve_session_id=serve_session_id,
@@ -74,6 +67,83 @@ def _endpoint(factory, endpoint_id: str):
 
     with factory() as db:
         return db.get(database.ModelEndpoint, endpoint_id)
+
+
+@pytest.mark.parametrize(
+    ("cmd", "registers", "skips"),
+    [
+        (
+            "python scripts/diffusion_server.py --port 8100",
+            "_auto_register_image_endpoint",
+            "_auto_register_llm_endpoint",
+        ),
+        (
+            "llama-server -m /models/model.gguf --port 8085",
+            "_auto_register_llm_endpoint",
+            "_auto_register_image_endpoint",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_serve_registers_endpoint_for_its_model_type(monkeypatch, tmp_path, cmd, registers, skips):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from starlette.requests import Request
+
+    from routes import cookbook_routes
+    from routes.cookbook_helpers import ServeRequest
+
+    monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmp_path)
+    monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
+    monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
+    monkeypatch.setattr(cookbook_routes, "run_scp_async", AsyncMock(return_value=(0, b"", b"")))
+    monkeypatch.setattr(cookbook_routes, "run_ssh_command_async", AsyncMock(return_value=(0, b"", b"")))
+    # Returning no endpoint id keeps the crash watchdog from being scheduled.
+    register = MagicMock(return_value=None)
+    skip = MagicMock(return_value=None)
+    monkeypatch.setattr(cookbook_routes, registers, register)
+    monkeypatch.setattr(cookbook_routes, skips, skip)
+
+    router = cookbook_routes.setup_cookbook_routes()
+    serve = next(
+        route.endpoint for route in router.routes
+        if route.path == "/api/model/serve" and "POST" in route.methods
+    )
+    req = ServeRequest(repo_id="organization-a/Model-A", cmd=cmd, remote_host="gpu-box")
+
+    response = await serve(Request({"type": "http", "headers": []}), req)
+
+    register.assert_called_once_with(req, "gpu-box", serve_session_id=response["session_id"])
+    skip.assert_not_called()
+
+
+def _register_ollama(cmd: str) -> str:
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest
+
+    endpoint_id = _auto_register_llm_endpoint(ServeRequest(repo_id="library/model", cmd=cmd), None)
+    assert endpoint_id
+    return endpoint_id
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "h" * 253])
+def test_registers_port_from_ollama_host(endpoint_db, host):
+    endpoint_id = _register_ollama(f"OLLAMA_HOST={host}:11435 ollama serve")
+
+    assert _endpoint(endpoint_db, endpoint_id).base_url == "http://localhost:11435/v1"
+
+
+def test_repeated_ollama_host_assignments_register_quickly(endpoint_db):
+    import time
+
+    start = time.perf_counter()
+    endpoint_id = _register_ollama("OLLAMA_HOST=" * 32000 + " ollama serve")
+    elapsed = time.perf_counter() - start
+
+    # The unbounded pattern took about 30s on this input and blocked the event loop.
+    assert elapsed < 4.0, f"registration took {elapsed:.2f}s"
+    assert _endpoint(endpoint_db, endpoint_id).base_url == "http://localhost:11434/v1"
 
 
 @pytest.mark.parametrize("reuse", [False, True])
@@ -237,27 +307,14 @@ async def test_old_watchdog_cannot_delete_reused_endpoint(
 
     watchdog = cells["_serve_crash_watchdog"].cell_contents
 
-    class FakeProcess:
-        async def communicate(self):
-            return (
-                b"=== Process exited with code 1 ===\n",
-                b"",
-            )
-
-    async def fake_subprocess(*args, **kwargs):
-        return FakeProcess()
-
     async def fake_sleep(seconds):
         return None
 
     def unavailable(*args, **kwargs):
         raise OSError("Server still warming up")
 
-    monkeypatch.setattr(
-        asyncio,
-        "create_subprocess_exec",
-        fake_subprocess,
-    )
+    monkeypatch.setattr(cookbook_routes, "task_log",
+                        lambda saved, session_id: {"output": "=== Process exited with code 1 ==="})
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(
         urllib.request,
@@ -448,20 +505,13 @@ async def test_ordinary_admin_delete_does_not_require_serve_owner(
 
 
 def _launch_image(repo_id: str, port: int, monkeypatch) -> str:
-    import routes.cookbook_routes as cookbook_routes
     import src.settings as settings
+    from routes.cookbook.endpoint_registration import _auto_register_image_endpoint
     from routes.cookbook_helpers import ServeRequest
 
     monkeypatch.setattr(settings, "load_settings", lambda: {"image_gen_enabled": True, "image_model": repo_id})
     monkeypatch.setattr(settings, "save_settings", lambda _settings: None)
-    router = cookbook_routes.setup_cookbook_routes()
-    serve = next(
-        route.endpoint for route in router.routes
-        if route.path == "/api/model/serve" and "POST" in route.methods
-    )
-    cells = dict(zip(serve.__code__.co_freevars, serve.__closure__ or ()))
-    register = cells["_auto_register_image_endpoint"].cell_contents
-    endpoint_id = register(
+    endpoint_id = _auto_register_image_endpoint(
         ServeRequest(repo_id=repo_id, cmd=f"python diffusion_server.py --model {repo_id} --port {port}"), None
     )
     assert endpoint_id
@@ -525,3 +575,74 @@ def test_image_relaunch_names_endpoint_after_served_model_when_not_renamed(endpo
     _launch_image("stabilityai/sdxl-turbo", 8100, monkeypatch)
 
     assert _endpoint(endpoint_db, endpoint).name == "sdxl-turbo (image)"
+
+
+@pytest.mark.parametrize("cmd, name", [
+    ("llama-server --model /m/ajax.gguf --port 8000 --alias Ajax", "Ajax"),
+    ("vllm serve org/Ajax-9B --port 8000 --enable-lora --lora-modules Ajax=/m/adapter", "Ajax"),
+    ("python mlx_vlm_server.py --model '/m/ajax 4bit' --port 8000", "/m/ajax 4bit"),
+    ("vllm serve org/Ajax-9B --served-model-name=mine --port 8000", "mine"),
+    ("vllm serve org/Ajax-9B --port 8000", "org/Ajax-9B"),
+])
+def test_a_launched_model_is_saved_under_the_name_it_answers_to(endpoint_db, cmd, name):
+    import json
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest
+
+    request = ServeRequest(repo_id="org/Ajax-9B", cmd=cmd)
+    first = _auto_register_llm_endpoint(request, None)
+    assert json.loads(_endpoint(endpoint_db, first).pinned_models) == [name]
+    with endpoint_db() as db:
+        import core.database as database
+        db.get(database.ModelEndpoint, first).pinned_models = json.dumps(["org/Ajax-9B", "kept"])
+        db.commit()
+    assert _auto_register_llm_endpoint(request, None) == first
+    pins = json.loads(_endpoint(endpoint_db, first).pinned_models)
+    assert sorted(pins) == sorted({name, "kept"})
+
+    import shutil
+    import subprocess
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    source = _source()
+    start = source.index("function _serveExpectedModel(task)")
+    script = source[start:source.index("\n}\n", start) + 2] + (
+        "\nconsole.log(_serveExpectedModel({ payload: { repo_id: 'org/Ajax-9B', _cmd: process.argv[1] } }));")
+    shown = subprocess.run(["node", "-e", script, cmd], capture_output=True, text=True, timeout=30)
+    assert shown.stdout.strip() == name, shown.stderr
+
+
+def test_the_next_model_on_the_port_replaces_the_ajax_name(endpoint_db):
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest
+
+    ajax = _auto_register_llm_endpoint(
+        ServeRequest(repo_id="org/Ajax-9B-GGUF", cmd="llama-server --model /m/a.gguf --port 8000 --alias Ajax"), None)
+    assert _endpoint(endpoint_db, ajax).name == "Ajax-9B-GGUF"
+    assert _launch_llm("org/other", 8000) == ajax
+    assert _endpoint(endpoint_db, ajax).name == "other"
+
+
+@pytest.mark.asyncio
+async def test_a_launch_that_fails_after_a_long_engine_install_leaves_no_model(endpoint_db, monkeypatch, endpoint_http_api):
+    import asyncio
+    import routes.cookbook_routes as cookbook_routes
+
+    endpoint_id = _launch_llm("organization-a/Model-A", 8001, serve_session_id="serve-slow")
+    serve = next(route.endpoint for route in cookbook_routes.setup_cookbook_routes().routes
+                 if route.path == "/api/model/serve" and "POST" in route.methods)
+    watchdog = dict(zip(serve.__code__.co_freevars, serve.__closure__))["_serve_crash_watchdog"].cell_contents
+    waited = []
+
+    async def fake_sleep(seconds):
+        waited.append(seconds)
+
+    def log(saved, session_id):
+        if sum(waited) < 1200:
+            return {"state": "alive", "output": "[odysseus] Installing vLLM in /engines/vllm."}
+        return {"state": "alive", "output": "=== Process exited with code 1 ==="}
+
+    monkeypatch.setattr(cookbook_routes, "task_log", log)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    await watchdog(endpoint_id=endpoint_id, session_id="serve-slow", remote=None, ssh_port=None, is_windows=False)
+    assert _endpoint(endpoint_db, endpoint_id) is None

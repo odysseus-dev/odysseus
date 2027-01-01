@@ -26,6 +26,7 @@ secrets.env.*
 
 # Data — all user data stays local
 data/
+/cookbook-data/
 # Per-worktree runtime state written by `odysseus dev` (its own data dir,
 # logs and stop handle) — disposable, and never shared between checkouts.
 .odysseus-dev/
@@ -125,3 +126,16 @@ compound.config.json
 *.error.log
 _scratch/
 /odysseus/
+
+# Real-application browser validation reports (scripts/run_real_playwright_validation.py)
+/artifacts/
+
+# Local scratch, test artifacts, and editor backups
+test-results/
+*.bak
+*.bak-*
+*.bak_*
+/data
+/test_memdedup.py
+/PLAN_*.md
+/HANDOFF_*.md

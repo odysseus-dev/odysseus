@@ -1364,3 +1364,26 @@ async def test_cached_flags_refresh_prunes_checkpoint_after_message_is_read(
     assert state["notified_uids"] == []
     assert state["per_uid"]["acct-a:1"]["unread"] is False
     assert state["total_unread"] == 0
+
+
+@pytest.mark.asyncio
+async def test_urgency_scan_connects_as_the_task_owner(monkeypatch, tmp_path):
+    import routes.note_routes as note_routes
+    from routes import email_helpers
+
+    builtin_actions, runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
+    opened = email_helpers._imap_connect
+    owners = []
+
+    def connect(account_id=None, owner="", **kwargs):
+        owners.append(owner)
+        return opened(account_id, **kwargs)
+
+    monkeypatch.setattr(email_helpers, "_imap_connect", connect)
+
+    async def delivered(**_kwargs):
+        return {"browser_sent": True, "email_sent": False, "ntfy_sent": False, "webhook_sent": False}
+
+    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    await builtin_actions.action_check_email_urgency("alice")
+    assert owners == ["alice"]

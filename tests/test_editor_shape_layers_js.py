@@ -105,7 +105,7 @@ def test_shape_gradient_is_rendered_without_losing_editable_metadata():
 
 
 def test_shape_tool_is_retained_across_editor_subsystems():
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    draw_dispatch = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
     toolbar = (ROOT / "static/js/editor/build/toolbar.js").read_text(encoding="utf-8")
     controls = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
     codec = (ROOT / "static/js/editor/document-codec.js").read_text(encoding="utf-8")
@@ -115,7 +115,7 @@ def test_shape_tool_is_retained_across_editor_subsystems():
 
     assert "shape: { label: 'Shape'" in toolbar
     assert 'id="ge-shape-section"' in controls
-    assert "if (state.tool === 'shape') return _beginShape(e);" in editor
+    assert "if (state.tool === 'shape') return _beginShape(e);" in draw_dispatch
     assert "shape: cloneDocumentValue(layer.shape, null)" in codec
     assert "scaleShapeLayer(layer, scaleX, scaleY)" in geometry
     assert "renderShapeLayer(layer)" in transform

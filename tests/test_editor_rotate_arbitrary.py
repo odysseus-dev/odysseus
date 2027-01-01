@@ -73,9 +73,10 @@ def test_canvas_transforms_exposes_rotate_all_arbitrary():
 
 def test_gallery_editor_wires_the_arbitrary_dep_and_control_op():
     editor = _read("static/js", "galleryEditor.js")
+    control_commands = _read("static/js", "editor/control-commands.js")
     assert "function _rotateAllLayersArbitrary(deg) { return _canvasTransforms.rotateAllArbitrary(deg); }" in editor
     assert "rotateAllLayersArbitrary: (deg) => _rotateAllLayersArbitrary(deg)," in editor
-    op = _slice(editor, "'document.rotateArbitrary':", "'document.flip':")
+    op = _slice(control_commands, "'document.rotateArbitrary':", "'document.flip':")
     assert "Rotate the whole image by an arbitrary angle {degrees}" in op
     assert "if (!Number.isFinite(deg)) throw new Error('degrees required');" in op
     assert "_rotateAllLayersArbitrary(deg);" in op

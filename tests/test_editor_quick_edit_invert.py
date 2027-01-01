@@ -10,21 +10,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 ADJ = (ROOT / "static" / "js" / "editor" / "fx" / "adj-popup.js").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
 
 
 def test_invert_routing_present():
-    assert r"if (/\binvert\b[^.]*\b(?:colou?rs?|tones?|image|photo|picture)\b/.test(p)" in EDITOR
-    assert r"|| /\b(?:colou?rs?|image|photo|picture)\b[^.]*\binvert\b/.test(p)) {" in EDITOR
-    assert "await _runQuickControlOp('adjustments.apply', { type: 'invert' });" in EDITOR
-    assert "'Inverted the colours.'" in EDITOR
+    assert r"if (/\binvert\b[^.]*\b(?:colou?rs?|tones?|image|photo|picture)\b/.test(p)" in QUICK_EDIT
+    assert r"|| /\b(?:colou?rs?|image|photo|picture)\b[^.]*\binvert\b/.test(p)) {" in QUICK_EDIT
+    assert "await _runQuickControlOp('adjustments.apply', { type: 'invert' });" in QUICK_EDIT
+    assert "'Inverted the colours.'" in QUICK_EDIT
 
 
 def test_routing_precedes_selection_invert():
-    routing = EDITOR.index("await _runQuickControlOp('adjustments.apply', { type: 'invert' });")
-    assert routing < EDITOR.index("// --- Selection commands (deterministic, no model call) ---")
-    assert routing < EDITOR.index("await _runQuickControlOp('selection.invert', {});")
+    routing = QUICK_EDIT.index("await _runQuickControlOp('adjustments.apply', { type: 'invert' });")
+    assert routing < QUICK_EDIT.index("// --- Selection commands (deterministic, no model call) ---")
+    assert routing < QUICK_EDIT.index("await _runQuickControlOp('selection.invert', {});")
 
 
 def test_invert_adjustment_is_supported():

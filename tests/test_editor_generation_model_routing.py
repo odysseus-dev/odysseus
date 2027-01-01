@@ -322,7 +322,7 @@ def test_image_generation_global_disabled_user_enabled_rejected(tmp_path, monkey
         json.dumps({"prompt": "a dog"}), owner="alice"
     ))
     assert "error" in direct_res
-    assert "disabled by the administrator" in direct_res["error"]
+    assert "switched off" in direct_res["error"]
 
     # 4. Gallery route must reject with 503
     app = FastAPI()

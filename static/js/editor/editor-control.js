@@ -3,7 +3,7 @@
 // This module turns the editor's internal operations into a stable,
 // JSON-friendly command API so an MCP server (or the in-editor natural
 // language entrypoint) can drive the editor without poking at private
-// closures. The heavy lifting lives in galleryEditor.js, which builds the
+// closures. The heavy lifting lives in control-commands.js, which builds the
 // handler map from its in-scope functions and installs it on
 // window.geEditorControl.
 //

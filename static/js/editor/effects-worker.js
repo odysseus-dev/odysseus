@@ -142,6 +142,7 @@ function renderEffects(source, effects, masks) {
 }
 
 self.onmessage = event => {
+  if (event.origin && event.origin !== self.location.origin) return;
   try {
     const { source, effects, masks } = event.data;
     const output = renderEffects(source, effects || [], masks || []);

@@ -229,7 +229,7 @@ def test_patch_session_updates_persisted_cwd(monkeypatch):
         db.close()
 
 
-def test_auto_sort_skip_llm_cleans_owner_stamped_sessions_when_auth_disabled(monkeypatch):
+def test_auto_sort_skip_llm_preserves_owner_stamped_sessions_when_auth_disabled(monkeypatch):
     import routes.session_routes as sr
     from fastapi import APIRouter
     from unittest.mock import MagicMock
@@ -240,15 +240,29 @@ def test_auto_sort_skip_llm_cleans_owner_stamped_sessions_when_auth_disabled(mon
     monkeypatch.setattr(sr, "effective_user", lambda request: None)
     monkeypatch.setattr(sr, "router", APIRouter(prefix="/api"))
 
-    sid = str(uuid.uuid4())
+    alice_sid = str(uuid.uuid4())
+    unowned_sid = str(uuid.uuid4())
     old_time = cdb.utcnow_naive() - timedelta(hours=2)
     db = _TS()
     try:
         db.query(DbMessage).delete()
         db.query(DbSession).delete()
         db.add(DbSession(
-            id=sid,
+            id=alice_sid,
             owner="alice",
+            name="New chat",
+            endpoint_url="http://localhost",
+            model="gpt-4",
+            archived=False,
+            message_count=0,
+            created_at=old_time,
+            updated_at=old_time,
+            last_message_at=old_time,
+            last_accessed=old_time,
+        ))
+        db.add(DbSession(
+            id=unowned_sid,
+            owner=None,
             name="New chat",
             endpoint_url="http://localhost",
             model="gpt-4",
@@ -263,9 +277,19 @@ def test_auto_sort_skip_llm_cleans_owner_stamped_sessions_when_auth_disabled(mon
     finally:
         db.close()
 
-    session = MagicMock(id=sid, name="New chat", model="gpt-4", endpoint_url="http://localhost", rag=False, archived=False)
+    alice_session = MagicMock(
+        id=alice_sid, owner="alice", name="New chat", model="gpt-4",
+        endpoint_url="http://localhost", rag=False, archived=False,
+    )
+    unowned_session = MagicMock(
+        id=unowned_sid, owner=None, name="New chat", model="gpt-4",
+        endpoint_url="http://localhost", rag=False, archived=False,
+    )
     sm = MagicMock()
-    sm.get_sessions_for_user.return_value = {sid: session}
+    sm.get_sessions_for_user.return_value = {
+        alice_sid: alice_session,
+        unowned_sid: unowned_session,
+    }
 
     def delete_session(session_id):
         with _TS() as db:
@@ -284,6 +308,7 @@ def test_auto_sort_skip_llm_cleans_owner_stamped_sessions_when_auth_disabled(mon
     assert result["deleted_throwaway"] == 0
     db = _TS()
     try:
-        assert db.query(DbSession).filter(DbSession.id == sid).first() is None
+        assert db.query(DbSession).filter(DbSession.id == unowned_sid).first() is None
+        assert db.query(DbSession).filter(DbSession.id == alice_sid).first() is not None
     finally:
         db.close()

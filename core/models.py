@@ -8,6 +8,7 @@ These are simple datacontainers. All persistence is handled by SessionManager.
 from dataclasses import dataclass
 from typing import Dict, List, Any, Optional, TYPE_CHECKING
 
+from src.stopped_answers import without_draft
 from src.tool_approval_scopes import (
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
     CHAT_SESSION_APPROVAL_DECISION,
@@ -36,6 +37,27 @@ def get_session_manager_instance() -> Optional["SessionManager"]:
 # Keep legacy name for backward compatibility
 set_session_manager = set_session_manager_instance
 get_session_manager = get_session_manager_instance
+
+
+def _without_stored_approval_marker(message: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a context message that carries no stored session-approval marker.
+
+    ``get_context_messages`` projects the marker itself, and only after it has
+    verified a signed grant. A stored row that already carries one (written
+    before caller metadata was sanitized, or by any later unsanitized writer)
+    must not lift the tool gate, so it is dropped on read. The durable
+    transcript object is never modified.
+    """
+    metadata = message.get("metadata")
+    if not isinstance(metadata, dict) or CHAT_SESSION_APPROVAL_CONTEXT_MARKER not in metadata:
+        return message
+    cleaned = dict(message)
+    cleaned["metadata"] = {
+        key: value
+        for key, value in metadata.items()
+        if key != CHAT_SESSION_APPROVAL_CONTEXT_MARKER
+    }
+    return cleaned
 
 
 def _history_grants_chat_session_approval(
@@ -117,6 +139,7 @@ class Session:
     history: List[ChatMessage] = None
     owner: Optional[str] = None
     is_important: bool = False
+    is_incognito: bool = False
     message_count: int = 0
     memory_extraction_enabled: bool = True
     memory_injection_enabled: bool = True
@@ -129,6 +152,7 @@ class Session:
     # URL-matched). Lets two endpoints that share a provider URL but not
     # credentials stay distinguishable.
     endpoint_id: Optional[str] = None
+    project_id: Optional[str] = None
 
     def __post_init__(self):
         if self.headers is None:
@@ -161,6 +185,10 @@ class Session:
         if _SESSION_MANAGER_INSTANCE:
             _SESSION_MANAGER_INSTANCE._persist_message(self.id, message)
 
+    def has_chat_session_approval(self) -> bool:
+        """Verify the server's signed approval for this chat."""
+        return _history_grants_chat_session_approval(self.history, self.id)
+
     def get_context_messages(self) -> List[Dict[str, Any]]:
         """Get messages in format for LLM API.
 
@@ -176,6 +204,25 @@ class Session:
             for msg in self.history
             if (msg.metadata or {}).get("source") != "slash"
         ]
+        messages = [without_draft(_without_stored_approval_marker(message)) for message in messages]
+        # A stored summary may contain earlier tool output even when legacy
+        # compaction discarded its provenance. Stored negative markers cannot
+        # establish trust; derive a positive marker while this text is retained.
+        # The report that a "Discuss" chat starts from was written from web pages.
+        # Both keep their system role here, which protects them when a long chat
+        # is trimmed; llm_core sends them to the model as source data.
+        for message in messages:
+            metadata = message.get("metadata") or {}
+            content = message.get("content")
+            if message.get("role") == "system" and (
+                metadata.get("compacted") is True
+                or isinstance(content, str) and content.startswith("[Conversation summary")
+            ):
+                message["metadata"] = {**metadata, "trusted": False,
+                    "source": "compacted tool context", "tool_gate_untrusted": True}
+            elif message.get("role") == "system" and metadata.get("research_spinoff_from"):
+                message["metadata"] = {**metadata, "trusted": False,
+                    "source": "research report", "tool_gate_untrusted": True}
         from src.background_tool_jobs import background_result_context
         messages = [part for message in messages for part in (
             *background_result_context(message.get('metadata')), message,
@@ -194,7 +241,7 @@ class Session:
                 resumed["reasoning_content"] = thinking
                 messages[index] = resumed
             break
-        if not _history_grants_chat_session_approval(self.history, self.id):
+        if not self.has_chat_session_approval():
             return messages
 
         # Keep the grant close to the latest user request so route-neutral

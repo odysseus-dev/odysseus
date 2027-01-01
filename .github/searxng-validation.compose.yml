@@ -7,6 +7,7 @@ services:
       - searxng-validation-data:/etc/searxng
       - ${SEARXNG_VALIDATION_CHECKS:?}/settings.yml:/tmp/searxng-settings.yml.template:ro
       - ${SEARXNG_VALIDATION_CHECKS:?}/migrate_searxng_settings.py:/tmp/migrate-searxng-settings.py:ro
+      - ${SEARXNG_VALIDATION_CHECKS:?}/bootstrap.py:/tmp/searxng-bootstrap.py:ro
       - ${SEARXNG_VALIDATION_CHECKS:?}:/opt/odysseus-checks:ro
     networks: !override
       - default

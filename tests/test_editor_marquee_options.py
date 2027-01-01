@@ -8,14 +8,12 @@ ratio remain).
 """
 
 from pathlib import Path
-import re
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
 OPTIONS = (ROOT / "static/js/editor/build/options-bar.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 DOC_EDITOR_CSS = (ROOT / "static/css/documents-gallery-editor.css").read_text(encoding="utf-8")
-SW = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 
 
 def test_marquee_style_has_no_fixed_size_option():
@@ -40,10 +38,6 @@ def test_no_selection_tool_renders_a_mode_mirror_row():
     block = block[:block.index("};")]
     assert "modes: '#ge-" not in block
     assert "modes: null" in block
-
-
-def test_sw_cache_name_bumped():
-    assert re.search(r"odysseus-v\d+-pr40-editor-precache", SW)
 
 
 def test_options_body_shrinks_to_keep_controls_left_aligned():
@@ -186,10 +180,11 @@ def test_lasso_clear_clears_the_selection_mask():
     # The toolbar clear badges (data-clear-tool="lasso"/"quickselect"/
     # "objectselect") route through the same _wandClear path as marquee/wand,
     # so they clear the materialized selection.
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    wire_toolbar = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
     assert ("if (which === 'marquee' || which === 'wand' || which === 'lasso'\n"
-            "        || which === 'quickselect' || which === 'objectselect') {") in editor
-    assert "#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear" in editor
+            "        || which === 'quickselect' || which === 'objectselect') {") in wire_toolbar
+    indicators = (ROOT / "static/js/editor/tool-clear-indicators.js").read_text(encoding="utf-8")
+    assert "#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear" in indicators
 
 
 
@@ -250,7 +245,8 @@ def test_selection_tool_action_wiring_is_shared():
     assert "document.getElementById('ge-sam-vis')?.addEventListener('click', () => {" not in editor
     assert "document.getElementById('ge-sam-clear')?.addEventListener('click', () => _wandClear());" not in editor
     # the clear indicator lights the new buttons too
-    assert "#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear, #ge-sam-clear, #ge-quickselect-clear, #ge-objectselect-clear" in editor
+    indicators = (ROOT / "static/js/editor/tool-clear-indicators.js").read_text(encoding="utf-8")
+    assert "#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear, #ge-sam-clear, #ge-quickselect-clear, #ge-objectselect-clear" in indicators
 
 
 def test_quickselect_brush_size_slider_is_wired():

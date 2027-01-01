@@ -92,6 +92,7 @@ def test_tidy_cleanup_boundaries(tidy_api, entrypoint, kind):
             id="boundary-chat", name="Incognito" if kind == "incognito" else "New chat",
             owner="bob" if kind == "other-owner" else "alice", endpoint_url="", model="",
             archived=kind == "archived", is_important=kind == "starred-empty",
+            is_incognito=kind == "incognito",
             # Deliberately inaccurate metadata: cleanup must use message rows.
             message_count=0 if message else 40,
             created_at=timestamp, updated_at=timestamp, last_accessed=timestamp, last_message_at=timestamp,

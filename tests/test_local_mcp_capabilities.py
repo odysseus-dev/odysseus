@@ -19,6 +19,7 @@ These tests enforce the secure authorization model:
    remain authoritative.
 """
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
@@ -57,6 +58,20 @@ FOREIGN_TOOL = "mcp__e5f6a7b8__fetch_page"
 FOREIGN_WRITE = "mcp__e5f6a7b8__write_data"
 
 RESULT = {"success": True, "text": "1 match: Notes/Example.md"}
+
+
+@pytest.fixture(autouse=True)
+def _safeguards_enabled(monkeypatch):
+    """Keep dev's strict authority and prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    import src.tool_security as tool_security
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
 
 
 @pytest.fixture
@@ -862,13 +877,14 @@ async def test_disposable_stdio_mcp_runtime_validation(monkeypatch):
     )
 
     manager = McpManager()
-    ok = await manager.connect_server(
+    # Registration completes in a separate request task while stdio stays open.
+    ok = await asyncio.wait_for(manager.connect_server(
         server_id,
         "Disposable Server",
         "stdio",
         command=sys.executable,
         args=["-c", server_script],
-    )
+    ), timeout=10)
     assert ok is True
     set_mcp_manager(manager)
     monkeypatch.setattr(execution, "get_mcp_manager", lambda: manager)
@@ -923,6 +939,9 @@ async def test_disposable_stdio_mcp_runtime_validation(monkeypatch):
     finally:
         await manager.disconnect_server(server_id)
         set_mcp_manager(None)
+    assert manager.get_all_tools() == []
+    assert not manager._owner_tasks
+    assert not manager._stacks
 
 
 def test_local_continuation_requires_request_and_resource_authority(declared):

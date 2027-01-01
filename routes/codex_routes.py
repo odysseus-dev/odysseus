@@ -7,55 +7,45 @@ user data.
 
 import asyncio
 import json
+import logging
 import zipfile
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import AbstractSet, Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.middleware import require_admin
+from core.platform_compat import posix_shell_command
+from src.api_token_capabilities import (
+    CALENDAR_READ_SCOPES, CALENDAR_WRITE_SCOPES, CHAT_SCOPES as CHAT_READ_SCOPES,
+    COOKBOOK_LAUNCH_SCOPES, COOKBOOK_READ_SCOPES, DOCS_READ_SCOPES, DOCS_WRITE_SCOPES,
+    EMAIL_DRAFT_SCOPES, EMAIL_READ_SCOPES, EMAIL_SEND_SCOPES,
+    MEMORY_READ_SCOPES, MEMORY_WRITE_SCOPES, TODO_READ_SCOPES, TODO_WRITE_SCOPES,
+)
 from src.auth_helpers import require_authenticated_request, require_user
 from src.tool_implementations import do_manage_notes
+from core.notes_markdown import null_folded_field_error
+from core.notes_sharing import AGENT_REFUSED_ACTIONS, SHARING_UI_ONLY_ERROR
 from src.constants import COOKBOOK_STATE_FILE
 from routes._validators import validate_remote_host, validate_ssh_port
 
+logger = logging.getLogger(__name__)
 
-COOKBOOK_READ_SCOPES = {"cookbook:read", "cookbook:launch"}
-COOKBOOK_LAUNCH_SCOPES = {"cookbook:launch"}
-TODO_READ_SCOPES = {"todos:read", "todos:write"}
-TODO_WRITE_SCOPES = {"todos:write"}
-EMAIL_READ_SCOPES = {"email:read", "email:draft", "email:send"}
-EMAIL_DRAFT_SCOPES = {"email:draft", "email:send"}
-EMAIL_SEND_SCOPES = {"email:send"}
-MEMORY_READ_SCOPES = {"memory:read", "memory:write"}
-MEMORY_WRITE_SCOPES = {"memory:write"}
-CALENDAR_READ_SCOPES = {"calendar:read", "calendar:write"}
-CALENDAR_WRITE_SCOPES = {"calendar:write"}
-DOCS_READ_SCOPES = {"documents:read", "documents:write"}
-DOCS_WRITE_SCOPES = {"documents:write"}
-CHAT_READ_SCOPES = {"chat"}
+
 WRITE_ACTIONS = {"add", "create", "new", "save", "remind", "update", "delete", "toggle_item", "remove", "remove_item"}
 
 
-def _ssh_prefix_for_task(task: dict) -> tuple[str, str]:
-    """Resolve a cookbook task's stored SSH target into ``(host, port_flag)``.
-
-    ``host`` is ``""`` for a local task. ``remoteHost`` / ``sshPort`` come from
-    cookbook_state.json and get interpolated into an ``ssh`` command string, so
-    validate them the same way the cookbook routes do. A tampered entry with
-    shell metacharacters in ``remoteHost`` is rejected with 400 rather than
-    injected.
-    """
+def _ssh_target_for_task(task: dict) -> tuple[str, str | None]:
+    """Resolve a cookbook task's stored SSH target into ``(host, ssh_port)``."""
     raw_host = task.get("remoteHost")
     raw_port = task.get("sshPort")
     host_value = str(raw_host).strip() if raw_host is not None else None
     port_value = str(raw_port).strip() if raw_port is not None else None
     host = validate_remote_host(host_value or None) or ""
-    ssh_port = validate_ssh_port(port_value or None) or ""
-    port_flag = f"-p {ssh_port} " if ssh_port and ssh_port != "22" else ""
-    return host, port_flag
+    ssh_port = validate_ssh_port(port_value or None)
+    return host, ssh_port
 
 
 async def _as_owner(request: Request, owner: str, fn, *args, **kwargs):
@@ -83,7 +73,7 @@ async def _as_owner(request: Request, owner: str, fn, *args, **kwargs):
             request.state.api_token = orig_api_token
 
 
-def _scope_owner(request: Request, allowed: set[str]) -> str:
+def _scope_owner(request: Request, allowed: AbstractSet[str]) -> str:
     """Return the data owner if the caller is allowed for this Codex action."""
     if getattr(request.state, "api_token", False):
         scopes = set(getattr(request.state, "api_token_scopes", []) or [])
@@ -97,7 +87,7 @@ def _scope_owner(request: Request, allowed: set[str]) -> str:
     return require_user(request)
 
 
-def _scope_owner_all(request: Request, required: set[str]) -> str:
+def _scope_owner_all(request: Request, required: AbstractSet[str]) -> str:
     """Return owner only when an API token has every required scope."""
     if getattr(request.state, "api_token", False):
         scopes = set(getattr(request.state, "api_token_scopes", []) or [])
@@ -111,13 +101,12 @@ def _scope_owner_all(request: Request, required: set[str]) -> str:
     return require_user(request)
 
 
-def _require_cookbook_scope(request: Request, allowed: set[str]) -> str:
+def _require_cookbook_scope(request: Request, allowed: AbstractSet[str]) -> str:
     """Authorize a Codex cookbook route.
 
-    For API-token callers, enforce the given scope set.
-    For cookie-session callers, additionally require admin privileges
-    because cookbook surfaces expose host topology, task logs, tmux
-    commands, and model-serving controls.
+    Cookbook surfaces expose host topology, task logs, tmux commands, and
+    model-serving controls, so both cookie users and API-token owners must
+    currently be administrators.
     """
     # Internal transport/owner attribution is not a scoped external credential.
     # In no-login mode, this wrapper must preserve the native local-operator
@@ -131,7 +120,11 @@ def _require_cookbook_scope(request: Request, allowed: set[str]) -> str:
         from routes.shell_routes import _require_admin
         _require_admin(request)
     owner = _scope_owner(request, allowed)
-    if not getattr(request.state, "api_token", False):
+    if getattr(request.state, "api_token", False):
+        auth_mgr = getattr(request.app.state, "auth_manager", None)
+        if not auth_mgr or not auth_mgr.is_admin(owner):
+            raise HTTPException(403, "Cookbook API tokens require an admin owner")
+    else:
         require_admin(request)
     return owner
 
@@ -182,6 +175,11 @@ def setup_codex_routes(
     def capabilities(request: Request):
         token_scopes = set(getattr(request.state, "api_token_scopes", []) or [])
         has_token = bool(getattr(request.state, "api_token", False))
+        token_owner = getattr(request.state, "api_token_owner", None)
+        auth_mgr = getattr(request.app.state, "auth_manager", None)
+        cookbook_allowed = not has_token or bool(
+            token_owner and auth_mgr and auth_mgr.is_admin(token_owner)
+        )
         def scoped(allowed):
             return bool(token_scopes.intersection(allowed)) if has_token else True
         return {
@@ -218,8 +216,8 @@ def setup_codex_routes(
                     "available": documents_library_endpoint is not None,
                 },
                 "cookbook": {
-                    "read": scoped(COOKBOOK_READ_SCOPES),
-                    "launch": scoped(COOKBOOK_LAUNCH_SCOPES),
+                    "read": cookbook_allowed and scoped(COOKBOOK_READ_SCOPES),
+                    "launch": cookbook_allowed and scoped(COOKBOOK_LAUNCH_SCOPES),
                     "actions": ["tasks", "servers", "output", "serve", "stop"],
                 },
                 "chat": {
@@ -288,11 +286,29 @@ def setup_codex_routes(
     @router.post("/todos")
     async def manage_todos(request: Request, body: dict[str, Any] = Body(default_factory=dict)):
         action = str(body.get("action") or "add").replace("-", "_").strip().lower()
+        if action in AGENT_REFUSED_ACTIONS:
+            # Sharing is a human action in the Notes window, whatever the
+            # token's scopes; see core.notes_sharing.
+            raise HTTPException(403, SHARING_UI_ONLY_ERROR)
         allowed = TODO_WRITE_SCOPES if action in WRITE_ACTIONS else TODO_READ_SCOPES
         owner = _scope_owner(request, allowed)
+        # A note has no `body` field. `{"body": {...}}` is an envelope the
+        # tool cannot unwrap once `action` sits beside it, and the add path
+        # then fails on a dict with a 200 error body.
+        if isinstance(body.get("body"), dict):
+            raise HTTPException(
+                422, 'Send the note fields at the top level of the JSON, not inside "body". Nothing was saved.')
+        # The tool refuses these too, but answers 200 with an error body; an
+        # HTTP client gets the same 422 as PUT /api/notes/{id}.
+        refused = null_folded_field_error(body) if action == "update" else None
+        if refused:
+            raise HTTPException(422, refused)
         args = dict(body)
         args["action"] = action
-        return await do_manage_notes(json.dumps(args), owner=owner)
+        result = await do_manage_notes(json.dumps(args), owner=owner)
+        if result.get("conflict"):
+            raise HTTPException(409, result["error"])
+        return result
 
     @router.get("/emails")
     async def list_emails(
@@ -569,12 +585,12 @@ def setup_codex_routes(
     # allowlist (vllm/python3/sglang/llama-server/etc., no shell metachars)
     # keeps the agent inside the same sandbox the UI uses.
 
-    async def _run_shell(cmd: str, timeout: float = 15.0) -> dict:
-        """Run a shell command, return {exit_code, stdout, stderr}."""
+    async def _run_argv(argv: list[str], timeout: float = 15.0) -> dict:
+        """Run a subprocess via argv list (no shell), return {exit_code, stdout, stderr}."""
         import asyncio as _asyncio
         try:
-            proc = await _asyncio.create_subprocess_shell(
-                cmd,
+            proc = await _asyncio.create_subprocess_exec(
+                *argv,
                 stdout=_asyncio.subprocess.PIPE,
                 stderr=_asyncio.subprocess.PIPE,
             )
@@ -582,6 +598,7 @@ def setup_codex_routes(
                 stdout_b, stderr_b = await _asyncio.wait_for(proc.communicate(), timeout=timeout)
             except _asyncio.TimeoutError:
                 proc.kill()
+                await proc.communicate()
                 return {"exit_code": -1, "stdout": "", "stderr": "timed out"}
             return {
                 "exit_code": proc.returncode,
@@ -589,7 +606,8 @@ def setup_codex_routes(
                 "stderr": stderr_b.decode(errors="replace"),
             }
         except Exception as exc:
-            return {"exit_code": -1, "stdout": "", "stderr": str(exc)}
+            logger.warning("Subprocess execution failed: %s", exc)
+            return {"exit_code": -1, "stdout": "", "stderr": "Subprocess execution failed"}
 
     def _read_cookbook_state() -> dict:
         from pathlib import Path as _Path
@@ -598,7 +616,8 @@ def setup_codex_routes(
         if not p.exists():
             return {}
         try:
-            return _json.loads(p.read_text(encoding="utf-8"))
+            from core.optional_json import read_optional_json
+            return read_optional_json(p, store="cookbook")
         except Exception:
             return {}
 
@@ -654,23 +673,48 @@ def setup_codex_routes(
         task = next((t for t in tasks if t.get("sessionId") == session_id), None)
         if task is None:
             raise HTTPException(404, "task not found")
-        host, port_flag = _ssh_prefix_for_task(task)
+        host, ssh_port = _ssh_target_for_task(task)
         # Prefer the persisted log file over the tmux pane. The pane gets
         # overwritten by the post-crash neofetch banner + bash prompt the
         # moment vllm exits; the log file is the raw stdout/stderr and
         # survives unchanged. Falls back to pane for older tasks predating
         # the tee-to-log runner change.
         log_path = f"/tmp/odysseus-tmux/{session_id}.log"
-        inner = (
-            f"if [ -s {log_path} ]; then tail -n {tail} {log_path}; "
-            f"else tmux capture-pane -t {session_id} -p -S -{tail}; fi"
-        )
         if host:
-            import shlex
-            cmd = f"ssh {port_flag}{host} {shlex.quote(inner)}"
+            from routes.cookbook_helpers import run_ssh_command_async
+            inner = (
+                f"if [ -s {log_path} ]; then tail -n {tail} {log_path}; "
+                f"else tmux capture-pane -t {session_id} -p -S -{tail}; fi"
+            )
+            try:
+                rc, stdout_b, stderr_b = await run_ssh_command_async(
+                    host, ssh_port, posix_shell_command(inner), timeout=15.0
+                )
+                result = {
+                    "exit_code": rc,
+                    "stdout": stdout_b.decode(errors="replace"),
+                    "stderr": stderr_b.decode(errors="replace"),
+                }
+            except Exception as exc:
+                logger.warning("Remote cookbook output fetch failed: %s", exc)
+                result = {"exit_code": -1, "stdout": "", "stderr": "Failed to fetch output"}
         else:
-            cmd = inner
-        result = await _run_shell(cmd, timeout=15)
+            from src.path_confinement import confine
+            local_output = None
+            try:
+                confined_log = Path(confine("/tmp/odysseus-tmux", f"{session_id}.log", allow_root=False))
+                if confined_log.is_file() and confined_log.stat().st_size > 0:
+                    lines = confined_log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                    local_output = "".join(lines[-tail:])
+            except (ValueError, OSError):
+                local_output = None
+            if local_output is not None:
+                result = {"exit_code": 0, "stdout": local_output, "stderr": ""}
+            else:
+                result = await _run_argv(
+                    ["tmux", "capture-pane", "-t", session_id, "-p", "-S", f"-{tail}"],
+                    timeout=15.0,
+                )
         return {
             "session_id": session_id,
             "host": host or "local",
@@ -727,12 +771,23 @@ def setup_codex_routes(
         state = _read_cookbook_state()
         tasks = state.get("tasks") or []
         task = next((t for t in tasks if t.get("sessionId") == session_id), None)
-        host, port_flag = _ssh_prefix_for_task(task or {})
+        host, ssh_port = _ssh_target_for_task(task or {})
         if host:
-            cmd = f"ssh {port_flag}{host} \"tmux kill-session -t {session_id}\""
+            from routes.cookbook_helpers import run_ssh_command_async
+            try:
+                rc, stdout_b, stderr_b = await run_ssh_command_async(
+                    host, ssh_port, f"tmux kill-session -t {session_id}", timeout=10.0
+                )
+                result = {
+                    "exit_code": rc,
+                    "stdout": stdout_b.decode(errors="replace"),
+                    "stderr": stderr_b.decode(errors="replace"),
+                }
+            except Exception as exc:
+                logger.warning("Remote cookbook stop failed: %s", exc)
+                result = {"exit_code": -1, "stdout": "", "stderr": "Failed to stop session"}
         else:
-            cmd = f"tmux kill-session -t {session_id}"
-        result = await _run_shell(cmd, timeout=10)
+            result = await _run_argv(["tmux", "kill-session", "-t", session_id], timeout=10.0)
         return {"session_id": session_id, "exit_code": result.get("exit_code"), "host": host or "local"}
 
     @router.get("/cookbook/cached")
@@ -886,27 +941,24 @@ def setup_codex_routes(
         if not model:
             raise HTTPException(400, "model required")
         # Verify the tmux session exists on the target host before adopting.
-        import shlex
         if host:
-            check = f"ssh {shlex.quote(host)} 'tmux has-session -t {shlex.quote(sess)}'"
+            from routes.cookbook_helpers import run_ssh_command_async
+            try:
+                rc, _, _ = await run_ssh_command_async(
+                    host, None, f"tmux has-session -t {sess}", timeout=8.0
+                )
+                chk = {"exit_code": rc}
+            except Exception as exc:
+                logger.warning("Remote cookbook adopt check failed: %s", exc)
+                chk = {"exit_code": -1}
         else:
-            check = f"tmux has-session -t {shlex.quote(sess)}"
-        chk = await _run_shell(check, timeout=8)
+            chk = await _run_argv(["tmux", "has-session", "-t", sess], timeout=8.0)
         if chk.get("exit_code") not in (0, None):
             raise HTTPException(404, f"tmux session {sess!r} not found on {host or 'local'}")
         # Write into cookbook_state.json.
-        import time as _t, json as _json
-        from core.atomic_io import atomic_write_json
-        from pathlib import Path as _Path
-        cookbook_state_path = _Path(COOKBOOK_STATE_FILE)
-        try:
-            state = _json.loads(cookbook_state_path.read_text(encoding="utf-8"))
-        except Exception:
-            state = {}
-        tasks = state.setdefault("tasks", [])
-        if any(isinstance(t, dict) and t.get("sessionId") == sess for t in tasks):
-            return {"ok": True, "already_tracked": True, "session_id": sess}
-        tasks.append({
+        import time as _t
+        from services.cookbook.task_records import adopt_display_tasks
+        task = {
             "id": sess, "sessionId": sess,
             "name": model.split("/")[-1] if "/" in model else model,
             "type": "serve", "status": "running",
@@ -915,11 +967,15 @@ def setup_codex_routes(
             "payload": {"repo_id": model, "remote_host": host, "_cmd": "(adopted — launched outside cookbook)", "port": int(port)},
             "remoteHost": host, "sshPort": "", "platform": "linux",
             "_serveReady": False, "_endpointAdded": False, "_adoptedExternally": True,
-        })
+        }
         try:
-            atomic_write_json(cookbook_state_path, state)
+            outcome = (await asyncio.to_thread(adopt_display_tasks, COOKBOOK_STATE_FILE, [task]))[sess]
         except Exception as exc:
             raise HTTPException(500, f"state write failed: {exc}")
+        if outcome == "removed":
+            raise HTTPException(409, f"session {sess!r} was removed from Cookbook and is not tracked")
+        if outcome == "tracked":
+            return {"ok": True, "already_tracked": True, "session_id": sess}
         return {"ok": True, "session_id": sess, "host": host or "local"}
 
     return router

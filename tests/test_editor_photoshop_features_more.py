@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EXTRA = (ROOT / "static/js/editor/wire-extra-menus.js").read_text()
-EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
 
 
 def test_filter_menu_items_present():
@@ -45,6 +45,6 @@ def test_layer_wire_branches_present():
 
 
 def test_filter_aliases_present():
-    assert "'radial-blur': 'blur-zoom'" in EDITOR
-    assert "'reduce-noise': 'noise-despeckle'" in EDITOR
-    assert "'dust-scratches': 'noise-despeckle'" in EDITOR
+    assert "'radial-blur': 'blur-zoom'" in CONTROL_COMMANDS
+    assert "'reduce-noise': 'noise-despeckle'" in CONTROL_COMMANDS
+    assert "'dust-scratches': 'noise-despeckle'" in CONTROL_COMMANDS

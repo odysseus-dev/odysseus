@@ -44,9 +44,7 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
           body: `<!DOCTYPE html>
           <html>
             <body>
-              <div id="gallery-settings-container">
-                <select id="gallery-image-model"></select>
-              </div>
+              <div id="gallery-settings-container"></div>
               <div id="editor-container">
                 <select class="ge-ai-command-model" id="ge-ai-command-model"></select>
                 <div id="ge-status-model"></div>
@@ -81,7 +79,7 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
     await page.goto('http://gallery-sync.local/');
 
     // --- Test 1: Option value encoding and distinct endpoint identities ---
-    const evalResult1 = await page.evaluate(async () => {
+    await page.evaluate(async () => {
       // Set legacy localStorage value that contained a private base URL
       localStorage.setItem('ge-ai-command-model', 'http://private-cluster.internal/v1::qwen-image');
 
@@ -91,35 +89,43 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
       // Run gallery initialization
       const { openGallery } = await import('/static/js/gallery.js');
       try { openGallery(); } catch (_) {}
+    });
+    await page.waitForFunction(() => {
+      const qeSel = document.getElementById('ge-ai-command-model');
+      const galleryCurrent = document.getElementById('gallery-image-model-current');
+      return (
+        qeSel?._modelsReady === true &&
+        Boolean(galleryCurrent) &&
+        galleryCurrent.textContent !== 'Loading…' &&
+        localStorage.getItem('ge-ai-command-model') !== 'http://private-cluster.internal/v1::qwen-image'
+      );
+    });
 
-      // Wait a moment for network fetch
-      await new Promise((r) => setTimeout(r, 80));
-
-      const gallerySel = document.getElementById('gallery-image-model');
+    const evalResult1 = await page.evaluate(() => {
+      const galleryCurrent = document.getElementById('gallery-image-model-current');
       const qeSel = document.getElementById('ge-ai-command-model');
 
-      const galleryOpts = Array.from(gallerySel.options).map((o) => ({ value: o.value, text: o.textContent }));
       const qeOpts = Array.from(qeSel.options).map((o) => ({ value: o.value, text: o.textContent }));
 
       const migratedKey = localStorage.getItem('ge-ai-command-model');
 
       return {
-        galleryOpts,
         qeOpts,
-        galleryValue: gallerySel.value,
+        galleryTitle: galleryCurrent ? galleryCurrent.title : '',
+        galleryText: galleryCurrent ? galleryCurrent.textContent : '',
         qeValue: qeSel.value,
         migratedKey,
       };
     });
 
     // Check duplicate model id 'sdxl' produces distinguishable values with endpoint_id
-    const sdxlGalleryOpts = evalResult1.galleryOpts.filter((o) => o.value.endsWith('::sdxl'));
-    assert.equal(sdxlGalleryOpts.length, 2, 'Two endpoints offering sdxl produce two distinct options');
-    assert.equal(sdxlGalleryOpts[0].value, '101::sdxl');
-    assert.equal(sdxlGalleryOpts[1].value, '202::sdxl');
+    const sdxlQeOpts = evalResult1.qeOpts.filter((o) => o.value.endsWith('::sdxl'));
+    assert.equal(sdxlQeOpts.length, 2, 'Two endpoints offering sdxl produce two distinct options');
+    assert.equal(sdxlQeOpts[0].value, '101::sdxl');
+    assert.equal(sdxlQeOpts[1].value, '202::sdxl');
 
     // Check no options contain undefined or empty prefix
-    for (const opt of evalResult1.galleryOpts) {
+    for (const opt of evalResult1.qeOpts) {
       assert.equal(opt.value.startsWith('::'), false, 'Option value must not start with empty ::');
       assert.equal(opt.value.includes('undefined'), false, 'Option value must not include undefined');
       assert.equal(opt.value.includes('http://'), false, 'Option value must not expose raw http URL');
@@ -127,72 +133,97 @@ test('Gallery and Quick Edit Model Picker: identity, privacy, and synchronizatio
 
     // Check legacy migration: 'http://private-cluster.internal/v1::qwen-image' was migrated to '303::qwen-image'
     assert.equal(evalResult1.migratedKey, '303::qwen-image', 'Legacy key with URL migrated cleanly');
-    assert.equal(evalResult1.galleryValue, '303::qwen-image', 'Gallery picker selected migrated model');
+    assert.equal(evalResult1.galleryTitle, '303::qwen-image', 'Gallery read-only label shows migrated model');
+    assert.match(evalResult1.galleryText, /qwen-image/, 'Gallery displays the migrated model');
     assert.equal(evalResult1.qeValue, '303::qwen-image', 'Quick Edit picker selected migrated model');
+    assert.equal(evalResult1.qeValue.includes('http://'), false, 'Quick Edit does not expose a raw URL');
 
-    // --- Test 2: Same-tab synchronization (Gallery -> Quick Edit) ---
-    const evalResult2 = await page.evaluate(async () => {
-      const gallerySel = document.getElementById('gallery-image-model');
-      gallerySel.value = '101::sdxl';
-      gallerySel.dispatchEvent(new Event('change'));
-
-      await new Promise((r) => setTimeout(r, 40));
-
+    // --- Test 2: Quick Edit -> Gallery read-only label ---
+    await page.evaluate(() => {
       const qeSel = document.getElementById('ge-ai-command-model');
-      const statusEl = document.getElementById('ge-status-model');
-      const savedKey = localStorage.getItem('ge-ai-command-model');
-
-      return {
-        qeValue: qeSel.value,
-        statusText: statusEl ? statusEl.textContent : '',
-        savedKey,
-      };
-    });
-
-    assert.equal(evalResult2.qeValue, '101::sdxl', 'Changing gallery picker updates quick-edit picker in same tab');
-    assert.equal(evalResult2.savedKey, '101::sdxl', 'Changing gallery picker updates localStorage');
-
-    // --- Test 3: Same-tab synchronization (Quick Edit -> Gallery) ---
-    const evalResult3 = await page.evaluate(async () => {
-      const qeSel = document.getElementById('ge-ai-command-model');
-      qeSel.value = '202::sdxl';
+      qeSel.value = '101::sdxl';
       qeSel.dispatchEvent(new Event('change'));
-
-      await new Promise((r) => setTimeout(r, 40));
-
-      const gallerySel = document.getElementById('gallery-image-model');
+    });
+    await page.waitForFunction(() => document.getElementById('gallery-image-model-current')?.title === '101::sdxl');
+    const evalResult2 = await page.evaluate(() => {
+      const galleryCurrent = document.getElementById('gallery-image-model-current');
       const savedKey = localStorage.getItem('ge-ai-command-model');
 
       return {
-        galleryValue: gallerySel.value,
+        galleryTitle: galleryCurrent ? galleryCurrent.title : '',
+        galleryText: galleryCurrent ? galleryCurrent.textContent : '',
         savedKey,
       };
     });
 
-    assert.equal(evalResult3.galleryValue, '202::sdxl', 'Changing quick-edit picker updates gallery picker in same tab');
-    assert.equal(evalResult3.savedKey, '202::sdxl', 'Changing quick-edit picker updates localStorage');
+    assert.equal(evalResult2.savedKey, '101::sdxl', 'Changing quick-edit updates localStorage');
+    assert.equal(evalResult2.galleryTitle, '101::sdxl', 'Gallery read-only label follows quick-edit');
+    assert.match(evalResult2.galleryText, /sdxl/);
 
-    // --- Test 4: Cross-tab synchronization via storage event ---
-    const evalResult4 = await page.evaluate(async () => {
-      // Simulate storage event from another tab
+    // --- Test 3: Cross-tab storage event ---
+    await page.evaluate(() => {
       window.dispatchEvent(new StorageEvent('storage', {
         key: 'ge-ai-command-model',
-        newValue: '101::sdxl',
+        newValue: '202::sdxl',
       }));
-
-      await new Promise((r) => setTimeout(r, 40));
-
-      const gallerySel = document.getElementById('gallery-image-model');
+    });
+    await page.waitForFunction(() => (
+      document.getElementById('gallery-image-model-current')?.title === '202::sdxl' &&
+      document.getElementById('ge-ai-command-model')?.value === '202::sdxl'
+    ));
+    const evalResult3 = await page.evaluate(() => {
+      const galleryCurrent = document.getElementById('gallery-image-model-current');
       const qeSel = document.getElementById('ge-ai-command-model');
 
       return {
-        galleryValue: gallerySel.value,
+        galleryTitle: galleryCurrent ? galleryCurrent.title : '',
         qeValue: qeSel.value,
       };
     });
 
-    assert.equal(evalResult4.galleryValue, '101::sdxl', 'Storage event updates gallery picker');
-    assert.equal(evalResult4.qeValue, '101::sdxl', 'Storage event updates quick-edit picker');
+    assert.equal(evalResult3.galleryTitle, '202::sdxl', 'Storage event updates gallery read-only label');
+    assert.equal(evalResult3.qeValue, '202::sdxl', 'Storage event updates quick-edit picker');
+
+    // --- Test 4: Resetting selection to default clears storage and resets Gallery label ---
+    const evalResult4 = await page.evaluate(async () => {
+      const qeSel = document.getElementById('ge-ai-command-model');
+      qeSel.value = '';
+      qeSel.dispatchEvent(new Event('change'));
+      await new Promise((r) => setTimeout(r, 40));
+      const galleryCurrent = document.getElementById('gallery-image-model-current');
+      return {
+        savedKey: localStorage.getItem('ge-ai-command-model'),
+        galleryTitle: galleryCurrent ? galleryCurrent.title : '',
+        qeValue: qeSel.value,
+      };
+    });
+    assert.equal(evalResult4.savedKey, null, 'Clearing selection removes key from localStorage');
+    assert.equal(evalResult4.galleryTitle, 'Default (configured provider)', 'Gallery label resets to Default');
+    assert.equal(evalResult4.qeValue, '', 'Quick Edit picker resets to empty');
+
+    // --- Test 5: Ambiguous legacy private URL is cleared rather than retained ---
+    const evalResult5 = await page.evaluate(async () => {
+      const { closeGallery, openGallery } = await import('/static/js/gallery.js');
+      closeGallery();
+      await new Promise((r) => setTimeout(r, 300));
+      localStorage.setItem('ge-ai-command-model', 'http://private-cluster.internal/v1::sdxl');
+      openGallery();
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline && localStorage.getItem('ge-ai-command-model') !== null) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await new Promise((r) => setTimeout(r, 40));
+      const galleryCurrent = document.getElementById('gallery-image-model-current');
+      const qeSel = document.getElementById('ge-ai-command-model');
+      return {
+        savedKey: localStorage.getItem('ge-ai-command-model'),
+        galleryTitle: galleryCurrent ? galleryCurrent.title : '',
+        qeValue: qeSel ? qeSel.value : '',
+      };
+    });
+    assert.equal(evalResult5.savedKey, null, 'Ambiguous legacy URL is scrubbed from localStorage');
+    assert.equal(evalResult5.galleryTitle, 'Default (configured provider)', 'Gallery shows default for cleared ambiguous legacy URL');
+    assert.equal(evalResult5.qeValue, '', 'Quick Edit clears when ambiguous legacy URL is scrubbed');
   } finally {
     await browser.close();
   }
@@ -203,11 +234,16 @@ test('picker reconstruction owns listeners and clears invalid persisted identiti
   try {
     const context = await browser.newContext();
     let imageRequests = 0;
+    let imageModelsFailure = '';
     await context.route('http://picker-lifecycle.local/**', async route => {
       const path = new URL(route.request().url()).pathname;
-      if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="ge-status-model"></div><div id="editor-container"><select id="ge-ai-command-model"></select><select id="ge-ai-inpaint"></select></div>' });
+      if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="ge-status-model"></div><div id="gallery-settings-container"></div><div id="editor-container"><select id="ge-ai-command-model"></select><select id="ge-ai-inpaint"></select></div>' });
       if (path.startsWith('/api/')) {
-        if (path.endsWith('/image-models')) imageRequests++;
+        if (path.endsWith('/image-models')) {
+          imageRequests++;
+          if (imageModelsFailure === 'dropped') return route.abort();
+          if (imageModelsFailure) return route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+        }
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ models: path.endsWith('/image-models') ? [{ id: 'qwen-image', endpoint_id: 'alice', kind: 'edit', provider: 'A' }] : [], items: [], albums: [] }) });
       }
       try { return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('..' + path, import.meta.url), 'utf8') }); }
@@ -229,7 +265,7 @@ test('picker reconstruction owns listeners and clears invalid persisted identiti
         window.ai.wireAIModelSelectors({ container: document.getElementById('editor-container') });
         window.gallery.openGallery();
       });
-      await p.waitForFunction(() => document.getElementById('gallery-image-model')?.options.length === 2 && document.getElementById('ge-ai-command-model')?.options.length > 2);
+      await p.waitForFunction(() => document.getElementById('gallery-image-model-current')?.textContent !== 'Loading…' && document.getElementById('ge-ai-command-model')?.options.length > 2);
     };
     await init(page);
     const initial = await page.evaluate(() => ({ ...window.modelListeners }));
@@ -241,28 +277,227 @@ test('picker reconstruction owns listeners and clears invalid persisted identiti
         window.ai.wireAIModelSelectors({ container: document.getElementById('editor-container') });
         window.gallery.openGallery();
       });
-      await page.waitForFunction(() => document.getElementById('gallery-image-model')?.options.length === 2 && document.getElementById('ge-ai-command-model')?.options.length > 2);
+      await page.waitForFunction(() => document.getElementById('gallery-image-model-current')?.textContent !== 'Loading…' && document.getElementById('ge-ai-command-model')?.options.length > 2);
     }
     assert.deepEqual(await page.evaluate(() => window.modelListeners), initial, 'no new global listeners after reopen/reconstruction');
     const before = imageRequests;
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent('ge:model-endpoints-updated')));
-    await page.waitForTimeout(100);
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const container = document.getElementById('editor-container');
+      const timer = setTimeout(() => reject(new Error('ge-image-models-ready timed out')), 5000);
+      container.addEventListener('ge-image-models-ready', () => {
+        clearTimeout(timer);
+        resolve();
+      }, { once: true });
+      window.dispatchEvent(new CustomEvent('ge:model-endpoints-updated'));
+    }));
     assert.equal(imageRequests - before, 1, 'only live editor refreshes; no detached control handlers');
     const p2 = await context.newPage(); await init(p2);
     await page.evaluate(() => { window.modelEvents = 0; window.footerUpdates = 0; new MutationObserver(records => window.footerUpdates += records.length).observe(document.getElementById('ge-status-model'), { childList: true }); const s = document.getElementById('ge-ai-command-model'); s.value = 'alice::qwen-image'; s.dispatchEvent(new Event('change')); });
-    await p2.waitForFunction(() => document.getElementById('gallery-image-model').value === 'alice::qwen-image');
+    await p2.waitForFunction(() => document.getElementById('gallery-image-model-current')?.title === 'alice::qwen-image');
     assert.equal(await page.evaluate(() => window.modelEvents), 1);
     assert.equal(await page.evaluate(() => window.footerUpdates), 1, 'exactly one footer update');
     assert.match(await page.locator('#ge-status-model').textContent(), /Edit:.*qwen-image/);
     assert.equal(await page.evaluate(() => window.oldSelect.value), await page.evaluate(() => window.oldValue), 'global events never update detached controls');
     await init(p2);
-    assert.equal(await p2.locator('#gallery-image-model').inputValue(), 'alice::qwen-image');
+    assert.equal(await p2.evaluate(() => document.getElementById('gallery-image-model-current')?.title), 'alice::qwen-image');
+    for (const failure of ['dropped', 'http 500']) {
+      imageModelsFailure = failure;
+      await p2.goto('http://picker-lifecycle.local/');
+      await p2.evaluate(async () => (await import('/static/js/gallery.js')).openGallery());
+      await p2.waitForFunction(() => document.getElementById('gallery-image-model-current')?.textContent === 'qwen-image');
+      assert.equal(await p2.evaluate(() => localStorage.getItem('ge-ai-command-model')), 'alice::qwen-image', `${failure} keeps the saved model`);
+    }
+    imageModelsFailure = '';
     for (const invalid of ['deleted::qwen-image', 'disabled::qwen-image', 'https://private.invalid/v1::missing']) {
       await page.evaluate(value => localStorage.setItem('ge-ai-command-model', value), invalid);
       await init(page);
       assert.equal(await page.evaluate(() => localStorage.getItem('ge-ai-command-model')), null, invalid);
-      assert.equal(await page.locator('#gallery-image-model').inputValue(), '');
+      assert.equal(await page.evaluate(() => document.getElementById('gallery-image-model-current')?.title), 'Default (configured provider)');
       assert.equal(await page.locator('#ge-ai-command-model').inputValue(), '');
     }
   } finally { await browser.close(); }
+});
+
+test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and backend failure recovery', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext();
+    let backendSavedModel = '';
+    let shouldFailBackendSave = false;
+
+    const mockModels = [
+      { id: 'sdxl', label: 'SDXL Primary', kind: 'edit', provider: 'Cluster A', endpoint_id: 101 },
+      { id: 'sdxl', label: 'SDXL Secondary', kind: 'edit', provider: 'Cluster B', endpoint_id: 202 },
+      { id: 'qwen-image', label: 'Qwen Image', kind: 'edit', provider: 'Seneca', endpoint_id: 303 },
+    ];
+
+    await context.route('http://preference-recovery.local/**', async (route) => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+
+      if (path === '/') {
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `<!DOCTYPE html>
+          <html>
+            <body>
+              <div id="gallery-settings-container"></div>
+              <div id="editor-container">
+                <div id="ge-status-model"></div>
+              </div>
+            </body>
+          </html>`,
+        });
+      }
+
+      if (path === '/api/auth/settings') {
+        if (route.request().method() === 'POST') {
+          if (shouldFailBackendSave) {
+            return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Backend save simulated failure' }) });
+          }
+          const body = JSON.parse(route.request().postData() || '{}');
+          if ('image_edit_model' in body) backendSavedModel = body.image_edit_model || '';
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ image_model: '', image_edit_model: backendSavedModel }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ image_model: '', image_edit_model: backendSavedModel }) });
+      }
+
+      if (path.startsWith('/api/prefs')) {
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ image_edit_model: backendSavedModel }) });
+      }
+
+      if (path === '/api/editor/image-models') {
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ models: mockModels }) });
+      }
+
+      if (path === '/api/editor/agent-models') {
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ models: [] }) });
+      }
+
+      try {
+        const source = await readFile(new URL('..' + path, import.meta.url), 'utf8');
+        return route.fulfill({ contentType: 'text/javascript', body: source });
+      } catch (err) {
+        return route.abort();
+      }
+    });
+
+    async function initEditor(page) {
+      await page.goto('http://preference-recovery.local/');
+      await page.evaluate(async () => {
+        const { createAiSettings } = await import('/static/js/editor/ai-settings.js');
+        const { wireAIModelSelectors } = await import('/static/js/editor/ai-models.js');
+        const container = document.getElementById('editor-container');
+        window.aiSettings = createAiSettings({ container });
+        wireAIModelSelectors({ container, apiBase: '' });
+      });
+      // The options load first. Only the subsequent preference read sets the rollback value.
+      await page.waitForFunction(() => document.getElementById('ge-ai-command-model')?._previousValue !== undefined);
+    }
+
+    async function openGalleryAndReadModel(page) {
+      await page.evaluate(async () => {
+        const { openGallery } = await import('/static/js/gallery.js');
+        openGallery();
+      });
+      await page.waitForFunction(() => {
+        const el = document.getElementById('gallery-image-model-current');
+        return Boolean(el && el.textContent !== 'Loading…' && el.title);
+      });
+      return page.locator('#gallery-image-model-current').getAttribute('title');
+    }
+
+    const page1 = await context.newPage();
+    await initEditor(page1);
+
+    async function changeModel(value) {
+      await page1.evaluate(value => {
+        const select = document.getElementById('ge-ai-command-model');
+        select.value = value;
+        select.dispatchEvent(new Event('change'));
+      }, value);
+      // A save includes preference cleanup on success or a settings reload on failure.
+      await page1.waitForFunction(() => {
+        const status = document.getElementById('ge-ai-settings-save-status').textContent;
+        return status && status !== 'Saving…';
+      });
+      return page1.evaluate(() => {
+        const galleryCurrent = document.getElementById('gallery-image-model-current');
+        return {
+          qeValue: document.getElementById('ge-ai-command-model').value,
+          savedKey: localStorage.getItem('ge-ai-command-model'),
+          statusText: document.getElementById('ge-ai-settings-save-status').textContent,
+          galleryPresent: Boolean(document.getElementById('gallery-modal')),
+          galleryValue: galleryCurrent ? galleryCurrent.title : '',
+        };
+      });
+    }
+
+    // 1. Select a model in Quick Edit while Gallery is closed
+    const syncResult1 = await changeModel('101::sdxl');
+    assert.equal(syncResult1.statusText, 'Saved');
+    assert.equal(syncResult1.galleryPresent, false, 'Gallery must not be in DOM initially');
+    assert.equal(syncResult1.qeValue, '101::sdxl', 'Quick Edit selector adopted new model');
+    assert.equal(syncResult1.savedKey, '101::sdxl', 'Storage key synchronized while Gallery was closed');
+    assert.equal(backendSavedModel, 'sdxl', 'Backend preference store received persisted model');
+
+    // 1b. Backend failure recovery while Gallery is closed:
+    // Attempt change with backend returning HTTP 500, verify rollback in Quick Edit and storage,
+    // and verify that the unpersisted selection does NOT leak into Gallery when opened later.
+    shouldFailBackendSave = true;
+    const failureResultClosed = await changeModel('303::qwen-image');
+    assert.equal(failureResultClosed.galleryPresent, false, 'Gallery remains closed');
+    assert.match(failureResultClosed.statusText, /Backend save simulated failure|Could not save/i, 'Reports failure');
+    assert.equal(failureResultClosed.qeValue, '101::sdxl', 'Quick Edit rolled back to 101::sdxl with Gallery closed');
+    assert.equal(failureResultClosed.savedKey, '101::sdxl', 'Storage key rolled back to 101::sdxl with Gallery closed');
+    assert.notEqual(failureResultClosed.qeValue, '303::qwen-image', 'Negative control: rejected model not in Quick Edit');
+    assert.notEqual(failureResultClosed.savedKey, '303::qwen-image', 'Negative control: rejected model not in localStorage');
+    assert.equal(backendSavedModel, 'sdxl', 'Backend model remains unchanged');
+    shouldFailBackendSave = false;
+
+    // 2. Open Gallery afterward and verify correct selection was restored from storage
+    const galleryValue = await openGalleryAndReadModel(page1);
+    assert.equal(galleryValue, '101::sdxl', 'Opening Gallery after change reflects synced model');
+    assert.notEqual(galleryValue, '303::qwen-image', 'Negative control: Gallery does not adopt failed selection');
+
+    // 3. Select a different model with Gallery already open
+    const syncResult2 = await changeModel('202::sdxl');
+    assert.equal(syncResult2.statusText, 'Saved');
+    assert.equal(syncResult2.qeValue, '202::sdxl', 'Quick edit updated to 202::sdxl');
+    assert.equal(syncResult2.galleryValue, '202::sdxl', 'Gallery updated synchronously in same tab');
+    assert.equal(syncResult2.savedKey, '202::sdxl', 'Storage key updated');
+    assert.equal(backendSavedModel, 'sdxl', 'Backend saved model updated');
+
+    // 4. Cross-tab synchronization: open page2 and verify selection
+    const page2 = await context.newPage();
+    await initEditor(page2);
+    const page2Model = await openGalleryAndReadModel(page2);
+    assert.equal(page2Model, '202::sdxl', 'Cross-tab page picked up synchronized storage key');
+
+    // 5. Backend failure recovery: inject 500 error
+    shouldFailBackendSave = true;
+    const failureResult = await changeModel('303::qwen-image');
+
+    // Verification of failure recovery:
+    assert.match(failureResult.statusText, /Backend save simulated failure|Could not save/i, 'UI reports the save failure');
+    assert.equal(failureResult.qeValue, '202::sdxl', 'Quick Edit rolled back to previously persisted selection');
+    assert.equal(failureResult.galleryValue, '202::sdxl', 'Gallery rolled back to previously persisted selection');
+    assert.equal(failureResult.savedKey, '202::sdxl', 'Storage rolled back, preventing dirty state');
+
+    // Negative control: explicit check that rejected model was NOT retained
+    assert.notEqual(failureResult.qeValue, '303::qwen-image', 'Negative control: Quick Edit must not retain rejected model');
+    assert.notEqual(failureResult.galleryValue, '303::qwen-image', 'Negative control: Gallery must not retain rejected model');
+    assert.notEqual(failureResult.savedKey, '303::qwen-image', 'Negative control: Storage must not retain rejected model');
+
+    // 6. Subsequent successful save recovery
+    shouldFailBackendSave = false;
+    const recoveryResult = await changeModel('303::qwen-image');
+    assert.equal(recoveryResult.statusText, 'Saved', 'Subsequent save reports Saved');
+    assert.equal(recoveryResult.qeValue, '303::qwen-image', 'Quick Edit accepted valid save');
+    assert.equal(recoveryResult.galleryValue, '303::qwen-image', 'Gallery updated after successful save');
+    assert.equal(recoveryResult.savedKey, '303::qwen-image', 'Storage updated after successful save');
+    assert.equal(backendSavedModel, 'qwen-image', 'Backend received final accepted model');
+  } finally {
+    await browser.close();
+  }
 });

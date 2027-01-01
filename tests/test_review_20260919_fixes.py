@@ -7,7 +7,6 @@ import json
 import pytest
 
 from services.search import core as search_core
-from src.agent_loop import _read_file_block_path, _read_file_targets_artifact
 from src.turn_contract import personal_store_families, requested_capabilities
 
 
@@ -87,22 +86,5 @@ def test_document_lookups_still_reject_homonyms(query):
     assert search_core._result_has_query_overlap(query, FORD) is False
 
 
-def test_read_file_block_path_accepts_json_and_bare_text():
-    assert _read_file_block_path(
-        json.dumps({"path": "/workspace/out/report.md"})
-    ) == "/workspace/out/report.md"
-    assert _read_file_block_path(
-        "/workspace/out/report.md\ntrailing"
-    ) == "/workspace/out/report.md"
-    assert _read_file_block_path("") == ""
 
 
-def test_reading_the_input_does_not_verify_the_output():
-    """The forced read-back must target the deliverable, not the source."""
-    target = "/workspace/out/report.md"
-    assert _read_file_targets_artifact(json.dumps({"path": target}), target)
-    assert _read_file_targets_artifact(json.dumps({"path": "./report.md"}), target)
-    assert not _read_file_targets_artifact(
-        json.dumps({"path": "/workspace/input/data.csv"}), target
-    )
-    assert not _read_file_targets_artifact(json.dumps({"path": target}), None)

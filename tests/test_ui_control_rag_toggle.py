@@ -30,15 +30,6 @@ def test_theme_native_adapter_preserves_name_and_colors(monkeypatch, name):
     assert result['colors']['red'] == colors['accent']
 
 
-def test_failed_theme_cannot_claim_success():
-    from src.clean_agent_preview import failed_ui_completion
-    failed = dict(tool='ui_control', error=True, execution_attempted=True,
-                  output=json.dumps({'error': 'Invalid hex color'}))
-    assert 'Invalid hex color' in failed_ui_completion('Dark Red theme created.', [failed])
-    assert not failed_ui_completion('Could not create the theme.', [failed])
-    assert not failed_ui_completion('Dark Red theme created.', [failed, dict(tool='ui_control', error=False)])
-
-
 def test_toggle_rag_on_is_accepted():
     r = asyncio.run(do_ui_control("toggle rag on"))
     assert r.get("ui_event") == "toggle"

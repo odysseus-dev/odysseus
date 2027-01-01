@@ -13,7 +13,7 @@ export const ACTION_COMMANDS = Object.freeze([
   ['flip-v', 'Flip Vertical', '[data-image-action="flip-v"]'],
   ['rotate-90', 'Rotate 90° CW', '[data-image-action="rotate-90"]'],
   ['rotate-180', 'Rotate 180°', '[data-image-action="rotate-180"]'],
-  ['fill', 'Fill Foreground', '[data-image-action="fill"]'],
+  ['fill', 'Fill…', '[data-image-action="fill"]'],
   ['merge-down', 'Merge Down', '#ge-merge-down'],
   ['flatten', 'Flatten', '#ge-flatten'],
   ['select-all', 'Select All', '[data-selection-action="all"]'],
@@ -43,7 +43,7 @@ function commandById(id) {
   return ACTION_COMMANDS.find(command => command[0] === id) || null;
 }
 
-export function createActionsPanel({ showToast = () => {}, getLayers = null, selectLayer = null } = {}) {
+export function createActionsPanel({ showToast = () => {}, getLayers = null, selectLayer = null, signal } = {}) {
   let steps = [];
   let recording = false;
   let saved = loadSaved();
@@ -230,7 +230,7 @@ export function createActionsPanel({ showToast = () => {}, getLayers = null, sel
     renderSaved();
     showToast(`Saved action "${name}"`);
   });
-  document.addEventListener('click', onDocumentClick, true);
+  document.addEventListener('click', onDocumentClick, { capture: true, signal });
 
   const element = el('div', 'ge-panel');
   element.id = 'ge-panel-actions';

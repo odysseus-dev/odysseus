@@ -26,11 +26,15 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load_builtin_mcp(monkeypatch):
+    from core.platform_compat import operator_proxy_env, sanitized_subprocess_env
+
     core = types.ModuleType("core")
     core.__path__ = []
     platform_compat = types.ModuleType("core.platform_compat")
     platform_compat.IS_WINDOWS = False
     platform_compat.which_tool = lambda name: None
+    platform_compat.sanitized_subprocess_env = sanitized_subprocess_env
+    platform_compat.operator_proxy_env = operator_proxy_env
     monkeypatch.setitem(sys.modules, "core", core)
     monkeypatch.setitem(sys.modules, "core.platform_compat", platform_compat)
 

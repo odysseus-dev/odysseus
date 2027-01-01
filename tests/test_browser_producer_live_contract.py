@@ -21,24 +21,22 @@ pytestmark = pytest.mark.skipif(os.environ.get("ODYSSEUS_BROWSER_LIVE_CONTRACT")
 
 
 @pytest.fixture
-async def live(tmp_path, monkeypatch):
+async def live(monkeypatch):
     from pathlib import Path
-    # Unix-domain sockets have a strict path-length limit. Match the release's
-    # short owned runtime instead of pytest's long per-test directory name.
-    directory = tempfile.TemporaryDirectory(prefix="w3-live-")
-    monkeypatch.setattr(browser, "STATE_ROOT", Path(directory.name))
-    monkeypatch.setattr(browser, "_REGISTRY", {})
-    record = await browser.register_producer("live-contract", "thread")
-    # Test setup only. Exercise the source-audited first-pin local launch case.
-    await record.command("get", "cdp-url", "--pin-tab")
-    try:
-        yield record
-    finally:
+    # The worker overrides tempfile's default with a nested private directory.
+    # This gate runs inside an isolated container with a short /tmp.
+    with tempfile.TemporaryDirectory(prefix="w3-live-", dir="/tmp") as directory:
+        monkeypatch.setattr(browser, "STATE_ROOT", Path(directory))
+        monkeypatch.setattr(browser, "_REGISTRY", {})
+        record = await browser.register_producer("live-contract", "thread")
         try:
-            await record.command("close")
+            await record.command("get", "cdp-url", "--pin-tab")
+            try:
+                yield record
+            finally:
+                await record.command("close")
         finally:
             browser_lifecycle.force_cleanup(record.cwd / "runtime", record.key)
-            directory.cleanup()
 
 
 async def test_live_exact_schema_target_loader_and_observation_stability(live):
