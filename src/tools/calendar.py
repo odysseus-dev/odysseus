@@ -36,6 +36,16 @@ def split_local_time_text(args: dict) -> None:
             args['timezone'] = 'UTC' if zone.upper() == 'Z' else zone
 
 
+def _user_clock(value: str) -> str:
+    """Show a time stored in UTC on the user's clock, the one that local_start uses."""
+    if not str(value).endswith("Z"):
+        return str(value)
+    from src.user_time import user_timezone
+
+    moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return moment.astimezone(user_timezone()).replace(tzinfo=None).isoformat()
+
+
 def _normalize_local_event_times(args: dict) -> dict:
     args = dict(args)
     split_local_time_text(args)
@@ -473,8 +483,8 @@ async def do_manage_calendar(
             else:
                 lines = [f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}:"]
                 for ev in events:
-                    when = ev["dtstart"]
-                    when_str = f"{when} (all day)" if ev.get("all_day") else f"{when} -> {ev.get('dtend', '')}"
+                    when_str = (f"{ev['dtstart']} (all day)" if ev.get("all_day")
+                                else f"{_user_clock(ev['dtstart'])} -> {_user_clock(ev.get('dtend', ''))}")
                     # Clickable anchor — opens the calendar on the event's day.
                     line = f"- {when_str}: [{ev['summary']}](#event-{ev['uid']})"
                     if ev.get("event_type"):
