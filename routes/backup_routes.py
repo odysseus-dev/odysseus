@@ -2,6 +2,7 @@
 
 import json
 import logging
+import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -41,7 +42,10 @@ def _merge_by_id(current, incoming: list) -> list:
 
 
 def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRouter:
-    router = APIRouter(tags=["backup"])
+    from fastapi import Depends
+    from src.agent_runtime.authority import refuse_internal_tool_request
+    router = APIRouter(tags=["backup"],
+                       dependencies=[Depends(refuse_internal_tool_request)])
 
     @router.get("/api/export")
     async def export_data(request: Request):
@@ -120,34 +124,37 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
 
         # ── Memories ──
         if "memories" in body and isinstance(body["memories"], list):
-            # Strict load: importing on top of an unreadable store would write
-            # only the incoming rows back and drop everything already saved.
+            def add_missing(existing) -> int:
+                # Compare with THIS user's own memories only. A memory whose text
+                # matched any other user's was silently skipped before.
+                existing_texts = {e.get("text", "").strip().lower()
+                                  for e in existing if e.get("owner") == user}
+                ids = {e["id"] for e in existing if isinstance(e.get("id"), str)}
+                added = 0
+                for mem in body["memories"]:
+                    if not isinstance(mem, dict) or not mem.get("text"):
+                        continue
+                    if mem["text"].strip().lower() in existing_texts:
+                        continue  # skip duplicates
+                    if user:
+                        mem["owner"] = user
+                    if not isinstance(mem.get("id"), str) or not mem["id"].strip() or mem["id"] in ids:
+                        mem["id"] = str(uuid.uuid4())
+                    ids.add(mem["id"])
+                    existing.append(mem)
+                    existing_texts.add(mem["text"].strip().lower())
+                    added += 1
+                return added
+
+            # Importing on top of an unreadable store would write only the
+            # incoming rows back and drop everything already saved.
             try:
-                existing = memory_manager.load_all_for_update()
+                added = memory_manager.change(add_missing)
             except MemoryStoreUnreadable as e:
                 logger.error("Refusing to import memories: %s", e)
                 raise HTTPException(
-                    503, "Memory store is temporarily unreadable — nothing was imported."
+                    503, "Memory store is temporarily unreadable. Nothing was imported."
                 )
-            # Dedup against THIS user's own memories only. Using every tenant's
-            # rows (load_all) meant a memory whose text matched any other
-            # user's was silently skipped, so the importing user lost their own
-            # data. The full store is still saved back below.
-            existing_texts = {e.get("text", "").strip().lower()
-                              for e in existing if e.get("owner") == user}
-            added = 0
-            for mem in body["memories"]:
-                if not isinstance(mem, dict) or not mem.get("text"):
-                    continue
-                if mem["text"].strip().lower() in existing_texts:
-                    continue  # skip duplicates
-                # Assign owner when auth is enabled
-                if user and not mem.get("owner"):
-                    mem["owner"] = user
-                existing.append(mem)
-                existing_texts.add(mem["text"].strip().lower())
-                added += 1
-            memory_manager.save(existing)
             imported.append(f"{added} memories")
 
         # ── Skills ──
@@ -230,8 +237,18 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
 
         # ── Settings ──
         if "settings" in body and isinstance(body["settings"], dict):
+            from src.settings import bind_tts_api_key_to_destination
             current = load_settings()
-            current.update(body["settings"])
+            previous = dict(current)
+            incoming = dict(body["settings"])
+            if "tts_api_key_endpoint" in incoming and not incoming.get("tts_api_key"):
+                incoming.pop("tts_api_key_endpoint", None)
+            current.update(incoming)
+            bind_tts_api_key_to_destination(
+                current,
+                prev=previous,
+                explicit_keys=set(incoming.keys()),
+            )
             save_settings(current)
             imported.append("settings")
 

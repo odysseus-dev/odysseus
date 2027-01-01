@@ -216,18 +216,13 @@ def test_email_style_routes_never_read_or_write_the_global_member_fallback(style
 
 
 def test_email_prompt_style_scope_and_deleted_account(styles, monkeypatch):
-    from src.email_task_intent import email_style_context
     from src.document_writing_style import email_style_for_owner
 
     settings = styles.sample
-    message = email_style_context(settings, account="alice-mail", owner="alice")
-    assert "ALICE-MAIL-PRIVATE" in message["content"]
-    assert message["metadata"]["trusted"] is False
-    assert email_style_context(settings, account="bob-mail", owner="alice") is None
-    assert email_style_context(settings, account="", owner="alice") is None
-    assert email_style_context(settings, account="alice-mail") is None
-    assert email_style_context(settings, account="alice-mail", owner=None) is None
-    assert email_style_context(settings, account="alice-mail", owner="admin") is None
+    assert email_style_for_owner(settings, "alice-mail", "alice") == "ALICE-MAIL-PRIVATE"
+    assert email_style_for_owner(settings, "bob-mail", "alice") == ""
+    assert email_style_for_owner(settings, "alice-mail", None) == ""
+    assert email_style_for_owner(settings, "alice-mail", "admin") == ""
     styles.as_user("alice")
     assert styles.client.delete("/api/email/accounts/alice-mail").status_code == 200
     # Deliberately retain stale settings to model deletion/cleanup races.

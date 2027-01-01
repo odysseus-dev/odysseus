@@ -225,7 +225,7 @@ def test_inspect_media_returns_ordered_timestamped_video_frames(tmp_path: Path):
     assert "Inspection target: find the changing test pattern" in result["output"]
     assert implicit_default["exit_code"] == 0
     assert len(implicit_default["images"]) == 4
-    assert Image.open(io.BytesIO(base64.b64decode(implicit_default["images"][0]["data"]))).size == (512, 288)
+    assert Image.open(io.BytesIO(base64.b64decode(implicit_default["images"][0]["data"]))).size == (768, 432)
 
     token = _active_workspace.set(str(tmp_path))
     try:

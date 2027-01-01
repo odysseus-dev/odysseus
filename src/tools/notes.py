@@ -11,11 +11,20 @@ import re
 from collections import OrderedDict
 from typing import Dict, Optional
 
+from sqlalchemy import inspect as sa_inspect
+
 from src.tools._common import _parse_tool_args
 from src.tool_utils import get_upload_handler
 from src.upload_handler import reserve_upload_references
 from core import notes_sharing as sharing
-from core.note_agent_scope import OWN_NOTE_RESULT_KEY, current_note_edit_scope, record_agent_edit, snapshot as undo_snapshot
+from core.note_agent_scope import (
+    OWN_NOTE_RESULT_KEY,
+    SHARED_NOTE_RESULT_KEY,
+    current_note_edit_scope,
+    record_agent_edit,
+    shared_note_ids,
+    snapshot as undo_snapshot,
+)
 from core.note_versions import SOURCE_AGENT, agent_session_id, delete_note_versions, record_version
 from core.note_writes import (
     NOTE_BODY_CONFLICT,
@@ -89,6 +98,29 @@ def _same_as_stored(note, field: str, value) -> bool:
     return type(value) is type(stored) and value == stored
 
 
+# What an update can carry, in the order the no-change result names them.
+_UPDATE_FIELDS = ("content", "checklist_items", "title", "note_type", "color", "label",
+                  "due_date", "pinned", "archived")
+
+
+def _will_write(note) -> bool:
+    """Whether the loaded row has a column change pending, as commit_if_unchanged reads it."""
+    state = sa_inspect(note)
+    return any(state.attrs[attr.key].history.has_changes() for attr in state.mapper.column_attrs)
+
+
+def _no_change_response(note, args: dict) -> str:
+    """An update that stored nothing must not read as a write: a model that
+    left the body out of the call otherwise takes "Note updated" as proof."""
+    sent = [field for field in _UPDATE_FIELDS
+            if args.get(field) is not None or (field == "checklist_items" and args.get("items") is not None)]
+    title = note.title or "(untitled)"
+    why = (f'"{title}" already has the values this update sent ({", ".join(sent)})' if sent
+           else f'this update carried no field for "{title}"')
+    return (f"No change: {why}, so nothing was saved. To change the note, send a new value in "
+            f"{', '.join(_UPDATE_FIELDS[:-1])} or {_UPDATE_FIELDS[-1]}.")
+
+
 def _search_tokens(value: str) -> list[str]:
     """Normalize lightweight singular/plural variants without fuzzy matching."""
     tokens = []
@@ -127,6 +159,25 @@ def _record_note_commit(note, action, written_at=None, *, guarded=False):
     dispatch = current_action_receipt()
     if dispatch is not None and dispatch.tool == "manage_notes" and dispatch.execution_attempted:
         record_resource_commit(ResourceCommit("note", note.owner, note.id, note_revision(note), note.title, action))
+
+
+def _due_for_user(raw) -> Optional[str]:
+    """The due date as ISO on the user's clock, or None when it cannot be read. A date kept as text never rings."""
+    from routes.calendar_routes import parse_due_for_user
+
+    text = str(raw or "").strip()
+    without_remark = text.rpartition("(")[0] if text.endswith(")") else text
+    for candidate in (text, without_remark):
+        try:
+            return parse_due_for_user(candidate)
+        except Exception:
+            continue
+    return None
+
+
+def _unreadable_due(raw) -> str:
+    return (f"Nothing was saved. due_date {str(raw)[:80]!r} could not be read as a time, so the reminder would never "
+            "ring. Send it again as YYYY-MM-DD HH:MM on the user's clock.")
 
 
 async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
@@ -262,13 +313,27 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
         # existence oracle.
         return {"error": f"Note '{target}' not found", "exit_code": 1}
 
+    shared_loaded: set = set()
+
+    def _loaded(*notes) -> None:
+        # Asked once, when the note is loaded: a delete removes its grants.
+        # Single-user mode has no accounts, so nothing is shared.
+        if owner:
+            shared_loaded.update(shared_note_ids(db, [n.id for n in notes]))
+
+    def _mark_shared(result: Dict) -> Dict:
+        # Tells the approval gate that somebody else may have written this text.
+        if shared_loaded:
+            result[SHARED_NOTE_RESULT_KEY] = True
+        return result
+
     def _own(result: Dict, note) -> Dict:
         # Tells the approval gate this answer is about the chat's own note,
         # judged on the note this call loaded (see OWN_NOTE_RESULT_KEY). A call
         # on it that failed once the note was loaded is about it too.
         if scope is not None and scope.owns(getattr(note, "id", "")):
             result[OWN_NOTE_RESULT_KEY] = note.id
-        return result
+        return _mark_shared(result)
 
     def _denied(note, need: str) -> Optional[Dict]:
         caps = sharing.note_access(owner, note, db)
@@ -435,13 +500,15 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     notes = filtered
             if not notes:
                 return {"response": "No notes found.", "exit_code": 0}
-            return {"results": _format_note_list(notes), "exit_code": 0}
+            _loaded(*notes)
+            return _mark_shared({"results": _format_note_list(notes), "exit_code": 0})
 
         elif action == "view":
             note_id = _note_id_arg()
             note = _note_by_prefix(note_id)
             if not note:
                 return _not_found(note_id)
+            _loaded(note)
             _remember_version(owner, note)
             if scope is not None:
                 scope.saw(note)
@@ -471,6 +538,10 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if not title and note_type in {"checklist", "todo", "goal"}:
                 from src.user_time import now_user_local
                 title = f"To-do - {now_user_local().date().isoformat()}"
+                only = items_raw[0] if isinstance(items_raw, list) and len(items_raw) == 1 else None
+                if isinstance(only, dict) and isinstance(only.get("text"), str) and only["text"].strip():
+                    # Ajax saved the same task again under its own name when it read the dated title.
+                    title = only["text"].strip().splitlines()[0][:80]
             if note_type in {"checklist", "todo", "goal"} and not isinstance(items_raw, list):
                 return {
                     "error": 'Nothing saved. Checklist creation requires checklist_items as an array of '
@@ -519,11 +590,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                         due_raw = temporal.group(0)
             due_iso = None
             if due_raw:
-                try:
-                    from routes.calendar_routes import parse_due_for_user as _pdt_user
-                    due_iso = _pdt_user(due_raw)
-                except Exception:
-                    due_iso = due_raw  # fall through; trust the model
+                due_iso = _due_for_user(due_raw)
+                if due_iso is None:
+                    return {"error": _unreadable_due(due_raw), "exit_code": 1}
             if due_iso and title:
                 # Calendar event reminders are represented as Notes. If the
                 # model creates a calendar event with reminder_minutes and then
@@ -660,6 +729,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if not note:
                 target = note_id or args.get("title") or args.get("query") or args.get("text") or ""
                 return _not_found(target)
+            _loaded(note)
             denied = _denied(note, "write")
             if denied:
                 return denied
@@ -750,12 +820,11 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             # value here left updated reminders as unparseable literals that
             # never fired.
             if args.get("due_date") is not None:
-                due_raw = args["due_date"]
-                try:
-                    from routes.calendar_routes import parse_due_for_user as _pdt_user
-                    note.due_date = _pdt_user(due_raw)
-                except Exception:
-                    note.due_date = due_raw  # fall through; trust the model
+                due_iso = _due_for_user(args["due_date"])
+                if due_iso is None:
+                    db.rollback()
+                    return _own({"error": _unreadable_due(args["due_date"]), "exit_code": 1}, note)
+                note.due_date = due_iso
             # checklist_items is the complete remaining list: it rewrites the
             # task lines in content, appending new ones and dropping the rest.
             if new_items is not None:
@@ -778,7 +847,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     "error": f"Referenced upload is no longer available: {missing_id}",
                     "exit_code": 1,
                 }, note)
-            if scope is not None:
+            # Read before the Undo record, which is a column of its own: an
+            # update that changes nothing must not become a write through it.
+            if scope is not None and _will_write(note):
                 record_agent_edit(note, before, scope.session_id)
             # Every agent write keeps the note as it was, from any chat; see core.note_versions.
             record_version(db, note, before, SOURCE_AGENT, author=owner, session_id=agent_session_id())
@@ -809,9 +880,14 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             result = {"response": f"Note updated: \"{note.title or '(untitled)'}\"",
                       "note_id": note.id, "note_title": note.title or "",
                       "open_url": f"/#open=notes&note={note.id}", "exit_code": 0}
+            if written_at is None:
+                # The call was valid and the note holds what it asked for, so
+                # this is not an error; it is not an edit either.
+                result.update(response=_no_change_response(note, args), no_change=True)
             if scope is not None:
                 scope.saw(note)
-                result["agent_edit"] = True
+                if written_at is not None:
+                    result["agent_edit"] = True
             return _own(result, note)
 
         elif action == "delete":
@@ -842,6 +918,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if not note:
                 target = note_id or args.get("title") or args.get("query") or args.get("text") or ""
                 return _not_found(target)
+            _loaded(note)
             denied = _denied(note, "manage")
             if denied:
                 return denied
@@ -862,7 +939,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             except NotePermissionRevoked as exc:
                 db.rollback()
                 return {"error": exc.message, "exit_code": 1}
-            return {"response": f"Deleted note: \"{title or '(untitled)'}\"", "exit_code": 0}
+            return _mark_shared({"response": f"Deleted note: \"{title or '(untitled)'}\"", "exit_code": 0})
 
         elif action == "toggle_item":
             note_id = _note_id_arg()
@@ -872,6 +949,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             note = _note_by_prefix(note_id)
             if not note:
                 return _not_found(note_id)
+            _loaded(note)
             denied = _denied(note, "write")
             if denied:
                 return denied

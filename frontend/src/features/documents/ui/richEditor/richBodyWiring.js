@@ -166,12 +166,6 @@ function _hasLayeredDocUi() {
   }
   const versionPanel = document.getElementById('doc-version-panel');
   if (versionPanel && !versionPanel.classList.contains('hidden')) return true;
-  const tabMenu = document.getElementById('doc-tab-menu');
-  if (tabMenu && (tabMenu.style.display === 'block' || (typeof getComputedStyle === 'function' && getComputedStyle(tabMenu).display === 'block'))) return true;
-  const linkModal = document.getElementById('doc-link-modal');
-  if (linkModal && !linkModal.classList.contains('hidden')) {
-    if (typeof getComputedStyle !== 'function' || getComputedStyle(linkModal).display !== 'none') return true;
-  }
   if (document.querySelector?.('.doc-floating-dropdown:not([hidden])')) return true;
   return false;
 }

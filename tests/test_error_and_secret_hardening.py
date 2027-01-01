@@ -368,7 +368,7 @@ def test_revalidating_static_sets_no_cache_on_mjs_and_supports_304(tmp_path):
     (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
 
     test_app = FastAPI()
-    test_app.mount("/static", main_app._RevalidatingStatic(directory=str(tmp_path)), name="static")
+    test_app.mount("/static", main_app.CachedStaticFiles(directory=str(tmp_path)), name="static")
     client = TestClient(test_app)
 
     r_mjs = client.get("/static/purify.es.mjs")

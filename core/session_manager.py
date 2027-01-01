@@ -20,6 +20,7 @@ from sqlalchemy import func
 from .database import Session as DbSession, ChatMessage as DbChatMessage, Document as DbDocument, SessionLocal, utcnow_naive
 from .models import Session, ChatMessage
 from src.attachment_refs import persistable_message_content
+from src.owner_identity import owns_record
 from src.upload_handler import reserve_message_upload_references
 
 # Re-export singleton accessors from models for convenience
@@ -349,7 +350,8 @@ class SessionManager:
                     query = query.with_for_update()
             db_session = query.first()
             if expected_identity is not None and (
-                db_session is None or (db_session.owner, db_session.incarnation) != expected_identity
+                db_session is None or db_session.incarnation != expected_identity[1]
+                or not owns_record(expected_identity[0], db_session.owner)
             ):
                 return False
             if db_session is None:
@@ -1015,27 +1017,6 @@ class SessionManager:
         finally:
             db.close()
 
-    def mark_important(self, session_id: str, important: bool = True):
-        """Mark session as important."""
-        db = SessionLocal()
-        try:
-            db_session = db.query(DbSession).filter(DbSession.id == session_id).first()
-            if db_session:
-                db_session.is_important = important
-                db_session.updated_at = datetime.now(timezone.utc)
-                db.commit()
-
-                if session_id in self.sessions:
-                    self.sessions[session_id].is_important = important
-            else:
-                raise KeyError(f"Session {session_id} not found")
-        except Exception as e:
-            db.rollback()
-            logger.error(f"Error marking session important: {e}")
-            raise
-        finally:
-            db.close()
-
     # ------------------------------------------------------------------
     # Queries
     # ------------------------------------------------------------------
@@ -1070,62 +1051,3 @@ class SessionManager:
     # ------------------------------------------------------------------
     # Cleanup
     # ------------------------------------------------------------------
-
-    def cleanup_empty_sessions(self, auto_archive_days: int = 30, min_age_hours: int = 1) -> dict:
-        """Clean up empty and old sessions.
-
-        Args:
-            auto_archive_days: Age in days before non-important sessions are archived.
-            min_age_hours: Minimum age in hours before an empty session can be deleted.
-                          Prevents deleting sessions that were just created.
-        """
-        db = SessionLocal()
-        stats = {'deleted_empty': 0, 'archived_old': 0, 'total_checked': 0}
-        deleted = []
-
-        try:
-            # Pin the row owner through the delete when publishing notifications.
-            if getattr(self, "_on_session_deleted", None) is not None:
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            all_sessions = db.query(DbSession).all()
-            cutoff_date = utcnow_naive() - timedelta(days=auto_archive_days)
-            min_age = utcnow_naive() - timedelta(hours=min_age_hours)
-
-            for db_session in all_sessions:
-                stats['total_checked'] += 1
-
-                # Delete empty sessions only if older than min_age_hours
-                if db_session.message_count == 0:
-                    if db_session.created_at is not None:
-                        created = db_session.created_at
-                        if created.tzinfo is not None:
-                            created = created.astimezone(timezone.utc).replace(tzinfo=None)
-                        if created > min_age:
-                            continue  # Too young to delete
-                    deleted.append((db_session.owner, db_session.id))
-                    db.delete(db_session)
-                    stats['deleted_empty'] += 1
-
-                # Archive old sessions
-                elif (not db_session.archived and
-                      db_session.last_accessed and
-                      db_session.last_accessed < cutoff_date and
-                      db_session.message_count > 0 and
-                      not getattr(db_session, 'is_important', False)):
-                    db_session.archived = True
-                    stats['archived_old'] += 1
-
-            db.commit()
-            logger.info(f"Cleanup: {stats['deleted_empty']} deleted, {stats['archived_old']} archived")
-
-        except Exception as e:
-            logger.error(f"Cleanup error: {e}")
-            db.rollback()
-            raise
-        finally:
-            db.close()
-
-        for owner, session_id in deleted:
-            self.sessions.pop(session_id, None)
-            self._session_deleted(owner, session_id)
-        return stats

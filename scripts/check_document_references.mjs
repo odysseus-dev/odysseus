@@ -8,9 +8,9 @@ const { parse } = require('acorn');
 
 // These are web platform names used by the maintained browser modules. Keep this
 // list explicit so newly introduced ambient dependencies appear in the report.
-export const browserGlobals = new Set(`window self document navigator location history localStorage sessionStorage indexedDB caches fetch Request Response Headers URL URLSearchParams Blob File FileReader FormData Image ImageData ImageBitmap DOMParser XMLSerializer MutationObserver ResizeObserver IntersectionObserver AbortController AbortSignal Event CustomEvent KeyboardEvent MouseEvent PointerEvent InputEvent Element HTMLElement HTMLInputElement HTMLTextAreaElement HTMLSelectElement Node NodeFilter FileList CSS crypto performance console alert confirm prompt atob btoa structuredClone queueMicrotask requestAnimationFrame cancelAnimationFrame setTimeout clearTimeout setInterval clearInterval requestIdleCallback cancelIdleCallback WebSocket XMLHttpRequest Worker TextEncoder TextDecoder Intl getComputedStyle Highlight createImageBitmap matchMedia`.split(' '));
+export const browserGlobals = new Set(`window self document navigator location history localStorage sessionStorage indexedDB caches fetch Request Response Headers URL URLSearchParams Blob File FileReader FormData Image ImageData ImageBitmap DOMParser XMLSerializer MutationObserver ResizeObserver IntersectionObserver AbortController AbortSignal Event CustomEvent KeyboardEvent MouseEvent PointerEvent InputEvent Element HTMLElement HTMLInputElement HTMLTextAreaElement HTMLSelectElement Node NodeFilter FileList CSS crypto performance console alert confirm prompt atob btoa structuredClone queueMicrotask requestAnimationFrame cancelAnimationFrame setTimeout clearTimeout setInterval clearInterval requestIdleCallback cancelIdleCallback WebSocket XMLHttpRequest Worker TextEncoder TextDecoder Intl getComputedStyle Highlight createImageBitmap matchMedia Audio ClipboardItem DOMException EventSource MediaRecorder Notification OffscreenCanvas Option Path2D SpeechSynthesisUtterance getSelection innerHeight innerWidth visualViewport katex`.split(' '));
 const languageGlobals = new Set(`Array ArrayBuffer BigInt Boolean DataView Date Error EvalError FinalizationRegistry Float32Array Float64Array Function Infinity Int8Array Int16Array Int32Array Intl isFinite isNaN JSON Map Math NaN Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set SharedArrayBuffer String Symbol SyntaxError TypeError Uint8Array Uint8ClampedArray Uint16Array Uint32Array WeakMap WeakRef WeakSet undefined decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape globalThis parseFloat parseInt`.split(' '));
-const globals = new Set([...browserGlobals, ...languageGlobals]);
+const globals = new Set([...browserGlobals, ...languageGlobals, 'arguments']);
 const ignored = new Set(['undefined']);
 const isId = n => n?.type === 'Identifier';
 const childNodes = n => Object.entries(n).flatMap(([k, v]) => {
@@ -143,6 +143,7 @@ export function analyzeDocumentReferences(source, filename = '<source>') {
       }
       return;
     }
+    if (n.type === 'MetaProperty') return;
     scopeAt.set(n, scope);
     if (n.type === 'VariableDeclaration') {
       const dest = n.kind === 'var' ? nearestFunction(scope) : scope;
@@ -202,11 +203,21 @@ export function analyzeDocumentReferences(source, filename = '<source>') {
   return { imports, unusedImports: imports.filter(i => i.uses === 0), importedWrites, diagnostics, exports:[...exports], exportAll, reexports, compatibilityAllowances };
 }
 
+// All page code: what the browser loads from static/, except the document
+// editor, which is checked in frontend/src where it is written.
+function pageFiles(root) {
+  const files=[], published=path.join(root,'static/js/document');
+  const walk=dir=>{
+    if(dir===published||!fs.existsSync(dir))return;
+    for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=path.join(dir,e.name);if(e.isDirectory())walk(p);else if(e.isFile()&&e.name.endsWith('.js'))files.push(p);}
+  };
+  walk(path.join(root,'frontend/src/features/documents')); walk(path.join(root,'static/js'));
+  const app=path.join(root,'static/app.js'); if(fs.existsSync(app))files.push(app);
+  return files;
+}
+
 export function checkDocumentReferences(root) {
-  const files = [];
-  const walk = dir => { for (const e of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))) { const p=path.join(dir,e.name); if(e.isDirectory()) walk(p); else if(e.isFile()&&e.name.endsWith('.js')) files.push(p); } };
-  walk(path.join(root,'frontend/src/features/documents'));
-  files.push(path.join(root,'static/js/document.js'));
+  const files = pageFiles(root);
   const results=[];
   for (const file of files) {
     const rel=path.relative(root,file).split(path.sep).join('/');
@@ -219,9 +230,7 @@ export function checkDocumentReferences(root) {
 }
 
 export function validateDocumentImports(root) {
-  const files=[];
-  const walk=dir=>{for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=path.join(dir,e.name);if(e.isDirectory())walk(p);else if(e.isFile()&&e.name.endsWith('.js'))files.push(p);}};
-  walk(path.join(root,'frontend/src/features/documents')); files.push(path.join(root,'static/js/document.js'));
+  const files=pageFiles(root);
   const cache=new Map(), errors=[];
   const moduleInfo=file=>{
     const resolved=path.resolve(file); if(cache.has(resolved))return cache.get(resolved);
@@ -262,6 +271,6 @@ export function validateDocumentImports(root) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-  try { const errors=checkDocumentReferences(root), imports=validateDocumentImports(root), all=[...errors,...imports]; if(all.length) { if(process.argv.includes('--json')) console.log(JSON.stringify(all,null,2)); else for(const e of all) console.error(`${e.file}:${e.line}: ${e.type} ${e.name||e.specifier}`); process.exitCode=1; } else console.log('Document reference check passed.'); }
+  try { const errors=checkDocumentReferences(root), imports=validateDocumentImports(root), all=[...errors,...imports]; if(all.length) { if(process.argv.includes('--json')) console.log(JSON.stringify(all,null,2)); else for(const e of all) console.error(`${e.file}:${e.line}: ${e.type} ${e.name||e.specifier}`); process.exitCode=1; } else console.log('Page reference check passed.'); }
   catch(e) { console.error(e.message); process.exitCode=1; }
 }

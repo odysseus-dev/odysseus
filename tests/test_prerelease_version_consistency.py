@@ -1,4 +1,4 @@
-"""Verify consistent prerelease identity across runtime endpoints, UI formatter, and CI workflow."""
+"""Verify consistent release version identity across runtime endpoints, UI formatter, and CI workflow."""
 
 import json
 import re
@@ -12,15 +12,17 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_app_version_is_valid_semver_prerelease_and_harness_version_intact():
+def test_app_version_is_valid_release_semver_and_harness_version_intact():
     from core.constants import APP_BUILD_VERSION, APP_VERSION
+    from src.constants import APP_VERSION as SRC_APP_VERSION
 
-    assert APP_VERSION == "1.0.4-dev.s1"
-    assert re.fullmatch(r"\d+\.\d+\.\d+-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*", APP_VERSION)
+    assert APP_VERSION == "1.0.7"
+    assert SRC_APP_VERSION == APP_VERSION
+    assert re.fullmatch(r"\d+\.\d+\.\d+", APP_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", APP_BUILD_VERSION)
 
 
-def test_readiness_and_user_agent_report_consistent_prerelease_version():
+def test_readiness_and_user_agent_report_consistent_version():
     from core.constants import APP_VERSION
     from services.search import core as search_core
     from src.readiness import check_readiness
@@ -30,7 +32,7 @@ def test_readiness_and_user_agent_report_consistent_prerelease_version():
     assert payload["version"] == APP_VERSION
 
 
-def test_docker_publish_workflow_prerelease_pin_and_main_isolation():
+def test_docker_publish_workflow_release_tags_and_main_isolation():
     wf = (ROOT / ".github" / "workflows" / "docker-publish.yml").read_text(encoding="utf-8")
 
     # Stable tags remain strictly gated on refs/heads/main.
@@ -41,9 +43,17 @@ def test_docker_publish_workflow_prerelease_pin_and_main_isolation():
     assert "value=${{ steps.ver.outputs.dev_pin }},enable=${{ github.ref == 'refs/heads/dev' }}" in wf
     assert "ODYSSEUS_SOURCE_COMMIT=${{ github.sha }}" in wf
 
-    # Execute the exact shell tag-derivation rule for both prerelease and release APP_VERSION values.
+    # Execute the exact workflow version extraction against src/constants.py.
+    extracted = subprocess.check_output(
+        ["bash", "-c", "grep -E '^APP_VERSION' src/constants.py | head -1 | sed -E 's/.*\"([^\"]+)\".*/\\1/'"],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+    assert extracted == "1.0.7"
+
+    # Execute the exact shell tag-derivation rule for both release and prerelease APP_VERSION values.
     script = """
-    for v in "1.0.4-dev.s1" "1.0.3"; do
+    for v in "1.0.7" "1.0.7-dev.s2"; do
       short="abcdef1"
       if [[ "$v" == *-* ]]; then
         dev_pin="${v}.${short}"
@@ -55,13 +65,13 @@ def test_docker_publish_workflow_prerelease_pin_and_main_isolation():
     """
     out = subprocess.check_output(["bash", "-c", script], text=True).strip().splitlines()
     assert out == [
-        "1.0.4-dev.s1 => 1.0.4-dev.s1.abcdef1",
-        "1.0.3 => 1.0.3-dev.abcdef1",
+        "1.0.7 => 1.0.7-dev.abcdef1",
+        "1.0.7-dev.s2 => 1.0.7-dev.s2.abcdef1",
     ]
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node binary not on PATH")
-def test_settings_sidebar_formats_prerelease_version_cleanly():
+def test_settings_sidebar_formats_version_cleanly():
     from core.constants import APP_BUILD_VERSION, APP_VERSION
 
     payload = {

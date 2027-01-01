@@ -1,7 +1,7 @@
 """Authentication routes — login, logout, signup, status, user management."""
 
 from fastapi import APIRouter, Request, Response, HTTPException, UploadFile, File
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 import asyncio
 import contextlib
@@ -19,7 +19,7 @@ from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, S
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
-from src import tool_capabilities
+from src import containment, tool_capabilities
 from src.settings import (
     load_settings as _load_settings,
     save_settings as _save_settings,
@@ -45,7 +45,9 @@ logger = logging.getLogger(__name__)
 
 
 class LoginRequest(BaseModel):
-    username: str
+    # A refused name is kept while its failures count, so one request must not
+    # bring a huge one. Older accounts may exceed the limit for new names.
+    username: str = Field(max_length=1000)
     password: str
     remember: bool = True
     totp_code: Optional[str] = None
@@ -54,6 +56,7 @@ class LoginRequest(BaseModel):
 class SetupRequest(BaseModel):
     username: str
     password: str
+    simple_menu: bool = False
 
 
 class SignupRequest(BaseModel):
@@ -125,6 +128,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
     router = APIRouter(prefix="/api/auth", tags=["auth"])
 
     _login_limiter = RateLimiter(max_requests=15, window_seconds=60)
+    _failed_logins = RateLimiter(max_requests=20, window_seconds=900)  # per account
     _signup_limiter = RateLimiter(max_requests=3, window_seconds=300)
     _setup_limiter = RateLimiter(max_requests=3, window_seconds=300)
 
@@ -166,6 +170,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         ok = await asyncio.to_thread(auth_manager.setup, body.username, body.password)
         if not ok:
             raise HTTPException(500, "Setup failed")
+        if body.simple_menu:
+            try:
+                from routes.prefs_routes import _update_off_loop
+                await _update_off_loop(body.username.strip().lower(), {"starting_menu": "simple"})
+            except Exception:
+                logger.warning("Could not save the starting menu for the first account", exc_info=True)
         return {"ok": True, "message": "Admin account created"}
 
     @router.post("/signup")
@@ -211,25 +221,31 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     @router.post("/login")
     async def login(body: LoginRequest, request: Request, response: Response):
-        if not _login_limiter.check(extract_client_ip(request)):
+        client_ip = extract_client_ip(request)
+        if not _login_limiter.check(client_ip):
             raise HTTPException(429, "Too many requests - try again later")
-        # Verify password first
         username = body.username.strip().lower()
+        # Past this limit an account only takes sign-ins from addresses that
+        # already signed in, so failing on purpose cannot lock its owner out.
+        if _failed_logins.is_full(username) and not auth_manager.has_signed_in_from(username, client_ip):
+            raise HTTPException(429, "Too many requests - try again later")
         generation = auth_manager.get_user_created_stamp(username)
-        if not await asyncio.to_thread(auth_manager.verify_password, username, body.password) or generation is None:
-            raise HTTPException(401, "Invalid credentials")
-        # Check 2FA if enabled
-        if auth_manager.totp_enabled(username):
-            if not body.totp_code:
-                # Password OK but need TOTP — tell client to show code input
-                return {"ok": False, "requires_totp": True, "username": username}
-            if not auth_manager.totp_verify(username, body.totp_code):
-                raise HTTPException(401, "Invalid 2FA code")
-        # All checks passed — create session (password already verified above)
-        token = await asyncio.to_thread(
-            auth_manager.create_session_trusted, username, expected_generation=generation)
+        # One answer for a wrong name, password or code and for a missing code:
+        # anything else would tell a guesser that the password is right.
+        token = None
+        if (await asyncio.to_thread(auth_manager.verify_password, username, body.password)
+                and generation is not None
+                and auth_manager.totp_verify(username, body.totp_code or "")):
+            token = await asyncio.to_thread(
+                auth_manager.create_session_trusted, username, expected_generation=generation)
         if not token:
-            raise HTTPException(401, "Invalid credentials")
+            _failed_logins.check(username)
+            raise HTTPException(401, "The name, password or two-step code is not correct")
+        try:
+            await asyncio.to_thread(auth_manager.remember_sign_in, username, client_ip,
+                                    expected_generation=generation)
+        except (OSError, RuntimeError) as error:  # the sign-in itself worked
+            logger.warning("The address of a sign-in was not stored: %s", type(error).__name__)
         cookie_kwargs = dict(
             key=SESSION_COOKIE,
             value=token,
@@ -625,6 +641,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         except Exception as e:
             logger.warning("Failed to rename user prefs %s -> %s: %s", old_username, new_username, e)
 
+        try:
+            from routes.email.email_routes import rename_blocked_senders
+            rename_blocked_senders(old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename blocked senders %s -> %s: %s", old_username, new_username, e)
+
         # In-flight deep-research tasks live in the process-local
         # ResearchHandler registry. They are not covered by the persisted JSON
         # migration above, but the research routes filter and cancel by this
@@ -701,6 +723,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 )
         except Exception as e:
             logger.warning("Failed to rename personal RAG upload owner references %s -> %s: %s", old_username, new_username, e)
+
+        try:
+            domain_store = getattr(request.app.state, "domain_vector_store", None)
+            if domain_store is None:
+                from src.domain_vector import get_domain_vector_store
+                domain_store = get_domain_vector_store()
+            if domain_store is not None and callable(getattr(domain_store, "rename_owner", None)):
+                domain_store.rename_owner(old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename domain vector owner references %s -> %s: %s", old_username, new_username, e)
 
         # skills: SKILL.md frontmatter carries owner: <username>; the usage
         # sidecar (_usage.json) keys entries as owner::skill-name. Both must
@@ -1178,6 +1210,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 failed_stages.append("email_caches")
 
             try:
+                from routes.email.email_routes import purge_blocked_senders
+                purge_blocked_senders(target_owner)
+            except Exception as exc:
+                logger.error("Failed to purge blocked senders for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("blocked_senders")
+
+            try:
                 app_state = getattr(getattr(request, "app", None), "state", None)
                 upload_handler = getattr(app_state, "upload_handler", None) if app_state is not None else None
                 if upload_handler is not None:
@@ -1194,6 +1233,18 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             except Exception as exc:
                 logger.error("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
                 failed_stages.append("uploads")
+
+            try:
+                app_state = getattr(getattr(request, "app", None), "state", None)
+                domain_store = getattr(app_state, "domain_vector_store", None) if app_state is not None else None
+                if domain_store is None:
+                    from src.domain_vector import get_domain_vector_store
+                    domain_store = get_domain_vector_store()
+                if domain_store is not None:
+                    domain_store.delete_owner(target_owner)
+            except Exception as exc:
+                logger.error("Failed to purge domain vector entries for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("domain_vector")
 
             return failed_stages
 
@@ -1386,6 +1437,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Same for an instance that had the retired "Off" approval mode
             # stored: it used to skip the cards, and no longer does.
             settings["tool_approval_mode_off_retired"] = _load_settings().get("tool_approval_mode") == "off"
+            settings["agent_sandbox_available"] = containment._platform_has_sandbox()
             return settings
         return project_user_settings(settings)
 
@@ -1436,6 +1488,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         _require_admin_user(request)
         body = await request.json()
         current = _load_settings()
+        previous = dict(current)
         # Per-key validation for numeric settings: coerce to int and clamp to a
         # sane range so a bad value can't disable the agent or let it run away.
         _INT_RANGES = {
@@ -1444,12 +1497,19 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "auto_compact_threshold_percent": (50, 95),
         }
         _VALID_VALUES = {}
+        _SERVER_MANAGED_KEYS = frozenset({"tts_api_key_endpoint"})
         for key in DEFAULT_SETTINGS:
-            if key in RETIRED_SETTING_KEYS:
+            if key in RETIRED_SETTING_KEYS or key in _SERVER_MANAGED_KEYS:
                 continue
             if key not in body:
                 continue
             val = body[key]
+            if key == "browser_blocklist_url":
+                from src.remote_blocklist import BlocklistError, normalize_blocklist_url
+                try:
+                    val = normalize_blocklist_url(val)
+                except BlocklistError as exc:
+                    raise HTTPException(400, str(exc))
             if key in _INT_RANGES:
                 lo, hi = _INT_RANGES[key]
                 try:
@@ -1457,6 +1517,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{key} must be an integer")
                 val = max(lo, min(val, hi))
+
+            if key == "agent_unsandboxed_commands" and not isinstance(val, bool):
+                raise HTTPException(400, f"{key} must be true or false")
 
             if key in _VALID_VALUES:
                 allowed = _VALID_VALUES[key]
@@ -1467,7 +1530,19 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     )
 
             current[key] = val
+        from src.settings import bind_tts_api_key_to_destination
+        bind_tts_api_key_to_destination(
+            current,
+            prev=previous,
+            explicit_keys=set(body.keys()) if isinstance(body, dict) else set(),
+        )
         _save_settings(current)
+        if "browser_blocklist_url" in body:
+            try:
+                from src.live_browser import live_browser
+                await live_browser.ensure_custom_blocklist(force=True)
+            except Exception as exc:
+                logger.warning("Failed to refresh custom browser blocklist: %s", exc)
         return without_retired_settings(current)
 
     @router.post("/settings/document-style/extract")
@@ -1614,8 +1689,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         # subscriber app is wired up correctly, this is what the green
         # checkmark + a phone ping confirms together.
         if preset == "ntfy":
-            import httpx
             from urllib.parse import urlparse
+            from src.url_safety import post_notification
             # Strip any path/query the user accidentally pasted in the
             # base URL (e.g. `http://host:8091/odysseus`) — otherwise
             # the topic gets appended after the path and we publish to
@@ -1640,12 +1715,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 elif auth_type == "header":
                     headers[integ.get("auth_header") or "Authorization"] = api_key
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(
-                        full_url,
-                        content="Connectivity test from Odysseus. If you see this on your phone, ntfy is wired up correctly.",
-                        headers=headers,
-                    )
+                r = await post_notification(
+                    full_url,
+                    content="Connectivity test from Odysseus. If you see this on your phone, ntfy is wired up correctly.",
+                    headers=headers,
+                    timeout=8.0,
+                )
                 if r.is_success:
                     # Tell the user EXACTLY where it went and what to
                     # subscribe to on their phone, so they can match
@@ -1674,7 +1749,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 return {"ok": False, "message": f"{safe_msg}.{hint}"[:500]}
 
         if preset == "discord_webhook":
-            import httpx
+            from src.url_safety import post_notification
             webhook_url = (integ.get("base_url") or "").strip()
             if not webhook_url:
                 return {"ok": False, "message": "No webhook URL set — paste the full Discord webhook URL into the Base URL field."}
@@ -1686,8 +1761,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 }]
             }
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(webhook_url, json=payload)
+                r = await post_notification(webhook_url, json=payload, timeout=8.0)
                 if r.is_success:
                     return {"ok": True, "message": "Test embed sent — check your Discord channel to confirm it arrived."}
                 return {"ok": False, "message": f"Discord returned HTTP {r.status_code}: {r.text[:200]}"}

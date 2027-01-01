@@ -57,10 +57,6 @@ export function isNativeBlendMode(mode) {
   return NATIVE_BLEND_MODES.has(mode) || Object.prototype.hasOwnProperty.call(NATIVE_ALIASES, mode);
 }
 
-export function isKnownBlendMode(mode) {
-  if (!mode) return true;
-  return isNativeBlendMode(mode) || EXTRA_BLEND_MODES.some(entry => entry.value === mode);
-}
 
 function clamp01(value) {
   return value < 0 ? 0 : value > 1 ? 1 : value;

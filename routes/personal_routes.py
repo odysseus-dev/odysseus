@@ -5,42 +5,25 @@ import os
 import logging
 import shutil
 import uuid
-from typing import Any, Dict, List, Tuple
-from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, File, Depends
+from typing import Any, Dict
+from fastapi import APIRouter, HTTPException, Query, Request, Depends
 from fastapi.concurrency import run_in_threadpool
 from src.request_models import DirectoryRequest
-from core.constants import BASE_DIR, PERSONAL_DIR, PERSONAL_UPLOADS_DIR
+from core.constants import PERSONAL_DIR, PERSONAL_UPLOADS_DIR
 from src.rag_singleton import get_rag_manager
-from src.auth_helpers import require_privilege, require_user
+from src.auth_helpers import require_user
 from core.middleware import require_admin
 from src.path_confinement import confine
 from src.upload_handler import secure_filename
-from src.upload_limits import PERSONAL_UPLOAD_MAX_BYTES
 
 UPLOADS_DIR = PERSONAL_UPLOADS_DIR
 
 logger = logging.getLogger(__name__)
 
-def _personal_upload_dir_for_owner(owner: str | None, *, create: bool = True) -> str:
-    """Return the per-owner upload directory used for direct RAG uploads."""
+def _personal_upload_dir_for_owner(owner: str | None) -> str:
+    """Return the folder that holds the files one owner uploaded in earlier releases."""
     owner_segment = secure_filename((owner or "local").strip())[:80] or "local"
-    upload_dir = confine(UPLOADS_DIR, owner_segment, allow_root=False)
-    if create:
-        os.makedirs(upload_dir, exist_ok=True)
-    return upload_dir
-
-
-def _unique_personal_upload_path(upload_dir: str, original_name: str | None) -> Tuple[str, str, str]:
-    """Build a collision-resistant upload path while preserving a display name."""
-    safe_name = secure_filename(os.path.basename(original_name or "upload"))
-    if not safe_name or safe_name.startswith("."):
-        safe_name = "upload"
-
-    stem, ext = os.path.splitext(safe_name)
-    stem = (stem or "upload")[:80]
-    filename = f"{stem}-{uuid.uuid4().hex[:10]}{ext.lower()}"
-    file_path = confine(upload_dir, filename, allow_root=False)
-    return file_path, filename, safe_name
+    return confine(UPLOADS_DIR, owner_segment, allow_root=False)
 
 
 def _unique_existing_target(path: str) -> str:
@@ -79,8 +62,8 @@ def rename_personal_upload_owner(
     rag_manager: Any = None,
 ) -> Dict[str, Any]:
     """Move direct personal uploads and rewrite RAG owner metadata on user rename."""
-    old_dir = _personal_upload_dir_for_owner(old_owner, create=False)
-    new_dir = _personal_upload_dir_for_owner(new_owner, create=False)
+    old_dir = _personal_upload_dir_for_owner(old_owner)
+    new_dir = _personal_upload_dir_for_owner(new_owner)
     path_map: Dict[str, str] = {}
     moved_files = 0
 
@@ -147,7 +130,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
     # request parks on the event loop instead of pinning a threadpool worker (an
     # earlier threading.Lock taken INSIDE the worker meant queued jobs held pool
     # tokens while blocked, starving every other run_in_threadpool caller).
-    # add/remove/reload all take this lock, so their mutations never interleave.
+    # add/remove both take this lock, so their mutations never interleave.
     # Per-router (not module-global) so each app binds it to its own event loop.
     # Scope is the single process: multi-worker deployments would need a shared
     # lock (out of scope for #5558).
@@ -173,15 +156,6 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
         files = [{"name": f["name"], "size": f["size"], "path": f.get("path", "")} for f in personal_docs_manager.index]
         directories = personal_docs_manager.get_indexed_directories() if hasattr(personal_docs_manager, "get_indexed_directories") else []
         return {"files": files, "directories": directories}
-    
-    @router.post("/reload")
-    async def api_personal_reload(owner: str = Depends(require_user), _admin: None = Depends(require_admin)):
-        # refresh_index() re-extracts text across every tracked directory —
-        # blocking work. Take the shared job lock (so it cannot race an add /
-        # remove) and run it off the event loop.
-        async with _index_job_lock:
-            await run_in_threadpool(personal_docs_manager.refresh_index)
-        return {"ok": True, "count": len(personal_docs_manager.index)}
     
     @router.post("/add_directory")
     async def add_directory_to_rag(
@@ -264,11 +238,14 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
             JSON response confirming removal
         """
         try:
-            # Confine to PERSONAL_DIR — parity with add_directory_to_rag (which
-            # resolves the path the same way). Without this, an arbitrary or
-            # `..`-escaping path is passed straight to
-            # personal_docs_manager.remove_directory / rag.remove_directory.
-            directory = _resolve_allowed_personal_dir(directory)
+            # Files uploaded in earlier releases sit outside PERSONAL_DIR, in a
+            # folder per owner. The caller may take their own out of the index.
+            # Every other path has to be inside PERSONAL_DIR, as for add.
+            own_uploads = _personal_upload_dir_for_owner(owner)
+            if os.path.abspath(directory) == own_uploads:
+                directory = own_uploads
+            else:
+                directory = _resolve_allowed_personal_dir(directory)
 
             logger.info(f"Removing directory from RAG: {directory}")
 
@@ -287,7 +264,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                     except Exception as e:
                         logger.warning(f"RAG removal failed for directory {directory}: {e}")
 
-            # Same job lock as add/reload so remove cannot interleave with an
+            # Same job lock as add so remove cannot interleave with an
             # in-flight add; offloaded off the event loop.
             async with _index_job_lock:
                 await run_in_threadpool(_remove_directory)
@@ -303,149 +280,5 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
         except Exception as e:
             logger.error(f"Error removing directory from RAG: {e}")
             raise HTTPException(500, f"Failed to remove directory: {str(e)}")
-    
-    @router.post("/upload")
-    async def upload_files_to_rag(request: Request, files: List[UploadFile] = File(...)):
-        """Upload files directly into RAG. Supports text and PDF."""
-        user = require_privilege(request, "can_use_documents")
-        rag = _rag()
-        if not rag:
-            raise HTTPException(503, "RAG system is not available — is the embedding service running?")
-
-        upload_dir = _personal_upload_dir_for_owner(user)
-
-        total_indexed = 0
-        total_failed = 0
-        uploaded_files = []
-
-        # Chunking, embedding and the tracking update are blocking work over the
-        # same vector/tracking state add_directory mutates (#5634). Take the
-        # shared job lock BEFORE offloading so a queued request parks on the loop
-        # instead of pinning a threadpool worker, matching add_directory.
-        # Read and process one capped payload at a time so a multi-file request
-        # cannot retain len(files) * PERSONAL_UPLOAD_MAX_BYTES in memory.
-        async with _index_job_lock:
-            for upload in files:
-                try:
-                    file_path, stored_name, safe_name = _unique_personal_upload_path(
-                        upload_dir, upload.filename
-                    )
-                    content_bytes = await upload.read(PERSONAL_UPLOAD_MAX_BYTES + 1)
-                    if len(content_bytes) > PERSONAL_UPLOAD_MAX_BYTES:
-                        logger.warning(f"Rejected oversized personal upload: {upload.filename!r}")
-                        total_failed += 1
-                        continue
-
-                    def _index_upload():
-                        with open(file_path, "wb") as f:
-                            f.write(content_bytes)
-
-                        ext = os.path.splitext(safe_name)[1].lower()
-                        if ext == ".pdf":
-                            from src.personal_docs import extract_pdf_text
-                            text = extract_pdf_text(file_path)
-                        else:
-                            text = content_bytes.decode("utf-8", errors="replace")
-
-                        if not text or not text.strip():
-                            return 0, 1, None
-
-                        indexed = 0
-                        failed = 0
-                        chunks = rag._split_into_chunks(text, chunk_size=500)
-                        for i, chunk in enumerate(chunks):
-                            metadata = {
-                                "source": file_path,
-                                "filename": safe_name,
-                                "stored_filename": stored_name,
-                                "directory": upload_dir,
-                                "type": ext,
-                                "chunk_id": i,
-                            }
-                            if user:
-                                metadata["owner"] = user
-                            if rag.add_document(chunk, metadata):
-                                indexed += 1
-                            else:
-                                failed += 1
-                        return indexed, failed, safe_name
-
-                    indexed, failed, uploaded_name = await run_in_threadpool(_index_upload)
-                    total_indexed += indexed
-                    total_failed += failed
-                    if uploaded_name:
-                        uploaded_files.append(uploaded_name)
-                except Exception as e:
-                    logger.error(f"Failed to upload/index {upload.filename}: {e}")
-                    total_failed += 1
-
-            # Same transition, same lock: the tracking update must not land
-            # while another job is mid-write over the same state.
-            if uploaded_files and hasattr(personal_docs_manager, "add_directory"):
-                await run_in_threadpool(
-                    personal_docs_manager.add_directory, upload_dir, index=False
-                )
-
-        return {
-            "success": True,
-            "uploaded": uploaded_files,
-            "indexed_count": total_indexed,
-            "failed_count": total_failed,
-        }
-
-    @router.delete("/file")
-    async def delete_file_from_rag(filepath: str = Query(...), owner: str = Depends(require_user), _admin: None = Depends(require_admin)):
-        """Delete a specific file from RAG index and optionally from disk."""
-        try:
-            def _delete_file():
-                # Remove chunks from RAG vector store (best-effort)
-                removed = 0
-                rag = _rag()
-                if rag:
-                    try:
-                        removed = rag.delete_by_source(filepath)
-                    except Exception as e:
-                        logger.warning(f"RAG removal failed for {filepath}: {e}")
-
-                # Delete file from disk if it's in the caller's own uploads dir.
-                # Scope to the per-owner subdir, not the shared uploads root, so one
-                # admin can't delete another user's personal files by path.
-                deleted_from_disk = False
-                # allow_root=False: the per-owner upload directory itself is
-                # never a deletion target, only files under it.
-                try:
-                    abs_target = confine(
-                        _personal_upload_dir_for_owner(owner, create=False),
-                        filepath,
-                        allow_root=False,
-                    )
-                except (ValueError, OSError):
-                    abs_target = ""
-                if abs_target:
-                    try:
-                        os.remove(abs_target)
-                        deleted_from_disk = True
-                    except FileNotFoundError:
-                        pass  # already gone — race with another request or cleanup
-
-                # Exclude the file from the listing (persists across restarts)
-                personal_docs_manager.exclude_file(filepath)
-                return removed, deleted_from_disk
-
-            # Vector removal, the disk unlink and the exclusion write are one
-            # transition over the same state add_directory mutates (#5634), and
-            # all three block. Take the shared job lock BEFORE offloading, as
-            # add_directory does.
-            async with _index_job_lock:
-                removed, deleted_from_disk = await run_in_threadpool(_delete_file)
-
-            return {
-                "success": True,
-                "removed_chunks": removed,
-                "deleted_from_disk": deleted_from_disk,
-            }
-        except Exception as e:
-            logger.error(f"Failed to delete file {filepath}: {e}")
-            raise HTTPException(500, f"Failed to delete file: {str(e)}")
 
     return router

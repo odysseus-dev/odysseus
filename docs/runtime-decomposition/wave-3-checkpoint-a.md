@@ -133,7 +133,7 @@ Research records in `background_tool_jobs.py` remain records, not OS processes.
 | App startup -> `bg_monitor._loop` -> `_run_followup` / `mark_followed_up` | Exact generation and sidecar/owner/thread validation before continuation and ack. |
 | `TaskScheduler._execute_action` -> `action_run_local` / `action_run_script` / local `action_ssh_command` -> `_run_subprocess` | Existing scheduler authority must permit the exact operation; new runner consumes a sealed launch ceiling through containment. Missing workspace/legacy creation scope fails closed. |
 | Dispatcher -> Cookbook native tools -> `/api/model/download`, `/api/model/serve`, `/api/cookbook/state`, `/api/cookbook/kill-pid` | Internal native mutation is rejected: UI state/session/PID discovery is not an application process registry. |
-| Dispatcher -> `stop_served_model` / `cancel_download` -> `_cookbook_kill_session` | Local targets fail closed before OS discovery, signalling or state changes. |
+| Dispatcher -> `stop_served_model` / `cancel_download` | Always refused without OS discovery, signalling or state changes; the answer names where the user can stop it. |
 | Generic `app_api` -> loopback shell/model/Cookbook namespaces | Generic private/owned route admission rejects these process-control namespaces. |
 | Direct labelled or unlabelled loopback -> shell native controls / local Cookbook launch/control | Internal markers confer no admin floor. Anonymous/auth-disabled native control fails closed, including missing auth-manager configurations. Authenticated human-admin control remains a separate administrative boundary. |
 | App startup -> process reaper / `bg_jobs.refresh` / `disown_unverified` / containment reaping | Existing service maintenance and frozen Wave 5B signal mechanics remain unchanged. |
@@ -146,10 +146,9 @@ their producer contracts are unchanged and outside Checkpoint A.
 
 - Local Cookbook agent launch/control has no trustworthy application registry;
   it is disabled instead of enrolling tmux/PID/UI observations.
-- Legacy Cookbook scheduled auto-stop uses the rejected internal shell route
-  and cannot silently resume control of editable UI-backed sessions. Its
-  absence of a trustworthy producer registry is an explicit remaining gap;
-  native background-job and containment reapers continue to work.
+- Cookbook scheduled auto-stop does not use the internal shell route or the
+  editable UI state. The app notes the process identity of a scheduled server
+  at launch and ends only that process (`src/cookbook_serve_lifecycle.py`).
 - Auth-disabled native shell/Cookbook UI controls are unavailable: an anonymous
   human request cannot be distinguished securely from a workload's loopback
   request. No Origin header, browser key or local address substitutes for

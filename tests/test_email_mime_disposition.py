@@ -75,3 +75,39 @@ def test_inline_image_keeps_its_attachment_index_and_content_id(disposition, tmp
     assert metadata[0]["content_id"] == "owned-image"
     assert metadata[0]["is_inline"] == (disposition == "inline")
     assert web._extract_attachment_to_disk(msg, 0, tmp_path).read_bytes() == b"owned image bytes"
+
+
+@pytest.mark.parametrize("subtype, disposition", [
+    ("png", "inline"), ("JPEG", "inline"), ("webp", "inline"),
+    ("svg+xml", "attachment"), ("SVG+XML", "attachment"), ("x-unknown", "attachment")])
+def test_only_raster_images_of_a_mail_open_as_a_page(monkeypatch, tmp_path, subtype, disposition):
+    """The sender chooses the type, and an SVG that is opened directly can run scripts."""
+    from contextlib import nullcontext
+    from email.mime.base import MIMEBase
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from routes.email import email_routes
+
+    image = MIMEBase("image", subtype)
+    image.set_payload(b"image bytes")
+    image.add_header("Content-Disposition", "inline", filename="picture")
+    image["Content-ID"] = "<picture>"
+    mail = MIMEMultipart("related")
+    mail.attach(MIMEText("<p>Body</p>", "html"))
+    mail.attach(image)
+    connection = SimpleNamespace(select=lambda *_args, **_kwargs: ("OK", [b"1"]))
+    monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
+    monkeypatch.setattr(email_routes, "_imap", lambda *_args, **_kwargs: nullcontext(connection))
+    monkeypatch.setattr(email_routes, "_imap_uid_fetch", lambda *_args: ("OK", [(b"1", mail.as_bytes())]))
+    monkeypatch.setattr(web, "ATTACHMENTS_DIR", tmp_path)
+    app = FastAPI()
+    app.include_router(email_routes.setup_email_routes())
+    app.dependency_overrides[web.require_email_read] = lambda: "alice"
+    with TestClient(app) as client:
+        response = client.get("/api/email/inline-image/7", params={"cid": "picture"})
+    assert response.status_code == 200 and response.content == b"image bytes"
+    assert response.headers["content-type"] == f"image/{subtype.lower()}"
+    assert response.headers["content-disposition"].split(";")[0] == disposition

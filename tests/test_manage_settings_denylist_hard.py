@@ -205,8 +205,7 @@ def test_mcp_tools_api_requires_human_admin_for_policy_changes(monkeypatch, inte
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setattr(mcp_routes, "SessionLocal", lambda: session)
     router = mcp_routes.setup_mcp_routes(MagicMock())
-    # setup_mcp_routes appends to the shared module router; take the latest.
-    endpoint = [r.endpoint for r in router.routes if getattr(r, "name", None) == "update_disabled_tools"][-1]
+    endpoint = next(r.endpoint for r in router.routes if r.name == "update_disabled_tools")
     headers = [(b"content-type", b"application/json")]
     if internal:
         headers.append((INTERNAL_TOOL_HEADER.lower().encode(), INTERNAL_TOOL_TOKEN.encode()))

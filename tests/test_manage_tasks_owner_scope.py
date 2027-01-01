@@ -329,3 +329,15 @@ async def test_list_filters_by_match_alias():
     finally:
         _delete("match-filter-target")
         _delete("match-filter-other")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query, found", [("jokes", True), ("tells jokes", True), ("invoices", False)])
+async def test_list_finds_a_task_by_any_word_of_the_same_owner(query, found):
+    _seed("mine", "alice", name="Daily joke")
+    _seed("theirs", "bob", name="Secret joke and invoice")
+
+    result = await do_manage_tasks(json.dumps({"action": "list", "query": query}), owner="alice")
+
+    assert ("Daily joke" in result["response"]) is found
+    assert "Secret" not in result["response"]

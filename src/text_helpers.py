@@ -143,6 +143,25 @@ def normalize_thinking_markup(text: str) -> str:
     return out
 
 
+THINKING_END = "</think>"
+
+
+def split_unopened_thinking(text: str) -> tuple[str, str]:
+    """Split text that starts with reasoning whose opening tag was left out.
+
+    Returns ``(reasoning, answer)``. The reasoning is empty when the text does not
+    start that way: models end their reasoning with a line break next to the tag,
+    and text without anything after the tag is the answer.
+    """
+    tag = _THINK_TAG_RE.search(text)
+    if tag is None or not tag.group().startswith("</"):
+        return "", text
+    before, after = text[:tag.start()], text[tag.end():]
+    if not before.strip() or not after.strip() or not (before.endswith("\n") or "\n" in tag.group()):
+        return "", text
+    return before.strip(), after
+
+
 def strip_think(text: str, *, prose: bool = False, prompt_echo: bool = True) -> str:
     """Strip `<think>` blocks from model output.
 
@@ -159,6 +178,7 @@ def strip_think(text: str, *, prose: bool = False, prompt_echo: bool = True) -> 
     Robust to:
       * closed `<think>...</think>` (any depth, plus `<thinking>`/`<thought>`)
       * dangling unclosed `<think>...` / `<thought>...`
+      * reasoning whose opening tag was left out: `...</think>`, line break, answer
       * stray opener/closer tags
       * `<think time="0.42">`-style attributes
       * Gemma 4 `<|channel>thought...<channel|>` wrappers
@@ -177,6 +197,7 @@ def strip_think(text: str, *, prose: bool = False, prompt_echo: bool = True) -> 
     text = _THINK_ATTR_CLOSE_RE.sub("</think>", text)
     # Forward-only block strip (see _sub_delimited): one pass collapses nested
     # and sequential blocks without the old lazy re.sub loop's ReDoS rescan.
+    _, text = split_unopened_thinking(text)
     out = _sub_delimited(text, _THINK_OPEN_TAG_RE, _THINK_CLOSE_TAG_RE, lambda _inner: "")
     out = _THINK_OPEN_RE.sub("", out)
     out = _THINK_TAG_RE.sub("", out)

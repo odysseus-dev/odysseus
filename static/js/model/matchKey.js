@@ -9,9 +9,10 @@
 // context window.
 export function matchModelKey(name, keys) {
   const n = (name || '').toLowerCase();
+  const dashed = n.replaceAll('.', '-');  // OpenRouter writes claude-opus-5.6
   let best = null;
   for (const key of keys) {
-    if (n.includes(key) && (best === null || key.length > best.length)) {
+    if ((n.includes(key) || dashed.includes(key)) && (best === null || key.length > best.length)) {
       best = key;
     }
   }

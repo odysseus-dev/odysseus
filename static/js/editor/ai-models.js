@@ -24,14 +24,6 @@
  *   openCookbookForImg2img: () => void,
  * }} deps
  */
-import { state } from './state.js';
-import { sortModelIds } from '../modelSort.js';
-
-// Last result of loadAIModels() — consumed by the editor setup checklist
-// (static/js/editor/preflight.js) to decide whether an image provider is
-// reachable and which image models are available.
-let _aiModelsStatus = { ready: false, models: [], error: null, at: 0 };
-export function getAIModelsStatus() { return _aiModelsStatus; }
 
 export function resolveInpaintModel(select) {
   const options = Array.from(select?.options || []).filter(option =>
@@ -104,6 +96,30 @@ export function updateFooterEditModel() {
   el.title = `AI edit model: ${label}`;
 }
 
+// True when the edit endpoint is a hosted API (xAI, OpenAI, OpenRouter, …)
+// rather than a machine on the local network. Look strength only scales the
+// editor's own grade recipes, so the AI settings dialog locks the slider when
+// the selected edit model lives behind a hosted API.
+export function isHostedEditEndpoint(endpoint) {
+  const raw = String(endpoint || '').trim();
+  if (!raw) return false;
+  let host = '';
+  try {
+    host = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`).hostname.toLowerCase();
+  } catch (_) {
+    host = raw.toLowerCase();
+  }
+  if (!host) return false;
+  if (host === 'localhost' || host === '::1' || host === 'host.docker.internal') return false;
+  if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.lan')) return false;
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) return false;
+  // Private CGNAT range.
+  if (/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return false;
+  const m = host.match(/^172\.(\d+)\./);
+  if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return false;
+  return true;
+}
+
 // Heuristic classifier on a model id + endpoint name. A model can be:
 //   - gen: text-to-image generation
 //   - inpaint: image+mask edit (inpaint / img2img)
@@ -115,6 +131,8 @@ export function modelCaps(modelId, endpointName, endpointType) {
   // Reject anything obviously text-only.
   const textOnly = /(?:^|[/\-_:])(gpt-?[345]|gpt-oss|claude|llama|qwen[^-]*chat|chat$|instruct$|coder)/i;
   if (textOnly.test(id) && !/image/i.test(id)) return { gen: false, inpaint: false };
+  // xAI Grok image models: grok-2-image, grok-3-image, grok-imagine.
+  if (/(?:^|[/\-_:])grok[-_].*(?:image|imagine)/i.test(id)) return { gen: true, inpaint: true };
   // OpenAI image family.
   if (/dall-e-3/.test(id))    return { gen: true,  inpaint: false };
   if (/dall-e-2/.test(id))    return { gen: true,  inpaint: true  };
@@ -135,6 +153,13 @@ export function modelCaps(modelId, endpointName, endpointType) {
   }
   if (/inpaint|edit|fill/i.test(name)) return { gen: false, inpaint: true };
   if (/diffus|flux|sd|image/i.test(name)) return { gen: true, inpaint: true };
+  // Broad fallback for newer image-generation families. Keep vision/OCR/
+  // text-encoder models out.
+  const imageGenHint = /(?:image|imagine|diffusion|dall-e|flux|sdxl|sd3|stable[\s-]*diffusion|imagen|ideogram|recraft|playground|pixart|kandinsky|kolors|hunyuan|cogview|seedream|janus|lumina|sana|midjourney|niji|firefly|hidream|z-image|krea|boogu)/i;
+  const visionOnlyHint = /(?:vision|image-to-text|image2text|caption|ocr|embedding|clip|siglip|llava|pixtral|internvl|molmo|(?:^|[/\-_])vl(?:$|[/\-_]))/i;
+  if (imageGenHint.test(id) && !visionOnlyHint.test(id)) {
+    return { gen: true, inpaint: true };
+  }
   // Editor image tools should be conservative. Unknown LLM/chat models
   // do not belong in image generation or inpaint pickers.
   return { gen: false, inpaint: false };
@@ -150,15 +175,16 @@ function syncCommandModel(value) {
     updateFooterEditModel();
   }
 }
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !window.__odysseusModelPickerListenersBound) {
+  window.__odysseusModelPickerListenersBound = true;
   window.addEventListener('ge-ai-command-model-change', e => syncCommandModel(e.detail?.value || ''));
   window.addEventListener('storage', e => {
     if (e.key === 'ge-ai-command-model') syncCommandModel(e.newValue || '');
   });
+  window.addEventListener('ge:model-endpoints-updated', e => {
+    document.getElementById('ge-ai-command-model')?._refreshAIModels?.(e.detail?.baseUrl || '');
+  });
 }
-globalThis.window?.addEventListener('ge:model-endpoints-updated', e => {
-  document.getElementById('ge-ai-command-model')?._refreshAIModels?.(e.detail?.baseUrl || '');
-});
 
 export function wireAIModelSelectors({ container, apiBase = '', openCookbookForImg2img = () => {} } = {}) {
   const root = container || document;
@@ -265,7 +291,7 @@ export function wireAIModelSelectors({ container, apiBase = '', openCookbookForI
       const loaded = [];
       for (const m of modelsList) {
         const modelId = m.id || '';
-        const caps = modelCaps(modelId, m.provider, m.kind);
+        const caps = m.image_api ? { gen: true, inpaint: false } : modelCaps(modelId, m.provider, m.kind);
         const canGen = Boolean(caps.gen || m.kind === 'generate');
         const canInpaint = Boolean(caps.inpaint || m.kind === 'edit');
         if (!canGen && !canInpaint) continue;
@@ -277,25 +303,50 @@ export function wireAIModelSelectors({ container, apiBase = '', openCookbookForI
         const epHint = m.provider && m.provider !== modelId && m.provider !== 'image' ? ` · ${m.provider}` : '';
         const label = `${shortModel}${epHint}`;
         const epUsable = true;
+        // Custom image_api endpoints are generation-only: never offer them
+        // where the editor will call an OpenAI-style edit/inpaint endpoint.
+        const canEdit = canInpaint || (canGen && !m.image_api);
+        // Models the classifier doesn't recognise are still offered under
+        // "Show all models" in the searchable AI-settings picker, so a
+        // self-hosted model with an unfamiliar name isn't silently hidden.
+        const appendExtra = (sel) => {
+          if (!sel || !epUsable) return;
+          const opt = document.createElement('option');
+          opt.value = value;
+          opt.textContent = label;
+          opt.dataset.geExtra = '1';
+          sel.appendChild(opt);
+        };
         loaded.push({ value, label, gen: canGen, inpaint: canInpaint, usable: epUsable, endpoint: endpointKey, model: modelId });
-        if (canGen && aiGenSelect) {
-          const opt = document.createElement('option');
-          opt.value = value;
-          opt.textContent = label;
-          opt.disabled = !epUsable;
-          aiGenSelect.appendChild(opt);
-          if (epUsable && !firstGen) firstGen = value;
-          if (epUsable && selectBaseUrl && (endpointKey === selectBaseUrl || m.base_url === selectBaseUrl) && !selectedGen) selectedGen = value;
+        if (aiGenSelect) {
+          if (canGen) {
+            const opt = document.createElement('option');
+            opt.value = value;
+            opt.textContent = label;
+            opt.disabled = !epUsable;
+            aiGenSelect.appendChild(opt);
+            if (epUsable && !firstGen) firstGen = value;
+            if (epUsable && selectBaseUrl && (endpointKey === selectBaseUrl || m.base_url === selectBaseUrl) && !selectedGen) selectedGen = value;
+          } else {
+            appendExtra(aiGenSelect);
+          }
         }
-        if (canInpaint && aiInpaintSelect) {
-          const opt = document.createElement('option');
-          opt.value = value;
-          opt.textContent = label;
-          opt.disabled = !epUsable;
-          aiInpaintSelect.appendChild(opt);
-          if (epUsable && selectBaseUrl && (endpointKey === selectBaseUrl || m.base_url === selectBaseUrl) && !selectedInpaint) selectedInpaint = value;
+        if (aiInpaintSelect) {
+          if (canInpaint) {
+            const opt = document.createElement('option');
+            opt.value = value;
+            opt.textContent = label;
+            opt.disabled = !epUsable;
+            aiInpaintSelect.appendChild(opt);
+            if (epUsable && selectBaseUrl && (endpointKey === selectBaseUrl || m.base_url === selectBaseUrl) && !selectedInpaint) selectedInpaint = value;
+          } else if (!m.image_api) {
+            appendExtra(aiInpaintSelect);
+          }
         }
-        if (canInpaint || canGen) {
+        // Per-tool selectors get every img2img-capable entry. Both
+        // caps.inpaint AND caps.gen models work for harmonize /
+        // style / upscale (anything that can do img2img).
+        if (canEdit) {
           for (const ts of perToolSelects) {
             const opt = document.createElement('option');
             opt.value = value;
@@ -310,6 +361,8 @@ export function wireAIModelSelectors({ container, apiBase = '', openCookbookForI
             opt.disabled = !epUsable;
             aiCommandSelect.appendChild(opt);
           }
+        } else if (!m.image_api) {
+          appendExtra(aiCommandSelect);
         }
       }
       const hasValue = (sel, value) => !!value && [...sel.options].some(o => o.value === value);
@@ -376,9 +429,7 @@ export function wireAIModelSelectors({ container, apiBase = '', openCookbookForI
           try { localStorage.setItem(key, ts.value); } catch {}
         });
       }
-      _aiModelsStatus = { ready: true, models: loaded, error: null, at: Date.now() };
       container.dispatchEvent(new Event('ge-image-models-ready'));
-      try { window.dispatchEvent(new CustomEvent('ge:ai-models-status')); } catch {}
     } catch (e) {
       if (listeners.signal.aborted || !root.isConnected) return;
       // Fetch failed — still give the user the affordance to set up
@@ -391,8 +442,6 @@ export function wireAIModelSelectors({ container, apiBase = '', openCookbookForI
       document.querySelectorAll('select.ge-tool-model').forEach(ts => { ts.innerHTML = fallback; });
       void populateAgentSelect();
       updateFooterEditModel();
-      _aiModelsStatus = { ready: false, models: [], error: String(e?.message || e), at: Date.now() };
-      try { window.dispatchEvent(new CustomEvent('ge:ai-models-status')); } catch {}
     }
   }
   loadAIModels();

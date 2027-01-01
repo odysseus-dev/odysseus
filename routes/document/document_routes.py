@@ -16,8 +16,10 @@ from core.database import SessionLocal, Document, DocumentVersion
 from core.database import Session as DbSession
 from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
+from src.rate_limiter import extract_client_ip
 from src.session_search import _escape_like
-from src.upload_handler import reserve_upload_references
+from src.upload_handler import extract_internal_upload_ids, reserve_upload_ids, reserve_upload_references
+from src.upload_limits import EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -76,27 +78,122 @@ from routes.document_helpers import (
     DocumentCreate, DocumentUpdate, DocumentPatch,
     _doc_to_dict, _version_to_dict,
     _verify_doc_owner, _owner_session_filter,
-    _slug, _resolve_user_upload_path, _assert_pdf_marker_upload_owned, _derive_title,
+    _slug, _resolve_user_upload_path, _upload_path_inside,
+    _assert_pdf_marker_upload_owned, _derive_title,
     _PDF_RENDER_SCALE,
 )
+
+
+def _source_email_reply_headers(imap, decode_header, quote_folder, *, account_id,
+                                owner, folder, uid, fallback_message_id=""):
+    """Reply context for a source email: sender, original To/Cc/Date,
+    Re: subject and threading headers. Empty fields when the fetch fails."""
+    import email as _email_mod
+    import email.utils  # noqa: F401  (registers email.utils)
+
+    out = {
+        "to": "", "to_name": "", "orig_to": "", "orig_cc": "", "orig_date": "",
+        "subject": "", "in_reply_to": fallback_message_id,
+        "references": fallback_message_id,
+    }
+    if not imap or not uid:
+        return out
+    try:
+        with imap(account_id, owner=owner) as conn:
+            conn.select(quote_folder(folder), readonly=True)
+            # The stored value is an IMAP UID, not a sequence number.
+            status, data = conn.uid("FETCH", str(uid), "(BODY.PEEK[HEADER])")
+        raw_hdr = next(
+            (part[1] for part in (data or []) if isinstance(part, tuple) and len(part) > 1),
+            None,
+        )
+        if status != "OK" or not raw_hdr:
+            return out
+        m = _email_mod.message_from_bytes(raw_hdr)
+        sender = decode_header(m.get("From", ""))
+        from_name, from_addr = _email_mod.utils.parseaddr(sender)
+        out["to"] = from_addr or sender
+        out["to_name"] = from_name
+        out["orig_to"] = decode_header(m.get("To", "") or "")
+        out["orig_cc"] = decode_header(m.get("Cc", "") or "")
+        out["orig_date"] = (m.get("Date") or "").strip()
+        subject = decode_header(m.get("Subject", "") or "")
+        if subject and not subject.lower().startswith("re:"):
+            subject = "Re: " + subject
+        out["subject"] = subject
+        msg_refs = (m.get("References") or "").strip()
+        msg_id = (m.get("Message-ID") or "").strip() or fallback_message_id
+        out["in_reply_to"] = msg_id
+        out["references"] = f"{msg_refs} {msg_id}".strip() if msg_refs else msg_id
+    except Exception as e:
+        logger.warning(f"prepare-signed-reply header fetch failed: {e}")
+    return out
 
 
 def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     router = APIRouter(tags=["documents"])
 
-    def _reserve_document_uploads(db, user: Optional[str], content: str) -> None:
-        missing_id = reserve_upload_references(upload_handler, user, content, db=db)
+    def _reserve_document_uploads(db, user: Optional[str], content: str, allow_unindexed_pdf_id: Optional[str] = None) -> None:
+        if allow_unindexed_pdf_id:
+            upload_ids = extract_internal_upload_ids(content)
+            upload_ids.discard(allow_unindexed_pdf_id)
+            missing_id = reserve_upload_ids(upload_handler, user, upload_ids, db=db)
+        else:
+            missing_id = reserve_upload_references(upload_handler, user, content, db=db)
         if missing_id:
             raise HTTPException(
                 409,
                 f"Referenced upload is no longer available: {missing_id}",
             )
 
+    def _unchanged_unindexed_pdf_id(existing_content: str, incoming_content: str) -> Optional[str]:
+        if upload_handler is None:
+            return None
+        from src.pdf_form_doc import find_source_upload_id
+
+        previous_id = find_source_upload_id(existing_content or "")
+        incoming_id = find_source_upload_id(incoming_content or "")
+        if not incoming_id or incoming_id != previous_id:
+            return None
+        get_info = getattr(upload_handler, "get_upload_info", None)
+        find_path = getattr(upload_handler, "_find_upload_path", None)
+        if not callable(get_info) or not callable(find_path):
+            return None
+        if get_info(incoming_id) is not None:
+            return None
+        candidate = find_path(incoming_id)
+        upload_dir = getattr(upload_handler, "upload_dir", None)
+        if candidate and upload_dir and _upload_path_inside(upload_dir, candidate):
+            return incoming_id
+        return None
+
     def _locate_current_user_upload(request: Request, upload_id: str, user: Optional[str]):
         if upload_handler is None:
             return None
         auth_manager = getattr(getattr(request.app, "state", None), "auth_manager", None)
-        return _resolve_user_upload_path(upload_handler, upload_id, user, auth_manager)
+        path = _resolve_user_upload_path(upload_handler, upload_id, user, auth_manager)
+        if path or not user:
+            return path
+        # Documents can outlive their uploads.json row (legacy imports kept the
+        # file on disk but lost the index entry). The caller has already
+        # verified document ownership, so an unindexed file under the upload
+        # root is still safe to render for this owner. Never fall back when the
+        # upload is indexed (and owned by another user).
+        get_info = getattr(upload_handler, "get_upload_info", None)
+        if callable(get_info) and get_info(upload_id) is not None:
+            return None
+        find_path = getattr(upload_handler, "_find_upload_path", None)
+        if not callable(find_path):
+            return None
+        candidate = find_path(upload_id)
+        upload_dir = getattr(upload_handler, "upload_dir", None)
+        if candidate and upload_dir and _upload_path_inside(upload_dir, candidate):
+            logger.warning(
+                "Using unindexed upload %s referenced by an owned document",
+                upload_id,
+            )
+            return candidate
+        return None
 
     def _load_pdf_viewer_fitz():
         from src.pdf_runtime import load_pymupdf_for_pdf_viewer
@@ -265,7 +362,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if upload_handler is None:
             raise HTTPException(500, "Upload handler not configured")
 
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = extract_client_ip(request)
         try:
             meta = upload_handler.save_upload(file, client_ip, owner=user)
         except HTTPException:
@@ -360,7 +457,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if upload_handler is None:
             raise HTTPException(500, "Upload handler not configured")
 
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = extract_client_ip(request)
         try:
             meta = upload_handler.save_upload(file, client_ip, owner=user)
         except HTTPException:
@@ -888,8 +985,10 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if doc.current_content == incoming_content and not req.force_version:
                 return _doc_to_dict(doc)
 
-            _reserve_document_uploads(db, user, incoming_content)
-            _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
+            allow_unindexed_pdf_id = _unchanged_unindexed_pdf_id(doc.current_content, incoming_content)
+            _reserve_document_uploads(db, user, incoming_content, allow_unindexed_pdf_id=allow_unindexed_pdf_id)
+            if not allow_unindexed_pdf_id:
+                _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
 
             # Check if we can coalesce with the latest version
             latest_ver = db.query(DocumentVersion).filter(
@@ -1537,8 +1636,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         propose annotation values for each, given a free-form user instruction.
 
         Returns a list of annotations: [{page, x, y, w, h, value}] where x/y/w/h
-        are page-percentages (0–100) — same coordinate system as the freeform
-        annotations the frontend already renders.
+        are page-percentages (0-100), matching the frontend freeform annotations.
         """
         import base64
         import json
@@ -1589,6 +1687,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         )
 
         all_annotations = []
+        answered = 0
         pdf_doc = fitz.open(pdf_path)
         try:
             for page_index in range(pdf_doc.page_count):
@@ -1637,6 +1736,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     continue
                 if not isinstance(parsed, list):
                     continue
+                answered += 1
                 for item in parsed:
                     if not isinstance(item, dict):
                         continue
@@ -1668,6 +1768,8 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         finally:
             pdf_doc.close()
 
+        if not answered:
+            raise HTTPException(502, "The vision model did not return a usable answer for any page")
         return {"annotations": all_annotations}
 
     # ---- GET /api/document/{doc_id}/render-pdf ----
@@ -1921,7 +2023,6 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         import tempfile
         import shutil
         import uuid as _uuid
-        import email as _email_mod
         from src.pdf_form_doc import (
             find_source_upload_id, parse_markdown_to_values,
             load_field_sidecar, parse_markdown_annotations,
@@ -2030,6 +2131,10 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
 
             # 2) Move/copy into COMPOSE_UPLOADS_DIR with the token format
             #    `<uuid>_<original_name>` that /api/email/send expects.
+            if os.path.getsize(out_path) > EMAIL_COMPOSE_UPLOAD_MAX_BYTES:
+                for _p in _to_unlink:
+                    _Path(_p).unlink(missing_ok=True)
+                raise HTTPException(413, "The signed PDF is too large to attach to an email")
             filename = _slug(doc.title or "signed") + "_signed.pdf"
             token = f"{_uuid.uuid4().hex}_{filename}"
             dest = _COMPOSE_DIR / token
@@ -2054,32 +2159,14 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 _decode_header = lambda x: x or ""
                 _q = lambda x: x or ""
 
-            to_addr = ""
-            from_name = ""
-            subject = ""
-            in_reply_to = doc.source_email_message_id or ""
-            references = in_reply_to
-            if _imap:
-                try:
-                    with _imap(doc.source_email_account_id or None) as conn:
-                        conn.select(_q(doc.source_email_folder), readonly=True)
-                        status, data = conn.fetch(doc.source_email_uid.encode(), "(RFC822.HEADER)")
-                    if status == "OK" and data and data[0]:
-                        raw_hdr = data[0][1]
-                        m = _email_mod.message_from_bytes(raw_hdr)
-                        sender = _decode_header(m.get("From", ""))
-                        from_name, to_addr = _email_mod.utils.parseaddr(sender)
-                        if not to_addr:
-                            to_addr = sender
-                        subject = _decode_header(m.get("Subject", "") or "")
-                        if subject and not subject.lower().startswith("re:"):
-                            subject = "Re: " + subject
-                        msg_refs = (m.get("References") or "").strip()
-                        msg_in_reply = (m.get("Message-ID") or "").strip() or in_reply_to
-                        in_reply_to = msg_in_reply
-                        references = (msg_refs + " " + msg_in_reply).strip() if msg_refs else msg_in_reply
-                except Exception as e:
-                    logger.warning(f"prepare-signed-reply header fetch failed: {e}")
+            hdr = _source_email_reply_headers(
+                _imap, _decode_header, _q,
+                account_id=doc.source_email_account_id or None,
+                owner=user or "",
+                folder=doc.source_email_folder,
+                uid=doc.source_email_uid,
+                fallback_message_id=doc.source_email_message_id or "",
+            )
 
             return {
                 "ok": True,
@@ -2089,11 +2176,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     "size": dest.stat().st_size,
                 },
                 "reply": {
-                    "to": to_addr,
-                    "to_name": from_name,
-                    "subject": subject,
-                    "in_reply_to": in_reply_to,
-                    "references": references,
+                    **hdr,
                     "account_id": doc.source_email_account_id or None,
                     "source_uid": doc.source_email_uid,
                     "source_folder": doc.source_email_folder,

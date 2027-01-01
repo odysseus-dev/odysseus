@@ -31,7 +31,6 @@ _BINARY_VISUAL_MEDIA_SUFFIXES = {
 
 _REQUIRED_NATIVE_TOOL_ARGS = {
     "web_search": ("query", "queries"),
-    "get_weather": ("location",),
     "web_fetch": ("url", "urls"),
     "pdf_extract": ("url", "path"),
     "private_browser": ("action",),
@@ -68,6 +67,12 @@ def _repair_function_arg_aliases(tool_type: str, args: dict[str, Any]) -> dict[s
                           "update": "update_event", "delete": "delete_event"}.get(action, action)
     elif tool_type == "manage_notes" and action == "create":
         args["action"] = "add"
+    elif tool_type == "manage_memory" and isinstance(action, str):
+        args["action"] = {"create": "add", "save": "add", "remember": "add", "update": "edit",
+                          "remove": "delete", "forget": "delete"}.get(action, action)
+        for alias in ("id", "uid"):
+            if alias in args and not args.get("memory_id"):
+                args["memory_id"] = args.pop(alias)
     elif tool_type == "update_plan" and "steps" in args:
         steps = args.pop("steps")
         if not isinstance(steps, list) or not steps:
@@ -429,8 +434,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "description": "Get current conditions and a three-day forecast for a location from Open-Meteo. No API key. Prefer this over web_search for weather questions.",
             "parameters": {
                 "type": "object",
-                "properties": {"location": {"type": "string", "description": "City or place, optionally with region/country"}},
-                "required": ["location"]
+                "properties": {"location": {"type": "string", "description": "City or place the user named, optionally with region/country. Leave out when they named none: the user's own area is used."}},
+                "required": []
             }
         }
     },
@@ -438,7 +443,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "web_fetch",
-            "description": "Fetch and read one or several known HTTP(S) URLs. Use url for one page or urls for up to 12 pages fetched concurrently (four at a time); batch results remain source-separated and output-bounded. For local file:///workspace HTML, use private_browser instead. For a long page or PDF, pass query with model, metric, or table terms to return matching passages instead of the beginning. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice means the body was cut short and you can re-call with full=true.",
+            "description": "Fetch and read one or several known HTTP(S) URLs. For a single URL, opens the page in the private browser, captures a screenshot, and returns the rendered text (with the screenshot attached for multimodal models). Use url for one page or urls for up to 12 pages fetched concurrently (four at a time); batch results remain source-separated and output-bounded. For local file:///workspace HTML, use private_browser instead. For a long page or PDF, pass query with model, metric, or table terms to return matching passages instead of the beginning. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice means the body was cut short and you can re-call with full=true.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -511,7 +516,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "duration": {"type": "string", "description": "Optional range length from start, in seconds or a compact duration such as 2m30s. Prefer explicit start/end when exact absolute boundaries matter; ignored when end is supplied."},
                     "frames": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Number of video observations. Requests up to 8 return individual frames; denser requests up to 64 preserve the chosen strategy and are packed into bounded timestamped contact sheets. A uniform request above 8 is normalized to overview."},
                     "sampling": {"type": "string", "enum": ["uniform", "scene", "motion", "overview"], "description": "Video frame strategy. uniform covers the timeline evenly; scene finds visual cuts; motion ranks visually active moments; overview packs uniform observations into timestamped row-major contact sheets for coarse navigation. Any strategy requesting more than 8 observations uses contact-sheet transport. Refine candidate intervals afterward for event verification."},
-                    "max_dimension": {"type": "integer", "minimum": 256, "maximum": 1024, "description": "Optional maximum width/height of transient preview images sent to the model; default 512. Increase to 768 or 1024 only for small visual details. Saved exports keep source quality."},
+                    "max_dimension": {"type": "integer", "minimum": 256, "maximum": 1024, "description": "Optional maximum width/height of transient preview images sent to the model; default 768. Increase to 1024 only for small visual details. Saved exports keep source quality."},
                     "query": {"type": "string", "description": "Label describing what to inspect in the returned visuals; it does not search for or filter video events"},
                     "page": {"type": "integer", "minimum": 1, "description": "For PDF only, optional first 1-based page to render"},
                     "pages": {"oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": True, "items": {"type": "integer", "minimum": 1}}], "description": "For PDF only, either the number of consecutive/relevant pages to return (default 2, maximum 4) or an ordered list of up to 12 exact 1-based page numbers"},
@@ -572,17 +577,19 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "youtube_tool",
-            "description": "Read YouTube-specific data without fighting the JS UI. Use for YouTube video comments, transcripts, metadata, or latest video from a channel. For general web lookup use web_search; for interacting with the visible site use private_browser.",
+            "description": "Read YouTube-specific data without fighting the JS UI. Returns full video metadata (description, chapters, tags, stats, caption languages), timestamped transcripts, top comments, or a channel's latest uploads with views. For what a video actually says or covers, use transcript rather than metadata alone. For general web lookup use web_search; for interacting with the visible site use private_browser.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["comments", "transcript", "metadata", "latest_channel_video"], "description": "What YouTube data to retrieve. Use latest_channel_video with max_results for latest N uploads from a channel."},
+                    "action": {"type": "string", "enum": ["comments", "transcript", "metadata", "latest_channel_video"], "description": "What YouTube data to retrieve. metadata returns the full description, chapters, tags, stats and available captions; transcript returns timestamped spoken content; comments returns top comments; latest_channel_video returns latest N uploads with views/durations."},
                     "url": {"type": "string", "description": "YouTube video or channel URL"},
                     "video_url": {"type": "string", "description": "YouTube video URL"},
                     "video_id": {"type": "string", "description": "YouTube video id"},
                     "channel_url": {"type": "string", "description": "YouTube channel URL or /@handle/videos URL"},
                     "handle": {"type": "string", "description": "YouTube handle, e.g. @OpenAI"},
-                    "max_results": {"type": "integer", "description": "Maximum comments, uploads, or results to return, capped at 50"}
+                    "max_results": {"type": "integer", "description": "Maximum comments, uploads, or results to return, capped at 50"},
+                    "offset": {"type": "integer", "description": "Transcript character offset to continue from (default 0); use the next offset shown at the end of a transcript chunk"},
+                    "max_chars": {"type": "integer", "description": "Maximum transcript characters to return in this chunk (default and maximum 7000)"}
                 },
                 "required": ["action"]
             }
@@ -779,7 +786,8 @@ FUNCTION_TOOL_SCHEMAS = [
                             "required": ["find", "replace"]
                         }
                     },
-                    "more": {"type": "boolean", "description": "Set true when more affected passages remain for a following edit batch."}
+                    "more": {"type": "boolean", "description": "Set true when more affected passages remain for a following edit batch."},
+                    "title": {"type": "string", "description": "New document title. Only to rename the document; the text stays the same without edits."}
                 },
                 "required": []
             }
@@ -820,7 +828,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "content": {"type": "string", "description": "Complete new document content"}
+                    "content": {"type": "string", "description": "Complete new document content"},
+                    "title": {"type": "string", "description": "New document title. To only rename, leave content empty."}
                 },
                 "required": ["content"]
             }
@@ -864,9 +873,9 @@ FUNCTION_TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Name for the new chat"},
-                    "model": {"type": "string", "description": "Model name or model@endpoint_name"}
+                    "model": {"type": "string", "description": "Model name or model@endpoint_name. Omit to use the current chat's model."}
                 },
-                "required": ["name", "model"]
+                "required": ["name"]
             }
         }
     },
@@ -1097,15 +1106,16 @@ FUNCTION_TOOL_SCHEMAS = [
                                      "description": "schedule = time-based, event = count-based"},
                     "schedule": {"type": "string", "enum": ["once", "daily", "weekly", "monthly", "cron"],
                                  "description": "Schedule frequency (for trigger_type=schedule)"},
-                    "cron_expression": {"type": "string", "description": "For schedule=cron: five-field UTC cron (minute hour day-of-month month weekday). Use for multiple weekdays or other custom recurrence; weekdays 0=Sunday, 1=Monday."},
+                    "cron_expression": {"type": "string", "description": "For schedule=cron: five-field cron (minute hour day-of-month month weekday), in UTC unless editing a task that action=list shows 'in <zone> time' (use that zone). Use for multiple weekdays or other custom recurrence; weekdays 0=Sunday, 1=Monday."},
                     "weekdays": {"type": "array", "minItems": 1, "uniqueItems": True,
                                  "items": {"type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]},
-                                 "description": "Days for one recurring task, with scheduled_time in UTC. Server builds the schedule; omit day_of_month, scheduled_date, cron_expression and scheduled_day."},
-                    "scheduled_time": {"type": "string", "description": "HH:MM in UTC (for schedule triggers). Convert the user's stated local time using the UTC offset given in the 'Current date and time' context."},
+                                 "description": "Days for one recurring task, with scheduled_time (in UTC, or in the task's zone when editing one that action=list shows 'in <zone> time'). Server builds the schedule; omit day_of_month, scheduled_date, cron_expression and scheduled_day."},
+                    "scheduled_time": {"type": "string", "description": "HH:MM in UTC (for schedule triggers). Convert the user's stated local time using the UTC offset given in the 'Current date and time' context. Only when editing a task that action=list shows 'in <zone> time': use that zone instead of UTC, also for weekdays and cron_expression."},
                     "scheduled_day": {"type": "integer", "description": "Day of week 0=Mon (weekly) or day of month (monthly)"},
                     "day_of_month": {"type": "integer", "minimum": 1, "maximum": 31,
                                      "description": "Day of month for a monthly task. For weekly tasks use weekdays instead."},
                     "scheduled_date": {"type": "string", "description": "ISO datetime for one-off tasks when schedule is 'once', e.g. 2026-08-23T14:30:00Z."},
+                    "timezone": {"type": "string", "description": "IANA zone, e.g. Europe/Paris. With it, every time in this call is that zone's clock time and must not be converted to UTC."},
                     "trigger_event": {"type": "string", "enum": ["session_created", "message_sent", "document_created", "memory_added", "research_completed", "email_received", "skill_added"],
                                       "description": "Event name (for trigger_type=event)"},
                     "trigger_count": {"type": "integer", "description": "Fire every N events (for trigger_type=event)"},
@@ -1193,7 +1203,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "api_call",
-            "description": "Call a registered API integration (RSS reader, git forge, bookmark manager, smart home, etc.). Check the system context for available integrations and their endpoints.",
+            "description": "Call a service that the user connected as an integration (RSS reader, git forge, bookmark manager, smart home, etc.). They are listed below with their endpoints.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1382,7 +1392,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "repo_id": {"type": "string", "description": "HuggingFace repo (e.g. 'Qwen/Qwen3-8B')"},
                     "host": {"type": "string", "description": "Target server — use the friendly NAME from list_cookbook_servers (e.g. 'gpu-box', 'workstation') or a raw user@host. Omit to use the cookbook's selected default server."},
                     "local": {"type": "boolean", "description": "Force download to THIS machine (localhost) instead of the default remote server."},
-                    "include": {"type": "string", "description": "Glob filter for specific files (e.g. '*Q4_K_M*')"},
+                    "include": {"type": "string", "description": "Which files to download. For a GGUF repo, the quant as '*Q4_K_M*': one version of the model is downloaded, with its vision file if it has one. Otherwise a glob."},
                 },
                 "required": ["repo_id"]
             }
@@ -1417,7 +1427,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "stop_served_model",
-            "description": "Stop a running model server.",
+            "description": "Stop a model server that Odysseus started. Call list_served_models first to get its session ID.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1501,26 +1511,6 @@ FUNCTION_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
-            "name": "adopt_served_model",
-            "description": "Register an existing tmux model server (started manually or outside the cookbook flow) into Cookbook tracking, AND add it as a chat endpoint. Use when the user (or you) launched something via ssh+tmux and now want it visible in the UI / stoppable via stop_served_model / usable in the model picker. Verifies the tmux session + port respond before adding.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "host": {"type": "string", "description": "Remote host in user@host form (e.g. 'user@192.0.2.10'). Omit for localhost."},
-                    "tmux_session": {"type": "string", "description": "Existing tmux session name (e.g. 'minimax-m27')"},
-                    "model": {"type": "string", "description": "Model repo_id or display name (e.g. 'cyankiwi/MiniMax-M2.7-AWQ-4bit')"},
-                    "port": {"type": "integer", "description": "Port the server is listening on (default 8000)"},
-                    "name": {"type": "string", "description": "Optional display name (defaults to model basename)"},
-                    "add_endpoint": {"type": "boolean", "description": "Also register as a chat endpoint (default true)"},
-                    "dry_run": {"type": "boolean", "description": "Preview validation and registration without checking tmux or changing state"}
-                },
-                "required": ["tmux_session", "model"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "serve_preset",
             "description": "Launch a saved Cookbook serve preset by name. Reuses the exact tmux command + host the user saved before. This is the preferred way to start a known model (SD3.5, vLLM presets, etc.) — don't fabricate launch commands when a preset exists.",
             "parameters": {
@@ -1559,7 +1549,7 @@ FUNCTION_TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["call", "endpoints"], "description": "'call' to hit an endpoint, 'endpoints' to list what's available"},
-                    "path": {"type": "string", "description": "Endpoint path starting with /api/ (e.g. '/api/cookbook/gpus', '/api/gallery/list', '/api/calendar/events')"},
+                    "path": {"type": "string", "description": "Endpoint path starting with /api/ (e.g. '/api/cookbook/gpus', '/api/gallery/library', '/api/calendar/events')"},
                     "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "HTTP method (default GET)"},
                     "body": {"type": "object", "description": "JSON request body for POST/PUT/PATCH"},
                     "query": {"type": "object", "description": "Querystring params as a key-value object"},
@@ -1585,6 +1575,42 @@ FUNCTION_TOOL_SCHEMAS = [
                 "required": ["prompt"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_image",
+            "description": "Edit an existing gallery image, preserving it as the source. Gallery images are not workspace files; do not search the disk for them. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Pass reference_image_ids when the user supplies additional images to combine (for example a garment reference plus a person photo). Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload. Without an ID: words that describe the picture, such as 'cat'"},
+                    "action": {"type": "string", "enum": ["prompt", "upscale", "rembg"], "description": "Edit action"},
+                    "prompt": {"type": "string", "description": "For action=prompt: requested changes, preserving the rest of the source image"},
+                    "scale": {"type": "number", "description": "For upscale: scale factor (default 2)"},
+                    "reference_image_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional additional images (gallery IDs or odysseus://attachment/ID refs, max 4) to combine with the source, e.g. a garment plus a person"},
+                },
+                "required": ["image_id", "action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_video",
+            "description": "Generate a short video with the configured video model (xAI grok-imagine-video). Pass image_id to animate an existing gallery image or attachment (image-to-video), and/or a prompt describing the motion. Use for requests like 'make this photo move', 'animate this', 'jump', 'dance'. Returns a saved .mp4.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "image_id": {"type": "string", "description": "Optional source image: gallery image ID or odysseus://attachment/ID reference"},
+                    "prompt": {"type": "string", "description": "Motion/scene description; optional for image-to-video"},
+                    "duration": {"type": "integer", "description": "Clip length in seconds, 1-15 (default 8)"},
+                    "aspect_ratio": {"type": "string", "enum": ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"], "description": "Optional output aspect ratio"},
+                    "resolution": {"type": "string", "enum": ["480p", "720p", "1080p"], "description": "Optional output resolution"},
+                },
+                "required": [],
+            },
+        },
     },
     {
         "type": "function",
@@ -1652,23 +1678,6 @@ FUNCTION_TOOL_SCHEMAS = [
                     "session": {"type": "string", "description": "Editor session id when no turn-bound session is available; the bound session takes precedence"}
                 },
                 "required": ["op"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "edit_image",
-            "description": "Edit an existing gallery image, preserving it as the source. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload"},
-                    "action": {"type": "string", "enum": ["prompt", "upscale", "rembg"], "description": "Edit action"},
-                    "prompt": {"type": "string", "description": "For action=prompt: requested changes, preserving the rest of the source image"},
-                    "scale": {"type": "number", "description": "For upscale: scale factor (default 2)"},
-                },
-                "required": ["image_id", "action"]
             }
         }
     },
@@ -1830,7 +1839,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_emails",
-            "description": "Search email subjects, senders, and message bodies by topic or person, then use read_email with a returned UID when full message content is needed.",
+            "description": "Search email subjects, senders, message bodies, and attachment filenames by topic or person, then use read_email with a returned UID when full message content is needed. For invoices, receipts, payment instructions, or PDF/document questions, also open the matching email attachments with download_attachment and answer from their extracted text.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1864,7 +1873,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "download_attachment",
-            "description": "Read/download an email attachment using the UID, index, account and folder from read_email. Returns extracted PDF, DOCX, XLSX and text contents inline. Open relevant attachments when the email body does not answer the question. Reports extraction limitations explicitly.",
+            "description": "Read/download an email attachment using the UID, index, account and folder from read_email. Returns extracted PDF, DOCX, XLSX and text contents inline. Use this whenever the answer may be inside an attachment (invoice, receipt, payment instructions, statement, PDF, spreadsheet), even if the email body looks empty. Reports extraction limitations explicitly.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1952,7 +1961,7 @@ FUNCTION_TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["mark_read", "mark_unread", "archive", "delete", "junk"], "description": "Bulk action to perform"},
+                    "action": {"type": "string", "enum": ["mark_read", "mark_unread", "archive", "unarchive", "delete", "junk"], "description": "Bulk action to perform. unarchive puts archived emails back in the inbox (folder=Archive)"},
                     "uids": {"type": "array", "items": {"type": "string"}, "description": "UIDs from the latest list_emails result"},
                     "all_unread": {"type": "boolean", "description": "Operate on all unread messages in folder instead of explicit UIDs"},
                     "folder": {"type": "string", "description": "IMAP folder (default: INBOX)"},
@@ -2066,7 +2075,7 @@ FUNCTION_TOOL_SCHEMAS = [
     },
 ]
 
-if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}:
+if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() not in {"", "0", "false", "no", "off"}:
     # Restored pre-Wave-3 private_browser (see src.tool_execution._legacy_private_browser).
     from src.private_browser_legacy_schema import PRIVATE_BROWSER_SCHEMA as _PB_LEGACY
 
@@ -2197,6 +2206,13 @@ def _repair_truncated_readonly_inspect_args(
             return None
         return repaired
     return None
+
+
+def _with_document_title(args, content):
+    title = args.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return content
+    return f"<<<TITLE>>>\n{' '.join(title.split())}\n<<<END>>>\n{content}"
 
 
 def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock]:
@@ -2434,6 +2450,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
                     f'<<<FIND>>>\n{edit.get("find", "")}\n<<<{marker}>>>\n{edit.get("replace", "")}\n<<<END>>>'
                 )
             content = "\n".join(blocks)
+        content = _with_document_title(args, content)
     elif tool_type == "suggest_document":
         blocks = []
         suggestions = args.get("suggestions", [])
@@ -2447,7 +2464,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
             )
         content = "\n".join(blocks)
     elif tool_type == "update_document":
-        content = args.get("content", "")
+        content = _with_document_title(args, args.get("content", ""))
     elif tool_type == "search_chats":
         content = args.get("query", "")
     elif tool_type == "chat_with_model":

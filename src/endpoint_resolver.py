@@ -8,13 +8,17 @@ import json
 import ipaddress
 import logging
 import os
+import re
 import socket
 import subprocess
 from typing import Optional, Tuple, Dict
 from urllib.parse import urlparse, urlunparse
 
+import httpx
+
 from core.database import SessionLocal, ModelEndpoint
 from src.llm_core import _detect_provider, _host_match, _is_kimi_code_url, KIMI_CODE_USER_AGENT, _ollama_api_root
+from src.model_policy import allowed_models_for_owner, is_model_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -343,6 +347,49 @@ def resolve_owner_registered_endpoint_url(db, endpoint_url: str, owner: Optional
     return normalize_base(endpoint.base_url)
 
 
+def is_known_model_host(host: str) -> bool:
+    """Whether the operator named this host: in a model endpoint, the photo editor's settings or the environment.
+
+    Only these hosts may lead the client for model servers to a private address.
+    Any other name came with a request. ``/api/v1/chat`` takes a public address and
+    keeps it in the chat, but its name can lead somewhere else by the next message.
+    """
+    from src.settings import load_settings
+    from src.url_security import is_local_host
+
+    host = (host or "").strip().lower()
+    if not host:
+        return False
+    if is_local_host(host):
+        return True
+    with SessionLocal() as db:
+        for (url,) in db.query(ModelEndpoint.base_url).distinct():
+            try:
+                raw_host = httpx.URL(url or "").raw_host
+                if raw_host is not None and raw_host.decode("ascii").lower() == host:
+                    return True
+            except (httpx.InvalidURL, ValueError):
+                continue
+    # No other setting counts: some hold text of any account, such as the writing style of a mailbox.
+    settings = load_settings()
+    named = [*os.environ.values(), str(settings.get("editor_agent_base_url")), str(settings.get("editor_caption_base_url"))]
+    return host in re.findall(r"[\w.-]+", " ".join(named).lower())
+
+
+def get_from_model_server(url: str, **options):
+    """Synchronous GET enforcing the model-server outbound address policy."""
+    from src.llm_core import _model_endpoint_block_private
+    from src.url_safety import safe_httpx_request
+
+    return safe_httpx_request(
+        "GET",
+        url,
+        block_private=_model_endpoint_block_private(),
+        private_hosts=is_known_model_host,
+        **options,
+    )
+
+
 def _validated_endpoint_base(url: str) -> str:
     """Return a base URL that is safe for endpoint path appends."""
     base = (url or "").strip().rstrip("/")
@@ -465,16 +512,32 @@ def resolve_endpoint(
         fallback_model:  Model to use if settings are empty.
         fallback_headers: Headers to use if using fallback.
 
+    An account that may use only some models cannot pick another one here: its
+    own setting and the fallback then do not count. What the administrator set
+    up is for everybody.
+
     Returns:
         (endpoint_url, model, headers) — resolved or fallback values.
     """
+    allowed = allowed_models_for_owner(owner)
+    fallback = (fallback_url, fallback_model, fallback_headers)
+    route = _resolve_configured_endpoint(setting_prefix, *fallback, owner, allowed)
+    if not route[1] or is_model_allowed(route[1], allowed):
+        return route
+    if not is_model_allowed(fallback_model, allowed):
+        fallback = (None, None, None)
+    return _resolve_configured_endpoint(setting_prefix, *fallback, owner, allowed, own_settings=False)
+
+
+def _resolve_configured_endpoint(setting_prefix, fallback_url, fallback_model, fallback_headers, owner, allowed,
+                                 *, own_settings=True):
     try:
         from src.settings import get_user_setting, load_settings
         settings = load_settings()
     except Exception:
         return fallback_url, fallback_model, fallback_headers
 
-    owner_str = owner or ""
+    owner_str = (owner or "") if own_settings else ""
     def _stg(key: str) -> str:
         return (get_user_setting(key, owner_str, settings.get(key, "")) or "").strip()
 
@@ -531,7 +594,8 @@ def resolve_endpoint(
             model = ""
         # If no (usable) model specified, pick the first enabled chat model.
         if not model:
-            model = _first_chat_model(_endpoint_enabled_models(ep)) or ""
+            enabled = _endpoint_enabled_models(ep)
+            model = _first_chat_model([m for m in enabled if is_model_allowed(m, allowed)] or enabled) or ""
         if not model and not fallback_model:
             logger.warning('[resolve_endpoint] no usable model (all models hidden or list empty)')
 
@@ -727,11 +791,15 @@ def resolve_vision_fallback_candidates(owner: Optional[str] = None) -> list:
 def _resolve_fallback_candidates(setting_key: str, owner: Optional[str] = None) -> list:
     try:
         from src.settings import get_user_setting, load_settings
-        settings = load_settings()
-        chain = get_user_setting(setting_key, owner or "", settings.get(setting_key) or []) or []
+        shared = load_settings().get(setting_key) or []
+        chain = get_user_setting(setting_key, owner or "", shared) or []
     except Exception:
         return []
-    return resolve_fallback_entries(chain, owner=owner)
+    routes = resolve_fallback_entries(chain, owner=owner)
+    if chain == shared:
+        return routes
+    allowed = allowed_models_for_owner(owner)
+    return [route for route in routes if is_model_allowed(route[1], allowed)]
 
 
 def resolve_fallback_entries(

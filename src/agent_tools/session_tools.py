@@ -14,7 +14,7 @@ import logging
 import uuid
 from typing import Dict, Optional
 
-from src.ai_interaction import get_session_manager, _resolve_model, AI_CHAT_TIMEOUT
+from src.ai_interaction import get_session_manager, _require_allowed, _resolve_model, AI_CHAT_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -24,18 +24,15 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
 
     Content format:
       Line 1: session name
-      Line 2: model_name (or model_name@endpoint_name)
+      Line 2: model_name (or model_name@endpoint_name); the current chat's model when left out
     """
     _session_manager = get_session_manager()
     if not _session_manager:
         return {"error": "Session manager not available"}
 
     lines = content.strip().split("\n")
-    if len(lines) < 2:
-        return {"error": "Need 2 lines: session name, then model spec"}
-
     name = lines[0].strip()
-    model_spec = lines[1].strip()
+    model_spec = lines[1].strip() if len(lines) > 1 else ""
 
     if not name:
         return {"error": "Session name cannot be empty"}
@@ -43,7 +40,9 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
     source = _session_manager.get_session(session_id) if session_id else None
     source_owner_ok = not owner or (source and getattr(source, "owner", None) == owner)
     source_model = str(getattr(source, "model", "") or "") if source_owner_ok else ""
-    if source_model and source_model.lower() == model_spec.lower():
+    if not model_spec and not source_model:
+        return {"error": "Name a model for the new chat"}
+    if source_model and (not model_spec or source_model.lower() == model_spec.lower()):
         # A child chat using the current model should inherit the exact working
         # runtime. Re-resolving through stored endpoints can select a stale key
         # even while the parent request is successfully using an override.
@@ -57,6 +56,10 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
             return {"error": str(e)}
 
     sid = str(uuid.uuid4())[:8]
+    try:
+        await asyncio.to_thread(_require_allowed, model, owner)
+    except ValueError as e:
+        return {"error": str(e)}
     try:
         _session_manager.create_session(
             session_id=sid,
@@ -79,7 +82,8 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
         except Exception:
             logger.debug("session_created event dispatch failed", exc_info=True)
 
-        return {"session_id": sid, "name": name, "model": model, "endpoint_url": url}
+        return {"session_id": sid, "name": name, "model": model, "endpoint_url": url, "exit_code": 0,
+                "response": f"Created the new chat [{name}](#{sid}). It is ready; do not create it again."}
     except Exception as e:
         logger.error(f"create_session failed: {e}")
         return {"error": f"Failed to create session: {e}"}
@@ -238,6 +242,10 @@ async def send_to_session(content: str, session_id: Optional[str] = None, owner:
                 ),
                 "offline_transcript": True,
             }
+        try:
+            await asyncio.to_thread(_require_allowed, model, owner)
+        except ValueError as e:
+            return {"error": str(e)}
         context.append({"role": "user", "content": message})
 
         response = await llm_call_async(
@@ -465,14 +473,14 @@ async def manage_session(content: str, session_id: Optional[str] = None, owner: 
                 rag=False,
                 owner=owner,
             )
-            # Copy messages
-            history = source.get_context_messages()
-            if keep_count > 0:
-                history = history[:keep_count]
+            # Each message keeps its record of tools and sources, as in the page's fork.
+            history = source.history[:keep_count] if keep_count > 0 else list(source.history)
             from core.models import ChatMessage as InMemoryMsg
             new_sess = _session_manager.get_session(new_sid)
             for msg in history:
-                new_sess.add_message(InMemoryMsg(msg["role"], msg["content"]))
+                # Saving the copy writes its own id into this dict.
+                metadata = dict(msg.metadata) if isinstance(msg.metadata, dict) else None
+                new_sess.add_message(InMemoryMsg(msg.role, msg.content, metadata))
             try:
                 from src.event_bus import fire_event
                 fire_event("session_created", owner)

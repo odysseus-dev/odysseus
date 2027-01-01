@@ -45,6 +45,7 @@ canonical_adapter.stream_execution = traced_canonical
 
 _held = {"one": asyncio.Event(), "two": asyncio.Event(), "three": asyncio.Event()}
 _started = set()
+_requests = []
 _document_rounds = 0
 _document_gate = []
 _original_tool_execution = tool_execution.execute_tool_block
@@ -69,6 +70,8 @@ async def fixture_provider(*args, **kwargs):
     user = next((m.get("content") for m in reversed(messages)
                  if m.get("role") == "user"), "")
     session = kwargs.get("session_id")
+    _requests.append({"user": str(user), "assistant": [
+        str(m.get("content")) for m in messages if m.get("role") == "assistant"]})
     if "hold browser one" in user:
         key = "one"
     elif "hold browser two" in user:
@@ -77,6 +80,9 @@ async def fixture_provider(*args, **kwargs):
         key = "three"
     else:
         key = None
+    if "wait without a word" in user:
+        _started.add("silent")
+        await asyncio.Event().wait()
     if key:
         _started.add(key)
         yield "data: " + json.dumps({"delta": f"Started {key}."}) + "\n\n"
@@ -112,7 +118,7 @@ async def fixture_state():
         if run is not None:
             runs[sid] = {"id": run.run_id, "status": run.status, "subscribers": len(run.subscribers)}
     return {"started": sorted(_started), "canonical_starts": list(_canonical_starts), "runs": runs,
-            "document_count": document_count, "document_gate": list(_document_gate)}
+            "requests": list(_requests), "document_count": document_count, "document_gate": list(_document_gate)}
 
 
 @app.post("/__hv2_fixture/release/{key}")

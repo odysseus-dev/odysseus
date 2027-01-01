@@ -7,8 +7,12 @@ Stores pre-computed embeddings (ChromaDB does not manage embedding).
 """
 
 import logging
-from typing import List, Dict, Optional
+import os
 
+from collections import Counter
+from typing import Any, Callable, List, Dict, Optional
+
+from core.atomic_io import store_transaction
 from src.embedding_lanes import (
     LANE_CUSTOM,
     LANE_FASTEMBED,
@@ -28,6 +32,7 @@ class MemoryVectorStore:
     COLLECTION_NAME = "odysseus_memories"
 
     def __init__(self, data_dir: str, embedding_model=None):
+        self._memory_file = os.path.join(data_dir, "memory.json")
         self._model = embedding_model
         self._collection = None
         self._lanes = []
@@ -101,15 +106,28 @@ class MemoryVectorStore:
 
         return collections
 
-    def add(self, memory_id: str, text: str):
-        """Add a single memory entry to the vector index."""
+    @staticmethod
+    def _clean_metadata(metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Chroma metadata must be scalar and non-null."""
+        cleaned: Dict[str, Any] = {"source": "memory"}
+        for key, value in (metadata or {}).items():
+            if value is None or value == "":
+                continue
+            if isinstance(value, (str, int, float, bool)):
+                cleaned[key] = value
+        return cleaned
+
+    def add(self, memory_id: str, text: str, metadata: Optional[Dict[str, Any]] = None):
+        """Index a memory, or index it again when its text changed."""
         if not self._healthy:
             return
         for lane in self._lanes:
             try:
                 existing = lane.collection.get(ids=[memory_id])
                 if existing["ids"]:
-                    continue
+                    if (existing.get("documents") or [None])[0] == text:
+                        continue
+                    lane.collection.delete(ids=[memory_id])
                 lane.collection.add(
                     ids=[memory_id],
                     embeddings=lane.encode([text]),
@@ -178,28 +196,76 @@ class MemoryVectorStore:
         out.sort(key=lambda row: (-row["score"], lane_priority.get(row["embedding_lane"], 99)))
         return dedupe_results(out, id_key="memory_id", limit=k)
 
-    def find_similar(self, text: str, threshold: float = 0.92) -> Optional[str]:
-        """Check if a near-duplicate exists. Returns memory_id if found, else None."""
-        if not self._healthy or self.count() == 0:
-            return None
+    def repair(self, load: Callable[[], List[Dict]], *, memory_id: str | None = None) -> int:
+        """Make the index match the stored memories. Returns how many entries that took.
 
+        ``load`` reads the store. It is called after the index was listed: a
+        memory is stored before it is indexed, so an entry that the index holds
+        and the store does not was deleted, and not just added.
+        """
+        if not self._healthy:
+            return 0
+        # Ordinary edits and full repairs use the same publication check.
+        lanes = []
         for lane in self._lanes:
             try:
-                if lane.count() == 0:
-                    continue
-                results = lane.collection.query(
-                    query_embeddings=lane.encode([text]),
-                    n_results=1,
-                    include=["distances"],
-                )
-                if results["ids"][0]:
-                    distance = results["distances"][0][0]
-                    similarity = 1.0 - distance
-                    if similarity >= threshold:
-                        return results["ids"][0][0]
+                held = lane.collection.get(ids=[memory_id]) if memory_id is not None else lane.collection.get()
+                lanes.append((lane, dict(zip(held["ids"], held.get("documents") or []))))
             except Exception as e:
-                logger.warning("memory similarity search failed in %s lane: %s", lane.name, e)
-        return None
+                logger.warning("memory check failed in %s lane: %s", lane.name, e)
+        def unique(rows):
+            valid = [row for row in rows if isinstance(row.get("id"), str) and row["id"].strip()]
+            counts = Counter(row["id"] for row in valid)
+            return {row["id"]: row for row in valid if counts[row["id"]] == 1}
+
+        @store_transaction(lambda: self._memory_file)
+        def publish(lane, batch, embeddings):
+            # Encoding can take seconds. Re-read inside the store writer lock
+            # and publish only records whose id is unique and whose text is
+            # still the encoded one. The index holds nothing else of a record,
+            # so a new use count, or a time that was filled in on reading, does
+            # not matter.
+            current = unique(load())
+            ready = [i for i, row in enumerate(batch)
+                     if row["id"] in current and current[row["id"]].get("text") == row["text"]]
+            ids = [batch[i]["id"] for i in ready]
+            if ids:
+                lane.collection.upsert(ids=ids, embeddings=[embeddings[i] for i in ready],
+                                       documents=[batch[i]["text"] for i in ready],
+                                       metadatas=[{"source": "memory"}] * len(ids))
+            return ids
+
+        @store_transaction(lambda: self._memory_file)
+        def prune(candidates):
+            gone = candidates.difference(unique(load()))
+            for memory_id in gone:
+                self.remove(memory_id)
+            return gone
+
+        rows = load()
+        memories = unique(rows)
+        if memory_id is not None:
+            memories = {memory_id: memories[memory_id]} if memory_id in memories else {}
+        added = set()
+        for lane, held in lanes:
+            wrong = [dict(m) for m in memories.values() if str(m.get("text") or "").strip()
+                     and (held.get(m["id"]) or "").strip() != m["text"].strip()]
+            for start in range(0, len(wrong), 100):
+                batch = wrong[start:start + 100]
+                try:
+                    embeddings = lane.encode([m["text"] for m in batch])
+                    added.update(publish(lane, batch, embeddings))
+                except Exception as e:
+                    logger.warning("memory repair stopped in %s lane: %s", lane.name, e)
+                    break
+        candidates = {key for _lane, held in lanes for key in held}
+        if memory_id is not None:
+            candidates = {memory_id}  # a removal also covers temporarily inactive lanes
+        candidates.difference_update(memories)
+        gone = prune(candidates) if candidates else set()
+        if added or gone:
+            logger.info("Memory index repaired: %d added, %d removed", len(added), len(gone))
+        return len(added) + len(gone)
 
     def rebuild(self, memories: List[Dict]):
         """Rebuild the entire index from a list of memory entries.

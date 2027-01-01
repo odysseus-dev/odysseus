@@ -111,12 +111,14 @@ ISOLATED_BACKEND_PYTEST_PATTERNS = (
     re.compile(r"^tests/cli/"),
     re.compile(r"^src/cli/"),
     re.compile(r"^scripts/check_ca_trust\.py$"),
+    re.compile(r"^scripts/check_no_orjson\.py$"),
     re.compile(r"^scripts/benchmarks/"),
     re.compile(r"^src/personal_docs\.py$"),
     re.compile(r"^src/search_providers/"),
     re.compile(r"^src/memory_vector\.py$"),
     re.compile(r"^src/embeddings\.py$"),
     re.compile(r"^src/chroma_client\.py$"),
+    re.compile(r"^src/chroma_http\.py$"),
 )
 
 

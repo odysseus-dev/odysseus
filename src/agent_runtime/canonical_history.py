@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable, Mapping, Sequence
 
+from src.owner_identity import owner_key, owns_record
+
 from .authority import RequestAuthority
 from .canonical_errors import RunValidationError
 
@@ -43,6 +45,8 @@ def validate_raw_history(
     project_id: str | None = None,
     authority: RequestAuthority | None = None,
     load_persisted: Callable[[], list[dict[str, Any]]] | None = None,
+    messages_hold_history: bool = False,
+    trimmed_dependencies: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate and combine legitimate raw multi-turn conversation history.
 
@@ -53,6 +57,10 @@ def validate_raw_history(
     - Rejects unauthorized owner or project history substitution.
     - Rejects unsupported destructive compaction directives.
     - Rejects malformed or orphaned tool results.
+
+    With ``messages_hold_history`` the caller built *messages* from the session.
+    What it left out was trimmed or summarized and must not be added again.
+    A caller can collect the source labels of dependent reads for the gate.
     """
     effective_owner = authority.owner if isinstance(authority, RequestAuthority) else None
     effective_session = authority.session_id if isinstance(authority, RequestAuthority) else None
@@ -66,7 +74,7 @@ def validate_raw_history(
         session_owner = getattr(history_session, "owner", None) or getattr(history_session, "user_id", None)
         if session_owner is not None and (
             not isinstance(session_owner, str) or not effective_owner
-            or session_owner.strip().casefold() != effective_owner
+            or not owns_record(effective_owner, owner_key(session_owner))
         ):
             raise RunValidationError("History session owner mismatch or missing caller authority")
         session_id = getattr(history_session, "id", None) or getattr(history_session, "session_id", None)
@@ -103,7 +111,7 @@ def validate_raw_history(
             msg_owner = fields.get("owner")
             if msg_owner is not None and (
                 not isinstance(msg_owner, str) or not effective_owner
-                or msg_owner.strip().casefold() != effective_owner
+                or not owns_record(effective_owner, owner_key(msg_owner))
             ):
                 raise RunValidationError("Message owner mismatch or missing caller authority")
             if fields.get("session_id") is not None and (
@@ -151,12 +159,19 @@ def validate_raw_history(
         # the same projection from the bound history before accepting it.
         from src.tool_history import project_tool_history
 
-        matched = replace_incoming_history(project_tool_history(combined))
+        projected = project_tool_history(combined)
+        matched = replace_incoming_history(projected)
+        if matched is None and messages_hold_history and trimmed_dependencies is not None:
+            from src.tool_capabilities import dependent_private_sources
+
+            trimmed_dependencies.update(dependent_private_sources(retained_history_provenance(projected)))
     if matched is not None:
         # HTTP ingress can already include the session's complete transcript
         # (potentially with stripped/normalized metadata). Preserve authoritative
         # session_messages for the matched span without duplicating history.
         combined = matched
+    elif messages_hold_history:
+        combined = incoming
     elif combined and incoming and combined[-1].get("role") == "user" and incoming[0].get("role") == "user" and (
         (
             persisted_id(combined[-1]) is not None
@@ -274,13 +289,67 @@ def nondestructive_context_projection(
 
 
 def retained_history_provenance(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Project replay taint from retained history without inheriting grants."""
+    """One chronological gate input, including original attachment and origin metadata."""
     from backend.agent.compact_history import replayed_history_gate_messages
-    from src.tool_history import replayed_gate_carriers
+    from src.tool_capabilities import gate_sources
+    from src.tool_history import context_carriers, is_projected_tool_history, replayed_gate_carriers
 
-    carriers = replayed_history_gate_messages(messages)
+    ordered = []
+    projected = []
+    turn = 0  # where the tool results projected for the next answer begin
+    calls = None
     for message in messages:
-        if message.get("role") != "assistant":
-            continue
-        carriers.extend(replayed_gate_carriers(message))
-    return carriers
+        role = message.get("role")
+        metadata = message.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        # A primary turn can arrive as stored events alone, or with the
+        # corresponding projection immediately before its retained prose.
+        if role == "assistant":
+            calls = message if message.get("tool_calls") else None
+            recorded = replayed_gate_carriers(message)
+            sources = [source for carrier in recorded for source in gate_sources(carrier["metadata"])]
+            if sources and projected[-len(sources):] != sources:
+                ordered.extend(recorded)
+            ordered[turn:turn] = context_carriers(message)
+            if metadata.get("replayed_gate_sources"):
+                ordered.extend(replayed_history_gate_messages([message]))
+        if role == "tool":
+            # Re-derive unsigned native results even when metadata claims
+            # they do not arm. Keep a signed observation on its own message.
+            group = [calls, message] if calls else [message]
+            for carrier in replayed_history_gate_messages(group):
+                if (metadata.get("trusted") is not False or metadata.get("tool_gate_untrusted") is not True
+                        or carrier["metadata"]["source"] not in gate_sources(metadata)):
+                    ordered.append(carrier)
+        ordered.append(message)
+        if is_projected_tool_history(message) or metadata.get("source") == "prior tool results":
+            if metadata.get("trusted") is False and metadata.get("tool_gate_untrusted") is True:
+                projected.extend(gate_sources(metadata))
+        else:
+            projected.clear()
+            turn = len(ordered)
+    return ordered
+
+
+def gate_timeline(raw_history: Sequence[Mapping[str, Any]],
+                  ingress: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+    """The gate input of the whole conversation, also of what trimming leaves out of the request.
+
+    Whether private data was read after outside text depends on the order, so
+    each message is observed once and in its place. ``validate_raw_history``
+    ends with the messages of *ingress*, one for one, and can put the stored
+    copy of a message in place of the one that was sent. If their metadata
+    differs, both copies count.
+    """
+    first = len(raw_history) - len(ingress)
+    if first < 0:
+        raise RunValidationError("Conversation history lost messages of the request")
+    sent = {id(raw_history[first + index]): message for index, message in enumerate(ingress)}
+    timeline = []
+    for entry in retained_history_provenance(raw_history):
+        copy_sent = sent.get(id(entry))
+        if copy_sent is not None and (copy_sent.get("metadata") or {}) != (entry.get("metadata") or {}):
+            timeline.append(copy_sent)
+        timeline.append(entry)
+    return timeline

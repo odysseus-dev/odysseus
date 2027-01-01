@@ -407,6 +407,11 @@ class RunEditorCommandTool:
         except Exception as exc:
             return f"run_editor_command: {op}", {"error": f"run_editor_command failed: {exc}", "exit_code": 1, "completed": False, "status": "failed"}
 
+        if data.get("queued") == []:
+            return f"run_editor_command: {op}", {
+                "error": (f"There is no photo editor command '{op}', so nothing was run. These commands only change "
+                          "the image open in the photo editor, not documents or PDFs."),
+                "exit_code": 1, "completed": False, "status": "failed"}
         is_queued = bool(data.get("queued")) or data.get("status") == "queued"
         if is_queued and (not wait or not data.get("ok")):
             summary = json.dumps({"status": "queued", "queued": data.get("queued"), "session": data.get("session")}, ensure_ascii=False)

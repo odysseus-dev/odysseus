@@ -72,7 +72,7 @@ export function buildTopbar() {
           <span class="ge-stacked-label">Image</span>
         </button>
         <div class="ge-image-menu dropdown" id="ge-image-menu" hidden>
-          <button class="dropdown-item-compact" data-image-action="fill" title="Fill with foreground color (Alt+Backspace)"><span>Fill</span></button>
+          <button class="dropdown-item-compact" data-image-action="fill" title="Fill selection or layer… (Alt+Backspace)"><span>Fill…</span></button>
           <button type="button" class="dropdown-item-compact ge-menu-parent" data-submenu="image-adjustments" aria-haspopup="true" aria-expanded="false"><span>Adjustments</span><span class="ge-submenu-caret">›</span></button>
           <div class="ge-submenu" data-submenu-panel="image-adjustments">
             <button class="dropdown-item-compact" data-image-action="desaturate" title="Desaturate"><span>Desaturate</span></button>
@@ -93,7 +93,7 @@ export function buildTopbar() {
             <button class="dropdown-item-compact" data-image-action="adj-black-white" title="Black &amp; White"><span>Black &amp; White…</span></button>
             <button class="dropdown-item-compact" data-image-action="adj-photo-filter" title="Photo Filter"><span>Photo Filter…</span></button>
             <button class="dropdown-item-compact" data-image-action="adj-channel-mixer" title="Channel Mixer"><span>Channel Mixer…</span></button>
-            <button class="dropdown-item-compact" data-image-action="adj-invert" title="Invert"><span>Invert</span></button>
+            <button class="dropdown-item-compact" data-image-action="adj-invert" title="Invert (Ctrl+I)"><span>Invert</span></button>
             <button class="dropdown-item-compact" data-image-action="adj-posterize" title="Posterize"><span>Posterize…</span></button>
             <button class="dropdown-item-compact" data-image-action="adj-threshold" title="Threshold"><span>Threshold…</span></button>
             <button class="dropdown-item-compact" data-image-action="adj-gradient-map" title="Gradient Map"><span>Gradient Map…</span></button>
@@ -185,7 +185,7 @@ export function buildTopbar() {
           <button class="dropdown-item-compact" data-layer-action="combine-intersect"><span>Intersect Shapes</span></button>
           <button class="dropdown-item-compact" data-layer-action="combine-exclude"><span>Exclude Shapes</span></button>
           <div class="ge-menu-label">Fill</div>
-          <button class="dropdown-item-compact" data-layer-action="fill"><span>Fill</span></button>
+          <button class="dropdown-item-compact" data-layer-action="fill" title="Fill selection or layer…"><span>Fill…</span></button>
         </div>
       </div>
       <div class="ge-type-wrap">
@@ -251,6 +251,7 @@ export function buildTopbar() {
         <div class="ge-filter-menu dropdown" id="ge-filter-menu" hidden>
           <div class="ge-menu-label">Enhance</div>
           <button class="dropdown-item-compact" data-filter-action="dehaze"><span class="dropdown-icon" aria-hidden="true">≈</span><span>Haze Removal…</span></button>
+          <button class="dropdown-item-compact" data-filter-action="liquify"><span class="dropdown-icon" aria-hidden="true">◉</span><span>Liquify…</span></button>
           <button type="button" class="dropdown-item-compact ge-menu-parent" data-submenu="filter-retained" aria-haspopup="true" aria-expanded="false"><span>Retained effects</span><span class="ge-submenu-caret">›</span></button>
           <div class="ge-submenu" data-submenu-panel="filter-retained">
             <button class="dropdown-item-compact" data-filter-action="effect-blur-gaussian">
@@ -514,7 +515,7 @@ export function buildTopbar() {
         <div class="ge-help-menu dropdown" id="ge-help-menu" hidden>
           <div class="ge-menu-label">Help</div>
           <button class="dropdown-item-compact" data-help-action="shortcuts"><span>Keyboard Shortcuts</span></button>
-          <button class="dropdown-item-compact" data-help-action="about"><span>About Ajax Image Editor</span></button>
+          <button class="dropdown-item-compact" data-help-action="about"><span>About Ajax Photostop</span></button>
         </div>
       </div>
     </div>
@@ -587,9 +588,11 @@ export function buildZoomFooter() {
       <button class="ge-btn ge-btn-sm" id="ge-history-btn" title="History — click an entry to jump to that state" aria-label="History"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/><polyline points="12 7 12 12 16 14"/></svg></button>
       <button class="ge-btn ge-btn-sm" id="ge-compare-btn" title="Show the document before editing" aria-label="Show the document before editing" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 7h14M5 17h14"/></svg></button>
     </div>
-    <span class="ge-status-tool" id="ge-status-tool" aria-live="polite"></span>
-    <span class="ge-canvas-size" id="ge-canvas-size" title="Document size"></span>
-    <span class="ge-status-model" id="ge-status-model" title="AI edit model"></span>
+    <div class="ge-footer-status">
+      <span class="ge-status-tool" id="ge-status-tool" aria-live="polite"></span>
+      <span class="ge-canvas-size" id="ge-canvas-size" title="Document size"></span>
+      <span class="ge-status-model" id="ge-status-model" title="AI edit model"></span>
+    </div>
     <div class="ge-footer-zoom" role="group" aria-label="Canvas zoom">
       <button class="ge-btn ge-btn-sm" id="ge-zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>
       <span class="ge-zoom-stack" aria-live="off">

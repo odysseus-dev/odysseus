@@ -206,13 +206,24 @@ def test_executed_textual_tool_markup_is_not_persisted(tmp_path, provider):
     assert saved.endswith("You have no notes yet.")
 
 
-@pytest.mark.parametrize("canonical,kept", [(True, True), (False, False), (None, False)])
-def test_only_canonical_persistence_keeps_markdown_fences(canonical, kept):
+@pytest.mark.parametrize("engine,tool_events,kept", [
+    ({"canonical_engine_candidate": True}, None, True),
+    ({"canonical_engine_candidate": True}, [{"tool": "bash"}], True),
+    ({"clean_v3_preview": True}, [{"tool": "get_workspace"}], True),
+    ({"canonical_engine_candidate": False}, [{"tool": "bash"}], False),
+    ({}, [{"tool": "bash"}], False),
+    # Chat mode: no tools offered, so a fence is the answer itself.
+    ({}, None, True),
+    ({"canonical_engine_candidate": False}, None, True),
+])
+def test_persistence_keeps_markdown_fences_unless_a_tool_ran(engine, tool_events, kept):
     from types import SimpleNamespace
 
     from routes.chat_helpers import save_assistant_response
 
-    metrics = {"model": "m"} if canonical is None else {"model": "m", "canonical_engine_candidate": canonical}
+    metrics = {"model": "m", **engine}
+    if tool_events:
+        metrics["tool_events"] = tool_events
 
     def persisted(text):
         saved = []
@@ -220,6 +231,12 @@ def test_only_canonical_persistence_keeps_markdown_fences(canonical, kept):
                                 "s1", text, metrics, append_message=saved.append)
         return saved[0].content
 
-    assert ("```bash\nls -la\n```" in persisted("Example:\n\n```bash\nls -la\n```")) is kept
-    markup = persisted('Done.<tool_call>{"name": "x", "arguments": {}}</tool_call>')
-    assert markup == "Done."
+    examples = "Example:\n\n```python\nprint('ok')\n```\n\n```bash\nls -la\n```"
+    assert persisted(examples) == (examples if kept else "Example:")
+    for markup in (
+        '<tool_call>{"name": "x", "arguments": {}}</tool_call>',
+        '[TOOL_CALL]{"name": "x", "arguments": {}}[/TOOL_CALL]',
+        '<invoke name="x"></invoke>',
+        '{"type": "function", "function": {"name": "x", "arguments": "{}"}}',
+    ):
+        assert persisted("Done." + markup) == "Done."

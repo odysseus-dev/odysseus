@@ -1,5 +1,6 @@
 """The chat stream must never pass another owner's document to the model."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from tests.helpers.database import isolated_session_database
 @pytest.fixture
 def document_chat(tmp_path, monkeypatch):
     from routes import chat_routes, chat_helpers, session_routes
+    from src.agent_runtime.canonical_adapter import stream_application_turn
     from src.agent_tools import document_tools
     from src.auth_helpers import effective_user
 
@@ -82,7 +84,8 @@ def document_chat(tmp_path, monkeypatch):
         with TestClient(app) as client:
             client.cookies.set(SESSION_COOKIE, token)
             yield SimpleNamespace(client=client, factory=factory, database=database,
-                                  captured=captured, document_tools=document_tools)
+                                  captured=captured, document_tools=document_tools,
+                                  engine=stream_application_turn)
 
 
 @pytest.mark.parametrize("source", ["explicit", "session", "email-session", "memory"])
@@ -106,14 +109,77 @@ def test_chat_document_context_is_owner_scoped(document_chat, source, document_o
         case.document_tools.set_active_document(f"{document_owner}-doc")
     response = case.client.post("/api/chat_stream", data=form)
     assert response.status_code == 200, response.text
-    if document_owner == "alice":
+    # The in-memory pointer is not a selection, even for the caller's own document.
+    if document_owner == "alice" and source != "memory":
         assert case.captured == [("alice-doc", "alice", "alice-private-context")]
         assert "alice-private-context" in response.text
     else:
         assert case.captured == [None]
+        assert "alice-private-context" not in response.text
     assert "bob-private-context" not in response.text
     with case.factory() as db:
         assert db.get(case.database.Document, "bob-doc").owner == "bob"
         assert db.get(case.database.Document, "bob-doc").session_id == (
             "alice-chat" if source in {"session", "email-session"} and document_owner == "bob" else None
         )
+
+
+@pytest.mark.parametrize("reader", ["alice", "bob"])
+def test_library_document_read_does_not_break_later_chats(document_chat, monkeypatch, reader):
+    """Reading an unattached document must not select it for the next chat.
+
+    Only the provider is faked: the read tool, the chat route and the agent
+    engine are real, because the engine is what refuses a document that is not
+    open in the current session.
+    """
+    from src import llm_core
+
+    case = document_chat
+    prompts = []
+
+    async def provider(*args, **kwargs):
+        prompts.append(json.dumps([args, kwargs], default=str))
+        yield f'data: {json.dumps({"delta": "Hello there."})}\n\n'
+        yield 'data: [DONE]\n\n'
+
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", case.engine)
+    monkeypatch.setattr(llm_core, "stream_llm", provider)
+    with case.factory() as db:
+        db.add(case.database.Document(id="library-doc", owner=reader, session_id=None,
+                                      title="Library note", language="markdown",
+                                      current_content="library-private-context", is_active=True))
+        db.commit()
+    read = asyncio.run(case.document_tools.ManageDocumentTool().execute(
+        json.dumps({"action": "read", "document_id": "library-doc"}), {"owner": reader}))
+    assert read["document"]["content"] == "library-private-context"
+
+    response = case.client.post("/api/chat_stream", data={
+        "message": "hi", "session": "alice-chat", "mode": "agent",
+        "compare_mode": "true", "no_memory": "true", "use_rag": "false"})
+
+    assert response.status_code == 200, response.text
+    assert "Active document is outside the invocation editor scope" not in response.text
+    assert "Hello there." in response.text
+    assert len(prompts) == 1 and "library-private-context" not in prompts[0]
+    with case.factory() as db:
+        assert db.get(case.database.Document, "library-doc").session_id is None
+
+
+@pytest.mark.parametrize("state", ["minimized", "closed", "hidden", "none"])
+def test_non_visible_document_is_not_injected_even_when_id_is_sent(document_chat, state):
+    case = document_chat
+    with case.factory() as db:
+        db.add(case.database.Document(
+            id="alice-doc", owner="alice", session_id=None, title="Alice draft",
+            language="markdown", current_content="alice-private-context", is_active=True,
+        ))
+        db.commit()
+    form = {
+        "message": "Summarize my writing", "session": "alice-chat", "mode": "agent",
+        "compare_mode": "true", "no_memory": "true", "use_rag": "false",
+        "active_doc_id": "alice-doc", "active_doc_state": state,
+    }
+    response = case.client.post("/api/chat_stream", data=form)
+    assert response.status_code == 200, response.text
+    assert case.captured == [None]
+    assert "alice-private-context" not in response.text

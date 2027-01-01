@@ -47,7 +47,7 @@ def test_restored_private_browser_preview_uses_module_escape():
 
     assert "private-browser-preview-img" in renderer
     assert "uiModule.esc(screenshotSrc)" in renderer
-    assert "uiModule.esc(_privateBrowserActionLabel(command))" in renderer
+    assert "uiModule.esc(url ? `open: ${url}` : _privateBrowserActionLabel(command))" in renderer
     assert "${esc(screenshotSrc)}" not in renderer
 
 
@@ -84,7 +84,7 @@ def test_generated_image_urls_are_vetted_before_assignment_or_open():
 
     assert "export function safeDisplayImageSrc(raw)" in renderer
     assert "safeDisplayImageSrc(imageUrl)" in renderer
-    assert "img.src = safeImageUrl" in renderer
+    assert "media.src = safeImageUrl" in renderer
     assert "window.open(safeImageUrl, '_blank', 'noopener,noreferrer')" in renderer
     assert "safeDisplayImageSrc," in renderer
     assert "safeDisplayImageSrc(json.image_url)" in compare

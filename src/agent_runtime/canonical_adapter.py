@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from contextlib import ExitStack, aclosing
 from dataclasses import replace
+from inspect import signature
 import json
 
+from src.ajax_model import is_ajax_model
 from src.teacher_escalation import with_teacher_takeover
 from src.tool_security import delegated_credential_blocked_tools
 from src.turn_contract import with_turn_contract
@@ -22,6 +24,19 @@ from .canonical_selection import (
 
 
 async def stream_main_candidate(options):
+    # An approved action is checked and run once by the canonical engine, for every model.
+    if options.get('exact_approval') is None and is_ajax_model(options.get('model')) and is_compact_preview_contract(options.get('turn_contract')):
+        # Ajax was trained and measured on its own engine; other models use the canonical one.
+        from src.ajax_loop import NotAnAjaxTurn, stream_ajax_turn
+        accepted = signature(stream_ajax_turn).parameters
+        try:
+            async with aclosing(stream_ajax_turn(
+                    **{name: value for name, value in options.items() if name in accepted})) as stream:
+                async for chunk in stream:
+                    yield chunk
+            return
+        except NotAnAjaxTurn:
+            pass
     opts = dict(options)
     descriptors = opts.pop('route_descriptors', None)
     if descriptors is not None:

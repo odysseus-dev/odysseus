@@ -2,6 +2,7 @@
 
 import uuid
 import logging
+from types import SimpleNamespace
 from typing import Optional
 
 import httpx
@@ -10,12 +11,11 @@ from pydantic import BaseModel, Field
 
 from core.database import SessionLocal, Webhook, ModelEndpoint
 from src.auth_helpers import owner_filter
+from src.url_safety import OutboundAddressBlocked
 from src.url_security import validate_public_http_url
 from src.webhook_manager import WebhookManager, validate_webhook_url, validate_events
 
 logger = logging.getLogger(__name__)
-
-router = APIRouter(prefix="/api", tags=["webhooks"])
 
 # Input limits
 MAX_NAME_LEN = 100
@@ -67,6 +67,13 @@ def setup_webhook_routes(
     session_manager=None,
     api_key_manager=None,
 ) -> APIRouter:
+    router = APIRouter(prefix="/api", tags=["webhooks"])
+
+    def require_allowed(request: Request, model: str) -> None:
+        """The limits of the token's account apply here as in the app's own chat."""
+        if auth_manager:
+            from routes.chat_helpers import _enforce_chat_privileges
+            _enforce_chat_privileges(request, SimpleNamespace(model=model))
 
     @router.get("/webhooks")
     def list_webhooks(request: Request):
@@ -275,6 +282,7 @@ def setup_webhook_routes(
             _sess_owner = getattr(sess, "owner", None)
             if not _caller_owns_session(_sess_owner, _tok_user):
                 raise HTTPException(404, "Session not found")
+            require_allowed(request, sess.model)
 
         # --- Case 2: Direct API key + model (no pre-configured endpoint needed) ---
         if not sess and body.api_key:
@@ -298,6 +306,7 @@ def setup_webhook_routes(
                     "or provider ('deepseek', 'openai', 'groq', etc.)")
             base_url = normalize_base(base_url)
             endpoint_url = build_chat_url(base_url)
+            require_allowed(request, model)
 
             if not session_manager:
                 raise HTTPException(500, "Session manager not available")
@@ -313,6 +322,9 @@ def setup_webhook_routes(
 
         # --- Case 3: Fall back to first configured ModelEndpoint ---
         if not sess:
+            if auth_manager:
+                from routes.chat_helpers import _enforce_chat_privileges
+                _enforce_chat_privileges(request, None)
             db = SessionLocal()
             try:
                 ep = _select_api_chat_fallback_endpoint(db, token_owner)
@@ -356,9 +368,14 @@ def setup_webhook_routes(
                         else:
                             import json as _json
                             ids = _json.loads(ep.cached_models or "[]")
+                        if auth_manager:
+                            from src.model_policy import allowed_models_for_owner, is_model_allowed
+                            allowed = allowed_models_for_owner(token_owner, auth_manager=auth_manager)
+                            ids = [name for name in ids if is_model_allowed(name, allowed)]
                         model = ids[0] if ids else "auto"
                 except Exception:
                     raise HTTPException(500, "Could not discover models from endpoint")
+            require_allowed(request, model)
 
             if not session_manager:
                 raise HTTPException(500, "Session manager not available")
@@ -376,12 +393,16 @@ def setup_webhook_routes(
         # --- Send message and get response ---
         sess.add_message(ChatMessage("user", message))
 
-        messages = [{"role": m.role, "content": m.content} for m in sess.history]
+        # Keep provenance until llm_core formats reports and summaries as source data.
+        messages = sess.get_context_messages()
 
-        reply = await llm_call_async(
-            sess.endpoint_url, sess.model, messages,
-            headers=sess.headers, timeout=120,
-        )
+        try:
+            reply = await llm_call_async(
+                sess.endpoint_url, sess.model, messages,
+                headers=sess.headers, timeout=120,
+            )
+        except OutboundAddressBlocked:
+            raise HTTPException(400, "The model server of this chat has an address that is not allowed")
         sess.add_message(ChatMessage("assistant", reply))
         session_manager.save_sessions()
 
