@@ -424,24 +424,21 @@ def _lock_email_account_owner_mutation(db, *owners: str) -> None:
 
 def _email_account_owner_scope(query, owner: str):
     """Restrict a query to one normalized EmailAccount owner partition."""
-    from core.database import EmailAccount
-    from sqlalchemy import or_
+    from core.database import email_account_owner_key, normalize_email_account_owner
 
-    if owner:
-        return query.filter(EmailAccount.owner == owner)
-    return query.filter(or_(EmailAccount.owner == None, EmailAccount.owner == ""))  # noqa: E711
+    return query.filter(email_account_owner_key() == normalize_email_account_owner(owner))
 
 
 def _discover_email_account_mutation_scope(account_id: str, owner: str) -> str:
     """Read the initial lock key and fail closed before a mutation session."""
-    from core.database import EmailAccount, SessionLocal
+    from core.database import EmailAccount, SessionLocal, normalize_email_account_owner
 
     db = SessionLocal()
     try:
         row = db.get(EmailAccount, account_id)
         if row is None or (owner and not _account_visible_to_owner(row, owner)):
             raise HTTPException(404, "Account not found")
-        return row.owner or ""
+        return normalize_email_account_owner(row.owner)
     except HTTPException:
         raise
     except Exception as exc:
@@ -453,7 +450,7 @@ def _discover_email_account_mutation_scope(account_id: str, owner: str) -> str:
 
 def _lock_and_reload_email_account(db, account_id: str, owner: str, scope: str):
     """Lock, reload, and revalidate an account, retrying if its owner moved."""
-    from core.database import EmailAccount
+    from core.database import EmailAccount, normalize_email_account_owner
 
     owner_scopes = {scope or ""}
     while True:
@@ -462,7 +459,7 @@ def _lock_and_reload_email_account(db, account_id: str, owner: str, scope: str):
         if row is None or (owner and not _account_visible_to_owner(row, owner)):
             raise HTTPException(404, "Account not found")
 
-        current_scope = row.owner or ""
+        current_scope = normalize_email_account_owner(row.owner)
         if current_scope in owner_scopes or db.get_bind().dialect.name == "sqlite":
             return row
 
@@ -8735,7 +8732,6 @@ def setup_email_routes():
     async def list_email_accounts(owner: str = Depends(require_email_browser_session)):
         """List all email accounts with credentials masked."""
         from core.database import SessionLocal, EmailAccount
-        from sqlalchemy import func
         db = SessionLocal()
         try:
             out = []
@@ -8745,8 +8741,7 @@ def setup_email_routes():
             # until their owner is established by migration or offline recovery.
             q = db.query(EmailAccount)
             if owner:
-                owner_norm = str(owner).strip().lower()
-                q = q.filter(func.lower(func.trim(EmailAccount.owner)) == owner_norm)
+                q = _email_account_owner_scope(q, owner)
             for r in q.order_by(
                 EmailAccount.is_default.desc(), EmailAccount.created_at.asc()
             ).all():

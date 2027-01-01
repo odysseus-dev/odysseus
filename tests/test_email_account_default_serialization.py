@@ -226,10 +226,28 @@ def test_delete_promotion_and_set_default_are_one_serial_transition(
     ]
 
 
+def test_set_default_clears_cased_and_padded_owner(account_db):
+    _seed_account(account_db, "alice-old", " Alice ", is_default=True)
+    _seed_account(account_db, "alice-new", "alice")
+    _seed_account(account_db, "bob-default", "bob", is_default=True)
+    set_default = _endpoint("POST", "/api/email/accounts/{account_id}/set-default")
+    list_accounts = _endpoint("GET", "/api/email/accounts")
+
+    assert asyncio.run(set_default("alice-new", owner="alice")) == {"ok": True}
+
+    accounts = asyncio.run(list_accounts(owner="alice"))["accounts"]
+    assert {account["id"]: account["is_default"] for account in accounts} == {
+        "alice-new": True,
+        "alice-old": False,
+    }
+    assert ("bob-default", "bob", True) in _rows(account_db)
+
+
+@pytest.mark.parametrize("has_old_index", [False, True])
 def test_upgrade_normalizes_legacy_defaults_and_installs_unique_index(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, has_old_index
 ):
-    """A pre-index schema upgrades without requiring newer account columns."""
+    """Older schemas upgrade without requiring newer account columns."""
     from core import database as core_db
 
     engine = create_engine(
@@ -255,8 +273,15 @@ def test_upgrade_normalizes_legacy_defaults_and_installs_unique_index(
                     (id, owner, name, is_default, enabled, created_at, updated_at)
                 VALUES
                     ('legacy-old', NULL, 'Old', 1, 1, '2024-01-01', '2024-01-01'),
-                    ('legacy-new', '', 'New', 1, 1, '2025-01-01', '2025-01-01')
-            """))
+                    ('legacy-new', '', 'New', :legacy_default, 1, '2025-01-01', '2025-01-01'),
+                    ('alice-old', ' Alice ', 'Old', 1, 1, '2024-01-01', '2024-01-01'),
+                    ('alice-new', 'alice', 'New', 1, 1, '2025-01-01', '2025-01-01')
+            """), {"legacy_default": int(not has_old_index)})
+            if has_old_index:
+                conn.execute(text("""
+                    CREATE UNIQUE INDEX ux_email_accounts_one_default_per_owner
+                    ON email_accounts (COALESCE(owner, '')) WHERE is_default = 1
+                """))
 
         monkeypatch.setattr(core_db, "engine", engine)
         core_db._migrate_email_account_default_invariant()
@@ -271,17 +296,19 @@ def test_upgrade_normalizes_legacy_defaults_and_installs_unique_index(
             index_names = {
                 row[1] for row in conn.execute(text("PRAGMA index_list(email_accounts)"))
             }
-        assert defaults == ["legacy-old"]
+        assert defaults == ["alice-old", "legacy-old"]
         assert core_db._EMAIL_ACCOUNT_DEFAULT_INDEX in index_names
+        assert "ux_email_accounts_one_default_per_owner" not in index_names
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
-                conn.execute(text("""
-                    INSERT INTO email_accounts
-                        (id, owner, name, is_default, enabled, created_at, updated_at)
-                    VALUES
-                        ('legacy-third', NULL, 'Third', 1, 1, '2026-01-01', '2026-01-01')
-                """))
+        for owner in (None, "ALICE"):
+            with pytest.raises(IntegrityError):
+                with engine.begin() as conn:
+                    conn.execute(text("""
+                        INSERT INTO email_accounts
+                            (id, owner, name, is_default, enabled, created_at, updated_at)
+                        VALUES
+                            ('third', :owner, 'Third', 1, 1, '2026-01-01', '2026-01-01')
+                    """), {"owner": owner})
     finally:
         engine.dispose()
 
@@ -355,7 +382,7 @@ def test_multi_owner_row_locks_are_acquired_in_canonical_order():
             return object()
 
     db = FakeSession()
-    lock_email_account_owner_mutations(db, "zeta", "", "alpha", "zeta")
+    lock_email_account_owner_mutations(db, "zeta", "", "alpha", " Zeta ")
     assert db.locked == ["", "alpha", "zeta"]
 
 
@@ -376,7 +403,7 @@ def test_postgresql_fresh_schema_emits_default_unique_index():
 
     assert any(
         core_db._EMAIL_ACCOUNT_DEFAULT_INDEX in statement
-        and "COALESCE(owner, '')" in statement
+        and "LOWER(TRIM(COALESCE(owner, '')))" in statement
         and "WHERE is_default IS TRUE" in statement
         for statement in statements
     )
@@ -388,9 +415,9 @@ def test_rename_serializes_old_and_new_owner_and_stale_set_default_fails_closed(
     from core import database as core_db
     from routes import auth_routes
 
-    _seed_account(account_db, "alice-a", "alice", is_default=True)
-    _seed_account(account_db, "alice-b", "alice")
-    _seed_account(account_db, "bob-a", "bob", is_default=True)
+    _seed_account(account_db, "alice-a", " Alice ", is_default=True)
+    _seed_account(account_db, "alice-b", " Alice ")
+    _seed_account(account_db, "bob-a", " Bob ", is_default=True)
 
     prefs_module = types.ModuleType("routes.prefs_routes")
     prefs_module._load = lambda: {}
@@ -482,7 +509,7 @@ def test_rename_serializes_old_and_new_owner_and_stale_set_default_fails_closed(
     assert _rows(account_db) == [
         ("alice-a", "bob", False),
         ("alice-b", "bob", False),
-        ("bob-a", "bob", True),
+        ("bob-a", " Bob ", True),
     ]
 
 

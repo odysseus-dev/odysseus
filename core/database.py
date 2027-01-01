@@ -633,15 +633,24 @@ class EmailAccountOwnershipResolution(Base):
     resolved_at = Column(DateTime, nullable=False)
 
 
-_EMAIL_ACCOUNT_DEFAULT_INDEX = "ux_email_accounts_one_default_per_owner"
+def normalize_email_account_owner(owner: str | None) -> str:
+    return (owner or "").strip().lower()
+
+
+def email_account_owner_key():
+    return func.lower(func.trim(func.coalesce(EmailAccount.owner, "")))
+
+
+_EMAIL_ACCOUNT_OWNER_KEY_SQL = "LOWER(TRIM(COALESCE(owner, '')))"
+_EMAIL_ACCOUNT_DEFAULT_INDEX = "ux_email_accounts_one_default_per_normalized_owner"
 _EMAIL_ACCOUNT_DEFAULT_INDEX_DDL = {
     "sqlite": (
         f"CREATE UNIQUE INDEX IF NOT EXISTS {_EMAIL_ACCOUNT_DEFAULT_INDEX} "
-        "ON email_accounts (COALESCE(owner, '')) WHERE is_default = 1"
+        f"ON email_accounts ({_EMAIL_ACCOUNT_OWNER_KEY_SQL}) WHERE is_default = 1"
     ),
     "postgresql": (
         f"CREATE UNIQUE INDEX IF NOT EXISTS {_EMAIL_ACCOUNT_DEFAULT_INDEX} "
-        "ON email_accounts ((COALESCE(owner, ''))) WHERE is_default IS TRUE"
+        f"ON email_accounts (({_EMAIL_ACCOUNT_OWNER_KEY_SQL})) WHERE is_default IS TRUE"
     ),
 }
 
@@ -671,7 +680,7 @@ def lock_email_account_owner_mutations(db, *owners: str) -> None:
     """
     from sqlalchemy.exc import IntegrityError
 
-    owner_keys = sorted({owner or "" for owner in owners} or {""})
+    owner_keys = sorted({normalize_email_account_owner(owner) for owner in owners} or {""})
     if db.get_bind().dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
         return
@@ -2665,12 +2674,16 @@ def _migrate_email_account_default_invariant():
         with engine.begin() as conn:
             if not inspect(conn).has_table(EmailAccount.__tablename__):
                 return
-            default_rows = conn.execute(text("""
-                SELECT id, owner
+            if dialect_name == "sqlite":
+                conn.execute(text("BEGIN IMMEDIATE"))
+            else:
+                conn.execute(text("LOCK TABLE email_accounts IN SHARE ROW EXCLUSIVE MODE"))
+            default_rows = conn.execute(text(f"""
+                SELECT id, {_EMAIL_ACCOUNT_OWNER_KEY_SQL} AS owner_key
                 FROM email_accounts
                 WHERE is_default IS TRUE
                 ORDER BY
-                    COALESCE(owner, ''),
+                    owner_key,
                     CASE WHEN created_at IS NULL THEN 1 ELSE 0 END,
                     created_at,
                     id
@@ -2678,7 +2691,7 @@ def _migrate_email_account_default_invariant():
             seen_owner_keys = set()
             duplicate_ids = []
             for row in default_rows:
-                owner_key = row["owner"] or ""
+                owner_key = row["owner_key"]
                 if owner_key in seen_owner_keys:
                     duplicate_ids.append(row["id"])
                 else:
@@ -2690,6 +2703,7 @@ def _migrate_email_account_default_invariant():
                     {"value": False, "id": account_id},
                 )
             conn.execute(text(index_ddl))
+            conn.execute(text("DROP INDEX IF EXISTS ux_email_accounts_one_default_per_owner"))
 
         if duplicate_ids:
             logger.warning(
@@ -2843,7 +2857,7 @@ def _assign_legacy_mailbox(db, row, owner, source):
     if str(row.owner or "").strip():
         raise ValueError("Mailbox already has an explicit owner")
     existing_default = db.query(EmailAccount.id).filter(
-        func.lower(func.trim(EmailAccount.owner)) == owner,
+        email_account_owner_key() == owner,
         EmailAccount.is_default.is_(True),
     ).first()
     if existing_default:
