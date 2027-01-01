@@ -79,7 +79,18 @@ _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
 _YES_WORDS = frozenset(
     "yes yeah yep yup sure ok okay go ahead do it them that those all please thanks thank you confirmed delete remove "
-    "permanently forever oui ja si sí merci danke gracias".split())
+    "permanently forever oui ja si sí merci danke gracias bitte por favor "
+    "supprime supprimer le la les löschen lösche sie es eliminar eliminarlo elimínalo borrar borrarlo bórralo".split())
+_SENTENCE_END = re.compile(r'(?<=[.!?])\s+|\n+')
+# "Should I proceed?" names no change, so it asks about the plan in the sentence before it.
+_PERMANENT_PLAN = re.compile(
+    r"I(?:['’]ll| will|['’]m going to| am going to) "
+    r"(?:(?:permanently|hard)[- ]delete|delete (?:[\w'’-]+ ){1,4}permanently)\b[^?]*[.!] "
+    r"(?:(?:should|shall|may|can) I|(?:do you |would you )?(?:want|like) me to|ok(?:ay)? to) "
+    r"(?:proceed|go ahead|continue|do (?:it|that|this))(?: now)?\?"
+    r"|Je (?:vais|veux) (?:l[ea]s? )?supprimer (?:[\w'’-]+ ){0,4}d[eé]finitiv\w*\b[^?]*[.!] "
+    r"(?:(?:vous |tu )?confirme[sz](?:[- ](?:vous|tu))?|(?:dois|puis)-je continuer|je continue"
+    r"|(?:voulez-vous|veux-tu|tu veux) que je continue) ?\?", re.I)
 # "Reply to me in French" is about the answer in the chat.
 _REPLY_ORDER = re.compile(
     r"\b(?:reply|respond|write\s+back|answer\s+(?:it|him|her|them|(?:that|this)(?:\s+(?:e-?mail|message|one))?)\b)"
@@ -395,9 +406,17 @@ def _request(user_text, previous_answer):
     lines = str(previous_answer or '').strip().splitlines()
     while lines and (not lines[-1].strip() or _OUTCOME_NOTE.match(lines[-1].strip())):
         lines.pop()
-    # Only the question itself; the text before it may quote an email.
-    question = re.split(r'(?<=[.!?])\s+', lines[-1].strip())[-1] if lines else ''
-    return f'{user_text}\n{question}' if question.endswith('?') else user_text
+    text = '\n'.join(lines).replace('*', '')
+    plan = ' '.join(part.strip() for part in _SENTENCE_END.split(text)[-2:])
+    if _PERMANENT_PLAN.fullmatch(plan):
+        return f'{user_text}\n{plan}'
+    # Only the question itself; the text around it may quote an email.
+    parts = [part.strip() for part in _SENTENCE_END.split(re.split(r'\n\s*\n', text)[-1])]
+    questions = [part for part in parts if part.endswith('?')]
+    # "It asks: delete permanently? I can archive it." quotes a question and asks none.
+    if not questions or questions[-1] != parts[-1] and ':' in questions[-1]:
+        return user_text
+    return f'{user_text}\n{questions[-1]}'
 
 
 def _operation(tool, args):
