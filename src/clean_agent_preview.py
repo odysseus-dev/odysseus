@@ -1829,13 +1829,13 @@ def today_line(now=None):
     return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
 
 
-def add_clock(history):
+def add_clock(history, note=''):
     """Put the time next to the request: in the system prompt it would empty the prompt cache every minute."""
     from src.user_time import clock_label, now_user_local, timezone_label
     now = now_user_local()
     clock = {
         'role': 'user', 'metadata': {'trusted': False, 'source': 'clock'},
-        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]',
+        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]' + (f'\n[Context: {note}]' if note else ''),
     }
     for index in range(len(history) - 1, -1, -1):
         message = history[index]
@@ -6605,7 +6605,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
                          context_resolution=None, uploaded_files=None, files_attached=False,
-                         request_authority=MISSING_AUTHORITY, **ignored):
+                         request_authority=MISSING_AUTHORITY, tools_off_note='', **ignored):
     if spec_driver_active(endpoint_url, model, owner, headers):
         yield event({'delta': 'Spec driver mode is unavailable because its authority and completion checks are not supported. No action was performed.'})
         yield 'data: [DONE]\n\n'
@@ -6889,7 +6889,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 (Note.title.like('ody-multinote-%') | (Note.label == 'ody-multinote-fixture')),
             ).all()]
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
-    add_clock(history)
+    add_clock(history, tools_off_note)
     initial_length = len(history)
     reviewed_selections = []
     round_reviews = []
