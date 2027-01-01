@@ -36,6 +36,7 @@ from mcp.types import Tool, TextContent
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.email_mime import decode_text_part as _decode_text_part
+from src import imap_search
 from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
@@ -2303,14 +2304,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                                      account=account, date_from=date_from, date_to=date_to)
     if indexed:
         return indexed
-    q = str(query).replace("\\", "\\\\").replace('"', '\\"')
-    # MIME filenames live in Content-Disposition or Content-Type parameters.
-    # Several providers omit those part headers from TEXT searches, so include
-    # both explicitly. IMAP OR is binary, hence the nested expression.
-    search_cmd = (
-        f'(OR (OR (OR FROM "{q}" SUBJECT "{q}") TEXT "{q}") '
-        f'(OR HEADER Content-Disposition "{q}" HEADER Content-Type "{q}"))'
-    )
+    search_cmd = imap_search.criteria_for_terms(_email_search_terms(str(query)) or [str(query).strip()])
     search_cmd += _imap_sent_date_criteria(start, end)
     if folders is None:
         folders = ["INBOX", "Sent", "Archive"]
@@ -2324,7 +2318,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                 status, _ = conn.select(_q(folder), readonly=True)
                 if status != "OK":
                     continue
-                status, data = conn.uid("SEARCH", None, search_cmd)
+                status, data = imap_search.uid_search(conn, search_cmd)
                 if status != "OK" or not data or not data[0]:
                     continue
                 uid_list = list(reversed(data[0].split()))
