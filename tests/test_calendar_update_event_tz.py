@@ -73,6 +73,19 @@ async def test_mutation_results_report_saved_times(zone, start, end, expected_st
         assert events[0].dtend.isoformat() + 'Z' == expected_end
 
 
+async def test_messages_name_the_saved_time_on_the_users_clock(tokyo_offset):
+    """The model reads this text. A UTC time in it was told to the user as the time of the event."""
+    from src.tools.calendar import do_manage_calendar
+
+    args = json.dumps(dict(action='create_event', summary='Water the plants', dtstart='2026-10-06T09:00:00'))
+    owner = 'user-clock-' + uuid.uuid4().hex
+    created, again = [await do_manage_calendar(args, owner=owner) for _ in range(2)]
+    assert again['duplicate'] is True
+    for result in (created, again):
+        assert result['dtstart'] == '2026-10-06T00:00:00Z'
+        assert result['response'].endswith('on 2026-10-06T09:00:00'), result['response']
+
+
 @pytest.mark.parametrize('start,zone', [
     ('2027-03-14T02:30:00', 'America/New_York'),
     ('2027-11-07T01:30:00', 'America/New_York'),

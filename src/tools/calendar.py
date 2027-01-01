@@ -701,7 +701,7 @@ async def do_manage_calendar(
                     )
                 return {
                     "response": (
-                        f"Event already exists: [{summary}](#event-{existing.uid}) on {_saved_event_times(existing)['dtstart']}"
+                        f"Event already exists: [{summary}](#event-{existing.uid}) on {_user_clock(_saved_event_times(existing)['dtstart'])}"
                         + reminder_text
                     ),
                     "uid": existing.uid,
@@ -776,7 +776,7 @@ async def do_manage_calendar(
             # that opens the calendar on that day. See the markdown
             # anchor convention ([Name](#event-<uid>)).
             return {
-                "response": f"Created event [{summary}](#event-{uid}){tag_blurb} on {_saved_event_times(ev)['dtstart']}{reminder_blurb}",
+                "response": f"Created event [{summary}](#event-{uid}){tag_blurb} on {_user_clock(_saved_event_times(ev)['dtstart'])}{reminder_blurb}",
                 "uid": uid,
                 **_saved_event_times(ev),
                 "anchor": f"[{summary}](#event-{uid})",
