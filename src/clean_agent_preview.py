@@ -428,6 +428,9 @@ def preview_tool_result_text(result, tool, args):
             })
         elif editor_batch_continues('edit_document', args):
             output['instruction'] = 'This batch is saved. Continue with the next unaffected passages.'
+        elif isinstance(saved_content, str) and '<!-- pdf_form_source ' in saved_content:
+            output['instruction'] = ('The values are saved in the PDF form. Answer now: the user gets the filled '
+                                     'PDF with the Export PDF button in the document panel; no tool exports it.')
     elif canonical(tool) == 'suggest_document' and result.get('doc_id') and not result.get('error'):
         output = {
             'action': 'suggest', 'count': result.get('count', 0),
