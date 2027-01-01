@@ -1,5 +1,6 @@
 """Webhook, API Token, and sync chat routes."""
 
+import asyncio
 import uuid
 import logging
 from types import SimpleNamespace
@@ -288,13 +289,14 @@ def setup_webhook_routes(
         if not sess and body.api_key:
             api_key = body.api_key.strip()
             model = body.model or "deepseek-chat"
+            require_allowed(request, model)
 
             # Validate only token-supplied direct base_url; auto-resolved known-provider
             # URLs are not subject to extra local/LAN blocking beyond existing provider logic.
             direct_base_url = body.base_url.strip().rstrip("/") if body.base_url else None
             if direct_base_url:
                 try:
-                    base_url = validate_public_http_url(direct_base_url)
+                    base_url = await asyncio.to_thread(validate_public_http_url, direct_base_url)
                 except ValueError as e:
                     detail = str(e).replace("URL", "base_url", 1)
                     raise HTTPException(400, detail)
@@ -305,8 +307,8 @@ def setup_webhook_routes(
                     "Could not auto-detect provider. Pass base_url (e.g. 'https://api.deepseek.com/v1') "
                     "or provider ('deepseek', 'openai', 'groq', etc.)")
             base_url = normalize_base(base_url)
-            endpoint_url = build_chat_url(base_url)
-            require_allowed(request, model)
+            # build_chat_url looks the name up too, for Tailscale hosts.
+            endpoint_url = await asyncio.to_thread(build_chat_url, base_url)
 
             if not session_manager:
                 raise HTTPException(500, "Session manager not available")
