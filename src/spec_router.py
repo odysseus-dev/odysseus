@@ -29,6 +29,8 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 import httpx
 
+from src.first_prompt_warm_up import warming_up
+
 logger = logging.getLogger(__name__)
 
 _HEAD = {
@@ -142,6 +144,8 @@ def _note_answer(error: Optional[BaseException] = None) -> None:
     if error is None:
         _slow_answers = 0
         return
+    if warming_up.get():
+        return  # Cookbook starts the router and the model together; the router is often not up yet.
     if not isinstance(error, (OSError, httpx.TransportError)) or isinstance(error, urllib.error.HTTPError):
         return
     _slow_answers += 1
@@ -150,6 +154,13 @@ def _note_answer(error: Optional[BaseException] = None) -> None:
         _paused_until = time.monotonic() + _PAUSE_SECONDS
         logger.warning("Router did not answer in time; using the built-in tool selection for %d minutes",
                        _PAUSE_SECONDS // 60)
+
+
+def end_pause() -> None:
+    """Ask the router again: one was just started and answers."""
+    global _slow_answers, _paused_until
+    _slow_answers = 0
+    _paused_until = 0.0
 
 
 def enabled() -> bool:
