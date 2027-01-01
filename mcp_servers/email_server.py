@@ -2788,6 +2788,16 @@ def _stash_agent_draft(*, to, subject, body, in_reply_to=None, references=None,
     }
 
 
+def _waits_for_approval(result) -> str:
+    """Tell the model that a staged email is the user's to approve, so that it stops there."""
+    from src.email_targets import STAGED_EMAIL
+    return (
+        f"{STAGED_EMAIL} (pending id: {result.get('pending_id')}). Nothing has been sent yet. "
+        "Only the user can approve it. Do not send it again or in another way, such as a script or app_api. "
+        "Tell the user that it is waiting for their approval."
+    )
+
+
 def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, bcc=None, account=None):
     """Send an email via SMTP. Returns dict with status.
 
@@ -4590,13 +4600,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             if "error" in result:
                 return [TextContent(type="text", text=f"Error: {result['error']}")]
             if result.get("pending"):
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"Draft staged for approval (pending id: {result.get('pending_id')}). "
-                        "Nothing has been sent yet. Review and approve it in Odysseus before delivery."
-                    ),
-                )]
+                return [TextContent(type="text", text=_waits_for_approval(result))]
             acct_note = f" (from {result['account']})" if result.get("account") else ""
             return [TextContent(type="text", text=f"Sent email to {result['to']} with subject '{result['subject']}'{acct_note}.")]
 
@@ -4640,6 +4644,9 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             )
             if "error" in result:
                 return [TextContent(type="text", text=f"Error: {result['error']}")]
+            if result.get("pending"):
+                # Not answered yet, so the original keeps its flags.
+                return [TextContent(type="text", text=_waits_for_approval(result))]
             # Mark original as answered
             try:
                 _set_flag(uid, arguments.get("folder", "INBOX"), "\\Answered", add=True, account=acct)

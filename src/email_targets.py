@@ -445,6 +445,49 @@ def _after_failure(tool, args, failures, targets, user_text):
     return False
 
 
+# How the email server's result starts when "confirm before sending" held an email back.
+STAGED_EMAIL = 'Draft staged for approval'
+# "Send it", "yes, please send that email now": an order for the email the chat just wrote, and nothing else.
+_SEND_ORDER = re.compile(
+    r"(?:(?:yes|yeah|yep|sure|ok|okay|please|just|now|go\s+ahead(?:\s+and)?|(?:can|could)\s+you)[\s,.!]+)*"
+    r"(?:send|deliver)(?:\s+(?:it|that|this|them|the|e-?mail|mail|message|draft|reply|off|out|now|right|away|please|anyway))*"
+    r"[\s.!?]*", re.I)
+
+
+def is_staged(result):
+    """Whether this tool result left an email waiting for the user's approval."""
+    return isinstance(result, dict) and any(
+        str(result.get(key) or '').lstrip().startswith(STAGED_EMAIL) for key in ('stdout', 'output'))
+
+
+def _stored_result(content):
+    try:
+        return json.loads(content)
+    except (TypeError, ValueError):
+        return {'stdout': content}
+
+
+def orders_staged_email(user_text, session):
+    """Whether the user says to send the email that the last answer with tools left waiting."""
+    text = str(user_text or '').strip()
+    answer = ''
+    for item in reversed(getattr(session, 'history', None) or ()):
+        role, content, metadata = (item.get(key) if isinstance(item, dict) else getattr(item, key, None)
+                                   for key in ('role', 'content', 'metadata'))
+        if role != 'assistant':
+            continue
+        answer = answer or str(content or '')
+        turn = metadata.get('clean_v3_turn') if isinstance(metadata, dict) else None
+        results = [message for message in (turn if isinstance(turn, list) else ())
+                   if isinstance(message, dict) and message.get('role') == 'tool']
+        if results:
+            agreed = _YES.match(text) and set(re.findall(r"\w+", text.casefold())) <= _YES_WORDS and re.search(
+                r"\bsend\b[^?]*\?\s*$", answer, re.I)
+            return bool((agreed or _SEND_ORDER.fullmatch(text))
+                        and any(is_staged(_stored_result(message.get('content'))) for message in results))
+    return False
+
+
 def bind_email_change(name, args, *, user_text='', previous_answer='', observations=(), reader=None,
                       reviewed=()):
     """Check one proposed email change. Returns ``(args, error)``.

@@ -5451,6 +5451,23 @@ def document_suggestion_quality_error(name, args, *, user_text):
     return None
 
 
+_OTHER_WAYS_TO_SEND = frozenset({'python', 'bash', 'app_api'})
+_ASKS_FOR_A_SCRIPT = re.compile(
+    r'\b(?:python|bash|shell|script\w*|code|command\w*|terminal|run|execute|calculat\w*|comput\w*|files?|api)\b', re.I)
+
+
+def without_other_ways_to_send(offered, user_text, executions=()):
+    """The menu once an email waits for the user: no script tools, unless the request needs them for its own work.
+
+    This only shapes the menu. What a call may do is decided where it always was.
+    """
+    used = {canonical(str(item.get('tool') or '')) for item in executions}
+    if _ASKS_FOR_A_SCRIPT.search(str(user_text or '')):
+        return offered
+    return [schema for schema in offered
+            if canonical(schema['function']['name']) not in _OTHER_WAYS_TO_SEND - used]
+
+
 def scope_active_editor_contract(turn_contract, *, empty=False, whole_draft=False,
                                  suggestion_only=False, source_verification=False):
     """Give an active editor mutation one document-family execution surface."""
@@ -6979,6 +6996,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     editor_partial_remaining = 0
     editor_partial_applied = 0
     successful_editor_writer = None
+    from src.email_targets import is_staged, orders_staged_email
+    email_waits = is_ajax_model(model) and orders_staged_email(direct_user_text, history_session)
+    if email_waits:
+        history[0]['content'] += (
+            '\nThe email from your last answer was left waiting for the user\'s approval. You cannot approve it. '
+            'Do not write or send it again. Tell the user that it goes out once they approve it.')
     successful_artifact_write = False
     artifact_recovery_attempts = 0
     artifact_body_handoff_attempts = 0
@@ -7471,6 +7494,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             canonical(schema['function']['name']), 0
                         ) < round_number
                     ]
+                if email_waits:
+                    round_offered = without_other_ways_to_send(round_offered, direct_user_text, executions)
                 ajax_file_work = is_ajax_model(model) and bool(uploaded_files or any(
                     canonical(str(e.get('tool') or '')) in AJAX_WORK_TOOLS for e in executions))
                 round_offered = await spec_router_narrow_round(
@@ -9557,6 +9582,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 'email_backend_unavailable': True,
                             }
                         policy_denied = bool(result.get('blocked') or result.get('failure_kind') == 'turn_contract_denied')
+                        email_waits = email_waits or is_ajax_model(model) and is_staged(result)
                         if isinstance(result, dict) and result.get('policy') == 'external_untrusted_context':
                             terminal_guard_block = True
                         capability = capabilities_for_action(block.tool_type, block.content)
