@@ -415,7 +415,7 @@ def preview_tool_result_text(result, tool, args):
     output = result.get('output') or result.get('error') or result
     if canonical(tool) == 'edit_document' and result.get('doc_id') and not result.get('error'):
         output = {
-            'action': 'edit', 'applied': result.get('applied', 0),
+            'action': 'edit', 'title': result.get('title'), 'applied': result.get('applied', 0),
             'skipped': result.get('skipped', 0), 'version': result.get('version'),
             'partial': bool(result.get('partial')),
         }
@@ -446,6 +446,10 @@ def preview_tool_result_text(result, tool, args):
                            if result.get('partial') or editor_batch_continues(tool, args) else
                            'Suggestions are queued for review.',
         }
+    if (canonical(tool) == 'manage_calendar' and isinstance(result.get('response'), str) and not result.get('output')
+            and ('events' in result or result.get('dtstart'))):
+        from src.tools.calendar import calendar_result_for_model
+        output = calendar_result_for_model(result)
     if result.get('error') or result.get('exit_code') not in (None, 0):
         # A nonempty stdout is not proof of success. This text is also the
         # model's saved tool message; SSE-only status cannot inform follow-ups.
@@ -1824,18 +1828,19 @@ def today_line(now=None):
     today = now_user_local(now).date()
     zone = get_user_tz_name()
     area = f' (time zone {zone})' if zone else ''
-    # Small models miscount weekdays, so the coming week is written out.
-    week = ', '.join(f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(1, 8)))
-    return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
+    # Small models miscount days, so the coming week is written out and the next two days are named.
+    days = [f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(8))]
+    return (f'Today is {days[0]} for the user{area}. Tomorrow is {days[1]}. The day after tomorrow is {days[2]}. '
+            f'After that: {", ".join(days[3:])}.')
 
 
-def add_clock(history):
+def add_clock(history, note=''):
     """Put the time next to the request: in the system prompt it would empty the prompt cache every minute."""
     from src.user_time import clock_label, now_user_local, timezone_label
     now = now_user_local()
     clock = {
         'role': 'user', 'metadata': {'trusted': False, 'source': 'clock'},
-        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]',
+        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]' + (f'\n[Context: {note}]' if note else ''),
     }
     for index in range(len(history) - 1, -1, -1):
         message = history[index]
@@ -1853,6 +1858,37 @@ def fit_preview_size(name, args, schema):
     args['max_dimension'] = int(min(max(size, limits.get('minimum', size)), limits.get('maximum', size)))
 
 
+def fit_argument_types(args, schema):
+    """Read a value in the type the tool takes when its meaning is clear, instead of refusing the whole call."""
+    for key, rule in (schema['function']['parameters'].get('properties') or {}).items():
+        value, wanted = args.get(key), rule.get('type')
+        if key == 'action' and isinstance(value, str) and 'press' in rule.get('enum', ()) and value not in rule['enum']:
+            if re.sub(r'[\s_-]', '', value).lower() in ('key', 'presskey', 'keypress', 'keyboard'):
+                args[key] = 'press'
+        if wanted == 'string' and type(value) is int:
+            args[key] = str(value)
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if wanted == 'array':
+            try:
+                items = json.loads(text)
+            except ValueError:
+                items = None
+            if isinstance(items, list):
+                args[key] = items
+            elif (rule.get('items') or {}).get('type') == 'string' and 'enum' not in rule['items']:
+                # Steps written as text: one item per line, without its bullet or number.
+                lines = (re.sub(r'^\s*(?:[-*•]|\d{1,2}[.)])\s+', '', line).strip() for line in text.splitlines())
+                args[key] = [line for line in lines if line]
+        elif wanted == 'integer' and re.fullmatch(r'-?\d{1,15}', text):
+            args[key] = int(text)
+        elif wanted == 'number' and re.fullmatch(r'-?\d{1,15}(?:\.\d{1,15})?', text):
+            args[key] = float(text) if '.' in text else int(text)
+        elif wanted == 'boolean' and text.lower() in ('true', 'false'):
+            args[key] = text.lower() == 'true'
+
+
 LOCAL_TASK_TIMES = {
     'scheduled_time': "HH:MM on the user's clock, exactly as they said it. The app converts it.",
     'scheduled_date': "Day and time on the user's clock for schedule=once, e.g. 2026-08-23T14:30. The app converts it.",
@@ -1868,11 +1904,13 @@ def split_local_times(name, args, user_text=''):
         from src.tools.calendar import split_local_time_text
         split_local_time_text(args)
         match_named_weekday(args, user_text)
+        match_named_day(args, user_text, 'local_start', 'local_end')
         match_relative_start(args, user_text)
     elif tool == 'manage_tasks' and any(args.get(key) for key in LOCAL_TASK_TIMES):
         from src.user_time import get_user_tz_name
         if get_user_tz_name():
             args['timezone'] = get_user_tz_name()
+        match_one_off_task(args, user_text)
 
 
 _COUNT = r'(\d{1,3}|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|half\s+an)'
@@ -1883,17 +1921,73 @@ _COUNT_WORDS = {'a': 1, 'an': 1, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'fiv
 _LEAD_TIME = re.compile(r'\b(?:before|beforehand|prior|early|earlier|ahead|advance)\b', re.I)
 
 
+_NAMED_DAY = re.compile(r'\b(the\s+day\s+after\s+tomorrow|tomorrow|today|tonight|this\s+(?:afternoon|evening))\b', re.I)
+
+
+def _delayed_start(text):
+    """The time that "in 20 minutes" means, or None."""
+    delays = _DELAY.findall(text)
+    if len(delays) != 1:
+        return None
+    count, unit = [part.lower() for part in delays[0] if part]
+    amount = 0.5 if count.startswith('half') else _COUNT_WORDS.get(count) or int(count)
+    from src.user_time import now_user_local
+    return now_user_local() + timedelta(**{'hours' if unit.startswith('h') else 'minutes': amount})
+
+
+def match_named_day(args, user_text, *keys):
+    """Small models can take "tonight" for the next day: use the one day the user named."""
+    text = str(user_text or '')
+    named = {re.sub(r'\s+', ' ', day.lower()) for day in _NAMED_DAY.findall(text)}
+    if args.get('action') not in ('create', 'create_event') or len(named) != 1 or _WEEKDAY.search(text):
+        return
+    from src.user_time import now_user_local
+    now = now_user_local()
+    day = now.date() + timedelta(days={'tomorrow': 1, 'the day after tomorrow': 2}.get(named.pop(), 0))
+
+    def when(value):
+        try:
+            if isinstance(value, dict):
+                return datetime.fromisoformat(f"{value['date']}T{value.get('time') or '23:59'}")
+            return datetime.fromisoformat(str(value))
+        except (KeyError, ValueError):
+            return None
+
+    start = when(args.get(keys[0]))
+    # "Tonight at 1" is after midnight, and a time that has passed cannot be meant.
+    if start is None or start.hour < 5 or datetime.combine(day, start.time()) <= now.replace(tzinfo=None):
+        return
+    shift = day - start.date()
+    for key in keys:
+        value = args.get(key)
+        if shift and (moment := when(value)) is not None:
+            moved = (moment.date() + shift).isoformat()
+            args[key] = {**value, 'date': moved} if isinstance(value, dict) else moved + str(value)[10:]
+
+
+def match_one_off_task(args, user_text):
+    """Save "in 20 minutes" and a full date in scheduled_time as a task that runs once."""
+    if args.get('action') != 'create' or any(args.get(key) for key in ('weekdays', 'cron_expression', 'day_of_month')):
+        return
+    if re.match(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d', str(args.get('scheduled_time') or '')):
+        clock = args.pop('scheduled_time')
+        args.setdefault('scheduled_date', clock)
+        args['schedule'] = 'once'
+    if args.get('schedule') != 'once':
+        return
+    start = None if _LEAD_TIME.search(str(user_text or '')) else _delayed_start(str(user_text or ''))
+    if start is not None:
+        args['scheduled_date'] = f'{start:%Y-%m-%dT%H:%M}'
+    match_named_day(args, user_text, 'scheduled_date')
+
+
 def match_relative_start(args, user_text):
     """Set the start of "in 20 minutes" from the clock, and remind at that time unless told otherwise."""
     text = str(user_text or '')
     if args.get('action') != 'create_event' or _LEAD_TIME.search(text):
         return
-    delays = _DELAY.findall(text)
-    if len(delays) == 1:
-        count, unit = [part.lower() for part in delays[0] if part]
-        amount = 0.5 if count.startswith('half') else _COUNT_WORDS.get(count) or int(count)
-        from src.user_time import now_user_local
-        start = now_user_local() + timedelta(**{'hours' if unit.startswith('h') else 'minutes': amount})
+    start = _delayed_start(text)
+    if start is not None:
         for key in ('dtstart', 'dtend', 'local_end', 'timezone', 'all_day'):
             args.pop(key, None)
         args['local_start'] = {'date': start.date().isoformat(), 'time': f'{start:%H:%M}'}
@@ -2692,6 +2786,7 @@ def document_suggestions_event(result, *, failed=False):
         'type': 'doc_suggestions',
         'doc_id': result['doc_id'],
         'suggestions': suggestions,
+        **({'reviewed_revision': result['reviewed_revision']} if 'reviewed_revision' in result else {}),
     }
 
 
@@ -3449,6 +3544,12 @@ def compact_schemas(schemas, *, model=None):
                 edits['maxItems'] = 12
                 parameters['properties'] = {'edits': edits, 'more': properties['more']}
                 parameters['required'] = ['edits']
+                if 'title' in properties:
+                    properties['title']['description'] = (
+                        'New document title. To rename the document, send only this. The title is not part of the text.'
+                    )
+                    parameters['properties']['title'] = properties['title']
+                    parameters['required'] = []
         elif function.get('name') == 'suggest_document':
             function['description'] = (
                 'Propose inline improvements to the active document without applying them. '
@@ -6369,6 +6470,19 @@ def web_fetch_observation_is_boilerplate(raw):
     return max(counts.values(), default=0) >= 3 and repeated / len(shingles) >= 0.25
 
 
+def page_text_is_enough(name, args, result):
+    """Leave out the automatic picture of a page that reads well as text.
+
+    Some servers read the whole chat again in every round once it holds a picture.
+    """
+    if canonical(name) != 'private_browser' or args.get('action') not in ('open', 'goto', 'navigate', 'click', 'fill', 'press', 'snapshot'):
+        return False
+    from src.browser_observation import SHORTENED, compact_browser_observation
+    page = compact_browser_observation({key: value for key, value in result.items() if key != 'images'})
+    words = re.findall(r'"([^"]+)"', page)
+    return SHORTENED not in page and sum(map(len, words)) >= 200
+
+
 def bounded_visual_result_blocks(result, *, max_images=3):
     """Return all inline tool pixels packed within the model image limit."""
     images = result.get('images') if isinstance(result, dict) else None
@@ -6605,7 +6719,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
                          context_resolution=None, uploaded_files=None, files_attached=False,
-                         request_authority=MISSING_AUTHORITY, **ignored):
+                         request_authority=MISSING_AUTHORITY, tools_off_note='', **ignored):
     if spec_driver_active(endpoint_url, model, owner, headers):
         yield event({'delta': 'Spec driver mode is unavailable because its authority and completion checks are not supported. No action was performed.'})
         yield 'data: [DONE]\n\n'
@@ -6889,7 +7003,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 (Note.title.like('ody-multinote-%') | (Note.label == 'ody-multinote-fixture')),
             ).all()]
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
-    add_clock(history)
+    add_clock(history, tools_off_note)
     initial_length = len(history)
     reviewed_selections = []
     round_reviews = []
@@ -9428,6 +9542,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         asked = copy.deepcopy(args)
                         split_local_times(name, args, latest_user)
                         fit_preview_size(name, args, schema)
+                        fit_argument_types(args, schema)
                         if args != asked:
                             arguments = json.dumps(args, ensure_ascii=False)
                         jsonschema.validate(args, schema['function']['parameters'])
@@ -10195,7 +10310,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     visual_blocks = bounded_visual_result_blocks(result, max_images=3)
                     if visual_blocks:
                         tool_event['screenshot'] = visual_blocks[0]['image_url']['url']
-                        round_visual_blocks.extend(visual_blocks)
+                        if not page_text_is_enough(name, args, result):
+                            round_visual_blocks.extend(visual_blocks)
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
                     history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
