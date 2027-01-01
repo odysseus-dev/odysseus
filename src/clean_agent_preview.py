@@ -1942,44 +1942,61 @@ _REPEATS = re.compile(
 
 def match_one_off_task(args, user_text):
     """Save a reminder for one moment as a task that runs once. A task without a schedule runs every day."""
-    if (args.get('action') != 'create' or args.get('trigger_type') not in (None, '', 'schedule')
-            or any(args.get(key) for key in ('weekdays', 'cron_expression', 'day_of_month'))):
+    if args.get('action') != 'create':
         return
-    if args.get('task_type') == 'action' and not args.get('action_name') and args.get('prompt'):
+    text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    if args.get('task_type') == 'action' and not args.get('action_name') and prompt:
         args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
-    if args.get('scheduled_date') and not args.get('schedule'):
-        args['schedule'] = 'once'
-    text = str(user_text or '')
-    if args.get('task_type') in (None, '', 'llm') and args.get('prompt') and re.search(r'\bremind\s+(?:me|us)\b', text, re.I):
-        # Read on its own when the task runs, "Check the oven" looks like an order to do it.
-        args['prompt'] = (f'It is time to remind the user of this: {args["prompt"]}\n'
+    reminder = (args.get('task_type') in (None, '', 'llm') and prompt and not args.get('output_target')
+                and re.search(r'\bremind\s+(?:me|us)\b', text, re.I))
+    if reminder and not prompt.startswith(_REMINDER_TASK):
+        args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
                           'Write the reminder to them in one short line. Do not do it for them and do not set another '
                           'reminder. Look something up only when the reminder asks for information.')
-        args.setdefault('output_target', 'notification')
-    if not _REPEATS.search(text) and args.get('schedule') in (None, '', 'daily'):
-        clock = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', str(args.get('scheduled_time') or ''))
-        if _delayed_start(text) is not None and not _LEAD_TIME.search(text):
-            args['schedule'] = 'once'
-        elif clock and not _WEEKDAY.search(text) and (
-                _NAMED_DAY.search(text) or not args.get('schedule') and re.search(r'\bremind\b', text, re.I)):
-            from src.user_time import now_user_local
-            now = now_user_local().replace(tzinfo=None)
-            start = now.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
-            args['schedule'] = 'once'
-            args['scheduled_date'] = f'{start + timedelta(days=start <= now):%Y-%m-%dT%H:%M}'
-        if args.get('schedule') == 'once' and clock:
-            args.pop('scheduled_time')
-    if re.match(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d', str(args.get('scheduled_time') or '')):
-        clock = args.pop('scheduled_time')
-        args.setdefault('scheduled_date', clock)
-        args['schedule'] = 'once'
-    if args.get('schedule') != 'once':
+        args['output_target'] = 'notification'
+    if args.get('trigger_type') not in (None, '', 'schedule'):
         return
-    start = None if _LEAD_TIME.search(str(user_text or '')) else _delayed_start(str(user_text or ''))
+    if re.match(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d', str(args.get('scheduled_time') or '')):
+        args.setdefault('scheduled_date', args.pop('scheduled_time'))
+        args['schedule'] = 'once'
+    if args.get('scheduled_date') and not args.get('schedule'):
+        args['schedule'] = 'once'
+    start = None if _REPEATS.search(text) else _single_moment(args, text)
     if start is not None:
-        args['scheduled_date'] = f'{start:%Y-%m-%dT%H:%M}'
-    match_named_day(args, user_text, 'scheduled_date')
-    match_later_today(args, user_text, 'scheduled_date')
+        for key in ('weekdays', 'cron_expression', 'day_of_month', 'scheduled_day', 'scheduled_time'):
+            args.pop(key, None)
+        args.update(schedule='once', scheduled_date=f'{start:%Y-%m-%dT%H:%M}')
+    if args.get('schedule') == 'once':
+        match_named_day(args, user_text, 'scheduled_date')
+        match_later_today(args, user_text, 'scheduled_date')
+        if reminder and args.get('scheduled_date') and not _ASKS_FOR_INFORMATION.search(text):
+            # The calendar rings on time. A task waits for the model, and a chat can put it off.
+            args.update(prompt=prompt, output_target='reminder')
+
+
+_ASKS_FOR_INFORMATION = re.compile(
+    r'\b(?:what|which|how|who|whether|weather|news|summary|summari[sz]e|(?:send|show|tell|give)\s+me)\b', re.I)
+# Read on its own when the task runs, "Check the oven" looks like an order to do it.
+_REMINDER_TASK = 'It is time to remind the user of this:'
+
+
+def _single_moment(args, text):
+    """The one time a request without "every" or "daily" means, or None when its fields already say it."""
+    from src.user_time import now_user_local
+    if not _LEAD_TIME.search(text) and (start := _delayed_start(text)) is not None:
+        return start
+    clock = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', str(args.get('scheduled_time') or ''))
+    weekdays = {day.lower()[:3] for day in _WEEKDAY.findall(text)}
+    asked = re.search(r'\bremind\b', text, re.I) or _NAMED_DAY.search(text)
+    if clock is None or args.get('scheduled_date') or len(weekdays) > 1 or not asked or _MONTH_DAY.search(text):
+        return None
+    now = now_user_local().replace(tzinfo=None)
+    start = now.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
+    start += timedelta(days=start <= now)
+    if weekdays:
+        wanted = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun').index(weekdays.pop())
+        start += timedelta(days=(wanted - start.weekday()) % 7)
+    return start
 
 
 def match_later_today(args, user_text, *keys):
@@ -2023,6 +2040,9 @@ def match_relative_start(args, user_text):
         args['reminder_minutes'] = 0
 
 
+_MONTH_DAY = re.compile(
+    r'\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,4}[/-]\d{1,2}\b|'
+    r'\b(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\b(?:next|in)\s+(?:\w+\s+)?(?:week|month|day|year)s?\b', re.I)
 _WEEKDAY = re.compile(r'\b(mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b', re.I)
 _WRITTEN_DATE = re.compile(
     r'\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,4}[/-]\d{1,2}\b|\b(?:today|tomorrow|tonight|yesterday)\b|'

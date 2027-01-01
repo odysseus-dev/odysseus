@@ -53,6 +53,10 @@ def test_calendar_event_moves_with_its_end():
     ("Remind me at 9pm to lock up", {"scheduled_time": "21:00"}, "2027-01-01T21:00"),
     ("Remind me at 9 to call", {"scheduled_time": "09:00"}, "2027-01-02T09:00"),
     ("Tomorrow at 8 send me the news", {"schedule": "daily", "scheduled_time": "08:00"}, "2027-01-02T08:00"),
+    ("Remind me in 4 minutes to check the oven", {"weekdays": ["friday"], "scheduled_time": "21:07"}, "2027-01-01T17:34"),
+    ("Remind me at 9pm to lock up", {"schedule": "once", "scheduled_time": "21:00"}, "2027-01-01T21:00"),
+    ("Remind me on Monday at 10 to call", {"weekdays": ["monday"], "scheduled_time": "10:00"}, "2027-01-04T10:00"),
+    ("Remind me on Friday at 10 to call", {"scheduled_time": "10:00"}, "2027-01-08T10:00"),
     ("Tonight at 11 check the backup", {"scheduled_time": "23:00"}, "2027-01-01T23:00"),
     ("Remind me the day after tomorrow at 9 to call", {"scheduled_time": "09:00"}, "2027-01-03T09:00"),
 ])
@@ -60,8 +64,7 @@ def test_a_reminder_for_one_moment_does_not_run_every_day(text, given, saved):
     args = {"action": "create", "prompt": "Call", **given}
     preview.split_local_times("manage_tasks", args, text)
     if "emind me" in text:
-        assert "remind the user of this: Call\n" in args.pop("prompt") and args.pop("output_target") == "notification"
-        args["prompt"] = "Call"
+        assert args.pop("output_target") == "reminder"
     assert args == {"action": "create", "prompt": "Call", "schedule": "once", "scheduled_date": saved, "timezone": "UTC"}
 
 
@@ -70,6 +73,9 @@ def test_a_reminder_for_one_moment_does_not_run_every_day(text, given, saved):
     ("Remind me daily at 9 to stretch", {"schedule": "daily", "scheduled_time": "09:00"}),
     ("Send me the news at 8", {"schedule": "daily", "scheduled_time": "08:00"}),
     ("Remind me on Sundays at 9 to call", {"scheduled_time": "09:00"}),
+    ("Remind me every Monday at 9 to call", {"weekdays": ["monday"], "scheduled_time": "09:00"}),
+    ("Remind me Monday and Friday at 9 to call", {"weekdays": ["monday", "friday"], "scheduled_time": "09:00"}),
+    ("Remind me on the 5th at 9 to pay", {"day_of_month": 5, "scheduled_time": "09:00"}),
     ("Starting tomorrow, remind me each morning at 7", {"scheduled_time": "07:00"}),
     ("In 5 minutes start checking my email every hour", {"schedule": "daily", "scheduled_time": "09:00"}),
     ("Remind me in 10 minutes when I open a chat", {"trigger_type": "event", "trigger_event": "session_created"}),
@@ -112,3 +118,32 @@ def test_an_action_without_a_name_is_a_request_in_words(given, used):
     args = {"action": "create", "task_type": "action", "schedule": "daily", **given}
     preview.split_local_times("manage_tasks", args, "Every day call the bank")
     assert args["task_type"] == used
+
+
+@pytest.mark.parametrize("text, given", [
+    ("Every day at 9 remind me to drink water", {"schedule": "daily", "scheduled_time": "09:00"}),
+    ("Remind me tomorrow at 9 what is on my calendar", {"schedule": "once", "scheduled_date": "2027-01-02T09:00"}),
+])
+def test_a_reminder_task_reminds_and_does_not_act(text, given):
+    args = {"action": "create", "prompt": "Drink water", **given}
+    for _ in range(2):  # the model may copy its first call
+        preview.split_local_times("manage_tasks", args, text)
+    assert args["prompt"].count("remind the user of this: Drink water\n") == 1 and args["output_target"] == "notification"
+
+
+async def test_a_single_reminder_rings_without_the_model(monkeypatch):
+    import json
+
+    from src.tools import calendar, system
+    saved = []
+
+    async def create(content, owner=None):
+        saved.append((json.loads(content), owner))
+        return {"response": "Created event", "exit_code": 0}
+
+    monkeypatch.setattr(calendar, "do_manage_calendar", create)
+    args = {"action": "create", "name": "Email Anna", "prompt": "Email Anna"}
+    preview.split_local_times("manage_tasks", args, "Remind me in 2 minutes to email Anna")
+    assert (await system.do_manage_tasks(json.dumps(args), owner="alice"))["exit_code"] == 0
+    assert saved == [({"action": "create_event", "summary": "Email Anna", "reminder_minutes": 0,
+                       "local_start": {"date": "2027-01-01", "time": "17:32"}}, "alice")]
