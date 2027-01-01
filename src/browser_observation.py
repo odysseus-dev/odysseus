@@ -19,10 +19,11 @@ def _readable_lines(snapshot):
             continue
         if text.startswith('- StaticText "'):
             text = '- ' + text[len('- StaticText '):]
-            if not re.search(r'\w|[^\x00-\x7f\ue000-\uf8ff]', text[2:]):
+            # Empty text and icon-font characters.
+            if not re.sub(r'[\s"\ue000-\uf8ff]', '', text[2:]):
                 continue
             # A link is followed by its own text once more.
-            if lines and text[2:] in lines[-1]:
+            if lines and not lines[-1].lstrip().startswith('- "') and text[2:] in lines[-1]:
                 continue
         indent = (len(line) - len(line.lstrip())) // 4 if line[:1] == ' ' else 0
         lines.append(' ' * min(indent, 4) + text if text.startswith('- ') else line)

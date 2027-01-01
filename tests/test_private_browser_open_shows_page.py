@@ -51,7 +51,9 @@ def test_layout_lines_do_not_push_out_the_content():
     page = "\n".join(
         f'- listitem [level=1]\n  - paragraph\n    - link "Book {n}" [ref=e{n}]\n      - StaticText "Book {n}"\n'
         f'    - StaticText ""\n    - StaticText "£{n}.99"' for n in range(1, 120))
-    shown = compact_browser_observation({"output": page})
+    page += '\n- StaticText "$"\n- StaticText "7"\n- StaticText "7"'
+    shown = compact_browser_observation({"output": json.dumps({"snapshot": page})})
+    assert shown.endswith('- "$"\n- "7"\n- "7"')
     assert 'link "Book 119" [ref=e119]' in shown and "£119.99" in shown
     assert "listitem" not in shown and "shortened" not in shown
 
@@ -60,4 +62,4 @@ def test_a_page_cut_short_keeps_its_picture():
     from src.clean_agent_preview import page_text_is_enough
 
     page = "\n".join(f'- link "A long story about the harbour {n}" [ref=e{n}]' for n in range(1, 900))
-    assert page_text_is_enough("private_browser", {"action": "open"}, {"output": page}) is False
+    assert page_text_is_enough("private_browser", {"action": "open"}, {"output": json.dumps({"snapshot": page})}) is False
