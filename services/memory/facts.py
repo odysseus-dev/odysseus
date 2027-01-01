@@ -110,7 +110,7 @@ def alike(left: str, right: str) -> bool:
         return True
     if left[:3] != right[:3] or any(char.isdigit() for char in left + right):
         return False
-    if left + "s" == right or right + "s" == left:
+    if left + "s" == right or right + "s" == left or left + "es" == right or right + "es" == left:
         return True
     stem = 0
     for a, b in zip(left, right):
