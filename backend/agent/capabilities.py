@@ -274,6 +274,223 @@ def email_mutation_scope(text):
     return frozenset(scope)
 
 
+# Flags on one message. They are reversible and move or send nothing.
+EMAIL_FLAG_ACTIONS = frozenset({'favorite', 'unfavorite', 'mark_read', 'mark_unread', 'mark_done', 'mark_undone'})
+# The mail tools that Full Access runs only for a change the user asked for.
+EMAIL_CHANGE_TOOLS = HIGH_IMPACT_EMAIL | {'manage_email_state'}
+
+# ---------------------------------------------------------------------------
+# Orders that change mail without a question.
+#
+# This is an allowlist for whole messages. Every clause has to be a courtesy, a
+# plain mail lookup or a complete order. One clause that is none of these (a
+# negation, a condition, pasted text, another subject) means the message is not
+# fully understood, and then every change in it leads to the approval question.
+_ORDER_LEAD = re.compile(
+    r"(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|great|perfect|thanks|thank\s+you|now|then|next|first|finally|also|and|just"
+    r"|please|kindly|go\s+ahead|(?:can|could|would|will)\s+you|i(?:'d|\s+would)\s+like\s+you\s+to"
+    r"|i\s+(?:want|need)\s+you\s+to|permanently|(?:hi|hey|hello)(?:\s+(?-i:[A-Z])\w+)?)(?![\w'@-])[\s,]*)*", re.I)
+_ASKS_ASSISTANT = re.compile(r"\b(?:can|could|would|will)\s+you\b", re.I)
+_ORDER_BREAK = re.compile(r"(?P<end>[!?;]+|\.+(?=\s|$))|,(?=\s)|\s+(?:and|then)\b(?!')", re.I)
+# Characters that bring in quoted, pasted or structured text.
+_FOREIGN_TEXT = re.compile(r'["`<>()\n\r:]|^\s*\'|\s\'|\s-')
+# Words that limit, postpone or contradict an order, or start a quotation.
+_UNCLEAR = re.compile(
+    r"\b(?:not|no|none|nothing|never|neither|nor|or|but|except|excluding|without|unless|until|till|if|when|whenever|once"
+    r"|after|before|while|instead|rather|than|that|which|who|whose|what|how|why|where|whether|following|below|above"
+    r"|say(?:s|ing)?|said|tell(?:s|ing)?|told|ask(?:s|ing)?|titled|called|i|we|you|he|she|they|i'll|i'm|myself|ourselves"
+    r"|only|apart|aside|besides|maybe|perhaps|should|would|could|might"
+    r"|later|tomorrow|tonight|confirm\w*|approv\w*)\b|n't\b", re.I)
+_MAIL_WORD = re.compile(r"\b(?:e-?mails?|e-?mailed|mails?|mailbox|inbox|newsletters?|unsubscribe)\b", re.I)
+_OTHER_WORD = re.compile(
+    r"\b(?:notes?|to-?dos?|tasks?|reminders?|lists?|calendars?|events?|meetings?|appointments?|documents?|docs?|files?"
+    r"|folders?|chats?|sessions?|conversations?|contacts?|memor(?:y|ies)|skills?|images?|photos?|pictures?|models?|songs?"
+    r"|playlists?|code|functions?|branch(?:es)?|repo(?:sitory)?|containers?|logs?|tokens?|accounts?"
+    r"|spreadsheets?|sheets?|csv|tables?|columns?|databases?|arrays?|texts?|pages?|scripts?|projects?)\b", re.I)
+# "Remove the emails from my contacts" edits another thing than the mailbox.
+_OTHER_CONTAINER = re.compile(
+    r"\b(?:from|in)\s+(?:my|the|this|that|these|those|an?|[\w-]+'s)\s+(?:[\w'-]+\s+){0,2}?(?:drafts?\b|"
+    + _OTHER_WORD.pattern + r")", re.I)
+_DETERMINER = (r"(?:all|any|every|each|both|the|my|these|those|this|that|of|other|last|latest|first|next|newest|recent|new"
+               r"|old|older|oldest|unread|read|spam|junk|promotional|marketing|selected|\d+|two|three|four|five|ten)")
+_NOUN = r"(?:(?:e-?mails?|mails?)(?:\s+threads?)?|newsletters?)"
+# A few plain words may describe the mail: "the Weekly Deals emails".
+_DESCRIBED = (r"(?:(?!(?:to|in|into|on|at|for|from|by|with|about|as|via|of|attached)\b|" + _NOUN + r"\b)[\w&.'-]+\s+){0,3}")
+_TAIL = r"(?:\s+(?:from|by|about|regarding)\s+\S.*)?"
+_SHORT_TAIL = (r"(?:\s+(?:now|please|too|all|as\s+well|again|immediately|permanently|right\s+(?:now|away)|for\s+me"
+               r"|(?:from|in)\s+(?:my|the)\s+(?:inbox|mailbox|spam|junk|trash)(?:\s+folder)?))*")
+_MAIL_TARGET = re.compile(
+    r"(?:(?:" + _DETERMINER + r"\s+)+" + _DESCRIBED + _NOUN + _TAIL + _SHORT_TAIL
+    + r"|" + _NOUN + r"\s+(?:from|by|about)\s+\S.*|(?:(?:the|that|this)\s+)?(?:e-?mail\s+)?(?:with\s+)?uid\s*\d+" + _SHORT_TAIL
+    + r"|(?:everything|all)\s+(?:in|from)\s+(?:my|the)\s+(?:inbox|spam|junk)(?:\s+folder)?)", re.I)
+# These point at mail only when the conversation is about mail.
+_POINTER_TARGET = re.compile(
+    r"(?:(?:all|both)\s+(?:of\s+)?)?(?:it|them|those|these|that|this|all|both|everything"
+    r"|(?:" + _DETERMINER + r"\s+)+(?:ones?|messages?|threads?|\d+|two|three))" + _SHORT_TAIL, re.I)
+_ADDRESS = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+# A capitalized word is a person, unless it is a mail folder: "send that email to Trash".
+_NAME = r"(?!(?:trash|bin|junk|spam|archive|drafts?|inbox)\b)(?-i:[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2})"
+_RECIPIENT = r"(?:" + _ADDRESS + r"|me|him|her|them|my\s+\w+|" + _NAME + r")"
+_MAIL_LOOKUP = re.compile(
+    r"(?:(?:find|search|check)|(?:find|search|check|show|list|read|open|get|fetch|see|view|summari[sz]e|look\s+(?:for|up|at|through|in))"
+    r"(?:\s+(?:me|for|through|in))?\s+(?P<what>.+))", re.I)
+_LOOKUP_TARGET = re.compile(
+    r"(?:" + _DETERMINER + r"\s+)*" + _DESCRIBED + r"(?:" + _NOUN + r"|inbox|mailbox)(?:\s+(?:from|by|about|regarding|in|of|for)\s+\S.*)?"
+    + _SHORT_TAIL, re.I)
+_CHANGE = re.compile(r"(delete|remove|trash|discard|erase|archive|junk|unarchive)\s+(.+)", re.I)
+_MOVE = re.compile(r"(?:move|put|send)\s+(.+?)\s+(?:to|in|into)\s+(?:the\s+|my\s+)?(trash|bin|junk|spam|archive)(?:\s+folder)?"
+                   + _SHORT_TAIL, re.I)
+_MARK = re.compile(r"(?:mark|report|flag)\s+(.+?)\s+as\s+(spam|junk|read|unread)" + _SHORT_TAIL, re.I)
+_CHANGE_ACTIONS = {'delete': 'delete', 'remove': 'delete', 'trash': 'delete', 'discard': 'delete', 'erase': 'delete',
+                   'bin': 'delete', 'junk': 'junk', 'spam': 'junk', 'archive': 'archive', 'unarchive': 'unarchive',
+                   'read': 'mark_read', 'unread': 'mark_unread'}
+_BLOCK = re.compile(
+    r"(block|unblock)\s+(?:(?P<sender>" + _ADDRESS + r"|(?:all\s+)?(?:e-?mails?|mail)\s+from\s+\S.*|(?:the\s+)?sender\s+of\s+(?:this|that)\s+e-?mail)"
+    r"|(?P<pointer>it|them|him|her|(?:this|that|the|these|those)\s+senders?))" + _SHORT_TAIL, re.I)
+_UNSUBSCRIBE = re.compile(
+    r"unsubscribe(?:\s+me)?\s+from\s+(?:(?P<sender>" + _ADDRESS + r"|(?:" + _DETERMINER + r"\s+)*" + _DESCRIBED
+    + r"(?:" + _NOUN + r"|mailing\s+lists?)(?:\s+(?:from|by)\s+\S.*)?)|(?P<pointer>it|them|those|these|that|this))" + _SHORT_TAIL, re.I)
+# What follows the recipient is the text to write, to the end of the message.
+_BODY = r"(?:\s*$|\s*[.!]\s*$|\s*:|,?\s+(?:saying|telling|asking|about|regarding|that|with|to\s+(?:say|tell|ask|let))\b)"
+_SEND_MAIL = re.compile(
+    r"(?:(?:send|write\s+and\s+send)\s+(?:(?:an?|another)\s+(?:(?:short|quick|brief|new|polite|friendly)\s+)?e-?mail\s+to\s+" + _RECIPIENT
+    + r"|" + _RECIPIENT + r"\s+an?\s+e-?mail)" + _BODY
+    + r"|e-?mail\s+" + _RECIPIENT + r"\s+(?:(?:the|an?|my|this|these|those)\s+\w|(?:saying|telling|asking|about|that|to\s+(?:say|tell|ask|let))\b)"
+    # Without one of these words, "Email Subject: ..." or "Email Summary" is a label and not an order.
+    + r"|e-?mail\s+(?:" + _ADDRESS + r"|him|her|them)" + _BODY + r")", re.I)
+_SEND_OBJECT = re.compile(r"(?:send|forward)\s+(.+?)\s+to\s+(?:(" + _ADDRESS + r")|" + _RECIPIENT + r")" + _BODY, re.I)
+_SEND_DRAFT = re.compile(r"send\s+(?:it|the\s+(?:draft|reply|e-?mail)|(?:that|this)\s+(?:draft|reply|e-?mail))" + _SHORT_TAIL
+                         + r"\s*[.!]?\s*$", re.I)
+_REPLY = re.compile(
+    r"(?:reply|respond|write\s+back)\s+to\s+(?:(?P<mail>" + _ADDRESS + r"|" + _NAME + r"|(?:this|that|the|the\s+last|the\s+latest)\s+e-?mail"
+    r"(?:\s+from\s+" + _NAME + r")?|(?:e-?mail\s+)?uid\s*\d+)|(?P<pointer>it|this|that|him|her|them|(?:this|that)\s+message))" + _BODY, re.I)
+# Words in the text to write that may ask the assistant to wait or only to draft.
+_HOLD = re.compile(
+    r"\b(?:draft|preview|review|confirm\w*|approv\w*|show\s+me|ask\s+me|check\s+with|let\s+me|before|until|unless|when|once|if"
+    r"|after|wait|hold|first|later|schedule|only|without|(?:do\s+not|don't|never|not)\s+(?:\w+\s+)?(?:sen[dt]|reply|respond|e-?mail|forward|write|do)"
+    r"|cancel|never\s*mind|forget\s+(?:it|that|this)|scratch\s+that|stop)\b"
+    r"|\b(?:tomorrow|tonight)\W*$", re.I)
+
+
+def _mail_target(target, about_mail):
+    """Whether the object of a change is mail, and not a note, a file or the like."""
+    if about_mail and _POINTER_TARGET.fullmatch(target):
+        return True
+    # "That" in front of the noun points at a message. Elsewhere it starts a quotation.
+    return bool(_MAIL_TARGET.fullmatch(target)) and not _OTHER_CONTAINER.search(target) and not _UNCLEAR.search(re.sub(r"^(?:all\s+(?:of\s+)?)?that\s", "", target, flags=re.I))
+
+
+def _mail_lookup(clause, about_mail):
+    lookup = _MAIL_LOOKUP.fullmatch(clause)
+    if not lookup:
+        return False
+    what = lookup['what']
+    return (not what or about_mail and bool(_POINTER_TARGET.fullmatch(what))
+            or bool(_LOOKUP_TARGET.fullmatch(what)) and not _UNCLEAR.search(re.sub(r"^that\s", "", what, flags=re.I)))
+
+
+def _history_is_about_mail(text, history):
+    """Whether the user's last message that named a subject named mail."""
+    earlier = [normalize_request_text(item).strip() for item in history if isinstance(item, str) and item.strip()]
+    if earlier and earlier[-1] == text:
+        earlier.pop()
+    for message in reversed(earlier[-3:]):
+        mail, other = _MAIL_WORD.search(message), _OTHER_WORD.search(message)
+        if mail or other:
+            return bool(mail) and (other is None or _mail_lookup(message.rstrip('.!? '), False))
+    return False
+
+
+def _written_order(rest, about_mail):
+    """The tools for an order to send or answer mail, whose text runs to the end of the message."""
+    if _SEND_MAIL.match(rest):
+        tools = {'send_email'}
+    elif _SEND_DRAFT.match(rest) and (about_mail or re.match(r"send\s+\w+\s+e-?mail", rest, re.I)):
+        tools = {'send_email', 'reply_to_email'}
+    elif (sent := _SEND_OBJECT.match(rest)) and not _UNCLEAR.search(re.sub(r"^that\s", "", sent[1], flags=re.I)) and (
+            _mail_target(sent[1], about_mail) or sent[2] and not _ORDER_BREAK.search(sent[1])):
+        tools = {'send_email'}
+    elif (reply := _REPLY.match(rest)) and (reply['mail'] or about_mail):
+        tools = {'reply_to_email'}
+    else:
+        return None
+    return None if _HOLD.search(rest) else tools
+
+
+def _change_order(clause, about_mail):
+    """The one change a clause orders, as (tool, action), or None."""
+    block, unsubscribe = _BLOCK.fullmatch(clause), _UNSUBSCRIBE.fullmatch(clause)
+    named = block or unsubscribe
+    if named:
+        if not (named['sender'] or about_mail) or _UNCLEAR.search(re.sub(r"\bthat\b", "", clause, flags=re.I)):
+            return None
+        if unsubscribe:
+            return 'unsubscribe_email', None
+        return ('block_sender', None) if block[1].casefold() == 'block' else ('manage_email_state', 'unblock_sender')
+    moved = _MOVE.fullmatch(clause) or _MARK.fullmatch(clause)
+    changed = _CHANGE.fullmatch(clause)
+    if moved:
+        target, action = moved[1], _CHANGE_ACTIONS[moved[2].casefold()]
+    elif changed:
+        target, action = changed[2], _CHANGE_ACTIONS[changed[1].casefold()]
+    else:
+        return None
+    if not _mail_target(target, about_mail):
+        return None
+    return ('manage_email_state' if action == 'unarchive' else 'bulk_email'), action
+
+
+def requested_email_changes(text, history=()):
+    """The mail changes the user's own message orders, as {tool: actions or None for every action}.
+
+    ``email_mutation_scope`` decides what may be proposed, and the user still
+    answers a question there. These changes run without one, so the whole message
+    has to be understood and has to order the change itself: "delete those", not
+    "which should I delete". Other wording is not an error. It leads to the
+    approval question.
+
+    ``history`` holds the user's own earlier messages only. It tells what "those"
+    can point at and never orders anything: a bare "yes" does not say which
+    change it accepts, and what the assistant or a tool wrote does not count.
+    """
+    text = normalize_request_text(text).strip()
+    if explicitly_read_only_request(text):
+        return {}
+    about_mail = _history_is_about_mail(text, history)
+    found, asks, rest = set(), False, text
+    while rest:
+        lead = _ORDER_LEAD.match(rest)
+        asks = asks or bool(_ASKS_ASSISTANT.search(lead[0]))
+        rest = rest[lead.end():]
+        written = _written_order(rest, about_mail)
+        if written:
+            found.update((tool, None) for tool in written)
+            break
+        stop = _ORDER_BREAK.search(rest)
+        clause = (rest[:stop.start()] if stop else rest).strip()
+        rest = rest[stop.end():].lstrip() if stop else ''
+        if clause:
+            if _FOREIGN_TEXT.search(clause):
+                return {}
+            if _mail_lookup(clause, about_mail):
+                about_mail = True
+            elif order := _change_order(clause, about_mail):
+                found.add(order)
+                about_mail = True
+            else:
+                return {}
+        if stop and stop['end']:
+            if '?' in stop['end'] and found and not asks:
+                return {}
+            asks = False
+    changes = {}
+    for tool, action in found:
+        changes[tool] = None if action is None else changes.get(tool, frozenset()) | {action}
+        if tool == 'bulk_email' and action in {'delete', 'archive'}:
+            changes[action + '_email'] = None
+    return changes
+
+
 _EXPLICIT_RUN = re.compile(
     r"^\s*(?:(?:please|can\s+you|could\s+you)\s+)?(?:run|execute)\s+\S+", re.I)
 # "shell script" is a file, not a request to execute. The medium has to be the shell itself.

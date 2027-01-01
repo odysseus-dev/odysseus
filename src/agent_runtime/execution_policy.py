@@ -202,7 +202,7 @@ def _sensitive_action(tool, content, effects) -> bool:
     classified by inspecting a command prefix. Scheduled instructions and
     skill changes can also execute outside this turn.
     """
-    from backend.agent.capabilities import SENSITIVE_ADMIN_TOOLS
+    from backend.agent.capabilities import EMAIL_FLAG_ACTIONS, SENSITIVE_ADMIN_TOOLS
     from src.tool_capabilities import (
         _action_from_content, _PRIVATE_ACTION_READS, _PRIVATE_ACTION_WRITES,
     )
@@ -220,8 +220,7 @@ def _sensitive_action(tool, content, effects) -> bool:
         # Only reversible mailbox flags. Sending, bulk operations and changes
         # to delivery rules require separate consent.
         return not (tool == "mark_email_read" or (
-            tool == "manage_email_state" and action in {
-                "favorite", "unfavorite", "mark_read", "mark_unread", "mark_done", "mark_undone"}))
+            tool == "manage_email_state" and action in EMAIL_FLAG_ACTIONS))
     if tool in _PRIVATE_ACTION_READS:
         if action in _PRIVATE_ACTION_READS[tool]:
             return False
