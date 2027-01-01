@@ -235,6 +235,19 @@ def test_panel_builds_the_ajax_mlx_command(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+@pytest.mark.parametrize("backend, on", [("cuda", True), ("rocm", True), ("vulkan", False), ("cpu_x86", False)])
+def test_router_is_on_by_default_where_it_is_fast(tmp_path, backend, on):
+    _vllm_folder(tmp_path, "Ajax-9B-GPTQ-Int4", router=True)
+    models = [{**m, "status": "ready", "size": "12 GB"} for m in _scan(tmp_path).values()]
+    proc = subprocess.run(
+        ["node", "--input-type=module", "--eval", PANEL], cwd=ROOT, capture_output=True, text=True, timeout=40,
+        env={**os.environ, "TEST_MODELS": json.dumps(models), "TEST_GPU": backend},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout)["Ajax-9B-GPTQ-Int4"]["router"] is on
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
 @pytest.mark.parametrize("router, launched", [
     ("stopped", ["Ajax-MLX-4bit", "Ajax-Router"]), ("running", ["Ajax-MLX-4bit"]), ("off", ["Ajax-MLX-4bit"]),
 ])
