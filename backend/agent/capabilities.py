@@ -328,7 +328,8 @@ _POINTER_TARGET = re.compile(
     r"(?:(?:all|both)\s+(?:of\s+)?)?(?:it|them|those|these|that|this|all|both|everything"
     r"|(?:" + _DETERMINER + r"\s+)+(?:ones?|messages?|threads?|\d+|two|three))" + _SHORT_TAIL, re.I)
 _ADDRESS = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-_NAME = r"(?-i:[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2})"
+# A capitalized word is a person, unless it is a mail folder: "send that email to Trash".
+_NAME = r"(?!(?:trash|bin|junk|spam|archive|drafts?|inbox)\b)(?-i:[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2})"
 _RECIPIENT = r"(?:" + _ADDRESS + r"|me|him|her|them|my\s+\w+|" + _NAME + r")"
 _MAIL_LOOKUP = re.compile(
     r"(?:(?:find|search|check)|(?:find|search|check|show|list|read|open|get|fetch|see|view|summari[sz]e|look\s+(?:for|up|at|through|in))"
@@ -354,7 +355,9 @@ _BODY = r"(?:\s*$|\s*[.!]\s*$|\s*:|,?\s+(?:saying|telling|asking|about|regarding
 _SEND_MAIL = re.compile(
     r"(?:(?:send|write\s+and\s+send)\s+(?:(?:an?|another)\s+(?:(?:short|quick|brief|new|polite|friendly)\s+)?e-?mail\s+to\s+" + _RECIPIENT
     + r"|" + _RECIPIENT + r"\s+an?\s+e-?mail)" + _BODY
-    + r"|e-?mail\s+" + _RECIPIENT + r"(?:\s+(?:the|an?|my|this|these|those)\s+\w|" + _BODY + r"))", re.I)
+    + r"|e-?mail\s+" + _RECIPIENT + r"\s+(?:(?:the|an?|my|this|these|those)\s+\w|(?:saying|telling|asking|about|that|to\s+(?:say|tell|ask|let))\b)"
+    # Without one of these words, "Email Subject: ..." or "Email Summary" is a label and not an order.
+    + r"|e-?mail\s+(?:" + _ADDRESS + r"|him|her|them)" + _BODY + r")", re.I)
 _SEND_OBJECT = re.compile(r"(?:send|forward)\s+(.+?)\s+to\s+(?:(" + _ADDRESS + r")|" + _RECIPIENT + r")" + _BODY, re.I)
 _SEND_DRAFT = re.compile(r"send\s+(?:it|the\s+(?:draft|reply|e-?mail)|(?:that|this)\s+(?:draft|reply|e-?mail))" + _SHORT_TAIL
                          + r"\s*[.!]?\s*$", re.I)
@@ -364,7 +367,8 @@ _REPLY = re.compile(
 # Words in the text to write that may ask the assistant to wait or only to draft.
 _HOLD = re.compile(
     r"\b(?:draft|preview|review|confirm\w*|approv\w*|show\s+me|ask\s+me|check\s+with|let\s+me|before|until|unless|when|once|if"
-    r"|after|wait|hold|first|later|schedule|only|without|(?:do\s+not|don't|never|not)\s+(?:\w+\s+)?sen[dt])\b"
+    r"|after|wait|hold|first|later|schedule|only|without|(?:do\s+not|don't|never|not)\s+(?:\w+\s+)?(?:sen[dt]|reply|respond|e-?mail|forward|write|do)"
+    r"|cancel|never\s*mind|forget\s+(?:it|that|this)|scratch\s+that|stop)\b"
     r"|\b(?:tomorrow|tonight)\W*$", re.I)
 
 
