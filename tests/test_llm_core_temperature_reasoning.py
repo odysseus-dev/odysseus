@@ -106,16 +106,44 @@ def test_local_odysseus_tool_router_preserves_explicit_artifact_budget():
     assert payload["max_tokens"] == 8192
 
 
-def test_local_odysseus_tool_router_defaults_missing_budget():
-    payload = {"temperature": 0.2}
+@pytest.mark.parametrize("model", ["odysseus-qwen3.5-tools-pre-heretic", "pewdsiepie/Ajax-9B-MLX-4bit"])
+@pytest.mark.parametrize("budget", [{}, {"max_tokens": 0}])
+def test_local_odysseus_tool_router_default_budget_fits_a_file(model, budget):
+    payload = {"temperature": 0.2, **budget}
 
     llm_core._apply_local_generation_stability(
         payload,
         "http://192.168.1.21:18183/v1/chat/completions",
-        "odysseus-qwen3.5-tools-pre-heretic",
+        model,
     )
 
-    assert payload["max_tokens"] == 1024
+    assert payload["max_tokens"] == 8192
+
+
+@pytest.mark.parametrize("window, budget", [(4096, 1024), (32768, 4096), (65536, 8192), (262144, 8192)])
+def test_local_odysseus_tool_router_default_budget_fits_the_window(monkeypatch, window, budget):
+    import src.model_context as model_context
+
+    base = "http://192.168.1.21:18183/v1"
+    monkeypatch.setattr(model_context, "_recent_context_cache", {(base, "Ajax-9B"): (0.0, (window, True))})
+    payload = {}
+
+    llm_core._apply_local_generation_stability(payload, f"{base}/chat/completions", "Ajax-9B")
+
+    assert payload["max_tokens"] == budget
+
+
+def test_local_odysseus_tool_router_keeps_max_completion_tokens():
+    payload = {"max_completion_tokens": 600}
+
+    llm_core._apply_local_generation_stability(
+        payload,
+        "http://192.168.1.21:18183/v1/chat/completions",
+        "pewdsiepie/Ajax-9B-MLX-4bit",
+    )
+
+    assert payload["max_completion_tokens"] == 600
+    assert "max_tokens" not in payload
 
 
 def test_local_minimax_mlx_payload_gets_stability_defaults(monkeypatch):

@@ -17,7 +17,7 @@ from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
 from src.ajax_model import hide_bare_model
-from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
+from src.model_context import get_context_length, last_context_length, DEFAULT_CONTEXT, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
 from src.prompt_security import untrusted_context_message
 from src.text_helpers import THINKING_END
@@ -2032,9 +2032,13 @@ def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> No
         # Preserve the caller's explicit output budget. File-writing calls put
         # the complete body inside function arguments, so silently clamping an
         # 8K agent budget to 1K truncates otherwise valid JSON after ``path``.
-        # Keep 1K only as the fallback when a caller supplied no budget.
+        # Chats set to "No limit" and skill tests send no budget, so the fallback
+        # must fit a whole file. It still ends a looping reply. vLLM rejects a
+        # request whose prompt and budget exceed the window, so a small window
+        # gets less: an eighth stays clear of the default 85% auto-compact point.
         if not payload.get("max_tokens") and not payload.get("max_completion_tokens"):
-            payload["max_tokens"] = 1024
+            window = last_context_length(url, model)
+            payload["max_tokens"] = min(8192, max(1024, window // 8)) if window else 8192
         return
     if _is_odysseus_qwen_native_model(model) and is_local_endpoint(url):
         payload["temperature"] = 0.0
