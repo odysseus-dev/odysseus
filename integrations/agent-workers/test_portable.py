@@ -15,6 +15,20 @@ import workers
 
 
 class Settings(unittest.TestCase):
+    def test_setup_links_only_target_known_local_installations(self):
+        local = "http://localhost:7090"
+        compose = "http://odysseus:7000"
+        with patch.dict(os.environ, AW_APP_PORT="7511"):
+            self.assertEqual(portable_config.setup_link(local, compose), "http://localhost:7511/login")
+            self.assertIsNone(portable_config.setup_link("https://workers.example.test", compose))
+            self.assertIsNone(portable_config.setup_link(local, "http://internal.example.test"))
+            for host in ("host.docker.internal", "127.0.0.1"):
+                self.assertEqual(portable_config.setup_link(local, f"http://{host}:7800"),
+                                 "http://localhost:7800/login")
+        for port in ("7090", "65536", "0", "443/redirect", "other.example.test"):
+            with patch.dict(os.environ, AW_APP_PORT=port):
+                self.assertIsNone(portable_config.setup_link(local, compose))
+
     def test_origins(self):
         for value in ("https://example.test", "http://localhost:7090", "http://127.0.0.1:8765"):
             self.assertEqual(portable_config._origin(value + "/", local_http=True), value)
@@ -46,6 +60,47 @@ class Settings(unittest.TestCase):
 
 
 class PortableGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_first_run_guides_to_original_setup_then_allows_login(self):
+        configured = False
+        requests = []
+
+        async def upstream(req):
+            requests.append((req.method, req.path))
+            if req.path == "/api/auth/status":
+                return web.json_response({"configured": configured, "authenticated": False})
+            return web.Response(text="Existing administrator sign-in")
+
+        app = web.Application()
+        app.router.add_route("*", "/{rest:.*}", upstream)
+        server = await self.enterAsyncContext(TestServer(app))
+        self.enterContext(patch.object(workers, "STATE", Path(self.enterContext(TemporaryDirectory()))))
+        self.enterContext(patch.object(portable.WorkerPortal, "lifecycle", portable.Portal.lifecycle))
+        address = str(server.make_url("/")).rstrip("/")
+        for origin in ("http://localhost:7090", "https://workers.example.test"):
+            with patch.dict(os.environ, AW_ORIGIN=origin, AW_UPSTREAM=address):
+                gateway = portable.WorkerPortal()
+            client = await self.enterAsyncContext(TestClient(TestServer(gateway.application())))
+            headers = {"Host": gateway.host, "Origin": origin}
+            configured = False
+            page = await client.get("/login", headers=headers)
+            self.assertEqual(page.status, 200)
+            self.assertEqual(page.headers["Cache-Control"], "no-store")
+            body = await page.text()
+            self.assertIn("Continue to Workers sign-in", body)
+            self.assertNotIn("<form", body)
+            if origin.startswith("https:"):
+                self.assertNotIn("localhost", body)
+                self.assertNotIn("127.0.0.1", body)
+            else:
+                self.assertIn(f'href="http://localhost:{server.port}/login"', body)
+            for path in ("/api/auth/setup", "/api/auth/signup"):
+                blocked = await client.post(path, headers=headers, json={})
+                self.assertEqual(blocked.status, 401)
+                self.assertNotIn(("POST", path), requests)
+            configured = True
+            login = await client.get("/login", headers=headers)
+            self.assertEqual(await login.text(), "Existing administrator sign-in")
+
     async def test_login_cookie_and_host_filter(self):
         async def upstream(req):
             if req.path == "/api/auth/status":

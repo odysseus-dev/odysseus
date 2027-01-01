@@ -3,7 +3,9 @@ import os
 from urllib.parse import urlsplit
 
 from aiohttp import web
+import app_login
 from app_sessions import AppSessions
+import gate
 import portable_config
 import portable_mcp
 from portal import Portal
@@ -42,6 +44,20 @@ class WorkerPortal(PublicPortal):
         headers["X-Forwarded-Host"] = self.host
         headers["X-Forwarded-Proto"] = urlsplit(self.origin).scheme
         return await super().handle(req.clone(headers=headers))
+
+    async def management(self, req, ws):
+        # The upstream login page would offer a first-run form on this admin-only
+        # gateway. Keep account creation on the original Odysseus listener.
+        if req.path == "/login" and req.method == "GET" and not ws:
+            async with self.client.get(self.upstream + "/api/auth/status", allow_redirects=False,
+                                       auto_decompress=True, timeout=8) as response:
+                if response.status == 200 and response.content_type == "application/json":
+                    status = await response.json()
+                    if isinstance(status, dict) and status.get("configured") is False:
+                        link = portable_config.setup_link(self.origin, self.upstream)
+                        return web.Response(text=app_login.render_setup(link), content_type="text/html",
+                                            headers=gate.HEADERS)
+        return await super().management(req, ws)
 
     async def lifecycle(self, app):
         async with portable_mcp.serve():

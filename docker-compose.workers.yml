@@ -11,6 +11,7 @@ services:
     environment:
       AW_ORIGIN: "${WORKERS_ORIGIN:-http://localhost:${WORKERS_PORT:-7090}}"
       AW_UPSTREAM: "${WORKERS_UPSTREAM:-http://odysseus:7000}"
+      AW_APP_PORT: "${APP_PORT:-7011}"
       AW_AUTO_BUILD: "${WORKERS_AUTO_BUILD:-1}"
       AW_STATE_VOLUME: "${COMPOSE_PROJECT_NAME:?Compose project name required}_worker-state"
       AW_EDGE_NETWORK: "${COMPOSE_PROJECT_NAME:?Compose project name required}_worker-edge"

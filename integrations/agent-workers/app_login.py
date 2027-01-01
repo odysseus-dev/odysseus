@@ -1,4 +1,4 @@
-"""Standalone sign-in and sign-out forms for one shared app."""
+"""Sign-in, setup and sign-out pages for the Workers gateway."""
 
 from html import escape
 
@@ -34,6 +34,29 @@ button:hover { filter:brightness(1.1) }
     --teal:#7bdbba; --soft:#15352f; --error:#ffafa8; --button:#08705c }
 }
 """
+
+
+def render_setup(link: str | None) -> str:
+    location = "the original Odysseus address on the server"
+    if link:
+        location = f'<a href="{escape(link)}" target="_blank" rel="noopener noreferrer">{escape(link)}</a>'
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set up Odysseus · Workers</title>
+  <style>{_STYLE}a {{ color:var(--teal) }}</style>
+</head>
+<body>
+  <main>
+    <header>Odysseus Workers</header>
+    <h1>Create your administrator account</h1>
+    <p>Open {location} and create your first account. Then return here to sign in with the same username and password.</p>
+    <a href="/login">Continue to Workers sign-in</a>
+  </main>
+</body>
+</html>"""
 
 
 def render(app_name: str, action: str, *, error: str = "") -> str:

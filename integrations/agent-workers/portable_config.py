@@ -30,6 +30,26 @@ def upstream():
     return _origin(os.getenv("AW_UPSTREAM", "http://odysseus:7000"))
 
 
+def setup_link(origin, upstream):
+    """Offer a loopback link only when both ends have a known local address."""
+    browser, server = urlsplit(origin), urlsplit(upstream)
+    if (browser.scheme != "http" or browser.hostname not in {"localhost", "127.0.0.1"}
+            or server.scheme != "http"):
+        return None
+    if server.hostname == "odysseus":
+        raw = os.getenv("AW_APP_PORT", "7011")
+        if not re.fullmatch("[0-9]{1,5}", raw):
+            return None
+        port = int(raw)
+    elif server.hostname in {"localhost", "127.0.0.1", "host.docker.internal"}:
+        port = server.port or 80
+    else:
+        return None
+    if 1 <= port <= 65535 and port != (browser.port or 80):
+        return f"http://{browser.hostname}:{port}/login"
+    return None
+
+
 @lru_cache(maxsize=1)
 def check_engine():
     """Fail before starting any container if volume.subpath could be ignored."""

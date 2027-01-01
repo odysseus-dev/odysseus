@@ -26,6 +26,8 @@ docker compose -f docker-compose.yml -f docker-compose.workers.yml up -d
 
 On first boot, open [Odysseus on port 7011](http://localhost:7011) and finish creating your administrator account. Then sign in at **[http://localhost:7090](http://localhost:7090)** with that account. The original address remains available without the Workers panel.
 
+If you open Workers first, follow its setup link and return to **Continue to Workers sign-in**. Remote HTTPS visitors see instructions without a link into the server's private network. Workers accepts an existing Odysseus administrator account. Creating additional users in Odysseus does not grant them access to Workers.
+
 ## Use an existing native installation
 
 With Docker running, the shortcut is `python3 scripts/agent_workers.py --native` or `py scripts/agent_workers.py --native`. The launcher selects the Linux host-network overlay on Linux and the Docker Desktop overlay on Windows and macOS. It uses port 7860 for a Mac by default. The native installation stays in place. Use the manual commands below if your engine uses a different networking model.
