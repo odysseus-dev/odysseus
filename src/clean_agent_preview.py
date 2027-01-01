@@ -1858,6 +1858,34 @@ def fit_preview_size(name, args, schema):
     args['max_dimension'] = int(min(max(size, limits.get('minimum', size)), limits.get('maximum', size)))
 
 
+def fit_argument_types(args, schema):
+    """Read a value in the type the tool takes when its meaning is clear, instead of refusing the whole call."""
+    for key, rule in (schema['function']['parameters'].get('properties') or {}).items():
+        value, wanted = args.get(key), rule.get('type')
+        if wanted == 'string' and type(value) is int:
+            args[key] = str(value)
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if wanted == 'array':
+            try:
+                items = json.loads(text)
+            except ValueError:
+                items = None
+            if isinstance(items, list):
+                args[key] = items
+            elif (rule.get('items') or {}).get('type') == 'string' and 'enum' not in rule['items']:
+                # Steps written as text: one item per line, without its bullet or number.
+                lines = (re.sub(r'^\s*(?:[-*•]|\d{1,2}[.)])\s+', '', line).strip() for line in text.splitlines())
+                args[key] = [line for line in lines if line]
+        elif wanted == 'integer' and re.fullmatch(r'-?\d{1,15}', text):
+            args[key] = int(text)
+        elif wanted == 'number' and re.fullmatch(r'-?\d{1,15}(?:\.\d{1,15})?', text):
+            args[key] = float(text) if '.' in text else int(text)
+        elif wanted == 'boolean' and text.lower() in ('true', 'false'):
+            args[key] = text.lower() == 'true'
+
+
 LOCAL_TASK_TIMES = {
     'scheduled_time': "HH:MM on the user's clock, exactly as they said it. The app converts it.",
     'scheduled_date': "Day and time on the user's clock for schedule=once, e.g. 2026-08-23T14:30. The app converts it.",
@@ -9497,6 +9525,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         asked = copy.deepcopy(args)
                         split_local_times(name, args, latest_user)
                         fit_preview_size(name, args, schema)
+                        fit_argument_types(args, schema)
                         if args != asked:
                             arguments = json.dumps(args, ensure_ascii=False)
                         jsonschema.validate(args, schema['function']['parameters'])
