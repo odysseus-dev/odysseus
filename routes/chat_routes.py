@@ -11,7 +11,9 @@ import re as _re
 import anyio
 from contextlib import aclosing, nullcontext
 from urllib.parse import urlparse
+from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Dict, Any, AsyncGenerator, List, Optional
 
 from fastapi import APIRouter, Request, HTTPException, Form, Query, Depends
@@ -34,10 +36,7 @@ from src.agent_loop import (
 from src.owner_identity import acting_owner
 from src.agent_runtime.completion import with_failure_note
 from src.agent_runtime.provider_error import ProviderFailure, parse_provider_failure
-from src.agent_runtime.model_tool_surface import (
-    _configured_model_tool_surface,
-    _configured_model_tool_surface_raw,
-)
+from src.agent_runtime.model_tool_surface import _configured_model_tool_surface
 from src import agent_runs
 from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
@@ -49,6 +48,7 @@ from src.context_compactor import (
     start_with_user_message,
     trim_for_context,
 )
+from src.ajax_model import is_ajax_model
 from src.chat_helpers import coerce_message_and_session
 from src.endpoint_resolver import normalize_base as _normalize_base, build_chat_url
 from src.foreground_model_routing import (
@@ -77,6 +77,7 @@ from core.log_safety import redact_url
 from routes.research_routes import _resolve_research_endpoint
 from routes.model_routes import _visible_models
 from routes.chat_helpers import (
+    _incognito_messages,
     resolve_session_auth,
     build_chat_context,
     save_assistant_response,
@@ -2841,6 +2842,8 @@ def setup_chat_routes(
             sess = session_manager.get_session(session)
         except KeyError:
             raise HTTPException(404, f"Session '{session}' not found")
+        if chat_request.incognito or getattr(sess, "is_incognito", False):
+            raise HTTPException(400, "Use /api/chat_stream for incognito conversations.")
         session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
         if session_mode in {"on", "off"}:
             thinking_mode = session_mode
@@ -3401,6 +3404,13 @@ def setup_chat_routes(
             # but BEFORE loading. Prevents cross-user session hijack.
             _session_identity = _verify_session_owner(request, session)
             sess = session_manager.get_session(session)
+            incognito = incognito or bool(getattr(sess, "is_incognito", False))
+            history_session = sess
+            if incognito:
+                history_session = SimpleNamespace(
+                    id=sess.id, owner=getattr(sess, "owner", None),
+                    project_id=getattr(sess, "project_id", None), history=_incognito_messages(session),
+                )
             session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
             # An explicit request-scoped mode (headless eval, API client, or
             # UI override) wins over the persisted session default. The old
@@ -3685,8 +3695,8 @@ def setup_chat_routes(
                 or (
                     _clean_v3_route_requested
                     and (
-                        _has_recent_private_browser_success(sess)
-                        or _has_recent_private_browser_request(sess)
+                        _has_recent_private_browser_success(history_session)
+                        or _has_recent_private_browser_request(history_session)
                     )
                 )
                 or (_private_browser_requested and _private_browser_available)
@@ -3702,7 +3712,7 @@ def setup_chat_routes(
             )
             if _clean_v3_private_browser_warm and (
                 _clean_v3_route_requested
-                or _is_contextual_browser_followup(message, sess)
+                or _is_contextual_browser_followup(message, history_session)
             ):
                 _explicit_browser_intent = True
             if chat_mode == "chat" and _clean_v3_route_requested:
@@ -3713,7 +3723,7 @@ def setup_chat_routes(
                 chat_mode == "chat"
                 and isinstance(message, str)
                 and (not _tool_intent or not _tool_intent.needs_tools)
-                and _is_contextual_web_followup(message, sess)
+                and _is_contextual_web_followup(message, history_session)
             ):
                 _tool_intent = ToolIntent(True, "web", "contextual web lookup follow-up")
                 chat_mode = "agent"
@@ -3726,7 +3736,7 @@ def setup_chat_routes(
                 )
             _contextual_browser_turn_followup = bool(
                 isinstance(message, str)
-                and _is_contextual_browser_followup(message, sess)
+                and _is_contextual_browser_followup(message, history_session)
             )
             if _contextual_browser_turn_followup:
                 _explicit_browser_intent = True
@@ -4024,7 +4034,10 @@ def setup_chat_routes(
             clean_v3_route=_clean_v3_route_requested,
             full_schema_route=(_effective_tool_schema_mode == "full"),
         )
-        _turn_history = getattr(sess, "history", []) or []
+        if incognito:
+            # Context building has now appended this turn to the ephemeral transcript.
+            history_session.history = _incognito_messages(session)
+        _turn_history = getattr(history_session, "history", []) or []
         from src.turn_contract import corrected_browser_target
         _corrected_browser_target = corrected_browser_target(message, _turn_history)
         _turn_capabilities = requested_capabilities(
@@ -4107,7 +4120,7 @@ def setup_chat_routes(
             _use_turn_contract
             and not _turn_capabilities
             and _clean_v3_private_browser_warm
-            and _is_contextual_browser_followup(message, sess)
+            and _is_contextual_browser_followup(message, history_session)
         ):
             # Typed successful browser state plus a referential page request is
             # sufficient to retain the browser family. Do not union this into
@@ -4186,13 +4199,13 @@ def setup_chat_routes(
             and not _explicit_past_chat_search_intent
         )
         _contextual_web_link_followup = _is_contextual_web_link_followup(
-            getattr(sess, "history", []) or [],
+            _turn_history,
             message,
         )
         _contextual_web_turn_followup = bool(
             "search_browser" in _turn_capabilities
-            and _is_contextual_web_followup(message, sess)
-            and _has_recent_web_tool_event(sess)
+            and _is_contextual_web_followup(message, history_session)
+            and _has_recent_web_tool_event(history_session)
             and not _explicitly_denies_web_lookup(message)
         )
         _clean_v3_web_intent = bool(
@@ -4339,9 +4352,15 @@ def setup_chat_routes(
             disabled_tools=disabled_tools,
             last_user_message=message,
         )
-        if _explicitly_denies_tool_use(message):
-            from dataclasses import replace
-
+        # Ajax sends the entire tool catalog even for a bare greeting without a router.
+        greeting_only = (
+            is_ajax_model(sess.model) and not warm_up and not tool_approval_continuation
+            and not att_ids and not active_doc and not active_email_ctx and not do_research
+            and not image_generation_session and not plan_mode
+            and re.fullmatch(r"(?:hi+|hey+|hello+|sup|hiya|howdy|yo+)[.!? ]*", message.strip(), re.I) is not None
+        )
+        skip_turn_tools = greeting_only or _explicitly_denies_tool_use(message)
+        if skip_turn_tools:
             tool_policy = replace(tool_policy, block_all_tool_calls=True)
         if str(_user or "").startswith("sft_"):
             logger.info(
@@ -4375,14 +4394,8 @@ def setup_chat_routes(
             # that have no canvas to drive.
             "photo_editor_open": bool(editor_session),
         }
-        # Spec and the editor retain their protocol-specific selection.
-        # Ordinary canonical turns choose among the admitted capabilities.
-        try:
-            _spec_surface = _configured_model_tool_surface_raw(
-                getattr(sess, "endpoint_url", ""), getattr(sess, "model", ""), _user
-            ) == "spec"
-        except Exception:
-            _spec_surface = False
+        # The editor retains its protocol-specific selection. Other turns, with or
+        # without the Ajax Router, choose among the admitted capabilities.
         try:
             from src.tool_security import owner_is_admin_or_single_user
             _request_authority = request_authority_for_http(
@@ -4403,7 +4416,7 @@ def setup_chat_routes(
                 # autonomy: Auto/YOLO is for the authenticated person who chose it.
                 autonomy=_autonomy if not plan_mode and not _delegated_credential else None,
                 autonomy_enables_execution=_autonomy_enables_execution,
-                canonical_catalog=chat_mode == 'agent' and not (_spec_surface or _photo_editor_active),
+                canonical_catalog=chat_mode == 'agent' and not _photo_editor_active,
                 allow_manager_proposals=not plan_mode and not _delegated_credential
                                         and not unattended_native_runtime(client_runtime_context),
                 allow_full_access=(
@@ -4449,7 +4462,6 @@ def setup_chat_routes(
                 # asks for; manage_notes itself keeps every write to that note
                 # (core.note_agent_scope). A grant never lifts a denial: policy
                 # and disabled tools are still checked before it.
-                from dataclasses import replace as _replace_authority
                 from src.agent_runtime.authority import OperationGrant
                 from src.agent_runtime.resources import seal_owned_scopes
                 _note_scopes = tuple(
@@ -4460,7 +4472,7 @@ def setup_chat_routes(
                 # The request may already grant manage_notes ("make a new note
                 # from this one"), possibly limited to some actions. An authority
                 # holds one grant per tool, so the note chat's grant replaces it.
-                _request_authority = _replace_authority(
+                _request_authority = replace(
                     _request_authority,
                     grants=tuple(g for g in _request_authority.grants if g.tool != "manage_notes")
                     + (OperationGrant("manage_notes"),),
@@ -4486,7 +4498,7 @@ def setup_chat_routes(
         # Keep the permission policy above, but do not apply routing omissions
         # as denials to this separate execution path.
         if (chat_mode == "agent" and not image_generation_session
-                and (_spec_surface or _photo_editor_active or _selected_mailbox_read)):
+                and (_photo_editor_active or _selected_mailbox_read)):
             from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
             from src.tool_utils import get_mcp_manager
             from src.tool_security import blocked_tools_for_owner
@@ -4502,7 +4514,7 @@ def setup_chat_routes(
                 _owner_blocked.update(delegated_credential_blocked_tools())
             if _contract_mgr and not plan_mode and not tool_policy.disable_mcp and not _owner_blocked:
                 _contract_schemas.extend(_contract_mgr.get_all_openai_schemas(load_mcp_disabled_map()))
-            if _explicitly_denies_tool_use(message):
+            if skip_turn_tools:
                 disabled_tools.update(
                     schema["function"]["name"] for schema in _contract_schemas
                 )
@@ -4510,7 +4522,7 @@ def setup_chat_routes(
                 disabled_tools=disabled_tools | set(_owner_blocked),
                 last_user_message=message,
             )
-            _warm_tools = _successful_session_tool_names(sess)
+            _warm_tools = _successful_session_tool_names(history_session)
             _selected_tools = selected_tools_for_request(message)
             if _selected_tools is None and _contextual_browser_turn_followup:
                 # A referential retry targets the browser state established by
@@ -4564,7 +4576,7 @@ def setup_chat_routes(
             if (
                 _selected_tools == {"web_search"}
                 and requests_independent_web_source(message)
-                and _most_recent_successful_web_tool(sess) in {"web_search", "web_fetch"}
+                and _most_recent_successful_web_tool(history_session) in {"web_search", "web_fetch"}
             ):
                 # Candidate URLs already exist in typed web evidence. A second
                 # source is a different page read, not the cached search again.
@@ -4582,7 +4594,7 @@ def setup_chat_routes(
                 # not reopen every search/browser schema. Besides reducing
                 # ambiguity, this avoids one unrelated provider-incompatible
                 # schema invalidating an otherwise valid follow-up request.
-                _recent_web_tool = _most_recent_successful_web_tool(sess)
+                _recent_web_tool = _most_recent_successful_web_tool(history_session)
                 if _recent_web_tool:
                     _selected_tools = {_recent_web_tool}
             if (_selected_tools is None and active_email_ctx
@@ -4612,7 +4624,7 @@ def setup_chat_routes(
                     | ({"manage_notes"} if note_edit_scope is not None else frozenset())
                 ),
                 warm_tools=_warm_tools,
-                message=message, history=getattr(sess, "history", []) or [],
+                message=message, history=_turn_history,
                 request_authority=_request_authority,
             )
             _request_authority = _request_authority.restrict(_contract_policy)
@@ -4622,7 +4634,6 @@ def setup_chat_routes(
             disabled_tools.difference_update(_turn_contract.offered)
             _routed_turn_contract = _turn_contract
             if _clean_v3_preview:
-                from dataclasses import replace
                 from backend.agent.compact_tool_surface import (
                     INTERACTIVE_CORE_TOOLS, PREVIEW_TOOLS, canonical, scope_preview_contract,
                 )
@@ -4723,6 +4734,8 @@ def setup_chat_routes(
             tool_policy = build_effective_tool_policy(
                 disabled_tools=disabled_tools, last_user_message=message,
             )
+            if skip_turn_tools:
+                tool_policy = replace(tool_policy, block_all_tool_calls=True)
         elif chat_mode == "agent" and not image_generation_session:
             from backend.agent.capabilities import filter_schemas
             from src.agent_runtime.canonical_catalog import registered_schemas
@@ -4835,7 +4848,7 @@ def setup_chat_routes(
             # was sent back, so a message sent in the open page had none and
             # a later regenerate/edit of it could not cut the chat by id.
             try:
-                _last_user_msg = next((m for m in reversed(getattr(sess, "history", None) or [])
+                _last_user_msg = next((m for m in reversed(_turn_history)
                                        if getattr(m, "role", None) == "user"), None)
                 _user_db_id = ((getattr(_last_user_msg, "metadata", None) or {}).get("_db_id")
                                if _last_user_msg is not None else None)
@@ -5697,7 +5710,7 @@ def setup_chat_routes(
                         active_document=active_doc,
                         active_email=active_email_ctx,
                         session_id=session,
-                        history_session=sess,
+                        history_session=history_session,
                         messages_hold_history=True,
                         disabled_tools=disabled_tools if disabled_tools else None,
                         tool_policy=tool_policy,

@@ -22,14 +22,19 @@ def no_mailbox(monkeypatch):
 
 def test_mark_all_as_read_selects_the_unread_ones(monkeypatch):
     seen = {}
-    text = call(monkeypatch, "bulk_email", {"action": "mark_read"},
+    text = call(monkeypatch, "bulk_email", {"action": "mark_read", "all_unread": True},
                 _search_uids=lambda *a, **k: ["3", "4"],
                 _bulk_set_flag=lambda uids, *a, **k: seen.update(uids=uids) or len(uids))
     assert seen["uids"] == ["3", "4"] and text.startswith("Done")
 
 
-def test_nothing_selected_is_an_error(monkeypatch):
-    text = call(monkeypatch, "bulk_email", {"action": "delete"})
+@pytest.mark.parametrize("action", ["delete", "archive", "junk", "mark_read", "mark_unread"])
+def test_nothing_selected_is_an_error(monkeypatch, action):
+    def untouched(*args, **kwargs):
+        raise AssertionError("no email was selected")
+
+    text = call(monkeypatch, "bulk_email", {"action": action},
+                _search_uids=untouched, _bulk_set_flag=untouched, _bulk_move=untouched)
     assert text.startswith("Error:") and "nothing changed" in text
 
 

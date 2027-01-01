@@ -3288,6 +3288,8 @@ def compact_schemas(schemas, *, model=None):
         elif function.get('name') == 'edit_image':
             function['description'] = (
                 'Edit the previous image using its image_id from the tool result, or the supplied odysseus://attachment/ID for an upload. '
+                'For a picture in the gallery, put words that describe it in image_id, such as cat: the result lists the '
+                'matching IDs. Gallery pictures are not workspace files; do not search the disk for them. '
                 'For adding objects or changing the scene, use action=prompt and prompt=the requested change. '
                 'Sends the actual source image to the configured image model, preserving the rest. '
                 'Use generate_image only for a new independent image, not edits. '
@@ -4243,6 +4245,24 @@ def email_identifier_error(name, args, *, user_text='', history=()):
     return None
 
 
+def email_change_target(name, args, *, user_text='', history=(), turn_start=None):
+    """Bind an email change to the account and folder its message was shown in."""
+    from src.email_targets import bind_email_change, observations_from_messages
+
+    reader = next((
+        message.get('content') for message in reversed(history or ())
+        if isinstance(message, dict) and message.get('_agent_injected') == 'context'
+        and (message.get('metadata') or {}).get('source') == 'active email reader'), None)
+    before = history[:turn_start] if turn_start is not None else ()
+    previous_answer = next((
+        message.get('content') for message in reversed(before)
+        if message.get('role') == 'assistant' and isinstance(message.get('content'), str)
+        and message['content'].strip()), '')
+    return bind_email_change(
+        name, args, user_text=user_text, previous_answer=previous_answer, reader=reader,
+        observations=observations_from_messages(history, turn_start))
+
+
 def _latest_successful_tool_arguments(history, tool_name):
     """Return arguments from the latest matching call with successful evidence."""
     calls = {}
@@ -4409,7 +4429,7 @@ class PreviewPolicyDecision:
         }
 
 
-_RUN_VERB = r'(?:re-?run|run|re-?start|start|trigger|execute|launch|kick\s+off|kick|fire\s+off|fire|begin)'
+_RUN_VERB = r'(?:re-?run|run|re-?start|start|trigger|execute|launch|kick\s+off|kick|fire\s+off|fire|begin|try(?:\s+out)?|test)'
 _RUN_LEAD = re.compile(
     r"(?:(?:please|pls|ok(?:ay)?|yes|yeah|yep|sure|great|thanks|hey|hi|ajax|now|just|then|and|also|go\s+ahead|"
     r"(?:can|could|would|will)\s+(?:you|u)|i(?:\s+want|\s+need|(?:\s+woul|['’])d\s+like)\s+(?:you\s+)?to|let['’]?s)\b[\s,]*)*",
@@ -4442,6 +4462,9 @@ _RUN_REPORT = re.compile(
 _RUN_FIRST_STEP = re.compile(
     r'(?:|(?:find|show|list|check|look|get|see|view|search|open|resume|unpause|enable|activate|edit|update|change|rename|'
     r'pull\s+up|pick|locate|tell|read|explain|describe|summari[sz]e|give)\b.*)', re.I)
+# "Create a daily weather task and run it once now" starts the new task; without "now" the words may describe its work.
+_RUN_NEW_TASK = re.compile(r'(?:create|add|make|set\s+up|schedule)\b.*\b(?:task|job|automation)\b.*', re.I)
+_RUN_NOW = re.compile(r'\b(?:now|once|immediately|right\s+away|asap)$', re.I)
 _RUN_HYPOTHETICAL = re.compile(
     r'\b(?:how|if|whether|when|whenever|unless|until|after|before|once|to|why|should|would|says?|said|remind)\b', re.I)
 _RUN_QUESTION_LEAD = re.compile(
@@ -4524,6 +4547,12 @@ def _names_a_task(target, names, others=(), *, task_context):
     if {plain, bare} & names:
         return True
     others = set(others) - names
+    if plain.endswith(' one') and task_context:
+        # "the joke one" for "Daily joke at 9am", when no other task has that word.
+        words = set(bare.split())
+        if words and any(words <= set(name.split()) for name in names) and not any(
+                words <= set(name.split()) for name in others):
+            return True
     if bare in others or _RUN_LATER.search(re.split(r'\b(?:tasks?|jobs?|automations?|it|this|that)\b', plain)[-1]):
         return False
     if _RUN_POINTER.fullmatch(plain):
@@ -4576,6 +4605,9 @@ def _asks_to_run(text, names, others=(), *, task_context):
             clause = part.strip()
             clause = clause[_RUN_LEAD.match(clause).end():].strip()
             match = _RUN_OBJECT.fullmatch(clause)
+            if match and before and _RUN_NEW_TASK.fullmatch(before[0]) and _RUN_NOW.search(clause) and (
+                    _RUN_POINTER.fullmatch(match['object'])):
+                return True
             if match and all(_RUN_REPORT.search(item) or _RUN_FIRST_STEP.fullmatch(item)
                              and not _RUN_HYPOTHETICAL.search(item) for item in before):
                 target = reveal(match['object'])
@@ -9087,6 +9119,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             preflight_name, preflight_args,
                             user_text=direct_user_text, history=history,
                         )
+                        if not semantic_error:
+                            preflight_args, semantic_error = email_change_target(
+                                preflight_name, preflight_args, user_text=direct_user_text,
+                                history=history, turn_start=initial_length,
+                            )
                         semantic_error = semantic_error or youtube_reference_error(
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
                         )
@@ -9150,8 +9187,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 round_visual_blocks = []
                 settled_calls = []
                 awaiting_user = False
-                for call in proposed:
+                skipped_calls = set()
+                for index, call in enumerate(proposed):
                     name = offered_tool_alias(call['function']['name'], round_offered)
+                    if terminal_suppression_violation and canonical(name) in permanently_suppressed_tools:
+                        skipped_calls.add(index)
+                        continue
                     arguments = call['function']['arguments']
                     tool_start_emitted = False
                     schema = next((s for s in round_offered if s['function']['name'] == name), None)
@@ -9195,6 +9236,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         args = ground_referenced_note_content(
                             name, args, user_text=direct_user_text, history=history,
+                        )
+                        args, email_target_error = email_change_target(
+                            name, args, user_text=direct_user_text,
+                            history=history, turn_start=initial_length,
                         )
                         # Dispatch the same canonical arguments that policy and
                         # schema validation inspected, including preview-only
@@ -9295,7 +9340,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         semantic_error = semantic_error or email_identifier_error(
                             name, args, user_text=direct_user_text, history=history,
-                        )
+                        ) or email_target_error
                         semantic_error = semantic_error or youtube_reference_error(
                             name, args, user_text=direct_user_text, history=history,
                         )
@@ -10629,6 +10674,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             not is_ajax_model(model) or terminal_guard_block
                             or refused_calls > 3 or round_number >= round_limit
                         )
+                if skipped_calls:
+                    # Keep the provider transcript paired without emitting another error per rejected call.
+                    message['tool_calls'] = [
+                        call for index, call in enumerate(message['tool_calls']) if index not in skipped_calls
+                    ]
+                    logging.getLogger(__name__).info(
+                        'Skipped %d calls to suppressed tools in round %d', len(skipped_calls), round_number,
+                    )
                 if awaiting_user:
                     break
                 if round_visual_blocks:

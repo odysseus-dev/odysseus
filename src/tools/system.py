@@ -497,6 +497,18 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     ScheduledTask.prompt.contains(query_filter),
                 ))
             tasks = q.order_by(ScheduledTask.created_at.desc()).all()
+            if not tasks and query_filter and not name_filter:
+                # "jokes" or "tells jokes" should still find "Daily joke".
+                words = {word.removesuffix("s") for word in re.findall(r"\w{3,}", query_filter.lower())} - {"task"}
+                every = db.query(ScheduledTask)
+                if owner:
+                    every = every.filter(ScheduledTask.owner == owner)
+                if status_filter:
+                    every = every.filter(ScheduledTask.status == status_filter)
+                tasks = [
+                    task for task in every.order_by(ScheduledTask.created_at.desc()).all()
+                    if any(word in f"{task.name} {task.prompt}".lower() for word in words)
+                ]
             if not tasks:
                 suffix = f" matching '{name_filter or query_filter}'" if (name_filter or query_filter) else ""
                 return {"response": f"No scheduled tasks found{suffix}.", "exit_code": 0}

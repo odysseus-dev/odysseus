@@ -36,6 +36,7 @@ from mcp.types import Tool, TextContent
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.email_mime import decode_text_part as _decode_text_part
+from src import imap_search
 from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
@@ -329,6 +330,46 @@ def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict |
     return None
 
 
+def _searched_account_label(account: str | None) -> str:
+    """The one account a lookup used, for results that do not name it per email."""
+    if _fixture_email_enabled():
+        return ""
+    row = _resolve_account_from_rows(_list_accounts_raw(), account)
+    return _account_label(row) if row else ""
+
+
+_ACCOUNT_BOUND_CHANGES = frozenset({
+    "archive_email", "delete_email", "mark_email_read", "manage_email_state", "bulk_email",
+    "unsubscribe_email", "reply_to_email",
+})
+
+
+def _change_account_error(name: str, arguments: dict) -> str | None:
+    """A UID names a different email in each account, so a change never guesses the account."""
+    selects = arguments.get("uid") or arguments.get("uids") or arguments.get("all_unread")
+    if not selects or not (name in _ACCOUNT_BOUND_CHANGES or name == "block_sender"):
+        return None
+    rows = _fixture_account_rows() if _fixture_email_enabled() else _list_accounts_raw()
+    if len(rows) < 2:
+        return None
+    labels = "; ".join(_account_label(row) for row in rows)
+    selector = str(arguments.get("account") or "").strip()
+    if not selector:
+        return (f"Error: there are several email accounts and none was given, so nothing changed. "
+                f"Pass the account of the emails the user means, and only their UIDs. Do not repeat the call "
+                f"for every account. If it is not clear, ask the user. Accounts: {labels}")
+    wanted = selector.lower()
+    if any(wanted in {str(row.get("id") or "").lower(), _account_label(row).lower()} for row in rows):
+        return None
+    # The resolver takes the first partial or similar name, which can be another account.
+    matching = sum(any(wanted in str(row.get(key) or "").lower() for key in ("name", "imap_user", "from_address"))
+                   for row in rows)
+    if matching != 1 and wanted != "default":
+        return (f"Error: {selector!r} does not name exactly one email account, so nothing changed. "
+                f"Pass the full account name and address. Accounts: {labels}")
+    return None
+
+
 def _load_config(account: str | None = None) -> dict:
     """Return the full config dict for the requested account (or default).
 
@@ -371,7 +412,7 @@ def _load_config(account: str | None = None) -> dict:
     rows = _filter_accounts_for_owner(raw_rows)
     row = _resolve_account_from_rows(rows, account)
     if (_current_owner() or raw_rows) and not rows:
-        raise ValueError("No email account is configured for the authenticated owner")
+        raise ValueError("No email account is configured for the authenticated owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")
     if account and not row:
         available = ", ".join(_account_label(r) for r in rows)
         raise ValueError(f"Email account not found for selector {account!r}. Available accounts: {available}")
@@ -550,6 +591,19 @@ def _resolve_folder(conn, preferred: str, role: str) -> str:
     return preferred
 
 
+def _missing_folder(conn, dest_folder: str) -> str | None:
+    """Explain a refused move when the mailbox does not have the destination."""
+    names = [name for name in map(_folder_name_from_list_line, _list_folder_lines(conn)) if name]
+    if not names or dest_folder in names or dest_folder.upper() == "INBOX":
+        return None
+    return (f"Failed to move the email: this mailbox has no {dest_folder} folder. No email was changed. "
+            "Tell the user. Do not delete permanently or use another action instead unless the user asks for it.")
+
+
+class _MissingMailFolder(Exception):
+    """The mailbox has no folder for this move."""
+
+
 def _folder_role_from_name(name: str) -> str:
     lower = (name or "").lower()
     if "trash" in lower or "bin" in lower or "deleted" in lower:
@@ -571,7 +625,8 @@ def _decode_header(raw):
         # whitespace), and whitespace between two adjacent encoded-words is
         # dropped. The old " ".join produced "Re:  Jose" style double spaces
         # on every non-ASCII subject or sender.
-        return str(email.header.make_header(email.header.decode_header(raw)))
+        # An encoded header can hold line breaks; results print one field per line.
+        return _clean_header_value(email.header.make_header(email.header.decode_header(raw)))
     except Exception:
         # Malformed header or unknown charset: lossy per-part decode
         decoded = []
@@ -583,7 +638,7 @@ def _decode_header(raw):
                     decoded.append(data.decode("utf-8", errors="replace"))
             else:
                 decoded.append(data)
-        return "".join(decoded)
+        return _clean_header_value("".join(decoded))
 
 
 def _uid_from_fetch_meta(meta_b: bytes) -> str:
@@ -2299,14 +2354,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                                      account=account, date_from=date_from, date_to=date_to)
     if indexed:
         return indexed
-    q = str(query).replace("\\", "\\\\").replace('"', '\\"')
-    # MIME filenames live in Content-Disposition or Content-Type parameters.
-    # Several providers omit those part headers from TEXT searches, so include
-    # both explicitly. IMAP OR is binary, hence the nested expression.
-    search_cmd = (
-        f'(OR (OR (OR FROM "{q}" SUBJECT "{q}") TEXT "{q}") '
-        f'(OR HEADER Content-Disposition "{q}" HEADER Content-Type "{q}"))'
-    )
+    search_cmd = imap_search.criteria_for_terms(_email_search_terms(str(query)) or [str(query).strip()])
     search_cmd += _imap_sent_date_criteria(start, end)
     if folders is None:
         folders = ["INBOX", "Sent", "Archive"]
@@ -2320,7 +2368,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                 status, _ = conn.select(_q(folder), readonly=True)
                 if status != "OK":
                     continue
-                status, data = conn.uid("SEARCH", None, search_cmd)
+                status, data = imap_search.uid_search(conn, search_cmd)
                 if status != "OK" or not data or not data[0]:
                     continue
                 uid_list = list(reversed(data[0].split()))
@@ -3345,6 +3393,9 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = ""):
         if status != "OK":
             # Fallback: UID copy, then selectively delete exactly these UIDs.
             if not copy_then_delete_uids(conn, sorted(existing_uids, key=int), dest_arg):
+                missing = _missing_folder(conn, dest_folder)
+                if missing:
+                    raise _MissingMailFolder(missing)
                 return 0
 
         # Some IMAP servers return OK for a multi-UID MOVE without applying it.
@@ -3428,6 +3479,9 @@ def _move_message(uid, source_folder, dest_folder, account=None, role: str = "")
             return True
         # Fallback: UID copy, then selectively delete exactly this UID.
         ok = copy_then_delete_uids(conn, [uid], dest_arg)
+        missing = None if ok else _missing_folder(conn, dest_folder)
+        if missing:
+            raise _MissingMailFolder(missing)
     finally:
         conn.logout()
     return ok
@@ -4102,7 +4156,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 rows = _fixture_account_rows()
             if not rows:
                 if _current_owner():
-                    return [TextContent(type="text", text="No email accounts configured for this owner.")]
+                    return [TextContent(type="text", text="No email accounts configured for this owner. Say so and give the user this link to add one: [Open Email settings](#settings-email)")]
                 return [TextContent(
                     type="text",
                     text=(
@@ -4123,6 +4177,9 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text="\n".join(lines))]
 
         acct = arguments.get("account")  # consumed by all email ops
+        account_error = _change_account_error(name, arguments)
+        if account_error:
+            return [TextContent(type="text", text=account_error)]
 
         if name == "list_emails":
             # Reject invalid ranges once, before fixture/cache/account dispatch;
@@ -4221,7 +4278,10 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
 
             lines = header_lines + [f"Found {len(results)} email(s):\n"]
             for i, em in enumerate(results, 1):
-                line = f"{i}. **{em['subject']}**\n   From: {em['from']} ({em['from_address']})\n   Date: {em['date']}\n   UID: {em['uid']}"
+                line = (
+                    f"{i}. **{em['subject']}**\n   From: {em['from']} ({em['from_address']})\n   Date: {em['date']}\n"
+                    f"   UID: {em['uid']}\n   Folder: {arguments.get('folder', 'INBOX')}"
+                )
                 if em.get("_account"):
                     account_label = em.get("_account")
                     if em.get("_account_email"):
@@ -4255,11 +4315,13 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 f"Found {len(candidates)} unsubscribe candidate(s) from {result.get('scanned', 0)} scanned emails.",
                 "Review these with the user before executing. Mailto methods can use unsubscribe_email; URL methods require browser/web tools after approval.\n",
             ]
+            searched_account = _searched_account_label(acct)
             for i, cand in enumerate(candidates, 1):
                 lines.append(
                     f"{i}. **{cand.get('subject') or '(no subject)'}**\n"
                     f"   From: {cand.get('from_name') or cand.get('from_address') or ''} ({cand.get('from_address') or ''})\n"
                     f"   UID: {cand.get('uid')}  Folder: {cand.get('folder')}\n"
+                    + (f"   Account: {searched_account}\n" if searched_account else "") +
                     f"   Score: {cand.get('score')}  Matching emails: {cand.get('duplicate_count', 1)}  Reasons: {', '.join(cand.get('reasons') or [])}"
                 )
                 for j, method in enumerate(cand.get("methods") or []):
@@ -4318,14 +4380,15 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 "Review with the user before moving, deleting, unsubscribing, or blocking senders.\n",
             ]
             for i, item in enumerate(candidates, 1):
-                account_label = item.get("account") or "default"
-                if item.get("account_email"):
+                account_label = item.get("account") or _searched_account_label(acct) or "default"
+                if item.get("account") and item.get("account_email"):
                     account_label += f" <{item['account_email']}>"
                 lines.append(
                     f"{i}. **{item.get('subject') or '(no subject)'}**\n"
                     f"   From: {item.get('from') or item.get('from_address') or '(unknown)'} ({item.get('from_address') or ''})\n"
                     f"   Date: {item.get('date') or ''}\n"
                     f"   UID: {item.get('uid')}\n"
+                    f"   Folder: {arguments.get('folder', 'INBOX')}\n"
                     f"   Account: {account_label}\n"
                     f"   Spam score: {item.get('spam_score', 0)}"
                 )
@@ -4386,6 +4449,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 return [TextContent(type="text", text=f"Error: Search failed: {e}")]
             if not hits:
                 return [TextContent(type="text", text=f'No emails matched "{q}".')]
+            searched_account = _searched_account_label(acct)
             lines = [f'Found {len(hits)} email(s) matching "{q}":\n']
             for i, em in enumerate(hits, 1):
                 lines.append(
@@ -4400,6 +4464,8 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     if em.get("_account_email"):
                         account_label += f" <{em['_account_email']}>"
                     lines.append(f"   Account: {account_label}")
+                elif searched_account:
+                    lines.append(f"   Account: {searched_account}")
                 if em.get("_source") == "index":
                     lines.append("   Source: cached index")
                 if em.get('to'):
@@ -4435,6 +4501,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 f"**From:** {result['from']} ({result['from_address']})\n"
                 f"**Date:** {result['date']}\n"
                 f"**UID:** {result['uid']}\n"
+                f"**Folder:** {arguments.get('folder', 'INBOX')}\n"
                 f"**Account:** {result.get('account', 'default')} ({result.get('account_email', '')})\n"
                 f"**Message-ID:** {result['message_id']}\n"
             )
@@ -4663,7 +4730,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             folder = arguments.get("folder", "INBOX")
             all_unread = bool(arguments.get("all_unread", False))
             uids = arguments.get("uids") or []
-            if all_unread or (action == "mark_read" and not uids):
+            if all_unread:
                 uids = _search_uids(folder, "UNSEEN", account=acct)
                 if not uids:
                     return [TextContent(type="text", text=f"There are no unread emails in {folder}; nothing to change.")]
@@ -4700,6 +4767,8 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                         verb = "moved to Trash"
                 else:
                     return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/delete/junk.")]
+            except _MissingMailFolder:
+                raise
             except Exception as e:
                 return [TextContent(type="text", text=f"Bulk {action} failed after partial work: {e}")]
             if changed_n <= 0:
