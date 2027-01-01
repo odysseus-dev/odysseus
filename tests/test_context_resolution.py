@@ -486,3 +486,14 @@ async def test_bound_endpoint_url_stays_out_of_repr_and_metrics(monkeypatch):
     assert resolution.applies_to(endpoint, "acme-model")
     for rendered in (repr(resolution), str(resolution), json.dumps(resolution.to_dict())):
         assert "pw-secret" not in rendered and "query-secret" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_probe_client_trusts_the_extra_ca_bundle(monkeypatch):
+    model_trust = object()
+    monkeypatch.setattr(cr, "llm_verify", lambda: model_trust)
+    network = _install(monkeypatch, _FakeNetwork({"/models": _Response(404, None)}))
+    await resolve_effective_context(REMOTE, "acme-model", headers=AUTH)
+    assert network.client_kwargs and all(
+        kwargs.get("verify") is model_trust for kwargs in network.client_kwargs
+    )

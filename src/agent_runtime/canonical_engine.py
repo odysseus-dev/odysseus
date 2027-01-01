@@ -302,7 +302,8 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
                    'arguments': json.dumps(call['arguments'], allow_nan=False)}
                   for index, call in enumerate(written)]
     elif not calls:
-        raise RunValidationError('Empty native tool batch')
+        raise RunValidationError(
+            'A tool call could not be read, so nothing was run. Send one complete call at a time')
     validated, ids, operations = [], set(), set()
     for call in calls:
         if not isinstance(call, dict):
@@ -1598,6 +1599,7 @@ async def stream_execution(options, profile):
                         reasoning_effort=options.get('reasoning_effort'),
                         round_id=round_id, hook=hook,
                         d13_submission=submission,
+                        _report_unreadable_calls=hook is None and d13 is None,
                         fallback_candidates=route_fallbacks,
                         fallback_statuses=options.get('fallback_statuses') if route_fallbacks else None,
                         candidate_route_descriptors=route_descriptors,
@@ -1702,7 +1704,7 @@ async def stream_execution(options, profile):
                                            denial_authority=effective_authority.restrict(
                                                disabled_tools=native_denials))
                 except ValueError as exc:
-                    if hook is not None or not (result.calls or tries_a_text_call(result.text or '')):
+                    if hook is not None or not (result.native_seen or tries_a_text_call(result.text or '')):
                         raise
                     state.transition(Phase.EXECUTING)
                     err_msg = _validation_message(exc)
@@ -1723,9 +1725,10 @@ async def stream_execution(options, profile):
                             True, state.rounds, round_reasoning=result.reasoning,
                         )
                     else:
-                        history.append({'role': 'assistant', 'content': result.text or ''})
+                        if result.text.strip():
+                            history.append({'role': 'assistant', 'content': result.text})
                         history.append({
-                            'role': 'user',
+                            'role': 'user', '_agent_injected': True, '_harness_control': True,
                             'content': f'Tool call validation error: {err_msg}. Use only offered tools with valid JSON arguments.',
                         })
                     if isinstance(exc, SelectionReviewError) and len(reviewed_selections) < _MAX_SELECTION_REVIEWS:
