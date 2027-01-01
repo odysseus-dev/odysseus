@@ -239,6 +239,16 @@ def test_approximate_calendar_count_is_a_contract_limit():
     )
 
 
+def test_bare_email_discovery_keeps_the_email_family_available():
+    message = "show emails"
+    contract = resolve(message)
+    offered = {name.rsplit("__", 1)[-1] for name in contract.offered}
+    # The sealed start operation is still required, but the follow-up list and
+    # read calls must remain on the surface for discovery to complete.
+    assert {"list_email_accounts", "list_emails", "search_emails", "read_email"} <= offered
+    assert {name.rsplit("__", 1)[-1] for name in contract.required} == {"list_email_accounts"}
+
+
 def test_explicit_email_attachment_read_is_sealed_and_available():
     message = "open attachment 0 on email UID 112 and tell me what it is"
     assert selected_tools_for_request(message) == {"download_attachment"}
@@ -342,13 +352,22 @@ def test_available_tools_execution_boilerplate_is_not_a_tool_inventory_request()
         RequiredReadOperation("manage_calendar", {"action": "list_events"}, 3),
     ),
     (
-        "resolve priya shah in my contacts",
-        RequiredReadOperation("manage_contact", {"action": "search", "query": "priya shah"}),
+        "resolve priya jordan in my contacts",
+        RequiredReadOperation("manage_contact", {"action": "search", "query": "priya jordan"}),
     ),
 ])
 def test_unseen_safe_inventory_wording_is_sealed(message, expected):
     assert required_read_operation_for_request(message) == expected
     assert requested_capabilities(message)
+
+
+@pytest.mark.parametrize("message, asks", [
+    ("Ask a stronger model about this.", True),
+    ("Can you ask another, or ask the smarter model to check it?", True),
+    ("What better model can I run for reviews?", False),
+])
+def test_asking_for_a_stronger_model_uses_the_teacher(message, asks):
+    assert (selected_tools_for_request(message) == {"ask_teacher"}) is asks
 
 
 def test_explicit_teacher_review_uses_teacher_tool():

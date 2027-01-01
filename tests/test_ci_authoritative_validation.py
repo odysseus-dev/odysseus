@@ -119,3 +119,6 @@ def test_dependency_review_audits_requirement_sets_independently_and_combined():
     assert "pip-audit -r requirements-dev.txt --strict" in workflow
     assert "pip-audit -r requirements-optional.txt --strict" in workflow
     assert "pip-audit -r requirements-dev.txt -r requirements-optional.txt --strict" in workflow
+
+    ignored = re.findall(r"--ignore-vuln\s+(\S+)", workflow)
+    assert ignored == ["GHSA-rr9w-vmjp-9cg9"] * 4

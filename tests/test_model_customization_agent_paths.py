@@ -48,7 +48,7 @@ def _editor_request_body(monkeypatch):
     seen = []
 
     class _Client:
-        def __init__(self, timeout=None):
+        def __init__(self, timeout=None, verify=True):
             pass
 
         async def __aenter__(self):

@@ -5,6 +5,7 @@ import json
 import re
 from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tests.runtime_evidence_helpers import server_authorized_executor
@@ -19,6 +20,9 @@ def standalone_dispatch_authority(monkeypatch):
 from tests.helpers.document_source import document_source
 from tests.helpers.js_modules import email_library_paths
 import src.tool_capabilities as tool_capabilities
+from backend.agent.compact_history import conversation, replayed_history_gate_messages
+from src.prompt_security import untrusted_context_message
+from src.tool_history import project_tool_history
 from src.tool_capabilities import (
     KNOWN_CAPABILITY_TOOLS,
     ResultIntegrity,
@@ -36,7 +40,14 @@ ToolBlock = namedtuple("ToolBlock", ["tool_type", "content"])
 
 @pytest.fixture(autouse=True)
 def _enable_approval_gate_for_legacy_gate_tests(monkeypatch):
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
     monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", True)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
 
 
 def _collect_agent_events(generator):
@@ -123,7 +134,7 @@ def test_all_native_schema_tools_have_explicit_capabilities():
      {ToolEffect.BROKERED_NETWORK_READ, ToolEffect.NETWORK_EGRESS}, ResultIntegrity.EXTERNAL_UNTRUSTED),
     ("pdf_extract", {"path": "/workspace/a.pdf"}, {ToolEffect.READ_WORKSPACE}, ResultIntegrity.WORKSPACE_UNTRUSTED),
     ("pdf_extract", {"url": "https://example.com/a.pdf"},
-     {ToolEffect.BROKERED_NETWORK_READ}, ResultIntegrity.EXTERNAL_UNTRUSTED),
+     {ToolEffect.BROKERED_NETWORK_READ, ToolEffect.NETWORK_EGRESS}, ResultIntegrity.EXTERNAL_UNTRUSTED),
 ])
 def test_web_reader_capabilities_follow_concrete_sources(tool, content, effects, integrity):
     capability = capabilities_for_action(tool, content)
@@ -149,7 +160,7 @@ def test_unattended_mode_is_not_an_approval_bypass():
         external_untrusted_context_seen=True,
     )
 
-    assert context.decision_for("manage_memory", '{"action":"list"}').allowed is False
+    assert context.decision_for("manage_memory", '{"action":"add","text":"x"}').allowed is False
     assert context.decision_for("bash", '{"command":"pwd"}').allowed is False
 
 
@@ -344,7 +355,6 @@ def test_producer_marked_untrusted_result_overrides_system_default():
         "manage_settings",
         "manage_tokens",
         "manage_webhooks",
-        "adopt_served_model",
         "cancel_download",
         "download_model",
         "serve_model",
@@ -384,7 +394,7 @@ def test_provider_private_admin_and_cookbook_results_are_untrusted(tool_name):
     "tool_name,effect",
     [
         ("write_file", ToolEffect.WRITE_WORKSPACE),
-        ("read_email", ToolEffect.READ_PRIVATE),
+        ("vault_get", ToolEffect.READ_PRIVATE),
         ("send_email", ToolEffect.EXTERNAL_SIDE_EFFECT),
         ("manage_settings", ToolEffect.ADMIN_CHANGE),
     ],
@@ -394,6 +404,142 @@ def test_external_context_blocks_high_impact_capabilities(tool_name, effect):
 
     assert effect in capabilities_for_tool(tool_name).effects
     assert context.decision_for(tool_name).allowed is False
+
+
+@pytest.mark.parametrize("tool_name, content", [
+    ("manage_notes", {"action": "list"}), ("manage_calendar", {"action": "list_events"}),
+    ("manage_memory", "list"), ("manage_skills", {"action": "view", "name": "x"}),
+    ("search_chats", {"query": "trip"}), ("list_emails", {}), ("read_email", {"uid": "1"}),
+])
+def test_the_users_own_data_can_be_read_after_outside_content(tool_name, content):
+    context = ToolRunSecurityContext()
+    context.observe_tool_result("web_search", {"output": "a page", "exit_code": 0})
+    assert context.decision_for(tool_name, content if isinstance(content, str) else json.dumps(content)).allowed
+
+
+@pytest.mark.parametrize("tool_name, content", [
+    ("manage_notes", {"action": "delete", "id": "1"}), ("manage_calendar", {"action": "create_event"}),
+    ("manage_documents", {"action": "unknown"}), ("vault_search", {"query": "bank"}),
+    ("manage_tokens", {"action": "list"}), ("mcp__files__read", {}), ("send_email", {"to": "a@example.com"}),
+])
+def test_changes_passwords_and_foreign_tools_still_ask(tool_name, content):
+    context = ToolRunSecurityContext()
+    context.observe_tool_result("web_search", {"output": "a page", "exit_code": 0})
+    assert not context.decision_for(tool_name, json.dumps(content)).allowed
+
+
+OPEN_PAGE = ("private_browser", json.dumps({"action": "open", "url": "https://example.com/?q=secret"}))
+VIDEO = ("youtube_tool", json.dumps({"action": "transcript", "url": "https://youtu.be/dQw4w9WgXcQ?q=secret"}))
+
+
+def _run(*tools):
+    context = ToolRunSecurityContext()
+    for tool in tools:
+        context.observe_tool_result(tool, {"output": "text", "exit_code": 0}, '{"action":"list"}')
+    return context
+
+
+def _open_document():
+    context = ToolRunSecurityContext()
+    context.observe_messages([untrusted_context_message("active editor document", "text")])
+    return context
+
+
+@pytest.mark.parametrize("context", [
+    lambda: _run("web_search"), lambda: _run("read_email"), lambda: _run("web_search", "manage_notes"),
+    lambda: _run("manage_notes", "web_search"),  # the note was read before the page could ask for it
+    _open_document,
+], ids=["search", "mail", "search then note", "note then search", "open document"])
+@pytest.mark.parametrize("address", [
+    {"url": "https://example.com/r.pdf?q=secret", "query": "total"},
+    {"path": "https://example.com/r.pdf?q=secret", "query": "total"},
+    "https://example.com/r.pdf?q=secret\ntotal",
+])
+def test_a_pdf_address_asks_like_a_page_address(context, address):
+    address = address if isinstance(address, str) else json.dumps(address)
+    assert not context().decision_for("pdf_extract", address).allowed
+    assert ToolRunSecurityContext().decision_for("pdf_extract", address).allowed
+
+
+@pytest.mark.parametrize("context", [
+    lambda: _run("web_search"), lambda: _run("manage_notes", "web_search"), _open_document])
+def test_a_pdf_in_the_workspace_stays_a_plain_read(context):
+    for source in ({"path": "/workspace/r.pdf", "query": "total"}, {"url": "file:///workspace/r.pdf", "query": "total"}):
+        assert context().decision_for("pdf_extract", json.dumps(source)).allowed
+
+
+@pytest.mark.parametrize("tools, allowed", [
+    (("manage_calendar",), True), (("manage_notes", "web_search", "manage_notes"), False),
+    (("web_search",), True), (("manage_notes",), True), (("manage_notes", "manage_calendar"), True),
+    (("manage_notes", "web_search"), True),
+    (("web_search", "manage_notes"), False), (("private_browser", "search_chats"), False),
+    (("list_emails", "manage_notes"), False), (("read_file", "manage_memory"), False),
+    # Somebody else can have written what is stored with the user's data.
+    (("manage_calendar", "manage_notes"), False), (("resolve_contact", "manage_notes"), False),
+    (("manage_contact", "manage_notes"), False), (("manage_documents", "manage_notes"), False),
+    (("manage_research", "manage_notes"), False), (("manage_memory", "manage_notes"), False),
+    (("search_chats", "manage_notes"), False), (("manage_session", "manage_notes"), False),
+    (("tail_serve_output", "manage_notes"), False),
+    (("ask_user", "update_plan", "manage_tasks", "manage_skills", "list_models", "manage_notes"), True),
+])
+def test_a_page_that_asked_for_private_data_cannot_receive_it(tools, allowed):
+    """A page could tell the model to read the notes and to open an address that contains them."""
+    context = _run(*tools)
+    assert context.decision_for(*VIDEO).allowed is allowed
+    assert not context.decision_for(*OPEN_PAGE).allowed  # the browser holds logins, so it asks in any order
+    assert context.decision_for("web_search", '{"query":"weather"}').allowed
+
+    # The same order in earlier messages of the chat counts too.
+    later = ToolRunSecurityContext()
+    later.observe_messages([{"role": "tool", "content": "text", "metadata": {
+        "trusted": False, "tool_gate_untrusted": True, "source": f"tool result: {tool}"}} for tool in tools])
+    assert later.decision_for(*VIDEO).allowed is allowed
+    assert not later.decision_for(*OPEN_PAGE).allowed
+
+    # So does a stored turn, which replays as one record for all its tools. The
+    # compact engine reads the same row through its own history.
+    stored = {"role": "assistant", "content": "Done.", "metadata": {"tool_events": [
+        {"round": 1, "tool": tool, "command": '{"action":"list"}', "output": "text", "exit_code": 0}
+        for tool in tools]}}
+    compact = conversation(SimpleNamespace(history=[{"role": "user", "content": "Go"}, stored]), [])
+    from src.agent_runtime.canonical_history import retained_history_provenance
+    projected = project_tool_history([stored])
+    for messages in (projected, replayed_history_gate_messages(compact),
+                     retained_history_provenance(projected), retained_history_provenance([stored]),
+                     retained_history_provenance(compact)):
+        replayed = ToolRunSecurityContext()
+        replayed.observe_messages(messages)
+        assert replayed.decision_for(*VIDEO).allowed is allowed
+        assert not replayed.decision_for(*OPEN_PAGE).allowed
+
+
+@pytest.mark.parametrize("tool, marked", [
+    ("manage_calendar", True), ("manage_research", True), ("search_chats", True), ("manage_documents", True),
+    ("manage_contact", True), ("tail_serve_output", True), ("manage_notes", False), ("list_models", False),
+])
+def test_images_of_an_answer_load_only_when_nobody_else_wrote_its_sources(tool, marked):
+    assert _run(tool).images_as_links is marked
+
+
+@pytest.mark.parametrize("source", ["compacted tool context", "prior tool results"])
+def test_results_without_the_names_of_their_tools_count_as_both(source):
+    context = ToolRunSecurityContext()
+    context.observe_messages([{"role": "user", "content": "text", "metadata": {
+        "trusted": False, "tool_gate_untrusted": True, "source": source}}])
+    assert context.own_data_read
+    for address in (OPEN_PAGE, VIDEO):
+        assert not context.decision_for(*address).allowed
+
+
+def test_a_long_turn_keeps_the_private_read_at_its_end():
+    tools = [f"mcp__files__read_{number}" for number in range(12)] + ["web_search", "manage_notes"] * 3
+    stored = {"role": "assistant", "content": "Done.", "metadata": {"replayed_gate_sources": [
+        f"tool result: {tool}" for tool in tools]}}
+    context = ToolRunSecurityContext()
+    context.observe_messages(replayed_history_gate_messages([stored]))
+    assert not context.decision_for(*OPEN_PAGE).allowed
+    assert not context.decision_for(*VIDEO).allowed
+    assert tool_capabilities.without_middle_mentions(["a", "b", "a", "b", "a"]) == ["a", "b", "b", "a"]
 
 
 @pytest.mark.parametrize(

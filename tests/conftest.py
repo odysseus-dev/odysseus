@@ -26,6 +26,8 @@ def discard_mock_provider_clients():
             if not isinstance(client, RealHTTPXAsyncClient):
                 del llm_core._loop_http_clients[loop]
 
+os.environ["ODYSSEUS_BROWSER_AUTO_INSTALL"] = "0"  # tests never download a browser
+
 # Isolate import-time database and filesystem defaults before collection.
 # File-backed databases remain fixture-owned. Cleanup restores the caller.
 # Keep the existing generated environment-reference locations stable.
@@ -83,9 +85,7 @@ if "src.database" not in sys.modules:
     _db.ModelEndpoint = MagicMock()
     sys.modules["src.database"] = _db
 
-# Pre-import core.models before test_agent_loop.py's module-level stubs
-# run (it replaces sys.modules['core.models'] with a MagicMock during
-# collection, which breaks session import in subsequent tests).
+# Load core.models before a test file can put a stand-in for it in sys.modules.
 import core.models  # noqa: E402
 
 def pytest_addoption(parser):
@@ -366,10 +366,11 @@ def _no_leaked_module_stubs():
     Bare stubs present before the test starts are ignored: this guards against
     new leaks, it does not police import state the session began with.
     """
-    from tests.helpers.import_state import bare_module_stubs, clear_module
+    from tests.helpers.import_state import bare_module_stubs, clear_module, realign_package_attributes
 
     before = bare_module_stubs()
     yield
+    realign_package_attributes()
     leaked = sorted(bare_module_stubs() - before)
     if not leaked:
         return

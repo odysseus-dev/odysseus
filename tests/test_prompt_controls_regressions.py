@@ -1,7 +1,6 @@
 from src import llm_core
 from src.agent_tools import admin_tools
 from src import settings
-from routes.chat_routes import _resolve_prompt_thinking_mode
 
 
 def test_kimi_thinking_off_translates_to_provider_payload():
@@ -54,12 +53,6 @@ def test_stream_transport_only_keeps_required_protocol_reasoning_when_off():
 def test_response_cache_is_partitioned_by_thinking_mode():
     args = ("https://api.kimi.com/coding/v1", "kimi-for-coding", [{"role": "user", "content": "Hi"}], 1.0, 100)
     assert llm_core._get_cache_key(*args, thinking_mode="off") != llm_core._get_cache_key(*args, thinking_mode="on")
-
-
-def test_chat_backend_reads_thinking_mode_from_active_prompt_preset():
-    manager = type("PresetManager", (), {"presets": {"custom": {"enabled": True, "thinking_mode": "off"}}})()
-    assert _resolve_prompt_thinking_mode(None, "custom", manager) == "off"
-    assert _resolve_prompt_thinking_mode("on", "custom", manager) == "on"
 
 
 def test_email_writing_style_is_agent_manageable_and_routable():

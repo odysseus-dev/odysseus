@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import ntpath
 import os
+import posixpath
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -18,7 +20,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
-from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool
+from src.tool_security import BUILTIN_EMAIL_TOOLS, is_own_account_tool, is_public_blocked_tool
 
 
 class ToolEffect(str, Enum):
@@ -35,6 +37,13 @@ class ToolEffect(str, Enum):
     ADMIN_CHANGE = "admin_change"
     DESTRUCTIVE = "destructive"
     USER_INTERACTION = "user_interaction"
+
+
+SIDE_EFFECTS = frozenset({
+    ToolEffect.WRITE_PRIVATE, ToolEffect.WRITE_WORKSPACE, ToolEffect.EXECUTE_CODE,
+    ToolEffect.EXTERNAL_SIDE_EFFECT, ToolEffect.DESTRUCTIVE, ToolEffect.ADMIN_CHANGE,
+    ToolEffect.UI_SIDE_EFFECT,
+})
 
 
 class ResultIntegrity(str, Enum):
@@ -218,7 +227,7 @@ _register(
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
 _register(
-    {"edit_image", "generate_image", "trigger_research"},
+    {"edit_image", "generate_image", "generate_video", "trigger_research"},
     ToolEffect.NETWORK_EGRESS,
     ToolEffect.WRITE_PRIVATE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
@@ -277,7 +286,6 @@ _register(
 )
 _register(
     {
-        "adopt_served_model",
         "cancel_download",
         "download_model",
         "serve_model",
@@ -596,6 +604,22 @@ def _is_declared_local_mcp_read_tool(
     return True
 
 
+def _is_trusted_mcp_read_tool(tool_name: Any) -> bool:
+    """A reading tool of an MCP server that the administrator trusts in Settings."""
+    if not (isinstance(tool_name, str) and tool_name.startswith("mcp__")):
+        return False
+    check = getattr(_current_mcp_manager(), "is_trusted_read", None)
+    return callable(check) and check(tool_name) is True
+
+
+def _is_open_world_mcp_read_tool(tool_name: Any) -> bool:
+    """A trusted reading tool that may pass its arguments on to somebody else.
+
+    MCP assumes that of every tool, unless its server declares ``openWorldHint: false``.
+    """
+    return _is_trusted_mcp_read_tool(tool_name) and not _current_mcp_manager().stays_on_its_server(tool_name)
+
+
 def _is_declared_local_mcp_write_tool(
     tool_name: Any, server_id: str | None = None
 ) -> bool:
@@ -645,6 +669,8 @@ def capabilities_for_tool(tool_name: Any) -> ToolCapabilities:
         return _LOCAL_MCP_READ_CAPABILITIES
     if _is_declared_local_mcp_write_tool(tool_name):
         return _LOCAL_MCP_WRITE_CAPABILITIES
+    if _is_trusted_mcp_read_tool(tool_name):
+        return _LOCAL_MCP_READ_CAPABILITIES
     return _UNKNOWN_CAPABILITIES
 
 
@@ -764,6 +790,16 @@ _ACTION_ALIASES: Mapping[str, Mapping[str, str]] = MappingProxyType(
                 "remove_item": "toggle_item",
             }
         ),
+        "manage_memory": MappingProxyType(
+            {
+                "create": "add",
+                "save": "add",
+                "remember": "add",
+                "update": "edit",
+                "remove": "delete",
+                "forget": "delete",
+            }
+        ),
     }
 )
 
@@ -814,6 +850,13 @@ def _action_from_content(tool_name: str, content: Any) -> str | None:
     return _ACTION_ALIASES.get(tool_name, {}).get(normalized, normalized)
 
 
+def line_action(tool_name: str, content: str) -> str:
+    """The action of a call in the text form, where the first line names it."""
+    if tool_name not in _LINE_ACTION_TOOLS or content.lstrip().startswith("{"):
+        return ""
+    return _action_from_content(tool_name, content) or ""
+
+
 def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
     """Classify a sealed multiplexed action; ambiguous actions fail high."""
     base = capabilities_for_tool(tool_name)
@@ -848,11 +891,21 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
         else:
             from src.agent_runtime.resource_binding import local_pdf_selector
 
-            # Malformed local selectors fail closed at Gate08.
+            # Malformed local selectors fail closed at Gate08; also classify
+            # POSIX/Windows absolute and file:// backslash paths as local.
             try:
-                local = [local_pdf_selector(content) is not None]
+                gate_local = local_pdf_selector(content) is not None
             except (TypeError, ValueError):
-                local = [True]
+                gate_local = True
+            local = [
+                gate_local
+                or os.path.isabs(source)
+                or posixpath.isabs(source)
+                or ntpath.isabs(source)
+                or posixpath.isabs(source.replace("\\", "/"))
+                or source.replace("\\", "/").lower().startswith("file://")
+                for source in sources
+            ]
         if any(local):
             effects = {ToolEffect.READ_WORKSPACE}
             if not all(local):
@@ -862,6 +915,9 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
                 ResultIntegrity.WORKSPACE_UNTRUSTED if all(local) else base.result_integrity,
                 known=base.known,
             )
+        if tool_name == "pdf_extract":
+            # It requests the address itself, so the address can carry data out, like web_fetch's.
+            return ToolCapabilities(base.effects | {ToolEffect.NETWORK_EGRESS}, base.result_integrity, known=base.known)
 
     if tool_name == "extract_text":
         payload = content
@@ -1019,6 +1075,197 @@ POST_EXTERNAL_BLOCKED_EFFECTS = frozenset(
 )
 
 
+# Reading these never asks: it shows the user's own data to the user's own model.
+# Passwords, MCP servers and administrator settings are left out on purpose.
+_OWN_DATA_READERS = frozenset({
+    "extract_text", "get_editor_screenshot", "list_cached_models", "list_cookbook_servers",
+    "list_downloads", "list_email_accounts", "list_emails", "list_models", "list_serve_presets",
+    "list_served_models", "list_sessions", "manage_calendar", "manage_contact", "manage_documents",
+    "manage_memory", "manage_notes", "manage_research", "manage_session", "manage_skills",
+    "manage_tasks", "read_email", "resolve_contact", "scan_email_unsubscribes", "scan_spam",
+    "search_chats", "search_emails", "tail_serve_output",
+})
+# These contact an address that the model chooses, so they could carry data out.
+_CHOSEN_ADDRESS_TOOLS = frozenset({"pdf_extract", "private_browser", "youtube_tool"})
+# What a raw batch command may ask of the page that is already open.
+_BROWSER_LOOKS = frozenset({"text", "title", "url", "count"})
+_BROWSER_SCROLLS = frozenset({"up", "down", "left", "right"})
+
+
+def _browser_command_only_looks(command: Any) -> bool:
+    """One batch entry. A list goes to the browser program almost as written."""
+    if isinstance(command, Mapping):
+        return browser_only_looks(command)
+    if not isinstance(command, list) or not command or not isinstance(command[0], str):
+        return False
+    action, args = command[0].strip().lower(), command[1:]
+    if action == "snapshot":
+        return all(arg in ("-i", "-c", "--interactive", "--compact") for arg in args)
+    if any(isinstance(arg, (list, dict)) or str(arg).lstrip().startswith("-") for arg in args):
+        return False
+    if action == "screenshot":
+        return True  # its arguments are replaced by a new temporary file
+    if action == "read":
+        # Text that is not an address is the selector of an element.
+        return len(args) == 1 and _is_page_selector(args[0])
+    if action == "find":
+        return len(args) == 1  # with more, it can also click and fill
+    if action == "get":
+        return bool(args) and args[0] in _BROWSER_LOOKS
+    if action == "scroll":
+        return not args or args[0] in _BROWSER_SCROLLS
+    return action == "wait"
+
+
+def _is_page_selector(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    return bool(text) and "://" not in text and not text.startswith(("/workspace", "file:"))
+
+
+def browser_only_looks(content: Any) -> bool:
+    """Whether a private_browser call only looks at the page that is already open.
+
+    Everything else opens an address, acts on the page with the user's logins,
+    runs code or writes a file. Unknown actions and arguments count as that too.
+    """
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except (TypeError, ValueError):
+            return False  # the tool opens bare text as an address
+    if not isinstance(content, Mapping) or not isinstance(content.get("action"), str):
+        return False
+    action = content["action"].strip().lower()
+    if action == "batch":
+        commands = content.get("commands")
+        return isinstance(commands, list) and all(map(_browser_command_only_looks, commands))
+    if any(isinstance(value, str) and value.lstrip().startswith("-") for value in content.values()):
+        return False  # it could be taken as an option of the browser program
+    if action == "read":
+        return not content.get("url")
+    if action == "screenshot":
+        return not content.get("path")
+    if action == "scroll":
+        # Top and bottom are key presses, which can also change a form.
+        direction = content.get("direction") or content.get("target") or "down"
+        return str(direction).strip().lower() in _BROWSER_SCROLLS
+    return action in {"snapshot", "find", "wait", "session_info"}
+
+
+# What these return was written by the user, by Odysseus or by the model in this
+# chat. Anything else can hold somebody else's words, also when it is stored with
+# the user's data: an invitation, a contact card, a report, an old chat, a log.
+_OWN_TEXT_TOOLS = frozenset({
+    "ask_user", "create_document", "create_session", "list_cached_models", "list_cookbook_servers",
+    "list_downloads", "list_models", "list_serve_presets", "list_served_models", "manage_notes",
+    "manage_skills", "manage_tasks", "todowrite", "update_plan", "vault_get", "vault_search",
+})
+# Earlier tool results whose tools are not known any more. They count as text
+# from outside and as the user's data.
+_UNNAMED_RESULT_SOURCES = frozenset({
+    "compacted tool context", "malformed history", "merged assistant context",
+    "prior tool results", "replayed compact tool context", "replayed context", "tool result",
+})
+# What a manage_notes result counts as when a note in it has a collaborator.
+SHARED_NOTES_SOURCE = "shared notes"
+# Names of the tools behind one "prior tool results" record, in the order they ran.
+REPLAYED_TOOLS_KEY = "replayed_tools"
+
+
+def result_source(tool_name: Any, result: Any) -> Any:
+    """The name under which the gate remembers a result: its tool, unless its notes are shared.
+
+    *result* is a live result, its stream event or the stored tool event. All three
+    carry the mark that manage_notes set from the notes it loaded.
+    """
+    from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
+
+    if tool_name == "manage_notes" and isinstance(result, Mapping) and result.get(SHARED_NOTE_RESULT_KEY) is True:
+        return SHARED_NOTES_SOURCE
+    return tool_name
+
+
+def stored_result_source(tool_name: Any, metadata: Any) -> Any:
+    """Like :func:`result_source`, for a stored tool message that kept only its source name.
+
+    Nothing else in an unsigned name is believed: this one can only restrict.
+    """
+    source = metadata.get("source") if isinstance(metadata, Mapping) else None
+    shared = tool_name == "manage_notes" and source == f"tool result: {SHARED_NOTES_SOURCE}"
+    return SHARED_NOTES_SOURCE if shared else tool_name
+
+
+def _reads_own_data(tool_name: Any) -> bool:
+    return tool_name in _OWN_DATA_READERS or _is_trusted_mcp_read_tool(tool_name)
+
+
+def _returns_private_data(tool_name: Any) -> bool:
+    """Whether a result can hold the user's data, also when reading it took an approval."""
+    if not isinstance(tool_name, str):
+        return False
+    if tool_name in _OWN_DATA_READERS or tool_name.casefold() == SHARED_NOTES_SOURCE or (
+            tool_name.startswith("mcp__") and not tool_name.startswith("mcp__builtin_browser__")):
+        return True
+    capabilities = capabilities_for_tool(tool_name)
+    return capabilities.known and ToolEffect.READ_PRIVATE in capabilities.effects
+
+
+def _written_outside(source: str) -> bool:
+    """Whether a context source can hold text that the user did not write or keep themselves."""
+    tool = source.removeprefix("tool result: ")
+    return tool not in _CONTROL_PLANE_CONTEXT_SOURCES and tool not in _OWN_TEXT_TOOLS
+
+
+def can_hold_outside_text(source: str) -> bool:
+    """Like :func:`_written_outside`, and also true for a file or mail that the user opened."""
+    return source.casefold() in _OPENED_FILE_SOURCES or _written_outside(source.casefold())
+
+
+def gate_sources(metadata: Mapping[str, Any]) -> list[str]:
+    """The sources behind one untrusted message, in the order they entered the chat."""
+    tools = metadata.get(REPLAYED_TOOLS_KEY)
+    if isinstance(tools, list) and tools:
+        return [f"tool result: {tool}" for tool in tools]
+    # A merged answer joins the sources of its parts.
+    return [part for source in str(metadata.get("source") or "").split(";") if (part := source.strip())]
+
+
+def dependent_private_sources(timeline: Iterable[dict]) -> set[str]:
+    """Private results preceded by outside text, in a window before prefix trimming.
+
+    Only the most recent read of each source matters here. If it disappeared
+    with the prefix, so did every earlier read of the same source.
+    """
+    outside = False
+    dependent = set()
+    for message in timeline:
+        metadata = message.get("metadata") or {}
+        if metadata.get("trusted") is not False:
+            continue
+        if metadata.get("tool_gate_untrusted") is not True:
+            outside |= messages_contain_external_untrusted_context([message])
+            continue
+        for source in gate_sources(metadata) or ["replayed context"]:
+            if outside and _returns_private_data(source.removeprefix("tool result: ")):
+                dependent.add(source.casefold())
+            outside |= _written_outside(source.casefold())
+    return dependent
+
+
+def without_middle_mentions(sources: Iterable[str]) -> list[str]:
+    """Keep the first and the last mention of each source.
+
+    The gate asks whether data was read after outside text was seen. Dropping
+    every repetition could turn that order around.
+    """
+    listed = list(sources)
+    last = {source: index for index, source in enumerate(listed)}
+    first: dict[str, int] = {}
+    for index, source in enumerate(listed):
+        first.setdefault(source, index)
+    return [source for index, source in enumerate(listed) if index in (first[source], last[source])]
+
+
 # Always on. ODYSSEUS_TOOL_APPROVAL_GATE used to switch the gate off for every
 # chat, owner and run with no scope, lifetime or revocation, which made
 # autonomous execution the same thing as unrestricted authorization. It is
@@ -1034,6 +1281,9 @@ if TOOL_APPROVAL_GATE_ENV_RETIRED:
     logging.getLogger(__name__).warning(
         "ODYSSEUS_TOOL_APPROVAL_GATE is retired and no longer disables the tool approval gate; "
         "use a chat's Auto or YOLO execution policy instead")
+
+
+_GUARD_HELP = " (Prompt-injection guard is on: [Open Agent settings](#settings-tools--agent-limits))"
 
 
 @dataclass(frozen=True)
@@ -1056,7 +1306,9 @@ _EXTERNAL_MESSAGE_SOURCES = frozenset(
     }
 )
 _EXTERNAL_MESSAGE_SOURCE_PREFIXES = ("web page:",)
-_CONTROL_PLANE_CONTEXT_SOURCES = frozenset(
+_OPENED_FILE_SOURCES = frozenset(
+    {"active editor document", "active email reader", "current chat uploaded files"})
+_CONTROL_PLANE_CONTEXT_SOURCES = _OPENED_FILE_SOURCES | frozenset(
     {
         "skills",
         # The owner's skill names and descriptions (ChatProcessor's index of
@@ -1067,10 +1319,7 @@ _CONTROL_PLANE_CONTEXT_SOURCES = frozenset(
         "integrations",
         "mcp tools",
         "agents.md",
-        "active editor document",
-        "active email reader",
         "email writing style",
-        "current chat uploaded files",
         "saved memory: minimal context",
         "recent tool context",
     }
@@ -1106,8 +1355,13 @@ def messages_contain_external_untrusted_context(messages: Iterable[dict]) -> boo
     return False
 
 
-def delegated_tool_is_blocked(tool_name: Any, content: Any = None) -> bool:
-    """Filter tool names for discovery and concrete workspace reads at dispatch."""
+def tool_needs_admin(tool_name: Any, content: Any = None) -> bool:
+    """Whether only an administrator's own session may make this call.
+
+    API tokens and accounts without administrator rights get the same answer.
+    Discovery asks with the tool name alone; dispatch also passes the content,
+    because some shared tools can read local files.
+    """
     # The bridge exposes these spellings for the same filesystem surfaces.
     if isinstance(tool_name, str):
         tool_name = tool_name.strip()
@@ -1116,6 +1370,17 @@ def delegated_tool_is_blocked(tool_name: Any, content: Any = None) -> bool:
         content is not None
         and ToolEffect.READ_WORKSPACE in capabilities_for_action(tool_name, content).effects
     )
+
+
+def call_needs_admin(tool_name, content, owner) -> bool:
+    """Whether this account must be an administrator to make this call."""
+    if is_own_account_tool(tool_name, owner):
+        return ToolEffect.READ_WORKSPACE in capabilities_for_action(tool_name, content).effects
+    return tool_needs_admin(tool_name, content)
+
+
+# Compatibility alias for security tests referencing the pre-Harness-V2 helper name.
+delegated_tool_is_blocked = tool_needs_admin
 
 
 _SERVER_OWNED_CONTROL_PLANE_SOURCES = frozenset(
@@ -1417,6 +1682,8 @@ class ToolRunSecurityContext:
     # Driven by a bearer API token, not a person at a browser. Privileged
     # tools are refused outright and no approval can lift that.
     delegated_credential: bool = False
+    # Unattended, scheduled, or background invocation (never turns off the guard).
+    unattended: bool = False
     explicit_untrusted_seen: bool = False
     prompt_external_untrusted_seen: bool = False
     # Untrusted content other than the note a chat was started from and the
@@ -1431,11 +1698,26 @@ class ToolRunSecurityContext:
     # None means "unknown": an inherited taint then counts as external. Only a
     # server handoff that tracked the origin (a teacher takeover) passes False.
     external_origin_seen: bool | None = None
+    # The user's data is in this run.
+    own_data_read: bool = False
+    # It was read after outside text was seen, so that text may have asked for
+    # it: contacting an address of the model's choice asks first.
+    private_read_after_outside: bool = False
+    # A file, document or mail that the user opened or attached is in this run.
+    # Tools do not ask because of it, but it can still hold text from outside.
+    opened_file_seen: bool = False
     # Owner and workspace a replayed observation's signature must match.
     provenance_owner: str = ""
     provenance_workspace: str = ""
+    # What an earlier run had seen whose taint this run inherits: the run that asked
+    # for an approval, or the model that this one replaces. Where it belongs between
+    # the messages of this run is not known, so it never says that data was read later.
+    inherited_sources: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if self.external_untrusted_context_seen and not self.all_sources:
+            # Unknown counts as outside text, also when known sources join it.
+            self.inherited_sources = ("prior tool results",)
         if self.untrusted_beyond_note is None:
             self.untrusted_beyond_note = bool(self.external_untrusted_context_seen)
         if self.external_origin_seen is None or not self.external_untrusted_context_seen:
@@ -1449,6 +1731,10 @@ class ToolRunSecurityContext:
             )
         ):
             self.prompt_external_untrusted_seen = True
+        if any(str(s).strip().lower() in _UNNAMED_RESULT_SOURCES for s in self.inherited_sources):
+            self.own_data_read = True
+            self.private_read_after_outside = True
+        self.private_read_after_outside |= self.own_data_read and self._outside_text_seen
 
     def observe_messages(self, messages: Iterable[dict]) -> None:
         """Promote untrusted prompt context without deriving authority from messages."""
@@ -1459,23 +1745,67 @@ class ToolRunSecurityContext:
             if not isinstance(message, dict):
                 continue
             metadata = message.get("metadata")
-            if not isinstance(metadata, dict) or metadata.get("trusted") is not False:
+            if not isinstance(metadata, dict):
                 continue
+            self.opened_file_seen |= bool(metadata.get("attachments"))
+            if metadata.get("trusted") is not False:
+                continue
+            self.opened_file_seen |= not _OPENED_FILE_SOURCES.isdisjoint(gate_sources(metadata))
             if metadata.get("tool_gate_untrusted") is not True:
                 if messages_contain_external_untrusted_context([message]):
                     self.external_untrusted_context_seen = True
                     self.prompt_external_untrusted_seen = True
                     self.external_origin_seen = True
+                    # A wrapper from before the marker counts as outside text whatever its name says.
+                    if "replayed context" not in self.external_sources:
+                        self.external_sources.append("replayed context")
                 continue
-            source = str(metadata.get("source") or "").strip().casefold()
-            if source and source not in self.external_sources:
-                self.external_sources.append(source)
+            for source in gate_sources(metadata) or ["replayed context"]:
+                self._note_private_read(source.removeprefix("tool result: "))
+                source = source.casefold()
+                if source not in self.external_sources:
+                    self.external_sources.append(source)
+                # Set with each source: a record can name a page and then a private read.
+                self.external_untrusted_context_seen = True
+                if source in _UNNAMED_RESULT_SOURCES:
+                    self.own_data_read = self.private_read_after_outside = True
             self.external_untrusted_context_seen = True
             self.prompt_external_untrusted_seen = True
             if not self._verified_workspace_carrier(message, metadata):
                 self.external_origin_seen = True
         if messages_contain_untrusted_beyond_note(message_list):
             self.untrusted_beyond_note = True
+
+    @property
+    def all_sources(self) -> tuple[str, ...]:
+        """The names of what this run has seen and of what it inherited."""
+        return tuple(dict.fromkeys((*self.external_sources, *self.inherited_sources)))
+
+    @property
+    def _outside_text_seen(self) -> bool:
+        return self.external_untrusted_context_seen and (
+            not self.all_sources or any(map(_written_outside, self.all_sources)))
+
+    @property
+    def images_as_links(self) -> bool:
+        """Whether the answer shows images from other sites as links.
+
+        Outside text can ask the model to put what it knows in the address of an
+        image. Showing that image would send the address without a click.
+        """
+        return self.opened_file_seen or self._outside_text_seen or self.private_read_after_outside
+
+    @property
+    def _private_data_beside_outside_text(self) -> bool:
+        """Whether both are in this run, in any order. One result can be both, such as a list of events."""
+        return self.private_read_after_outside or self._outside_text_seen and (
+            self.own_data_read
+            or any(_returns_private_data(source.removeprefix("tool result: ")) for source in self.inherited_sources))
+
+    def _note_private_read(self, tool_name: Any) -> None:
+        if _returns_private_data(tool_name):
+            self.own_data_read = True
+            self.private_read_after_outside |= self._outside_text_seen
 
     def _verified_workspace_carrier(self, message: dict, metadata: dict) -> bool:
         from src.observation_provenance import verify_carrier
@@ -1499,12 +1829,29 @@ class ToolRunSecurityContext:
         lift = gate_lift(grant, tool_name, content, external_origin=self.external_origin_seen)
         return lift if lift.allowed else None
 
+    def _can_disable_external_context_gate(self, tool_name: Any) -> bool:
+        """True in a trusted owner's live chat. Ajax's live chats need no sign-in, and
+        other accounts may use the setting for changes to their own records."""
+        if self.delegated_credential or self.unattended or self.unattended_tools:
+            return False
+        from src.agent_runtime.authority import active_request_authority
+        from src.tool_security import owner_is_admin_or_single_user
+
+        authority = active_request_authority()
+        if authority is None or authority.inherited or not (authority.live_owner_chat or authority.personal_chat):
+            return False
+        if owner_is_admin_or_single_user(authority.owner):
+            return True
+        from src.agent_runtime.authority import PERSONAL_TOOLS, canonical_tool
+
+        return authority.personal_chat and canonical_tool(str(tool_name)) in PERSONAL_TOOLS
+
     def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
                      allow_session_bypass: bool = True) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
         # kept independent of external_untrusted_context_seen so it holds on a
         # run where that gate never arms and raises no prompt to bypass.
-        if self.delegated_credential and delegated_tool_is_blocked(tool_name, content):
+        if self.delegated_credential and tool_needs_admin(tool_name, content):
             return ToolGateDecision(
                 False,
                 (
@@ -1530,7 +1877,14 @@ class ToolRunSecurityContext:
             if (current_note_edit_scope() is not None
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
-        if not TOOL_APPROVAL_GATE_ENABLED:
+        gate_enabled = TOOL_APPROVAL_GATE_ENABLED
+        if gate_enabled and self._can_disable_external_context_gate(tool_name):
+            try:
+                from src.settings import get_setting
+                gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
+            except Exception:
+                gate_enabled = True
+        if not gate_enabled:
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (
                 isinstance(tool_name, str) and tool_name in self.unattended_tools)):
@@ -1542,6 +1896,14 @@ class ToolRunSecurityContext:
             return scoped
         if not self.external_untrusted_context_seen:
             return ToolGateDecision(True)
+        # The browser can hold the user's logins, so no Auto or YOLO grant and no
+        # exception for the app's own context below lets it act here.
+        if tool_name == "private_browser" and not browser_only_looks(content):
+            return ToolGateDecision(
+                False,
+                "external untrusted context blocks browser actions other than looking at the open page"
+                + _GUARD_HELP,
+            )
         lift = self._autonomy_lift(tool_name, content, allow_autonomy=allow_autonomy)
         if lift is not None:
             return ToolGateDecision(True, isolate_network=lift.isolate_network)
@@ -1563,7 +1925,7 @@ class ToolRunSecurityContext:
         # Skills and other server-owned descriptors are control-plane metadata
         # rather than external result content; web/document/tool-result taint
         # still gates actions that can mutate state or execute code.
-        control_plane_only = bool(self.external_sources) and set(self.external_sources).issubset(
+        control_plane_only = bool(self.all_sources) and set(self.all_sources).issubset(
             _CONTROL_PLANE_CONTEXT_SOURCES
         )
         capabilities = capabilities_for_action(tool_name, content)
@@ -1578,24 +1940,25 @@ class ToolRunSecurityContext:
         )
         if control_plane_only and capabilities.known and not (capabilities.effects - read_only_effects):
             return ToolGateDecision(True)
-        if control_plane_only and tool_name == "manage_skills":
-            try:
-                action = str(json.loads(content or "{}").get("action") or "").strip().lower()
-            except (TypeError, ValueError, json.JSONDecodeError, AttributeError):
-                action = str(content or "").strip().splitlines()[0].lower()
-            if action in {"list", "index", "search", "view", "view_ref"}:
-                return ToolGateDecision(True)
         if not capabilities.known:
             return ToolGateDecision(
                 False,
-                "external untrusted context blocks unknown/high-impact tool",
+                "external untrusted context blocks unknown/high-impact tool" + _GUARD_HELP,
+            )
+        if (self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS) or (
+                self._private_data_beside_outside_text and _is_open_world_mcp_read_tool(tool_name)):
+            return ToolGateDecision(
+                False,
+                "opening an address after reading private data needs approval" + _GUARD_HELP,
             )
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
+        if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
+            return ToolGateDecision(True)
         if blocked_effects:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))
             return ToolGateDecision(
                 False,
-                f"external untrusted context blocks {effects}",
+                f"external untrusted context blocks {effects}" + _GUARD_HELP,
             )
         return ToolGateDecision(True)
 
@@ -1607,6 +1970,7 @@ class ToolRunSecurityContext:
     ) -> None:
         if not tool_result_should_arm_gate(tool_name, result, content):
             return
+        self._note_private_read(tool_name)
         self.external_untrusted_context_seen = True
         from src.observation_provenance import is_workspace_observation
         if not (self.provenance_workspace and is_workspace_observation(tool_name, content, result)):
@@ -1620,8 +1984,9 @@ class ToolRunSecurityContext:
             # A result about the chat's own note is that note; anything else
             # is content from outside it.
             self.untrusted_beyond_note = True
-        if isinstance(tool_name, str) and tool_name not in self.external_sources:
-            self.external_sources.append(tool_name)
+        source = result_source(tool_name, result)
+        if isinstance(source, str) and source not in self.external_sources:
+            self.external_sources.append(source)
 
 
 def blocked_tool_result(tool_name: Any, reason: str) -> tuple[str, dict]:

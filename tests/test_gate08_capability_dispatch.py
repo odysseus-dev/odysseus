@@ -9,6 +9,20 @@ from src.tool_capabilities import ToolRunSecurityContext
 from src.tool_types import ToolBlock
 
 
+@pytest.fixture(autouse=True)
+def _safeguards_enabled(monkeypatch):
+    """Keep dev's strict authority and prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    import src.tool_security as tool_security
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 @pytest.mark.parametrize('text,tool,args', [
     ('What does the word shell mean?', 'bash', 'echo probe'),
     ('Summarize this email I received.', 'send_email', '{"to":"bob@example.invalid","subject":"hi","body":"hello"}'),

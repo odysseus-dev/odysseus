@@ -9,15 +9,6 @@ function defineGroup(definition) {
   return Object.freeze({ ...definition });
 }
 
-// Section scopes describe who a card's values apply to:
-// - 'model-default': per account for signed-in users, server-wide for admins
-//   (see settings/modelDefaults.js);
-// - 'server': one value for everyone; only an administrator may change it.
-// - 'writing-style': private personal style for members; legacy admin/local
-//   style remains an admin setting and is never inherited by members.
-// Sections without a scope manage their own storage.
-export const SETTINGS_SECTION_SCOPES = Object.freeze(['model-default', 'server', 'writing-style']);
-
 function defineSection(definition) {
   return Object.freeze({
     description: '',
@@ -116,7 +107,7 @@ export const SETTINGS_PANELS = Object.freeze([
     id: 'ai',
     label: 'AI Defaults',
     group: 'models',
-    keywords: ['ai', 'defaults', 'model', 'vision', 'image', 'tts', 'stt'],
+    keywords: ['ai', 'defaults', 'model', 'vision', 'image', 'tts'],
     sections: [
       {
         id: 'default-chat',
@@ -145,6 +136,13 @@ export const SETTINGS_PANELS = Object.freeze([
         label: 'Research model',
         description: 'Model used by Deep Research.',
         keywords: ['research', 'deep research', 'model', 'endpoint'],
+      },
+      {
+        id: 'teacher-model',
+        scope: 'server',
+        label: 'Teacher model',
+        description: 'Stronger model that takes over when an Agent answer fails.',
+        keywords: ['teacher', 'escalation', 'takeover', 'skills', 'learn', 'model', 'endpoint'],
       },
       {
         id: 'image-generation',
@@ -235,6 +233,51 @@ export const SETTINGS_PANELS = Object.freeze([
         label: 'Email preferences',
         description: 'Signature, greetings and email writing style.',
         keywords: ['email', 'preferences', 'signature', 'writing style', 'greeting'],
+      },
+    ],
+  }),
+  definePanel({
+    id: 'browser',
+    label: 'Browser',
+    group: 'communications',
+    adminOnly: true,
+    keywords: ['browser', 'web', 'privacy', 'ad blocking', 'history', 'cookies'],
+    sections: [
+      {
+        id: 'home-page',
+        label: 'Browser home page',
+        description: 'Default page opened by the built-in Browser.',
+        keywords: ['browser', 'home page', 'start page', 'search page', 'url'],
+      },
+      {
+        id: 'ad-blocking',
+        label: 'Ad blocking',
+        description: 'Block common ad and tracker domains in Browser.',
+        keywords: ['browser', 'ads', 'ad blocking', 'trackers', 'privacy'],
+      },
+      {
+        id: 'browsing-data',
+        label: 'Browsing data',
+        description: 'Clear cookies, history, cache and logins.',
+        keywords: ['browser', 'cookies', 'history', 'cache', 'logins', 'clear data', 'privacy'],
+      },
+      {
+        id: 'browser-controls',
+        label: 'Browser controls',
+        description: 'Restart the Browser process.',
+        keywords: ['browser', 'restart', 'controls', 'process'],
+      },
+      {
+        id: 'adult-blocking',
+        label: 'Adult and gambling site blocking',
+        description: 'Admin-only blocking of known adult and gambling domains.',
+        keywords: ['browser', 'adult', 'gambling', 'blocking', 'admin'],
+      },
+      {
+        id: 'custom-blocklist',
+        label: 'Custom Browser blocklist',
+        description: 'Admin-only external domain blocklist for Browser.',
+        keywords: ['browser', 'blocklist', 'custom', 'domains', 'admin'],
       },
     ],
   }),

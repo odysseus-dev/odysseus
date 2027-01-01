@@ -13,6 +13,7 @@ import pytest
 
 from core import platform_compat
 import src.agent_tools.web_tools as web_tools
+import src.agent_tools.web_tools_prewave3 as legacy_browser
 from src import browser_lifecycle, process_ownership
 from src.agent_tools.web_tools import PrivateBrowserTool
 
@@ -267,7 +268,7 @@ def test_research_reader_passes_its_timeout_to_the_browser(monkeypatch) -> None:
 
 def _real_browser():
     binary = shutil.which("agent-browser") or PrivateBrowserTool._local_agent_browser_binary()
-    chrome = web_tools._browser_executable_candidates()
+    chrome = legacy_browser._browser_executable_candidates()
     if not binary or not chrome or not platform_compat.has_procfs():
         return None
     return binary, str(chrome[0])

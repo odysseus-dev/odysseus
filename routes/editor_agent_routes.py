@@ -1270,50 +1270,15 @@ def _is_admin(request: Request) -> bool:
     third parties/scripts and must remain capped at non-admin policies even
     when minted by an administrator.
     """
-    # 1. Delegated credentials (bearer API tokens) must NEVER receive admin metadata privileges
     if getattr(request.state, "api_token", False):
         return False
+    from core.middleware import require_admin
 
-    # 2. In-process internal tool bypass (loopback agent tools)
     try:
-        from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN, INTERNAL_TOOL_USER
-        import secrets
-        hdr = request.headers.get(INTERNAL_TOOL_HEADER)
-        if hdr and secrets.compare_digest(hdr, INTERNAL_TOOL_TOKEN):
-            return True
-        if getattr(request.state, "current_user", None) == INTERNAL_TOOL_USER:
-            return True
-    except Exception:
-        pass
-
-    # 3. Explicitly auth-disabled single-user operation (AUTH_ENABLED=false)
-    try:
-        from src.auth_helpers import _auth_disabled
-        if _auth_disabled():
-            return True
-    except Exception:
-        pass
-
-    # 4. Middleware require_admin
-    try:
-        from core.middleware import require_admin
         require_admin(request)
-        return True
-    except Exception:
-        pass
-
-    # 5. Direct session/user check when request.state.current_user is set
-    try:
-        auth_mgr = getattr(request.app.state, "auth_manager", None)
-        if auth_mgr and getattr(auth_mgr, "is_configured", False):
-            from src.auth_helpers import get_current_user
-            user = get_current_user(request) or getattr(request.state, "current_user", None)
-            if user and getattr(auth_mgr, "is_admin", None) and auth_mgr.is_admin(user):
-                return True
-    except Exception:
-        pass
-
-    return False
+    except HTTPException:
+        return False
+    return True
 
 
 def _user(request: Request) -> Optional[str]:

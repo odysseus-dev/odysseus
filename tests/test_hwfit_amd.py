@@ -8,6 +8,8 @@ like Apple Silicon (GGUF-only recommendations) while datacenter CDNA and
 unknown-family AMD are left untouched, and that CUDA is unchanged.
 """
 
+from contextvars import ContextVar
+
 import pytest
 
 from services.hwfit import hardware
@@ -119,8 +121,8 @@ def test_detect_amd_reports_family(monkeypatch):
             return None
         return None
 
-    # _remote_host truthy routes _read/_list_drm_cards through _run (no real sysfs).
-    monkeypatch.setattr(hardware, "_remote_host", "fake-host")
+    # A remote host routes _read/_list_drm_cards through _run (no real sysfs).
+    monkeypatch.setattr(hardware, "_scan", ContextVar("scan", default=hardware.Scan(host="fake-host")))
     monkeypatch.setattr(hardware, "_run", fake_run)
 
     info = hardware._detect_amd()

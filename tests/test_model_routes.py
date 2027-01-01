@@ -72,28 +72,21 @@ with preserve_import_state("core.database", "src.database", "core.session_manage
 
 # ── speech endpoint settings ──
 
-def test_speech_endpoint_dependents_include_stt():
-    settings = {"stt_provider": "endpoint:voice"}
-    assert _speech_settings_using_endpoint(settings, "voice") == ["Speech to Text"]
+def test_speech_endpoint_dependents_include_tts():
+    settings = {"tts_provider": "endpoint:voice"}
+    assert _speech_settings_using_endpoint(settings, "voice") == ["Text to Speech"]
 
 
-def test_clear_speech_endpoint_settings_resets_tts_and_stt():
+def test_clear_speech_endpoint_settings_resets_tts():
     settings = {
         "tts_provider": "endpoint:voice",
         "tts_model": "custom-tts",
-        "stt_provider": "endpoint:voice",
-        "stt_model": "custom-stt",
     }
 
-    assert _clear_speech_settings_for_endpoint(settings, "voice") == [
-        "Text to Speech",
-        "Speech to Text",
-    ]
+    assert _clear_speech_settings_for_endpoint(settings, "voice") == ["Text to Speech"]
     assert settings == {
         "tts_provider": "disabled",
         "tts_model": "tts-1",
-        "stt_provider": "disabled",
-        "stt_model": "base",
     }
 
 
@@ -110,8 +103,8 @@ def test_endpoint_cleanup_preserves_legacy_default_fallback_data():
         ],
         "utility_model_fallbacks": [{"endpoint_id": "dead", "model": "utility"}],
         "vision_model_fallbacks": [{"endpoint_id": "dead", "model": "vision"}],
-        "stt_provider": "endpoint:dead",
-        "stt_model": "whisper",
+        "tts_provider": "endpoint:dead",
+        "tts_model": "custom",
     }
 
     assert _endpoint_settings_using_endpoint(settings, "dead", include_speech=True) == [
@@ -119,14 +112,14 @@ def test_endpoint_cleanup_preserves_legacy_default_fallback_data():
         "Foreground Model Fallbacks",
         "Utility Model Fallbacks",
         "Vision Model Fallbacks",
-        "Speech to Text",
+        "Text to Speech",
     ]
     assert _clear_endpoint_settings_for_endpoint(settings, "dead", include_speech=True) == [
         "Default Model",
         "Foreground Model Fallbacks",
         "Utility Model Fallbacks",
         "Vision Model Fallbacks",
-        "Speech to Text",
+        "Text to Speech",
     ]
     assert settings["default_endpoint_id"] == ""
     assert settings["default_model"] == ""
@@ -137,8 +130,8 @@ def test_endpoint_cleanup_preserves_legacy_default_fallback_data():
     assert settings["foreground_model_fallbacks"] == []
     assert settings["utility_model_fallbacks"] == []
     assert settings["vision_model_fallbacks"] == []
-    assert settings["stt_provider"] == "disabled"
-    assert settings["stt_model"] == "base"
+    assert settings["tts_provider"] == "disabled"
+    assert settings["tts_model"] == "tts-1"
 
 
 def test_endpoint_cleanup_updates_active_scoped_prefs_but_preserves_legacy_data():
@@ -346,6 +339,15 @@ class TestCurateModels:
         assert "gpt-4o" in curated
         assert "gpt-4o-mini" in curated
         assert "some-random-model" in extra
+
+    @pytest.mark.parametrize("provider, current", [
+        ("openai", ["gpt-6-luna", "gpt-6.3-astra"]),
+        ("anthropic", ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2"]),
+    ])
+    def test_current_generations_are_in_the_main_list(self, provider, current):
+        curated, extra = _curate_models([*current, "something-else"], provider)
+        assert set(curated) == set(current)
+        assert extra == ["something-else"]
 
     def test_unknown_provider_returns_all_as_curated(self):
         models = ["model-a", "model-b"]
@@ -1761,9 +1763,9 @@ def test_api_models_rejects_api_token_without_chat_scope(monkeypatch):
 
 def test_api_models_scopes_api_token_to_token_owner(monkeypatch):
     rows = [
-        _route_ep("alice", "http://alice.example/v1", cached_models=["alice-model"], owner="alice"),
-        _route_ep("shared", "http://shared.example/v1", cached_models=["shared-model"], owner=None),
-        _route_ep("bob", "http://bob.example/v1", cached_models=["bob-model"], owner="bob"),
+        _route_ep("alice", "http://127.0.0.1:8100/v1", cached_models=["alice-model"], owner="alice"),
+        _route_ep("shared", "http://127.0.0.1:8102/v1", cached_models=["shared-model"], owner=None),
+        _route_ep("bob", "http://127.0.0.1:8103/v1", cached_models=["bob-model"], owner="bob"),
     ]
     db = _RouteDb(rows)
     router = model_routes.setup_model_routes(model_discovery=None)
@@ -1793,7 +1795,83 @@ def test_api_models_scopes_api_token_to_token_owner(monkeypatch):
     result = _route_endpoint(router, "/api/models")(request)
 
     assert [item["endpoint_name"] for item in result["items"]] == ["alice", "shared"]
-    assert admin_checks == ["alice"]
+    assert admin_checks == []
+
+
+def test_api_models_admin_owned_token_does_not_reuse_cookie_admin_inventory(monkeypatch):
+    rows = [
+        _route_ep("admin", "http://127.0.0.1:8101/v1", cached_models=["admin-model"], owner="admin"),
+        _route_ep("shared", "http://127.0.0.1:8102/v1", cached_models=["shared-model"], owner=None),
+        _route_ep("alice", "http://127.0.0.1:8100/v1", cached_models=["alice-model"], owner="alice"),
+    ]
+    db = _RouteDb(rows)
+    router = model_routes.setup_model_routes(model_discovery=None)
+    admin_checks = []
+
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+
+    auth_manager = SimpleNamespace(
+        is_configured=True,
+        is_admin=lambda user: admin_checks.append(user) or True,
+    )
+    cookie_request = SimpleNamespace(
+        state=SimpleNamespace(current_user="admin", api_token=False),
+        app=SimpleNamespace(state=SimpleNamespace(auth_manager=auth_manager)),
+    )
+    token_request = SimpleNamespace(
+        state=SimpleNamespace(
+            current_user="api",
+            api_token=True,
+            api_token_owner="admin",
+            api_token_scopes=["chat"],
+        ),
+        app=SimpleNamespace(state=SimpleNamespace(auth_manager=auth_manager)),
+    )
+
+    endpoint = _route_endpoint(router, "/api/models")
+    cookie_result = endpoint(cookie_request)
+    token_result = endpoint(token_request)
+
+    assert [item["endpoint_name"] for item in cookie_result["items"]] == ["admin", "shared", "alice"]
+    assert [item["endpoint_name"] for item in token_result["items"]] == ["admin", "shared"]
+    assert admin_checks == ["admin"]
+
+
+@pytest.mark.parametrize("refresh_kwargs", [{"refresh": True}, {"background": True}])
+def test_api_models_api_token_never_starts_global_refresh(monkeypatch, refresh_kwargs):
+    rows = [
+        _route_ep("alice", "http://127.0.0.1:8100/v1", cached_models=["alice-model"], owner="alice"),
+        _route_ep("bob", "http://127.0.0.1:8103/v1", cached_models=["bob-model"], owner="bob"),
+    ]
+    db = _RouteDb(rows)
+    router = model_routes.setup_model_routes(model_discovery=None)
+
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+
+    def fail_thread(*args, **kwargs):
+        raise AssertionError("bearer model inventory must not start the global refresher")
+
+    monkeypatch.setattr(threading, "Thread", fail_thread)
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            current_user="api",
+            api_token=True,
+            api_token_owner="alice",
+            api_token_scopes=["chat"],
+        ),
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                auth_manager=SimpleNamespace(is_configured=True, is_admin=lambda user: True),
+            ),
+        ),
+    )
+
+    result = _route_endpoint(router, "/api/models")(request, **refresh_kwargs)
+
+    assert [item["endpoint_name"] for item in result["items"]] == ["alice"]
 
 
 def test_foreground_fallback_catalog_is_owner_scoped_and_allowlist_filtered(

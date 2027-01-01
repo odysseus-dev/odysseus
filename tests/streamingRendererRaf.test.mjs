@@ -25,18 +25,18 @@ test('StreamingRenderer: rAF coalescing and lifecycle cancellation', async () =>
     const result = await page.evaluate(async () => {
       const container = document.getElementById('root');
 
-      // Custom mock for rAF to control frame timing
-      const originalRaf = window.requestAnimationFrame;
-      const originalCancelRaf = window.cancelAnimationFrame;
+      // The renderer paces its tail with a timer; take it over to step it by hand
+      const originalRaf = window.setTimeout;
+      const originalCancelRaf = window.clearTimeout;
 
       let rafId = 0;
       const pendingRfs = new Map();
-      window.requestAnimationFrame = (cb) => {
+      window.setTimeout = (cb) => {
         const id = ++rafId;
         pendingRfs.set(id, cb);
         return id;
       };
-      window.cancelAnimationFrame = (id) => {
+      window.clearTimeout = (id) => {
         pendingRfs.delete(id);
       };
 
@@ -147,8 +147,8 @@ test('StreamingRenderer: rAF coalescing and lifecycle cancellation', async () =>
       const host6FinalText = host6.textContent.trim();
 
       // Restore
-      window.requestAnimationFrame = originalRaf;
-      window.cancelAnimationFrame = originalCancelRaf;
+      window.setTimeout = originalRaf;
+      window.clearTimeout = originalCancelRaf;
 
       return {
         textAfterFirst,
@@ -209,8 +209,8 @@ test('combined rAF/full-render failures preserve authoritative text and recover 
       const { mdToHtml } = await import('/static/js/markdown.js');
       const canonical = text => { const d = document.createElement('div'); d.innerHTML = mdToHtml(text); return d.innerHTML.replace(/>\s*\n\s*</g, '><').trim(); };
       let next = 0; const pending = new Map(); const cancelled = [];
-      window.requestAnimationFrame = cb => { pending.set(++next, cb); return next; };
-      window.cancelAnimationFrame = id => { if (pending.has(id)) cancelled.push(pending.get(id)); pending.delete(id); };
+      window.setTimeout = cb => { pending.set(++next, cb); return next; };
+      window.clearTimeout = id => { if (pending.has(id)) cancelled.push(pending.get(id)); pending.delete(id); };
       const frame = () => { const callbacks = [...pending.values()]; pending.clear(); callbacks.forEach(cb => cb()); };
       const results = [];
       for (const recover of [false, true]) {

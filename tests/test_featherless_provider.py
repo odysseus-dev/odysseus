@@ -278,6 +278,7 @@ def test_create_featherless_endpoint(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", resolve_featherless)
 
     req = MagicMock()
+    req.state.api_token = False
     result = create(
         req,
         base_url="https://api.featherless.ai/v1",

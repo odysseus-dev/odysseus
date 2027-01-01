@@ -16,6 +16,20 @@ from tests.helpers.database import disposable_database
 from tests.test_canonical_execution_candidate import call, frames, request, run, script
 
 
+@pytest.fixture(autouse=True)
+def _safeguards_enabled(monkeypatch):
+    """Keep dev's prompt-injection gate and authority assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    import src.tool_security as tool_security
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 @pytest.mark.parametrize("mode", ["direct", "approval", "changed", "different_account"])
 async def test_active_email_read_binds_exact_owner_account_folder_and_uid(monkeypatch, tmp_path, security_admin, mode):
     account = "selected-account"

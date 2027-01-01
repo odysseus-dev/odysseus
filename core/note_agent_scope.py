@@ -82,6 +82,9 @@ SCOPE_STALE_ERROR = (
 # the model sent. Every other result (list, search, find, another note, an
 # error before a note was loaded) counts as content from outside the note.
 OWN_NOTE_RESULT_KEY = "note_scope_own_note"
+# Key manage_notes sets on a result about at least one note with a collaborator,
+# from the notes it loaded: somebody else may have written that text.
+SHARED_NOTE_RESULT_KEY = "note_shared"
 # One checklist line; generous, since the text is only ever wrapped context.
 NOTE_FOCUS_TASK_MAX_CHARS = 2000
 

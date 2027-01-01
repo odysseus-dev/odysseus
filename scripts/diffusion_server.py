@@ -22,9 +22,11 @@ sys.modules["xformers.ops.fmha"] = type(sys)("xformers.ops.fmha")
 
 import argparse
 import base64
+import functools
 import io
 import json
 import logging
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -363,6 +365,71 @@ def _finish_progress(request_id: str, status: str = "done", error: str = ""):
     })
 
 
+_gpu_lock = threading.Lock()
+_offloads_layers = False
+
+
+def _one_at_a_time(handler):
+    """A pipeline keeps the state of its current image, so requests take turns."""
+    @functools.wraps(handler)
+    def run(*args, **kwargs):
+        with _gpu_lock:
+            return handler(*args, **kwargs)
+    return run
+
+
+def _use_less_gpu_memory(pipe) -> bool:
+    """Move the model to the next slower mode that needs less GPU memory.
+
+    First one component of the pipeline at a time is on the GPU, then one
+    layer at a time. False when there is no such mode left.
+    """
+    global _offloads_layers
+    # An inpainting pipeline usually shares the components of the main one. One
+    # that was loaded separately, for --harmonize-gpu, is left alone.
+    parts = {id(part) for part in _pipe.components.values() if isinstance(part, torch.nn.Module)}
+    sharing = [p for p in (_pipe, _inpaint_pipe, _img2img_pipe)
+               if p is not None and any(id(part) in parts for part in p.components.values())]
+    if _offloads_layers or _target_device() != "cuda" or not any(p is pipe for p in sharing):
+        return False
+    offloads_components = any(getattr(p, "_all_hooks", None) for p in sharing)
+    try:
+        for each in sharing:
+            each.remove_all_hooks()
+        pipe.to("cpu")
+        torch.cuda.empty_cache()
+        if not offloads_components:
+            try:
+                pipe.enable_model_cpu_offload()
+                logger.warning("Out of GPU memory. Trying again with CPU offload.")
+                return True
+            except Exception as e:
+                logger.warning(f"CPU offload is not possible for this model: {e}")
+        pipe.enable_sequential_cpu_offload()
+        _offloads_layers = True
+        logger.warning("Out of GPU memory. Trying again layer by layer, which is much slower.")
+        return True
+    except Exception as e:
+        logger.warning(f"Could not reduce the GPU memory use: {e}")
+        pipe.to("cuda")
+        return False
+
+
+def _call_pipeline(pipe, **kwargs):
+    """Run a pipeline, and again with less GPU memory when it runs out."""
+    while True:
+        try:
+            return pipe(**kwargs)
+        except torch.cuda.OutOfMemoryError as e:
+            logger.warning(f"{type(pipe).__name__}: {e}")
+        # Out of the except block, so that the error no longer holds the tensors.
+        if not _use_less_gpu_memory(pipe):
+            raise HTTPException(
+                status_code=507,
+                detail="The GPU ran out of memory. Try a smaller image size, or a smaller or quantized model.",
+            )
+
+
 def _run_pipeline_with_progress(pipe, request_id: str, total_steps: int, **kwargs):
     def step_end_callback(_pipe, step, timestep, callback_kwargs):
         _update_progress(request_id, int(step) + 1, total_steps)
@@ -372,16 +439,16 @@ def _run_pipeline_with_progress(pipe, request_id: str, total_steps: int, **kwarg
         _update_progress(request_id, int(step) + 1, total_steps)
 
     try:
-        return pipe(callback_on_step_end=step_end_callback, **kwargs)
+        return _call_pipeline(pipe, callback_on_step_end=step_end_callback, **kwargs)
     except TypeError as exc:
         if "callback_on_step_end" not in str(exc):
             raise
     try:
-        return pipe(callback=legacy_callback, callback_steps=1, **kwargs)
+        return _call_pipeline(pipe, callback=legacy_callback, callback_steps=1, **kwargs)
     except TypeError as exc:
         if "callback" not in str(exc) and "callback_steps" not in str(exc):
             raise
-    return pipe(**kwargs)
+    return _call_pipeline(pipe, **kwargs)
 
 
 class ImageRequest(BaseModel):
@@ -955,6 +1022,7 @@ def list_models():
 
 
 @app.post("/v1/images/generations")
+@_one_at_a_time
 def generate_image(req: ImageRequest):
     if _pipe is None:
         return {"error": "Model not loaded"}
@@ -1027,7 +1095,8 @@ def image_progress(request_id: str):
 
 
 @app.post("/v1/images/edits")
-async def edit_image(
+@_one_at_a_time
+def edit_image(
     prompt: str = Form(...),
     image: UploadFile = File(...),
     model: str = Form(""),
@@ -1052,7 +1121,7 @@ async def edit_image(
     width, height = _parse_size(size)
     steps = _quality_steps(quality)
     request_id = _start_progress(request_id, steps * max(1, min(int(n or 1), 4)), prompt, "edit")
-    raw = await image.read()
+    raw = image.file.read()
     init_image = PILImage.open(io.BytesIO(raw)).convert("RGB")
     if width > 0 and height > 0:
         init_image = ImageOps.fit(init_image, (width, height), method=PILImage.LANCZOS, centering=(0.5, 0.5))
@@ -1248,6 +1317,7 @@ def _get_inpaint_pipe():
 
 
 @app.post("/v1/images/inpaint")
+@_one_at_a_time
 def inpaint_image(req: InpaintRequest):
     """Inpaint masked region. Tries: native inpaint → img2img+composite → txt2img+composite."""
     if _pipe is None:
@@ -1309,7 +1379,8 @@ def inpaint_image(req: InpaintRequest):
             # results, especially on style-transfer prompts with large
             # masks.
             logger.info("Using dedicated inpaint pipeline")
-            result = alt_pipe(
+            result = _call_pipeline(
+                alt_pipe,
                 prompt=req.prompt,
                 image=work_init,
                 mask_image=work_mask,
@@ -1323,7 +1394,8 @@ def inpaint_image(req: InpaintRequest):
             raise TypeError("Skip to img2img fallback")
         else:
             # Try the main pipeline with inpaint args
-            result = _pipe(
+            result = _call_pipeline(
+                _pipe,
                 prompt=req.prompt,
                 image=work_init,
                 mask_image=work_mask,
@@ -1392,7 +1464,8 @@ def inpaint_image(req: InpaintRequest):
         try:
             if _i2i_pipe:
                 logger.info(f"Using img2img pipeline on crop ({cw}x{ch})")
-                result = _i2i_pipe(
+                result = _call_pipeline(
+                    _i2i_pipe,
                     prompt=req.prompt,
                     image=crop_img,
                     num_inference_steps=steps,
@@ -1401,7 +1474,8 @@ def inpaint_image(req: InpaintRequest):
                 )
             else:
                 # Try main pipeline with image arg
-                result = _pipe(
+                result = _call_pipeline(
+                    _pipe,
                     prompt=req.prompt,
                     image=crop_img,
                     num_inference_steps=steps,
@@ -1412,7 +1486,8 @@ def inpaint_image(req: InpaintRequest):
         except TypeError:
             # No img2img support at all — txt2img on crop size
             logger.info("No img2img support — txt2img on crop region")
-            result = _pipe(
+            result = _call_pipeline(
+                _pipe,
                 prompt=req.prompt,
                 width=cw,
                 height=ch,
@@ -1581,6 +1656,7 @@ def _decode_mask_b64(b64_str, target_size):
 
 
 @app.post("/v1/images/harmonize")
+@_one_at_a_time
 def harmonize_image(req: HarmonizeRequest):
     """Two-stage layer harmonization.
 
@@ -1660,7 +1736,8 @@ def harmonize_image(req: HarmonizeRequest):
                 inpaint_strength = max(0.10, min(0.50, seam_fix * 0.50))
                 steps = req.steps or (_args.steps or 12)
                 logger.info(f"Harmonize stage 2: seam inpaint at {w}x{h}, strength={inpaint_strength:.2f}")
-                result = inpaint_pipe(
+                result = _call_pipeline(
+                    inpaint_pipe,
                     prompt=req.prompt,
                     image=init_small,
                     mask_image=seam_small,
@@ -1708,17 +1785,20 @@ def _legacy_whole_image_harmonize(req, source_full):
     start = time.time()
     try:
         if i2i_pipe:
-            result = i2i_pipe(
+            result = _call_pipeline(
+                i2i_pipe,
                 prompt=req.prompt, image=init_image,
                 num_inference_steps=steps, strength=strength, guidance_scale=7.0,
             )
         else:
-            result = _pipe(
+            result = _call_pipeline(
+                _pipe,
                 prompt=req.prompt, image=init_image,
                 num_inference_steps=steps, strength=strength, guidance_scale=7.0,
             )
     except TypeError:
-        result = _pipe(
+        result = _call_pipeline(
+            _pipe,
             prompt=req.prompt, width=width, height=height,
             num_inference_steps=steps, guidance_scale=7.0,
         )

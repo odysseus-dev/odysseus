@@ -30,7 +30,6 @@ from src.constants import GENERATED_IMAGES_DIR
 from src.path_confinement import PathEscape, canonical_root, confine, is_inside
 from src.upload_handler import (
     UploadCleanupSafetyError,
-    count_recent_uploads,
     extract_cleanup_upload_ids,
     secure_filename,
 )
@@ -493,24 +492,11 @@ def setup_upload_routes(upload_handler):
     def _api_upload_sync(request, files, session_id, gallery_id, owner):
         from src.rate_limiter import extract_client_ip
         client_ip = extract_client_ip(request)
+        with upload_handler.upload_slot(client_ip):
+            return _save_uploads(files, client_ip, session_id, gallery_id, owner)
+
+    def _save_uploads(files, client_ip, session_id, gallery_id, owner):
         out = []
-
-        # Limit concurrent uploads per IP. Count genuine recent upload events —
-        # NOT the number of files in this batch. The previous check summed over
-        # `files`, so a single multi-file request counted itself as N concurrent
-        # uploads and tripped the limit (issue #1346: "attach more than one file
-        # → the model doesn't even see them"). save_upload still enforces the
-        # per-minute sliding-window rate limit per file.
-        recent_uploads = count_recent_uploads(
-            upload_handler.upload_rate_log.get(client_ip, []), time.time()
-        )
-
-        if recent_uploads >= upload_handler.max_concurrent_uploads:
-            raise HTTPException(
-                status_code=429,
-                detail=f"Maximum concurrent uploads ({upload_handler.max_concurrent_uploads}) exceeded"
-            )
-        
         for u in files:
             try:
                 meta = upload_handler.save_upload(u, client_ip, owner=owner)
@@ -720,11 +706,29 @@ def setup_upload_routes(upload_handler):
             except Exception as e:
                 logger.warning(f"Vision cache read failed for {file_id}: {e}")
         from src.document_processor import analyze_image_with_vl
+        analysis_error = None
         try:
             text = analyze_image_with_vl(path, owner=current_user) or ""
         except Exception as e:
-            logger.error(f"Vision analysis failed for {file_id}: {e}")
-            raise HTTPException(500, f"Vision analysis failed: {e}")
+            analysis_error = e
+            text = ""
+        if not text.strip() or text.lstrip().startswith("["):
+            try:
+                from src.agent_tools.ocr_engine import extract_image_text
+                import asyncio as _asyncio
+
+                _ocr = await _asyncio.to_thread(extract_image_text, path)
+                _ocr_text = str((_ocr or {}).get("text") or "").strip()
+                if _ocr_text:
+                    text = (
+                        "[Local OCR text (vision model unavailable). "
+                        "Text extracted from the image:]\n" + _ocr_text
+                    )
+            except Exception as ocr_exc:
+                logger.warning(f"Local OCR fallback failed for {file_id}: {ocr_exc}")
+        if not text.strip() and analysis_error is not None:
+            logger.error(f"Vision analysis failed for {file_id}: {analysis_error}")
+            raise HTTPException(500, f"Vision analysis failed: {analysis_error}")
         try:
             with open(cache_path, "w", encoding="utf-8") as f:
                 f.write(text)

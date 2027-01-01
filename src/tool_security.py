@@ -36,12 +36,6 @@ BUILTIN_EMAIL_TOOLS = frozenset({
     "manage_email_state",
 })
 
-
-# Tools regular/public users must not execute directly. These either expose
-# server/runtime access, sensitive user data, external messaging, persistent
-# state changes, or generic loopback/integration surfaces. All email tools are
-# included (SECURITY.md: email/MCP capabilities are privileged admin
-# functionality).
 NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
     "bash",
     "python",
@@ -78,7 +72,6 @@ NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
     "serve_preset",
     "stop_served_model",
     "cancel_download",
-    "adopt_served_model",
     # Read-only Cookbook inspection tools. They look harmless, but every one
     # of them calls a require_admin route over the internal loopback with the
     # process-wide INTERNAL_TOOL_TOKEN and never checks the session owner, so
@@ -96,6 +89,13 @@ NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
     "list_serve_presets",
     "list_cookbook_servers",
 }
+
+
+# Tools that only ever touch the calling account's own records. Every signed-in
+# account may use them. Without an account (and for API tokens) they stay blocked,
+# because an empty owner would read everybody's rows. Contacts are not here: all
+# accounts share one address book.
+ACCOUNT_TOOLS = frozenset(BUILTIN_EMAIL_TOOLS | {"manage_calendar", "manage_tasks", "manage_memory"})
 
 
 # Plan mode: the agent may investigate but must not mutate anything. Only these
@@ -166,8 +166,8 @@ _PLAN_MODE_KNOWN_MUTATORS = {
     "draft_email", "draft_email_reply", "ai_draft_email_reply",
     "download_attachment",
     "download_model", "serve_model",
-    "stop_served_model", "cancel_download", "adopt_served_model", "serve_preset",
-    "generate_image", "edit_image", "trigger_research", "manage_research",
+    "stop_served_model", "cancel_download", "serve_preset",
+    "generate_image", "edit_image", "generate_video", "trigger_research", "manage_research",
     "plan_edit", "run_editor_command", "ai_edit_image",
     # Shell is never read-only-safe; block it explicitly so it stays out of plan
     # mode even if the schema list fails to load.
@@ -221,14 +221,14 @@ def plan_read_allowed(tool_name: str, *, backend_namespace: str = "native") -> b
 
 
 def email_tool_policy_names(tool_name: str) -> frozenset:
-    """All policy-equivalent spellings of a tool name.
+    """All policy-equivalent spellings of an email tool name.
 
-    A bare built-in email tool name and its MCP-qualified mcp__email__<name>
-    form dispatch to the same email server tool, but policy sources spell
-    them either way — plan mode and the MCP settings toggle write qualified
-    names into denylists, chat-level toggles write bare ones. Every gate must
-    match against the full alias set, or a call in one spelling slips past a
-    denylist entry written in the other. Non-email names alias only to
+    A bare built-in integration tool name and its MCP-qualified
+    mcp__<server>__<name> form dispatch to the same server tool, but policy
+    sources spell them either way — plan mode and the MCP settings toggle write
+    qualified names into denylists, chat-level toggles write bare ones. Every
+    gate must match against the full alias set, or a call in one spelling slips
+    past a denylist entry written in the other. Other names alias only to
     themselves.
     """
     if not isinstance(tool_name, str):
@@ -255,6 +255,33 @@ def is_public_blocked_tool(tool_name: Optional[str]) -> bool:
     if not isinstance(tool_name, str):
         return True
     return tool_name in NON_ADMIN_BLOCKED_TOOLS or tool_name.startswith("mcp__")
+
+
+def _is_existing_account(owner: Optional[str]) -> bool:
+    try:
+        from core.auth import AuthManager
+        from src.owner_identity import RESERVED_AUTH_USERNAMES, owner_key
+
+        account = owner_key(owner)
+        if not account or account in RESERVED_AUTH_USERNAMES:
+            return False
+        # None for an account that does not exist or is being deleted.
+        return AuthManager().get_user_created_stamp(account) is not None
+    except Exception as exc:
+        logger.warning("Unable to look up an account: %s", exc)
+        return False
+
+
+def is_own_account_tool(tool_name: Optional[str], owner: Optional[str]) -> bool:
+    """True when this account may use the tool for its own records."""
+    return (isinstance(tool_name, str) and tool_name.removeprefix("mcp__email__") in ACCOUNT_TOOLS
+            and (tool_name in ACCOUNT_TOOLS or tool_name.removeprefix("mcp__email__") in BUILTIN_EMAIL_TOOLS)
+            and _is_existing_account(owner))
+
+
+def is_tool_blocked_for_owner(tool_name: Optional[str], owner: Optional[str]) -> bool:
+    return (is_public_blocked_tool(tool_name) and not owner_is_admin_or_single_user(owner)
+            and not is_own_account_tool(tool_name, owner))
 
 
 def owner_is_admin_or_single_user(owner: Optional[str]) -> bool:
@@ -287,11 +314,56 @@ def owner_is_admin_or_single_user(owner: Optional[str]) -> bool:
         return False
 
 
+def _full_access_setting_enabled() -> bool:
+    """Read the global Full Access opt-in, failing closed on bad settings."""
+    try:
+        from src.settings import load_settings
+
+        return bool(load_settings().get("preview_full_access"))
+    except Exception:
+        return False
+
+
+def signed_in_admin(owner: Optional[str]) -> bool:
+    """Local operator privileges alone do not establish a signed-in chat."""
+    from src.owner_identity import RESERVED_AUTH_USERNAMES, auth_disabled, owner_key
+
+    account = owner_key(owner)
+    if auth_disabled() or not account or account in RESERVED_AUTH_USERNAMES:
+        return False
+    return owner_is_admin_or_single_user(owner)
+
+
+def trusted_full_access(owner: Optional[str]) -> bool:
+    """Only a signed-in administrator can use the Full Access switch."""
+    return signed_in_admin(owner) and _full_access_setting_enabled()
+
+
 def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:
     """Tools to hide/disable for this owner under public-user policy."""
     if owner_is_admin_or_single_user(owner):
         return set()
-    return set(NON_ADMIN_BLOCKED_TOOLS)
+    return set(NON_ADMIN_BLOCKED_TOOLS - ACCOUNT_TOOLS if _is_existing_account(owner) else NON_ADMIN_BLOCKED_TOOLS)
+
+
+TOOL_OFF_HELP = (
+    'This tool is turned off in Settings, so nothing was run. Do not guess its result. If the user needs it, '
+    'tell them to turn it on here, and include this link exactly: '
+    '[Open Built-in Tools](#settings-tools--builtin-tools)'
+)
+
+
+def turned_off_tool_help(tool_name: str, owner: Optional[str]) -> str:
+    """Explain a refused tool when a setting or sign-in requirement applies."""
+    from src.containment import ASK_ADMIN_HELP, commands_turned_off, unsandboxed_command_help
+    if not owner_is_admin_or_single_user(owner):
+        return ASK_ADMIN_HELP if tool_name in {"bash", "python"} and commands_turned_off() else ""
+    from src.settings import get_setting
+    if tool_name in (get_setting("disabled_tools", []) or []):
+        return TOOL_OFF_HELP
+    if tool_name in {"bash", "python"} and commands_turned_off():
+        return unsandboxed_command_help()
+    return ""
 
 
 def delegated_credential_blocked_tools() -> Set[str]:

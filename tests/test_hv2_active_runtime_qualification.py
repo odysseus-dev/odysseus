@@ -548,6 +548,12 @@ def _build_env(
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "effects").mkdir(parents=True, exist_ok=True)
     (data_dir / "home").mkdir(parents=True, exist_ok=True)
+    settings_path = data_dir / "settings.json"
+    if not settings_path.exists():
+        settings_path.write_text(
+            json.dumps({"preview_full_access": False, "external_untrusted_context_gate": True}),
+            encoding="utf-8",
+        )
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(data_dir / "home"),

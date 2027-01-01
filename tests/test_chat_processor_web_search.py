@@ -122,6 +122,8 @@ def test_truncated_reasoning_never_becomes_the_web_search_query(monkeypatch):
     sent = []
 
     def respond(request):
+        if request.method == "GET" and str(request.url) == "http://127.0.0.1:8081/api/version":
+            return httpx.Response(404)
         assert request.method == "POST"
         assert str(request.url) == "http://127.0.0.1:8081/v1/chat/completions"
         sent.append(json.loads(request.content))
@@ -136,6 +138,7 @@ def test_truncated_reasoning_never_becomes_the_web_search_query(monkeypatch):
             }]},
         )
 
+    monkeypatch.setattr("src.llm_core._ollama_servers", {})
     monkeypatch.setattr("src.url_safety.SafeSyncTransport", lambda **_: httpx.MockTransport(respond))
     mock_web_search = _run_web_preface(monkeypatch, "Does he work with Lisa Su?\nThanks")
 

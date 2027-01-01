@@ -17,7 +17,6 @@ const tapGalleryButton = page => page.evaluate(() => document.getElementById('to
 
 async function openGalleryEdit(page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await page.evaluate(() => localStorage.setItem('ge-preflight-dismissed', '1'));
   await page.locator('#tool-gallery-btn').waitFor({ state: 'attached', timeout: 20_000 });
   await tapGalleryButton(page);
   await expect(page.locator('#gallery-modal')).toBeVisible();

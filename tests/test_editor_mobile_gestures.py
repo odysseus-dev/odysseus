@@ -32,7 +32,7 @@ def test_two_finger_tap_undo_and_three_finger_tap_redo():
 def test_multi_finger_gesture_reverts_the_first_finger_dab():
     # A second finger must cancel (not commit) the accidental stroke so a
     # pinch or a tap never leaves a stray dab.
-    assert 'if (!multiActive) cancelDraw?.();' in CANVAS_EVENTS
+    assert 'if (!multiActive) (cancelMultiTouch || cancelDraw)?.();' in CANVAS_EVENTS
     assert 'if (!multiActive) endDraw();' not in CANVAS_EVENTS
 
 

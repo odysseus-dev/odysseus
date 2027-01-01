@@ -218,7 +218,9 @@ async def test_bad_wire_termination_or_arguments_never_dispatch_native_batch(
     else:
         lines = _ollama_round(calls, ending="length" if failure == "incomplete" else "stop",
                               arguments_kind="array" if failure == "malformed" else "object")
-    client = ScriptedClient([lines])
+    # A finished reply with a malformed call is not a failed stream. The model is asked again.
+    asked_again = failure == "malformed" and provider != "ollama"
+    client = ScriptedClient([lines, _answer_round(provider)] if asked_again else [lines])
     monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
     options = request(security_admin, "main")
     options.update(endpoint_url=url, model=model, max_rounds=3,
@@ -228,7 +230,8 @@ async def test_bad_wire_termination_or_arguments_never_dispatch_native_batch(
 
     assert not any(event.get("type") == "tool_start" for event in events)
     assert not any(event.get("type") == "tool_output" for event in events)
-    assert any(chunk.startswith("event: error") for chunk in chunks)
+    assert len(client.payloads) == (2 if asked_again else 1)
+    assert any(chunk.startswith("event: error") for chunk in chunks) is not asked_again
     if failure == "incomplete":
         assert any(llm_core.TRUNCATED_PROVIDER_ROUND in chunk for chunk in chunks)
 
@@ -1268,7 +1271,7 @@ async def test_real_wire_preserves_error_precedence_without_retry(monkeypatch, s
     assert "data: [DONE]\n\n" not in chunks
     errors = [json.loads(c.partition("data: ")[2]) for c in chunks if c.startswith("event: error")]
     assert [e["status"] for e in errors] == [status]
-    terminals = [e["data"] for e in events if e["type"] == "agent_terminal"]
+    terminals = [e["data"] for e in events if e.get("type") == "agent_terminal"]
     assert len(terminals) == 1
     if case == "primary":
         assert errors[0]["secondary_framing_error"] == "Malformed provider trailer"
@@ -1363,10 +1366,10 @@ async def test_main_prompt_matches_tool_transport(monkeypatch, security_admin, t
     assert "write a fenced code block with the tool name" not in prompt
     assert bool(payload.get("tools")) is not textual
     assert ("<tool_call>" in prompt) is textual
-    _, marker, encoded = prompt.partition("Offered tool schemas: ")
+    _, marker, listed = prompt.partition("<tools>\n")
     assert bool(marker) is textual
     if textual:
-        schemas = json.loads(encoded)
+        schemas = [json.loads(line) for line in listed.partition("\n</tools>")[0].splitlines()]
         assert schemas == options["turn_contract"].schemas()
     else:
         assert '"read_file"' not in prompt

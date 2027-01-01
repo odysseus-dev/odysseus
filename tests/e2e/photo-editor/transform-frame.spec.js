@@ -42,6 +42,57 @@ test('transform frame exposes eight accurate handles and supports edge resize', 
   })).toBeGreaterThan(frame.width);
 });
 
+test('transform frame redraws at the new scale when the canvas zooms', async ({ page }) => {
+  await openBlankEditor(page, { width: 640, height: 480 }, 'Transform zoom');
+  await selectTool(page, 'transform');
+  await expect(page.locator('#ge-transform-section')).toBeVisible();
+
+  const readOverlay = () => page.evaluate(async () => {
+    const { state } = await import('/static/js/editor/state.js');
+    const overlay = state.transformOverlay;
+    return {
+      zoom: state.zoom,
+      width: overlay?.getBoundingClientRect().width || 0,
+      bitmapWidth: overlay?.width || 0,
+      canvasWidth: state.mainCanvas.getBoundingClientRect().width,
+    };
+  });
+  const before = await readOverlay();
+  expect(before.width).toBeGreaterThan(0);
+
+  await page.locator('#ge-zoom-in').click();
+  await expect.poll(async () => (await readOverlay()).zoom).toBeGreaterThan(before.zoom);
+  const zoomedIn = await readOverlay();
+  expect(zoomedIn.canvasWidth).toBeGreaterThan(before.canvasWidth);
+  expect(zoomedIn.width).toBeGreaterThan(before.width);
+
+  await page.locator('#ge-zoom-out').click();
+  await expect.poll(async () => (await readOverlay()).zoom).toBeCloseTo(before.zoom, 5);
+  const zoomedBack = await readOverlay();
+  expect(zoomedBack.width).toBeCloseTo(before.width, 0);
+  expect(zoomedBack.bitmapWidth).toBe(before.bitmapWidth);
+});
+
+test('starting transform keeps the zoom the user chose', async ({ page }) => {
+  await openBlankEditor(page, { width: 640, height: 480 }, 'Transform keeps zoom');
+  await page.locator('#ge-zoom-in').click();
+  await page.locator('#ge-zoom-in').click();
+
+  const readZoom = () => page.evaluate(async () => {
+    const { state } = await import('/static/js/editor/state.js');
+    return { zoom: state.zoom, canvasWidth: state.mainCanvas.getBoundingClientRect().width };
+  });
+  const chosen = await readZoom();
+  expect(chosen.zoom).toBeGreaterThan(1);
+
+  await selectTool(page, 'transform');
+  await expect(page.locator('#ge-transform-section')).toBeVisible();
+
+  const after = await readZoom();
+  expect(after.zoom).toBeCloseTo(chosen.zoom, 5);
+  expect(after.canvasWidth).toBeCloseTo(chosen.canvasWidth, 0);
+});
+
 test('rotated edge resize follows the frame axis and keeps its opposite edge anchored', async ({ page }) => {
   await openBlankEditor(page, { width: 640, height: 480 }, 'Rotated transform frame');
   await selectTool(page, 'transform');

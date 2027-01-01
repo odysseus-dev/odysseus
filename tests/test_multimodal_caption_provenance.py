@@ -61,57 +61,15 @@ async def test_caption_job_noop_without_endpoint_or_model(tmp_path):
 
 
 def test_run_post_response_tasks_skips_captioning_without_confirmed_route(monkeypatch):
-    """caption_route defaults to None: no image-caption job is queued when the
-    caller can't confirm a single answering route."""
-    from types import SimpleNamespace
-    sess = SimpleNamespace(
-        endpoint_url="http://x", model="m", headers={}, history=[], name="Test Session",
-    )
-    queued = []
-    monkeypatch.setattr(
-        "routes.chat_helpers._caption_multimodal_image_attachments",
-        lambda *a, **k: queued.append((a, k)),
-    )
-    monkeypatch.setattr(
-        "routes.chat_helpers._run_extraction_jobs_sequentially",
-        lambda *a, **k: None,
-    )
-    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro, **_kw: coro.close())
-    run_post_response_tasks(
-        sess, session_manager=SimpleNamespace(), session_id="s1", message="hi", full_response="ok",
-        last_metrics=None, uprefs={}, memory_manager=None, memory_vector=None, webhook_manager=None,
-        allow_background_extraction=True,
-        attachment_meta=[{"id": "att1", "mime": "image/png"}],
-        caption_route=None,  # not confirmed
-        caption_images_sent=True,
-        upload_handler=object(),
-    )
-    assert queued == []
+    """No image-caption job runs when the caller can't confirm a single answering route."""
+    assert _schedule(monkeypatch, caption_route=None, caption_images_sent=True) == []
 
 
 def test_run_post_response_tasks_skips_already_captioned_image(monkeypatch):
     """An attachment that already has a 'vision' entry (existing caption or
-    user correction) must never be re-queued for captioning."""
-    from types import SimpleNamespace
-    sess = SimpleNamespace(endpoint_url="http://x", model="m", headers={}, history=[], name="Test Session")
-    queued = []
-    monkeypatch.setattr(
-        "routes.chat_helpers._caption_multimodal_image_attachments",
-        lambda atts, *a, **k: queued.append(atts),
-    )
-    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro, **_kw: coro.close())
-    run_post_response_tasks(
-        sess, session_manager=SimpleNamespace(), session_id="s1", message="hi", full_response="ok",
-        last_metrics=None, uprefs={}, memory_manager=None, memory_vector=None, webhook_manager=None,
-        allow_background_extraction=True,
-        attachment_meta=[{"id": "att1", "mime": "image/png", "vision": "already captioned"}],
-        caption_images_sent=True,
-        caption_route=("http://x", "m", {}),
-        upload_handler=object(),
-    )
-    # No job queued at all — the (mocked) list of image attachments should
-    # never even reach _caption_multimodal_image_attachments.
-    assert queued == []
+    user correction) must never be captioned again."""
+    captioned = [{"id": "att1", "mime": "image/png", "vision": "already captioned"}]
+    assert _schedule(monkeypatch, attachment_meta=captioned, caption_images_sent=True) == []
 
 
 @pytest.mark.asyncio
@@ -171,14 +129,22 @@ def test_describe_image_for_caption_extensionless_uses_resolved_mime(tmp_path, m
 
 
 def _schedule(monkeypatch, **overrides):
+    """The attachments captioned after a turn, with the real background job queue run."""
+    import asyncio
     from types import SimpleNamespace
+
+    async def _caption(atts, *_a, **_k):
+        queued.append(atts)
+
+    def _run(coro, *, name=None, **_kw):
+        asyncio.run(coro) if name == "chat-extraction" else coro.close()
+
     sess = SimpleNamespace(endpoint_url="http://x", model="m", headers={}, history=[], name="Test Session")
     queued = []
     monkeypatch.setattr(
-        "routes.chat_helpers._caption_multimodal_image_attachments",
-        lambda atts, *a, **k: queued.append(atts),
+        "routes.chat_helpers._caption_multimodal_image_attachments", _caption,
     )
-    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro, **_kw: coro.close())
+    monkeypatch.setattr("routes.chat_helpers._spawn_bg", _run)
     kwargs = dict(
         allow_background_extraction=True,
         attachment_meta=[{"id": "att1", "mime": "image/png"}],

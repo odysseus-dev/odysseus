@@ -371,7 +371,8 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
         mcp = get_mcp_manager()
         if not mcp:
             return {"response": "No MCP manager", "tools": [], "exit_code": 0}
-        tools = mcp.get_all_tools()
+        wanted = str(args.get("server_id") or "").strip()
+        tools = [t for t in mcp.get_all_tools() if not wanted or t["server_id"] == wanted]
         items = [{"name": t["name"], "server": t["server_name"],
                   "description": t.get("description", "")[:100]} for t in tools]
         return {"response": f"{len(items)} MCP tools available", "tools": items, "exit_code": 0}
@@ -458,6 +459,7 @@ async def do_manage_webhooks(content: str, owner: Optional[str] = None) -> Dict:
 
 async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
     """Manage API tokens: list, create, delete."""
+    from core.auth import invalidate_token_cache
     from core.database import SessionLocal, ApiToken
     try:
         args = _parse_tool_args(content)
@@ -495,6 +497,8 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
             name = t.name
             db.delete(t)
             db.commit()
+            # The app keeps accepted tokens in memory until it is told of a change.
+            invalidate_token_cache()
             return {"response": f"Deleted token '{name}'", "exit_code": 0}
 
         else:
@@ -552,7 +556,6 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             "voice": "tts_voice", "tts voice": "tts_voice", "tts": "tts_enabled",
             "text to speech": "tts_enabled", "tts provider": "tts_provider",
             "speech speed": "tts_speed", "voice speed": "tts_speed",
-            "stt": "stt_enabled", "speech to text": "stt_enabled", "transcription": "stt_enabled",
             "search engine": "search_provider", "search provider": "search_provider",
             "search results": "search_result_count", "result count": "search_result_count",
             "default model": "default_model", "chat model": "default_model",
@@ -569,7 +572,6 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             "webhook integration": "reminder_webhook_integration_id",
             "webhook template": "reminder_webhook_payload_template", "webhook payload": "reminder_webhook_payload_template",
             "agent tool calls": "agent_max_tool_calls", "max tool calls": "agent_max_tool_calls",
-            "agent timeout": "agent_stream_timeout_seconds", "stream timeout": "agent_stream_timeout_seconds",
             "token budget": "agent_input_token_budget", "input budget": "agent_input_token_budget",
             "hard max": "agent_input_token_hard_max",
             "token budget cap": "agent_input_token_hard_max",
@@ -585,9 +587,14 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             return _ALIASES_SET.get(k2, (k or "").strip())
 
         def _is_managed_key(key):
-            # Tool policy is not a general setting, even if a future default
-            # is added: resetting it must never re-enable disabled tools.
-            return key != "disabled_tools" and key in DEFAULT_SETTINGS and key not in RETIRED_SETTING_KEYS
+            # Tool policy and safeguards are not general settings, even if a
+            # future default is added: the agent must never weaken them itself.
+            return (
+                key not in {"disabled_tools", "agent_unsandboxed_commands"}
+                and key not in {"preview_full_access", "external_untrusted_context_gate"}
+                and key in DEFAULT_SETTINGS
+                and key not in RETIRED_SETTING_KEYS
+            )
 
         _ENUMS = {
             "image_quality": ["low", "medium", "high"],

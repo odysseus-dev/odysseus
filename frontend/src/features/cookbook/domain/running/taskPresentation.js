@@ -1,8 +1,15 @@
+import { barPercent } from './barPercent.js';
+
 // Human-friendly badge label for a task's internal status. Avoids surfacing
 // the word "error" in the sidebar — a server the user stopped or one that
 // quit cleanly reads as "stopped", not "error".
 function _isFinishedDownload(status, type) {
   return type === 'download' && (status === 'done' || status === 'completed');
+}
+
+// A server is "ready" once it answers. It is still running then.
+function _isLiveTask(task) {
+  return ['running', 'ready', 'loading', 'warming', 'starting'].includes(task?.status || '');
 }
 
 function _statusLabel(status, type) {
@@ -17,6 +24,9 @@ function _downloadBadgeText(progress) {
   if (!raw) return 'downloading';
   const pct = raw.match(/(\d+)%/);
   if (pct) return pct[0];
+  const fromBar = barPercent(raw);
+  if (fromBar !== null) return `${fromBar}%`;
+  if (/^Downloading bytes\b/i.test(raw)) return 'downloading';
   if (/^(?:Downloading|Fetching|Resuming)\s+'[^']+'\s+to\s+'[^']+/i.test(raw)
     || /^Downloading\s*\(incomplete\b/i.test(raw)) {
     return 'downloading';
@@ -31,7 +41,7 @@ function _downloadBadgeText(progress) {
 // every re-render. Returns { text, cls } where cls is appended after
 // "cookbook-task-status" ('' = the neutral loading style).
 function _taskBadge(task) {
-  if (task._unreachable && task.status === 'running') return { text: 'unreachable', cls: 'cookbook-task-error' };
+  if (task._unreachable && _isLiveTask(task)) return { text: 'unreachable', cls: 'cookbook-task-error' };
   if (task.type === 'download' && task.status === 'running') {
     return { text: _downloadBadgeText(task.progress), cls: 'cookbook-task-downloading' };
   }
@@ -40,6 +50,7 @@ function _taskBadge(task) {
     // read as a different status while the server is coming up.
     return { text: task.progress, cls: 'cookbook-task-running' };
   }
+  if (task.status === 'ready') return { text: 'ready', cls: 'cookbook-task-running' };
   return { text: _statusLabel(task.status, task.type), cls: 'cookbook-task-' + task.status };
 }
 
@@ -88,4 +99,4 @@ function _taskDisplayName(task) {
   return part ? `${name} · ${part}` : name;
 }
 
-export { _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName };
+export { _isFinishedDownload, _isLiveTask, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName };

@@ -12,6 +12,7 @@ The export route reads that pointer to find the source PDF + sidecar JSON,
 then asks an LLM to map markdown values back to AcroForm field names.
 """
 
+import html
 import json
 import logging
 import os
@@ -139,6 +140,8 @@ _CHOICE_VALUE_RE = re.compile(r'\*\*.+?\*\*\s*\[[^\]]*\]\s*:\s*(?P<value>.*)$')
 _CHECKBOX_VALUE_RE = re.compile(r'^\s*\[(?P<state>[xX ])\]')
 
 _PLACEHOLDERS = {"_(empty)_", "_(not selected)_", "_(empty)_.", "_(unsigned)_"}
+# The end of a placeholder, whole or partly overwritten by an edit.
+_PLACEHOLDER_TAIL_RE = re.compile(r"\s*(?:_\((?:empty|not selected|unsigned)\)_\.?|\)?_)$")
 
 
 def sidecar_path(pdf_path: str) -> str:
@@ -179,7 +182,11 @@ def find_source_upload_id(content: str) -> Optional[str]:
     """
     from src.upload_handler import is_valid_upload_id
 
-    m = _FRONT_MATTER_RE.search(content or "") or _PLAIN_FRONT_MATTER_RE.search(content or "")
+    # Older imports could pass the front matter through rich-text/HTML
+    # rendering, storing it as `&lt;!-- pdf_source ... --&gt;`. Decode entities
+    # so those documents keep their PDF source instead of looking orphaned.
+    text = html.unescape(content or "")
+    m = _FRONT_MATTER_RE.search(text) or _PLAIN_FRONT_MATTER_RE.search(text)
     if not m:
         return None
     upload_id = m.group("upload_id")
@@ -214,6 +221,7 @@ def create_plain_pdf_document(
     upload_id: str,
     title: str,
     body_text: Optional[str] = None,
+    owner: Optional[str] = None,
 ) -> Optional[str]:
     """Create a markdown Document for a non-form PDF and set it active.
 
@@ -238,7 +246,7 @@ def create_plain_pdf_document(
             current_content=content,
             version_count=1,
             is_active=True,
-            owner=_sess.owner if _sess else None,
+            owner=_sess.owner if _sess else owner,
         )
         ver = DocumentVersion(
             id=ver_id,
@@ -300,6 +308,44 @@ def parse_markdown_to_values(content: str) -> dict[str, Any]:
             raw = ""
         values[name] = raw
     return values
+
+
+def repair_form_lines(before: str, after: str) -> str:
+    """Tidy edited form lines: keep the hidden field marker, drop a placeholder left behind a value."""
+    old_lines, new_lines = (before or "").splitlines(), (after or "").splitlines()
+    if not _FRONT_MATTER_RE.search(before or "") or len(old_lines) != len(new_lines):
+        return after
+    for i, (old, new) in enumerate(zip(old_lines, new_lines)):
+        field = _FIELD_BULLET_RE.match(old)
+        label = re.search(r"\*\*.+?\*\*", old)
+        if old == new or not field or not label or label.group(0) not in new:
+            continue
+        body = new.split("<!--")[0].rstrip()
+        if _PLACEHOLDER_TAIL_RE.search(field.group("body")):
+            filled = _PLACEHOLDER_TAIL_RE.sub("", body)
+            if not filled.endswith((":", "**")):
+                body = filled
+        marker = f'<!-- field={field.group("name")} type={field.group("type")} -->'
+        new_lines[i] = f"{body} {new[new.index('<!--'):] if '<!--' in new else marker}"
+    return "\n".join(new_lines) + ("\n" if after.endswith("\n") else "")
+
+
+def only_form_values_changed(before: str, after: str) -> bool:
+    """Return True if an edit to a fillable PDF form touched nothing but field values."""
+    if not _FRONT_MATTER_RE.search(before or ""):
+        return False
+    old_lines, new_lines = before.splitlines(), (after or "").splitlines()
+    if len(old_lines) != len(new_lines):
+        return False
+    for old, new in zip(old_lines, new_lines):
+        if old == new:
+            continue
+        old_field, new_field = _FIELD_BULLET_RE.match(old), _FIELD_BULLET_RE.match(new)
+        if not old_field or not new_field:
+            return False
+        if old_field.group("name", "type") != new_field.group("name", "type"):
+            return False
+    return True
 
 
 def _checkbox_marker(value: Any) -> str:
@@ -397,6 +443,7 @@ def create_form_markdown_document(
     upload_id: str,
     title: str,
     intro_text: Optional[str] = None,
+    owner: Optional[str] = None,
 ) -> Optional[str]:
     """Create a markdown Document for an editable form and set it active.
 
@@ -421,7 +468,7 @@ def create_form_markdown_document(
             current_content=content,
             version_count=1,
             is_active=True,
-            owner=_sess.owner if _sess else None,
+            owner=_sess.owner if _sess else owner,
         )
         ver = DocumentVersion(
             id=ver_id,

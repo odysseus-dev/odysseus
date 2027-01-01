@@ -17,7 +17,14 @@ from src.tools._common import _parse_tool_args
 from src.tool_utils import get_upload_handler
 from src.upload_handler import reserve_upload_references
 from core import notes_sharing as sharing
-from core.note_agent_scope import OWN_NOTE_RESULT_KEY, current_note_edit_scope, record_agent_edit, snapshot as undo_snapshot
+from core.note_agent_scope import (
+    OWN_NOTE_RESULT_KEY,
+    SHARED_NOTE_RESULT_KEY,
+    current_note_edit_scope,
+    record_agent_edit,
+    shared_note_ids,
+    snapshot as undo_snapshot,
+)
 from core.note_versions import SOURCE_AGENT, agent_session_id, delete_note_versions, record_version
 from core.note_writes import (
     NOTE_BODY_CONFLICT,
@@ -287,13 +294,27 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
         # existence oracle.
         return {"error": f"Note '{target}' not found", "exit_code": 1}
 
+    shared_loaded: set = set()
+
+    def _loaded(*notes) -> None:
+        # Asked once, when the note is loaded: a delete removes its grants.
+        # Single-user mode has no accounts, so nothing is shared.
+        if owner:
+            shared_loaded.update(shared_note_ids(db, [n.id for n in notes]))
+
+    def _mark_shared(result: Dict) -> Dict:
+        # Tells the approval gate that somebody else may have written this text.
+        if shared_loaded:
+            result[SHARED_NOTE_RESULT_KEY] = True
+        return result
+
     def _own(result: Dict, note) -> Dict:
         # Tells the approval gate this answer is about the chat's own note,
         # judged on the note this call loaded (see OWN_NOTE_RESULT_KEY). A call
         # on it that failed once the note was loaded is about it too.
         if scope is not None and scope.owns(getattr(note, "id", "")):
             result[OWN_NOTE_RESULT_KEY] = note.id
-        return result
+        return _mark_shared(result)
 
     def _denied(note, need: str) -> Optional[Dict]:
         caps = sharing.note_access(owner, note, db)
@@ -460,13 +481,15 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     notes = filtered
             if not notes:
                 return {"response": "No notes found.", "exit_code": 0}
-            return {"results": _format_note_list(notes), "exit_code": 0}
+            _loaded(*notes)
+            return _mark_shared({"results": _format_note_list(notes), "exit_code": 0})
 
         elif action == "view":
             note_id = _note_id_arg()
             note = _note_by_prefix(note_id)
             if not note:
                 return _not_found(note_id)
+            _loaded(note)
             _remember_version(owner, note)
             if scope is not None:
                 scope.saw(note)
@@ -685,6 +708,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if not note:
                 target = note_id or args.get("title") or args.get("query") or args.get("text") or ""
                 return _not_found(target)
+            _loaded(note)
             denied = _denied(note, "write")
             if denied:
                 return denied
@@ -874,6 +898,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if not note:
                 target = note_id or args.get("title") or args.get("query") or args.get("text") or ""
                 return _not_found(target)
+            _loaded(note)
             denied = _denied(note, "manage")
             if denied:
                 return denied
@@ -894,7 +919,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             except NotePermissionRevoked as exc:
                 db.rollback()
                 return {"error": exc.message, "exit_code": 1}
-            return {"response": f"Deleted note: \"{title or '(untitled)'}\"", "exit_code": 0}
+            return _mark_shared({"response": f"Deleted note: \"{title or '(untitled)'}\"", "exit_code": 0})
 
         elif action == "toggle_item":
             note_id = _note_id_arg()
@@ -904,6 +929,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             note = _note_by_prefix(note_id)
             if not note:
                 return _not_found(note_id)
+            _loaded(note)
             denied = _denied(note, "write")
             if denied:
                 return denied

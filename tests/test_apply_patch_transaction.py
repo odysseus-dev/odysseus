@@ -58,11 +58,14 @@ async def test_apply_patch_rolls_back_every_file_when_commit_fails(
 
 
 @pytest.mark.asyncio
-async def test_bound_patch_restores_preimages_on_second_publication_failure(monkeypatch, tmp_path):
+@pytest.mark.parametrize("without_dir_fd", [False, True])
+async def test_bound_patch_restores_preimages_on_second_publication_failure(monkeypatch, tmp_path, without_dir_fd):
     from src.agent_runtime.authority import ExactOperation
     from src.agent_runtime.resource_binding import bind_resource_operation, resolve_filesystem_operation
     from src.agent_runtime.resources import FilesystemRoot
 
+    if without_dir_fd:
+        monkeypatch.setattr(filesystem_tools.os, "supports_dir_fd", set())
     paths = [tmp_path / "first.txt", tmp_path / "second.txt"]
     for path in paths:
         path.write_text("before\n")
@@ -75,7 +78,7 @@ async def test_bound_patch_restores_preimages_on_second_publication_failure(monk
     link = filesystem_tools.os.link
 
     def fail_second_install(source, target, **kwargs):
-        if target == "second.txt" and not source.startswith(".odysseus-patch-backup-"):
+        if Path(target).name == "second.txt" and not Path(source).name.startswith(".odysseus-patch-backup-"):
             raise OSError("second install failed")
         return link(source, target, **kwargs)
 
