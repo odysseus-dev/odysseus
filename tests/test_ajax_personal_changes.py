@@ -109,3 +109,17 @@ def test_an_unavailable_tool_says_how_to_get_it(monkeypatch, blocked, text):
     monkeypatch.setattr(tool_security, "blocked_tools_for_owner", lambda _owner: blocked)
     reply = _spec_unavailable_reply({"bash"}, "bob")
     assert "bash" in reply and text in reply
+
+
+def test_a_switched_off_browser_links_to_its_switch(monkeypatch):
+    from src import settings, tool_security
+    from src.ajax_loop import _spec_unavailable_reply
+
+    monkeypatch.setattr(tool_security, "blocked_tools_for_owner", lambda _owner: set())
+    monkeypatch.setattr(settings, "get_setting", lambda key, default=None: ["private_browser"])
+    reply = _spec_unavailable_reply({"private_browser", "web_fetch"}, "alice")
+    assert "the private browser is turned off" in reply
+    assert "(#settings-tools--builtin-tools)" in reply
+
+    monkeypatch.setattr(settings, "get_setting", lambda key, default=None: [])
+    assert "Enable Web search" in _spec_unavailable_reply({"web_search"}, "alice")

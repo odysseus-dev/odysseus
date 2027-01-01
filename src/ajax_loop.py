@@ -694,11 +694,13 @@ def _blocks_before_inference(turn_contract) -> bool:
 
 def _spec_unavailable_reply(unavailable, owner=None) -> str:
     blocked = set(unavailable or ())
-    if blocked & (set(WEB_TOOL_NAMES) | {"private_browser", "youtube_tool"}):
+    from src.settings import get_setting
+    turned_off = blocked & set(get_setting("disabled_tools", []) or [])
+    if not turned_off and blocked & (set(WEB_TOOL_NAMES) | {"private_browser", "youtube_tool"}):
         return ("Web or browser access is unavailable for this chat. Enable Web search "
                 "in the chat controls, if available, and ask me to check again. "
                 "I have not opened the page or verified its contents.")
-    names = ", ".join(sorted(blocked)) or "the needed tool"
+    names = ", ".join(sorted(turned_off or blocked)).replace("private_browser", "the private browser") or "the needed tool"
     from src.tool_security import blocked_tools_for_owner
     if blocked & set(blocked_tools_for_owner(owner)):
         return (f"I did not do this, because {names} is only available to administrators here. "
