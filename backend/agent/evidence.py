@@ -11,7 +11,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from backend.agent.application_claims import ApplicationWrite, application_write, supports_application_claim
+from backend.agent.application_claims import (
+    ApplicationWrite, application_write, call_details, supports_application_claim,
+)
 from src.agent_runtime.identity import artifact_identity, artifact_version, executable_words, is_test_command, is_validation_command
 from src.agent_runtime.verification_requests import (
     VerificationRequests, command_matches, requested_verification_commands, user_request_text,
@@ -326,9 +328,22 @@ _RESOURCE_CLAIM_VERB = re.compile(r'\b(created|added|updated|edited|modified|wro
 _RESOURCE_CLAIM_ACTIONS = {'created': 'create', 'added': 'create',
                            'updated': 'update', 'edited': 'update', 'modified': 'update'}
 _RESOURCE_IDENTITY = re.compile(
-    r'"([^"\n]+)"|\'([^\'\n]+)\'|`([^`\n]+)`|\*\*([^*\n]+)\*\*|'
+    r'"([^"\n]+)"|(?<!\w)\'([^\'\n]+)\'(?!\w)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|'
     r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})', re.I)
+_RESOURCE_NAMING = re.compile(r'\b(?:titled?|named?|called|renamed?)\b', re.I)
 _CONFIRMED_ACTIONS = {'create': 'created', 'update': 'updated'}
+
+
+def _plain_name(name: str) -> str:
+    """A name as it is compared: in `a note titled "Groceries."` the full stop ends the sentence."""
+    return name.casefold().rstrip(' .,;:!?') or name.casefold()
+
+
+def _identities(statement: str) -> tuple[str, ...]:
+    """Each name, ID or other text that a statement quotes, once."""
+    return tuple(dict.fromkeys(
+        _plain_name(next(value for value in match.groups() if value is not None))
+        for match in _RESOURCE_IDENTITY.finditer(statement)))
 
 
 def resource_receipt(commit: Any) -> dict[str, Any]:
@@ -747,6 +762,8 @@ class EvidenceLedger:
         self._other_effects = False
         self.uncertain_patch_effect = False
         self.resource_commits = ()
+        # What the calls behind those commits saved, by record ID.
+        self._saved_details: dict[str, str] = {}
         # Whether every attempted side-effecting operation of the logical turn
         # settled as a confirmed resource commit or another success. Only then
         # can an unnamed acknowledgement be replaced by the confirmed receipts.
@@ -1174,6 +1191,9 @@ class EvidenceLedger:
             if current.get((commit.resource, commit.record_id, commit.revision, commit.label), absent) == commit.owner:
                 confirmed.append(commit)
                 confirmed_events.append(event)
+                details = call_details(str(event.get('command') or ''), str(event.get('reported') or ''))
+                self._saved_details[commit.record_id] = (
+                    self._saved_details.get(commit.record_id, '') + ' ' + details)
                 self._append(
                     kind=EvidenceKind.RESOURCE_MUTATION, success=True, authoritative=True, source=event,
                     detail=json.dumps(resource_receipt(commit), sort_keys=True, ensure_ascii=False),
@@ -1186,15 +1206,17 @@ class EvidenceLedger:
             and (event.get('resource_commit') is None or any(event is item for item in confirmed_events))
             for event in attempted_effects)
 
-    def acknowledged_resource_commits(self, family: str | None, scope: str, original: str) -> tuple:
+    def acknowledged_resource_commits(self, family: str | None, scope: str, original: str,
+                                      sentence: str = '') -> tuple:
         """Confirmed commits an unnamed resource acknowledgement can be replaced with.
 
         The prose is never the confirmation. A mutation statement that names no
         verifiable identity is associated only with this turn's confirmed
         commits of a compatible operation (and the named family, if any). The
         caller withholds the statement and presents these receipts instead.
-        An explicit identity must equal a candidate's label or record ID, and a
-        file path is judged by artifact evidence alone. Nothing is associated
+        Each quoted text must be a candidate's label or record ID or, unless the
+        *sentence* is about a title, something that the candidate's call saved.
+        A file path is judged by artifact evidence alone. Nothing is associated
         while another attempted side effect of the turn is unsettled.
         """
         verb = _RESOURCE_CLAIM_VERB.search(scope)
@@ -1204,19 +1226,25 @@ class EvidenceLedger:
             return ()
         if re.search(_ARTIFACT_PATH, scope):
             return ()
-        action = _RESOURCE_CLAIM_ACTIONS.get(verb.group().lower())
+        # An item added to a list is an update of that list.
+        said = verb.group().lower()
+        action = None if said == 'added' else _RESOURCE_CLAIM_ACTIONS.get(said)
         candidates = tuple(item for item in self.resource_commits
                            if (action is None or item.action == action)
                            and (family is None or item.resource == family))
-        identities = [next(value for value in match.groups() if value is not None)
-                      for match in _RESOURCE_IDENTITY.finditer(original)]
+        identities = _identities(original)
         if identities:
-            named = tuple(item for item in candidates if any(
-                value == item.record_id or value.casefold() == (item.label or '').casefold()
-                for value in identities))
-            if len(named) != len(identities) or len({item.record_id for item in named}) != len(named):
-                return ()
-            candidates = named
+            named = {}
+            for value in identities:
+                records = {item.record_id: item for item in candidates
+                           if value in {item.record_id.casefold(), _plain_name(item.label or '')}}
+                if not records and not _RESOURCE_NAMING.search(sentence or scope):
+                    records = {item.record_id: item for item in candidates
+                               if value in self._saved_details.get(item.record_id, '')}
+                if len(records) != 1:
+                    return ()
+                named.update(records)
+            candidates = tuple(named.values())
         return tuple({item.record_id: item for item in candidates}.values())
 
     def supports_resource_claim(self, resource: str, scope: str, original: str) -> bool:
@@ -1229,12 +1257,12 @@ class EvidenceLedger:
             rf'\b{resource}\s+(?:(?:titled|named|called|with\s+ID)\s+)?(?:{_RESOURCE_IDENTITY.pattern})',
             original, re.I,
         )
-        if match is None or sum(1 for _ in _RESOURCE_IDENTITY.finditer(original)) != 1:
+        if match is None or len(_identities(original)) != 1:
             return False
-        target = next(value for value in match.groups() if value is not None)
+        target = _plain_name(next(value for value in match.groups() if value is not None))
         matching = {item.record_id for item in self.resource_commits if item.resource == resource
                     and (action is None or item.action == action)
-                    and (target == item.record_id or target.casefold() == (item.label or '').casefold())}
+                    and target in {item.record_id.casefold(), _plain_name(item.label or '')}}
         return len(matching) == 1
 
     def _record_application_write(self, event, tool, command, arguments, succeeded) -> None:

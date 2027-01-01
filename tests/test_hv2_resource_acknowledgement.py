@@ -107,6 +107,7 @@ def test_unnamed_acknowledgement_is_replaced_by_the_confirmed_receipt(stores, fa
 
 @pytest.mark.parametrize("text", [
     'I created the note "Groceries".',
+    'I saved your list as a note titled "Groceries."',   # the full stop ends the sentence, not the title
     "He guardado la nota en tu lista.",
     "J'ai enregistré la note.",
     "Ich habe die Notiz gespeichert.",
@@ -115,6 +116,45 @@ def test_unnamed_acknowledgement_is_replaced_by_the_confirmed_receipt(stores, fa
 def test_named_and_non_english_prose_is_kept_verbatim(stores, text):
     ledger = _ledger([_committed(stores, "note")])
     assert _answer(ledger, text) == (text, "")
+
+
+LIST_COMMAND = '{"action":"add","title":"Groceries","checklist_items":[{"text":"Oat milk"},{"text":"Jam \\u00e9t\\u00e9"}]}'
+
+
+@pytest.mark.parametrize("text", [
+    "I've saved that your sister's favourite is oat milk.",             # apostrophes, not quotation marks
+    'Note saved as "Groceries" with ID `note-1`.',                      # the title and the ID of one note
+    'I saved it with the title "Groceries."',
+    'Saved as "Groceries", open "Groceries" to see it.',                # the same title twice
+    '"Oat milk" added to your shopping list.',                          # an item of the saved list
+    'I saved "Groceries" with the item "Oat milk."',
+    "I've added 'Jam été' to your list.",
+])
+def test_an_acknowledgement_may_quote_what_was_saved(stores, text):
+    ledger = _ledger([_event("manage_notes", _commit(stores, "note"), command=LIST_COMMAND)])
+    answer, reason = _answer(ledger, text)
+    assert not reason, answer
+    assert NOTE_RECEIPT in answer and "Unsupported" not in answer
+
+
+def test_an_item_added_to_a_list_is_reported_as_an_update(stores):
+    command = '{"action":"update","id":"note-1","checklist_items":[{"text":"Oat milk"}]}'
+    ledger = _ledger([_event("manage_notes", _commit(stores, "note", "update"), command=command)])
+    answer, reason = _answer(ledger, 'Added "oat milk" to your list.')
+    assert not reason and answer == 'The application updated note "Groceries".'
+
+
+@pytest.mark.parametrize("text", [
+    'I saved "Bread" on your list.',                     # never sent to the tool
+    'I saved the note titled "Oat milk".',               # an item is not the title
+    'The note title was successfully created as "Oat milk".',
+    'I created the document "Oat milk".',                # another kind of record
+    'I saved "Oat milk" and "Bread".',
+])
+def test_a_quote_that_was_not_saved_stays_unsupported(stores, text):
+    ledger = _ledger([_event("manage_notes", _commit(stores, "note"), command=LIST_COMMAND)])
+    answer, reason = _answer(ledger, text)
+    assert reason and text not in answer
 
 
 def test_an_update_receipt_is_reported_as_an_update(stores):

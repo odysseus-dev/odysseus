@@ -230,7 +230,7 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
                     pass
                 elif not name and ledger._supports_artifact_claim(EvidenceKind.ARTIFACT_MUTATION, paths):
                     pass
-                elif commits := ledger.acknowledged_resource_commits(name, scope, original):
+                elif commits := ledger.acknowledged_resource_commits(name, scope, original, scoped):
                     acknowledged += commits
                 elif not paths and ledger.supports_application_claim(scope, original):
                     pass
