@@ -87,7 +87,7 @@ def _drive_scheduler(monkeypatch, pre_start_setup=None):
     cd, ScheduledTask, TaskRun = _setup_isolated_db(monkeypatch)
 
     from src.task_scheduler import TaskScheduler
-    sch = TaskScheduler.__new__(TaskScheduler)
+    sch = TaskScheduler(None)
     sch._executing = set()
     sch._executing_lock = asyncio.Lock()
     sch._concurrency_cap = 1
@@ -123,6 +123,9 @@ def _drive_scheduler(monkeypatch, pre_start_setup=None):
 
         class _T:
             def cancel(self):
+                pass
+
+            def add_done_callback(self, callback):
                 pass
 
         return _T()

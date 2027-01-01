@@ -17,19 +17,8 @@ export function syncRailSide() {
  * @param {Object} Storage - Storage module
  * @param {Object} opts
  * @param {Object} opts.documentModule - Document module (for swapSide)
- * @param {Function} opts._closeCompareIfActive
- * @param {Function} opts._deactivateIncognito
- * @param {Object} opts.presetsModule
- * @param {Object} opts.sessionModule
- * @param {Function} opts.el - Element lookup helper
- * @param {*} opts._defaultChat - Default chat config
- * @param {Function} opts._syncResearchIndicator
  */
-export function initSidebarLayout(Storage, opts) {
-  const {
-    documentModule, _closeCompareIfActive, _deactivateIncognito,
-    presetsModule, sessionModule, el, _defaultChat, _syncResearchIndicator
-  } = opts;
+export function initSidebarLayout(Storage, { documentModule }) {
 
   // ── Icon rail + sidebar toggle ──
   const iconRail = document.getElementById('icon-rail');
@@ -75,12 +64,15 @@ export function initSidebarLayout(Storage, opts) {
     _setSidebarModeClasses(mode);
   }
 
+  // Phones in landscape get the desktop layout, but the icon rail is too small to use there
+  const _phoneLandscape = window.matchMedia('(pointer: coarse) and (max-height: 500px)');
+
   function _syncRailSideCore() {
     const sidebar = document.getElementById('sidebar');
     if (!iconRail) return;
     const isRight = sidebar.classList.contains('right-side');
     const sidebarHidden = sidebar.classList.contains('hidden');
-    const railHidden = iconRail.classList.contains('rail-hidden');
+    const railHidden = iconRail.classList.contains('rail-hidden') || _phoneLandscape.matches;
     const isMobileMini = iconRail.classList.contains('mobile-mini');
     iconRail.classList.toggle('right-side', isRight);
     // On mobile mini mode, JS already set inline styles — don't touch
@@ -103,6 +95,9 @@ export function initSidebarLayout(Storage, opts) {
       document.body.classList.toggle('hamburger-only', sidebarHidden && railHidden);
       document.body.classList.toggle('sidebar-collapsed', sidebarHidden);
       _setSidebarModeClasses(!sidebarHidden ? 'full' : (railHidden ? 'off' : 'mini'));
+      hamburgerBtn.setAttribute('aria-expanded', String(!sidebarHidden));
+      const sidebarToggleBtn = document.getElementById('sidebar-toggle-btn');
+      if (sidebarToggleBtn) sidebarToggleBtn.setAttribute('aria-expanded', String(!sidebarHidden));
     }
     // Keep incognito button clear of hamburger
     const incogBtn = document.getElementById('incognito-btn');
@@ -118,6 +113,7 @@ export function initSidebarLayout(Storage, opts) {
   // Set initial reference and expose globally
   _syncRailSideFn = _syncRailSideCore;
   window.syncRailSide = syncRailSide;
+  _phoneLandscape.addEventListener('change', () => syncRailSide());
 
   // Restore sidebar side preference
   if (Storage.get(Storage.KEYS.SIDEBAR_SIDE) === 'right') {
@@ -133,17 +129,6 @@ export function initSidebarLayout(Storage, opts) {
       if (hamburgerBtn) hamburgerBtn.click();
     });
   }
-
-  // Header-only new-chat aliases. #sidebar-new-chat-btn is wired in app.js
-  // because it needs the full default-model/pending-chat flow; wiring it here
-  // as well caused duplicate click handling and occasional no-op/race behavior.
-  const chatNewBtn = document.getElementById('chat-new-btn');
-  [chatNewBtn].forEach(btn => {
-    if (btn) btn.addEventListener('click', () => {
-      const brandBtn = document.getElementById('sidebar-brand-btn');
-      if (brandBtn) brandBtn.click();
-    });
-  });
 
   // Hamburger cycles: full sidebar → mini → off → full
   let _userToggledSidebar = false;
@@ -166,6 +151,15 @@ export function initSidebarLayout(Storage, opts) {
     syncRailSide();
   }
 
+  // Move the closed drawer to the other edge without transitioning its
+  // transform across the screen, so it then slides in from the edge it opens on.
+  function _setSidebarSideInstantly(sidebar, right) {
+    sidebar.style.setProperty('transition', 'none', 'important');
+    sidebar.classList.toggle('right-side', right);
+    void sidebar.offsetWidth;
+    sidebar.style.removeProperty('transition');
+  }
+
   // Deliberate "open the sidebar" used by the mobile swipe gesture (wired at
   // module scope). It MUST set _userToggledSidebar so the auto-collapse
   // MutationObserver doesn't immediately re-hide it (the swipe was opening it,
@@ -185,7 +179,7 @@ export function initSidebarLayout(Storage, opts) {
     if (side === 'left' || side === 'right') {
       const wantRight = side === 'right';
       if (sidebar.classList.contains('right-side') !== wantRight) {
-        sidebar.classList.toggle('right-side', wantRight);
+        _setSidebarSideInstantly(sidebar, wantRight);
         // Swipe-selected sides are temporary on compact/mobile layouts. Do
         // not overwrite the user's desktop sidebar preference.
         if (window.innerWidth >= 768) {
@@ -223,7 +217,7 @@ export function initSidebarLayout(Storage, opts) {
           // Mobile: the hamburger always opens the sidebar from the RIGHT.
           // (Not persisted — keeps the desktop side preference untouched.)
           if (!sidebar.classList.contains('right-side')) {
-            sidebar.classList.add('right-side');
+            _setSidebarSideInstantly(sidebar, true);
             if (documentModule && documentModule.swapSide) { try { documentModule.swapSide(); } catch (_) {} }
           }
           // Opening sidebar — blur keyboard first, then open after layout settles
@@ -266,7 +260,7 @@ export function initSidebarLayout(Storage, opts) {
   if (iconRail) {
     iconRail.addEventListener('click', (e) => {
       const btn = e.target.closest('.icon-rail-btn');
-      if (!btn || btn.id === 'rail-new-session' || btn.id === 'rail-delete-session' || btn.id === 'rail-search-btn' || btn.id === 'rail-settings' || btn.id === 'rail-admin') return;
+      if (!btn || btn.id === 'rail-new-session' || btn.id === 'rail-delete-session' || btn.id === 'rail-search-btn' || btn.id === 'rail-settings') return;
       const sectionId = btn.dataset.section;
       if (!sectionId) return;
       const sidebar = document.getElementById('sidebar');
@@ -308,14 +302,20 @@ export function initSidebarLayout(Storage, opts) {
       _wasAutoCollapsed = true;
       syncRailSide();
     } else if (window.innerWidth >= AUTO_COLLAPSE_WIDTH && isHidden && _wasAutoCollapsed) {
-      // Only restore if chat won't be too narrow
+      // Only restore if chat won't be too narrow. Suppress the width
+      // transition and sync the mode classes (ody-sidebar-mini also forces
+      // width 0) so the reflow measures the sidebar at its full width.
+      sidebar.style.transition = 'none';
       sidebar.classList.remove('hidden');
+      syncRailSide();
       void document.body.offsetWidth; // reflow
       if (chatContainer && chatContainer.offsetWidth < MIN_CHAT_WIDTH) {
         sidebar.classList.add('hidden');
       } else {
         _wasAutoCollapsed = false;
       }
+      void document.body.offsetWidth;
+      sidebar.style.transition = '';
       syncRailSide();
     }
   }

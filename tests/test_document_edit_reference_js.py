@@ -22,8 +22,10 @@ def test_live_compact_document_reference_is_rendered_as_an_interactive_tag():
 def test_clicking_document_reference_restores_the_editor_selection():
     assert "querySelectorAll('[data-doc-edit-ref]')" in RENDERER
     assert "restoreSelectionReference" in RENDERER
-    assert "export async function restoreSelectionReference" in DOCUMENT
-    assert "restoreSelectionReference," in DOCUMENT
+    restore = function_body("restoreSelectionReference")
+    assert "async function restoreSelectionReference" in restore
+    assert "_restoreSelectionReferenceFacade as restoreSelectionReference" in DOCUMENT
+    assert "restoreSelectionReference: _restoreSelectionReferenceFacade" in DOCUMENT
 
 
 def test_document_reference_looks_clickable_and_has_keyboard_focus_feedback():
@@ -42,9 +44,16 @@ def test_document_reference_looks_clickable_and_has_keyboard_focus_feedback():
 
 def test_document_module_has_one_browser_identity_for_restore_and_chat_send():
     """Different query strings create separate JS module selection stores."""
-    assert "/static/js/document.js?v=20260916docctx2" in INDEX
-    assert "./js/document.js?v=20260916docctx2" in APP
-    assert "document.js?v=20260913dirtysaveicon1" not in INDEX
+    import re
+
+    assert "/static/js/document.js?v=20261231release104" in INDEX
+    assert "./js/document.js?v=20261231release104" in APP
+    versions = set()
+    for path in (ROOT / "static").rglob("*"):
+        if path.suffix not in {".js", ".html"} or ".bak" in path.name:
+            continue
+        versions.update(re.findall(r"document\.js\?v=([0-9a-z]+)", path.read_text(encoding="utf-8", errors="ignore")))
+    assert versions == {"20261231release104"}
 
 
 def test_clearing_a_rich_selection_also_resets_native_selection_stats():

@@ -10,14 +10,14 @@ import os
 import json
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Tuple
 
 from src.auth_helpers import owner_filter
 from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
-from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, TIDY_CALENDAR_STATE_FILE, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
-from src.interactive_gate import wait_for_interactive_quiet
+from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
+from src.interactive_gate import foreground_gate_bypassed, wait_for_interactive_quiet
 
 logger = logging.getLogger(__name__)
 
@@ -586,292 +586,53 @@ async def action_tidy_documents(owner: str, **kwargs) -> Tuple[str, bool]:
 
 
 async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
-    """Consolidate/deduplicate memories for the owner."""
+    """Merge memories that say the same thing, for one owner or for each of them."""
+    from services.memory.tidy import ask_model, tidy_memories
+    from src import ai_interaction
+    from src.constants import DATA_DIR
+    from src.memory import MemoryManager, MemoryStoreUnreadable
+    from src.task_endpoint import resolve_task_candidates
+
+    def owner_of(entry: dict) -> str:
+        return (entry.get("owner") or "").strip()
+
     try:
-        import json
-        import re
-        from difflib import SequenceMatcher
-        from src.constants import DATA_DIR
-        from src.llm_core import llm_call_async_with_fallback
-        from src.memory import MemoryManager
-
         manager = MemoryManager(DATA_DIR)
-        all_memories = manager.load_all()
-
-        _owner_clean = (owner or "").strip()
-        text_limit = 2000
-
-        def _memory_owner(mem: dict) -> str:
-            return (mem.get("owner") or "").strip()
-
-        # Built-in housekeeping can run without an owner. In that case scan all
-        # memories, but keep every AI prompt/apply step owner-local.
-        if _owner_clean:
-            memory_groups = {
-                _owner_clean: [m for m in all_memories if _memory_owner(m) == _owner_clean]
-            }
-        else:
-            memory_groups = {}
-            for mem in all_memories:
-                memory_groups.setdefault(_memory_owner(mem), []).append(mem)
-
-        memory_groups = {group_owner: group for group_owner, group in memory_groups.items() if group}
-        if not memory_groups:
-            raise TaskNoop("no memories to consolidate")
-
-        total_removed = 0
-        total_cleaned = 0
-        total_scanned = 0
-        removed_examples = []
-        ai_reasons = []
-        ai_used = False
-
-        def _normalized_memory_text(mem: dict) -> str:
-            text = (mem.get("text") or "").lower()
-            text = re.sub(r"[^a-z0-9@._+-]+", " ", text)
-            return " ".join(text.split())
-
-        def _memory_rank(mem: dict) -> tuple:
-            text = (mem.get("text") or "").strip()
-            return (
-                1 if mem.get("pinned") else 0,
-                1 if (mem.get("source") or "") == "user" else 0,
-                int(mem.get("uses") or 0),
-                -len(text),
-                int(mem.get("timestamp") or 0),
-            )
-
-        def _same_memory_fact(a: dict, b: dict) -> bool:
-            a_cat = (a.get("category") or "fact").strip().lower()
-            b_cat = (b.get("category") or "fact").strip().lower()
-            if a_cat != b_cat:
-                return False
-            a_text = _normalized_memory_text(a)
-            b_text = _normalized_memory_text(b)
-            if not a_text or not b_text:
-                return False
-            if a_text == b_text:
-                return True
-            shorter, longer = sorted((a_text, b_text), key=len)
-            if len(shorter) >= 24 and shorter in longer:
-                return True
-            return SequenceMatcher(None, a_text, b_text).ratio() >= 0.88
-
-        def _dedupe_group(group_memories: list) -> tuple[list, int]:
-            kept = []
-            removed = 0
-            for mem in group_memories:
-                text = (mem.get("text") or "").strip()
-                if not text:
-                    removed += 1
-                    if len(removed_examples) < 3:
-                        removed_examples.append("(empty)")
-                    continue
-                duplicate_idx = next(
-                    (idx for idx, kept_mem in enumerate(kept) if _same_memory_fact(mem, kept_mem)),
-                    None,
-                )
-                if duplicate_idx is None:
-                    kept.append(mem)
-                    continue
-                removed += 1
-                if _memory_rank(mem) > _memory_rank(kept[duplicate_idx]):
-                    if len(removed_examples) < 3:
-                        old_text = (kept[duplicate_idx].get("text") or "").strip()
-                        removed_examples.append(old_text[:60] + ("..." if len(old_text) > 60 else ""))
-                    kept[duplicate_idx] = mem
-                elif len(removed_examples) < 3:
-                    removed_examples.append(text[:60] + ("..." if len(text) > 60 else ""))
-            return kept, removed
-
-        async def _try_ai_tidy_group(group_owner: str, group_memories: list) -> bool:
-            nonlocal all_memories, total_removed, total_cleaned, total_scanned, ai_used
-            if len(group_memories) < 2:
-                return False
-
-            from src.task_endpoint import resolve_task_candidates
+        selected = (owner or "").strip()
+        # Housekeeping can run without an owner. Each owner's memories are then
+        # tidied on their own, and no prompt holds those of two people.
+        owners = [selected] if selected else sorted({owner_of(entry) for entry in manager.load_all_for_update()})
+        scanned, merged, incomplete = 0, 0, False
+        for name in owners:
             candidates = resolve_task_candidates(
-                owner=group_owner or None,
-                override_url=kwargs.get("endpoint_url"),
-                override_model=kwargs.get("model"),
-            )
-            if not candidates:
-                return False
+                owner=name or None, override_url=kwargs.get("endpoint_url"), override_model=kwargs.get("model"))
+            ask = ask_model(candidates, name or None) if candidates else None
+
+            async def ask_when_quiet(messages, ask=ask):
+                await wait_for_interactive_quiet("memory consolidation action")
+                return await ask(messages)
 
             try:
-                items = [
-                    {
-                        "id": m.get("id"),
-                        "category": m.get("category", "fact"),
-                        "text": (m.get("text") or "").strip()[:text_limit],
-                        "truncated": len((m.get("text") or "").strip()) > text_limit,
-                    }
-                    for m in group_memories
-                    if m.get("id") and (m.get("text") or "").strip()
-                ]
-                if len(items) < 2:
-                    return False
-                truncated_ids = {item["id"] for item in items if item.get("truncated")}
-                prompt = (
-                    "You are tidying a user's saved personal memories. Return ONLY raw JSON, no markdown.\n"
-                    "Remove memories that are empty, broken, trivial conversation filler, duplicates, or obsolete "
-                    "because a clearer newer memory replaces them. Preserve useful personal facts, preferences, "
-                    "contacts, project context, and instructions. If memories conflict, keep the clearest/latest "
-                    "one and drop the obsolete one.\n\n"
-                    "JSON shape:\n"
-                    "{\"keep\":[{\"id\":\"existing id\",\"text\":\"cleaned text\",\"category\":\"fact|preference|identity|event|contact|project|instruction\"}],"
-                    "\"drop\":[{\"id\":\"existing id\",\"reason\":\"short reason\"}]}\n\n"
-                    f"MEMORIES:\n{json.dumps(items, ensure_ascii=False)}"
-                )
-                await wait_for_interactive_quiet("memory consolidation action")
-                raw = await llm_call_async_with_fallback(
-                    candidates,
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.0,
-                    max_tokens=4096,
-                    timeout=120,
-                )
-                from src.text_helpers import strip_think
-
-                raw = strip_think(raw or "", prose=False, prompt_echo=False).strip()
-                raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
-                start = raw.find("{")
-                end = raw.rfind("}")
-                if start != -1 and end != -1 and end > start:
-                    decision = json.loads(raw[start:end + 1])
-                    keep_items = decision.get("keep") if isinstance(decision, dict) else None
-                    drop_items = decision.get("drop") if isinstance(decision, dict) else None
-                    if isinstance(keep_items, list) and isinstance(drop_items, list):
-                        by_id = {m.get("id"): m for m in group_memories if m.get("id")}
-                        cleaned_by_id = {}
-                        for item in keep_items:
-                            if not isinstance(item, dict):
-                                continue
-                            mid = item.get("id")
-                            if mid not in by_id:
-                                continue
-                            text = (item.get("text") or "").strip()
-                            if not text:
-                                continue
-                            cleaned = {
-                                "category": (item.get("category") or by_id[mid].get("category") or "fact").strip(),
-                            }
-                            original_text = (by_id[mid].get("text") or "").strip()
-                            if len(original_text) <= text_limit:
-                                cleaned["text"] = text
-                            cleaned_by_id[mid] = cleaned
-
-                        # Delete only memories the model EXPLICITLY dropped, never
-                        # ones it merely omitted from `keep`. Treating the
-                        # complement of `keep` as deletions meant a model that
-                        # forgot to re-list an id (common) silently destroyed that
-                        # memory. Honor the explicit `drop` set instead.
-                        drop_ids = {
-                            d.get("id")
-                            for d in drop_items
-                            if isinstance(d, dict) and d.get("id") in by_id
-                        }
-                        # Never delete a memory the model only saw truncated.
-                        drop_ids -= truncated_ids
-
-                        if drop_ids or cleaned_by_id:
-                            changed_text = 0
-                            group_ref_ids = {id(m) for m in group_memories}
-                            kept_all = []
-                            for mem in all_memories:
-                                if id(mem) not in group_ref_ids:
-                                    kept_all.append(mem)
-                                    continue
-                                mid = mem.get("id")
-                                if mid in drop_ids:
-                                    continue
-                                cleaned = cleaned_by_id.get(mid) or {}
-                                if mid in truncated_ids:
-                                    cleaned.pop("text", None)
-                                if cleaned.get("text") and cleaned["text"] != mem.get("text"):
-                                    mem["text"] = cleaned["text"]
-                                    changed_text += 1
-                                if cleaned.get("category"):
-                                    mem["category"] = cleaned["category"]
-                                kept_all.append(mem)
-
-                            removed = sum(1 for m in group_memories if m.get("id") in drop_ids)
-                            if removed or changed_text:
-                                all_memories = kept_all
-                                total_removed += removed
-                                total_cleaned += changed_text
-                                ai_used = True
-                                ai_reasons.extend([
-                                    (d.get("reason") or "").strip()
-                                    for d in drop_items
-                                    if isinstance(d, dict) and (d.get("reason") or "").strip()
-                                ])
-                            return True
-            except Exception as ai_err:
-                logger.warning("AI memory tidy failed; falling back to duplicate cleanup: %s", ai_err)
-            return False
-
-        for group_owner, group_memories in memory_groups.items():
-            total_scanned += len(group_memories)
-            deduped_group, group_removed = _dedupe_group(group_memories)
-            if group_removed:
-                group_ref_ids = {id(m) for m in group_memories}
-                keep_ref_ids = {id(m) for m in deduped_group}
-                all_memories = [
-                    m for m in all_memories
-                    if id(m) not in group_ref_ids or id(m) in keep_ref_ids
-                ]
-                total_removed += group_removed
-                group_memories = deduped_group
-
-            if await _try_ai_tidy_group(group_owner, group_memories):
-                continue
-
-            seen = {}
-            keep_refs = set()
-            for mem in group_memories:
-                text = (mem.get("text") or "").strip()
-                key = " ".join(text.lower().split())
-                if not key:
-                    if len(removed_examples) < 3:
-                        removed_examples.append("(empty)")
-                    continue
-                if key in seen:
-                    if len(removed_examples) < 3:
-                        removed_examples.append(text[:60] + ("..." if len(text) > 60 else ""))
-                    continue
-                seen[key] = mem
-                keep_refs.add(id(mem))
-
-            group_removed = len(group_memories) - len(keep_refs)
-            if group_removed == 0:
-                continue
-
-            group_ref_ids = {id(m) for m in group_memories}
-            all_memories = [
-                m for m in all_memories
-                if id(m) not in group_ref_ids or id(m) in keep_refs
-            ]
-            total_removed += group_removed
-
-        if total_removed or total_cleaned:
-            manager.save(all_memories)
-            if ai_used:
-                reasons = ai_reasons[:3]
-                reason_text = f": {'; '.join(reasons)}" if reasons else ""
-                return (
-                    f"AI tidied {total_scanned} memories: "
-                    f"removed {total_removed}, cleaned {total_cleaned}{reason_text}",
-                    True,
-                )
-            preview = "; ".join(removed_examples)
-            extra = f" (+{total_removed - len(removed_examples)} more)" if total_removed > len(removed_examples) else ""
-            return f"Removed {total_removed} duplicate(s) of {total_scanned}: {preview}{extra}", True
-
-        raise TaskNoop(f"scanned {total_scanned} memories, no duplicates")
+                result = await tidy_memories(
+                    manager, ai_interaction._memory_vector, ask_when_quiet if ask else None, owner=name,
+                    belongs=lambda entry, name=name: owner_of(entry) == name)
+            except MemoryStoreUnreadable:
+                if not merged:
+                    raise
+                incomplete = True  # what was merged for others is saved
+                break
+            scanned += result["before"]
+            merged += len(result["merged"])
+            incomplete = incomplete or "error" in result or result.get("incomplete", False)
     except Exception as e:
         logger.error(f"consolidate_memory action failed: {e}")
         return str(e), False
+    note = " Tidy is incomplete. Some memories still need review." if incomplete else ""
+    if merged:
+        return f"Merged {merged} of {scanned} memories. Their earlier wording is kept.{note}", True
+    if incomplete:
+        return f"Checked {scanned} memories.{note}", True
+    raise TaskNoop(f"scanned {scanned} memories, no duplicates")
 
 
 # Registry: action name -> async function(owner, **kwargs) -> (result_str, success_bool)
@@ -880,7 +641,9 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
 async def _run_subprocess(argv, *, shell: bool = False, timeout: int = 120, label: str = "Command") -> Tuple[str, bool]:
     """Scheduled local work consumes the request's sealed launch ceiling."""
     from src.agent_runtime.authority import active_request_authority, ExactOperation
-    from src.agent_runtime.process_resources import resolve_process_operation, bind_process_operation
+    from src.agent_runtime.process_resources import (
+        bind_process_operation, guard_process_launch, resolve_process_operation,
+    )
     from src.agent_runtime.resources import NativeBackendResource
     from src.agent_tools.subprocess_tools import _run_owned_command
     authority = active_request_authority()
@@ -894,7 +657,8 @@ async def _run_subprocess(argv, *, shell: bool = False, timeout: int = 120, labe
         return "Scheduled launch differs from the sealed operation.", False
     try:
         bound = resolve_process_operation(authority, operation, NativeBackendResource("bash"))
-        with bind_process_operation(bound):
+        await guard_process_launch(bound)
+        with bind_process_operation(bound, workspace_guarded=True):
             result = await _run_owned_command(command, {"owner": authority.owner,
                 "session_id": authority.session_id}, tool="bash", timeout=timeout)
         return result.get("output") or result.get("error") or "(no output)", result.get("exit_code") == 0
@@ -984,110 +748,6 @@ async def action_tidy_research(owner: str, **kwargs) -> Tuple[str, bool]:
         return str(e), False
 
 
-async def action_tidy_calendar(owner: str, **kwargs) -> Tuple[str, bool]:
-    """Find duplicate calendar events (same title + start time) and DELETE the dups,
-    keeping the oldest (first-seen) instance.
-
-    Incremental: remembers the newest `created_at` already scanned in
-    data/tidy_calendar_state.json. If no events have been added since then,
-    short-circuits. Otherwise only events newer than the watermark are candidates
-    for deletion, but they're checked against the FULL existing set so a new
-    duplicate of an old event still gets caught.
-    """
-    try:
-        import json
-        from pathlib import Path
-        from core.database import SessionLocal, CalendarEvent
-        from sqlalchemy import func
-
-        STATE_FILE = Path(TIDY_CALENDAR_STATE_FILE)
-        last_watermark = None
-        try:
-            if STATE_FILE.exists():
-                saved = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-                if saved.get("last_created_at"):
-                    last_watermark = datetime.fromisoformat(saved["last_created_at"])
-        except Exception:
-            last_watermark = None
-
-        db = SessionLocal()
-        try:
-            newest = db.query(func.max(CalendarEvent.created_at)).scalar()
-            db.query(CalendarEvent).count()
-
-            # Short-circuit: nothing new since last run
-            if last_watermark is not None and newest is not None and newest <= last_watermark:
-                raise TaskNoop(f"no new events since watermark {last_watermark.strftime('%Y-%m-%d %H:%M')}")
-
-            events = db.query(CalendarEvent).order_by(CalendarEvent.dtstart).all()
-            # Build full seen-set from events at or before the watermark (known-clean).
-            # Events after the watermark are candidates for deletion.
-            seen = {}
-            candidates = []
-            no_title = 0
-            for e in events:
-                title = (e.summary or "").strip()
-                if not title:
-                    no_title += 1
-                    continue
-                if last_watermark is None or (e.created_at and e.created_at <= last_watermark):
-                    # Known-clean region: first occurrence wins
-                    key = (title.lower(), e.dtstart)
-                    if key not in seen:
-                        seen[key] = e
-                    # If a dup exists in the known-clean region (first run, or imported later
-                    # with the same created_at), still remove it — fall through to candidate check.
-                    else:
-                        candidates.append(e)
-                else:
-                    candidates.append(e)
-
-            removed = []
-            for e in candidates:
-                title = (e.summary or "").strip()
-                key = (title.lower(), e.dtstart)
-                if key in seen:
-                    when = e.dtstart.strftime('%Y-%m-%d %H:%M') if e.dtstart else '?'
-                    removed.append(f"{title} @ {when}")
-                    db.delete(e)
-                else:
-                    seen[key] = e
-
-            if removed:
-                db.commit()
-
-            # Persist the new watermark (newest created_at among events that survive)
-            try:
-                STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-                if newest is not None:
-                    STATE_FILE.write_text(json.dumps({
-                        "last_created_at": newest.isoformat(),
-                        "last_run_at": datetime.utcnow().isoformat(),
-                        "scanned": len(events),
-                        "removed": len(removed),
-                    }, indent=2), encoding="utf-8")
-            except Exception as se:
-                logger.warning(f"tidy_calendar watermark save failed: {se}")
-
-            new_since = len(candidates)
-            parts = [f"Scanned {len(events)} event(s), {new_since} new since last run"]
-            if removed:
-                preview = "; ".join(removed[:5])
-                if len(removed) > 5:
-                    preview += f" (+{len(removed) - 5} more)"
-                parts.append(f"removed {len(removed)} duplicate(s): {preview}")
-            if no_title:
-                parts.append(f"{no_title} untitled (kept)")
-            if not removed and not no_title:
-                parts.append("no duplicates")
-            return " · ".join(parts), True
-        finally:
-            db.close()
-    except Exception as e:
-        logger.error(f"tidy_calendar action failed: {e}")
-        return str(e), False
-
-
 def _result_has_work(result: str | None) -> bool:
     """Heuristic: did the email pass actually process anything?
 
@@ -1155,6 +815,7 @@ async def action_summarize_emails(owner: str, **kwargs) -> Tuple[str, bool]:
             account_id=_email_task_account_id(kwargs),
             override_url=kwargs.get("endpoint_url"),
             override_model=kwargs.get("model"),
+            owner=owner,
         )
         if _result_is_config_error(result):
             return result, False
@@ -1178,6 +839,7 @@ async def action_draft_email_replies(owner: str, **kwargs) -> Tuple[str, bool]:
             progress_cb=kwargs.get("progress_cb"),
             override_url=kwargs.get("endpoint_url"),
             override_model=kwargs.get("model"),
+            owner=owner,
         )
         if _result_is_config_error(result):
             return result, False
@@ -1234,12 +896,11 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
 
         db = _SL()
         try:
-            from sqlalchemy import and_ as _and, or_ as _or
+            from sqlalchemy import func as _func
             q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
             if owner:
-                unowned = _or(_EA.owner == None, _EA.owner == "")  # noqa: E711
-                same_mailbox = _or(_EA.imap_user == owner, _EA.from_address == owner)
-                q = q.filter(_or(_EA.owner == owner, _and(unowned, same_mailbox)))
+                owner_norm = str(owner).strip().lower()
+                q = q.filter(_func.lower(_func.trim(_EA.owner)) == owner_norm)
             if account_id:
                 q = q.filter(_EA.id == account_id)
             accounts = q.all()
@@ -1683,11 +1344,6 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
         return str(e), False
 
 
-async def action_ping_events(owner: str, **kwargs) -> Tuple[str, bool]:
-    """Calendar event reminders are now dispatched by Notes."""
-    raise TaskNoop("calendar event reminders are handled by Notes")
-
-
 async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
     """Scan recent emails for booking confirmations / meetings / events
     and auto-add them to the calendar."""
@@ -1714,6 +1370,7 @@ async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
                         max_process=max_process,
                         override_url=kwargs.get("endpoint_url"),
                         override_model=kwargs.get("model"),
+                        owner=owner,
                     ),
                     timeout=timeout,
                 )
@@ -1957,6 +1614,30 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
         return str(e), False
 
 
+def _daily_brief_utc_boundary(local_dt, tz=None):
+    """Convert a local wall-clock boundary using the offset at that boundary."""
+    if local_dt.tzinfo is None and tz is not None:
+        local_dt = local_dt.replace(tzinfo=tz)
+    return local_dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _daily_brief_local_start(event, tz=None):
+    """Keep date-only/floating rows local; convert only stored UTC instants."""
+    start = event.dtstart
+    if event.is_utc and not event.all_day:
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        return start.astimezone(tz).replace(tzinfo=None)
+    return start
+
+
+def _is_calendar_reminder_note(note) -> bool:
+    """A note the calendar wrote as an event's reminder (src/tools/calendar.py, routes/calendar_routes.py)."""
+    return getattr(note, "source", None) == "calendar" or (
+        getattr(note, "label", None) == "calendar" and getattr(note, "note_type", None) == "todo"
+    )
+
+
 async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
     """Build a short morning digest: today's calendar events, unread email count
     + top-N senders/subjects, active todos."""
@@ -1966,10 +1647,13 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
 
         from core.database import SessionLocal, CalendarEvent, CalendarCal, Note
         from routes.email_helpers import _imap_connect, _decode_header
+        from sqlalchemy import and_, or_
 
         # ----- Calendar: today's events -----
         today = _dt.now().replace(hour=0, minute=0, second=0, microsecond=0)
         tomorrow = today + _td(days=1)
+        utc_today = _daily_brief_utc_boundary(today)
+        utc_tomorrow = _daily_brief_utc_boundary(tomorrow)
         # v2 review HIGH-12: gate the OR-null branch on single-user
         # (unconfigured) deploys only. In a multi-user deploy, one
         # user's daily brief must not include another user's notes or
@@ -1982,13 +1666,25 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         db = SessionLocal()
         try:
             ev_q = db.query(CalendarEvent).join(CalendarCal).filter(
-                CalendarEvent.dtstart < tomorrow,
-                CalendarEvent.dtend > today,
+                or_(
+                    and_(
+                        CalendarEvent.is_utc.is_(True),
+                        CalendarEvent.all_day.is_not(True),
+                        CalendarEvent.dtstart < utc_tomorrow,
+                        CalendarEvent.dtend > utc_today,
+                    ),
+                    and_(
+                        or_(CalendarEvent.is_utc.is_not(True), CalendarEvent.all_day.is_(True)),
+                        CalendarEvent.dtstart < tomorrow,
+                        CalendarEvent.dtend > today,
+                    ),
+                ),
                 CalendarEvent.status != "cancelled",
             )
             if owner:
                 ev_q = owner_filter(ev_q, CalendarCal, owner, include_shared=_allow_null)
-            events = ev_q.order_by(CalendarEvent.dtstart).all()
+            events = ev_q.all()
+            events.sort(key=_daily_brief_local_start)
             # ----- Notes: pinned + non-archived todos with at least one undone item -----
             n_q = db.query(Note).filter(Note.archived == False)  # noqa: E712
             if owner:
@@ -2004,7 +1700,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         recent_subjects: list[tuple[str, str]] = []
         try:
             import email as _email
-            conn = _imap_connect(None)
+            conn = _imap_connect(None, owner=owner)
             try:
                 conn.select("INBOX", readonly=True)
                 status, data = conn.uid("SEARCH", None, "UNSEEN")
@@ -2035,17 +1731,20 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
             logger.debug(f"daily_brief: email fetch failed: {ee}")
 
         # Pull active todo items from notes
+        from core.notes_markdown import effective_content, parse_task_lines
         todo_lines: list[str] = []
         for n in notes:
-            if n.note_type == "checklist" and n.items:
-                try:
-                    items = _json.loads(n.items)
-                    pending = [it.get("text", "") for it in items if not it.get("done")]
-                    for t in pending[:3]:
-                        if t:
-                            todo_lines.append(f"{n.title or 'Checklist'}: {t}")
-                except Exception:
-                    continue
+            # The calendar's own reminder notes repeat an event the Calendar
+            # section above already lists.
+            if _is_calendar_reminder_note(n):
+                continue
+            pending = [
+                t["text"] for t in parse_task_lines(effective_content(n.content, n.items, getattr(n, "image_url", None)))
+                if not t["done"] and t["text"]
+            ]
+            if pending:
+                for t in pending[:3]:
+                    todo_lines.append(f"{n.title or 'Checklist'}: {t}")
             elif n.pinned and n.title:
                 todo_lines.append(n.title)
 
@@ -2058,7 +1757,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         if events:
             plain.append("Calendar:")
             for e in events:
-                t = e.dtstart.strftime("%H:%M") if not e.all_day else "all day"
+                t = _daily_brief_local_start(e).strftime("%H:%M") if not e.all_day else "all day"
                 loc = f" @ {e.location}" if e.location else ""
                 plain.append(f"  {t}  {e.summary}{loc}")
             plain.append("")
@@ -2278,7 +1977,8 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
             ],
             "started": _time.time(), "cancel": False,
         }
-        await _run_audit_all_job(key, sm, names, url, model, headers, teacher, owner, workload="background")
+        audit_workload = "manual" if foreground_gate_bypassed() else "background"
+        await _run_audit_all_job(key, sm, names, url, model, headers, teacher, owner, workload=audit_workload)
         job = _skill_audit_jobs.get(key, {})
         if job.get("unavailable"):
             raise TaskDeferred("Skill audit model unavailable; retrying later", delay_seconds=20 * 60)
@@ -2297,10 +1997,10 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
 
 async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
     """Background note-due scanner. Fires a reminder for any note whose
-    `due_date` falls in the current ±5-minute window and hasn't been pinged
-    within the last 25 minutes. Mirrors `action_ping_events` for calendar.
+    `due_date` falls in the current ±90-second window and hasn't been delivered
+    through its configured channel in the last 25 minutes.
 
-    State (`data/note_pings.json`): {note_id: iso_ts_of_last_ping}. Pruned
+    Per-owner state: {note_id: {at, channel}}, with legacy timestamp support. Pruned
     on each run by dropping entries for notes that are gone/archived/replied.
     """
     try:
@@ -2309,6 +2009,11 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
         from pathlib import Path as _P
         from core.database import SessionLocal as _SL, Note as _N
+        from src.settings import load_settings
+
+        channel = load_settings().get("reminder_channel", "browser")
+        external_channel = channel in ("email", "ntfy", "webhook")
+        delivery_key = f"{channel}_sent" if external_channel else "browser_sent"
 
         # Per-owner state file so cache-pruning doesn't cross-delete other
         # users' entries (review C4). Legacy path kept as fallback so a
@@ -2373,52 +2078,58 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                 due = _parse_due(n.due_date)
                 if not due:
                     continue
-                # Inside the ±5min window?
-                if abs((due - now).total_seconds()) > window.total_seconds():
+                # Inside the due window?
+                # The scan runs every minute, so a reminder rings at most half a minute early.
+                if not -window <= due - now <= _td(seconds=30):
                     continue
                 # Recently pinged? Skip.
                 last = cache.get(n.id)
+                browser_recent = False
                 if last:
                     try:
+                        last_channel = None
                         if isinstance(last, dict):
+                            last_channel = last.get("channel")
                             last = last.get("at")
                         last_dt = _dt.fromisoformat(str(last))
                         if last_dt.tzinfo is None:
                             last_dt = last_dt.replace(tzinfo=_tz.utc)
                         if last_dt >= reping_cutoff:
-                            continue
+                            if not external_channel or last_channel == channel:
+                                continue
+                            # Browser-only receipts do not prove external
+                            # delivery, but the fallback must not be queued twice.
+                            browser_recent = last_channel in (None, "browser")
                     except Exception:
                         pass
                 # Compose + dispatch.
                 title = (n.title or "Reminder").strip() or "Reminder"
-                body_parts = []
-                if n.content:
-                    body_parts.append(n.content[:400])
-                # Items: list pending checklist entries inline.
-                if n.items:
-                    try:
-                        items = _json.loads(n.items)
-                        pending = [
-                            it.get("text", "")
-                            for it in items
-                            if not it.get("done") and not it.get("checked")
-                        ]
-                        if pending:
-                            body_parts.append("Pending:\n" + "\n".join(f"- {t}" for t in pending[:8]))
-                    except Exception:
-                        pass
-                body = "\n\n".join(p for p in body_parts if p) or title
+                # Same builder as the fire-reminder route: prose plus the open
+                # task lines from content.
+                from core.notes_markdown import effective_content, reminder_body
+                body = reminder_body(effective_content(n.content, n.items, getattr(n, "image_url", None))) or title
                 try:
                     from routes.note_routes import dispatch_reminder
-                    await dispatch_reminder(
+                    result = await dispatch_reminder(
                         title=title, note_body=body, note_id=n.id,
                         owner=n.owner or owner or "",
+                        queue_browser=not browser_recent,
                     )
-                    cache[n.id] = now.isoformat()
-                    sent.append(title)
+                    if result.get("skipped"):
+                        continue
+                    if result.get(delivery_key):
+                        sent.append(title)
+                    else:
+                        logger.warning("ping_notes: %s delivery failed for %s", channel, n.id)
                 except Exception as e:
                     logger.warning(f"ping_notes: dispatch failed for {n.id}: {e}")
 
+            # Dispatch owns delivery receipts. Reload before pruning so this
+            # scanner cannot replace a fresh channel receipt with a timestamp.
+            try:
+                cache = _json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
+            except Exception:
+                pass
             # Prune cache entries for notes that no longer exist.
             for stale in [k for k in cache if k not in seen_ids]:
                 cache.pop(stale, None)
@@ -2429,7 +2140,7 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                 logger.warning(f"ping_notes: cache write failed: {e}")
 
             if not sent:
-                raise TaskNoop(f"scanned {len(notes)} note(s), none due in ±{WINDOW_SEC}s")
+                raise TaskNoop(f"scanned {len(notes)} note(s), no reminders delivered")
             preview = "; ".join(sent[:3])
             extra = f" (+{len(sent) - 3} more)" if len(sent) > 3 else ""
             return f"Pinged {len(sent)} note(s): {preview}{extra}", True
@@ -2440,6 +2151,100 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
     except Exception as e:
         logger.exception("ping_notes action failed")
         return str(e), False
+
+
+async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict | None:
+    """Classify one email's urgency with the trained Ajax_jev ``triage`` adapter.
+
+    Returns an email-urgency verdict (same shape as the LLM path) or None when
+    the per-job flag is off or the adapter is unavailable, so the caller falls
+    through to the LLM candidate chain. Only the ``urgency`` question is sent:
+    Ajax_jev scores each question in its own forward pass, and that is the question
+    this adapter was trained on.
+    """
+    from src.ajax_jev_decision import ajax_jev_job_enabled, ajax_jev_systemone, score_value
+
+    if not ajax_jev_job_enabled("EMAIL_URGENCY"):
+        return None
+    message = f"Subject: {item.get('subject','')}\n\n{item.get('body','')}".strip()
+    if not message:
+        return None
+    answers = await ajax_jev_systemone(
+        "triage",
+        {"channel": "email", "message": message[:8000]},
+        {"urgency": {
+            "type": "score",
+            "instructions": "How urgently does this need a response?",
+            "criteria": [
+                "No action needed",
+                "Can wait a few days",
+                "Handle within a day",
+                "Handle within hours",
+                "Handle immediately",
+            ],
+        }},
+    )
+    if not answers:
+        return None
+    exp = score_value(answers.get("urgency"))
+    if exp is None:
+        return None
+
+    # Adapter's 0-4 urgency scale -> the app's 0-3 score.
+    score = max(0, min(3, int(round(exp))))
+    reason = "triage adapter"
+
+    # Same high-precision correction the prompt path applies: a person waiting
+    # in person is always urgent, whatever the model thinks.
+    blob = f"{item.get('headers','')}\n{item.get('subject','')}\n{item.get('body','')}".lower()
+    if re.search(r"\b(i'?m|i am|im|we'?re|we are)\s+outside\b", blob) or re.search(
+        r"\b(waiting outside|at the door|locked out|can'?t get in|cannot get in)\b", blob
+    ):
+        if score < 3:
+            reason = "person is waiting outside"
+        score = 3
+
+    # Same bulk/marketing guard the prompt path applies: a newsletter or
+    # promotion is not urgent no matter how time-limited it sounds.
+    bulkish = bool(re.search(
+        r"\b(list-unsubscribe|list-id|mailchimp|mailchimpapp|view this email in your browser|unsubscribe|newsletter|digest|precedence:\s*bulk)\b",
+        blob,
+    ))
+    # The adapter was trained on support tickets, so it over-rates promotions.
+    # Require a clear bulk header or several marketing terms before zeroing.
+    marketing_hits = sum(1 for t in (
+        "advertisement", "sponsored", "promo", "promotion", "sale", "discount",
+        "offer", "limited time", "deal", "coupon", "shop now", "buy now",
+        "sold out", "low tickets",
+    ) if t in blob)
+    if bulkish or marketing_hits >= 2:
+        score = 0
+        reason = "bulk mail; no personal reply needed"
+
+    tags = []
+    if score >= 3:
+        tags.append("urgent")
+    elif score >= 2:
+        tags.append("reply-soon")
+
+    _from_raw = item.get("from", "") or ""
+    if "<" in _from_raw:
+        _from_short = _from_raw.split("<", 1)[0].strip().strip('"') or _from_raw
+    else:
+        _from_short = _from_raw
+
+    return {
+        "score": score,
+        "tags": tags[:4],
+        "spam": False,
+        "reason": reason,
+        "subject": (item.get("subject") or "")[:200],
+        "from": _from_short[:120],
+        "triage_version": triage_version,
+        "message_id": (item.get("message_id") or "").strip(),
+        "unread": bool(item.get("unread")),
+        "ts": time.time(),
+    }
 
 
 async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
@@ -2500,24 +2305,15 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         )
         target_account_id = _email_task_account_id(kwargs)
 
-        # ── 1. Enumerate enabled accounts. Match this task's owner AND fall
-        # back to the legacy "unowned account whose imap_user / from_address
-        # == this owner" pattern — same rule `_get_email_config` uses, so a
-        # pre-multi-user account row still gets picked up for the seeded task.
+        # Enumerate only accounts explicitly assigned to this task owner.
         def _enumerate_enabled_accounts():
             db = _SL()
             try:
-                from sqlalchemy import and_ as _and, or_ as _or
+                from sqlalchemy import func as _func
                 q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
                 if owner:
-                    unowned = _or(_EA.owner == None, _EA.owner == "")  # noqa: E711
-                    same_mailbox = _or(
-                        _EA.imap_user == owner,
-                        _EA.from_address == owner,
-                    )
-                    q = q.filter(
-                        _or(_EA.owner == owner, _and(unowned, same_mailbox))
-                    )
+                    owner_norm = str(owner).strip().lower()
+                    q = q.filter(_func.lower(_func.trim(_EA.owner)) == owner_norm)
                 if target_account_id:
                     q = q.filter(_EA.id == target_account_id)
                 return q.all()
@@ -2654,7 +2450,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                 """Sync IMAP work runs in a thread."""
                 results = []
                 scan_complete = True
-                conn = _imap_connect(account.id)
+                conn = _imap_connect(account.id, owner=owner)
                 try:
                     select_status, _select_data = conn.select("INBOX", readonly=True)
                     if select_status != "OK":
@@ -2827,6 +2623,16 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                 if verdict.get("tags") or verdict.get("reason") != "categorized by email metadata":
                     cache.setdefault("uids", {})[item["uid"]] = verdict
                     per_uid_scores[key] = verdict
+                    saved_classifications += 1
+                    continue
+                # ── Spec decision adapter (triage): a calibrated urgency score
+                # with no generated-text prompt. Enabled per-job via
+                # ODYSSEUS_AJAX_JEV_EMAIL_URGENCY; any failure returns None and the
+                # LLM candidate chain below still runs.
+                _tri = await _spec_triage_email_urgency(item, triage_version=TRIAGE_VERSION)
+                if _tri is not None:
+                    cache.setdefault("uids", {})[item["uid"]] = _tri
+                    per_uid_scores[key] = _tri
                     saved_classifications += 1
                     continue
                 # ── LLM-classify. JSON-only response; bullet-proof parse.
@@ -3287,13 +3093,9 @@ async def action_cookbook_serve(
     (handled by cookbook_serve_lifecycle_loop in src/cookbook_serve_lifecycle.py).
     """
     import json
-    import time as _time
     import httpx
     from pathlib import Path
-    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
-    from core.atomic_io import atomic_write_json
 
-    headers = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
     try:
         cfg = json.loads(command or "{}")
     except Exception:
@@ -3314,7 +3116,8 @@ async def action_cookbook_serve(
 
     state_path = Path(COOKBOOK_STATE_FILE)
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        from core.optional_json import read_optional_json
+        state = read_optional_json(state_path, store="cookbook")
     except Exception:
         state = {}
 
@@ -3444,76 +3247,21 @@ async def action_cookbook_serve(
                 _save_for_user(owner, _prefs)
         except Exception as e:
             logger.warning(f"cookbook_serve: default endpoint update failed: {e}")
-    # Register the new task in cookbook_state.json + stamp it with our
-    # scheduler-owner markers. /api/model/serve spawns the tmux session
-    # but leaves the state-write to the UI — when a scheduled action
-    # launches a serve from server-side, NOBODY writes the task into
-    # state, so the Cookbook tab never shows it. We do the write here.
     if sid:
-        try:
-            # Re-read fresh (the route may have updated state already).
-            try:
-                fresh = json.loads(state_path.read_text(encoding="utf-8"))
-            except Exception:
-                fresh = {}
-            if not isinstance(fresh, dict):
-                fresh = {}
-            tasks = fresh.get("tasks") if isinstance(fresh.get("tasks"), list) else []
-            existing = next(
-                (t for t in tasks if isinstance(t, dict) and t.get("sessionId") == sid),
-                None,
-            )
-            if existing is None:
-                display_name = repo_id.split("/")[-1] if "/" in repo_id else repo_id
-                ssh_port = str(srv.get("port") or cfg.get("ssh_port") or "")
-                platform = str(srv.get("platform") or cfg.get("platform") or "linux")
-                placeholder = (
-                    f"Launched by scheduled task {task_name!r} — waiting for tmux output…\n"
-                    f"  session: {sid}\n"
-                    f"  target:  {host or 'local'}\n"
-                    f"  cmd:     {cmd[:200]}{'…' if len(cmd) > 200 else ''}"
-                )
-                existing = {
-                    "id": sid,
-                    "sessionId": sid,
-                    "name": display_name,
-                    "modelId": repo_id,
-                    "type": "serve",
-                    "status": "running",
-                    "output": placeholder,
-                    "ts": int(_time.time() * 1000),
-                    "payload": {"repo_id": repo_id, "remote_host": host or "", "_cmd": cmd},
-                    "remoteHost": host or "",
-                    "sshPort": ssh_port or "",
-                    "platform": platform or "linux",
-                    "_serveReady": False,
-                    "_endpointAdded": bool(endpoint_id),
-                }
-                tasks.append(existing)
-            # Stamp ownership + end-at on the task entry.
-            existing["_scheduledByTask"] = task_name or ""
-            existing["_scheduledByOwner"] = owner or ""
-            if endpoint_id:
-                existing["_endpointId"] = endpoint_id
-                existing["endpointId"] = endpoint_id
-                existing["_endpointAdded"] = True
-            if end_after_min > 0:
-                existing["_scheduledStopAtMs"] = int(_time.time() * 1000) + end_after_min * 60 * 1000
-            fresh["tasks"] = tasks
-            atomic_write_json(state_path, fresh)
-        except Exception as e:
-            logger.warning(f"cookbook_serve: state register/stamp failed: {e}")
+        from services.cookbook.task_records import record_started_task
+        record_started_task(body, sid, endpoint_id=endpoint_id, state_file=state_path,
+                            _scheduledByTask=task_name or "", _scheduledByOwner=owner or "")
     # Don't try to render absolute clock time in the message — the
     # server runs in UTC (Docker default), the user reads it as local,
     # and the offset depends on the user's TZ which the action doesn't
     # have a reliable handle on. The Tasks UI already shows the RUN
     # timestamp in the user's local time right above this message, so
     # "stops 8 min after that" gives the user everything they need.
-    if end_after_min:
-        return (
-            f"Launched {repo_id} (session {sid}); stops {end_after_min} min after this ran",
-            True,
-        )
+    if sid and end_after_min > 0:
+        from src.cookbook_serve_lifecycle import schedule_stop
+        when = (f"stops {end_after_min} min after this ran" if schedule_stop(sid, end_after_min)
+                else "it will not stop by itself, please stop it under Cookbook > Active")
+        return f"Launched {repo_id} (session {sid}); {when}", True
     return f"Launched {repo_id} (session {sid})", True
 
 

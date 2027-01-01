@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import replace
 import json
 import os
+import threading
 import time
 
 import pytest
@@ -23,11 +24,12 @@ async def test_real_dispatch_scans_workspace_once_per_binding(workspace, monkeyp
     (workspace / 'child').mkdir()
     (workspace / 'child' / 'link').symlink_to(workspace / 'child')
     calls = []
-    walk = os.walk
-    def counted(*args, **kwargs):
-        calls.append(args[0])
-        return walk(*args, **kwargs)
-    monkeypatch.setattr(os, 'walk', counted)
+    scandir = os.scandir
+    def counted(path='.'):
+        if str(path) == str(workspace):
+            calls.append(workspace)
+        return scandir(path)
+    monkeypatch.setattr(os, 'scandir', counted)
     admitted = authority(workspace, tool)
     for _ in range(2):
         calls.clear()
@@ -35,6 +37,36 @@ async def test_real_dispatch_scans_workspace_once_per_binding(workspace, monkeyp
         assert result['exit_code'] == 0, result
         assert calls == [workspace]
         assert not list(resources._LAUNCH_DIR.glob('*.json'))
+
+
+async def test_event_loop_runs_during_the_workspace_scan(workspace, monkeypatch):
+    loop = asyncio.get_running_loop()
+    entered, released = asyncio.Event(), threading.Event()
+    scan = resources.guard_launch_workspace
+    def held(root):
+        loop.call_soon_threadsafe(entered.set)
+        # Only a running event loop can release the scan.
+        assert released.wait(5), 'the workspace scan blocked the event loop'
+        return scan(root)
+    monkeypatch.setattr(resources, 'guard_launch_workspace', held)
+    launch = asyncio.create_task(dispatch(authority(workspace), 'bash', 'printf launched'))
+    waiter = asyncio.create_task(entered.wait())
+    await asyncio.wait({launch, waiter}, return_when=asyncio.FIRST_COMPLETED)
+    released.set()
+    _, result = await launch
+    assert result['exit_code'] == 0 and result['output'] == 'launched', result
+
+
+async def test_dispatch_refuses_an_alias_found_off_the_event_loop(workspace, monkeypatch):
+    from src import tool_execution
+    resources._LAUNCH_DIR.mkdir(parents=True)
+    state = resources._LAUNCH_DIR / ('a' * 32 + '.json')
+    state.write_text('{}')
+    os.link(state, workspace / 'alias')
+    monkeypatch.setattr(tool_execution, '_execute_tool_block_impl',
+                        lambda *a, **k: pytest.fail('Launched over a control-plane alias'))
+    _, result = await dispatch(authority(workspace), 'bash', 'cat alias')
+    assert result['failure_kind'] == 'resource_identity_denied', result
 
 
 async def test_alias_created_after_resolution_is_denied_at_binding(workspace):

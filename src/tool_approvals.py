@@ -8,15 +8,17 @@ are display copies, never authority.
 
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import os
 import secrets
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, TYPE_CHECKING
 
+from src.email_approval import email_preview
 from src.tool_approval_scopes import (
     CHAT_SESSION_APPROVAL_DECISION,
     DENY_APPROVAL_DECISION,
@@ -24,10 +26,13 @@ from src.tool_approval_scopes import (
     ToolApprovalScope,
     scope_for_decision,
 )
-from src.tool_capabilities import ToolCapabilities, capabilities_for_action
-from src.agent_runtime.authority import RequestAuthority
+from src.tool_capabilities import ToolCapabilities, capabilities_for_action, qualified_native_capability
+from src.agent_runtime.authority import ExactOperation, RequestAuthority, _json, current_capability_scope
+from src.agent_runtime.resources import NativeBackendResource
+from src.owner_identity import acting_owner as _normalized_owner
 
 if TYPE_CHECKING:
+    from src.agent_runtime.mailbox import MailboxMessage
     from src.agent_runtime.resource_binding import BoundFilesystemOperation
     from src.agent_runtime.remote_resources import BoundBackendOperation
     from src.agent_runtime.owned_resources import BoundOwnedOperation
@@ -37,10 +42,6 @@ if TYPE_CHECKING:
 
 DEFAULT_APPROVAL_TTL_SECONDS = 10 * 60
 DEFAULT_MAX_PENDING_APPROVALS = 2048
-
-
-def _normalized_owner(owner: Any) -> str:
-    return str(owner or "").strip().casefold()
 
 
 def _normalized_workspace(workspace: Any) -> str:
@@ -123,6 +124,9 @@ def _binding_payload(
     external_untrusted_context_seen: bool,
     selected_tools: Any,
     continuation_query: Any,
+    external_origin_seen: bool = True,
+    external_sources: Any = (),
+    private_read_after_outside: bool = False,
     effects: tuple[str, ...],
     result_integrity: str,
     request_authority: RequestAuthority | None = None,
@@ -131,8 +135,12 @@ def _binding_payload(
     owned_operation=None,
     process_operation=None,
     browser_operation=None,
+    exact_only=False,
+    qualified_binding=None,
+    mailbox_message=None,
 ) -> dict[str, Any]:
-    return {
+    payload = {
+        "exact_only": exact_only,
         "owner": _normalized_owner(owner),
         "session_id": str(session_id or ""),
         "origin_run_id": str(origin_run_id or ""),
@@ -145,6 +153,15 @@ def _binding_payload(
         ),
         "document_digest": str(document_digest or "").strip().lower(),
         "external_untrusted_context_seen": bool(external_untrusted_context_seen),
+        # Whether that taint came from outside the bound workspace. Only a
+        # workspace-origin taint can be lifted by the chat's Auto policy.
+        "external_origin_seen": bool(external_untrusted_context_seen) and bool(external_origin_seen),
+        # A card without names counts as outside text.
+        "external_sources": (list(external_sources or ("prior tool results",))
+                             if external_untrusted_context_seen else []),
+        "private_read_after_outside": (
+            bool(external_untrusted_context_seen) and bool(private_read_after_outside)
+        ),
         "selected_tools": list(
             _normalized_selected_tools(selected_tools, required_tool=tool_name)
         ),
@@ -158,6 +175,39 @@ def _binding_payload(
         "process_operation": process_operation.to_dict() if process_operation is not None else None,
         "browser_operation": browser_operation.to_dict() if browser_operation is not None else None,
     }
+    if qualified_binding is not None:
+        payload["qualified_operation"] = qualified_binding
+    if mailbox_message is not None:
+        payload["mailbox_message"] = mailbox_message.to_dict()
+    return payload
+
+
+def _native_capability_for_approval(backend_operation):
+    if backend_operation is not None and isinstance(backend_operation.resource, NativeBackendResource):
+        capability = qualified_native_capability(backend_operation.transport_tool)
+        if capability is not None and capability.allows_exact_approval:
+            return capability
+    return None
+
+
+def _qualified_approval_binding(capability, operation, authority, backend, *, expires_at):
+    if (authority is None or not authority.project_scope_known
+            or authority.inherited or authority.restricted(operation)
+            or (not authority.permits(operation) and not authority.permits_approval(operation))
+            or (backend.request_id, backend.owner, backend.session_id) != (
+                authority.request_id, authority.owner, authority.session_id)
+            or (backend.transport_tool, backend.exact_input) != (
+                operation.transport_tool, operation.input)):
+        raise ValueError("Qualified approval requires matching originating request authority")
+    return _json({
+        "version": 1,
+        "capability_id": capability.identity,
+        "material_revision": capability.material_revision,
+        "policy_epoch": capability.policy_epoch,
+        "arguments_digest": _canonical_digest({"arguments": json.loads(operation.input)}),
+        "scope": current_capability_scope(authority),
+        "expires_at": expires_at,
+    })
 
 
 @dataclass(frozen=True)
@@ -192,9 +242,21 @@ class PendingToolApproval:
     owned_operation: BoundOwnedOperation | None = None
     process_operation: BoundProcessOperation | None = None
     browser_operation: BoundBrowserOperation | None = None
+    exact_only: bool = False
+    qualified_binding: str | None = None
+    mailbox_message: "MailboxMessage | None" = None
+    # Unknown origin is external: only a recorded workspace origin is liftable.
+    external_origin_seen: bool = True
+    # Names of the untrusted text that the run had seen when it asked.
+    external_sources: tuple[str, ...] = ()
+    private_read_after_outside: bool = False
+    # In-process presentation and evidence carried by this exact card.
+    # This field does not contribute to any approval match or grant.
+    continuation: Any = field(default=None, repr=False, compare=False)
+    email_preview: dict | None = field(default=None, repr=False, compare=False)
 
     def public_payload(self, *, reason: str | None = None) -> dict[str, Any]:
-        return {
+        payload = {
             "kind": "tool_approval",
             "approval_id": self.approval_id,
             # The browser already owns this chat id. Persisting it with the
@@ -243,6 +305,22 @@ class PendingToolApproval:
                 "document_version": self.document_version,
             },
         }
+        from src.agent_runtime.user_mcp import describe
+
+        if mcp_source := describe(self.tool_name):
+            payload["action"]["mcp_source"] = mcp_source
+        elif self.email_preview is not None:
+            payload["action"]["email"] = deepcopy(self.email_preview)
+        if self.exact_only:
+            payload['question'] = 'Allow this exact operation?'
+            payload['options'] = [
+                {'label': 'Allow once', 'value': TASK_APPROVAL_DECISION,
+                 'description': 'Execute only the displayed operation and arguments, once.'},
+                {'label': 'Deny', 'value': DENY_APPROVAL_DECISION,
+                 'description': 'Do not execute this operation.'},
+            ]
+        return payload
+
 
 
 @dataclass
@@ -272,8 +350,52 @@ class ExactToolApproval:
         tool_name: Any,
         content: Any,
         workspace: Any,
+        request_authority: RequestAuthority | None,
     ) -> bool:
         if self._claimed:
+            return False
+        saved = self.pending.request_authority
+        if saved is not None:
+            try:
+                operation = ExactOperation.normalize(tool_name, content)
+                current = request_authority if request_authority is not None else saved
+                if (not isinstance(current, RequestAuthority)
+                        or current.request_id != saved.request_id
+                        or not current.bound_to(owner=saved.owner, session_id=saved.session_id,
+                                                workspace=saved.workspace)
+                        or (current.project_id, current.project_scope_known)
+                        != (saved.project_id, saved.project_scope_known)
+                        or current.restricted(operation) or saved.restricted(operation)
+                        or (any(g.permits(operation) for g in saved.approval_grants)
+                            and not current.permits_approval(operation))
+                        or (current.inherited and not (current.permits(operation) and saved.permits(operation)))
+                        or (any(grant.tool == operation.tool and grant.requires_autonomy
+                                for grant in saved.grants)
+                            and not saved.permits(operation)
+                            and not saved.permits_approval(operation))):
+                    return False
+            except (TypeError, ValueError):
+                return False
+        qualified_binding = None
+        capability = _native_capability_for_approval(self.pending.backend_operation)
+        if capability is not None:
+            if self.pending.qualified_binding is None:
+                return False
+            try:
+                operation = ExactOperation.normalize(tool_name, content)
+                tool_name, content = operation.transport_tool, operation.input
+                authority = request_authority if request_authority is not None else self.pending.request_authority
+                if authority is None or not authority.bound_to(owner=owner, session_id=session_id, workspace=workspace):
+                    return False
+                qualified_binding = _qualified_approval_binding(
+                    capability, operation, authority, self.pending.backend_operation,
+                    expires_at=self.pending.expires_at,
+                )
+            except (ValueError, TypeError, RecursionError):
+                return False
+            if qualified_binding != self.pending.qualified_binding or time.time() >= self.pending.expires_at:
+                return False
+        elif self.pending.qualified_binding is not None:
             return False
         capabilities = capabilities_for_action(tool_name, content)
         effects = tuple(sorted(effect.value for effect in capabilities.effects))
@@ -296,6 +418,9 @@ class ExactToolApproval:
             external_untrusted_context_seen=(
                 self.pending.external_untrusted_context_seen
             ),
+            external_origin_seen=self.pending.external_origin_seen,
+            external_sources=self.pending.external_sources,
+            private_read_after_outside=self.pending.private_read_after_outside,
             selected_tools=self.pending.selected_tools,
             continuation_query=self.pending.continuation_query,
             effects=effects,
@@ -306,6 +431,9 @@ class ExactToolApproval:
             owned_operation=self.pending.owned_operation,
             process_operation=self.pending.process_operation,
             browser_operation=self.pending.browser_operation,
+            exact_only=self.pending.exact_only,
+            qualified_binding=qualified_binding,
+            mailbox_message=self.pending.mailbox_message,
         )
         return _canonical_digest(expected) == self.pending.digest
 
@@ -317,6 +445,7 @@ class ExactToolApproval:
         tool_name: Any,
         content: Any,
         workspace: Any,
+        request_authority: RequestAuthority | None = None,
     ) -> bool:
         with self._lock:
             return self._matches_unlocked(
@@ -325,6 +454,7 @@ class ExactToolApproval:
                 tool_name=tool_name,
                 content=content,
                 workspace=workspace,
+                request_authority=request_authority,
             )
 
     def claim(
@@ -335,6 +465,7 @@ class ExactToolApproval:
         tool_name: Any,
         content: Any,
         workspace: Any,
+        request_authority: RequestAuthority | None = None,
     ) -> bool:
         with self._lock:
             if not self._matches_unlocked(
@@ -343,6 +474,7 @@ class ExactToolApproval:
                 tool_name=tool_name,
                 content=content,
                 workspace=workspace,
+                request_authority=request_authority,
             ):
                 return False
             self._claimed = True
@@ -388,26 +520,39 @@ class ToolApprovalStore:
         continuation_query: Any = None,
         external_untrusted_context_seen: bool,
         capabilities: ToolCapabilities,
+        external_origin_seen: bool = True,
+        external_sources: Any = (),
+        private_read_after_outside: bool = False,
         request_text: Any = "",
         request_authority: RequestAuthority | None = None,
         client_runtime_context: dict | None = None,
+        exact_only: bool = False,
+        mailbox_message: "MailboxMessage | None" = None,
     ) -> PendingToolApproval:
         if request_authority is not None and not isinstance(request_authority, RequestAuthority):
             raise TypeError("Approval authority must be server-owned RequestAuthority")
+        if mailbox_message is not None:
+            from src.agent_runtime.mailbox import MailboxMessage
+
+            if (not isinstance(mailbox_message, MailboxMessage)
+                    or ExactOperation.normalize(tool_name, content).tool != "read_email" or not exact_only):
+                raise ValueError("Selected mailbox approval must bind an exact read")
+            mailbox_message.bind_read(content, owner=_normalized_owner(owner), session_id=str(session_id or ""))
         now = time.time()
-        from src.agent_runtime.authority import ExactOperation
-        from src.agent_runtime.resource_binding import NATIVE_FILESYSTEM_TOOLS, resolve_filesystem_operation
+        expires_at = now + self._ttl_seconds
+        from src.agent_runtime.resource_binding import requires_filesystem_binding, resolve_filesystem_operation
         from src.agent_runtime.resources import FilesystemRoot
         resource_operation = None
         backend_operation = None
         owned_operation = None
         process_operation = None
         browser_operation = None
+        filesystem_call = False
         from src.agent_runtime.remote_resources import BoundBackendOperation, resolve_backend
         from src.agent_runtime.owned_resources import needs_owned_binding, resolve_owned_operation
-        from src.agent_runtime.resources import NativeBackendResource
         try:
             operation = ExactOperation.normalize(tool_name, content)
+            filesystem_call = requires_filesystem_binding(operation)
             backend = resolve_backend(operation.transport_tool, context=client_runtime_context, content=operation.input, owner=_normalized_owner(owner))
             if request_authority is not None and request_authority.inherited:
                 if not request_authority.permits(operation) or backend not in request_authority.backend_resources:
@@ -415,9 +560,28 @@ class ToolApprovalStore:
             backend_operation = BoundBackendOperation(backend,
                 request_authority.request_id if request_authority is not None else "",
                 _normalized_owner(owner), str(session_id or ""), operation.transport_tool, operation.input)
-            from src.agent_runtime.process_resources import needs_process_binding, resolve_process_operation
+            from src.agent_runtime.process_resources import (
+                LAUNCH_TOOLS, needs_process_binding, resolve_process_operation, seal_launch_scope)
             if request_authority is not None and needs_process_binding(operation, backend):
-                process_operation = resolve_process_operation(request_authority, operation, backend)
+                process_authority = request_authority
+                if (not request_authority.inherited and operation.tool in LAUNCH_TOOLS
+                        and not any(s.backend == backend for s in request_authority.launch_scopes)):
+                    # Launch scopes exist only for granted bash/python, but the
+                    # approval exists to admit an ungranted one. Seal its launch
+                    # boundary now, in the request's workspace, the same way an
+                    # ungranted filesystem action gets its root below (#6635).
+                    # With no workspace bound, bash/python run in the agent
+                    # workspace (agent_cwd), so the launch is sealed there.
+                    roots = request_authority.resource_roots
+                    if not roots:
+                        from src.tool_execution import default_agent_workspace
+                        roots = (FilesystemRoot.seal(workspace or default_agent_workspace(),
+                                                     owner=_normalized_owner(owner)),)
+                    if len(roots) == 1:
+                        from dataclasses import replace
+                        process_authority = replace(
+                            request_authority, launch_scopes=(seal_launch_scope(backend, roots[0]),))
+                process_operation = resolve_process_operation(process_authority, operation, backend)
             from src.browser_identity import native_browser, resolve_browser_operation
             if native_browser(operation, backend):
                 if request_authority is None:
@@ -437,11 +601,14 @@ class ToolApprovalStore:
                     document_digest = owned_operation.document_digest
         except (ValueError, TypeError, OSError, RuntimeError, AttributeError):
             pass  # Unresolved proposals are never reconstructed at execution.
-        if tool_name in NATIVE_FILESYSTEM_TOOLS and backend_operation is not None and isinstance(backend_operation.resource, NativeBackendResource):
+        if (filesystem_call and backend_operation is not None
+                and isinstance(backend_operation.resource, NativeBackendResource)):
             try:
                 roots = request_authority.resource_roots if request_authority is not None else ()
-                if not roots and workspace and (request_authority is None or not request_authority.inherited):
-                    roots = (FilesystemRoot.seal(workspace, owner=_normalized_owner(owner)),)
+                if not roots and (request_authority is None or not request_authority.inherited):
+                    from src.tool_execution import default_agent_workspace
+                    roots = (FilesystemRoot.seal(workspace or default_agent_workspace(),
+                                                 owner=_normalized_owner(owner)),)
                 resource_operation = resolve_filesystem_operation(
                     ExactOperation.normalize(tool_name, content), roots=roots, workspace=workspace or "",
                     request_id=request_authority.request_id if request_authority is not None else "")
@@ -449,6 +616,18 @@ class ToolApprovalStore:
                 # An unresolved proposal may be displayed, but it cannot execute
                 # after approval by reconstructing its targets at claim time.
                 pass
+        qualified_binding = None
+        capability = _native_capability_for_approval(backend_operation)
+        if capability is not None:
+            if request_authority is None or not request_authority.bound_to(
+                owner=owner, session_id=session_id, workspace=workspace,
+            ):
+                raise ValueError("Qualified approval requires matching originating scope")
+            tool_name, content = operation.transport_tool, operation.input
+            capabilities = capabilities_for_action(tool_name, content)
+            qualified_binding = _qualified_approval_binding(
+                capability, operation, request_authority, backend_operation, expires_at=expires_at,
+            )
         effects = tuple(sorted(effect.value for effect in capabilities.effects))
         result_integrity = capabilities.result_integrity.value
         payload = _binding_payload(
@@ -462,6 +641,9 @@ class ToolApprovalStore:
             document_version=document_version,
             document_digest=document_digest,
             external_untrusted_context_seen=external_untrusted_context_seen,
+            external_origin_seen=external_origin_seen,
+            external_sources=external_sources,
+            private_read_after_outside=private_read_after_outside,
             selected_tools=selected_tools,
             continuation_query=continuation_query,
             effects=effects,
@@ -472,9 +654,15 @@ class ToolApprovalStore:
             owned_operation=owned_operation,
             process_operation=process_operation,
             browser_operation=browser_operation,
+            exact_only=exact_only,
+            qualified_binding=qualified_binding,
+            mailbox_message=mailbox_message,
         )
         pending = PendingToolApproval(
             approval_id=secrets.token_urlsafe(32),
+            email_preview=email_preview(
+                payload["tool_name"], payload["content"], payload["owner"], payload["session_id"],
+            ),
             owner=payload["owner"],
             session_id=payload["session_id"],
             origin_run_id=payload["origin_run_id"],
@@ -487,11 +675,14 @@ class ToolApprovalStore:
             external_untrusted_context_seen=payload[
                 "external_untrusted_context_seen"
             ],
+            external_origin_seen=payload["external_origin_seen"],
+            external_sources=tuple(payload["external_sources"]),
+            private_read_after_outside=payload["private_read_after_outside"],
             effects=effects,
             result_integrity=result_integrity,
             digest=_canonical_digest(payload),
             created_at=now,
-            expires_at=now + self._ttl_seconds,
+            expires_at=expires_at,
             selected_tools=tuple(payload["selected_tools"]),
             continuation_query=payload["continuation_query"],
             request_text=str(request_text or ""),
@@ -501,6 +692,9 @@ class ToolApprovalStore:
             owned_operation=owned_operation,
             process_operation=process_operation,
             browser_operation=browser_operation,
+            exact_only=exact_only,
+            qualified_binding=qualified_binding,
+            mailbox_message=mailbox_message,
         )
         with self._lock:
             self._purge_expired_locked(now)
@@ -531,6 +725,21 @@ class ToolApprovalStore:
             self._pending[pending.approval_id] = pending
         return pending
 
+    def record_continuation(self, approval_id, *, authority, origin_run_id, continuation):
+        """Attach provenance only while the matching proposal is still pending."""
+        with self._lock:
+            self._purge_expired_locked(time.time())
+            pending = self._pending.get(approval_id)
+            if (pending is not None and pending.exact_only
+                    and pending.origin_run_id == origin_run_id
+                    and pending.request_authority is not None
+                    and pending.request_authority.request_id == authority.request_id
+                    and pending.owner == authority.owner and pending.session_id == authority.session_id
+                    and pending.workspace == authority.workspace
+                    and pending.request_authority.project_id == authority.project_id
+                    and pending.continuation is None):
+                self._pending[approval_id] = replace(pending, continuation=continuation)
+
     def consume(
         self,
         approval_id: Any,
@@ -549,8 +758,10 @@ class ToolApprovalStore:
         into a run-long bypass just because the chat card reuses the same wire
         value.
         """
-        now = time.time()
         with self._lock:
+            # Expiry is part of the decision's atomic transition. A consumer
+            # may have waited for this lock past the pending deadline.
+            now = time.time()
             self._purge_expired_locked(now)
             approval_key = str(approval_id or "")
             pending = self._pending.get(approval_key)
@@ -569,7 +780,7 @@ class ToolApprovalStore:
         scope = scope_for_decision(normalized_decision)
         if scope is None:
             return None
-        if not allow_continuation:
+        if not allow_continuation or pending.exact_only:
             return ExactToolApproval(
                 pending,
                 scope=ToolApprovalScope.SINGLE_ACTION,
@@ -594,28 +805,49 @@ class ToolApprovalStore:
         caller can preserve that security state without treating the new user
         message as an approval continuation.
         """
+        return self.retire_for_session_with_origin(owner=owner, session_id=session_id)[0]
+
+    def retire_for_session_with_origin(self, *, owner: Any, session_id: Any) -> tuple[bool, bool]:
+        """``retire_for_session``, also returning whether the carried taint
+        came from outside the bound workspace (unknown counts as outside)."""
+        return self.retire_for_session_with_sources(owner=owner, session_id=session_id)[:2]
+
+    def retire_for_session_with_sources(
+        self, *, owner: Any, session_id: Any,
+    ) -> tuple[bool, bool, tuple[str, ...]]:
+        """``retire_for_session_with_origin``, also returning the names of the
+        untrusted text that the run behind the card had seen."""
+        return self.retire_for_session_with_provenance(owner=owner, session_id=session_id)[:3]
+
+    def retire_for_session_with_provenance(
+        self, *, owner: Any, session_id: Any,
+    ) -> tuple[bool, bool, tuple[str, ...], bool]:
+        """``retire_for_session_with_sources``, also returning whether the
+        retired run had read private data after outside text."""
         now = time.time()
         normalized_owner = _normalized_owner(owner)
         normalized_session = str(session_id or "")
         if not normalized_session:
-            return False
+            return False, False, (), False
         with self._lock:
             self._purge_expired_locked(now)
-            retired_ids = [
-                approval_id
-                for approval_id, pending in self._pending.items()
+            retired = [
+                pending
+                for pending in self._pending.values()
                 if (
                     pending.owner == normalized_owner
                     and pending.session_id == normalized_session
                 )
             ]
-            carried_taint = any(
-                self._pending[approval_id].external_untrusted_context_seen
-                for approval_id in retired_ids
-            )
-            for approval_id in retired_ids:
-                self._pending.pop(approval_id, None)
-        return carried_taint
+            for pending in retired:
+                self._pending.pop(pending.approval_id, None)
+        tainted = [pending for pending in retired if pending.external_untrusted_context_seen]
+        return (
+            bool(tainted),
+            any(pending.external_origin_seen for pending in tainted),
+            tuple(source for pending in tainted for source in pending.external_sources),
+            any(pending.private_read_after_outside for pending in tainted),
+        )
 
 
 tool_approval_store = ToolApprovalStore()

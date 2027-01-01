@@ -4,7 +4,6 @@ import json
 from src.agent_tools.web_tools import WebFetchTool, _arxiv_listing_api_hint
 from src.search import content as content_mod
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS, function_call_to_tool_block
-from src.clean_agent_preview import normalize_preview_function_args
 from src.tool_execution import _active_workspace
 
 
@@ -44,7 +43,8 @@ def test_web_fetch_batch_rejects_empty_or_oversized_lists():
     assert "at most 12" in oversized["error"]
 
 
-def test_web_fetch_batch_reads_local_workspace_text_files(tmp_path):
+def test_web_fetch_batch_reads_local_workspace_text_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     (tmp_path / "one.json").write_text('{"one": 1}')
     (tmp_path / "two.json").write_text('{"two": 2}')
     token = _active_workspace.set(str(tmp_path))
@@ -65,7 +65,8 @@ def test_web_fetch_batch_reads_local_workspace_text_files(tmp_path):
     assert "Read the local workspace path with read_file" in result["output"]
 
 
-def test_web_fetch_does_not_decode_local_html_or_binary_media(tmp_path):
+def test_web_fetch_does_not_decode_local_html_or_binary_media(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     token = _active_workspace.set(str(tmp_path))
     try:
         html = asyncio.run(WebFetchTool().execute("/workspace/page.html", {}))
@@ -127,18 +128,4 @@ def test_web_fetch_parser_rejects_ambiguous_nested_batch_shapes():
     assert function_call_to_tool_block(
         "web_fetch",
         json.dumps({"urls": [["https://example.com/a", "label", "extra"]]}),
-    ) is None
-
-
-def test_clean_preview_normalizes_labeled_urls_before_schema_validation():
-    tool_type, args = normalize_preview_function_args(
-        "web_fetch",
-        {"urls": [["https://example.com/a", "Primary docs"]]},
-    )
-
-    assert tool_type == "web_fetch"
-    assert args == {"urls": ["https://example.com/a"]}
-    assert function_call_to_tool_block(
-        "web_fetch",
-        json.dumps({"urls": [["not-a-url", "label"]]}),
     ) is None

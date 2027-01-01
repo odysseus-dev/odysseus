@@ -1,43 +1,53 @@
-"""Regression: remove_directory_from_rag must confine its path to PERSONAL_DIR.
+"""Which folders `/rag remove` may take out of the index.
 
-DELETE /api/personal/remove_directory took a raw ``directory`` query parameter
-and passed it straight to ``personal_docs_manager.remove_directory`` /
-``rag.remove_directory`` with no containment check — unlike add_directory_to_rag,
-which resolves the path via ``_resolve_allowed_personal_dir`` first. This pins
-the parity fix.
-
-``_resolve_allowed_personal_dir`` is a closure inside ``setup_personal_routes``,
-so this is a source-level test, matching test_personal_dir_symlink_escape.py.
+The path comes from the caller, so it has to be inside the personal documents
+folder. The one exception is the caller's own folder of files that earlier
+releases let people upload.
 """
-import ast
-from pathlib import Path
 
-SRC = Path(__file__).resolve().parent.parent / "routes" / "personal_routes.py"
+import asyncio
 
+import pytest
+from fastapi import HTTPException
 
-def _function_source(src_text: str, name: str) -> str:
-    tree = ast.parse(src_text)
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-            return ast.get_source_segment(src_text, node)
-    raise AssertionError(f"{name} not found in {SRC}")
+from routes import personal_routes
 
 
-def test_remove_directory_confines_path():
-    body = _function_source(SRC.read_text(), "remove_directory_from_rag")
-    assert "_resolve_allowed_personal_dir(" in body, (
-        "remove_directory_from_rag must call _resolve_allowed_personal_dir to "
-        "confine the user-supplied directory to PERSONAL_DIR (parity with "
-        "add_directory_to_rag)"
-    )
+@pytest.fixture
+def remove(tmp_path, monkeypatch):
+    removed = []
+
+    class _Tracker:
+        index = []
+
+        def remove_directory(self, directory):
+            removed.append(directory)
+
+    monkeypatch.setattr(personal_routes, "PERSONAL_DIR", str(tmp_path / "docs"))
+    monkeypatch.setattr(personal_routes, "UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setattr(personal_routes, "get_rag_manager", _Tracker)
+    for folder in ("docs/work", "uploads/alice", "uploads/bob", "elsewhere"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "docs" / "link").symlink_to(tmp_path / "elsewhere")
+
+    router = personal_routes.setup_personal_routes(_Tracker(), None, True)
+    endpoint = next(route.endpoint for route in router.routes if route.path.endswith("/remove_directory"))
+
+    def run(directory):
+        removed.clear()
+        asyncio.run(endpoint(directory=str(tmp_path / directory), owner="alice", _admin=None))
+        return set(removed)
+
+    return run
 
 
-def test_confinement_runs_before_removal_sinks():
-    """The confinement must happen before the path reaches either removal sink."""
-    body = _function_source(SRC.read_text(), "remove_directory_from_rag")
-    resolve_idx = body.index("_resolve_allowed_personal_dir(")
-    for sink in ("personal_docs_manager.remove_directory(", "rag.remove_directory("):
-        assert sink in body, f"expected sink {sink} in remove_directory_from_rag"
-        assert body.index(sink) > resolve_idx, (
-            f"{sink} runs before _resolve_allowed_personal_dir — path not confined"
-        )
+@pytest.mark.parametrize("folder", ["docs/work", "uploads/alice"])
+def test_a_folder_the_caller_may_remove_leaves_the_list_and_the_index(remove, tmp_path, folder):
+    assert remove(folder) == {str(tmp_path / folder)}
+
+
+@pytest.mark.parametrize("folder", ["uploads/bob", "uploads", "uploads/alice/..", "elsewhere", "docs/../elsewhere", "docs/link"])
+def test_any_other_folder_is_refused(remove, folder):
+    with pytest.raises(HTTPException) as refused:
+        remove(folder)
+    assert refused.value.status_code == 403

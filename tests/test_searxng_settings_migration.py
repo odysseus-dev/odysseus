@@ -8,6 +8,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+# The migration runs inside the searxng container entrypoint and preserves the
+# settings file's owner/mode with os.fchmod/os.fchown, which do not exist on
+# Windows, so every subprocess run of the script fails there before it starts.
+pytestmark = pytest.mark.skipif(
+    os.name == "nt", reason="POSIX-only: migrate_searxng_settings.py uses os.fchmod/os.fchown"
+)
+
 
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATION = ROOT / "scripts" / "migrate_searxng_settings.py"
@@ -33,6 +40,50 @@ def _load_migration_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("engines", [
+    [{"name": "brave", "disabled": False}],
+    [{"name": "brave", "disabled": True}],
+    [{"name": "owned custom", "engine": "json_engine", "disabled": False}],
+    [{"name": "brave"}, {"name": "owned custom", "engine": "json_engine"}],
+    [],
+    [{"name": "brave"}, {"name": "brave", "disabled": True}],
+    [{"name": 'owned "quoted" \\ Arşiv'}],
+])
+@pytest.mark.parametrize("flow", [False, True])
+def test_retained_engine_selection_filters_inherited_defaults(tmp_path, engines, flow):
+    settings = tmp_path / "settings.yml"
+    retained = yaml.safe_dump({"engines": engines, "server": {"secret_key": "owned-fixture"}},
+                              default_flow_style=flow, allow_unicode=True).encode()
+    settings.write_bytes(retained)
+    before = settings.stat()
+    first = _run(settings)
+    assert first.returncode == 0, first.stderr
+    parsed = yaml.safe_load(settings.read_bytes())
+    names = list(dict.fromkeys(engine["name"] for engine in engines))
+    assert parsed["use_default_settings"] == {"engines": {"keep_only": names}}
+    assert parsed["engines"] == engines
+    assert parsed["server"]["secret_key"] == "owned-fixture"
+    after = settings.stat()
+    assert (stat.S_IMODE(after.st_mode), after.st_uid, after.st_gid) == (
+        stat.S_IMODE(before.st_mode), before.st_uid, before.st_gid)
+    migrated = settings.read_bytes()
+    assert _run(settings).returncode == 0
+    assert settings.read_bytes() == migrated
+
+
+@pytest.mark.parametrize("engines", [None, "brave", {"brave": {}}, [None],
+                                     ["brave"], [{}], [{"name": None}], [{"name": ""}]])
+def test_invalid_retained_engine_list_is_not_promoted_to_broad_defaults(tmp_path, engines):
+    settings = tmp_path / "settings.yml"
+    retained = yaml.safe_dump({"engines": engines}).encode()
+    settings.write_bytes(retained)
+    result = _run(settings)
+    assert result.returncode == 1
+    assert "engines" in result.stderr
+    assert settings.read_bytes() == retained
+    assert list(tmp_path.iterdir()) == [settings]
 
 
 def test_retained_settings_gain_defaults_without_changing_custom_content(tmp_path):
@@ -245,21 +296,14 @@ def test_invalid_utf8_is_not_replaced(tmp_path):
     assert after.st_ino == before.st_ino
 
 
-def test_temporary_file_is_chmodded_before_it_is_chowned(tmp_path, monkeypatch):
-    # The Compose cap set is `cap_drop: ALL` plus CHOWN/SETGID/SETUID/
-    # DAC_OVERRIDE and carries no FOWNER, and searxng's entrypoint chowns
-    # /etc/searxng to searxng:searxng, so every retained settings file is owned
-    # by that user. Chowning the temporary file first therefore makes the chmod
-    # that follows fail with EPERM, and `set -eu` in the Compose entrypoint
-    # turns that into a container that never starts. The guard below refuses
-    # the chmod once the chown has landed, the way the kernel does.
+@pytest.mark.parametrize("effective_uid, expected", [(0, ["fchmod", "fchown"]), (977, ["fchmod"])])
+def test_temporary_file_ownership_and_mode(tmp_path, monkeypatch, effective_uid, expected):
     migration = _load_migration_module()
     settings = tmp_path / "settings.yml"
     settings.write_bytes(b"server:\n  secret_key: retained\n")
     settings.chmod(0o640)
     calls = []
     real_fchmod = migration.os.fchmod
-    real_fchown = migration.os.fchown
 
     def guarded_fchmod(fd, mode):
         if "fchown" in calls:
@@ -269,14 +313,14 @@ def test_temporary_file_is_chmodded_before_it_is_chowned(tmp_path, monkeypatch):
 
     def recording_fchown(fd, uid, gid):
         calls.append("fchown")
-        return real_fchown(fd, uid, gid)
 
+    monkeypatch.setattr(migration.os, "geteuid", lambda: effective_uid)
     monkeypatch.setattr(migration.os, "fchmod", guarded_fchmod)
     monkeypatch.setattr(migration.os, "fchown", recording_fchown)
 
     assert migration.migrate_settings(settings) is True
 
-    assert calls == ["fchmod", "fchown"]
+    assert calls == expected
     assert stat.S_IMODE(settings.stat().st_mode) == 0o640
     assert settings.read_bytes() == (
         b"use_default_settings: true\nserver:\n  secret_key: retained\n"
@@ -309,14 +353,7 @@ def test_replace_failure_preserves_original_and_removes_temporary_file(
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES, ids=lambda path: path.name)
 def test_compose_runs_migration_for_all_variants(compose_file):
     text = compose_file.read_text(encoding="utf-8")
-
-    # The `|| true` is load-bearing: the entrypoint runs under `set -eu`, so
-    # without it a settings file the migration cannot parse or rewrite stops
-    # searxng from starting at all instead of merely going unmigrated.
-    assert (
-        "/usr/local/searxng/.venv/bin/python /tmp/migrate-searxng-settings.py "
-        "/etc/searxng/settings.yml || true" in text
-    )
+    assert "docker/searxng/bootstrap.py:/tmp/searxng-bootstrap.py:ro,z" in text
     assert (
         "./scripts/migrate_searxng_settings.py:"
         "/tmp/migrate-searxng-settings.py:ro,z" in text

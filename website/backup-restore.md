@@ -13,6 +13,9 @@ Snapshots are safe to take while the app is running: SQLite databases are copied
 through SQLite's own `.backup` API rather than a raw file copy, so an in-flight
 write can't corrupt the snapshot.
 
+For step-by-step instructions on upgrading from 1.0.3 to 1.0.4 and rolling back
+with these commands, see the [1.0.4 Upgrade Guide](upgrade-1.0.4.md).
+
 > **A snapshot contains your secrets.** The tarball includes the Fernet
 > encryption key (`data/.app_key`), the vault, sessions, and any stored
 > provider/API tokens — so treat it like a password. Store backups somewhere
@@ -131,3 +134,12 @@ where you run it matters:
 >
 > On native installs ChromaDB lives at `data/chroma/` and is included in the
 > snapshot normally.
+>
+> **Upgrading from a pre-#6166 install?** The old Compose files mounted
+> `chromadb-data` at the wrong path (`/chroma/chroma`), so the volume was
+> always empty while live data accumulated in the container's writable layer
+> under `/data`. If you have a running pre-#6166 ChromaDB container, follow
+> [docs/chromadb-volume-migration.md](https://github.com/odysseus-dev/odysseus/blob/dev/docs/chromadb-volume-migration.md)
+> to rescue that data before recreating or deleting existing containers. The
+> migration guide provides step-by-step instructions for recovery, backup
+> verification, volume seeding, rollback, and re-indexing.

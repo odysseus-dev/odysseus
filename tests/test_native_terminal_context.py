@@ -1,14 +1,6 @@
 from routes.chat_routes import _parse_client_runtime_context
 
 
-def test_native_terminal_bypasses_chat_preemptive_shortcuts():
-    from pathlib import Path
-
-    source = (Path(__file__).parents[1] / "src" / "agent_loop.py").read_text()
-    assert source.count("and not _native_terminal_runtime") >= 3
-    assert '"fallback": "preemptive_explicit_admin_session"' in source
-
-
 def test_native_terminal_context_keeps_safe_artifact_contract_only():
     parsed = _parse_client_runtime_context({
         "surface": "odysseus-native",
@@ -47,14 +39,3 @@ def test_native_terminal_context_keeps_safe_artifact_contract_only():
     }
 
 
-def test_native_input_files_are_visible_as_bounded_runtime_facts():
-    from src.agent_loop import _client_runtime_context_message
-
-    message = _client_runtime_context_message({
-        "surface": "odysseus-native",
-        "terminal_agent": True,
-        "input_files": ["/workspace/fixtures/Dm3nyBNhkp8.mp4"],
-    })
-    assert message is not None
-    assert "input_files=/workspace/fixtures/Dm3nyBNhkp8.mp4" in message["content"]
-    assert "already exist in the active workspace" in message["content"]

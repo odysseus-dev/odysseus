@@ -19,9 +19,10 @@ def _split_family_token(token):
 def _derive_family(filename):
     """Derive a font-family name from a filename like 'JetBrainsMono-Regular.woff2' → 'JetBrains Mono'."""
     name = os.path.splitext(filename)[0]
-    # Strip common weight/style suffixes
+    # Strip weight/style suffixes, including BoldItalic and Bold-Italic.
     name = re.sub(
-        r'[-_ ]?(Thin|ExtraLight|UltraLight|Light|Regular|Medium|SemiBold|DemiBold|Bold|ExtraBold|UltraBold|Black|Heavy|Italic|Oblique|Variable|VF)$',
+        r'[-_ ]?(Thin|ExtraLight|UltraLight|Light|Regular|Medium|SemiBold|DemiBold|Bold|ExtraBold|UltraBold|Black|Heavy|Italic|Oblique|Variable|VF)'
+        r'(?:[-_ ]?(?:Italic|Oblique))?$',
         '', name, flags=re.IGNORECASE
     )
     # Replace dashes/underscores with spaces
@@ -36,9 +37,8 @@ def setup_font_routes():
     @router.get("/custom")
     async def list_custom_fonts():
         """Return available custom fonts grouped by derived family name."""
-        os.makedirs(CUSTOM_FONTS_DIR, exist_ok=True)
         families = {}
-        for f in sorted(os.listdir(CUSTOM_FONTS_DIR)):
+        for f in sorted(os.listdir(CUSTOM_FONTS_DIR)) if os.path.isdir(CUSTOM_FONTS_DIR) else ():
             ext = os.path.splitext(f)[1].lower()
             if ext not in FONT_EXTENSIONS:
                 continue

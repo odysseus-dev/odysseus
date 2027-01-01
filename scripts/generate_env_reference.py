@@ -23,9 +23,8 @@ Reads are found three ways, because one pattern is not enough:
 2. Calls to env-reader helpers - any function that passes one of its own
    parameters to an environment read. This is detected, not hardcoded, so a new
    helper is picked up without editing this script. It is what finds the
-   read_byte_limit_env family in src/upload_limits.py and the media-ingress
-   overrides in src/media_ingress.py, both of which a grep for `os.environ.get(`
-   misses entirely.
+   read_byte_limit_env family in src/upload_limits.py, which a grep for
+   `os.environ.get(` misses entirely.
 3. A regex sweep of the raw file text, to catch reads that the AST cannot see -
    notably a read inside a Python snippet that is itself a string literal
    (routes/cookbook_helpers.py builds an Ollama probe script that way).
@@ -45,6 +44,7 @@ PREFIX = "ODYSSEUS_"
 # Source roots walked for reads. Order is irrelevant; results are sorted.
 SOURCE_ROOTS = (
     "app.py",
+    "backend",
     "launcher.py",
     "setup.py",
     "companion",
@@ -231,8 +231,7 @@ def find_env_reader_helpers(tree: ast.Module) -> dict[str, int]:
     """Functions in this module that read `os.environ` from a parameter.
 
     Returns helper name -> index of the parameter holding the variable name.
-    Nested functions count: src/media_ingress.py defines its reader inside
-    limits_from_env().
+    Nested functions count.
     """
     helpers: dict[str, int] = {}
     for func in ast.walk(tree):
@@ -353,6 +352,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Password for the admin account created on first run. Setup refuses a value "
         "shorter than its minimum length rather than silently falling back.",
     ),
+    "ODYSSEUS_AJAX_REQUIRED_SEARCH": ("Agent loop and tool execution", INTERNAL, "Set to 0, false, no or off to stop binding a sole Ajax web_search tool to required."),
+    "ODYSSEUS_FULL_RESEARCH": ("Agent loop and tool execution", INTERNAL, "Lifts the per-turn web search caps for long research questions; the step limit still applies."),
     "ODYSSEUS_SKIP_ADMIN_PROMPT": (
         "Deployment and first run", USER,
         "Any non-empty value suppresses the interactive admin-credential prompt even "
@@ -368,6 +369,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "The same off switch for the in-process email pollers, when "
         "`odysseus-mail poll-scheduled` is the sole external driver.",
     ),
+    "ODYSSEUS_SPEC_FORCE_SEARCH": ("Agent loop and tool execution", INTERNAL, "Default on; force the first call when the router confidently picks web_search alone."),
+    "ODYSSEUS_SPEC_FORCE_SEARCH_MIN_P": ("Agent loop and tool execution", INTERNAL, "Minimum router confidence for forcing the first web_search call."),
+    "ODYSSEUS_SPEC_TOPK": ("Agent loop and tool execution", INTERNAL, "How many router-ranked tools a step keeps when routing runs before every step."),
     "ODYSSEUS_STARTUP_WARMUPS": (
         "Deployment and first run", USER,
         "Opt-in startup pings of the configured model endpoints. Off by default "
@@ -388,6 +392,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Set truthy to make semantic tool-index readiness gate startup. Off by "
         "default so an install stays available on deterministic tool selection.",
     ),
+    "ODYSSEUS_THINK_AFTER_WEB": ("Agent loop and tool execution", INTERNAL, "Default on; enable reasoning on rounds after a web tool has run."),
+    "ODYSSEUS_THINK_MIN_TEMP": ("Agent loop and tool execution", INTERNAL, "Minimum temperature for reasoning rounds; zero disables the floor."),
+    "ODYSSEUS_THINK_TOOLS": ("Agent loop and tool execution", INTERNAL, "Comma-separated tools whose router pick enables reasoning; empty disables the rule."),
     "ODYSSEUS_TOOL_INDEX_PREWARM": (
         "Deployment and first run", USER,
         "Set to 0, false, no or off to skip background initialization of semantic "
@@ -434,9 +441,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_FIRST_TOKEN_TIMEOUT": (
         "Model routing and providers", USER,
-        "Seconds to wait for the first streamed token from a local endpoint before "
-        "failing. Unset keeps the generous read timeout, which makes a stalled "
-        "backend look like a hung agent.",
+        "Seconds a local endpoint may stay silent before the first streamed token. By default 60 "
+        "plus time for a long prompt, up to the stream timeout. A server that reports reading "
+        "progress gets the full allowance again after each step. `0` turns the limit off."
     ),
     "ODYSSEUS_MISTRAL_REASONING_EFFORT": (
         "Model routing and providers", USER,
@@ -447,11 +454,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Model routing and providers", USER,
         "Reasoning effort for DeepSeek. Only `high` and `max` are accepted; any "
         "other value falls back to the default.",
-    ),
-    "ODYSSEUS_QWEN_ROUTE_THINKING": (
-        "Model routing and providers", USER,
-        "Thinking policy for the Qwen routing step. An unrecognized value falls back "
-        "to `auto`.",
     ),
     "ODYSSEUS_COPILOT_CLIENT_ID": (
         "Model routing and providers", USER,
@@ -490,7 +492,34 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Agent loop and tool execution", USER,
         "Security-relevant. On by default: after external content enters a run, "
         "tools that execute code, mutate state or cause external side effects need "
-        "a separate approval. Set to 0 to opt out.",
+        "a separate approval. Retired as an opt-out: 0 no longer disables the gate "
+        "and only logs a warning. Use a chat's Auto or YOLO policy.",
+    ),
+    "ODYSSEUS_TOOL_HISTORY_REPLAY": (
+        "Agent loop and tool execution", USER,
+        "On by default: later turns show the model the tool calls and results of "
+        "earlier turns instead of prose alone. Set to 0 to send the prose-only "
+        "history again. Tool events are still recorded and approvals are "
+        "unaffected.",
+    ),
+    "ODYSSEUS_LOCAL_MCP_READ_TOOLS": (
+        "Agent loop and tool execution", USER,
+        "Security-relevant. Comma-separated exact MCP read-tool names "
+        "on configured stdio MCP servers. Only stdio servers qualify. "
+        "Declarations do not override built-in tool effects. Output remains "
+        "untrusted to prevent privilege escalation, but allows continuation to "
+        "declared write tools on the same stdio server without external taint. "
+        "Stdio transport does not guarantee network isolation. Automatic "
+        "same-store writes carry residual prompt-injection risk.",
+    ),
+    "ODYSSEUS_LOCAL_MCP_WRITE_TOOLS": (
+        "Agent loop and tool execution", USER,
+        "Security-relevant. Comma-separated exact MCP write-tool names "
+        "on configured stdio MCP servers. Only stdio servers qualify. "
+        "Declarations do not override built-in tool effects. Allowed to execute "
+        "after declared local reads on the same stdio server, but blocked once "
+        "external untrusted context enters the run. Authorization must still "
+        "originate from the trusted request grant.",
     ),
     "ODYSSEUS_MCP_ALLOWED_COMMANDS": (
         "Agent loop and tool execution", USER,
@@ -536,16 +565,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Agent loop and tool execution", USER,
         "How many video frames one tool result may contribute. Clamped to 1-8.",
     ),
-    "ODYSSEUS_CAPTURE_MODEL_REQUESTS": (
-        "Agent loop and tool execution", INTERNAL,
-        "Truthy writes model-request snapshots for local debugging. The marker file "
-        "`/tmp/odysseus_capture_model_requests` enables the same thing.",
-    ),
-    "ODYSSEUS_EXPOSE_RAW_BROWSER_MCP": (
-        "Agent loop and tool execution", INTERNAL,
-        "Truthy stops hiding the raw Playwright MCP tools from agent prompts when "
-        "the private-browser tool is available.",
-    ),
     "ODYSSEUS_TOOL_CONTRACT_ROOT": (
         "Agent loop and tool execution", INTERNAL,
         "Directory holding the tool-contract scripts the clean-agent preview loads. "
@@ -583,6 +602,11 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Truthy refuses to start the browser MCP server unless its npm package is "
         "already in the npx cache, instead of installing it at startup.",
     ),
+    "ODYSSEUS_BROWSER_AUTO_INSTALL": (
+        "Browser automation", USER,
+        "Odysseus downloads the browser tool and a Chrome (about 200 MB) when they "
+        "are missing. Set to 0, false, no, off or empty to turn that off.",
+    ),
     "ODYSSEUS_BROWSER_NAMESPACE": (
         "Browser automation", USER,
         "Namespace for the detached agent-browser daemon's pid files, so two "
@@ -612,8 +636,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_WORKSPACE_DEFAULT": (
         "Container and workspace mounts", USER,
-        "Default workspace path the admin-only workspace route reports. Empty means "
-        "no default is configured.",
+        "Default workspace path the admin-only workspace route reports. Empty uses "
+        "the portable <data>/workspace fallback, created on demand.",
     ),
 
     # -- Email --------------------------------------------------------------
@@ -669,62 +693,14 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES": (
         "Upload and media limits", USER,
-        "Maximum bytes accepted for a personal-documents upload.",
+        "Maximum bytes accepted for a writing-style sample document.",
     ),
     "ODYSSEUS_EMAIL_COMPOSE_UPLOAD_MAX_BYTES": (
         "Upload and media limits", USER,
         "Maximum bytes accepted for an attachment added while composing mail.",
     ),
-    "ODYSSEUS_STT_MAX_AUDIO_BYTES": (
-        "Upload and media limits", USER,
-        "Maximum bytes accepted for an audio file submitted for transcription.",
-    ),
     "ODYSSEUS_ICS_MAX_BYTES": (
         "Upload and media limits", USER, "Maximum bytes accepted for an imported ICS file.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_FILES": (
-        "Upload and media limits", USER,
-        "How many local media files one agent turn may ingest.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_IMAGE_BYTES": (
-        "Upload and media limits", USER, "Largest source image the media pipeline will read.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_VIDEO_BYTES": (
-        "Upload and media limits", USER, "Largest source video the media pipeline will read.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_DOCUMENT_BYTES": (
-        "Upload and media limits", USER, "Largest source document the media pipeline will read.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_AUDIO_BYTES": (
-        "Upload and media limits", USER, "Largest source audio file the media pipeline will read.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_ENCODED_BYTES": (
-        "Upload and media limits", USER,
-        "Budget for the encoded payload handed to the model, counted cumulatively "
-        "across one turn's attachments rather than per file.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_DOCUMENT_CHARS": (
-        "Upload and media limits", USER,
-        "How many characters of an ingested document are inlined into the turn.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_DIMENSION": (
-        "Upload and media limits", USER,
-        "Longest edge in pixels an image is resized down to before encoding.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_PIXELS": (
-        "Upload and media limits", USER,
-        "Total pixel budget for a source image, as a decompression-bomb guard.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_VIDEO_FRAMES": (
-        "Upload and media limits", USER, "How many frames are sampled from a video.",
-    ),
-    "ODYSSEUS_MEDIA_PROBE_TIMEOUT": (
-        "Upload and media limits", USER,
-        "Seconds allowed for probing a video's metadata before giving up.",
-    ),
-    "ODYSSEUS_MEDIA_FRAME_TIMEOUT": (
-        "Upload and media limits", USER,
-        "Seconds allowed for extracting frames from a video before giving up.",
     ),
 
     # -- Search -------------------------------------------------------------
@@ -732,6 +708,14 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Search", USER,
         "Forces the search provider, overriding the Settings value. Empty keeps the "
         "UI authoritative, which is what a normal install wants.",
+    ),
+    "ODYSSEUS_SPEC_IMAGES": (
+        "Search", USER,
+        "Enables SearXNG image results after web-search chat turns (default 1; set to 0 or false to disable).",
+    ),
+    "ODYSSEUS_SPEC_IMAGE_COUNT": (
+        "Search", USER,
+        "Maximum number of SearXNG image results requested after a web-search chat turn (default 11, clamped to 1-24).",
     ),
 
     # -- Memory and skills --------------------------------------------------
@@ -786,6 +770,15 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
 
     # -- Testing, capture and development tooling ---------------------------
+    "ODYSSEUS_TEST_PG_URL": (
+        "Testing, capture and development tooling", INTERNAL,
+        "PostgreSQL connection URL for running concurrent database tests against a live PostgreSQL instance.",
+    ),
+    "ODYSSEUS_TEST_PYTHON": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Python interpreter the browser end-to-end harness starts the app with. "
+        "Unset uses the active interpreter, which is correct for normal test runs.",
+    ),
     "ODYSSEUS_SKIP_RUN_HINT": (
         "Testing, capture and development tooling", INTERNAL,
         "Any non-empty value suppresses the `start the server with` hint at the end "
@@ -821,54 +814,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "On by default. Keeps synthetic personal-assistant fixtures out of workspace "
         "mode; set 0, false, no or off to let them through.",
     ),
-    "ODYSSEUS_AJAX_TEST_URL": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Chat-completions URL of a live Ajax endpoint. Unset skips the opt-in live "
-        "Ajax email tests.",
-    ),
-    "ODYSSEUS_EDITOR_TEST_ENDPOINT": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Chat-completions URL the opt-in editor-writing and organizer smoke tools "
-        "drive. Both tools require it.",
-    ),
-    "ODYSSEUS_EDITOR_ACTIONS": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Comma-separated writing actions the editor-writing smoke tool runs. Unset "
-        "runs every action plus edit and update.",
-    ),
-    "ODYSSEUS_EDITOR_MAX_TOKENS": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Completion token limit for each editor-writing smoke request.",
-    ),
-    "ODYSSEUS_EDITOR_RICH_FIXTURE": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Set to 1 to run the editor-writing smoke tool against a rich-text document "
-        "fixture instead of Markdown.",
-    ),
-    "ODYSSEUS_EDITOR_TRACE": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Any non-empty value prints every stream event after each editor-writing "
-        "smoke action.",
-    ),
-    "ODYSSEUS_ORGANIZER_TRACE": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Any non-empty value prints each provider request the organizer smoke tool "
-        "sends.",
-    ),
-    "ODYSSEUS_ORGANIZER_AUTO_CHOICE": (
-        "Testing, capture and development tooling", INTERNAL,
-        "With organizer tracing on, any non-empty value replaces forced tool choice "
-        "with auto on traced requests.",
-    ),
-    "ODYSSEUS_ORGANIZER_TRACE_MESSAGES": (
-        "Testing, capture and development tooling", INTERNAL,
-        "With organizer tracing on, any non-empty value also prints the request "
-        "messages.",
-    ),
-    "ODYSSEUS_ORGANIZER_CASES": (
-        "Testing, capture and development tooling", INTERNAL,
-        "Comma-separated organizer smoke case names to run. Unset runs every case.",
-    ),
     "ODYSSEUS_RUNTIME_REVISION": (
         "Testing, capture and development tooling", INTERNAL,
         "Revision string stamped into each captured SFT trace record, so a trace can "
@@ -902,6 +847,10 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Testing, capture and development tooling", INTERNAL,
         "Path to a local compact model GGUF file used in Cookbook serve lifecycle audit flows.",
     ),
+    "ODYSSEUS_VALIDATION_DIR": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Directory where real application Playwright validation artifacts and reports are written.",
+    ),
 
     # -- Build and release metadata ----------------------------------------
     "ODYSSEUS_BUILD_VERSION": (
@@ -913,6 +862,176 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Build and release metadata", INTERNAL,
         "Overrides the source commit reported for runtime provenance, for builds "
         "that ship without a git directory.",
+    ),
+
+    # -- Photo editor and image operations -----------------------------------
+    "ODYSSEUS_EDITOR_AGENT_BASES": (
+        "Model routing and providers", USER,
+        "Comma-separated base URLs for the image-editor agent backends; a single "
+        "base URL in the model endpoint config wins over this list.",
+    ),
+    "ODYSSEUS_ALLOW_LOCAL_IMAGE_MODELS": (
+        "Model routing and providers", USER,
+        "Set to 1, true, yes or on to allow local image-generation and editing "
+        "backends to be reachable as image providers.",
+    ),
+    "ODYSSEUS_IMAGE_OPS_BASE": (
+        "Model routing and providers", USER,
+        "Base URL of the image-operations backend (inpaint, outpainting and style "
+        "transfer); a trailing slash is stripped before use.",
+    ),
+    "ODYSSEUS_IMAGE_EDIT_MAX_SIDE": (
+        "Upload and media limits", USER,
+        "Maximum pixel side (width or height) an edited image is downscaled to "
+        "before it is sent to the image backend.",
+    ),
+    "ODYSSEUS_IMAGE_EDIT_MAX_STEPS": (
+        "Upload and media limits", USER,
+        "Maximum number of iterative edit steps the image backend may perform in "
+        "a single request.",
+    ),
+    "ODYSSEUS_IMAGE_OUTPAINT_TIMEOUT": (
+        "Upload and media limits", USER,
+        "Seconds the outpainting proxy waits for the image backend before giving "
+        "up on a single request.",
+    ),
+    "ODYSSEUS_AJAX_JEV_": ("Agent loop and tool execution", INTERNAL, "Prefix for per-job decision adapter opt-ins; each job is disabled by default."),
+    "ODYSSEUS_AJAX_JEV_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Timeout in seconds for a decision adapter request."),
+    "ODYSSEUS_AJAX_JEV_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional decision adapter service."),
+    "ODYSSEUS_PRIVATE_BROWSER_LEGACY": ("Agent loop and tool execution", INTERNAL, "Lets the agent control the private browser for a signed-in admin with Full Access; set to 0 to turn it off."),
+    "ODYSSEUS_SPEC_IMAGES": ("Search", INTERNAL, "Set to 0, false, no or off to disable image results under web-search answers."),
+    "ODYSSEUS_SPEC_IMAGE_COUNT": ("Search", INTERNAL, "How many image results to show under a web-search answer."),
+    "ODYSSEUS_SPEC_BROWSER_FALLBACK": ("Agent loop and tool execution", INTERNAL, "Optional browser routing fallback: mcp, web, or 0 to disable."),
+    "ODYSSEUS_SPEC_GRANULARITY": ("Agent loop and tool execution", INTERNAL, "Set to round to let the router pick tools before every step instead of once per turn."),
+    "ODYSSEUS_SPEC_MODE": ("Agent loop and tool execution", INTERNAL, "Spec routing mode for explicitly configured models, including strict and driver."),
+    "ODYSSEUS_SPEC_ROUTER_MIN_CONF": ("Agent loop and tool execution", INTERNAL, "Minimum tool-selection confidence accepted from the router."),
+    "ODYSSEUS_SPEC_ROUTER_MODEL": ("Agent loop and tool execution", INTERNAL, "Decision adapter model used for tool routing."),
+    "ODYSSEUS_SPEC_ROUTER_SECOND": ("Agent loop and tool execution", INTERNAL, "Minimum confidence for adding a secondary tool candidate."),
+    "ODYSSEUS_SPEC_ROUTER_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Time budget in seconds for a router decision."),
+    "ODYSSEUS_SPEC_ROUTER_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional Spec router; an empty URL disables requests."),
+    "ODYSSEUS_SPEC_ROUTER_MAX_OPTIONS": ("Agent loop and tool execution", INTERNAL, "Maximum tool options sent to the Spec router; larger menus are shortlisted."),
+    "ODYSSEUS_FOLLOWUP_MODEL": ("Search", INTERNAL, "Model override for post-search follow-up generation; defaults to the session model."),
+    "ODYSSEUS_SPEC_FOLLOWUPS": ("Search", INTERNAL, "Set to 0, false, no or off to disable post-search follow-up question chips."),
+    "ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT": ("Search", INTERNAL, "Seconds allowed for follow-up generation before it fails open."),
+    "ODYSSEUS_OCR_TIMEOUT": ("Speech and vision models", INTERNAL, "Seconds allowed for local OCR fallback before it returns no text."),
+    "ODYSSEUS_SPEC_THINK_MIN_P": ("Agent loop and tool execution", INTERNAL, "Minimum router confidence for enabling thinking."),
+    "ODYSSEUS_SPEC_THINK_MODEL": ("Agent loop and tool execution", INTERNAL, "Optional thinking decision adapter model, falling back to the tool router model."),
+    "ODYSSEUS_SPEC_THINK_QUESTION": ("Agent loop and tool execution", INTERNAL, "Thinking classifier question format: binary or kind5."),
+    "ODYSSEUS_SPEC_THINK_ROUTER": ("Agent loop and tool execution", INTERNAL, "Enable router thinking decisions for explicitly configured Spec models."),
+    "ODYSSEUS_SPEC_TOOL_FORMAT": ("Agent loop and tool execution", INTERNAL, "Use names for compact router tool signatures, otherwise include descriptions."),
+    "ODYSSEUS_VISION_MAX_SIDE": ("Upload and media limits", USER, "Maximum pixel side for image attachments sent directly to a vision model."),
+    "ODYSSEUS_VISION_MODELS": ("Model routing and providers", USER, "Comma-separated model-name fragments that explicitly support inline images."),
+    "ODYSSEUS_VISION_PROBE": ("Model routing and providers", USER, "Allow a cached vision-capability probe against local model endpoints."),
+    "ODYSSEUS_SPEC_DIRECT_MODE": (
+        "Agent loop and tool execution", INTERNAL,
+        "Controls how the spec router answers high-confidence direct-answer turns; "
+        "either tool_choice_none (default) or empty_menu.",
+    ),
+    "ODYSSEUS_SPEC_DIRECT_NOTOOLS": (
+        "Agent loop and tool execution", INTERNAL,
+        "Set to 1, true, yes or on to enable the spec router's direct-answer "
+        "no-tools path for high-confidence answer_directly decisions.",
+    ),
+    "ODYSSEUS_SPEC_DIRECT_MIN_P": (
+        "Agent loop and tool execution", INTERNAL,
+        "Minimum confidence probability a spec-router direct-answer decision must "
+        "reach before the no-tools path is taken.",
+    ),
+    "ODYSSEUS_CANONICAL_ENGINE_CANDIDATE": (
+        "Agent loop and tool execution", INTERNAL,
+        "Permit explicit canonical execution enrollment and satisfy the activation preflight for Harness V2 startup ownership.",
+    ),
+    "ODYSSEUS_HV2_ACTIVATE": (
+        "Agent loop and tool execution", USER,
+        "Activate the Harness V2 startup-owned SQLite persistence domain.",
+    ),
+    "ODYSSEUS_HV2_NATIVE_HTTP": (
+        "Agent loop and tool execution", INTERNAL,
+        "Enable experimental held-native HTTP serving when Harness V2 startup ownership is active.",
+    ),
+    "ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED": (
+        "Agent loop and tool execution", INTERNAL,
+        "Enable the SQLite held-native tool policy authority required by Harness V2 startup ownership.",
+    ),
+    "ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT": (
+        "Deployment and first run", INTERNAL,
+        "Seconds the server waits for in-flight requests and background loops to "
+        "finish during a graceful shutdown.",
+    ),
+    "ODYSSEUS_ALLOWED_LOCAL_MODEL_ROOTS": (
+        "Speech and vision models", USER,
+        "Path-separated directories permitted as local roots for on-disk model "
+        "checkpoints under the model trust policy.",
+    ),
+    "ODYSSEUS_ALLOW_MODEL_SCRIPTS": (
+        "Speech and vision models", USER,
+        "Explicitly allow loading model repositories that contain Python execution "
+        "scripts; disabled by default under strict model trust.",
+    ),
+    "ODYSSEUS_ALLOW_PICKLE_WEIGHTS": (
+        "Speech and vision models", USER,
+        "Explicitly allow loading legacy pickle-serialized model weights when "
+        "safetensors are unavailable; disabled by default.",
+    ),
+    "ODYSSEUS_GROUNDING_REVISION": (
+        "Speech and vision models", USER,
+        "Pinned Hugging Face commit revision for the Grounding DINO model "
+        "used in gallery detection.",
+    ),
+    "ODYSSEUS_MODEL_ALLOWLIST": (
+        "Speech and vision models", USER,
+        "Comma-separated list of model identifiers permitted when model trust "
+        "allowlist enforcement is enabled.",
+    ),
+    "ODYSSEUS_MODEL_TRUST_ENFORCE_ALLOWLIST": (
+        "Speech and vision models", USER,
+        "Require local and remote model loads to match ODYSSEUS_MODEL_ALLOWLIST "
+        "when set to a truthy value.",
+    ),
+    "ODYSSEUS_MODEL_TRUST_POLICY": (
+        "Speech and vision models", USER,
+        "Model loading trust policy mode controlling safetensors, revision "
+        "pinning, and remote code execution checks.",
+    ),
+    "ODYSSEUS_OFFLINE_MODELS": (
+        "Speech and vision models", USER,
+        "Restrict model loaders to cached local files and block outbound model "
+        "downloads when set to a truthy value.",
+    ),
+    "ODYSSEUS_OFFLINE_TESTS": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Run security wheel and dependency tests strictly offline without "
+        "network downloads.",
+    ),
+    "ODYSSEUS_REALESRGAN_ALLOW_NETWORK": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Permit network fetches during Real-ESRGAN patched wheel security "
+        "tests when explicitly enabled.",
+    ),
+    "ODYSSEUS_REALESRGAN_CACHE_DIR": (
+        "Data directories and paths", USER,
+        "Override the cache directory used when building and storing patched "
+        "BasicSR and Real-ESRGAN wheels.",
+    ),
+    "ODYSSEUS_REALESRGAN_SDIST_DIR": (
+        "Data directories and paths", USER,
+        "Local directory containing pinned BasicSR source distributions for "
+        "offline patched wheel builds.",
+    ),
+    "ODYSSEUS_SAM_REVISION": (
+        "Speech and vision models", USER,
+        "Pinned Hugging Face commit revision for the Segment Anything model "
+        "used in gallery segmentation.",
+    ),
+    "ODYSSEUS_STRICT_SECURITY_TESTS": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Fail instead of skipping when optional build tools or caches are "
+        "absent in security test suites.",
+    ),
+    "ODYSSEUS_TRUST_REMOTE_CODE": (
+        "Speech and vision models", USER,
+        "Explicitly permit Hugging Face trust_remote_code execution during "
+        "model loading; disabled by default.",
     ),
 }
 
@@ -951,8 +1070,7 @@ reads three ways, because no single pattern covers the codebase:
 - Calls to env-reader helpers - any function that forwards one of its own
   parameters to an environment read. This is detected rather than hardcoded, so a
   new helper needs no change here. It is what finds the upload caps in
-  `src/upload_limits.py` and the media-ingress overrides in
-  `src/media_ingress.py`.
+  `src/upload_limits.py`.
 - A regex sweep of the raw file text, for reads the AST cannot see.
   `routes/cookbook_helpers.py` builds an Ollama probe script as a list of source
   lines, so one read lives inside a string literal.

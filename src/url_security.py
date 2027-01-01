@@ -45,6 +45,10 @@ def _resolve_hostname_ips(hostname: str) -> list[ipaddress._BaseAddress]:
 
 
 def _blocked_ip(addr: ipaddress._BaseAddress) -> bool:
+    from src.url_safety import _classify
+
+    if _classify(addr, block_private=True) is not None:
+        return True
     return (
         any(addr in net for net in _BLOCKED_NETWORKS)
         or addr.is_private
@@ -69,6 +73,18 @@ def _host_resolves_publicly(hostname: str) -> bool:
     except OSError:
         return False
     return bool(addrs) and all(not _blocked_ip(addr) for addr in addrs)
+
+
+def is_local_host(host: str) -> bool:
+    """Whether a host is an address or a name for local networks. Any other name can change its address."""
+    host = host.strip("[]").rstrip(".").lower()
+    if host in _INTERNAL_HOSTNAMES or host.endswith(_INTERNAL_SUFFIXES):
+        return True
+    try:
+        ipaddress.ip_address(host.partition("%")[0])
+    except ValueError:
+        return False
+    return True
 
 
 def is_public_http_url(url: str) -> bool:

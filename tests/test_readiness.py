@@ -31,6 +31,7 @@ def test_tool_index_is_reported_but_not_critical_by_default(monkeypatch):
     import src.tool_index as tool_index
 
     monkeypatch.delenv("ODYSSEUS_REQUIRE_TOOL_INDEX_READY", raising=False)
+    monkeypatch.delenv("ODYSSEUS_TOOL_INDEX_PREWARM", raising=False)
     monkeypatch.setattr(
         tool_index,
         "get_tool_index_status",

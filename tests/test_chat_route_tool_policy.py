@@ -32,6 +32,7 @@ from routes.chat_routes import _is_contextual_web_followup
 from src.tool_policy import (
     WEB_ACCESS_TOOL_NAMES,
     WEB_TOOL_NAMES,
+    explicitly_avoids_web_lookup,
     is_web_search_explicitly_denied,
     web_intent_may_enable_for_turn,
     web_search_enabled_for_turn,
@@ -100,11 +101,6 @@ def test_exact_public_url_authorizes_fetch_without_broad_search():
     assert not _authorizes_exact_url_fetch(
         "Do not search or fetch https://example.com/private"
     )
-
-
-def test_agent_loop_treats_fetch_only_contract_as_web_capable():
-    source = (Path(__file__).resolve().parent.parent / "src" / "agent_loop.py").read_text(encoding="utf-8")
-    assert 'and not turn_contract.permits("web_fetch")' in source
 
 
 def test_external_paper_tables_prefer_structured_tools_over_shell():
@@ -184,53 +180,6 @@ def test_personal_store_search_takes_precedence_over_generic_web_words():
     assert "and not _explicit_personal_store_intent" in source
 
 
-def test_browser_form_followups_include_approval_and_send_phrases():
-    """Short approval replies after a form/browser turn must keep browser tools available."""
-    source = _CHAT_ROUTES.read_text(encoding="utf-8")
-    assert "approved" in source
-    assert "proceed" in source
-    assert "send(?:\\s+it)?" in source
-    assert "submit(?:\\s+it)?" in source
-
-
-def test_agent_loop_expands_browser_mcp_tools_from_connected_server():
-    """Browser intent must not depend on stale hardcoded Playwright tool names."""
-    source = (Path(__file__).resolve().parent.parent / "src" / "agent_loop.py").read_text(encoding="utf-8")
-    assert "def _expand_browser_mcp_tools" in source
-    assert "server_id\") == \"builtin_browser\"" in source
-    assert "_relevant_tools = _expand_browser_mcp_tools(_relevant_tools, mcp_mgr, disabled_tools)" in source
-
-
-def test_disabled_tools_respects_missing_vs_explicit_toggles():
-    """Bash still defers to privileges, but web is an explicit per-turn opt-in.
-    """
-    source = _CHAT_ROUTES.read_text(encoding="utf-8")
-
-    # The fix changes:
-    #   if str(allow_bash).lower() != "true":
-    # to:
-    #   if allow_bash is not None and str(allow_bash).lower() != "true":
-    assert "allow_bash is not None" in source, (
-        "disabled_tools check must guard against allow_bash being None"
-    )
-    assert "web_search_enabled_for_turn(allow_web_search, use_web)" in source, (
-        "web tools must be gated through the explicit per-turn web setting"
-    )
-    assert "web_intent_may_enable_for_turn(" in source, (
-        "prompt web intent must respect both caller and message-level denials"
-    )
-    agent_source = (Path(__file__).resolve().parent.parent / "src" / "agent_loop.py").read_text(encoding="utf-8")
-    assert "explicit web domain enabled private web tools" in agent_source
-    assert "elif forced_tools and (set(forced_tools) & WEB_TOOL_NAMES):" in agent_source
-    assert "disabled_tools.difference_update(WEB_TOOL_NAMES)" in agent_source
-    assert "disabled_tools.update(WEB_TOOL_NAMES)" in source, (
-        "disabled_tools must add web_search/web_fetch when web is not explicitly enabled"
-    )
-    assert "_forced_tools = set(WEB_TOOL_NAMES)" in source, (
-        "web tools should only be forced visible from the explicit web setting"
-    )
-
-
 def test_explicit_private_browser_workflow_survives_web_search_disabled():
     source = _CHAT_ROUTES.read_text(encoding="utf-8")
     assert "_explicit_private_browser_intent" in source
@@ -285,7 +234,7 @@ def test_contextual_browser_followup_recognizes_current_page_inspection():
     assert not _is_contextual_browser_followup("Show my notes.", session)
 
 
-async def _clean_route_contract(monkeypatch, message, *, history=(), native=False):
+async def _clean_route_contract(monkeypatch, message, *, history=(), workspace=None, web=True):
     from routes import chat_routes
     from src import tool_security
 
@@ -302,6 +251,9 @@ async def _clean_route_contract(monkeypatch, message, *, history=(), native=Fals
         route_patch.setattr(
             tool_security, "owner_is_admin_or_single_user", lambda owner: True,
         )
+        route_patch.setattr(
+            "src.agent_runtime.authority.owner_is_admin_or_single_user", lambda owner: True,
+        )
         observed = []
 
         async def capture_agent(*args, **kwargs):
@@ -309,13 +261,14 @@ async def _clean_route_contract(monkeypatch, message, *, history=(), native=Fals
             yield 'data: {"delta":"Contract constructed."}\n\n'
             yield "data: [DONE]\n\n"
 
-        route_patch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+        route_patch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
         request = _RouteRequest("agent")
-        request._form.update({"message": message, "compare_mode": "false"})
-        if native:
+        request._form.update({"message": message, "compare_mode": "false",
+                              "allow_web_search": str(web).lower()})
+        if workspace is not None:
             request._form.update({
-                "cwd": "/tmp/native-workspace",
-                "workspace": "/tmp/native-workspace",
+                "cwd": str(workspace),
+                "workspace": str(workspace),
                 "client_runtime_context": json.dumps({
                     "surface": "odysseus-native", "terminal_agent": True,
                     "unattended_mode": True,
@@ -330,32 +283,32 @@ async def _clean_route_contract(monkeypatch, message, *, history=(), native=Fals
 
 
 @pytest.mark.asyncio
-async def test_clean_browser_filter_preserves_native_pdf_extraction_contract(monkeypatch):
+async def test_clean_browser_filter_preserves_native_pdf_extraction_contract(monkeypatch, tmp_path):
     contract = await _clean_route_contract(
         monkeypatch,
         "Extract Table 2 from /workspace/paper.pdf using pdf_extract.",
-        native=True,
+        workspace=tmp_path, web=False,
     )
-    assert contract.capabilities == {"shell_files"}
     assert contract.permits("pdf_extract")
+    assert contract.permits("read_file")
     assert "private_browser" not in contract.offered
-    assert not {"manage_tasks", "search_emails", "send_email"} & contract.offered
+    assert not {"search_emails", "send_email"} & contract.offered
 
 
 @pytest.mark.asyncio
-async def test_clean_preview_only_offers_browser_for_explicit_or_typed_warm_turns(monkeypatch):
+async def test_clean_preview_browser_respects_web_opt_in(monkeypatch):
     message = "Summarize the status."
-    no_history = await _clean_route_contract(monkeypatch, message)
+    no_history = await _clean_route_contract(monkeypatch, message, web=False)
     failed_history = [{"role": "assistant", "metadata": {"tool_events": [{
         "tool": "private_browser", "exit_code": 1, "error": True,
     }]}}]
-    failed = await _clean_route_contract(monkeypatch, message, history=failed_history)
+    failed = await _clean_route_contract(monkeypatch, message, history=failed_history, web=False)
     successful_history = [{"role": "assistant", "metadata": {"tool_events": [{
         "tool": "private_browser", "exit_code": 0, "error": False,
     }]}}]
-    warm = await _clean_route_contract(monkeypatch, message, history=successful_history)
+    warm = await _clean_route_contract(monkeypatch, message, history=successful_history, web=False)
     explicit = await _clean_route_contract(
-        monkeypatch, "Open https://example.com with the private browser",
+        monkeypatch, "Open https://example.com with the private browser", web=False,
     )
     assert "private_browser" not in no_history.offered
     assert "private_browser" not in failed.offered
@@ -369,10 +322,8 @@ async def test_explicit_web_fetch_is_not_erased_by_generic_browser_intent(monkey
         monkeypatch,
         "Use web_fetch to read https://example.com/report in the private browser.",
     )
-    assert contract.capabilities == {"search_browser"}
-    assert contract.required == {"web_fetch"}
     assert contract.permits("web_fetch")
-    assert not {"manage_tasks", "search_emails", "send_email"} & contract.offered
+    assert not {"search_emails", "send_email"} & contract.offered
 
 
 def test_web_followup_grammar_covers_article_detail_questions():
@@ -414,18 +365,12 @@ def test_failed_web_tool_is_not_retained_for_followup():
     assert _most_recent_successful_web_tool(session) is None
 
 
-def test_site_navigation_forces_private_browser_with_search_enabled():
-    source = _CHAT_ROUTES.read_text(encoding="utf-8")
-    assert "visit|go\\s+to|navigate\\s+to" in source
-    assert 'set(_BROWSER_MCP_TOOLS) | {"private_browser"}' in source
-
-
-def test_web_toggle_preserves_typed_calendar_and_notes_tools():
-    source = _CHAT_ROUTES.read_text(encoding="utf-8")
-
-    assert '"calendar": {"manage_calendar"}' in source
-    assert '"notes": {"manage_notes", "manage_tasks"}' in source
-    assert '_forced_tools.update(_typed_forced_tools)' in source
+@pytest.mark.asyncio
+async def test_web_intent_does_not_hide_enabled_personal_tools(monkeypatch):
+    contract = await _clean_route_contract(
+        monkeypatch, "Search the web for a recipe and check my calendar and notes.",
+    )
+    assert {"web_search", "manage_calendar", "manage_notes"} <= contract.offered
 
 
 def test_local_html_render_is_separate_from_open_web_access():
@@ -441,7 +386,6 @@ def test_workspace_auto_escalation_keeps_shell_tools():
     assert '_tool_intent.category in {"shell", "workspace"}' in source
     assert '_native_workspace_contract = bool(' in source
     assert "allow_bash = \"true\"" in source
-    assert '_forced_tools.update({"bash", "ls", "manage_bg_jobs"})' in source
     assert "if auto_escalated and not _workspace_agent_intent and not _use_turn_contract:" in source
 
 
@@ -652,6 +596,64 @@ def test_explicit_no_search_phrase_blocks_web_auto_enable():
     assert _explicitly_denies_web_lookup("answer from memory only, do not search")
 
 
+@pytest.mark.parametrize("phrasing", [
+    "no web search please, just tell me what you know about Rust",
+    "answer from memory only: capital of Peru",
+    "From memory, what's the capital of Peru?",
+    "don't search, just guess",
+    "don’t search the web, I just want your take",
+    "Do not search or fetch https://example.com/private",
+    "no need to search, just answer",
+    "without searching, what's 2+2",
+    "tell me about Rome without looking it up",
+    "without googling it, what year did Rome fall?",
+    "explain TCP without searching the internet",
+])
+def test_no_web_classifier_recognises_refusals(phrasing):
+    assert explicitly_avoids_web_lookup(phrasing) is True
+
+
+@pytest.mark.parametrize("phrasing", [
+    "don't search my notes, search the web for the 2026 F1 calendar",
+    "do not search reddit, search official docs for FastAPI lifespan",
+    "Find recent news about the Gemini launch, don't search twitter",
+    "without searching reddit, search the web for FastAPI docs",
+    "Find news without searching twitter; use official sites",
+    "Tell me without searching Wikipedia; search the web instead",
+    "search for articles about learning piano from memory",
+    "I can't recall the lyrics from memory, can you search for them?",
+    "look it up online: tickets for the Louvre, not from memory",
+    "from memory of our last chat, search the web for that restaurant",
+    "Open both URLs before answering; do not answer from memory.",
+    "I have no web presence yet, can you look up how to build a site?",
+    "What's the weather in Paris? (no web dev jargon please)",
+])
+def test_no_web_classifier_ignores_scoped_or_topical_wording(phrasing):
+    assert explicitly_avoids_web_lookup(phrasing) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phrasing,offers_search", [
+    ("Search the web for the latest Python release.", True),
+    # Excluding one source narrows the lookup; it does not forbid the web.
+    ("don't search my notes, search the web for the 2026 F1 calendar", True),
+    ("Find recent news about the Gemini launch, don't search twitter", True),
+    ("Find news without searching twitter; use official sites", True),
+    ("Tell me without searching Wikipedia; search the web instead", True),
+    ("No web search please, just tell me what you know about Python decorators.", False),
+    ("Summarise what you already know. Do not search the web.", False),
+    ("Answer from memory only, don't search online.", False),
+])
+async def test_web_wording_decides_search_when_the_toggle_is_omitted(monkeypatch, phrasing, offers_search):
+    """Checked in the tool list the model receives, not only in the classifier."""
+    from tests.hv2_g07_route_harness import observe_loop, run_route
+
+    observed = await run_route(monkeypatch, case_id="web-wording", message=phrasing, web_search=None)
+    loop = await observe_loop(monkeypatch, observed, [])
+
+    assert ("web_search" in loop.provider_tools_by_round[0]) is offers_search
+
+
 def test_admin_user_gets_bash_enabled_by_default():
     """When allow_bash is not set and user has can_use_bash privilege,
     bash must NOT be disabled.
@@ -747,4 +749,73 @@ def test_frontend_sends_explicit_allow_web_search_false_in_agent_mode():
     source = _CHAT_JS.read_text(encoding="utf-8")
     assert "fd.append('allow_web_search', el('web-toggle').checked ? 'true' : 'false')" in source, (
         "Frontend must send explicit allow_web_search=false in agent mode when toggle is off"
+    )
+
+
+def test_unknown_agent_search_fallback_respects_explicit_web_search_denial():
+    """Switching web search off (allow_web_search=false) must not be overridden
+    by the unknown-capability agent fallback."""
+    source = _CHAT_ROUTES.read_text(encoding="utf-8")
+    idx = source.index("_unknown_agent_search_fallback(chat_mode, _turn_capabilities, message)")
+    guard_window = source[max(0, idx - 120):idx]
+    assert "not is_web_search_explicitly_denied(allow_web_search)" in guard_window
+
+
+def test_short_correction_keeps_browser_during_booking_flow():
+    session = type("Session", (), {"history": [
+        {"role": "user", "content": "now time to use browser to book"},
+        {"role": "assistant", "content": "Sure."},
+    ]})()
+
+    assert _is_contextual_browser_followup("sorry ENTERPISE", session)
+    assert _is_contextual_browser_followup("book with europcar", session)
+    assert not _is_contextual_browser_followup("Show my notes.", session)
+
+
+def test_terse_document_followup_is_not_browser_intent_from_trace_only():
+    session = type("Session", (), {"history": [
+        {"role": "user", "content": "Write a long campaign script for a data-removal service."},
+        {"role": "assistant", "content": "Here is the script.",
+         "metadata": {"tool_schema_names": ["ask_user", "private_browser", "web_search"]}},
+        {"role": "user", "content": "is this accurate ?"},
+    ]})()
+
+    assert not _is_contextual_browser_followup(
+        "refine for more accurate script", session,
+    )
+
+
+def test_recent_browser_request_warmth_survives_short_corrections():
+    from routes.chat_routes import _has_recent_private_browser_request
+
+    session = type("Session", (), {"history": [
+        {"role": "user", "content": "now time to use browser to book"},
+        {"role": "assistant", "content": "Open the site."},
+        {"role": "user", "content": "sorry ENTERPISE"},
+    ]})()
+    assistant_only = type("Session", (), {"history": [
+        {"role": "assistant", "content": "Rental invoice found."},
+    ]})()
+
+    assert _has_recent_private_browser_request(session)
+    assert not _has_recent_private_browser_request(assistant_only)
+
+
+def test_unknown_agent_lookup_keeps_web_search_available():
+    from routes.chat_routes import _unknown_agent_search_fallback
+
+    assert _unknown_agent_search_fallback(
+        "agent", frozenset({"unknown"}), "open bci printables"
+    )
+    assert not _unknown_agent_search_fallback(
+        "agent", frozenset({"unknown"}), "do not search, answer from memory"
+    )
+    assert not _unknown_agent_search_fallback(
+        "agent", frozenset({"unknown"}), "no tools, just say hello"
+    )
+    assert not _unknown_agent_search_fallback(
+        "chat", frozenset({"unknown"}), "open bci printables"
+    )
+    assert not _unknown_agent_search_fallback(
+        "agent", frozenset({"notes"}), "open bci printables"
     )

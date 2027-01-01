@@ -73,6 +73,53 @@ async def test_mutation_results_report_saved_times(zone, start, end, expected_st
         assert events[0].dtend.isoformat() + 'Z' == expected_end
 
 
+async def test_messages_name_the_saved_time_on_the_users_clock(tokyo_offset):
+    """The model reads this text. A UTC time in it was told to the user as the time of the event."""
+    from src.tools.calendar import do_manage_calendar
+
+    args = json.dumps(dict(action='create_event', summary='Water the plants', dtstart='2026-10-06T09:00:00'))
+    owner = 'user-clock-' + uuid.uuid4().hex
+    created, again = [await do_manage_calendar(args, owner=owner) for _ in range(2)]
+    assert again['duplicate'] is True
+    for result in (created, again):
+        assert result['dtstart'] == '2026-10-06T00:00:00Z'
+        assert result['response'].endswith('on 2026-10-06T09:00:00'), result['response']
+
+
+async def test_reminder_text_names_the_start_on_the_users_clock(tokyo_offset):
+    from core.database import Note
+    from src.tools.calendar import do_manage_calendar
+
+    owner = 'reminder-clock-' + uuid.uuid4().hex
+    created = await do_manage_calendar(json.dumps(dict(
+        action='create_event', summary='Meeting with Lee', dtstart='2036-10-06T09:00:00', reminder_minutes=15,
+    )), owner=owner)
+    with _TS() as db:
+        note = db.get(Note, created['reminder_note_id'])
+        assert note.content.endswith('Meeting with Lee — Mon Oct 06 09:00'), note.content
+        assert note.due_date == '2036-10-05T23:45:00Z'
+
+
+@pytest.mark.parametrize('sent,shown', [
+    ('2036-10-06T14:00:00-05:00', 'Mon Oct 06 14:00'),   # the calendar page sends the user's offset
+    (None, 'Tue Oct 07 04:00'),                          # only the reminder changed: the user's clock
+])
+def test_calendar_page_reminder_text_names_the_start_on_the_users_clock(tokyo_offset, sent, shown):
+    from datetime import datetime
+
+    from core.database import Note
+    from routes.calendar_routes import _create_calendar_reminder_for_event
+
+    event = CalendarEvent(uid=uuid.uuid4().hex, summary='Meeting', dtstart=datetime(2036, 10, 6, 19),
+                          dtend=datetime(2036, 10, 6, 20), is_utc=True, all_day=False)
+    with _TS() as db:
+        made = _create_calendar_reminder_for_event(db, 'alice', event, 15, sent)
+        db.flush()
+        assert db.get(Note, made['note_id']).content.endswith('Meeting — ' + shown)
+        assert made['due_date'] == '2036-10-06T18:45:00Z'
+        db.rollback()
+
+
 @pytest.mark.parametrize('start,zone', [
     ('2027-03-14T02:30:00', 'America/New_York'),
     ('2027-11-07T01:30:00', 'America/New_York'),
@@ -296,3 +343,25 @@ async def test_list_events_query_without_range_does_not_default_to_two_weeks():
     }), owner="list-" + uuid.uuid4().hex[:6])
     assert listed.get("exit_code") == 1, listed
     assert "explicit start/end" in listed["error"]
+
+
+async def test_an_end_before_the_start_changes_nothing():
+    from src.tool_implementations import do_manage_calendar
+
+    owner = "tester-" + uuid.uuid4().hex[:6]
+    made = await do_manage_calendar(json.dumps({
+        "action": "create_event", "summary": "Dentist",
+        "dtstart": "2026-07-01T15:00:00+09:00", "dtend": "2026-07-01T16:00:00+09:00"}), owner=owner)
+    early = await do_manage_calendar(json.dumps({
+        "action": "update_event", "uid": made["uid"], "summary": "Moved",
+        "dtend": "2026-07-01T14:00:00+09:00"}), owner=owner)
+    assert early["exit_code"] == 1 and "nothing was changed" in early["error"]
+
+    later = await do_manage_calendar(json.dumps({
+        "action": "update_event", "uid": made["uid"], "dtend": "2026-07-01T17:00:00+09:00"}), owner=owner)
+    assert "Dentist" in later["response"] and "only the end changed" in later["response"]
+    assert later["dtstart"] == made["dtstart"]
+
+    moved = await do_manage_calendar(json.dumps({
+        "action": "update_event", "uid": made["uid"], "dtstart": "2026-07-01T18:00:00+09:00"}), owner=owner)
+    assert "only the end changed" not in moved["response"]

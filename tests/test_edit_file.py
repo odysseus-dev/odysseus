@@ -56,7 +56,11 @@ async def test_edit_file_blocked_at_execution_for_non_admin(monkeypatch):
     ws = tempfile.mkdtemp()
     p = os.path.join(ws, "ef_block.txt")
     open(p, "w").write("a\n")
-    authority = create_request_authority("edit file", owner="bob", workspace=ws)
+    # Defense in depth: even an authority that (wrongly) granted edit_file to a non-admin is
+    # refused by the execution-level gate. Execution is an explicit input here, never implied.
+    authority = create_request_authority("edit file", owner="bob", workspace=ws, execution_allowed=True)
+    from src.agent_runtime.authority import ExactOperation
+    assert authority.permits(ExactOperation.normalize("edit_file", "{}"))
     _desc, result = await te.execute_tool_block(
         ToolBlock("edit_file", json.dumps({"path": p, "old_string": "a", "new_string": "b"})),
         owner="bob",

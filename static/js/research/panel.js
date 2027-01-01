@@ -1,14 +1,16 @@
 /**
  * Deep Research side panel — open/close, form, job rendering, library.
  */
+import { stepWrappedOption } from '../shared/ui/optionNavigation.js';
 import * as jobs from './jobs.js?v=20260910researcherrorpersist1';
-import themeModule from '../theme.js?v=20260911organsrain1';
+import themeModule from '../theme.js?v=20261231release104';
 import createResearchSynapse from '../researchSynapse.js?v=20260910roundlabels2';
 import spinnerModule from '../spinner.js';
 import { sortModelIds } from '../modelSort.js';
 import { searchProviderLogo } from '../searchProviderIcons.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from '../actionMenuOrder.js';
 import { bindMenuDismiss } from '../escMenuStack.js';
+import { showError } from '../ui.js?v=20261231release104';
 
 // jobId -> { synapse, status } — survives across _renderJobs() rebuilds so
 // the SVG keeps its accumulated nodes/edges between progress events.
@@ -35,6 +37,7 @@ let _historyFilter = 'all';
 let _historySelectMode = false;
 const _historySelectedIds = new Set();
 let _visibleHistoryIds = [];
+let _expandedHistoryJobId = null;
 let _historyCascadePending = false;
 const _researchPickers = new Map();
 let _researchPickerCleanup = [];
@@ -189,7 +192,6 @@ async function _updateResearchCount() {
 const _searchIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>';
 const _magnifyIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>';
 const _researchIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/><path d="M9 12a2 2 0 0 1-2-2V6h4v4a2 2 0 0 1-2 2Z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/></svg>';
-const _closeIcon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
 const _playIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5,3 19,12 5,21"/></svg>';
 const _selectIcon = SELECT_MENU_ICON;
 const _cancelIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
@@ -363,7 +365,7 @@ export function closePanel() {
 }
 
 function _buildPanelHTML() {
-  const searchProviders = ['', 'searxng', 'duckduckgo', 'tavily', 'brave', 'google', 'serper'];
+  const searchProviders = ['', 'searxng', 'duckduckgo', 'tavily', 'brave', 'google', 'serper', 'you_com'];
   const providerOpts = searchProviders.map(p =>
     `<option value="${p}">${p || 'Default'}</option>`
   ).join('');
@@ -539,10 +541,6 @@ function _wireEvents(pane) {
   });
   pane.querySelector('#research-history-bulk-cancel')?.addEventListener('click', _exitHistorySelectMode);
   pane.querySelector('#research-history-bulk-delete')?.addEventListener('click', _bulkDeleteHistory);
-  pane.querySelector('#research-history-clear')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    _clearHistory();
-  });
 
   pane.querySelector('#research-settings-toggle').addEventListener('click', () => {
     const body = document.getElementById('research-settings-body');
@@ -757,15 +755,11 @@ async function _handleStart() {
     jobs.removeJob(job.id);
     queryEl.value = query;
     _setResearchTab('research');
-    if (typeof uiModule !== 'undefined' && uiModule?.showError) {
-      uiModule.showError(`Research did not start: ${detail}`);
-    }
+    showError(`Research did not start: ${detail}`);
   }).catch((e) => {
     queryEl.value = query;
     _setResearchTab('research');
-    if (typeof uiModule !== 'undefined' && uiModule?.showError) {
-      uiModule.showError(`Research did not start: ${e?.message || 'Unable to start research.'}`);
-    }
+    showError(`Research did not start: ${e?.message || 'Unable to start research.'}`);
   });
 }
 
@@ -941,13 +935,30 @@ function _exitHistorySelectMode() {
   _renderJobs();
 }
 
+async function _deleteResearchFromDisk(id) {
+  const response = await fetch(`${_apiBase}/api/research/${id}`, { method: 'DELETE', credentials: 'same-origin' });
+  if (!response.ok) throw new Error('Research deletion failed');
+}
+
+function _showDeleteFailure(count) {
+  showError(`Could not delete ${count} research ${count === 1 ? 'report' : 'reports'}. Please try again.`);
+}
+
 async function _deleteHistoryJobs(ids) {
   const selected = new Set(ids);
   const selectedJobs = jobs.getJobs().filter(job => selected.has(job.id));
-  await Promise.all(selectedJobs.filter(job => job.status === 'done').map(async job => {
-    try { await fetch(`${_apiBase}/api/research/${job.id}`, { method: 'DELETE', credentials: 'same-origin' }); } catch {}
+  let failed = 0;
+  await Promise.all(selectedJobs.map(async job => {
+    try {
+      if (job.status === 'done') await _deleteResearchFromDisk(job.id);
+      _historySelectedIds.delete(job.id);
+      jobs.removeJob(job.id);
+    } catch {
+      failed++;
+    }
   }));
-  selectedJobs.forEach(job => jobs.removeJob(job.id));
+  if (failed) _showDeleteFailure(failed);
+  return failed === 0;
 }
 
 async function _bulkDeleteHistory() {
@@ -957,18 +968,8 @@ async function _bulkDeleteHistory() {
     const ok = await window.styledConfirm(`Delete ${ids.length} research ${ids.length === 1 ? 'report' : 'reports'}?`, { confirmText: 'Delete', danger: true });
     if (!ok) return;
   }
-  await _deleteHistoryJobs(ids);
-  _exitHistorySelectMode();
-}
-
-async function _clearHistory() {
-  const history = jobs.getJobs().filter(job => job.status !== 'queued' && job.status !== 'running');
-  if (!history.length) return;
-  if (window.styledConfirm) {
-    const ok = await window.styledConfirm(`Clear ${history.length} research ${history.length === 1 ? 'report' : 'reports'} from history?`, { confirmText: 'Clear all', danger: true });
-    if (!ok) return;
-  }
-  await _deleteHistoryJobs(history.map(job => job.id));
+  if (await _deleteHistoryJobs(ids)) _exitHistorySelectMode();
+  else _updateHistoryBulkBar();
 }
 
 function _renderJobs() {
@@ -999,6 +1000,8 @@ function _renderJobs() {
     overflow.querySelector('.research-job-more')?.click();
   });
 
+  const expandedResult = pastList.querySelector('.research-job-card.doclib-card-expanded .research-job-result');
+  const expandedScrollTop = expandedResult?.scrollTop || 0;
   activeList.innerHTML = '';
   pastList.innerHTML = '';
 
@@ -1047,6 +1050,12 @@ function _renderJobs() {
   };
   appendCards(activeList, active, 'No active research.');
   appendCards(pastList, visiblePast, past.length ? 'No research matches your filters.' : 'No research history yet.');
+  if (_expandedHistoryJobId) {
+    const expandedCard = pastList.querySelector(`.research-job-card[data-job-id="${CSS.escape(_expandedHistoryJobId)}"]`);
+    const expandedJob = past.find(job => job.id === _expandedHistoryJobId);
+    if (expandedCard && expandedJob) void _expandHistoryCard(expandedCard, expandedJob, { scrollTop: expandedScrollTop });
+    else _expandedHistoryJobId = null;
+  }
   openActiveOverflowIds.forEach((jobId) => {
     activeList.querySelector(`[data-job-id="${CSS.escape(jobId)}"] .research-job-more`)?.click();
   });
@@ -1105,6 +1114,51 @@ function _promptParallelOrSequential(count, anchorBtn) {
   });
 }
 
+function _collapseHistoryExpansion() {
+  const list = document.getElementById('research-past-list');
+  const card = list?.querySelector('.research-job-card.doclib-card-expanded');
+  _expandedHistoryJobId = null;
+  if (!card) return;
+  card.classList.remove('doclib-card-expanded');
+  card.querySelector('.research-job-result')?.remove();
+  const readBtn = card.querySelector('[data-action="read"]');
+  if (readBtn) {
+    readBtn.classList.remove('active');
+    readBtn.innerHTML = `${_vizExpandIcon}<span class="task-state-label">Read</span>`;
+    readBtn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+async function _expandHistoryCard(card, job, { scrollTop = 0 } = {}) {
+  _collapseHistoryExpansion();
+  _expandedHistoryJobId = job.id;
+  card.classList.add('doclib-card-expanded');
+  const result = document.createElement('div');
+  result.className = 'research-job-result';
+  result.innerHTML = '<div class="research-job-loading">Loading report...</div>';
+  card.appendChild(result);
+  const readBtn = card.querySelector('[data-action="read"]');
+  if (readBtn) {
+    readBtn.classList.add('active');
+    readBtn.innerHTML = `${_vizCollapseIcon}<span class="task-state-label">Collapse</span>`;
+    readBtn.setAttribute('aria-expanded', 'true');
+  }
+  if (!job.result) await _ensureResult(job);
+  if (_expandedHistoryJobId !== job.id || !card.isConnected) return;
+  result.innerHTML = job.result
+    ? _renderResult(job)
+    : '<div class="research-job-error">Could not load this report.</div>';
+  result.scrollTop = scrollTop;
+}
+
+function _toggleHistoryExpansion(card, job) {
+  if (_expandedHistoryJobId === job.id) {
+    _collapseHistoryExpansion();
+    return;
+  }
+  void _expandHistoryCard(card, job);
+}
+
 function _buildJobCard(job) {
   const card = document.createElement('div');
   const standardVariant = !job.category ? _researchVisualVariant(job) : null;
@@ -1146,13 +1200,14 @@ function _buildJobCard(job) {
     });
 
   } else if (job.status === 'running') {
-    // Auto mode (max_rounds=0/undefined) — show round number without total,
-    // and base the progress bar on a heuristic cap of 8 rounds.
+    // Auto mode (max_rounds=0/undefined) resolves to a 20-round safety cap on
+    // the server, so use that as the progress denominator instead of 8.
+    // Otherwise Auto bars hit 100% far too early and look stalled.
     const userMaxR = job.settings?.max_rounds || 0;
     const phaseMaxR = userMaxR || 0;  // 0 = formatPhase shows "Round X" without total
     const phase = jobs.formatPhase(job.progress, phaseMaxR);
     const round = job.progress?.round || 0;
-    const barCap = userMaxR || 8;
+    const barCap = userMaxR || 20;
     const explainOnly = job.mode === 'explain' || job.settings?.max_rounds === -1;
     const pct = explainOnly ? 68 : Math.min(100, Math.round((round / barCap) * 100));
     const hasLiveNavigationTrace = Array.isArray(job.navigation_trace) && job.navigation_trace.length;
@@ -1249,9 +1304,11 @@ function _buildJobCard(job) {
     card.innerHTML = `
       <div class="research-job-header">
         <span class="research-job-query">${_esc(job.query)}</span>${doneBadge}
+        <button type="button" class="task-status-badge task-state-badge research-job-read-badge" data-action="read" title="Read report here" aria-expanded="false">${_vizExpandIcon}<span class="task-state-label">Read</span></button>
         <button type="button" class="task-status-badge task-state-badge research-job-report-badge" data-action="report" title="Open visual report">${_externalIcon}<span class="task-state-label">Visual</span></button>
         <button type="button" class="task-status-badge task-state-badge research-job-discuss-badge" data-action="chat" title="Open follow-up chat with this research as context">${_chatIcon}<span class="task-state-label">Chat</span></button>
         ${_jobOverflowHTML([
+          { action: 'present', icon: _playIcon, label: 'Present story' },
           { action: 'copy', icon: _copyIcon, label: 'Copy report' },
           { action: 'dismiss', icon: _cancelIcon, label: 'Hide from list' },
           { action: 'delete', icon: _trashIcon, label: 'Delete from disk', danger: true },
@@ -1275,12 +1332,21 @@ function _buildJobCard(job) {
       });
     }
     const overflow = _wireJobOverflow(card);
+    card.querySelector('[data-menu-action="present"]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      overflow.close();
+      window.open(`${_apiBase}/api/research/report/${job.id}?present=1`, '_blank');
+    });
     card.querySelector('[data-menu-action="copy"]').addEventListener('click', async (e) => {
       e.stopPropagation();
       const btn = e.currentTarget; // capture before await — currentTarget becomes null after
       if (!job.result) await _ensureResult(job);
       _copyResult(job, btn);
       overflow.close();
+    });
+    card.querySelector('[data-action="read"]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      _toggleHistoryExpansion(card, job);
     });
     card.querySelector('[data-action="report"]').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1290,13 +1356,24 @@ function _buildJobCard(job) {
       e.stopPropagation();
       _chatAboutResearch(job.id, e.currentTarget);
     });
+    card.addEventListener('click', (e) => {
+      if (_historySelectMode) return;
+      if (e.target.closest('button, a, input, label, .research-job-menu, .research-job-result')) return;
+      if (window.getSelection?.().toString()) return;
+      _toggleHistoryExpansion(card, job);
+    });
     card.querySelector('[data-menu-action="delete"]').addEventListener('click', async (e) => {
       e.stopPropagation();
       if (window.styledConfirm) {
         const ok = await window.styledConfirm('Delete this research? This permanently removes it from disk.', { confirmText: 'Delete', danger: true });
         if (!ok) return;
       }
-      try { await fetch(`${_apiBase}/api/research/${job.id}`, { method: 'DELETE', credentials: 'same-origin' }); } catch {}
+      try {
+        await _deleteResearchFromDisk(job.id);
+      } catch {
+        _showDeleteFailure(1);
+        return;
+      }
       overflow.close();
       _animateOutThenRemove(card, () => jobs.removeJob(job.id));
     });
@@ -1351,7 +1428,7 @@ function _buildJobCard(job) {
       header.prepend(label);
       card.classList.add('research-history-selectable');
       card.addEventListener('click', (e) => {
-        if (e.target.closest('button, a, input, label, .research-job-menu')) return;
+        if (e.target.closest('button, a, input, label, .research-job-menu, .research-job-result')) return;
         checkbox.checked = !checkbox.checked;
         checkbox.dispatchEvent(new Event('change', { bubbles: true }));
       });
@@ -1467,18 +1544,33 @@ function _setupResearchPickers(pane) {
         <span class="research-picker-current"></span>
         ${_chevronIcon}
       </button>
-      <div class="research-picker-menu" id="${menuId}" role="listbox" hidden></div>
+      <div class="research-picker-menu" id="${menuId}" role="listbox" hidden>
+        <div class="research-picker-search-row">
+          <input type="search" class="research-picker-search" placeholder="Search models…" autocomplete="off" aria-label="Search models">
+        </div>
+        <div class="research-picker-options"></div>
+      </div>
     `;
     select.insertAdjacentElement('afterend', picker);
 
     const button = picker.querySelector('.research-picker-btn');
     const current = picker.querySelector('.research-picker-current');
     const menu = picker.querySelector('.research-picker-menu');
+    const searchRow = picker.querySelector('.research-picker-search-row');
+    const searchInput = picker.querySelector('.research-picker-search');
+    const optionsEl = picker.querySelector('.research-picker-options');
+    const searchable = id === 'research-model' || id === 'research-endpoint';
+    searchRow.hidden = !searchable;
+    let query = '';
     let unregister = () => {};
     const close = () => {
+      const hadQuery = query !== '' || searchInput.value !== '';
       menu.hidden = true;
       picker.classList.remove('open');
       button.setAttribute('aria-expanded', 'false');
+      query = '';
+      searchInput.value = '';
+      if (hadQuery) refresh();
       unregister();
       unregister = () => {};
     };
@@ -1486,15 +1578,20 @@ function _setupResearchPickers(pane) {
       const items = Array.from(menu.querySelectorAll('.research-picker-option'));
       if (!items.length) return;
       const currentIndex = Math.max(0, items.indexOf(document.activeElement));
-      items[(currentIndex + offset + items.length) % items.length].focus();
+      items[stepWrappedOption(currentIndex, items.length, offset)].focus();
     };
     const open = () => {
       _closeResearchPickers(id);
+      if (searchable) {
+        query = searchInput.value;
+        refresh();
+      }
       menu.hidden = false;
       picker.classList.add('open');
       button.setAttribute('aria-expanded', 'true');
-      unregister = bindMenuDismiss(menu, close, e => picker.contains(e.target));
-      menu.querySelector('.active')?.focus();
+      unregister = bindMenuDismiss(menu, close, e => !picker.contains(e.target));
+      if (searchable && window.innerWidth >= 768) searchInput.focus();
+      else menu.querySelector('.active')?.focus();
     };
     const selectValue = (value) => {
       if (select.value !== value) {
@@ -1510,12 +1607,19 @@ function _setupResearchPickers(pane) {
       if (!selected) return;
       const icon = _researchPickerIcon(id, selected.value);
       current.innerHTML = `${icon ? `<span class="research-picker-icon">${icon}</span>` : ''}<span class="research-picker-label">${_esc(selected.textContent)}</span>`;
-      menu.innerHTML = Array.from(select.options).map(option => {
-        const optionIcon = _researchPickerIcon(id, option.value);
-        const active = option.value === select.value ? ' active' : '';
-        const safeValue = _esc(option.value).replace(/"/g, '&quot;');
-        return `<button type="button" class="research-picker-option${active}" role="option" aria-selected="${option.value === select.value}" data-value="${safeValue}">${optionIcon ? `<span class="research-picker-icon">${optionIcon}</span>` : ''}<span>${_esc(option.textContent)}</span><span class="research-picker-check">&#10003;</span></button>`;
-      }).join('');
+      const q = query.trim().toLowerCase();
+      const matches = Array.from(select.options).filter(option => {
+        if (!q) return true;
+        return `${option.textContent} ${option.value}`.toLowerCase().includes(q);
+      });
+      optionsEl.innerHTML = matches.length
+        ? matches.map(option => {
+            const optionIcon = _researchPickerIcon(id, option.value);
+            const active = option.value === select.value ? ' active' : '';
+            const safeValue = _esc(option.value).replace(/"/g, '&quot;');
+            return `<button type="button" class="research-picker-option${active}" role="option" aria-selected="${option.value === select.value}" data-value="${safeValue}">${optionIcon ? `<span class="research-picker-icon">${optionIcon}</span>` : ''}<span>${_esc(option.textContent)}</span><span class="research-picker-check">&#10003;</span></button>`;
+          }).join('')
+        : '<div class="research-picker-empty">No matches</div>';
       menu.querySelectorAll('.research-picker-option').forEach(optionButton => {
         optionButton.addEventListener('click', e => {
           e.preventDefault();
@@ -1547,6 +1651,25 @@ function _setupResearchPickers(pane) {
       }
     });
     select.addEventListener('change', refresh);
+    if (searchable) {
+      searchInput.addEventListener('input', () => {
+        query = searchInput.value;
+        refresh();
+      });
+      searchInput.addEventListener('keydown', e => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          menu.querySelector('.research-picker-option')?.focus();
+        } else if (e.key === 'Enter') {
+          const first = menu.querySelector('.research-picker-option');
+          if (first) { e.preventDefault(); first.click(); }
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          close();
+          button.focus();
+        }
+      });
+    }
     const controller = { close, refresh };
     _researchPickers.set(id, controller);
     refresh();
@@ -1615,13 +1738,38 @@ function _renderResult(job) {
   }
 
   const bodyCls = `research-job-report-body${cat ? ' research-body-' + cat : ''}`;
-  if (_markdownModule) {
-    html += `<div class="${bodyCls}">${_markdownModule.renderContent(job.result)}</div>`;
+  const rawResult = _markdownModule?.renderContent ? _markdownModule.renderContent(job.result) : job.result;
+  const resultText = rawResult == null ? '' : String(rawResult);
+  if (_markdownModule?.mdToHtml) {
+    const rendered = typeof _markdownModule.withImagesAsLinks === 'function'
+      ? _markdownModule.withImagesAsLinks(true, () => _markdownModule.mdToHtml(resultText))
+      : _markdownModule.mdToHtml(resultText);
+    html += `<div class="${bodyCls}">${rendered}</div>`;
   } else {
-    html += `<div class="${bodyCls}"><pre>${_esc(job.result)}</pre></div>`;
+    html += `<div class="${bodyCls}"><pre>${_esc(resultText)}</pre></div>`;
   }
   return html;
 }
+
+function _safeSourceHref(raw) {
+  try {
+    const parsed = new URL(String(raw || '').trim(), window.location.origin);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return _esc(parsed.href);
+  } catch {}
+  return '';
+}
+
+function _researchSourceBadges(source) {
+  const badges = [];
+  const kind = String(source?.source_kind || '').trim();
+  const retrieval = String(source?.retrieval || '').trim();
+  const score = Number(source?.source_score);
+  if (kind) badges.push(`<span class="research-source-badge">${_esc(kind)}</span>`);
+  if (retrieval && retrieval !== 'fetch') badges.push(`<span class="research-source-badge">${_esc(retrieval)}</span>`);
+  if (Number.isFinite(score)) badges.push(`<span class="research-source-badge">${Math.max(0, Math.min(100, Math.round(score)))}</span>`);
+  return badges.length ? `<span class="research-source-badges">${badges.join('')}</span>` : '';
+}
+
 
 async function _ensureResult(job) {
   if (job.result) return;
@@ -1790,24 +1938,6 @@ async function _chatAboutResearch(researchId, btn) {
 function _esc(s) {
   const d = document.createElement('div');
   d.textContent = s || '';
-  return d.innerHTML;
-}
-
-function _safeSourceHref(raw) {
-  try {
-    const parsed = new URL(String(raw || '').trim(), window.location.origin);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return _esc(parsed.href);
-  } catch {}
-  return '';
-}
-
-function _researchSourceBadges(source) {
-  const badges = [];
-  const kind = String(source?.source_kind || '').trim();
-  const retrieval = String(source?.retrieval || '').trim();
-  const score = Number(source?.source_score);
-  if (kind) badges.push(`<span class="research-source-badge">${_esc(kind)}</span>`);
-  if (retrieval && retrieval !== 'fetch') badges.push(`<span class="research-source-badge">${_esc(retrieval)}</span>`);
-  if (Number.isFinite(score)) badges.push(`<span class="research-source-badge">${Math.max(0, Math.min(100, Math.round(score)))}</span>`);
-  return badges.length ? `<span class="research-source-badges">${badges.join('')}</span>` : '';
+  // innerHTML leaves quotes alone, and callers use this inside attributes.
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }

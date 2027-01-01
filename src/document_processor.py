@@ -2,6 +2,7 @@
 """Document processing: PDF/OCR extraction, text file handling, image VL analysis, user content building."""
 
 import os
+import io
 import logging
 import mimetypes
 import base64
@@ -141,7 +142,10 @@ def _process_pdf(
                         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
                             temp_img_path = tmp.name
                         try:
-                            img.image.save(temp_img_path, "PNG")  # pypdf -> PIL image
+                            image = img.image
+                            if image.mode == "CMYK":
+                                image = image.convert("RGB")
+                            image.save(temp_img_path, "PNG")
                             ocr_text = analyze_image_with_vl(temp_img_path, owner=owner)
                             if ocr_text and "unavailable" not in ocr_text.lower():
                                 pdf_text += f"\n\n[Page {page_num + 1} image {img_index + 1} text]: {ocr_text}"
@@ -162,7 +166,8 @@ def _process_pdf(
             return "\n\n[PDF processed but no readable content found]"
 
     except Exception as e:
-        return f"\n\n[PDF processing failed: {str(e)}]"
+        logger.warning("PDF processing failed: %s", e)
+        return f"\n\n[PDF processing failed ({type(e).__name__})]"
 
 
 def _truncate_inline(text: str, limit: int = 15000) -> tuple[str, str]:
@@ -300,15 +305,16 @@ def _process_office_document(
 
 def _process_legacy_word_document(path: str, display_name: str) -> str:
     """Extract readable text from an old binary Word ``.doc`` file."""
+    # The tools read the file from stdin, so its path never reaches a command line.
     commands: list[tuple[str, list[str]]] = []
     if shutil.which("antiword"):
-        commands.append(("antiword", ["antiword", path]))
+        commands.append(("antiword", ["antiword", "-"]))
     if shutil.which("catdoc"):
-        commands.append(("catdoc", ["catdoc", path]))
+        commands.append(("catdoc", ["catdoc"]))
     if shutil.which("strings"):
         commands.extend((
-            ("strings", ["strings", "-n", "4", path]),
-            ("strings (UTF-16LE)", ["strings", "-e", "l", "-n", "4", path]),
+            ("strings", ["strings", "-n", "4"]),
+            ("strings (UTF-16LE)", ["strings", "-e", "l", "-n", "4"]),
         ))
 
     collected: list[str] = []
@@ -316,14 +322,16 @@ def _process_legacy_word_document(path: str, display_name: str) -> str:
     used: list[str] = []
     for label, command in commands:
         try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=20,
-                check=False,
-            )
+            with open(path, "rb") as source:
+                result = subprocess.run(
+                    command,
+                    stdin=source,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=20,
+                    check=False,
+                )
         except (OSError, subprocess.SubprocessError) as exc:
             logger.warning("Legacy Word extraction via %s failed for %s: %s", label, path, exc)
             continue
@@ -407,31 +415,31 @@ def _load_vl_settings() -> dict:
         return {}
 
 
+# Models that describe images, tried in this order when none is chosen in Settings.
+_VISION_MODELS = (
+    "gpt-6-luna", "gpt-5.6-luna", "gpt-5.4-mini", "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini",
+    "claude-sonnet-5-6", "claude-sonnet-5", "claude-sonnet-4", "claude-opus-5", "claude-opus-4",
+    "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro",
+    "qwen3-vl", "qwen3vl", "qwen2.5-vl", "qwen2.5vl", "qwen2-vl", "qwen3.5", "gemma4", "gemma-4", "gemma3", "gemma-3",
+    "pixtral", "mistral-small3.2", "mistral-small-3.2", "internvl", "minicpm-v", "llama4", "llama-4",
+    "llava", "moondream",
+)
+
+
 def _resolve_vl_model(configured: str, owner: str | None = None) -> tuple:
     """Resolve the vision model to (url, model_id, headers).
 
-    Uses admin-configured model if set, otherwise tries auto-detection
-    of known vision-capable models across configured endpoints.
+    Uses the model chosen in Settings, otherwise the first known one that a
+    configured endpoint has.
     """
-    from src.ai_interaction import _resolve_model
+    from src import ai_interaction, model_lookup
 
     if configured:
-        return _resolve_model(configured, owner=owner)
-
-    # Auto-detect: try known vision-capable models in priority order
-    candidates = [
-        "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini",
-        "claude-sonnet-4-5-20250929", "claude-opus-4-20250514",
-        "gemini-2.0-flash", "gemini-2.5-pro",
-        "llava", "pixtral", "qwen2-vl",
-    ]
-    for candidate in candidates:
-        try:
-            return _resolve_model(candidate, owner=owner)
-        except (ValueError, Exception):
-            continue
-
-    raise ValueError("No vision model available")
+        return ai_interaction._resolve_model(configured, owner=owner)
+    try:
+        return model_lookup.resolve_first_model(_VISION_MODELS, owner=owner)
+    except ValueError:
+        raise ValueError("No vision model available") from None
 
 
 def analyze_image_with_vl_result(image_path: str, owner: str | None = None) -> dict:
@@ -496,6 +504,49 @@ def analyze_image_with_vl(image_path: str, owner: str | None = None) -> str:
     return analyze_image_with_vl_result(image_path, owner=owner).get("text", "")
 
 
+def _vision_max_side() -> int:
+    """Longest-side cap for images inlined into the chat request (tokens)."""
+    try:
+        value = int(os.getenv("ODYSSEUS_VISION_MAX_SIDE", "1280") or 1280)
+    except (TypeError, ValueError):
+        value = 1280
+    return max(0, value)
+
+
+def encode_image_data_url(path: str, fallback_format: str) -> tuple[str, str]:
+    """Return (data_url, image_format) for an image, downscaled if large.
+
+    Downscale the longest side to ODYSSEUS_VISION_MAX_SIDE (default 1280) and
+    re-encode as JPEG so the chat model does not pay full-resolution image
+    tokens. Small/undecodable images fall back to the original bytes so a
+    real attachment is never dropped.
+    """
+    max_side = _vision_max_side()
+    try:
+        from PIL import Image  # local import: keep module import cost low
+        with Image.open(path) as img:
+            img = img.convert("RGB") if img.mode not in ("RGB", "L") else img
+            width, height = img.size
+            if max_side and max(width, height) > max_side:
+                scale = max_side / float(max(width, height))
+                img = img.resize(
+                    (max(1, round(width * scale)), max(1, round(height * scale))),
+                    Image.LANCZOS,
+                )
+            buffer = io.BytesIO()
+            img.save(buffer, format="JPEG", quality=85, optimize=True)
+        return (
+            "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("utf-8"),
+            "jpeg",
+        )
+    except Exception as exc:
+        logger.debug(f"Image downscale failed for {path}: {exc}; sending original bytes")
+        with open(path, "rb") as image_file:
+            encoded_string = base64.b64encode(image_file.read()).decode("utf-8")
+        image_format = (fallback_format or "png").lower()
+        return f"data:image/{image_format};base64,{encoded_string}", image_format
+
+
 def build_user_content(
     text: str,
     attachment_ids: list[str] | None,
@@ -542,15 +593,14 @@ def build_user_content(
 
         if upload_handler.is_image_file(display_name, mime):
             try:
-                with open(path, "rb") as image_file:
-                    encoded_string = base64.b64encode(image_file.read()).decode("utf-8")
                 # Extensionless uploads (e.g. a pasted screenshot) have no ext,
                 # so fall back to the resolved MIME subtype rather than emitting
                 # an invalid "data:image/;base64," with an empty subtype.
-                image_format = ext[1:] or (mime.split("/", 1)[1] if mime.startswith("image/") else "png")
+                fallback_format = ext[1:] or (mime.split("/", 1)[1] if mime.startswith("image/") else "png")
+                data_url, image_format = encode_image_data_url(path, fallback_format)
                 content.append({
                     "type": "image_url",
-                    "image_url": {"url": f"data:image/{image_format};base64,{encoded_string}"},
+                    "image_url": {"url": data_url},
                 })
             except Exception as e:
                 logger.error(f"Failed to encode image {fid}: {e}")

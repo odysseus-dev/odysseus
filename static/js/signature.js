@@ -12,16 +12,9 @@
 // derived from pointer velocity (slower → thicker), which gives signatures
 // their characteristic ink-bleed feel.
 
-const API_BASE = window.location.origin;
+import { escapeHtml as _esc } from './shared/domain/html.js';
 
-function _esc(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const API_BASE = window.location.origin;
 
 function _safeSignatureDataUrl(raw) {
   const value = String(raw || '').trim();
@@ -32,7 +25,6 @@ function _safeSignatureDataUrl(raw) {
 // modal pre-fill subsequent signature fields with the same one — sign once,
 // applies everywhere.
 let _lastUsed = null;
-export function getLastUsed() { return _lastUsed; }
 export function setLastUsed(sig) { _lastUsed = sig || null; }
 
 class SmoothPad {
@@ -521,4 +513,4 @@ export function pick(opts = {}) {
   });
 }
 
-export default { capture, pick, getLastUsed, setLastUsed };
+export default { capture, pick, setLastUsed };

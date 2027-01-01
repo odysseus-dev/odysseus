@@ -28,8 +28,9 @@ class _LoopNavigator(ResearchNavigator):
         }]
 
     async def fetch(self, url: str, *, timeout: int = 10, max_bytes: int | None = None) -> ResearchPage:
+        from urllib.parse import urlsplit
         self.fetches.append(url)
-        if "docs.example.com" in url:
+        if urlsplit(url).hostname == "docs.example.com":
             return ResearchPage(
                 url=url,
                 title="Official release notes",

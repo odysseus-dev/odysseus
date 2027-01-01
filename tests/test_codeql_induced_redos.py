@@ -10,12 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from src.agent_loop import (
-    _contextual_email_subject,
-    _looks_like_agent_reasoning_preamble,
-    _payload_fields,
-    _pipeline_request_parts,
-)
 from src.text_scanning import iter_prefixed_token_matches
 from src.tool_parsing import _iter_gemma_fallback_items, _parse_gemma_tool_call
 
@@ -30,33 +24,6 @@ PAYLOADS = {
 }
 
 
-@pytest.mark.parametrize("grammar,pattern", PAYLOADS.items())
-def test_payload_fields_preserve_whitespace_and_optional_leader_priority(grammar, pattern):
-    legacy = re.compile(pattern, re.I)
-    spaces = [" ", "\t", "\n", "\r", "  ", "\t\n\t", "\n\n\n", "\u2003"]
-    words = ["", "x", "all", "my", "the", "with", "to"]
-    ends = [" emails", " checklist", " so its content is 'v'", " with y", " to y", " tag to ab"]
-    cases = [a + b + a + c for a, b, c in itertools.product(spaces, words, ends)]
-    rng = random.Random(1117)
-    tokens = spaces + words + ends + ["in", "and", ".", ";", "'v'"]
-    cases += ["".join(rng.choices(tokens, k=15)) for _ in range(5000)]
-    for text in cases:
-        match = legacy.match(text)
-        assert _payload_fields(text, grammar) == (match.groups() if match else None), text
-
-
-def test_pipeline_fields_preserve_empty_looking_captures():
-    pipeline = re.compile(
-        r"\bpipeline\s+using\s+([^\s,]+)\s+to\s+(.+?),\s*then\s+([^\s,]+)\s+to\s+(.+?)(?:[.!?]\s*)?$", re.I,
-    )
-    for space, first, second in itertools.product(
-        [" ", "  ", "\t\n\t", "\n", "\r"], ["x", "", ",then n to", "!"], ["x", "", "!", "! ", "X\n"],
-    ):
-        text = "pipeline using m to" + space + first + ",then n to" + space + second
-        match = pipeline.search(text)
-        assert _pipeline_request_parts(text) == (match.groups() if match else None), text
-
-
 def test_gemma_fallback_preserves_permissive_values_and_multiline_failures():
     legacy = re.compile(r'''(\w+)\s*:\s*["']?(.*?)["']?(?=\s*,\s*\w+\s*:|\s*\})''')
     cases = ["{query: hello, x: 'world'}", "{query:'a,b:c'}", "a:\n\t}", "0:\t\tX", "a:'', b: }", "a: multiline\nfails, b: ok}"]
@@ -69,17 +36,6 @@ def test_gemma_fallback_preserves_permissive_values_and_multiline_failures():
     block = _parse_gemma_tool_call("web_search", "{query: hello world}")
     assert block.tool_type == "web_search"
     assert block.content == "hello world"
-
-
-def test_subject_capture_preserves_optional_formatting_and_whitespace():
-    legacy = re.compile(r'''\bsubject\s*(?:\*\*)?\s*:?\s*(?:"|\*")?(.+?)(?:"|\n|$)''', re.I)
-    rng = random.Random(1123)
-    tokens = ["subject", "subjectx", "**", ":", '*"', '"', "a", " ", "\t", "\n", "\r"]
-    cases = ["Subject:", "Subject:\t", "Subject**:\n\n", "Subject \t\nTitle", "Subject\n\n", 'subject""']
-    cases += ["".join(rng.choices(tokens, k=16)) for _ in range(10000)]
-    for text in cases:
-        match = legacy.search(text)
-        assert _contextual_email_subject(text) == (match.group(1) if match else None), text
 
 
 def _regex_literals(path):
@@ -100,21 +56,6 @@ def test_terminal_read_only_removal_preserves_comma_and_whitespace_behavior():
     ):
         text = "open calendar!read only" + optional + space + comma + space + "do not edit anything" + ending
         assert re.sub(current, "", text, flags=re.I) == re.sub(legacy, "", text, flags=re.I), text
-
-
-def test_bounded_session_listing_and_reasoning_tail_preserve_regex_behavior():
-    literals = _regex_literals("src/agent_loop.py")
-    listing = next(p for p in literals if p.startswith(r"\b(?:list|show|view)\b.{0,30}") and "my" in p)
-    old_listing = listing.replace(r"\s++", r"\s+").replace(r"\s*+", r"\s*")
-    preamble = next(p for p in literals if p.startswith(r"(?:but\s+)?(?:now\s+)?") and "[^.!?]*+" in p)
-    old_preamble = preamble.replace("[^.!?]*+", "[^.!?]*")
-    rng = random.Random(1119)
-    tokens = ["list", "my", "recent", "chat", "now let me verify", " ", "\t", "\n", ".", "!", "x"]
-    cases = ["".join(rng.choices(tokens, k=15)) for _ in range(3000)]
-    for text in cases:
-        assert bool(re.search(listing, text, re.I)) == bool(re.search(old_listing, text, re.I)), text
-        assert bool(re.match(preamble, text)) == bool(re.match(old_preamble, text)), text
-    assert not _looks_like_agent_reasoning_preamble("Answer. now let me verify\t\t!!")
 
 
 def test_calendar_digit_guard_prevents_suffix_retries_without_changing_units():
@@ -143,14 +84,6 @@ def test_prefixed_token_helper_tests_only_one_failed_prefix_per_token():
 
 
 @pytest.mark.parametrize("program", [
-    "from src.agent_loop import _looks_like_agent_reasoning_preamble as f; assert not f('Answer. now let me verify ' + '\\t'*100000 + '!!')",
-    "from src.agent_loop import _payload_fields; [ _payload_fields('\\t'*100000+'X', g) for g in ('note_update','email_mutation','checklist','tag','change','replace','remaining_checklist') ]",
-    "from src.agent_loop import _payload_fields; assert _payload_fields(' a' + ' to x'*30000 + '\\nX', 'change') is None",
-    "from src.agent_loop import _pipeline_request_parts as f; assert f('pipeline using m to'+'\\t'*100000+'X') is None",
-    "from src.agent_loop import _parse_qwen_explicit_session_find as f; f('list my'+'\\t'*100000+'X chats')",
-    "from src.agent_loop import _parse_simple_notes_tool_request as f; f('create note saying'+'\\t'*100000+'X\\nY')",
-    "from src.agent_loop import _contextual_email_subject as f; assert f('subject'+'\\n'*100000) is None",
-    "from src.agent_loop import _looks_like_ody_qwen_leaked_tool_text as f; assert not f('<'+'\\t'*100000+'X')",
     "from src.tool_parsing import _iter_gemma_fallback_items as f; assert list(f('0'*100000+'X')) == []; assert list(f('0:'+'\\t'*100000+'X')) == []",
     "from src.tool_parsing import _iter_gemma_fallback_items as f; assert len(list(f('a:x,'*50000+'b:y}'))) == 50001",
     "from src.turn_contract import _read_request_and_limit as f; f('open calendar!read only'+'\\t'*100000+'X')",
@@ -189,8 +122,6 @@ def test_read_only_reproducer_related_limit_prefixes_preserve_matches():
 
 @pytest.mark.parametrize("program", [
     "from routes.chat_helpers import _normalize_thinking as f; assert f('a'+'\\n\\n'*100000+'X') == 'a'+'\\n\\n'*100000+'X'",
-    "from src.clean_agent_preview import unbound_lookup_reference as f; assert not f('\\t'*100000+'X', []); assert f('\\t'*100000+'look it up', [])",
-    "from src.agent_loop import _is_terse_link_request as f; assert not f('links for'+'\\t'*100000+'X')",
     "from src.tool_parsing import _iter_qwen_python_args as f; assert list(f('a='+'\\t'*100000+',')) == [('a', '\\t')]",
 ])
 def test_unchanged_linear_alert_shapes_complete_under_process_deadline(program):

@@ -1,3 +1,4 @@
+import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 // static/js/chat.js
 
 /**
@@ -6,23 +7,26 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon } from './chatRenderer.js?v=20260914metricssummary1';
-import chatStream from './chatStream.js?v=20260914pdfstrip1';
-import { addAITTSButton } from './tts-ai.js';
-import markdownModule from './markdown.js';
+import chatRenderer, {
+  renderToolIcon, toolDisplayInfo, linkifyEmailReferences, _toolHasEmailResults,
+} from './chatRenderer.js?v=20270101simplemenu2';
+import { generatedImageResult } from './generatedImageResult.js';
+import chatStream from './chatStream.js?v=20261231release104';
+import { addAITTSButton } from './tts-ai.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
-import documentModule from './document.js?v=20260916docctx2';
-import * as emailInbox from './emailInbox.js?v=20260914aireply4';
-import codeRunnerModule from './codeRunner.js?v=20260831richtexttools91';
-import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20260921chatgptusage1';
+import documentModule from './document.js?v=20261231release104';
+import * as emailInbox from './emailInbox.js?v=20261231release104';
+import codeRunnerModule from './codeRunner.js?v=20261231release104';
+import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261231release104';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
 import { createStreamRenderer } from './streamingRenderer.js';
-import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20260910round1stable1';
+import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20261231release104';
 import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArrowUpRecall.js?v=20260714promptrecall';
 import {
   createIncrementalDisplayProjector,
@@ -35,14 +39,289 @@ import {
   applyModelRouteEventState,
   inheritModelRouteState,
 } from './chatModelProvenance.js';
-import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
-import { loadPanel } from './panels.js?v=20260909movepicklayer1';
+import {
+  createTerminalStreamError, httpErrorText, isRecoverableStreamError, reportsMissingToolSupport,
+} from './chatStreamErrors.js';
+import { loadPanel } from './panels.js?v=20261231release104';
 import { invalidateSettings } from './appConfig.js';
 
   const RESEARCH_TIMEOUT_MS = 360000;
   const DEFAULT_TIMEOUT_MS = 120000;
   const RUN_ID_ABORT_GRACE_MS = 2000; // timeout waits this long for a run-id header before hard-aborting
-  const RESEARCH_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>';
+
+  // Inline chat images share the editor's 8192px dimension ceiling, with a
+  // conservative 16MP budget for its multiple canvas surfaces. No blob URLs are
+  // needed here: chat previews use server-authorized upload references.
+  const _MAX_DATA_URL_LENGTH = 10 * 1024 * 1024;
+  const _MAX_INLINE_BYTES = 7 * 1024 * 1024;
+  const _MAX_IMAGE_DIMENSION = 8192;
+  const _MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
+  let _inlineRasterCache = null; // One bounded source; repeated actions reuse its decode.
+
+  function _imageDimensionsAllowed(width, height) {
+    return width > 0 && height > 0 && width <= _MAX_IMAGE_DIMENSION &&
+      height <= _MAX_IMAGE_DIMENSION && width * height <= _MAX_IMAGE_PIXELS;
+  }
+
+  function _rasterDimensions(bytes, mime) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const ascii = (offset, text) => [...text].every((char, i) => bytes[offset + i] === char.charCodeAt(0));
+    if (mime === 'image/png' && bytes.length >= 33 &&
+        bytes[0] === 137 && ascii(1, 'PNG\r\n\x1a\n') && view.getUint32(8) === 13 && ascii(12, 'IHDR')) {
+      return [view.getUint32(16), view.getUint32(20)];
+    }
+    if (mime === 'image/gif' && bytes.length >= 13 && (ascii(0, 'GIF87a') || ascii(0, 'GIF89a'))) {
+      return [view.getUint16(6, true), view.getUint16(8, true)];
+    }
+    if (mime === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) {
+      let pos = 2;
+      while (pos + 4 <= bytes.length) {
+        if (bytes[pos++] !== 255) return null;
+        while (bytes[pos] === 255) pos++;
+        const marker = bytes[pos++];
+        if (marker === 218 || marker === 217) break;
+        if (marker === 1 || (marker >= 208 && marker <= 215)) continue;
+        if (pos + 2 > bytes.length) return null;
+        const size = view.getUint16(pos);
+        if (size < 2 || pos + size > bytes.length) return null;
+        if (marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker) && size >= 8) {
+          return [view.getUint16(pos + 5), view.getUint16(pos + 3)];
+        }
+        pos += size;
+      }
+    }
+    if (mime === 'image/webp' && bytes.length >= 30 && ascii(0, 'RIFF') &&
+        view.getUint32(4, true) + 8 === bytes.length && ascii(8, 'WEBP')) {
+      if (ascii(12, 'VP8X')) return [1 + bytes[24] + (bytes[25] << 8) + (bytes[26] << 16), 1 + bytes[27] + (bytes[28] << 8) + (bytes[29] << 16)];
+      if (ascii(12, 'VP8L') && bytes[20] === 47) return [1 + ((bytes[21] | (bytes[22] << 8)) & 16383), 1 + (((bytes[22] >> 6) | (bytes[23] << 2) | (bytes[24] << 10)) & 16383)];
+      if (ascii(12, 'VP8 ') && bytes[23] === 157 && bytes[24] === 1 && bytes[25] === 42) return [view.getUint16(26, true) & 16383, view.getUint16(28, true) & 16383];
+    }
+    return null;
+  }
+
+  function _inlineRaster(url) {
+    if (_inlineRasterCache?.url === url) return _inlineRasterCache;
+    const result = { url, valid: false };
+    _inlineRasterCache = result;
+    if (url.length > _MAX_DATA_URL_LENGTH) return result;
+    const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,/i.exec(url);
+    if (!match) return result;
+    const payload = url.slice(match[0].length);
+    if (!payload || payload.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) return result;
+    const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+    const size = payload.length / 4 * 3 - padding;
+    if (size > _MAX_INLINE_BYTES) return result;
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    if (padding && (alphabet.indexOf(payload[payload.length - padding - 1]) & (padding === 2 ? 15 : 3))) return result;
+    try {
+      const bytes = typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(payload) : (() => {
+        const binary = atob(payload); const array = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i);
+        return array;
+      })();
+      const mime = match[1].toLowerCase().replace('image/jpg', 'image/jpeg');
+      const dimensions = _rasterDimensions(bytes, mime);
+      if (!dimensions || !_imageDimensionsAllowed(...dimensions)) return result;
+      Object.assign(result, { valid: true, bytes, mime, dimensions });
+    } catch (_) {}
+    return result;
+  }
+
+  // This synchronous guard rejects untrusted references before any fetch/decode.
+  // Inline images additionally require a successful browser decode before launch.
+  function _isAuthorizedImageUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (trimmed.startsWith('data:')) return _inlineRaster(trimmed).valid;
+    if (!trimmed || trimmed.startsWith('blob:') || trimmed.startsWith('//')) return false;
+    try {
+      const base = window.location.origin;
+      const parsed = new URL(trimmed, base);
+      return parsed.origin === base && !parsed.search && !parsed.hash &&
+        /^\/api\/(?:upload|gallery)\/[A-Za-z0-9_\-]+(?:\.[a-zA-Z0-9]+)?$/.test(parsed.pathname);
+    } catch (_) { return false; }
+  }
+
+  async function _validateInlineImage(url) {
+    const raster = _inlineRaster(url.trim());
+    if (!raster.valid) return false;
+    if (!raster.decoded) raster.decoded = (async () => {
+      try {
+        const image = await createImageBitmap(new Blob([raster.bytes], { type: raster.mime }));
+        try {
+          return _imageDimensionsAllowed(image.width, image.height) &&
+            image.width * image.height === raster.dimensions[0] * raster.dimensions[1];
+        } finally { image.close(); }
+      } catch (_) { return false; }
+      finally { raster.bytes = null; }
+    })();
+    return raster.decoded;
+  }
+
+  // Find the specific user message that originated the turn containing container.
+  function _findOriginatingUserMessage(container) {
+    if (!container) return null;
+    let curr = container.previousElementSibling;
+    while (curr) {
+      if (curr.classList && curr.classList.contains('msg-user')) {
+        return curr;
+      }
+      curr = curr.previousElementSibling;
+    }
+    const box = document.getElementById('chat-history');
+    if (box && box.contains(container)) {
+      const all = Array.from(box.querySelectorAll('.msg, .agent-thread, .ai-msg-wrap, .round-holder'));
+      const idx = all.findIndex((el) => el === container || el.contains(container));
+      if (idx > 0) {
+        for (let i = idx - 1; i >= 0; i--) {
+          if (all[i].classList && all[i].classList.contains('msg-user')) {
+            return all[i];
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  // Resolve the image attached to the exact turn associated with container / action.
+  // Never falls back to unrelated images from earlier conversation turns.
+  function _attachedImageForTurn(container, action) {
+    const explicitId = action && (action.imageId || action.image_id || action.fileId || action.file_id);
+    if (explicitId && typeof explicitId === 'string' && /^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9]+)?$/.test(explicitId)) {
+      return (API_BASE || '') + '/api/upload/' + explicitId;
+    }
+    const explicitUrl = action && (action.imageUrl || action.image_url);
+    if (explicitUrl) return _isAuthorizedImageUrl(explicitUrl) ? explicitUrl : null;
+
+    const userMsg = _findOriginatingUserMessage(container);
+    if (!userMsg) return null;
+
+    const previews = userMsg.querySelectorAll(
+      '.attach-image-preview[data-file-id], .attach-card[data-file-id]'
+    );
+    for (let i = previews.length - 1; i >= 0; i--) {
+      const fid = previews[i].dataset ? previews[i].dataset.fileId : null;
+      if (fid && /^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9]+)?$/.test(fid)) {
+        return (API_BASE || '') + '/api/upload/' + fid;
+      }
+      const img = previews[i].querySelector('img');
+      const src = img ? (img.getAttribute('src') || '') : '';
+      if (_isAuthorizedImageUrl(src)) return src;
+    }
+
+    const imgs = userMsg.querySelectorAll('.attach-image-preview img, .attach-card img');
+    for (let i = imgs.length - 1; i >= 0; i--) {
+      const src = imgs[i].getAttribute('src') || '';
+      if (_isAuthorizedImageUrl(src)) return src;
+    }
+
+    return null;
+  }
+
+
+  function _notifyError(msg) {
+    try {
+      if (uiModule && typeof uiModule.showError === 'function') {
+        uiModule.showError(msg);
+        return;
+      }
+    } catch (_) {}
+    console.warn('[chat]', msg);
+  }
+
+  // Render the one-click "Open in editor & apply" button on a photo-edit reply
+  // that had no open editor (photo_editor_action kind 'open_and_apply').
+  function renderPhotoEditorApplyButton(container, action) {
+    if (!container || !action || action.kind !== 'open_and_apply') return;
+    if (container.querySelector('.chat-open-in-editor-btn')) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chat-open-in-editor-btn';
+    btn.textContent = 'Open in editor & apply';
+    btn.style.cssText = 'margin-top:8px;padding:6px 12px;border-radius:6px;border:1px solid rgba(120,120,120,0.4);background:transparent;color:inherit;cursor:pointer;font:inherit;';
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        let imageUrl = _attachedImageForTurn(container, action);
+        if (!imageUrl) {
+          _notifyError('No attached photo found for this conversation turn.');
+          btn.disabled = false;
+          return;
+        }
+
+        if (!_isAuthorizedImageUrl(imageUrl)) {
+          _notifyError('Unauthorized or invalid image reference.');
+          btn.disabled = false;
+          return;
+        }
+
+        if (imageUrl.trim().startsWith('data:') && !await _validateInlineImage(imageUrl)) {
+          _notifyError('Invalid or oversized image attachment.');
+          return;
+        }
+        // Gallery references name an owner-scoped metadata resource, not image bytes.
+        if (!imageUrl.trim().startsWith('data:') && new URL(imageUrl, window.location.origin).pathname.startsWith('/api/gallery/')) {
+          const response = await fetch(imageUrl, { credentials: 'same-origin' });
+          if (!response.ok) { _notifyError('The gallery image is unavailable.'); return; }
+          const image = await response.json();
+          const source = new URL(image.url || '', window.location.origin);
+          if (source.origin !== window.location.origin || source.search || source.hash ||
+              !/^\/api\/generated-image\/[A-Za-z0-9_.-]+$/.test(source.pathname)) {
+            _notifyError('Invalid gallery image reference.'); return;
+          }
+          imageUrl = source.href;
+        }
+
+        // Verify attachment is accessible and authorized on the server before launching editor
+        if (imageUrl.includes('/api/upload/')) {
+          try {
+            const probe = await fetch(imageUrl, { method: 'HEAD' });
+            if (!probe.ok) {
+              if (probe.status === 404 || probe.status === 410) {
+                _notifyError('The attached image is no longer available or upload has expired.');
+              } else if (probe.status === 401 || probe.status === 403) {
+                _notifyError('You are not authorized to edit this attached image.');
+              } else {
+                _notifyError('Could not verify image attachment authorization.');
+              }
+              btn.disabled = false;
+              return;
+            }
+          } catch (_) {
+            _notifyError('Could not verify image attachment authorization.');
+            btn.disabled = false;
+            return;
+          }
+        }
+
+        if (typeof window.gePhotoEditorApply !== 'function') {
+          await import('/static/js/galleryEditor.js?v=20261231release104');
+        }
+        await window.gePhotoEditorApply({
+          imageId: (action && (action.imageId || action.image_id)) || null,
+          imageUrl,
+          prompt: action.prompt || '',
+          displayName: 'Chat edit',
+        });
+      } catch (err) {
+        console.error('[chat] open_and_apply failed', err);
+        _notifyError('Failed to apply edit: ' + (err.message || err));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    container.appendChild(btn);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.__chatPhotoEditorTestHooks = {
+      _isAuthorizedImageUrl,
+      _findOriginatingUserMessage,
+      _attachedImageForTurn,
+      renderPhotoEditorApplyButton,
+    };
+  }
 
   let API_BASE = '';
   let currentAbort = null;
@@ -55,16 +334,21 @@ import { invalidateSettings } from './appConfig.js';
   // recovery (which fired only on visibilitychange and silently reloaded).
   let _stallWatchdog = null;
   let _stallBannerShown = false;
-  const STALL_THRESHOLD_MS = 60000;
-  let _sendInFlight = false;   // covers the window from click → streaming start
+  let _agentSearchPreviewShown = false;
+    let _sendInFlight = false;   // covers the window from click → streaming start
   let _displayOverride = null; // Override visible user bubble text (hides injected prompts)
   let _hideUserBubble = false; // Skip user bubble entirely (e.g. continue after stop)
+  // The user bubble a regenerate keeps on screen. Its resubmitted message is
+  // a new DB row, so the saved id is attached here.
+  let _regenKeptUserBubble = null;
   let _contextHeaderSeq = 0;
   let _contextHeaderData = null;
   let _contextHeaderBound = false;
   let _contextHeaderAnchorEl = null;
   let _contextHeaderPopupCleanup = null;
   let _pendingToolApproval = null;
+  const _selectedNoteIdsBySession = new Map();
+  let _pendingSelectedNoteIds = [];
   let _lastPrivateBrowserUrl = '';
   function _isPrivateBrowserTool(tool) {
     const name = String(tool || '').toLowerCase();
@@ -73,6 +357,11 @@ import { invalidateSettings } from './appConfig.js';
       || name.includes('builtin_browser')
       || name.startsWith('browser_')
       || name.includes('__browser_');
+  }
+
+  function _isWebFetchTool(tool) {
+    const name = String(tool || '').toLowerCase();
+    return name === 'web_fetch' || name.endsWith('web_fetch') || name.includes('__web_fetch');
   }
 
   function _privateBrowserActionLabel(command) {
@@ -85,8 +374,18 @@ import { invalidateSettings } from './appConfig.js';
         const target = parsed.url || parsed.selector || parsed.target || parsed.key || '';
         return target ? `${action}: ${String(target).slice(0, 90)}` : action;
       }
+      if (parsed && typeof parsed.url === 'string' && parsed.url) {
+        return `open: ${parsed.url.slice(0, 90)}`;
+      }
     } catch (_) {}
     return raw.slice(0, 110);
+  }
+
+  const _PRIVATE_BROWSER_MOUSE_ICON = '<svg class="private-browser-preview-mouse" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v6"/></svg>';
+  function _privateBrowserStatusHtml(command, url) {
+    const target = String(url || '').trim();
+    if (target) return uiModule.esc(`open: ${target}`);
+    return uiModule.esc(_privateBrowserActionLabel(command));
   }
 
   function _privateBrowserUrlFromCommand(command) {
@@ -125,19 +424,16 @@ import { invalidateSettings } from './appConfig.js';
     const url = _privateBrowserUrlFromCommand(command) || String(fallbackUrl || _lastPrivateBrowserUrl || '');
     const urlAttr = url ? ` data-browser-url="${uiModule.esc(url)}" title="Open ${uiModule.esc(url)}"` : '';
     const imgHtml = screenshotSrc
-      ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Private browser screenshot" />`
-      : '<div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div><img class="private-browser-preview-img" alt="Private browser screenshot" />';
-    const html = `<div class="private-browser-preview"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Private Browser</span><span class="private-browser-preview-status">${uiModule.esc(_privateBrowserActionLabel(command))}</span><button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
+      ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Browser screenshot" />`
+      : '<div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div><img class="private-browser-preview-img" alt="Browser screenshot" />';
+    const html = `<div class="private-browser-preview${screenshotSrc ? '' : ' folded'}"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Browser</span><span class="private-browser-preview-status">${_privateBrowserStatusHtml(command, url)}</span><button type="button" class="private-browser-preview-fold" title="Open browser page" aria-label="Open browser page">${_PRIVATE_BROWSER_MOUSE_ICON}</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
     setTimeout(() => _mountPrivateBrowserSpinners(document), 0);
     return html;
   }
 
   function _ensurePrivateBrowserPreview(contentEl) {
-    const host = contentEl || (typeof currentToolBubble !== 'undefined' && currentToolBubble
-      ? currentToolBubble.querySelector('.agent-thread-content')
-      : null);
-    if (!host) return null;
-    let root = host.querySelector('.private-browser-preview');
+    if (!contentEl) return null;
+    let root = contentEl.querySelector('.private-browser-preview');
     if (root) {
       return {
         root,
@@ -147,19 +443,19 @@ import { invalidateSettings } from './appConfig.js';
       };
     }
     root = document.createElement('div');
-    root.className = 'private-browser-preview';
+    root.className = 'private-browser-preview folded';
     root.innerHTML = `
       <div class="private-browser-preview-header">
-        <span class="private-browser-preview-title">Private Browser</span>
+        <span class="private-browser-preview-title">Browser</span>
         <span class="private-browser-preview-status"></span>
-        <button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button>
+        <button type="button" class="private-browser-preview-fold" title="Open browser page" aria-label="Open browser page">${_PRIVATE_BROWSER_MOUSE_ICON}</button>
       </div>
       <div class="private-browser-preview-frame">
         <div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div>
-        <img class="private-browser-preview-img" alt="Private browser screenshot" />
+        <img class="private-browser-preview-img" alt="Browser screenshot" />
       </div>
     `;
-    host.appendChild(root);
+    contentEl.appendChild(root);
     _mountPrivateBrowserSpinners(root);
     return {
       root,
@@ -172,7 +468,7 @@ import { invalidateSettings } from './appConfig.js';
   function _showPrivateBrowserPreview(command, contentEl) {
     const preview = _ensurePrivateBrowserPreview(contentEl);
     if (!preview || !preview.root) return;
-    if (preview.status) preview.status.textContent = _privateBrowserActionLabel(command);
+    if (preview.root) preview.root.classList.add('folded');
     const url = _privateBrowserUrlFromCommand(command);
     if (url) {
       _lastPrivateBrowserUrl = url;
@@ -182,15 +478,17 @@ import { invalidateSettings } from './appConfig.js';
       preview.root.dataset.browserUrl = _lastPrivateBrowserUrl;
       preview.root.title = `Open ${_lastPrivateBrowserUrl}`;
     }
+    if (preview.status) preview.status.innerHTML = _privateBrowserStatusHtml(command, preview.root.dataset.browserUrl || '');
     if (preview.empty) preview.empty.hidden = !!(preview.img && preview.img.getAttribute('src'));
     _mountPrivateBrowserSpinner(preview.empty);
   }
 
   function _updatePrivateBrowserPreview(json, contentEl) {
-    if (!json || !_isPrivateBrowserTool(json.tool)) return;
+    if (!json) return;
+    if (!_isPrivateBrowserTool(json.tool) && !(_isWebFetchTool(json.tool) && json.screenshot)) return;
     const preview = _ensurePrivateBrowserPreview(contentEl);
     if (!preview || !preview.root) return;
-    if (preview.status) preview.status.textContent = _privateBrowserActionLabel(json.command || '');
+    if (preview.root) preview.root.classList.add('folded');
     const url = _privateBrowserUrlFromCommand(json.command || '');
     if (url) {
       _lastPrivateBrowserUrl = url;
@@ -200,13 +498,25 @@ import { invalidateSettings } from './appConfig.js';
       preview.root.dataset.browserUrl = _lastPrivateBrowserUrl;
       preview.root.title = `Open ${_lastPrivateBrowserUrl}`;
     }
+    if (preview.status) preview.status.innerHTML = _privateBrowserStatusHtml(json.command || '', preview.root.dataset.browserUrl || '');
     const screenshotSrc = chatRenderer.safeToolScreenshotSrc(json.screenshot);
     if (!screenshotSrc) {
       return;
     }
     if (preview.img) {
+      preview.img.onload = () => {
+        if (preview.img && preview.img.naturalWidth > 0) {
+          preview.root.classList.remove('folded');
+        }
+      };
+      preview.img.onerror = () => {
+        if (preview.root) preview.root.classList.add('folded');
+      };
       preview.img.src = screenshotSrc;
       preview.img.hidden = false;
+      if (preview.img.complete && preview.img.naturalWidth > 0) {
+        preview.root.classList.remove('folded');
+      }
     }
     if (preview.empty) preview.empty.hidden = true;
   }
@@ -238,6 +548,63 @@ import { invalidateSettings } from './appConfig.js';
       document_id: String(detail.document_id || ''),
     };
     _submitToolApprovalWhenIdle(_pendingToolApproval.approval_id);
+  });
+
+  window.addEventListener('odysseus:notes-context-selected', (event) => {
+    const noteIds = event.detail?.noteIds;
+    if (!Array.isArray(noteIds) || noteIds.length === 0) return;
+
+    const sessionId = sessionModule.getCurrentSessionId?.();
+    if (!sessionId && !sessionModule.hasPendingChat?.()) {
+      console.warn('Cannot attach Notes context: no active or pending chat');
+      return;
+    }
+
+    if (sessionId) {
+      _selectedNoteIdsBySession.set(sessionId, [...noteIds]);
+    } else {
+      _pendingSelectedNoteIds = [...noteIds];
+    }
+    if (event.detail) event.detail.accepted = true;
+    _renderSelectedNotesIndicator(noteIds);
+  });
+
+  window.addEventListener('odysseus:session-changed', (event) => {
+    const sessionId = event.detail?.sessionId;
+    if (sessionId && event.detail?.materialized && _pendingSelectedNoteIds.length) {
+      _selectedNoteIdsBySession.set(sessionId, _pendingSelectedNoteIds);
+    }
+    _pendingSelectedNoteIds = [];
+    _renderSelectedNotesIndicator(
+      sessionId ? (_selectedNoteIdsBySession.get(sessionId) || []) : []
+    );
+  });
+
+  // A context card's x (features/notes/ui/contextStrip.js) takes that note
+  // out of this chat's selection.
+  window.addEventListener('odysseus:notes-context-remove', (event) => {
+    const noteId = event.detail?.noteId;
+    if (!noteId) return;
+    const sessionId = sessionModule.getCurrentSessionId?.();
+    const current = sessionId ? (_selectedNoteIdsBySession.get(sessionId) || []) : _pendingSelectedNoteIds;
+    const next = current.filter(id => id !== noteId);
+    if (sessionId) {
+      if (next.length) _selectedNoteIdsBySession.set(sessionId, next);
+      else _selectedNoteIdsBySession.delete(sessionId);
+    } else {
+      _pendingSelectedNoteIds = next;
+    }
+    _renderSelectedNotesIndicator(next);
+  });
+
+  document.getElementById('selected-notes-context-btn')?.addEventListener('click', () => {
+    const sessionId = sessionModule.getCurrentSessionId?.();
+    if (sessionId) {
+      _selectedNoteIdsBySession.delete(sessionId);
+    } else {
+      _pendingSelectedNoteIds = [];
+    }
+    _renderSelectedNotesIndicator([]);
   });
 
   function _fmtContextNumber(n) {
@@ -278,7 +645,7 @@ import { invalidateSettings } from './appConfig.js';
   function _renderContextHeaderRing(pill, pct) {
     const value = Math.max(0, Math.min(100, Number(pct || 0)));
     pill.style.setProperty('--ctx-color', _contextRingColor(value));
-    pill.innerHTML = _contextRingMarkup(value);
+    pill.querySelector('#chat-context-meter').innerHTML = _contextRingMarkup(value);
     if (false) {
     pill.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
     }
@@ -290,6 +657,15 @@ import { invalidateSettings } from './appConfig.js';
     return Math.max(50, Math.min(95, Math.round(n)));
   }
 
+  // The selected notes show as cards above the composer, next to the chat's
+  // own note (features/notes/ui/contextStrip.js); the old count chip stays
+  // hidden.
+  function _renderSelectedNotesIndicator(noteIds){
+    const ids = Array.isArray(noteIds) ? [...noteIds] : [];
+    window.dispatchEvent(new CustomEvent('odysseus:notes-context-changed', { detail: { noteIds: ids } }));
+    const button = document.getElementById('selected-notes-context-btn');
+    if (button) button.style.display = 'none';
+  }
   function _liveSessionModule() {
     return (window.sessionModule && window.sessionModule.getCurrentSessionId)
       ? window.sessionModule
@@ -340,9 +716,18 @@ import { invalidateSettings } from './appConfig.js';
       effort.querySelector('#reasoning-effort-btn')?.setAttribute('aria-expanded', 'false');
       effortHome.appendChild(effort);
     }
+    const policy = document.getElementById('execution-policy');
+    const policyHome = document.getElementById('execution-policy-home');
+    if (policy && policyHome && policy.parentElement !== policyHome) {
+      policyHome.appendChild(policy);
+      window.dispatchEvent(new Event('odysseus:chat-settings-closed'));
+    }
     document.querySelectorAll('.chat-context-popup').forEach(el => el.remove());
     const pill = document.getElementById('chat-context-pill');
-    if (pill) pill.classList.remove('open');
+    if (pill) {
+      pill.classList.remove('open');
+      pill.setAttribute('aria-expanded', 'false');
+    }
     const meta = document.getElementById('current-meta');
     if (meta) meta.classList.remove('open');
     _contextHeaderAnchorEl = null;
@@ -366,8 +751,8 @@ import { invalidateSettings } from './appConfig.js';
     if (!pill || pill.hidden || !_contextHeaderData) return;
     const wasOpen = pill.classList.contains('open');
     const sameAnchor = anchorEl && _contextHeaderAnchorEl === anchorEl;
-    if (wasOpen && (!anchorEl || sameAnchor)) return;
     _closeContextHeaderPopup();
+    if (wasOpen && (!anchorEl || sameAnchor)) return;
     _contextHeaderAnchorEl = anchorEl || pill;
 
     const d = _contextHeaderData;
@@ -499,6 +884,7 @@ import { invalidateSettings } from './appConfig.js';
     thinkingToggle.className = `chat-context-toggle${thinkingOn ? ' active' : ''}`;
     thinkingToggle.setAttribute('role', 'switch');
     thinkingToggle.setAttribute('aria-label', 'Thinking for this chat');
+    thinkingRow.title = 'Off hides thinking and requests that the provider disable it. Some models require reasoning.';
     thinkingToggle.setAttribute('aria-checked', thinkingOn ? 'true' : 'false');
     thinkingToggle.addEventListener('click', async (event) => {
       event.stopPropagation();
@@ -508,7 +894,7 @@ import { invalidateSettings } from './appConfig.js';
         thinkingToggle.classList.toggle('active', next);
         thinkingToggle.setAttribute('aria-checked', next ? 'true' : 'false');
         thinkingRow.querySelector('.chat-context-toggle-state').textContent = next ? 'On' : 'Off';
-        uiModule.showToast(`Thinking ${next ? 'on' : 'off'} for this chat`);
+        uiModule.showToast(next ? 'Thinking on for this chat' : 'Thinking hidden. Some models require reasoning.');
       }
       thinkingToggle.disabled = false;
     });
@@ -518,6 +904,9 @@ import { invalidateSettings } from './appConfig.js';
 
     const effort = document.getElementById('reasoning-effort-wrap');
     if (effort) popup.appendChild(effort);
+
+    const policy = document.getElementById('execution-policy');
+    if (policy) popup.appendChild(policy);
 
     const addGenerationSlider = (label, value, min, max, step, formatter, key) => {
       const row = document.createElement('div');
@@ -529,7 +918,13 @@ import { invalidateSettings } from './appConfig.js';
       input.addEventListener('change', () => _saveChatGenerationSettings({ [key]: key === 'max_tokens_override' && Number(input.value) > 8192 ? null : Number(input.value) }));
       row.appendChild(input); popup.appendChild(row);
     };
-    addGenerationSlider('Temperature', d.temperature_override ?? 1, 0, 2, 0.1, v => Number(v).toFixed(1), 'temperature_override');
+    addGenerationSlider('Temperature', effectiveTemperature(d), 0, 2, 0.1, v => Number(v).toFixed(1), 'temperature_override');
+    if (temperatureHint(d)) {
+      const hintEl = document.createElement('div');
+      hintEl.style.cssText = 'font-size:11px;opacity:0.65;margin-top:2px;';
+      hintEl.textContent = temperatureHint(d);
+      popup.appendChild(hintEl);
+    }
     addGenerationSlider('Max tokens', d.max_tokens_override ?? 8448, 256, 8448, 256, v => Number(v) > 8192 ? 'No limit' : Number(v).toLocaleString(), 'max_tokens_override');
 
 	    const threshold = _clampAutoCompactThreshold(d.auto_compact_threshold || 85);
@@ -610,6 +1005,7 @@ import { invalidateSettings } from './appConfig.js';
     }
 
     pill.classList.add('open');
+    pill.setAttribute('aria-expanded', 'true');
     _contextHeaderAnchorEl?.classList?.add('open');
     _positionContextHeaderPopup(popup, _contextHeaderAnchorEl);
     setTimeout(() => {
@@ -897,7 +1293,8 @@ import { invalidateSettings } from './appConfig.js';
       const hashId = String(window.location.hash || '').replace(/^#/, '').trim();
       if (!hashId) return '';
       if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return '';
-      return hashId;
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(hashId)) return '';
+      return encodeURIComponent(hashId);
     } catch (_) {
       return '';
     }
@@ -1184,6 +1581,20 @@ import { invalidateSettings } from './appConfig.js';
     return now;
   }
 
+  /** Redraw a chat from what was saved, once its stream has fully ended. */
+  function _showSavedChatAfterStream(sessionId) {
+    // Let the stream's finally block clear foreground state before
+    // reselecting; otherwise selectSession would detach the already
+    // terminal reader and leave a stale background-stream marker.
+    setTimeout(async () => {
+      if (sessionModule.getCurrentSessionId() === sessionId) {
+        await sessionModule.selectSession(sessionId, { showLoading: false });
+      } else {
+        await sessionModule.loadSessions();
+      }
+    }, 0);
+  }
+
   /** Stable cost identity for one logical metrics segment within a run. */
   function _metricsCostRecordId(runId, event) {
     if (!runId) return '';
@@ -1246,8 +1657,6 @@ import { invalidateSettings } from './appConfig.js';
 
   // Model/image pricing, _buildImageBubble now in chatRenderer.js
   var _buildImageBubble = chatRenderer.buildImageBubble;
-  var getModelCost = chatRenderer.getModelCost;
-  var getImageCost = chatRenderer.getImageCost;
 
   function _appendGeneratedImageBubble(data, sessionId = null) {
     const imageUrl = data?.image_url || data?.url || '';
@@ -1288,47 +1697,81 @@ import { invalidateSettings } from './appConfig.js';
   // stripToolBlocks and roleTimestamp now in chatRenderer.js
   var stripToolBlocks = chatRenderer.stripToolBlocks;
 
-  function _normalizeEndpointForCompare(url) {
-    if (!url) return '';
-    try {
-      const u = new URL(String(url), window.location.origin);
-      let path = u.pathname.replace(/\/+$/, '');
-      const suffixes = [
-        '/v1/chat/completions', '/chat/completions',
-        '/v1/completions', '/completions',
-        '/v1/messages', '/messages',
-        '/v1/models', '/models',
-      ];
-      for (const suffix of suffixes) {
-        if (path.toLowerCase().endsWith(suffix)) {
-          path = path.slice(0, -suffix.length).replace(/\/+$/, '');
-          break;
-        }
-      }
-      return (u.origin + path).toLowerCase();
-    } catch (_) {
-      return String(url).trim().replace(/\/+$/, '').toLowerCase();
+
+  const SEARCH_MODE_BODY_CLASS = 'search-mode-active';
+  const SEARCH_MODE_PLACEHOLDER = 'Search with SearXNG...';
+
+  function _isSearchMode() {
+    try { return !!Storage.getToggle('search_mode', false); } catch (_) { return false; }
+  }
+
+  function _syncSearchModePlaceholder() {
+    if (typeof window._syncComposerPlaceholder === 'function') {
+      window._syncComposerPlaceholder();
+      return;
+    }
+    const input = uiModule.el('message');
+    if (input) {
+      input.setAttribute('placeholder', _isSearchMode() ? SEARCH_MODE_PLACEHOLDER : 'Message Odysseus...');
     }
   }
 
-  async function _probeCurrentEndpointStatus(endpointUrl, signal) {
-    const target = _normalizeEndpointForCompare(endpointUrl);
-    if (!target) return null;
-    const modelsRes = await fetch(`${API_BASE}/api/models`, { credentials: 'same-origin', signal });
-    if (!modelsRes.ok) return null;
-    const modelsData = await modelsRes.json().catch(() => ({}));
-    const item = (modelsData.items || []).find(ep =>
-      _normalizeEndpointForCompare(ep.url || ep.endpoint_url || ep.base_url) === target
-    );
-    if (!item || !item.endpoint_id) return null;
+  function _setSearchMode(active, options = {}) {
+    const on = !!active;
+    try { Storage.setToggle('search_mode', on); } catch (_) {}
+    document.body.classList.toggle(SEARCH_MODE_BODY_CLASS, on);
+    _syncSearchModePlaceholder();
+    if (!options.silent && uiModule.showToast) {
+      uiModule.showToast(on ? 'Search mode on' : 'Search mode off', 1600);
+    }
+  }
 
-    const probesRes = await fetch(`${API_BASE}/api/model-endpoints/probe-local`, {
-      credentials: 'same-origin',
-      signal,
+  function _toggleSearchMode() {
+    _setSearchMode(!_isSearchMode());
+  }
+
+  function _wireComposerSwipeSearch(composer) {
+    const bar = composer && composer.closest ? composer.closest('.chat-input-bar') : null;
+    if (!bar || bar.dataset.swipeSearchWired === 'true') return false;
+    bar.dataset.swipeSearchWired = 'true';
+    let startX = 0;
+    let startY = 0;
+    let startedAt = 0;
+    let tracking = false;
+    bar.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) { tracking = false; return; }
+      const target = e.target;
+      if (target && target.closest && target.closest('button, a, .model-picker-menu, .overflow-menu')) {
+        tracking = false;
+        return;
+      }
+      const touch = e.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      startedAt = Date.now();
+      tracking = true;
+    }, { passive: true });
+    bar.addEventListener('touchend', (e) => {
+      if (!tracking) return;
+      tracking = false;
+      const touch = e.changedTouches && e.changedTouches[0];
+      if (!touch) return;
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      if (Date.now() - startedAt > 700) return;
+      if (dx < 64 || Math.abs(dy) > 50 || dx < Math.abs(dy) * 1.4) return;
+      if (composer.selectionStart !== composer.selectionEnd) return;
+      e.preventDefault();
+      _toggleSearchMode();
+    }, { passive: false });
+    bar.addEventListener('keydown', (e) => {
+      if (e.target !== composer) return;
+      if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (!_isSearchMode() && composer.value.trim()) return;
+      e.preventDefault();
+      _toggleSearchMode();
     });
-    if (!probesRes.ok) return null;
-    const probes = await probesRes.json().catch(() => ({}));
-    return probes[item.endpoint_id] || null;
+    return true;
   }
 
   /**
@@ -1336,13 +1779,19 @@ import { invalidateSettings } from './appConfig.js';
    */
   export function init(apiBase) {
     API_BASE = apiBase;
+    _setSearchMode(_isSearchMode(), { silent: true });
+    window.__odysseusSetSearchMode = (active) => _setSearchMode(active, { silent: true });
+    window.__odysseusQueueComposerText = (text) => {
+      if (!isStreaming && !_sendInFlight) return false;
+      return _queueAgentRequest(text);
+    };
     initSlashCommands({ apiBase, isStreaming: () => !!_getForegroundStreamState() });
     // Initialize email inbox
     emailInbox.init(documentModule);
     // Wire the slash-command autocomplete popup on the chat composer. The
     // dispatcher already handles the typed command — this just surfaces the
     // registry as a discoverable menu when the user starts a message with /.
-    import('./slashAutocomplete.js').then(mod => {
+    import('./slashAutocomplete.js?v=20261231release104').then(mod => {
       const ta = document.getElementById('message');
       if (ta && mod.initSlashAutocomplete) mod.initSlashAutocomplete(ta);
     }).catch(() => {});
@@ -1359,6 +1808,10 @@ import { invalidateSettings } from './appConfig.js';
       try { requestAnimationFrame(() => _wireArrowUpRecall(document.getElementById('message'))); } catch (_) {}
       setTimeout(() => _wireArrowUpRecall(document.getElementById('message')), 250);
     }
+    if (!_wireComposerSwipeSearch(composer)) {
+      try { requestAnimationFrame(() => _wireComposerSwipeSearch(document.getElementById('message'))); } catch (_) {}
+      setTimeout(() => _wireComposerSwipeSearch(document.getElementById('message')), 250);
+    }
   }
 
   // addMessage, createMsgFooter, displayMetrics, hideWelcomeScreen, showWelcomeScreen
@@ -1366,8 +1819,6 @@ import { invalidateSettings } from './appConfig.js';
   var addMessage = chatRenderer.addMessage;
   var createMsgFooter = chatRenderer.createMsgFooter;
   var displayMetrics = chatRenderer.displayMetrics;
-  var hideWelcomeScreen = chatRenderer.hideWelcomeScreen;
-  var showWelcomeScreen = chatRenderer.showWelcomeScreen;
 
   /**
    * Update submit button state
@@ -1377,7 +1828,7 @@ import { invalidateSettings } from './appConfig.js';
 
     if (state === 'streaming') {
       // Clear any pending transitions from + → arrow swap
-      submitBtn.classList.remove('anim-spin', 'anim-spin-swap', 'anim-land', 'mic-mode', 'newchat-mode', 'newchat-expanded', 'recording');
+      submitBtn.classList.remove('anim-spin', 'anim-spin-swap', 'anim-land', 'newchat-mode', 'newchat-expanded');
       // Ensure arrow icon is showing before launch
       var icons = window._odysseusBtnIcons;
       if (icons) submitBtn.innerHTML = icons.send;
@@ -1409,18 +1860,17 @@ import { invalidateSettings } from './appConfig.js';
     } else if (state === 'idle') {
       submitBtn.dataset.mode = '';
       delete submitBtn.dataset.phase;
-      submitBtn.classList.remove('recording');
       isStreaming = false;
       _setForegroundChatBusy(false);
       _stopStallWatchdog();
-      // Defer to global updater which handles mic/newchat/send modes
+      // Defer to global updater which handles newchat/send modes
       if (window._updateSendBtnIcon) {
         setTimeout(window._updateSendBtnIcon, 50);
       } else {
         var icons = window._odysseusBtnIcons;
         submitBtn.innerHTML = icons ? icons.send : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
         submitBtn.title = 'Send message';
-        submitBtn.classList.remove('mic-mode', 'newchat-mode');
+        submitBtn.classList.remove('newchat-mode');
       }
     }
   }
@@ -1453,18 +1903,19 @@ import { invalidateSettings } from './appConfig.js';
   }
 
   function _persistQueuedRequests() {
-    const all = _readPersistedQueuedRequests();
+    const allMap = new Map(Object.entries(_readPersistedQueuedRequests()));
     const touched = new Set(_queuedAgentRequests.map(item => String(item.sessionId || '')).filter(Boolean));
     const currentSid = _queuedSessionId();
     if (currentSid) touched.add(currentSid);
     for (const sid of touched) {
+      if (sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
       const rows = _queuedAgentRequests
         .filter(item => item.sessionId === sid)
         .map(({ id, message, createdAt }) => ({ id, message, createdAt }));
-      if (rows.length) all[sid] = rows;
-      else delete all[sid];
+      if (rows.length) allMap.set(sid, rows);
+      else allMap.delete(sid);
     }
-    try { localStorage.setItem(QUEUED_AGENT_REQUESTS_KEY, JSON.stringify(all)); } catch (_) {}
+    try { localStorage.setItem(QUEUED_AGENT_REQUESTS_KEY, JSON.stringify(Object.fromEntries(allMap))); } catch (_) {}
   }
 
   function _restoreQueuedRequestsForCurrentSession() {
@@ -1630,14 +2081,6 @@ import { invalidateSettings } from './appConfig.js';
     return wrap;
   }
 
-  function _removeQueuedRequest(id) {
-    const idx = _queuedAgentRequests.findIndex(item => item.id === id);
-    if (idx < 0) return null;
-    const [item] = _queuedAgentRequests.splice(idx, 1);
-    if (item && item.el && item.el.parentNode) item.el.remove();
-    _persistQueuedRequests();
-    return item;
-  }
 
   function _consumeQueuedRequestStack() {
     const sid = _queuedSessionId();
@@ -1674,6 +2117,33 @@ import { invalidateSettings } from './appConfig.js';
       });
     }, 0);
     return true;
+  }
+
+  if (!window.__odysseusImagesMoreBound) {
+    window.__odysseusImagesMoreBound = true;
+    document.addEventListener('click', (e) => {
+      const more = e.target.closest?.('[data-images-more]');
+      if (!more) return;
+      const gallery = more.closest('.chat-images');
+      if (!gallery) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const expanded = gallery.classList.toggle('is-expanded');
+      const label = more.querySelector('.chat-image-more-label');
+      const count = Number(gallery.dataset.imageCount || 0);
+      if (label) label.textContent = expanded ? 'Show less' : `Show ${Math.max(0, count - 2)} more`;
+    });
+  }
+  if (!window.__odysseusFollowupClickBound) {
+    window.__odysseusFollowupClickBound = true;
+    document.addEventListener('click', (e) => {
+      const chip = e.target.closest?.('.followup-chip');
+      if (!chip) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const q = chip.getAttribute('data-followup') || chip.textContent.trim();
+      if (q) _setComposerAndSend(q);
+    });
   }
 
   function _sendQueuedWhenIdle(item) {
@@ -1720,6 +2190,29 @@ import { invalidateSettings } from './appConfig.js';
     return true;
   }
 
+  if (typeof window !== 'undefined') {
+    window.__odysseusQueueComposerText = (text) => {
+      if (!isStreaming && !_sendInFlight) return false;
+      return _queueAgentRequest(text);
+    };
+  }
+
+  if (typeof window !== 'undefined' && !window.__odysseusImagesMoreBound) {
+    window.__odysseusImagesMoreBound = true;
+    document.addEventListener('click', (e) => {
+      const more = e.target.closest?.('[data-images-more]');
+      if (!more) return;
+      const gallery = more.closest('.chat-images');
+      if (!gallery) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const expanded = gallery.classList.toggle('is-expanded');
+      const label = more.querySelector('.chat-image-more-label');
+      const count = Number(gallery.dataset.imageCount || 0);
+      if (label) label.textContent = expanded ? 'Show less' : `Show ${Math.max(0, count - 2)} more`;
+    });
+  }
+
   export function queueStreamingComposerRequest() {
     if (!isStreaming) return false;
     const queuedInput = uiModule.el('message');
@@ -1756,6 +2249,25 @@ import { invalidateSettings } from './appConfig.js';
   /**
    * Handle chat form submission
    */
+  export function sendAgentPrompt(text) {
+    const value = String(text || '').trim();
+    if (!value) return { ok: false, error: 'Enter a prompt first' };
+    if (isStreaming) return { ok: false, error: 'Agent is busy' };
+    const inputs = Array.from(document.querySelectorAll('#message'));
+    const input = inputs.find((el) => el.offsetParent !== null) || inputs[0];
+    if (!input) return { ok: false, error: 'Chat input not available' };
+    const form = input.closest('form') || document.getElementById('chat-form');
+    const sendBtn = form?.querySelector('.send-btn') || document.querySelector('.send-btn');
+    if (!sendBtn) return { ok: false, error: 'Chat send button not available' };
+    const agentBtn = document.getElementById('mode-agent-btn');
+    if (agentBtn && !agentBtn.classList.contains('active')) agentBtn.click();
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    sendBtn.click();
+    return { ok: true };
+  }
+
   export async function handleChatSubmit(e) {
     e.preventDefault();
     // Cancel research clarification timeout if active
@@ -1917,6 +2429,7 @@ import { invalidateSettings } from './appConfig.js';
     if (_sendInFlight) return;
     const _sendPerf = _createChatSendPerf();
     const _ttftStartedAt = performance.now();
+    _agentSearchPreviewShown = false;
     _sendInFlight = true;
     const approvalForSend = _pendingToolApproval;
     _setForegroundChatBusy(true);
@@ -1969,10 +2482,31 @@ import { invalidateSettings } from './appConfig.js';
         el('message').value = '';
         if (window._syncModelPickerAutohide) window._syncModelPickerAutohide();
         if (uiModule.autoResize) uiModule.autoResize(el('message'));
+        _setForegroundChatBusy(false);
         _releaseSendFlag();
         return;
       }
     }
+
+    // --- Search mode: send the typed text straight to SearXNG ---
+    if (!approvalForSend && msg.trim() && !isCommand(msg.trim()) && _isSearchMode()) {
+      const searchQuery = msg.trim();
+      el('message').value = '';
+      if (window._syncModelPickerAutohide) window._syncModelPickerAutohide();
+      if (uiModule.autoResize) uiModule.autoResize(el('message'));
+      try {
+        await slashCommands.runInlineSearch(searchQuery);
+      } finally {
+        _setForegroundChatBusy(false);
+        _releaseSendFlag();
+      }
+      return;
+    }
+
+    let _pendingQuickLookup = null;
+    let _autoQuickLookupReply = null;
+    let _autoQuickLookupDone = null;
+    let _autoQuickLookupController = null;
 
     const incognitoChkForSend = el('incognito-toggle');
     const isIncognitoForSend = !!(incognitoChkForSend && incognitoChkForSend.checked);
@@ -2101,7 +2635,6 @@ import { invalidateSettings } from './appConfig.js';
 
 
     const messageInput = el('message');
-    const originalBtnText = submitBtn ? submitBtn.innerHTML : '';
 
     // Re-enable the textarea now that we've handed off to the stream: the
     // user wants to compose the next message while the AI is still talking.
@@ -2130,6 +2663,7 @@ import { invalidateSettings } from './appConfig.js';
     _streamRunIds.delete(streamSessionId);
     _streamSessionId = streamSessionId;
     _sendInFlight = false;
+    _agentSearchPreviewShown = false;
 
     try {
       const pendingSwitch = window.__odysseusModelSwitchPromise;
@@ -2163,6 +2697,7 @@ import { invalidateSettings } from './appConfig.js';
     let holder = null;
     let finalMeta = null;
     let _canonicalTerminalSaved = false;
+    let _teacherTookOver = false;
     let _streamSawDone = false;
     let spinner = null;
     let timedOut = false;
@@ -2189,11 +2724,10 @@ import { invalidateSettings } from './appConfig.js';
     let firstTokenWaitTimers = [];
     let _ttftDisplayTimer = null;
     let _clientTtftSeconds = null;
-    let _editorProgress = null;
+    let _promptReadPercent = null;
     const _ttftLabel = (elapsed) => {
-      if (_editorProgress) {
-        const proposed = Number(_editorProgress.proposed) || 0;
-        return `${proposed > 0 ? `${proposed} proposed` : 'Reviewing'} · ${elapsed.toFixed(1)}s`;
+      if (_promptReadPercent != null) {
+        return `Model is reading the conversation · ${_promptReadPercent}% · ${elapsed.toFixed(1)}s`;
       }
       if (elapsed >= 120) return `Still waiting for first token · ${elapsed.toFixed(1)}s`;
       if (elapsed >= 60) return `Model pre-filling context · ${elapsed.toFixed(1)}s`;
@@ -2203,7 +2737,7 @@ import { invalidateSettings } from './appConfig.js';
     const _startTtftDisplay = () => {
       if (_ttftDisplayTimer) clearInterval(_ttftDisplayTimer);
       const update = () => {
-        if (!spinner || !spinner.element || (_clientTtftSeconds != null && !_editorProgress)) return;
+        if (!spinner || !spinner.element || _clientTtftSeconds != null) return;
         spinner.updateMessage(_ttftLabel((performance.now() - _ttftStartedAt) / 1000));
       };
       update();
@@ -2216,19 +2750,6 @@ import { invalidateSettings } from './appConfig.js';
     const clearFirstTokenWaitTimers = () => {
       firstTokenWaitTimers.forEach(t => { try { clearTimeout(t); } catch (_) {} });
       firstTokenWaitTimers = [];
-    };
-    const scheduleFirstTokenWaitMessages = () => {
-      clearFirstTokenWaitTimers();
-      const steps = [
-        [20000, 'Still waiting for first token'],
-        [60000, 'Large local model is pre-filling context'],
-        [120000, 'Still working - no tokens yet from the model'],
-      ];
-      firstTokenWaitTimers = steps.map(([ms, text]) => setTimeout(() => {
-        if (!accumulated && spinner && spinner.element && !(abortCtrl && abortCtrl.signal.aborted)) {
-          spinner.updateMessage(text);
-        }
-      }, ms));
     };
     const clearProcessingProbe = () => {
       if (processingProbeTimer) {
@@ -2246,6 +2767,7 @@ import { invalidateSettings } from './appConfig.js';
     currentHolder = null;
     
     let abortCtrl = null;
+    let _isAgent = false;  // read by the catch block's timeout message
     let streamingTTS = false;
     try {
       // Re-enable auto-scroll when user sends a message
@@ -2292,17 +2814,44 @@ import { invalidateSettings } from './appConfig.js';
           }
         }
       }
+      // The instant lookup card is a first-turn shortcut only. Later turns must
+      // be driven by the agent's own web_search decision, never by the composer.
+      // Check after session adoption and against session history because a
+      // freshly opened chat may not have painted its message bubbles yet.
+      const autoLookupText = msg.trim();
+      const _currentSession = sessionModule.getSessions
+        ? sessionModule.getSessions().find(item => item.id === sessionModule.getCurrentSessionId?.())
+        : null;
+      const _hasPriorUserMessage = !!document.querySelector('#chat-history .msg-user')
+        || Number(_currentSession?.message_count || 0) > 0;
+      if (!_hasPriorUserMessage && !approvalForSend && autoLookupText && !isCommand(autoLookupText)
+          && !_pendingAttachInfo
+          && !(_pendingRegenAttachments && _pendingRegenAttachments.length)) {
+        _autoQuickLookupController = new AbortController();
+        _pendingQuickLookup = slashCommands.autoQuickLookup(autoLookupText, {
+          signal: _autoQuickLookupController.signal,
+        });
+        _autoQuickLookupDone = _pendingQuickLookup;
+      }
+
       let _userMsgEl = null;
       if (!skipBubble) {
         const _toggleStateForBubble = Storage.loadToggleState();
         const _bubbleMode = (_toggleStateForBubble.mode || 'chat') === 'agent' ? 'agent' : 'chat';
         const _bubbleMeta = _pendingAttachInfo ? { attachments: _pendingAttachInfo } : {};
         _bubbleMeta.interaction_mode = _bubbleMode;
+        // The notes this turn carries, as the server records them on the message.
+        const _contextNotes = window.notesModule?.contextNotes?.() || [];
+        if (_contextNotes.length) _bubbleMeta.context_notes = _contextNotes;
         if (docSel) {
           _bubbleMeta.document_id = documentModule?.getCurrentDocId?.() || '';
           _bubbleMeta.document_selections = Array.isArray(docSel) ? docSel : [docSel];
         }
         _userMsgEl = addMessage('user', userDisplay, null, _bubbleMeta);
+      }
+      if (_pendingQuickLookup && _userMsgEl) {
+        _autoQuickLookupReply = slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: !isIncognitoForSend, sessionId: streamSessionId });
+        _pendingQuickLookup = null;
       }
       _sendPerf.mark('user_bubble_visible');
       messageInput.value = approvalForSend ? (approvalForSend.draft || '') : '';
@@ -2448,12 +2997,25 @@ import { invalidateSettings } from './appConfig.js';
       if (activeEmailComposerCtx?.docId) {
         activeDocIdForSend = activeEmailComposerCtx.docId;
       }
+      // A minimized/closed editor keeps its document id for tab linking, but it
+      // must not be sent as chat context or silently auto-saved on send.
+      // isPanelOpen() stays true when the desktop panel is minimized, so also
+      // require the pane to be mounted and not inside a minimized/hidden modal.
+      const _docPaneForSend = document.getElementById('doc-editor-pane');
+      const _docPaneStyleForSend = _docPaneForSend ? window.getComputedStyle(_docPaneForSend) : null;
+      const activeDocVisibleForSend = !!(activeDocIdForSend
+        && documentModule?.isPanelOpen?.()
+        && _docPaneForSend?.isConnected
+        && !_docPaneForSend.closest('.modal-minimized, .hidden')
+        && _docPaneStyleForSend?.display !== 'none'
+        && _docPaneStyleForSend?.visibility !== 'hidden'
+        && _docPaneStyleForSend?.opacity !== '0');
       const shouldSaveActiveDoc = !approvalForSend || (
         approvalForSend.document_id
         && approvalForSend.document_id === activeDocIdForSend
       );
       let documentSaved = true;
-      if (documentModule && activeDocIdForSend && shouldSaveActiveDoc) {
+      if (documentModule && activeDocIdForSend && shouldSaveActiveDoc && activeDocVisibleForSend) {
         try {
           _sendPerf.mark('doc_save_begin');
           documentSaved = await documentModule.saveDocument({
@@ -2471,9 +3033,9 @@ import { invalidateSettings } from './appConfig.js';
         return;
       }
 
-      // Inject document selection context if present
+      // Inject document selection context only from a visibly open editor.
       let finalMsg = msg;
-      if (docSel) {
+      if (docSel && activeDocVisibleForSend) {
         const sels = Array.isArray(docSel) ? docSel : [docSel];
         if (sels.length === 1) {
           const s = sels[0];
@@ -2497,6 +3059,12 @@ import { invalidateSettings } from './appConfig.js';
       const fd = new FormData();
       fd.append('message', approvalForSend ? '' : _finalMsgWithInject);
       fd.append('session', streamSessionId);
+
+      const selectedNoteIds = _selectedNoteIdsBySession.get(streamSessionId) || [];
+      if(selectedNoteIds.length){
+        fd.append('selected_note_ids', JSON.stringify(selectedNoteIds))
+      }
+
       if (approvalForSend) {
         fd.append('tool_approval_id', approvalForSend.approval_id);
         fd.append('tool_approval_decision', approvalForSend.decision);
@@ -2508,8 +3076,9 @@ import { invalidateSettings } from './appConfig.js';
       if (selectedRouteForSend.endpoint_url) fd.append('selected_endpoint_url', selectedRouteForSend.endpoint_url);
       if (selectedRouteForSend.endpoint_id) fd.append('selected_endpoint_id', selectedRouteForSend.endpoint_id);
       if (ids.length) fd.append('attachments', JSON.stringify(ids));
-      // Auto-save & send active doc ID so the backend sees latest content
-      if (documentModule && activeDocIdForSend && shouldSaveActiveDoc) {
+      // Auto-save & send active doc ID so the backend sees latest content.
+      // Only a visibly open editor may contribute context.
+      if (documentModule && activeDocIdForSend && shouldSaveActiveDoc && activeDocVisibleForSend) {
         if (!approvalForSend) {
           try {
             _sendPerf.mark('doc_silent_save_begin');
@@ -2522,10 +3091,11 @@ import { invalidateSettings } from './appConfig.js';
         fd.append('active_doc_id', activeDocIdForSend);
       }
       // A minimized mobile sheet remains linked to chat even though it is not
-      // visually mounted. An explicit tab close returns no document id.
-      fd.append('active_doc_state', activeDocIdForSend
-        ? (documentModule?.isPanelOpen?.() ? 'visible' : 'minimized')
-        : 'none');
+      // visually mounted. It may still report its linked id, but the backend
+      // treats minimized/closed states as non-context.
+      fd.append('active_doc_state', activeDocVisibleForSend
+        ? 'visible'
+        : (activeDocIdForSend ? 'minimized' : 'none'));
       // Active email context — when an email reader is open, pass its
       // uid/folder/account so "reply", "summarize", "what does this say"
       // resolve to the email the user is actually looking at instead of
@@ -2533,7 +3103,7 @@ import { invalidateSettings } from './appConfig.js';
       try {
         const getEmailCtx = window.__odysseusGetActiveEmailContext;
         const emCtx = typeof getEmailCtx === 'function' ? getEmailCtx() : null;
-        if (activeEmailComposerCtx && activeEmailComposerCtx.sourceUid) {
+        if (activeDocVisibleForSend && activeEmailComposerCtx && activeEmailComposerCtx.sourceUid) {
           fd.append('active_email_uid', String(activeEmailComposerCtx.sourceUid));
           fd.append('active_email_folder', String(activeEmailComposerCtx.sourceFolder || 'INBOX'));
         } else if (emCtx && emCtx.uid) {
@@ -2566,11 +3136,12 @@ import { invalidateSettings } from './appConfig.js';
 	      if (!isAgentMode && workspaceAgentIntent) {
 	        isAgentMode = true;
 	      }
-	      // Auto-escalate to agent mode when a document is open — the user expects
-	      // the AI to see the document and have tools to edit it
-	      if (!isIncognito && !isAgentMode && documentModule && activeDocIdForSend) {
-	        isAgentMode = true;
-	      }
+      // Auto-escalate to agent mode when a document is visibly open — the user
+      // expects the AI to see the document and have tools to edit it. A
+      // minimized editor stays linked but does not force agent mode.
+      if (!isIncognito && !isAgentMode && documentModule && activeDocVisibleForSend) {
+        isAgentMode = true;
+      }
 	      fd.append('mode', isAgentMode ? 'agent' : 'chat');
 	      fd.append('plan_mode', isPlanMode ? 'true' : 'false');
 	      if (!isPlanMode && _pendingApprovedPlan) {
@@ -2602,6 +3173,8 @@ import { invalidateSettings } from './appConfig.js';
       const _ws = (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE, '')) || '';
       if (_ws) {
         fd.append('workspace', _ws);
+      } else if (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE_DISABLED, '') === '1') {
+        fd.append('workspace_off', 'true');
       }
       if (presetsModule.getSelectedPreset()) {
         fd.append('preset_id', presetsModule.getSelectedPreset());
@@ -2637,7 +3210,7 @@ import { invalidateSettings } from './appConfig.js';
       currentAbort = abortCtrl;
 
 	      const _tState = Storage.loadToggleState();
-	      const _isAgent = (_tState.mode || 'chat') === 'agent' || !!_tState.plan_mode || workspaceAgentIntent;
+	      _isAgent = (_tState.mode || 'chat') === 'agent' || !!_tState.plan_mode || workspaceAgentIntent;
 
       // Timeout: 6 min for research and agent mode, 3 min otherwise
       const timeoutMs = el('research-toggle').checked || _isAgent ? RESEARCH_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
@@ -2794,16 +3367,8 @@ import { invalidateSettings } from './appConfig.js';
           if (sessionModule) await sessionModule.loadSessions();
           return;
         }
-        let errText = `Error ${res.status}`;
-        try {
-          const errBody = await res.text();
-          // Parse nested JSON error if present
-          const m = errBody.match(/"message"\s*:\s*"([^"]+)"/);
-          if (m) errText = m[1].replace(/\\"/g, '"');
-          else if (errBody.length < 200) errText = errBody;
-        } catch {}
-        // Auto-switch to chat mode for tool-related errors
-        if (errText.includes('tool') || errText.includes('auto')) {
+        let errText = httpErrorText(res.status, await res.text().catch(() => ''));
+        if (reportsMissingToolSupport(errText)) {
           errText = 'This model doesn\'t support agent tools — switched to Chat mode. Try again.';
           const _ab = document.getElementById('mode-agent-btn');
           const _cb = document.getElementById('mode-chat-btn');
@@ -2841,7 +3406,7 @@ import { invalidateSettings } from './appConfig.js';
       let thinkingStartTime = null;
       // Streaming TTS: synthesize sentence-by-sentence during streaming
       streamingTTS = !!(window.aiTTSManager && window.aiTTSManager.autoPlay && window.aiTTSManager.available);
-      if (streamingTTS) window.aiTTSManager.streamingStart();
+      if (streamingTTS) window.aiTTSManager.streamingStart(holder);
       // Multi-bubble agent tracking
       let roundHolder = holder;       // Current AI text bubble (changes per round)
       let roundText = '';             // Text accumulated for current round
@@ -2882,12 +3447,15 @@ import { invalidateSettings } from './appConfig.js';
         finishEditorButton = button;
       };
       let roundFinalized = false;     // Whether current round's text is finalized
+      let approvalQuestion = '';
       let terminalFinalResponseRendered = false; // final_response already rendered the canonical bubble
       let roundFinalization = null;   // Terminal owner/result for the current round
       let lastContentRoundHolder = null; // Last non-empty round for an empty continuation Stop
       let _sourcesHtml = '';          // Sources box HTML to prepend to body
       let _sourcesExpanded = false;   // Track if user expanded sources during stream
       let _sourcesData = null;        // Raw sources data for rebuilding
+      let _followupsData = null;      // Post-search follow-up suggestions
+      let _imagesData = null;         // Image results for a web-search turn
       let _sourcesType = '';          // 'web' or 'research'
       let _findingsData = null;      // Raw findings data for collapsible box
       const _generatedImagesForTurn = [];
@@ -2910,19 +3478,39 @@ import { invalidateSettings } from './appConfig.js';
       let _savedAssistantMessageId = '';
       const _turnRendering = createTurnRendering({ root: box, start: _streamTurnMarker });
       _settleTurnRendering = () => _turnRendering.settle();
-      function _terminalAnswerHtml(text, body) {
+      function _rememberTerminalThinking(text, elapsed = null) {
+        const think = String(text || '').trim();
+        if (!think) return;
+        _terminalThinkingText = think;
+        _terminalThinkingElapsed = elapsed || null;
+      }
+      function _terminalAnswerHtml(text, body, thinkingText = null, thinkingElapsed = null) {
         const expanded = _sourcesExpanded || !!body?.querySelector('.sources-content.expanded');
+        let source = String(text ?? '');
+        const think = String(thinkingText === null ? _terminalThinkingText : (thinkingText || '')).trim();
+        const elapsed = thinkingElapsed === null ? _terminalThinkingElapsed : thinkingElapsed;
+        if (think && !_suppressThinkingForPersona() && !/<\s*(?:think|thinking|thought)\b/i.test(source)) {
+          source = '<think' + (elapsed ? ` time="${esc(String(elapsed))}"` : '') + '>'
+            + think + '</think>\n\n' + source;
+        }
         return (_sourcesData ? _buildSourcesBox(_sourcesData, _sourcesType, expanded) : '')
-          + markdownModule.processWithThinking(markdownModule.squashOutsideCode(markdownModule.normalizeThinkingMarkup(_streamDisplayText(text, { final: _docFenceOpened }))))
+          + markdownModule.processWithThinking(markdownModule.squashOutsideCode(markdownModule.normalizeThinkingMarkup(_streamDisplayText(source, { final: _docFenceOpened }))))
           + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
       }
-      function _renderTerminalAnswer(text, messageId = '', renderOwner, replacementScope) {
-        if (renderOwner && !_turnRendering.accepts({ type: 'final_response', render_owner: renderOwner, replacement_scope: replacementScope })) return false;
+      function _renderTerminalAnswer(text, messageId = '', renderOwner, replacementScope, opts = {}) {
+        const {
+          dropReasoning = false,
+          force = false,
+          thinkingText = null,
+          thinkingElapsed = null,
+        } = (opts && typeof opts === 'object') ? opts : { dropReasoning: Boolean(opts) };
+        if (!force && renderOwner && !_turnRendering.accepts({ type: 'final_response', render_owner: renderOwner, replacement_scope: replacementScope })) return false;
         _ensureVisibleRoundForDelta();
         const body = roundHolder?.querySelector('.body');
         if (!body) return false;
+        const html = _terminalAnswerHtml(text, body, thinkingText, thinkingElapsed);
         const result = _turnRendering.render({
-          body, html: _terminalAnswerHtml(text, body), raw: text, messageId, render_owner: renderOwner, replacement_scope: replacementScope,
+          body, html, raw: text, messageId, render_owner: renderOwner, replacement_scope: replacementScope, drop_reasoning: dropReasoning, force,
         });
         if (result.changed && window.hljs) body.querySelectorAll('pre code').forEach(block => window.hljs.highlightElement(block));
         if (result.accepted) _turnRendering.settle();
@@ -2953,9 +3541,13 @@ import { invalidateSettings } from './appConfig.js';
           }
           if (!saved || !String(saved.content || '').trim()) return false;
           const scrollSnapshot = uiModule.captureHistoryScroll?.();
-          const rendered = _renderTerminalAnswer(saved.content, _savedAssistantMessageId, saved.metadata?.render_owner, saved.metadata?.replacement_scope);
+          const rendered = _renderTerminalAnswer(saved.content, _savedAssistantMessageId, saved.metadata?.render_owner, 'turn', {
+            force: true,
+            thinkingText: saved.metadata?.thinking || null,
+            thinkingElapsed: saved.metadata?.thinking_time || null,
+          });
+          if (rendered) _repinChatIfFollowing({ force: true });
           uiModule.restoreHistoryScroll?.(scrollSnapshot);
-          if (rendered) _streamTurnMarker.remove();
           return rendered;
         } catch (err) {
           console.warn('Failed to reconcile saved assistant answer:', err);
@@ -3019,9 +3611,79 @@ import { invalidateSettings } from './appConfig.js';
         _thinkingAnalysisGate.reset();
         _roundDisplayProjector.reset();
         _replyDisplayProjector.reset();
+        _terminalThinkingText = '';
+        _terminalThinkingElapsed = null;
         _docFenceOpened = false;
       }
+      /** Continue below the last tool or note in a fresh answer bubble. */
+      function _startNextRound() {
+        // Mark thread as connected to bubble below
+        const _activeThread = document.querySelector('.agent-thread.streaming');
+        if (_activeThread) {
+          _activeThread.classList.add('has-bottom');
+        }
+        // --- New round: create fresh AI bubble with spinner ---
+        currentToolBubble = null;
+        roundFinalized = false;
+        terminalFinalResponseRendered = false;
+        roundFinalization = null;
+        isThinking = false;
+        roundReplyText = null;
+        _thinkingMode = null;
+        _thinkingRecheckAt = 0;
+        _thinkingAnalysisGate.reset();
+        _roundDisplayProjector.reset();
+        _replyDisplayProjector.reset();
+        _docFenceOpened = false;
+        const box = document.getElementById('chat-history');
+        const newWrap = document.createElement('div');
+        newWrap.className = 'msg msg-ai msg-continuation streaming';
+        // Add model name label
+        const newRole = document.createElement('div');
+        newRole.className = 'role';
+        const metaS = sessionModule.getSessions().find(s => s.id === streamSessionId);
+        inheritModelRouteState(holder, roundHolder, newWrap, metaS?.model || modelName);
+        const _roundRequested = newWrap._requestedModel;
+        const _roundActual = newWrap._actualModel;
+        newRole.textContent = _modelRouteLabel(
+          _roundRequested,
+          _roundActual,
+          newWrap._requestedEndpointLabel,
+          newWrap._actualEndpointLabel,
+          newWrap._requestedEndpointId,
+          newWrap._actualEndpointId,
+        ) || '';
+        _applyModelColor(newRole, _roundActual);
+        newWrap.appendChild(newRole);
+        const newBody = document.createElement('div');
+        newBody.className = 'body';
+        newWrap.appendChild(newBody);
+        box.appendChild(newWrap);
+        roundHolder = newWrap;
+        roundText = '';
+        // Destroy any previous spinner before creating new one
+        if (spinner && spinner.element) spinner.destroy();
+        // Show spinner while waiting for text (skip for research — has its own progress)
+        if (!_researchingStreamIds.has(streamSessionId)) {
+          spinner = spinnerModule.create('Generating response', 'right', 'wave');
+          newBody.appendChild(spinner.createElement());
+          spinner.start();
+        }
+        if (streamingTTS) window.aiTTSManager._streamSentencesSent = 0;
+        _repinChatIfFollowing({ force: true });
+      }
       const esc = uiModule.esc;
+      function _webSearchQueryFromCommand(command) {
+        const raw = String(command || '').trim();
+        if (!raw) return '';
+        try {
+          const args = JSON.parse(raw);
+          if (args && typeof args.query === 'string') return args.query.trim();
+          if (args && Array.isArray(args.queries) && args.queries.length) return String(args.queries[0] || '').trim();
+        } catch (_) {}
+        return raw;
+      }
+
       // Remove thinking spinner helper
       let _thinkingSpinnerEl = null;
       _removeThinkingSpinner = () => {
@@ -3069,164 +3731,6 @@ import { invalidateSettings } from './appConfig.js';
         'web_search': _searchIcon,
         'web_fetch': _searchIcon,
       };
-
-      function _safeExternalToolUrl(raw) {
-        const value = String(raw || '').trim();
-        if (!value) return '';
-        try {
-          const parsed = new URL(value.includes('://') ? value : `https://${value}`);
-          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
-        } catch (_) {}
-        return '';
-      }
-
-      function _webFetchUrlFromCommand(command) {
-        const raw = String(command || '').trim();
-        if (!raw) return '';
-        try {
-          const args = JSON.parse(raw);
-          return _safeExternalToolUrl(args && args.url);
-        } catch (_) {
-          return _safeExternalToolUrl(raw.split(/\s+/)[0]);
-        }
-      }
-
-      function _webSearchQueryFromCommand(command) {
-        const raw = String(command || '').trim();
-        if (!raw) return '';
-        try {
-          const args = JSON.parse(raw);
-          if (args && typeof args.query === 'string') return args.query.trim();
-          if (args && Array.isArray(args.queries) && args.queries.length) return String(args.queries[0] || '').trim();
-        } catch (_) {}
-        return raw;
-      }
-
-      function _searxngSearchUrl(query) {
-        const q = String(query || '').trim();
-        if (!q) return '';
-        try {
-          const url = new URL('/search/web', window.location.origin);
-          url.search = '';
-          url.hash = '';
-          url.searchParams.set('q', q);
-          return url.href;
-        } catch (_) {
-          return '';
-        }
-      }
-
-      function _toolHeaderLinkHtml(url, title = 'Open link') {
-        const href = _safeExternalToolUrl(url);
-        if (!href) return '';
-        return `<a class="agent-thread-header-link" href="${uiModule.esc(href)}" target="_blank" rel="noopener noreferrer" title="${uiModule.esc(title)}" aria-label="${uiModule.esc(title)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></a>`;
-      }
-
-      function _toolHeaderHashLinkHtml(hash, title = 'Open item', iconHtml = '', className = '') {
-        const href = String(hash || '').trim();
-        if (!/^#(?:event|note|email|document|task|research|skill)-[A-Za-z0-9_.:-]+$/.test(href)) return '';
-        const cls = `agent-thread-header-link${className ? ' ' + className : ''}`;
-        return `<a class="${uiModule.esc(cls)}" href="${uiModule.esc(href)}" title="${uiModule.esc(title)}" aria-label="${uiModule.esc(title)}">${iconHtml || '<span aria-hidden="true">↗</span>'}</a>`;
-      }
-
-      function _calendarEventUidFromToolData(command, data) {
-        const direct = String((data && data.uid) || '').trim();
-        if (direct) return direct;
-        const events = data && Array.isArray(data.events) ? data.events : [];
-        if (events.length === 1 && events[0] && events[0].uid) return String(events[0].uid).trim();
-        const text = `${command || ''}\n${(data && data.output) || ''}\n${(data && data.anchor) || ''}`;
-        const match = text.match(/#event-([A-Za-z0-9_.:-]+)/);
-        return match ? match[1] : '';
-      }
-
-      function _emailToolHash(args = {}, data = null) {
-        const uid = String((data && data.uid) || args.uid || '').trim();
-        if (!/^\d+$/.test(uid)) return '';
-        const folder = String((data && data.folder) || args.folder || 'INBOX').trim() || 'INBOX';
-        const account = String((data && (data.account_id || data.account)) || args.account_id || args.account || '').trim();
-        const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
-        return `#email-${[clean(folder), uid, clean(account)].filter(Boolean).join(':')}`;
-      }
-
-      function _toolDisplayInfo(tool, command, data = null) {
-        const rawTool = String(tool || '');
-        const lower = rawTool.toLowerCase();
-        let args = null;
-        try { args = JSON.parse(command || '{}'); } catch (_) {}
-        if (lower === 'web_search' || lower.endsWith('web_search') || lower.includes('__web_search')) {
-          const q = _webSearchQueryFromCommand(command);
-          return {
-            label: '',
-            commandHtml: q
-              ? `<span class="agent-thread-summary">${uiModule.esc(q)}</span>`
-              : '',
-          };
-        }
-        if (lower === 'web_fetch' || lower.endsWith('web_fetch') || lower.includes('__web_fetch')) {
-          const url = _webFetchUrlFromCommand(command);
-          return {
-            label: '',
-            headerActionHtml: _toolHeaderLinkHtml(url, 'Open fetched page'),
-            commandHtml: url
-              ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${uiModule.esc(url)}">${uiModule.esc(url)}</a>`
-              : '',
-          };
-        }
-        if (lower === 'manage_calendar' || lower.endsWith('manage_calendar')) {
-          const action = args && args.action ? String(args.action).toLowerCase() : '';
-          const summary = args && args.summary ? String(args.summary) : '';
-          const start = args && args.start ? String(args.start).slice(0, 10) : '';
-          const end = args && args.end ? String(args.end).slice(0, 10) : '';
-          const uid = _calendarEventUidFromToolData(command, data || {});
-          const actionLabel = action.includes('create') ? 'Create event'
-            : action.includes('update') ? 'Update event'
-            : action.includes('delete') ? 'Delete event'
-            : 'Check calendar';
-          const rangeSummary = start && end ? `${start} to ${end}` : '';
-          return {
-            label: actionLabel,
-            // The calendar glyph is rendered as the action link itself.
-            headerActionHtml: '',
-            commandHtml: summary
-              ? `<div class="agent-thread-summary">${uiModule.esc(summary)}</div>`
-              : rangeSummary
-                ? `<div class="agent-thread-summary">${uiModule.esc(rangeSummary)}</div>`
-                : '',
-          };
-        }
-        const emailTool = lower.includes('email');
-        if (emailTool && (lower.includes('read_email') || lower.endsWith('read_email'))) {
-          const uid = args && args.uid ? String(args.uid) : '';
-          const folder = args && args.folder ? String(args.folder) : 'INBOX';
-          const href = _emailToolHash(args || {}, data);
-          return {
-            label: uid ? `Read email UID ${uid}` : 'Read email',
-            headerActionHtml: href
-              ? _toolHeaderHashLinkHtml(href, 'Open this email')
-              : '',
-            commandHtml: uid
-              ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(href || `#email-${uid}`)}" title="Open this email">UID ${uiModule.esc(uid)} · ${uiModule.esc(folder)}</a>`
-              : '',
-          };
-        }
-        if (emailTool && (lower.includes('list_emails') || lower.endsWith('list_emails'))) {
-          const max = args && args.max_results ? String(args.max_results) : '';
-          const folder = args && args.folder ? String(args.folder) : 'INBOX';
-          const bits = [folder, max ? `${max} latest` : 'latest'].filter(Boolean).join(' · ');
-          return {
-            label: 'Check email',
-            commandHtml: `<div class="agent-thread-summary">${uiModule.esc(bits)}</div>`,
-          };
-        }
-        if (emailTool && (lower.includes('search_emails') || lower.endsWith('search_emails'))) {
-          const q = args && args.query ? String(args.query) : '';
-          return {
-            label: 'Search email',
-            commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
-          };
-        }
-        return { label: '', commandHtml: '' };
-      }
 
       function _suppressRawToolOutput(tool, ok) {
         if (!ok) return false;
@@ -3277,10 +3781,6 @@ import { invalidateSettings } from './appConfig.js';
         uiModule.scrollHistory();
       }
 
-      function _replaceThinkingSpinner(label) {
-        _removeThinkingSpinner();
-        _showThinkingSpinner(label);
-      }
 
       // Show waiting feedback only between tool rounds, never infer thinking
       // from a text pause (which also occurs while a finished reply is saved).
@@ -3321,6 +3821,8 @@ import { invalidateSettings } from './appConfig.js';
       let _liveThinkTokenCount = 0;
       let _liveThinkToggle = null;
       let _liveThinkDomId = null;
+      let _terminalThinkingText = '';
+      let _terminalThinkingElapsed = null;
       let _liveThinkRenderThrottle = null;
       let _liveThinkLatestText = '';
       let _liveThinkTimerId = null;
@@ -3377,6 +3879,12 @@ import { invalidateSettings } from './appConfig.js';
         const nearBottom = !thinkBox || thinkBox.scrollHeight - thinkBox.clientHeight - thinkBox.scrollTop < 80;
         target.style.whiteSpace = 'pre-wrap';
         target.textContent = _liveThinkLatestText;
+        // Keep the header label stable while reasoning. Never copy thinking
+        // text into it: a late throttled commit could otherwise leak reasoning
+        // into the "View thinking process" header after finalization.
+        if (_liveThinkHeader && _liveThinkHeader.isConnected && isThinking) {
+          _liveThinkHeader.textContent = 'Thinking\u2026';
+        }
         if (thinkBox && nearBottom) thinkBox.scrollTop = thinkBox.scrollHeight;
         if (nearBottom) uiModule.scrollHistory();
       }
@@ -3482,17 +3990,83 @@ import { invalidateSettings } from './appConfig.js';
         }
       };
 
+      function _repinChatIfFollowing({ force = true } = {}) {
+        if (uiModule.getAutoScroll && !uiModule.getAutoScroll()) return;
+        try { uiModule.scrollHistory?.({ force }); } catch (_) {}
+      }
+
+      // Smoothly fold the live thinking drawer before a tool/answer replaces the round.
+      function _collapseLiveThinkingSmooth(content = _liveThinkContent) {
+        if (!content || !content.classList.contains('expanded')) return Promise.resolve();
+        // The user's sticky choice is "open": leave the drawer as it is.
+        if (window.__odysseusThinkingPrefOpen?.()) return Promise.resolve();
+        const wasFollowing = !uiModule.getAutoScroll || uiModule.getAutoScroll();
+        // The drawer shrink clamps scrollTop and fires a scroll event. Mark the
+        // animation window so the chat scroll listener never mistakes it for
+        // the user scrolling away from the bottom.
+        uiModule.beginProgrammaticScroll?.(1000);
+        const finishLayout = () => {
+          uiModule.endProgrammaticScroll?.(400);
+          if (wasFollowing) _repinChatIfFollowing({ force: true });
+        };
+        const toggle = content.closest('.thinking-section')?.querySelector('.thinking-toggle') || _liveThinkToggle;
+        const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        if (reduce) {
+          content.classList.remove('expanded');
+          toggle?.classList.remove('expanded');
+          finishLayout();
+          return Promise.resolve();
+        }
+        return new Promise(resolve => {
+          // Start from the drawer's rendered content height, not scrollHeight.
+          // An expanded drawer is capped at 300px with internal scrolling, so
+          // scrollHeight can be thousands of px; using it makes the drawer
+          // snap open to full height for one frame before collapsing.
+          const styles = getComputedStyle(content);
+          const start = Math.max(0,
+            content.getBoundingClientRect().height
+            - (parseFloat(styles.paddingTop) || 0)
+            - (parseFloat(styles.paddingBottom) || 0));
+          content.style.maxHeight = start + 'px';
+          content.style.overflow = 'hidden';
+          content.style.transition = 'max-height 0.3s ease, padding 0.3s ease';
+          void content.offsetHeight;
+          content.classList.remove('expanded');
+          if (toggle) toggle.classList.remove('expanded');
+          content.style.maxHeight = '0px';
+          content.style.paddingTop = '0px';
+          content.style.paddingBottom = '0px';
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            content.style.maxHeight = '';
+            content.style.overflow = '';
+            content.style.transition = '';
+            content.style.paddingTop = '';
+            content.style.paddingBottom = '';
+            finishLayout();
+            resolve();
+          };
+          content.addEventListener('transitionend', finish, { once: true });
+          setTimeout(finish, 380);
+        });
+      }
+
       // Shared teardown for the terminal paths that end thinking without the
       // normal </think> transition (tool_start, agent_step, [DONE], errors).
-      function _endLiveThinkingSection({ rich = true } = {}) {
+      async function _endLiveThinkingSection({ rich = true } = {}) {
         isThinking = false;
         _thinkingMode = null;
         _thinkingRecheckAt = 0;
-        _finalizeLiveThinking(_closedThinkingText(roundText), rich);
+        const _closedLiveThinking = _closedThinkingText(roundText);
         const elapsed = thinkingStartTime ? ((Date.now() - thinkingStartTime) / 1000).toFixed(1) : null;
-        if (_liveThinkHeader) _liveThinkHeader.textContent = 'View thinking process';
+        _rememberTerminalThinking(_closedLiveThinking, elapsed);
+        _finalizeLiveThinking(_closedLiveThinking, rich);
+        if (_liveThinkHeader) _liveThinkHeader.textContent = (_liveThinkContent?.classList.contains('expanded') ? 'Hide' : 'View') + ' thinking process';
         if (_liveThinkTimerEl) _liveThinkTimerEl.textContent = elapsed ? _formatThinkStats(elapsed, _liveThinkTokenCount) : '';
         _removeLiveThinkingSpinner();
+        await _collapseLiveThinkingSmooth(_liveThinkContent);
       }
 
       function _cancelThinkingGrace() {
@@ -3508,6 +4082,8 @@ import { invalidateSettings } from './appConfig.js';
         _cancelThinkingGrace();
         const closedText = _closedThinkingText(roundText);
         const thinkTextLen = closedText.trim().length;
+        _rememberTerminalThinking(closedText,
+          thinkingStartTime ? ((Date.now() - thinkingStartTime) / 1000).toFixed(1) : null);
         _finalizeLiveThinking(closedText, thinkTextLen >= 20);
 
         // Models sometimes emit a trivial marker such as <think>The</think>.
@@ -3531,7 +4107,7 @@ import { invalidateSettings } from './appConfig.js';
           accumulated = accumulated.replace(/<think>/i, '<think time="' + elapsed + '">');
           roundText = roundText.replace(/<think>/i, '<think time="' + elapsed + '">');
         }
-        if (_liveThinkHeader) _liveThinkHeader.textContent = 'View thinking process';
+        if (_liveThinkHeader) _liveThinkHeader.textContent = (_liveThinkContent?.classList.contains('expanded') ? 'Hide' : 'View') + ' thinking process';
         _removeLiveThinkingSpinner();
         if (_liveThinkTimerEl && elapsed) {
           _liveThinkTimerEl.textContent = _formatThinkStats(elapsed, _liveThinkTokenCount);
@@ -3549,6 +4125,7 @@ import { invalidateSettings } from './appConfig.js';
         if (liveHeader) liveHeader.dataset.thinkingId = thinkingId;
         if (_liveThinkContent) _liveThinkContent.id = thinkingId;
         if (_liveThinkToggle) _liveThinkToggle.id = thinkingId + '-toggle';
+        _collapseLiveThinkingSmooth(_liveThinkContent);
 
         const streamElement = _liveThinkSection ? _liveThinkSection.parentElement : roundHolder.querySelector('.stream-content');
         const replyHost = streamElement || roundHolder.querySelector('.body');
@@ -3902,7 +4479,7 @@ import { invalidateSettings } from './appConfig.js';
                   accumulated = accumulated.replace(/<think>/i, '<think time="' + _elapsedDone + '">');
                   roundText = roundText.replace(/<think>/i, '<think time="' + _elapsedDone + '">');
                 }
-                if (_liveThinkHeader) _liveThinkHeader.textContent = 'View thinking process';
+                if (_liveThinkHeader) _liveThinkHeader.textContent = (_liveThinkContent?.classList.contains('expanded') ? 'Hide' : 'View') + ' thinking process';
                 _removeLiveThinkingSpinner();
                 if (_liveThinkTimerEl && _elapsedDone) {
                   _liveThinkTimerEl.textContent = _formatThinkStats(_elapsedDone, _liveThinkTokenCount);
@@ -3930,6 +4507,7 @@ import { invalidateSettings } from './appConfig.js';
             }
             try {
               const json = JSON.parse(data);
+              if (json.images_as_links && !_isBg) markdownModule.setImagesAsLinks(true);
               if (['stable', 'complete', 'error', 'agent_terminal', 'chat_terminal'].includes(json.type)) {
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
@@ -3949,7 +4527,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (spinner && spinner.element) spinner.destroy();
                 break;
               }
-              if (json.delta || json.type === 'final_response' || json.type === 'agent_prep' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'editor_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
+              if (json.delta || json.type === 'final_response' || json.type === 'prompt_progress' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'agent_step' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
                 clearResponseTimeout();
                 clearProcessingProbe();
                 clearFirstTokenWaitTimers();
@@ -3965,12 +4543,13 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 continue;
               }
-              if (json.type === 'agent_prep') {
-                if (!_isBg) {
-                  _cancelThinkingTimer();
-                  // The existing processing row already owns this wait. Do
-                  // not create a second status bubble beside it.
-                  if (!spinner?.element) _replaceThinkingSpinner('Preparing agent');
+              if (json.type === 'prompt_progress') {
+                const done = json.processed >= json.total;
+                _promptReadPercent = done ? null : Math.floor((json.processed / json.total) * 100);
+                // Until the first reply text, the waiting ticker shows it.
+                if (!_isBg && _clientTtftSeconds != null && spinner?.element) {
+                  spinner.updateMessage(done ? 'Generating response'
+                    : `Model is reading the conversation · ${_promptReadPercent}%`);
                 }
                 continue;
               }
@@ -3983,7 +4562,6 @@ import { invalidateSettings } from './appConfig.js';
                 continue;
               }
               if (json.type === 'final_response') {
-                _editorProgress = null;
                 clearFinishEditorButton();
                 try {
                   window.dispatchEvent(new CustomEvent('odysseus:agent-final-response', { detail: json }));
@@ -3998,8 +4576,16 @@ import { invalidateSettings } from './appConfig.js';
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
                 _closeOpenThinkingMarkup(_isBg);
+                const _finalRoundThinking = _closedThinkingText(roundText);
+                if (_finalRoundThinking.trim()) {
+                  _rememberTerminalThinking(_finalRoundThinking,
+                    thinkingStartTime ? ((Date.now() - thinkingStartTime) / 1000).toFixed(1) : null);
+                } else {
+                  _terminalThinkingText = '';
+                  _terminalThinkingElapsed = null;
+                }
                 if (isThinking) {
-                  _endLiveThinkingSection({ rich: false });
+                  await _endLiveThinkingSection({ rich: false });
                 } else {
                   _cancelLiveThinkingWork();
                 }
@@ -4026,9 +4612,10 @@ import { invalidateSettings } from './appConfig.js';
                 if (threadAbove && threadAbove.classList.contains('agent-thread')) {
                   threadAbove.classList.add('has-bottom');
                 }
-                terminalFinalResponseRendered = _renderTerminalAnswer(finalText, '', json.render_owner, json.replacement_scope);
+                terminalFinalResponseRendered = _renderTerminalAnswer(finalText, '', json.render_owner, json.replacement_scope, json.drop_reasoning);
+                if (json.photo_editor_action) renderPhotoEditorApplyButton(roundHolder, json.photo_editor_action);
                 lastContentRoundHolder = roundHolder || lastContentRoundHolder;
-                uiModule.scrollHistory();
+                _repinChatIfFollowing({ force: true });
                 continue;
               }
               if (json.delta) {
@@ -4186,20 +4773,22 @@ import { invalidateSettings } from './appConfig.js';
                   _thinkingRecheckAt = _falseCloseDeadline || 0;
                   if (spinner && spinner.element) spinner.destroy();
 
-                  // Create a live thinking box — starts expanded so content streams visibly
+                  // Create a live thinking box — starts folded: the header shows a
+                  // one-line preview of the latest thought; click to read it all.
                   var thinkBody = roundHolder.querySelector('.body');
                   var thinkContent = _ensureStreamLayout(thinkBody);
                   thinkContent.style.minHeight = '';
                   _liveThinkDomId = 'live-think-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+                  const _thinkOpenCls = window.__odysseusThinkingPrefOpen?.() ? ' expanded' : '';
                   thinkContent.innerHTML = `
                     <div class="thinking-section">
                       <div class="thinking-header" data-thinking-id="${_liveThinkDomId}">
                         <div class="thinking-header-left"><span class="live-think-header-text">Thinking\u2026</span></div>
                         <span class="live-think-spinner-slot" style="flex-shrink:0;margin-left:auto;"></span>
                         <span class="live-think-timer" style="font-size:11px;opacity:0.4;font-variant-numeric:tabular-nums;margin-left:6px;margin-right:5px;"></span>
-                        <span class="thinking-toggle live-think-toggle expanded" id="${_liveThinkDomId}-toggle"></span>
+                        <span class="thinking-toggle live-think-toggle${_thinkOpenCls}" id="${_liveThinkDomId}-toggle"></span>
                       </div>
-                      <div class="thinking-content expanded" id="${_liveThinkDomId}">
+                      <div class="thinking-content${_thinkOpenCls}" id="${_liveThinkDomId}">
                         <div class="thinking-content-inner live-think-inner"></div>
                       </div>
                     </div>`;
@@ -4380,13 +4969,27 @@ import { invalidateSettings } from './appConfig.js';
                   _sourcesData = json.data; _sourcesType = 'web';
                   _sourcesHtml = _buildSourcesBox(json.data, 'web');
                 }
+              } else if (json.type === 'followups') {
+                if (_isBg) {
+                  var bgF = _backgroundStreams.get(streamSessionId);
+                  if (bgF) bgF.followups = json.data;
+                  continue;
+                }
+                if (json.data && json.data.length > 0) _followupsData = json.data;
+              } else if (json.type === 'images') {
+                if (_isBg) {
+                  var bgImgs = _backgroundStreams.get(streamSessionId);
+                  if (bgImgs) bgImgs.images = json.data;
+                  continue;
+                }
+                if (json.data && json.data.length > 0) _imagesData = json.data;
               } else if (json.type === 'workspace_rejected') {
                 // Server refused to bind the posted workspace (deleted folder,
                 // file path, sensitive dir, filesystem root). Clear the stored
                 // value so the pill stops claiming a confinement that is not in
                 // effect, and tell the user.
                 const _wsPath = (json.data && json.data.path) || '';
-                import('./workspace.js').then((m) => {
+                import('./workspace.js?v=20261231release104').then((m) => {
                   const ws = m.default || m;
                   if (ws && ws.setWorkspace) ws.setWorkspace('');
                 });
@@ -4451,7 +5054,7 @@ import { invalidateSettings } from './appConfig.js';
                   }
                 }
               } else if (json.type === 'rounds_exhausted') {
-                // The agent hit the per-turn step limit while still working.
+                // The agent hit a per-turn limit while still working.
                 // Offer a Continue button instead of stalling silently.
                 // NOTE: append to the chat-history container (bottom), NOT the
                 // message body — the body innerHTML is re-rendered at stream
@@ -4466,7 +5069,7 @@ import { invalidateSettings } from './appConfig.js';
                   note.className = 'stopped-indicator rounds-exhausted';
                   const label = document.createElement('span');
                   label.className = 'rounds-exhausted-label';
-                  label.textContent = `Reached the ${json.rounds || ''}-step limit — not finished.`;
+                  label.textContent = `${json.reason}. Not finished.`;
                   note.appendChild(label);
                   const contBtn = document.createElement('button');
                   contBtn.className = 'continue-btn';
@@ -4479,14 +5082,16 @@ import { invalidateSettings } from './appConfig.js';
                     _pendingContinue = _holder;
                     const msgInput = uiModule.el('message');
                     if (msgInput) {
-                      msgInput.value = 'You hit the step limit before finishing — the task is not complete. Continue from exactly where you left off and keep going until it is done. Do NOT repeat work already done.';
+                      msgInput.value = 'You had to stop before finishing. The task is not complete. Continue from exactly where you left off and keep going until it is done. Do NOT repeat work already done.';
                       const sb = document.querySelector('.send-btn');
                       if (sb) sb.click();
                     }
                   });
                   note.appendChild(contBtn);
                   _chatBox.appendChild(note);
-                  try { note.scrollIntoView({ block: 'end', behavior: 'smooth' }); } catch (_) { uiModule.scrollHistory && uiModule.scrollHistory(); }
+                  if (uiModule.getAutoScroll?.() !== false) {
+                    try { note.scrollIntoView({ block: 'end', behavior: 'smooth' }); } catch (_) { uiModule.scrollHistory && uiModule.scrollHistory(); }
+                  }
                 }
               } else if (json.type === 'model_actual') {
                 if (!_isBg) {
@@ -4527,7 +5132,9 @@ import { invalidateSettings } from './appConfig.js';
                           }
                           continue;
                         }
-                        const _card = _aw.querySelector('.attach-card[data-name="' + (_att.name || '').replace(/"/g, '\\"') + '"]');
+                        const _card = window.CSS?.escape
+                          ? _aw.querySelector(`.attach-card[data-name="${CSS.escape(String(_att.name || ''))}"]`)
+                          : null;
                         const _iw = document.createElement('div');
                         _iw.className = 'attach-image-preview';
                         _iw.dataset.fileId = _att.id;
@@ -4552,7 +5159,9 @@ import { invalidateSettings } from './appConfig.js';
                         }
                         if (_card) _card.replaceWith(_iw); else _aw.appendChild(_iw);
                       } else {
-                        const _card = _aw.querySelector('.attach-card[data-name="' + (_att.name || '').replace(/"/g, '\\"') + '"]');
+                        const _card = window.CSS?.escape
+                          ? _aw.querySelector(`.attach-card[data-name="${CSS.escape(String(_att.name || ''))}"]`)
+                          : null;
                         if (_card && _att.id) {
                           _card.dataset.fileId = _att.id;
                           _card.style.cursor = 'pointer';
@@ -4649,6 +5258,15 @@ import { invalidateSettings } from './appConfig.js';
                   refreshChatContextHeader('metrics');
                 }
 
+              } else if (json.type === 'user_message_saved') {
+                // The user bubble gets its DB id too, so regenerating or
+                // editing it later cuts the chat by id, not page position.
+                if (!_isBg && json.id) {
+                  if (_userMsgEl) _userMsgEl.dataset.dbId = json.id;
+                  else if (_regenKeptUserBubble) _regenKeptUserBubble.dataset.dbId = json.id;
+                  _regenKeptUserBubble = null;
+                }
+
               } else if (json.type === 'message_saved') {
                 // Wire the persisted DB id onto the just-streamed bubble so it
                 // can be edited/deleted immediately, without reloading the chat.
@@ -4657,7 +5275,6 @@ import { invalidateSettings } from './appConfig.js';
                 if (holder && json.id) holder.dataset.dbId = json.id;
 
               } else if (json.type === 'tool_start') {
-                _editorProgress = null;
                 // A tool call is the model's first completed output for this
                 // round, even though it is rendered as a structured card
                 // rather than prose. Stop the initial TTFT ticker here so
@@ -4671,7 +5288,7 @@ import { invalidateSettings } from './appConfig.js';
                 _removeThinkingSpinner();
                 // Force-close thinking if still open — tools are real content, not thinking
                 if (isThinking) {
-                  _endLiveThinkingSection({ rich: false });
+                  await _endLiveThinkingSection({ rich: false });
                 }
                 // --- Finalize current text bubble (only once per round) ---
                 if (spinner && spinner.element) spinner.destroy();
@@ -4679,6 +5296,50 @@ import { invalidateSettings } from './appConfig.js';
 
                 // Track tool name for contextual spinner labels
                 _lastToolName = json.tool || '';
+
+                const _toolLower = String(json.tool || '').toLowerCase();
+                const _isSearchTool = _toolLower === 'web_search' || _toolLower.endsWith('__web_search') || _toolLower.endsWith('.web_search');
+                if (_isSearchTool && !_agentSearchPreviewShown) {
+                  const _searchQuery = _webSearchQueryFromCommand(json.full_command || json.command || '');
+                  if (_searchQuery) {
+                    const _autoReady = _autoQuickLookupReply?.el?.isConnected
+                      && _autoQuickLookupReply.el.dataset.quickLookupReady === 'true';
+                    if (_autoReady) {
+                      _agentSearchPreviewShown = true;
+                      _autoQuickLookupReply = null;
+                      _autoQuickLookupDone = null;
+                      _autoQuickLookupController = null;
+                    } else {
+                      let _pendingResult = null;
+                      if (_autoQuickLookupDone && _autoQuickLookupController
+                          && !_autoQuickLookupController.signal.aborted) {
+                        _pendingResult = await Promise.race([
+                          _autoQuickLookupDone,
+                          new Promise(resolve => setTimeout(() => resolve(null), 900)),
+                        ]);
+                      }
+                      const _normSearch = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+                      const _pendingQuery = _normSearch(_pendingResult?.query);
+                      const _agentQuery = _normSearch(_searchQuery);
+                      const _sameQuery = !!_pendingQuery && !!_agentQuery
+                        && (_pendingQuery === _agentQuery || _agentQuery.includes(_pendingQuery) || _pendingQuery.includes(_agentQuery));
+                      const _reusePending = !!_pendingResult && _sameQuery
+                        && _autoQuickLookupReply?.el?.isConnected;
+                      if (_reusePending) {
+                        _agentSearchPreviewShown = true;
+                        _autoQuickLookupReply = null;
+                      } else {
+                        try { _autoQuickLookupController?.abort(); } catch (_) {}
+                        _autoQuickLookupReply?.el?.remove();
+                        _autoQuickLookupReply = null;
+                        _agentSearchPreviewShown = true;
+                        slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: !isIncognitoForSend, sessionId: streamSessionId }).catch(() => {});
+                      }
+                      _autoQuickLookupDone = null;
+                      _autoQuickLookupController = null;
+                    }
+                  }
+                }
 
                 // --- Thread timeline: group tools in a thread container ---
                 const cmd = json.command || '';
@@ -4695,7 +5356,7 @@ import { invalidateSettings } from './appConfig.js';
                   // Skip hidden (empty) bubbles and thinking spinners
                   if (child.style.display === 'none' || child.classList.contains('agent-thinking-dots')) continue;
                   // Stop if we hit a visible message bubble (has real content between tools)
-                  if (child.classList.contains('msg')) break;
+                  if (child.classList.contains('msg') || child.classList.contains('ask-user-card')) break;
                 }
                 if (threadWrap) {
                   // Continuing an existing thread — remove has-bottom (agent_step may have set it
@@ -4715,7 +5376,7 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 threadWrap.classList.add('streaming');
                 lastToolThread = threadWrap;
-		                const toolInfo = _toolDisplayInfo(json.tool, cmd, json);
+		                const toolInfo = toolDisplayInfo(json.tool, cmd, json);
 	                const toolLabel = toolInfo.label || _toolLabels[json.tool.toLowerCase()] || json.tool;
                 const toolIcon = renderToolIcon(json.tool, cmd, json) || `<span class="agent-thread-icon">\u25B6</span>`;
 	                const toolHeaderAction = toolInfo.headerActionHtml || '';
@@ -4759,12 +5420,7 @@ import { invalidateSettings } from './appConfig.js';
                   // Hundredths so it visibly counts sub-second (1.00, 1.05, …).
                   el2.textContent = s < 60 ? `${s.toFixed(2)}s` : `${Math.floor(s / 60)}m ${(s % 60).toFixed(2).padStart(5, '0')}s`;
                 }, 50);
-                uiModule.scrollHistory();
-
-              } else if (json.type === 'editor_progress') {
-                if (_isBg) continue;
-                _editorProgress = json;
-                if (spinner?.element) _startTtftDisplay();
+                _repinChatIfFollowing({ force: true });
 
               } else if (json.type === 'tool_progress') {
                 // Long-running subprocess (bash, python) is still in
@@ -4774,7 +5430,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (_isBg) continue;
                 if (!currentToolBubble) continue;
                 const isImageProgress = /image/i.test(String(json.tool || '')) || /image/i.test(String(json.message || ''));
-                if (json.total || json.percent != null || isImageProgress) {
+                if (!isImageProgress && (json.total || json.percent != null)) {
                   const content = currentToolBubble.querySelector('.agent-thread-content');
                   if (content) {
                     let progressEl = currentToolBubble.querySelector('.agent-image-progress');
@@ -4822,6 +5478,8 @@ import { invalidateSettings } from './appConfig.js';
                   window.dispatchEvent(new CustomEvent('odysseus:agent-tool-output', { detail: json }));
                 } catch (_) {}
                 if (_isBg) continue;
+                // Deferred batch members have no start event of their own.
+                if (json.deferred) continue;
                 // --- Update the current thread node ---
                 if (currentToolBubble) {
                   // Stop wave animation + the per-second cooking ticker
@@ -4833,11 +5491,23 @@ import { invalidateSettings } from './appConfig.js';
                     clearInterval(currentToolBubble._elapsedTicker);
                     currentToolBubble._elapsedTicker = null;
                   }
-                  const ok = (json.exit_code === 0 || json.exit_code == null);
+                  const status = chatRenderer.toolPresentation(json);
+                  const ok = status.ok;
                   const cmd = json.command || '';
+                  const guardBlocked = json.blocked === true && json.policy === 'external_untrusted_context';
+                  if (guardBlocked) {
+                    const now = Date.now();
+                    if (!window._piGuardToastAt || now - window._piGuardToastAt > 8000) {
+                      window._piGuardToastAt = now;
+                      try { uiModule.showError('Prompt-injection guard blocked a tool. Turn it off in Settings → Tools → Agent.'); } catch (_) {}
+                    }
+                  }
                   let outHtml = '';
+                  if (guardBlocked) {
+                    outHtml = '<div style="margin:2px 0 6px;padding:6px 8px;border-left:3px solid var(--red);border-radius:4px;background:color-mix(in srgb, var(--red) 10%, transparent);font-size:11px;line-height:1.4;">Blocked by the <strong>prompt-injection guard</strong>. Turn it off in Settings → Tools → Agent → Prompt-injection guard, then retry.</div>';
+                  }
                   if (!_suppressRawToolOutput(json.tool, ok) && json.output && json.output.trim()) {
-                    outHtml = `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(json.output)}</pre></details>`;
+                    outHtml += `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(json.output)}</pre></details>`;
                   }
                   // File-write diff (write_file): show a before/after unified diff.
                   let diffHtml = '';
@@ -4865,8 +5535,8 @@ import { invalidateSettings } from './appConfig.js';
                   }
                   // For file edits the "command" is the raw JSON args — redundant
                   // next to the diff, so hide it when we have a diff to show.
-	                  const toolInfo2 = _toolDisplayInfo(json.tool, cmd, json);
-		                  const browserTool = _isPrivateBrowserTool(json.tool);
+	                  const toolInfo2 = toolDisplayInfo(json.tool, cmd, json);
+		                  const browserTool = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!json.screenshot);
 		                  const toolHeaderAction2 = toolInfo2.headerActionHtml || '';
                   const toolIcon2 = renderToolIcon(json.tool, cmd, json);
 		                  const cmdHtml2 = browserTool ? '' : (toolInfo2.commandHtml || ((cmd && !(json.diff && json.diff.text)) ? `<pre class="agent-thread-cmd">${esc(cmd)}</pre>` : ''));
@@ -4879,16 +5549,24 @@ import { invalidateSettings } from './appConfig.js';
                     outHtml = _privateBrowserPreviewHtml(cmd, json.screenshot) + outHtml;
                   }
 	                  const _wasOpen = currentToolBubble.classList.contains('open') || browserTool;
-                  currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error') + (_wasOpen ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
-                  currentToolBubble.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${ok ? '\u2713' : '\u2717'}</span>${toolIcon2}<span class="agent-thread-tool">${esc(toolInfo2.label || json.tool)}</span>${toolHeaderAction2}<span class="agent-thread-status">${ok ? 'done' : 'failed'}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${cmdHtml2}${outHtml}${diffHtml}</div>`;
+                  // Found emails are links, so show them at once, as the reloaded chat does.
+                  const _emailAutoOpen = _toolHasEmailResults(json.tool, cmd, json);
+                  currentToolBubble.className = 'agent-thread-node' + status.className + (_wasOpen || _emailAutoOpen ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
+                  currentToolBubble.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${status.icon}</span>${toolIcon2}<span class="agent-thread-tool">${esc(toolInfo2.label || json.tool)}</span>${toolHeaderAction2}<span class="agent-thread-status">${status.label}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${cmdHtml2}${outHtml}${diffHtml}</div>`;
                   // Reset so thinking spinner between tools says "Thinking" not the old tool's label
                   _lastToolName = '';
-                  uiModule.scrollHistory();
+                  _repinChatIfFollowing({ force: true });
                 }
                 // --- Render generated images inline ---
-                if (json.image_url) {
-                  _rememberGeneratedImage(json);
-                  _appendGeneratedImageBubble(json, streamSessionId);
+                // Tools may carry the image URL either as a structured field
+                // or as JSON inside `output` (older MCP/agent shapes). Saved
+                // history already normalizes both via generatedImageResult;
+                // use the same normalizer live so the image does not wait for
+                // a refresh.
+                const liveImage = generatedImageResult(json);
+                if (liveImage) {
+                  _rememberGeneratedImage(liveImage);
+                  _appendGeneratedImageBubble(liveImage, streamSessionId);
                 }
                 // --- Render browser screenshots in tool output ---
                 if (json.screenshot && currentToolBubble) {
@@ -4896,7 +5574,8 @@ import { invalidateSettings } from './appConfig.js';
                   if (contentEl) {
                     _updatePrivateBrowserPreview(json, contentEl);
                     const screenshotSrc = chatRenderer.safeToolScreenshotSrc(json.screenshot);
-                    if (screenshotSrc && !_isPrivateBrowserTool(json.tool)) {
+                    const browserVisual = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!screenshotSrc);
+                    if (screenshotSrc && !browserVisual) {
                       const details = document.createElement('details');
                       details.className = 'agent-tool-output';
                       const summary = document.createElement('summary');
@@ -4997,7 +5676,6 @@ import { invalidateSettings } from './appConfig.js';
               } else if (json.type === 'doc_update') {
                 // doc_update means the server already saved the doc to DB.
                 if (_isBg) continue;
-                _editorProgress = null;
                 if (documentModule) {
                   documentModule.handleDocUpdate(json);
                 }
@@ -5005,17 +5683,10 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'doc_suggestions') {
                 if (_isBg) continue;
-                _editorProgress = null;
                 if (documentModule && documentModule.handleDocSuggestions) {
                   documentModule.handleDocSuggestions(json);
                 }
                 offerFinishEditorTurn();
-
-              } else if (json.type === 'email_open') {
-                if (_isBg) continue;
-                import('./emailLibrary.js?v=20260915trashmove2').then(mod =>
-                  mod.openEmailFromTool(json, () => sessionModule.getCurrentSessionId() === streamSessionId)
-                ).catch(err => uiModule.showToast(`Could not open email: ${err.message}`));
 
               } else if (json.type === 'ui_control') {
                 if (_isBg) continue;
@@ -5028,7 +5699,10 @@ import { invalidateSettings } from './appConfig.js';
                 // versions have identical behavior.
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
-                chatRenderer.renderAskUserCard(json.data || {});
+                const card = chatRenderer.renderAskUserCard(json.data || {});
+                if (card && json.data?.kind === 'tool_approval') {
+                  approvalQuestion = json.data.question;
+                }
 
               } else if (json.type === 'plan_update') {
                 if (_isBg) continue;
@@ -5049,135 +5723,27 @@ import { invalidateSettings } from './appConfig.js';
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
                 if (isThinking) {
-                  _endLiveThinkingSection({ rich: false });
+                  await _endLiveThinkingSection({ rich: false });
                 } else {
                   _cancelLiveThinkingWork();
                 }
                 _finalizeRoundRender();
-                // Mark thread as connected to bubble below
-                const _activeThread = document.querySelector('.agent-thread.streaming');
-                if (_activeThread) {
-                  _activeThread.classList.add('has-bottom');
-                }
-                // --- New round: create fresh AI bubble with spinner ---
-                currentToolBubble = null;
-                roundFinalized = false;
-                terminalFinalResponseRendered = false;
-                roundFinalization = null;
-                isThinking = false;
-                roundReplyText = null;
-                _thinkingMode = null;
-                _thinkingRecheckAt = 0;
-                _thinkingAnalysisGate.reset();
-                _roundDisplayProjector.reset();
-                _replyDisplayProjector.reset();
-                _docFenceOpened = false;
-                const box = document.getElementById('chat-history');
-                const newWrap = document.createElement('div');
-                newWrap.className = 'msg msg-ai msg-continuation streaming';
-                // Add model name label
-                const newRole = document.createElement('div');
-                newRole.className = 'role';
-                const metaS = sessionModule.getSessions().find(s => s.id === streamSessionId);
-                inheritModelRouteState(holder, roundHolder, newWrap, metaS?.model || modelName);
-                const _roundRequested = newWrap._requestedModel;
-                const _roundActual = newWrap._actualModel;
-                newRole.textContent = _modelRouteLabel(
-                  _roundRequested,
-                  _roundActual,
-                  newWrap._requestedEndpointLabel,
-                  newWrap._actualEndpointLabel,
-                  newWrap._requestedEndpointId,
-                  newWrap._actualEndpointId,
-                ) || '';
-                _applyModelColor(newRole, _roundActual);
-                newWrap.appendChild(newRole);
-                const newBody = document.createElement('div');
-                newBody.className = 'body';
-                newWrap.appendChild(newBody);
-                box.appendChild(newWrap);
-                roundHolder = newWrap;
-                roundText = '';
-                // Destroy any previous spinner before creating new one
-                if (spinner && spinner.element) spinner.destroy();
-                // Show spinner while waiting for text (skip for research — has its own progress)
-                if (!_researchingStreamIds.has(streamSessionId)) {
-                  spinner = spinnerModule.create('Generating response', 'right', 'wave');
-                  newBody.appendChild(spinner.createElement());
-                  spinner.start();
-                }
-                if (streamingTTS) window.aiTTSManager._streamSentencesSent = 0;
-                uiModule.scrollHistory();
-              } else if (json.type === 'budget_exceeded') {
-                if (_isBg) continue;
-                _cancelThinkingTimer();
-                _removeThinkingSpinner();
-                const budgetDiv = document.createElement('div');
-                budgetDiv.style.cssText = 'font-size:11px;opacity:0.6;font-style:italic;padding:4px 8px;margin:4px 0;';
-                budgetDiv.textContent = `Tool budget reached (${json.used}/${json.limit} calls). Agent stopped.`;
-                const chatBox = document.getElementById('chat-history');
-                chatBox.appendChild(budgetDiv);
-
-              } else if (json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted') {
-                if (_isBg) continue;
-                _cancelThinkingTimer();
-                _removeThinkingSpinner();
-                const guardDiv = document.createElement('div');
-                guardDiv.className = 'stopped-indicator';
-                const guardLabel = document.createElement('span');
-                guardLabel.textContent = `[Agent guard: ${json.message || json.reason || 'internal stop'}]`;
-                guardDiv.appendChild(guardLabel);
-                const targetBody = roundHolder && roundHolder.querySelector('.body');
-                if (targetBody) targetBody.appendChild(guardDiv);
-                else {
-                  const chatBox = document.getElementById('chat-history');
-                  if (chatBox) chatBox.appendChild(guardDiv);
-                }
-
+                _startNextRound();
               } else if (json.type === 'teacher_takeover') {
-                if (!_turnRendering.accepts(json)) continue;
                 if (_isBg) continue;
+                _teacherTookOver = true;
+                _closeOpenThinkingMarkup(_isBg);
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
-                // Finalize any in-flight bubble so the takeover banner
-                // separates student attempt from teacher attempt.
-                if (spinner && spinner.element) { try { spinner.destroy(); } catch(_){} spinner = null; }
-                const chatBox = document.getElementById('chat-history');
-                const banner = document.createElement('div');
-                banner.className = 'teacher-takeover-banner';
-                banner.style.cssText = 'margin:10px 0;padding:8px 12px;border-left:3px solid #c08a3e;background:rgba(192,138,62,0.08);font-size:12px;color:var(--fg);border-radius:4px;';
-                const teacherName = json.teacher_model || 'teacher';
-                const why = json.student_failure ? ` &mdash; <span style="opacity:0.7">${esc(json.student_failure)}</span>` : '';
-                banner.innerHTML = `<strong>Teacher takeover:</strong> escalating to <code>${esc(teacherName)}</code>${why}`;
-                chatBox.appendChild(banner);
-                // Reset round bubble state so the teacher's first text starts a new bubble
-                roundHolder = null;
-                roundText = '';
-                roundFinalized = false;
-                terminalFinalResponseRendered = false;
-                roundFinalization = null;
-                currentToolBubble = null;
-                uiModule.scrollHistory();
+                _finalizeRoundRender();
+                document.getElementById('chat-history').appendChild(chatRenderer.takeoverNote(json));
+                roundHolder = { _requestedModel: json.model }; // what follows is the teacher's
+                _startNextRound();
 
-              } else if (json.type === 'skill_saved') {
+              } else if (json.type === 'escalation_failed') {
                 if (_isBg) continue;
-                const chatBox = document.getElementById('chat-history');
-                const note = document.createElement('div');
-                note.className = 'skill-saved-note';
-                note.style.cssText = 'margin:6px 0;padding:6px 10px;border-left:3px solid #4a8a4a;background:rgba(74,138,74,0.07);font-size:12px;color:var(--fg);border-radius:4px;';
-                note.innerHTML = `<strong>Skill learned:</strong> <code>${esc(json.name || '')}</code>${json.category ? ` <span style="opacity:0.6">[${esc(json.category)}]</span>` : ''}`;
-                chatBox.appendChild(note);
-                uiModule.scrollHistory();
-
-              } else if (json.type === 'escalation_failed' || json.type === 'skill_save_failed') {
-                if (_isBg) continue;
-                const chatBox = document.getElementById('chat-history');
-                const note = document.createElement('div');
-                note.className = 'escalation-failed-note';
-                note.style.cssText = 'margin:6px 0;padding:6px 10px;border-left:3px solid #8a4a4a;background:rgba(138,74,74,0.07);font-size:12px;color:var(--fg);border-radius:4px;';
-                const label = json.type === 'escalation_failed' ? 'Teacher could not solve it' : 'Skill not saved';
-                note.innerHTML = `<strong>${label}:</strong> <span style="opacity:0.75">${esc(json.reason || '')}</span>`;
-                chatBox.appendChild(note);
+                document.getElementById('chat-history').appendChild(
+                  chatRenderer.turnNote(`The teacher could not solve it either. ${json.reason || ''}`));
                 uiModule.scrollHistory();
 
               } else if (json.error) {
@@ -5270,7 +5836,7 @@ import { invalidateSettings } from './appConfig.js';
         // resume mechanism as the user-stop "[Message interrupted]" button.
         try {
           const _usedTools = holder.querySelector('.agent-thread-node');
-          const _proseLen = (accumulated || '').replace(/<[^>]*>/g, '').trim().length;
+          const _proseLen = String(accumulated || '').trim().length;
           if (_usedTools && _proseLen < 24 && !holder.querySelector('.agent-continue-btn')) {
             const _stall = document.createElement('div');
             _stall.className = 'stopped-indicator';
@@ -5321,7 +5887,7 @@ import { invalidateSettings } from './appConfig.js';
 	          if (_suppressThinkingForPersona()) {
 	            const _personaFinal = _visiblePersonaReplyText(finalDisplay);
 	            _body4.innerHTML = (_sourcesData ? _buildSourcesBox(_sourcesData, _sourcesType, _wasExpanded) : '')
-	              + (_personaFinal.trim() ? markdownModule.mdToHtml(markdownModule.squashOutsideCode(_personaFinal)) : '')
+	              + (_personaFinal.trim() ? linkifyEmailReferences(markdownModule.mdToHtml(markdownModule.squashOutsideCode(_personaFinal))) : '')
 	              + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
 	          } else {
 
@@ -5364,7 +5930,7 @@ import { invalidateSettings } from './appConfig.js';
 	            }
 	            if (_liveReplyEl && _finalReply) {
 	              // Render reply into the live-reply container (thinking bar already showing)
-	              var _replyHtml = markdownModule.mdToHtml(markdownModule.squashOutsideCode(_finalReply));
+	              var _replyHtml = linkifyEmailReferences(markdownModule.mdToHtml(markdownModule.squashOutsideCode(_finalReply)));
 	              _liveReplyEl.innerHTML = _replyHtml;
 	              _liveReplyEl.classList.remove('live-reply-content');
 	              if (_sourcesData) {
@@ -5376,7 +5942,7 @@ import { invalidateSettings } from './appConfig.js';
 	            } else {
 	              // Full re-render (reply empty or no live-reply container)
 	              _body4.innerHTML = (_sourcesData ? _buildSourcesBox(_sourcesData, _sourcesType, _wasExpanded) : '')
-	                + markdownModule.processWithThinking(markdownModule.squashOutsideCode(finalDisplay))
+	                + linkifyEmailReferences(markdownModule.processWithThinking(markdownModule.squashOutsideCode(finalDisplay)))
 	                + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
 	            }
 	          }
@@ -5438,6 +6004,13 @@ import { invalidateSettings } from './appConfig.js';
         if (!footerTarget.querySelector('.msg-footer')) {
           footerTarget.appendChild(createMsgFooter(footerTarget, { animate: true }));
         }
+        const _imagesBody = footerTarget.querySelector('.body');
+        if (_imagesData && _imagesData.length && _imagesBody && !_imagesBody.querySelector('.chat-images')) {
+          _imagesBody.insertAdjacentHTML('beforeend', chatRenderer.buildImageResults(_imagesData));
+        }
+        if (_followupsData && _followupsData.length && !footerTarget.querySelector('.followup-suggestions')) {
+          footerTarget.insertAdjacentHTML('beforeend', chatRenderer.buildFollowups(_followupsData));
+        }
         if (_generatedImagesForTurn.length && !_isBgFinal) {
           _generatedImagesForTurn.forEach(imgData => _appendGeneratedImageBubble(imgData, streamSessionId));
         }
@@ -5462,7 +6035,7 @@ import { invalidateSettings } from './appConfig.js';
           const ttsBtn = holder.querySelector('.ai-tts-button');
           if (ttsBtn) {
             var ICON_PLAY_TTS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
-            var ICON_STOP_TTS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
+            var ICON_STOP_TTS = '<svg class="tts-wave" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect class="tts-wave-bar" x="3" y="9" width="3" height="6" rx="1.5"/><rect class="tts-wave-bar" x="8" y="5" width="3" height="14" rx="1.5"/><rect class="tts-wave-bar" x="13" y="2" width="3" height="20" rx="1.5"/><rect class="tts-wave-bar" x="18" y="7" width="3" height="10" rx="1.5"/></svg>';
             const resetFn = () => {
               ttsBtn.innerHTML = ICON_PLAY_TTS;
               ttsBtn.classList.remove('playing', 'loading');
@@ -5477,12 +6050,12 @@ import { invalidateSettings } from './appConfig.js';
               if (window.aiTTSManager.isPlaying || window.aiTTSManager._processing) {
                 ttsBtn.innerHTML = ICON_STOP_TTS;
                 ttsBtn.classList.add('playing');
-                ttsBtn.style.color = '#ccc';
+                ttsBtn.style.color = 'var(--brand-color, var(--red))';
                 ttsBtn.title = 'Stop';
               }
             } else {
               // Non-streaming fallback (autoPlay toggled mid-stream, etc.)
-              window.aiTTSManager.enqueue(accumulated, ttsBtn, resetFn);
+              window.aiTTSManager.enqueue(accumulated, ttsBtn, resetFn, footerTarget);
             }
           }
         }
@@ -5530,6 +6103,7 @@ import { invalidateSettings } from './appConfig.js';
         }
         // Reconcile only the final answer; the tool timeline retains its DOM.
         uiModule.restoreHistoryScroll?.(_terminalScrollSnapshot);
+        _repinChatIfFollowing({ force: true });
 
         // A saved answer can correct the live answer without rebuilding the turn.
         if (!_pendingContinue) {
@@ -5542,10 +6116,12 @@ import { invalidateSettings } from './appConfig.js';
             await _replaceLiveTurnWithSavedAssistantMessage();
           }
           if (_streamTurnMarker && _streamTurnMarker.parentNode) {
-            _turnRendering.settle();
+            _turnRendering.settle(approvalQuestion);
             _streamTurnMarker.remove();
           }
         }
+        // Two models answered: show the two messages as they were saved.
+        if (_teacherTookOver) _showSavedChatAfterStream(streamSessionId);
       } // end if (!_isBgFinal)
 
     } catch (err) {
@@ -5764,16 +6340,7 @@ import { invalidateSettings } from './appConfig.js';
           if (!(isRecoverableStreamError(err) && _tryAutoRecover(_catchViewHolder, accumulated, streamSessionId))) {
             if (err.terminalStreamError) {
               if (_canonicalTerminalSaved) {
-                // Let this stream's finally block clear foreground state before
-                // reselecting; otherwise selectSession would detach the already
-                // terminal reader and leave a stale background-stream marker.
-                setTimeout(async () => {
-                  if (sessionModule.getCurrentSessionId() === streamSessionId) {
-                    await sessionModule.selectSession(streamSessionId, { showLoading: false });
-                  } else {
-                    await sessionModule.loadSessions();
-                  }
-                }, 0);
+                _showSavedChatAfterStream(streamSessionId);
               } else {
                 // Streamed text is not evidence of a saved terminal record.
                 // Reloading here erases partial replies when an upstream
@@ -5781,7 +6348,6 @@ import { invalidateSettings } from './appConfig.js';
                 // Preserve the live answer and append the escaped error.
                 const terminalBody =
                   _catchViewHolder?.querySelector('.body')
-                  || roundHolder?.querySelector('.body')
                   || document.querySelector('.msg-ai:last-of-type .body');
                 if (terminalBody) {
                   const terminalNote = document.createElement('div');
@@ -5797,8 +6363,7 @@ import { invalidateSettings } from './appConfig.js';
               || document.querySelector('.msg-ai:last-of-type .body');
             if (errorHolder) {
               let errMsg = `Error: ${err.message}`;
-              // Add hint for tool-call errors
-              if (err.message && (err.message.includes('tool') || err.message.includes('auto'))) {
+              if (reportsMissingToolSupport(err.message)) {
                 errMsg += '\n\nThis model may not support tools — try switching to Chat mode.';
               }
               typewriterInto(errorHolder, errMsg);
@@ -5807,7 +6372,6 @@ import { invalidateSettings } from './appConfig.js';
         }
       }
     } finally {
-      _editorProgress = null;
       document.querySelectorAll('.agent-finish-editor').forEach(button => button.remove());
       _settleTurnRendering();
       _cancelLiveThinkingWork();
@@ -5912,9 +6476,6 @@ import { invalidateSettings } from './appConfig.js';
           _researchBtn.classList.remove('active');
           _researchBtn.style.display = 'none';
         }
-        // Also sync overflow and tool sidebar buttons
-        const _overflowRes = _el('overflow-research-btn');
-        if (_overflowRes) _overflowRes.classList.remove('active');
         const _toolRes = _el('tool-research-btn');
         if (_toolRes) _toolRes.classList.remove('active');
 
@@ -6030,42 +6591,7 @@ import { invalidateSettings } from './appConfig.js';
   }
 
   function _removeStallBanner() {
-    const b = document.getElementById('stall-banner');
-    if (b) b.remove();
     _stallBannerShown = false;
-  }
-  function _showStallBanner(secs) {
-    if (document.getElementById('stall-banner')) return;
-    _stallBannerShown = true;
-    const box = document.getElementById('chat-history');
-    if (!box) return;
-    const bar = document.createElement('div');
-    bar.id = 'stall-banner';
-    bar.className = 'stall-banner';
-    const mins = Math.floor(secs / 60);
-    const label = mins >= 1 ? `${mins}m` : `${secs}s`;
-    bar.innerHTML = `<span class="stall-banner-txt">Quiet for ${label} — still working?</span>`;
-    const cont = document.createElement('button');
-    cont.className = 'stall-banner-btn';
-    cont.textContent = 'Nudge it';
-    cont.title = 'Stop the stalled stream and ask it to continue';
-    cont.addEventListener('click', () => {
-      _removeStallBanner();
-      const mi = uiModule.el('message');
-      if (mi) {
-        mi.value = 'Are you still working? If you stopped, continue exactly where you left off and finish the task.';
-        const sb = document.querySelector('.send-btn');
-        if (sb) sb.click();
-      }
-    });
-    const stop = document.createElement('button');
-    stop.className = 'stall-banner-btn stall-banner-stop';
-    stop.textContent = 'Stop';
-    stop.addEventListener('click', () => { _removeStallBanner(); abortCurrentRequest(true); });
-    bar.appendChild(cont);
-    bar.appendChild(stop);
-    box.appendChild(bar);
-    if (uiModule.scrollHistory) uiModule.scrollHistory();
   }
   async function _probeStaleLocalStream() {
     const active = _getForegroundStreamState();
@@ -6081,7 +6607,15 @@ import { invalidateSettings } from './appConfig.js';
         cache: 'no-store',
       });
       if (!_getForegroundStreamState() || _backgroundStreams.has(sid)) return;
-      if (res.status !== 404) return;
+      // The server now reports "no active stream" as 200 {status:"idle"} (an
+      // older server used 404); a body with status "streaming" means it is NOT
+      // stale. Accept both so the watchdog keeps working across deploys.
+      if (res.status !== 404 && !res.ok) return;
+      let _probe = null;
+      try { _probe = await res.json(); } catch (_) { _probe = null; }
+      const _noActiveStream = res.status === 404 || (res.ok && _probe &&
+        typeof _probe.status === 'string' && _probe.status !== 'streaming');
+      if (!_noActiveStream) return;
 
       console.warn('[stream-watchdog] Local stream was stale and server has no active stream. Unlocking composer.');
       if (active.abortCtrl && !active.abortCtrl.signal.aborted) {
@@ -6300,6 +6834,10 @@ import { invalidateSettings } from './appConfig.js';
     let canonicalTerminalSeen = false;
     let currentToolBubble = null;
     let currentToolThread = null;
+    // A question or tool approval the run ended on. Rendered once the replay
+    // settles, with the same card the live stream and a reload show, so a chat
+    // opened while its run was still going can still be answered with a click.
+    let replayAskUser = null;
     // "Rich" responses (tool calls, sources, doc streaming, multi-round) need the
     // full canonical render, which is rebuilt from the saved DB record on reload.
     // Plain text replies can be finalized in place without a reload.
@@ -6337,7 +6875,7 @@ import { invalidateSettings } from './appConfig.js';
           ? markdownModule.processWithThinking(source)
           : markdownModule.mdToHtml(source);
         replayRendering.render({ body: contentDiv, html, raw: roundText, messageId: replayMessageId,
-          render_owner: event.render_owner, replacement_scope: event.replacement_scope });
+          render_owner: event.render_owner, replacement_scope: event.replacement_scope, drop_reasoning: event.drop_reasoning });
       }
       if (scroll) uiModule.scrollHistory();
     };
@@ -6386,17 +6924,17 @@ import { invalidateSettings } from './appConfig.js';
     };
 
     const finishReplayTool = (json) => {
-      if (!currentToolBubble) return;
-      const ok = json.exit_code === 0 || json.exit_code == null;
+      if (!currentToolBubble || json.deferred) return;
+      const status = chatRenderer.toolPresentation(json);
       const command = String(json.command || json.args || '');
       const output = String(json.output || '');
       const label = String(json.label || json.tool || 'Tool');
       const icon = renderToolIcon(json.tool || '', command, json) || '';
-      currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error');
+      currentToolBubble.className = 'agent-thread-node' + status.className;
       currentToolBubble.innerHTML = '<div class="agent-thread-dot"></div><div class="agent-thread-header">' +
-        '<span class="agent-thread-icon">' + (ok ? '✓' : '✗') + '</span>' + icon +
+        '<span class="agent-thread-icon">' + status.icon + '</span>' + icon +
         '<span class="agent-thread-tool">' + uiModule.esc(label) + '</span>' +
-        '<span class="agent-thread-status">' + (ok ? 'done' : 'failed') + '</span>' +
+        '<span class="agent-thread-status">' + status.label + '</span>' +
         '<span class="agent-thread-chevron" aria-hidden="true"></span></div>' +
         '<div class="agent-thread-content">' +
         (command ? '<pre class="agent-thread-cmd">' + uiModule.esc(command) + '</pre>' : '') +
@@ -6432,6 +6970,7 @@ import { invalidateSettings } from './appConfig.js';
           }
           let json;
           try { json = JSON.parse(payload); } catch (_) { continue; }
+          if (json.images_as_links) markdownModule.setImagesAsLinks(true);
           if (eventIsError || ['stable', 'complete', 'error', 'agent_terminal', 'chat_terminal'].includes(json.type)) replayRendering.settle();
           if (eventIsError) {
             replayError = createTerminalStreamError(json);
@@ -6440,9 +6979,11 @@ import { invalidateSettings } from './appConfig.js';
             if (!finalText.trim()) continue;
             if (!replayRendering.accepts(json)) continue;
             roundText = finalText;
+            if (json.drop_reasoning) replayThinking = '';
             gotDelta = true;
             try { spinner.destroy(); } catch (_) {}
             renderDelta(json);
+            if (json.photo_editor_action) renderPhotoEditorApplyButton(roundHolder, json.photo_editor_action);
             replayRendering.settle();
           } else if (json.delta) {
             if (!replayRendering.accepts(json)) continue;
@@ -6474,6 +7015,9 @@ import { invalidateSettings } from './appConfig.js';
             }
           } else if (json.type === 'message_saved') {
             replayMessageId = String(json.id || '');
+          } else if (json.type === 'ask_user') {
+            rich = true;
+            replayAskUser = json.data || null;
           } else if (json.type === 'fallback') {
             // Replay can attach after the selected route has already failed.
             // Reflect the fallback immediately, then reload the canonical
@@ -6547,6 +7091,11 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 progress.textContent = String(json.tail || json.message || '');
               }
+            } else if (json.type === 'teacher_takeover') {
+              const note = chatRenderer.takeoverNote(json);
+              box.appendChild(note);
+              replayNodes.push(note);
+              startReplayRound();
             } else if (json.type === 'agent_step') {
               if (replayRendering.accepts(json) && startsContinuationRound(json)) startReplayRound();
             }
@@ -6596,6 +7145,10 @@ import { invalidateSettings } from './appConfig.js';
             metricsData = { ...metricsData, ...saved.metadata };
             roundText = String(saved.content || '');
             if (roundText.trim()) renderDelta(saved.metadata || {}, false);
+            // The saved record is authoritative: it says whether the
+            // question is still open (a reload renders it from here too).
+            const pending = (saved.metadata?.tool_events || []).map(ev => ev?.ask_user).filter(Boolean).at(-1);
+            if (pending) replayAskUser = pending;
           }
         }
       } catch (error) {
@@ -6623,9 +7176,10 @@ import { invalidateSettings } from './appConfig.js';
       }
       if (metricsData) displayMetrics(target, metricsData);
     }
-    replayRendering.settle();
+    replayRendering.settle(replayAskUser?.kind === 'tool_approval' ? replayAskUser.question : '');
     replayMarker.remove();
     uiModule.restoreHistoryScroll?.(scrollSnapshot);
+    if (replayAskUser) chatRenderer.renderAskUserCard(replayAskUser, { history: true });
     return true;
   }
 
@@ -6738,9 +7292,9 @@ import { invalidateSettings } from './appConfig.js';
     // Run code button delegation
     document.addEventListener('click', (e) => {
       const btn = e.target.closest('.run-code');
-      if (!btn) return;
+      if (!btn || !markdownModule.isOwnRunButton(btn) || (typeof markdownModule.isTrustedCodeRunButton === 'function' && !markdownModule.isTrustedCodeRunButton(btn))) return;
       e.stopPropagation();
-      if (codeRunnerModule) codeRunnerModule.run(btn);
+      codeRunnerModule.run(btn, { trusted: true });
     });
 
     // Edit code button delegation — toggle contentEditable on the code element
@@ -6861,13 +7415,6 @@ import { invalidateSettings } from './appConfig.js';
           }
         });
       }
-      // Smooth viewport resize when keyboard opens/closes
-      if (window.visualViewport) {
-        window.visualViewport.addEventListener('resize', () => {
-          document.documentElement.style.setProperty('--vh', window.visualViewport.height + 'px');
-        });
-        document.documentElement.style.setProperty('--vh', window.visualViewport.height + 'px');
-      }
     }
 
     // If the browser discarded and restored this tab, reload the current session
@@ -6886,8 +7433,37 @@ import { invalidateSettings } from './appConfig.js';
    * then re-submit that user message.
    */
   /**
+   * Let the composer's send button submit an inline message edit instead of
+   * starting a new chat while one is open.
+   */
+  let _pendingMessageEditSubmit = null;
+  function _setPendingMessageEdit(submit) {
+    _pendingMessageEditSubmit = typeof submit === 'function' ? submit : null;
+    window.__odysseusMessageEdit = _pendingMessageEditSubmit
+      ? { submit: _pendingMessageEditSubmit }
+      : null;
+    try { window._updateSendBtnIcon?.(); } catch (_) {}
+  }
+
+  /**
    * Edit a user message: show an input, truncate to before it, resubmit the edited text.
    */
+  // Recover attached file IDs from rendered user bubbles, including older
+  // image previews that were rendered before data-file-id was stamped.
+  function _userMessageAttachmentIds(msgElement) {
+    if (!msgElement) return [];
+    const els = msgElement.querySelectorAll('[data-file-id]');
+    const ids = Array.from(els).map(el => el.dataset.fileId).filter(Boolean);
+    if (!ids.length) {
+      const images = msgElement.querySelectorAll('.attach-image-preview img, .attach-card img');
+      for (const image of images) {
+        const match = (image.getAttribute('src') || '').match(/\/api\/upload\/([A-Za-z0-9_\-]+)/);
+        if (match && match[1] && !ids.includes(match[1])) ids.push(match[1]);
+      }
+    }
+    return ids;
+  }
+
   export async function editUserMessage(userMsgElement) {
     const box = document.getElementById('chat-history');
     const allMsgs = Array.from(box.querySelectorAll('.msg'));
@@ -6928,6 +7504,7 @@ import { invalidateSettings } from './appConfig.js';
 
     cancelBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      _setPendingMessageEdit(null);
       bodyEl.innerHTML = originalHTML;
     });
 
@@ -6935,23 +7512,57 @@ import { invalidateSettings } from './appConfig.js';
       e.stopPropagation();
       const newText = editor.value.trim();
       if (!newText) return;
+      const editAttachmentIds = _userMessageAttachmentIds(userMsgElement);
 
       const sessionId = sessionModule.getCurrentSessionId();
       if (!sessionId) return;
+      _setPendingMessageEdit(null);
+
+      // Everything after the original reply to this message would also be
+      // destroyed. Cancelling leaves the editor open with the draft intact.
+      const extraCount = allMsgs.length - msgIndex - 2;
+      const choice = await _confirmTruncateIfDestructive(extraCount, 'edit');
+      if (!choice) return;
+      if (choice === 'fork') {
+        // Branch just before this user turn and send the edit there; this
+        // chat keeps the original message and everything after it.
+        try {
+          await _forkAndSend(msgIndex, userMsgElement.dataset.dbId || '', newText, editAttachmentIds);
+          bodyEl.innerHTML = originalHTML;
+        } catch (err) {
+          console.error('Fork failed:', err);
+          if (uiModule) uiModule.showError('Fork failed: ' + err.message);
+        }
+        return;
+      }
 
       const keepCount = msgIndex;
+      // Cut at the message's database id: msgIndex counts only the messages
+      // loaded in the page, so it is too small when older history has not
+      // been scrolled in yet.
+      const editBeforeId = userMsgElement.dataset.dbId || '';
       try {
-        await fetch(`${API_BASE}/api/session/${sessionId}/truncate`, {
+        const editTruncate = await fetch(`${API_BASE}/api/session/${sessionId}/truncate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ keep_count: keepCount })
+          body: JSON.stringify(editBeforeId ? { before_msg_id: editBeforeId } : { keep_count: keepCount })
         });
+        if (!editTruncate.ok) throw new Error('Server error ' + editTruncate.status);
 
-        // Remove DOM elements from msgIndex onward
+        // Remove DOM elements from msgIndex onward and notify removed message IDs
+        const editRemovedIds = new Set();
         for (let i = allMsgs.length - 1; i >= msgIndex; i--) {
-          allMsgs[i].remove();
+          const el = allMsgs[i];
+          if (el.dataset?.dbId) editRemovedIds.add(el.dataset.dbId);
+          if (el.dataset?.compareFor) editRemovedIds.add(el.dataset.compareFor);
+          el.remove();
+        }
+        if (editRemovedIds.size) {
+          sessionModule.notifyMessagesDeleted?.(sessionId, [...editRemovedIds]);
         }
 
+        // The edited user turn still refers to its original attachments.
+        _pendingRegenAttachments = editAttachmentIds;
         // Submit the edited text
         const messageInput = uiModule.el('message');
         messageInput.value = newText;
@@ -6964,6 +7575,8 @@ import { invalidateSettings } from './appConfig.js';
       }
     });
 
+    _setPendingMessageEdit(() => saveBtn.click());
+
     // Also submit on Enter (without shift)
     editor.addEventListener('keydown', (e) => {
       const isMobile = window.innerWidth <= 768
@@ -6973,6 +7586,59 @@ import { invalidateSettings } from './appConfig.js';
         saveBtn.click();
       }
     });
+  }
+
+  // Regenerate, resend and edit permanently delete (server-side truncate)
+  // everything after the point clicked. Ask first unless nothing comes after
+  // it (extraCount 0), offering a fork that leaves this chat untouched.
+  // Resolves to 'proceed', 'fork', or null (cancelled).
+  const _TRUNCATE_ACTIONS = {
+    regenerate: { lead: 'Regenerating here', confirmText: 'Delete and regenerate' },
+    resend: { lead: 'Resending this message', confirmText: 'Delete and resend' },
+    edit: { lead: 'Sending this edit', confirmText: 'Delete and send' },
+  };
+  async function _confirmTruncateIfDestructive(extraCount, action = 'regenerate') {
+    if (extraCount <= 0) return 'proceed';
+    const { lead, confirmText } = _TRUNCATE_ACTIONS[action] || _TRUNCATE_ACTIONS.regenerate;
+    const result = await uiModule.styledConfirm(
+      `${lead} will also permanently delete the ${extraCount} ` +
+      `message${extraCount === 1 ? '' : 's'} after it. This can't be undone. ` +
+      `Fork from here keeps this chat as it is and continues in a new one instead.`,
+      { confirmText, alternateText: 'Fork from here', cancelText: 'Cancel', danger: true }
+    );
+    if (result === 'alternate') return 'fork';
+    return result ? 'proceed' : null;
+  }
+
+  // Copy the first `keepCount` messages of the current chat into a new chat
+  // and switch to it. Returns the new session id; throws on failure so callers
+  // that replay an action in the fork can stop before sending anything.
+  // Fork by message id when the element has one (before it, or through it);
+  // keepCount is only a fallback, since it counts loaded messages only.
+  async function _forkSessionAt(keepCount, beforeMsgId = '', throughMsgId = '') {
+    const sessionId = sessionModule.getCurrentSessionId();
+    if (!sessionId) throw new Error('No active chat');
+    const res = await fetch(`${API_BASE}/api/session/${sessionId}/fork`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keep_count: keepCount,
+        ...(beforeMsgId ? { before_msg_id: beforeMsgId } : throughMsgId ? { through_msg_id: throughMsgId } : {}) }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    await sessionModule.loadSessions();
+    await sessionModule.selectSession(data.id);
+    if (uiModule) uiModule.showToast(`Forked → ${data.name}`);
+    return data.id;
+  }
+
+  // Fork before a user message and send `text` there; this chat is untouched.
+  // `attachments` (if given) are re-sent only once the fork has succeeded.
+  async function _forkAndSend(keepCount, beforeMsgId, text, attachments) {
+    await _forkSessionAt(keepCount, beforeMsgId);
+    if (attachments !== undefined) _pendingRegenAttachments = attachments;
+    uiModule.el('message').value = text;
+    document.querySelector('.send-btn')?.click();
   }
 
   /**
@@ -6996,18 +7662,7 @@ import { invalidateSettings } from './appConfig.js';
     let text = (userMsgElement.dataset.raw || (bodyEl ? bodyEl.textContent : '') || '').trim();
     text = text.replace(/\s*\[\d+ attachment\(s\)\]$/, '');
 
-    // Collect file_ids attached to this user message so the resend re-carries
-    // the photos / docs (and the chat handler picks up the user-edited OCR
-    // text cached server-side under those file ids).
-    const _attachEls = userMsgElement.querySelectorAll('[data-file-id]');
-    let _ids = Array.from(_attachEls).map(el => el.dataset.fileId).filter(Boolean);
-    if (!_ids.length) {
-      const _imgs = userMsgElement.querySelectorAll('.attach-image-preview img, .attach-card img');
-      for (const _im of _imgs) {
-        const _m = (_im.getAttribute('src') || '').match(/\/api\/upload\/([A-Za-z0-9_\-]+)/);
-        if (_m && _m[1] && !_ids.includes(_m[1])) _ids.push(_m[1]);
-      }
-    }
+    const _ids = _userMessageAttachmentIds(userMsgElement);
 
     // Rescue: legacy bubbles may have stored the filename as the message
     // content (artifact of earlier broken resends). Don't re-send that as
@@ -7030,6 +7685,18 @@ import { invalidateSettings } from './appConfig.js';
 
     try {
       if (replaceFromHere) {
+        // Everything strictly after the immediate AI reply to this user
+        // message would also be destroyed — that's the part a click on
+        // Resend / "Regenerate message" doesn't expect to lose.
+        const extraCount = allMsgs.length - msgIndex - 2;
+        const choice = await _confirmTruncateIfDestructive(extraCount, 'resend');
+        if (!choice) return;
+        if (choice === 'fork') {
+          // Branch just before this user turn and send it again there; this
+          // chat keeps every message.
+          await _forkAndSend(msgIndex, userMsgElement.dataset.dbId || '', text, _ids);
+          return;
+        }
         // Resend/regenerate trims history to this point before resubmitting so
         // the replacement request is the only copy the backend sees.
         const keepCount = msgIndex;
@@ -7044,11 +7711,17 @@ import { invalidateSettings } from './appConfig.js';
 
         // Drop the selected user turn and every rendered trace after it,
         // including agent-thread tool history that is not a `.msg` bubble.
+        const resendRemovedIds = new Set();
         let node = userMsgElement;
         while (node) {
           const prev = node;
           node = node.nextElementSibling;
+          if (prev.dataset?.dbId) resendRemovedIds.add(prev.dataset.dbId);
+          if (prev.dataset?.compareFor) resendRemovedIds.add(prev.dataset.compareFor);
           prev.remove();
+        }
+        if (resendRemovedIds.size) {
+          sessionModule.notifyMessagesDeleted?.(sessionId, [...resendRemovedIds]);
         }
       }
       _pendingRegenAttachments = _ids;
@@ -7094,25 +7767,14 @@ import { invalidateSettings } from './appConfig.js';
       return;
     }
 
-    // Collect any file_ids attached to the original user message so the
-    // regenerated send re-uses them. Without this the AI is regenerated on
-    // text alone — photos (and the user-edited OCR text cached server-side
-    // under that file_id) would be silently dropped.
-    const _attachEls = userMsgEl ? userMsgEl.querySelectorAll('[data-file-id]') : [];
-    let _regenIds = Array.from(_attachEls).map(el => el.dataset.fileId).filter(Boolean);
-    // Fallback for bubbles rendered before the data-file-id stamp landed:
-    // sniff the file id straight out of any `.attach-image-preview img`
-    // src URLs (matches /api/upload/<id>). Otherwise an older bubble would
-    // regen with zero attachments and the photo would be lost from the
-    // resulting message even though the file still exists on disk.
-    if (!_regenIds.length && userMsgEl) {
-      const _imgs = userMsgEl.querySelectorAll('.attach-image-preview img, .attach-card img');
-      for (const _im of _imgs) {
-        const _m = (_im.getAttribute('src') || '').match(/\/api\/upload\/([A-Za-z0-9_\-]+)/);
-        if (_m && _m[1] && !_regenIds.includes(_m[1])) _regenIds.push(_m[1]);
-      }
-    }
-    _pendingRegenAttachments = _regenIds;
+    // Everything strictly after the AI reply being regenerated would also
+    // be destroyed — that's the part a click on "Regenerate from here"
+    // doesn't expect to lose.
+    const extraCount = allMsgs.length - aiIndex - 1;
+    const choice = await _confirmTruncateIfDestructive(extraCount, 'regenerate');
+    if (!choice) return;
+
+    const _regenIds = _userMessageAttachmentIds(userMsgEl);
 
     // Rescue: earlier-version regens (before the dataset.raw fix) stored the
     // photo's filename as the user-message content. On a follow-up regen,
@@ -7121,7 +7783,7 @@ import { invalidateSettings } from './appConfig.js';
     // an image file". If userText is just a bare image filename and we have
     // attachments, drop it so the OCR text (or the image bytes for vision
     // models) is what the model actually sees.
-    if (userText && _pendingRegenAttachments.length &&
+    if (userText && _regenIds.length &&
         /^[^\n\r]{1,200}\.(png|jpe?g|gif|webp|svg|bmp|heic|heif)$/i.test(userText.trim())) {
       userText = '';
     }
@@ -7129,13 +7791,27 @@ import { invalidateSettings } from './appConfig.js';
     // A photo-only message has empty user text — regen must still proceed,
     // because the attachments themselves are the message. Bail only if there
     // is no text AND no attachments to send.
-    if (!userText && !_pendingRegenAttachments.length) {
+    if (!userText && !_regenIds.length) {
       if (uiModule) uiModule.showError('Nothing to regenerate — the user message has no text and no attachments');
       return;
     }
 
     const sessionId = sessionModule.getCurrentSessionId();
     if (!sessionId) return;
+
+    if (choice === 'fork') {
+      // Branch just before the user turn and send it again there, so the new
+      // chat gets a fresh reply to the same message; this chat keeps every
+      // message. No variants or hidden bubble: the fork starts without them.
+      try {
+        await _forkAndSend(userIndex, (userMsgEl && userMsgEl.dataset.dbId) || '', userText, _regenIds);
+      } catch (err) {
+        if (_pendingRegenAttachments === _regenIds) _pendingRegenAttachments = null;
+        console.error('Fork failed:', err);
+        if (uiModule) uiModule.showError('Fork failed: ' + err.message);
+      }
+      return;
+    }
 
     // Save current response as a variant
     const oldRaw = aiMsgElement.dataset.raw || aiMsgElement.querySelector('.body')?.textContent || '';
@@ -7148,21 +7824,33 @@ import { invalidateSettings } from './appConfig.js';
     }
 
     const keepCount = userIndex;
+    // Same as resend: cut at the user message's database id, because
+    // userIndex counts only the messages loaded in the page.
+    const regenBeforeId = (userMsgEl && userMsgEl.dataset.dbId) || '';
 
     try {
-      await fetch(`${API_BASE}/api/session/${sessionId}/truncate`, {
+      const regenTruncate = await fetch(`${API_BASE}/api/session/${sessionId}/truncate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ keep_count: keepCount })
+        body: JSON.stringify(regenBeforeId ? { before_msg_id: regenBeforeId } : { keep_count: keepCount })
       });
+      // A refused cut (e.g. a stale id) must not stack a second reply.
+      if (!regenTruncate.ok) throw new Error('Server error ' + regenTruncate.status);
+      _pendingRegenAttachments = _regenIds;
 
       // Keep the original user bubble, but remove every rendered trace after
       // it, including agent-thread tool history between the user and AI bubble.
+      const regenRemovedIds = new Set();
       let node = userMsgEl.nextElementSibling;
       while (node) {
         const prev = node;
         node = node.nextElementSibling;
+        if (prev.dataset?.dbId) regenRemovedIds.add(prev.dataset.dbId);
+        if (prev.dataset?.compareFor) regenRemovedIds.add(prev.dataset.compareFor);
         prev.remove();
+      }
+      if (regenRemovedIds.size) {
+        sessionModule.notifyMessagesDeleted?.(sessionId, [...regenRemovedIds]);
       }
 
       // The old AI message was removed from DOM — it will be replaced by the new streaming response
@@ -7171,12 +7859,14 @@ import { invalidateSettings } from './appConfig.js';
       _pendingVariantLabel = 'regen';
 
       _hideUserBubble = true;
+      _regenKeptUserBubble = userMsgEl;
       const messageInput = uiModule.el('message');
       messageInput.value = userText;
       const submitBtn = document.querySelector('.send-btn');
       if (submitBtn) submitBtn.click();
 
     } catch (err) {
+      if (_pendingRegenAttachments === _regenIds) _pendingRegenAttachments = null;
       console.error('Regenerate failed:', err);
       if (uiModule) uiModule.showError('Regenerate failed: ' + err.message);
     }
@@ -7188,6 +7878,8 @@ import { invalidateSettings } from './appConfig.js';
   // File-ids carried over from the original user message during a regen, so
   // photos / OCR overrides survive into the new send. Consumed once.
   let _pendingRegenAttachments = null;
+  // Read-only view for tests.
+  export function _pendingRegenAttachmentIds() { return _pendingRegenAttachments; }
 
   /**
    * Called after streaming completes to attach variant navigation if this was a regen.
@@ -7327,20 +8019,8 @@ import { invalidateSettings } from './appConfig.js';
     const sessionId = sessionModule.getCurrentSessionId();
     if (!sessionId) return;
 
-    const keepCount = aiIndex + 1;
-
     try {
-      const res = await fetch(`${API_BASE}/api/session/${sessionId}/fork`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ keep_count: keepCount }),
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-
-      await sessionModule.loadSessions();
-      await sessionModule.selectSession(data.id);
-      if (uiModule) uiModule.showToast(`Forked → ${data.name}`);
+      await _forkSessionAt(aiIndex + 1, '', aiMsgElement.dataset.dbId || '');
     } catch (err) {
       console.error('Fork failed:', err);
       if (uiModule) uiModule.showError('Fork failed: ' + err.message);
@@ -7379,6 +8059,7 @@ import { invalidateSettings } from './appConfig.js';
             }
             var findingsBox = chatRenderer.buildFindingsBox(resultData.raw_findings);
             var cleanResult = resultData.result;
+            markdownModule.setImagesAsLinks(true);
             // Build DOM directly to avoid double-processing through addMessage
             chatRenderer.hideWelcomeScreen();
             var _box = document.getElementById('chat-history');
@@ -7549,6 +8230,7 @@ import { invalidateSettings } from './appConfig.js';
                     srcHtml = _buildSourcesBox(rData.sources, 'research');
                   }
                   var findingsHtml = chatRenderer.buildFindingsBox(rData.raw_findings);
+                  markdownModule.setImagesAsLinks(true);
                   bodyDiv.innerHTML = srcHtml + markdownModule.processWithThinking(
                     markdownModule.squashOutsideCode(rData.result)
                   ) + findingsHtml;
@@ -7702,6 +8384,7 @@ import { invalidateSettings } from './appConfig.js';
       });
       if (!res.ok) throw new Error('Server error ' + res.status);
       domToRemove.forEach(el => el.remove());
+      sessionModule.notifyMessagesDeleted?.(sessionId, msgIds);
       if (uiModule) uiModule.showToast('Message deleted');
     } catch (err) {
       console.error('Delete failed:', err);
@@ -7745,6 +8428,7 @@ import { invalidateSettings } from './appConfig.js';
     textarea.parentNode.insertBefore(bar, textarea.nextSibling);
 
     function cleanup() {
+      _setPendingMessageEdit(null);
       textarea.remove();
       bar.remove();
       body.style.display = '';
@@ -7775,7 +8459,10 @@ import { invalidateSettings } from './appConfig.js';
         if (!res.ok) throw new Error('Server error ' + res.status);
 
         // Re-render body with markdown
-        body.innerHTML = markdownModule.processWithThinking(markdownModule.squashOutsideCode(newContent));
+        markdownModule.replaceWithProcessedMarkdown(
+          body,
+          markdownModule.squashOutsideCode(newContent),
+        );
         msgElement.dataset.raw = newContent;
 
         // Add edited indicator if not already present
@@ -7793,6 +8480,8 @@ import { invalidateSettings } from './appConfig.js';
         if (uiModule) uiModule.showError('Edit failed: ' + err.message);
       }
     });
+
+    _setPendingMessageEdit(() => saveBtn.click());
   }
 
   /**
@@ -8056,7 +8745,7 @@ import { invalidateSettings } from './appConfig.js';
       }
     } catch (e) {
       console.error('open attachment as document failed', e);
-      import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Could not open attachment')).catch(() => {});
+      import('./ui.js?v=20261231release104').then(m => m.showError && m.showError('Could not open attachment')).catch(() => {});
       window.open(url, '_blank');  // fallback so the file is still reachable
     }
   }
@@ -8069,6 +8758,7 @@ import { invalidateSettings } from './appConfig.js';
     addMessage: chatRenderer.addMessage,
     displayMetrics: chatRenderer.displayMetrics,
     handleChatSubmit,
+    sendAgentPrompt,
     abortCurrentRequest,
     detachCurrentStream,
     checkBackgroundStream,
@@ -8119,18 +8809,34 @@ import { invalidateSettings } from './appConfig.js';
   // per-node listeners on every innerHTML rewrite was the source of the
   // "needs many clicks" bug.
   if (!window.__odysseus_thread_click_bound) {
+    document.addEventListener('click', (e) => {
+      const openLive = e.target && e.target.closest ? e.target.closest('.private-browser-preview-open') : null;
+      if (openLive) {
+        const preview = openLive.closest('.private-browser-preview');
+        const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        import('./liveBrowser.js?v=20270101simplemenu2').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        return;
+      }
+      const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
+      if (frame && frame.querySelector('.private-browser-preview-img[src]')) {
+        const preview = frame.closest('.private-browser-preview');
+        const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (url) import('./liveBrowser.js?v=20270101simplemenu2').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        return;
+      }
+      const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;
+      if (!target) return;
+      const preview = target.closest('.private-browser-preview');
+      const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    }, true);
 	    document.body.addEventListener('click', (e) => {
-	      const browserFrame = e.target.closest('.private-browser-preview-frame');
-	      if (browserFrame && browserFrame.querySelector('.private-browser-preview-img[src]')) {
-	        const preview = browserFrame.closest('.private-browser-preview');
-	        const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
-	        if (url) {
-	          e.preventDefault();
-	          e.stopPropagation();
-	          window.open(url, '_blank', 'noopener,noreferrer');
-	          return;
-	        }
-	      }
 	      const browserFold = e.target.closest('.private-browser-preview-fold');
 	      const browserHeader = e.target.closest('.private-browser-preview-header');
       if (browserFold || browserHeader) {

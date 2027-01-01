@@ -1,22 +1,6 @@
 import json
 import pytest
 from src.agent_tools.web_tools import YouTubeTool
-from src.clean_agent_preview import youtube_reference_error
-
-
-@pytest.mark.parametrize('role,content,allowed', [
-    ('assistant', 'https://youtube.com/watch?v=abcdefghijk', False),
-    ('tool', '{"exit_code":1,"video_url":"https://youtube.com/watch?v=abcdefghijk"}', False),
-    ('tool', 'Video ID: abcdefghijk', True),
-    ('tool', '- link "Video title" [ref=e78]', False),
-    ('user', 'https://youtube.com/watch?v=abcdefghijk', True),
-])
-def test_video_identity_requires_evidence(role, content, allowed):
-    error = youtube_reference_error('youtube_tool', {'action': 'comments', 'video_id': 'abcdefghijk'},
-                                    user_text='Read comments on it', history=[{'role': role, 'content': content}])
-    assert bool(error) is not allowed
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('target', [
     'https://www.youtube.com/watch?v=example_last_vlog',
@@ -61,3 +45,56 @@ async def test_comment_failure_distinguishes_retrieval_from_invalid_target(monke
     assert result['failure_kind'] == 'comments_unavailable'
     assert result['video_url'] == 'https://www.youtube.com/watch?v=abcdefghijk'
     assert result['exit_code'] == 1
+
+
+@pytest.mark.parametrize("action, field", [
+    ("latest_channel_video", "channel_url"), ("latest_channel_video", "url"), ("latest_channel_video", "handle"),
+    ("metadata", "channel_url"), ("metadata", "handle")])
+@pytest.mark.parametrize("address", [
+    "https://example.com/feed", "http://127.0.0.1:8000/", "HTTP://127.0.0.1/",
+    "http://[::1]/", "https://notyoutube.com/@creator",
+    "https://youtube.com.example.com/@creator", "https://www.youtube.com@example.com/@creator",
+    "https://example.com/?x=https://www.youtube.com/@creator/videos"])
+async def test_a_channel_on_another_host_is_refused_before_any_request(monkeypatch, action, field, address):
+    async def unexpected(*_args, **_kwargs):
+        pytest.fail("no request may go out")
+
+    monkeypatch.setattr(YouTubeTool, "_ytdlp_json", unexpected)
+    result = await YouTubeTool().execute(json.dumps({"action": action, field: address}), {})
+    assert result["exit_code"] == 1
+    assert result["error"] == "youtube_tool latest_channel_video: channel_url has to be on youtube.com"
+
+
+@pytest.mark.parametrize("channel, opened", [
+    ("@creator", "https://www.youtube.com/@creator/videos"),
+    ("c/creator", "https://www.youtube.com/c/creator/videos"),
+    ("https://youtube.com/@creator", "https://youtube.com/@creator/videos"),
+    ("https://M.YouTube.com/@creator/videos", "https://m.youtube.com/@creator/videos"),
+    ("https://music.youtube.com/channel/abc/", "https://music.youtube.com/channel/abc/videos")])
+async def test_a_channel_on_youtube_is_opened(monkeypatch, channel, opened):
+    seen = []
+
+    async def entries(_self, url, **_kwargs):
+        seen.append(url)
+        return {"success": True, "data": {"entries": [{"id": "abcdefghijk", "title": "Fixture"}]}}
+
+    monkeypatch.setattr(YouTubeTool, "_ytdlp_json", entries)
+    result = await YouTubeTool().execute(json.dumps({"action": "latest_channel_video", "channel_url": channel}), {})
+    assert result["exit_code"] == 0
+    assert seen == [opened]
+
+
+async def test_non_handle_bare_text_does_not_open_arbitrary_youtube_path_directly(monkeypatch):
+    seen = []
+
+    async def entries(_self, url, **_kwargs):
+        seen.append(url)
+        return {"success": True, "data": {"entries": [{"id": "abcdefghijk", "title": "Fixture"}]}}
+
+    monkeypatch.setattr(YouTubeTool, "_ytdlp_json", entries)
+    result = await YouTubeTool().execute(
+        json.dumps({"action": "latest_channel_video", "channel_url": "example.com/feed"}),
+        {},
+    )
+    assert result["exit_code"] == 1
+    assert seen == ["ytsearch10:example.com/feed official YouTube channel"]

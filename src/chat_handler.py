@@ -8,7 +8,6 @@ from typing import Dict, List, Optional, Any
 from fastapi import HTTPException
 
 from src.constants import (
-    MAX_CONTEXT_MESSAGES,
     DEFAULT_TEMPERATURE,
     DEFAULT_MAX_TOKENS,
     UPLOAD_DIR,
@@ -16,17 +15,62 @@ from src.constants import (
 from core.models import ChatMessage
 from src.chat_helpers import extract_urls, model_supports_vision
 from src.document_processor import build_user_content, analyze_image_with_vl_result
+from src.model_context import estimate_tokens, get_context_length_known
+from src.path_confinement import confine
+from src.prompt_security import UNTRUSTED_CONTEXT_POLICY
 from src.youtube_handler import (
     is_youtube_url,
     extract_youtube_id,
     extract_transcript_async,
-    format_transcript_for_context,
     fetch_youtube_comments,
-    format_comments_for_context,
-    YOUTUBE_INSTRUCTION_PROMPT,
+    build_youtube_context_messages,
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def _local_ocr_text(path: str) -> str | None:
+    """Best-effort local OCR for images when no VL description is usable.
+
+    Returns empty text when OCR ran but found nothing, and None when OCR could
+    not run at all, so callers do not report a failed read as an empty image.
+    """
+    try:
+        from src.agent_tools.ocr_engine import extract_image_text
+
+        timeout = float(os.getenv("ODYSSEUS_OCR_TIMEOUT", "20"))
+        result = await asyncio.wait_for(
+            asyncio.to_thread(extract_image_text, path), timeout=timeout
+        )
+        return str((result or {}).get("text") or "").strip()
+    except Exception as exc:
+        logger.warning("local OCR fallback failed: %s", exc)
+        return None
+
+
+def _vision_cache_path(att_id: str) -> str:
+    """Where the OCR/vision text of an upload is kept. Raises outside that folder."""
+    return confine(os.path.join(UPLOAD_DIR, ".vision"), f"{att_id}.txt", allow_root=False)
+
+
+def _read_vision_cache(att_id: str) -> str:
+    """Saved OCR/vision text, or an empty string when there is none."""
+    try:
+        with open(_vision_cache_path(att_id), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def _write_vision_cache(att_id: str, text: str) -> None:
+    """Persist OCR/vision text so the attachment editor can show and edit it."""
+    try:
+        path = _vision_cache_path(att_id)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text or "")
+    except Exception as exc:
+        logger.warning("Failed to write vision cache for %s: %s", att_id, exc)
 
 
 def _sync_upload_vision_to_gallery(file_info: Dict[str, Any], owner: Optional[str], text: str) -> None:
@@ -117,10 +161,6 @@ class ChatHandler:
         logger.info(f"Preset {preset_id}: temp={temperature}, max_tokens={max_tokens}")
         return temperature, max_tokens, preset_system_prompt, character_name, persona_memory, persona_memory_schema
 
-    def enhance_message_if_needed(self, message: str) -> str:
-        """CoT enhancement disabled — modern models reason natively."""
-        return message
-
     # ------------------------------------------------------------------
     # Preprocessing — shared between /api/chat and /api/chat_stream
     # ------------------------------------------------------------------
@@ -132,6 +172,11 @@ class ChatHandler:
         sess,
         auto_opened_docs: Optional[List[Dict[str, Any]]] = None,
         allow_tool_preprocessing: bool = True,
+        *,
+        system_prompt: Optional[str] = None,
+        history_messages: Optional[List[Dict[str, Any]]] = None,
+        extra_context_messages: Optional[List[Dict[str, Any]]] = None,
+        context_resolution: Any = None,
     ) -> tuple:
         """
         Common preprocessing for both chat endpoints.
@@ -145,37 +190,32 @@ class ChatHandler:
         enhanced_message = message
         attachment_meta: List[Dict[str, Any]] = []
 
-        # Extract URLs and process YouTube transcripts
+        # Collect pasted YouTube links from the original user message before
+        # attachment/vision annotations are appended, and fetch them.
         urls = extract_urls(enhanced_message) if allow_tool_preprocessing else []
-        youtube_transcripts: List[str] = []
-
-        has_youtube = False
+        youtube_targets = []
         for url in urls:
             if is_youtube_url(url):
                 video_id = extract_youtube_id(url)
-                if not video_id:
-                    continue
-                has_youtube = True
-                logger.info(f"Processing YouTube URL: {url}")
-                # Fetch transcript and comments in parallel
-                transcript_task = extract_transcript_async(url, video_id)
-                comments_task = fetch_youtube_comments(video_id)
-                transcript_data, comments_data = await asyncio.gather(
-                    transcript_task, comments_task
-                )
-                # Extract title/channel from comments metadata
-                title = comments_data.get("title", "")
-                channel = comments_data.get("channel", "")
-                youtube_transcripts.append(
-                    format_transcript_for_context(transcript_data, url, title, channel)
-                )
-                comments_ctx = format_comments_for_context(comments_data, url)
-                if comments_ctx:
-                    youtube_transcripts.append(comments_ctx)
+                if video_id:
+                    youtube_targets.append((url, video_id))
 
-        # Inject instruction prompt so the LLM gives a structured breakdown
-        if has_youtube:
-            youtube_transcripts.insert(0, YOUTUBE_INSTRUCTION_PROMPT)
+        youtube_entries: List[Dict[str, Any]] = []
+        for url, video_id in youtube_targets:
+            logger.info(f"Processing YouTube URL: {url}")
+            transcript_task = extract_transcript_async(url, video_id)
+            comments_task = fetch_youtube_comments(video_id)
+            transcript_data, comments_data = await asyncio.gather(
+                transcript_task, comments_task
+            )
+            youtube_entries.append({
+                "url": url,
+                "video_id": video_id,
+                "transcript_data": transcript_data,
+                "comments_data": comments_data,
+                "title": comments_data.get("title", ""),
+                "channel": comments_data.get("channel", ""),
+            })
 
         # Resolve uploads once with the session owner. Attachment IDs are
         # bearer-like references; never trust them without an owner check.
@@ -211,11 +251,42 @@ class ChatHandler:
             from src.settings import get_setting
             vision_enabled = get_setting("vision_enabled", True)
             if vision_enabled:
+                from src.owner_identity import auth_disabled
+                sess_owner = getattr(sess, "owner", None)
+                if not sess_owner and not auth_disabled():
+                    sess_owner = ""
                 main_is_vision = await asyncio.to_thread(
                     model_supports_vision,
                     sess.model or "",
                     getattr(sess, "endpoint_url", "") or "",
+                    sess_owner,
                 )
+
+        if effective_att_ids and not vision_enabled:
+            # Vision is off, so no pixels are sent to any model. Local OCR is
+            # still useful: give the text-only model whatever text the image
+            # contains, and be explicit that it is OCR, not a visual read.
+            meta_by_id = {m["id"]: m for m in attachment_meta}
+            for att_id in effective_att_ids:
+                file_info = files_by_id.get(att_id)
+                if file_info and self.upload_handler.is_image_file(
+                    file_info["name"], file_info.get("mime", "")
+                ):
+                    _ocr_text = await _local_ocr_text(file_info["path"])
+                    if _ocr_text:
+                        _desc = (
+                            "[Local OCR text (vision is disabled, so the chat model "
+                            "cannot see this image). Text extracted from the image:]\n"
+                            + _ocr_text
+                        )
+                    else:
+                        _desc = "[Local OCR found no readable text in this image.]"
+                    _write_vision_cache(att_id, _desc)
+                    enhanced_message = f"{enhanced_message}\n\n[Image: {file_info['name']}]\n{_desc}"
+                    _m = meta_by_id.get(att_id)
+                    if _m is not None:
+                        _m["vision"] = _desc
+                        _m["vision_model"] = "local-ocr"
 
         if effective_att_ids and vision_enabled:
             meta_by_id = {m["id"]: m for m in attachment_meta}
@@ -235,49 +306,58 @@ class ChatHandler:
                         # hint so even vision-capable models respect the
                         # correction (otherwise the model would silently use
                         # whatever it reads from the pixels).
-                        _vcache = os.path.join(UPLOAD_DIR, ".vision", att_id + ".txt")
-                        if os.path.exists(_vcache):
-                            try:
-                                with open(_vcache, encoding="utf-8") as _vf:
-                                    _vtext = _vf.read().strip()
-                                if _vtext:
-                                    enhanced_message += f"\n[User-corrected caption / OCR for this image — treat as authoritative]:\n{_vtext}"
-                                    _sync_upload_vision_to_gallery(file_info, owner, _vtext)
-                                    _m = meta_by_id.get(att_id)
-                                    if _m is not None:
-                                        _m["vision"] = _vtext
-                            except Exception:
-                                pass
+                        _vtext = _read_vision_cache(att_id)
+                        if _vtext:
+                            enhanced_message += f"\n[User-corrected caption / OCR for this image — treat as authoritative]:\n{_vtext}"
+                            _sync_upload_vision_to_gallery(file_info, owner, _vtext)
+                            _m = meta_by_id.get(att_id)
+                            if _m is not None:
+                                _m["vision"] = _vtext
                     else:
                         # Main model is text-only — use VL model for description.
                         # Prefer the cached/user-edited text in UPLOAD_DIR/.vision/{id}.txt
                         # so a manual correction (via the chat attachment dropdown's
                         # editable textarea) overrides what the vision model would say.
-                        _vcache = os.path.join(UPLOAD_DIR, ".vision", att_id + ".txt")
                         vl_desc = None
                         vl_model = get_setting("vision_model", "") or ""
-                        if os.path.exists(_vcache):
-                            try:
-                                with open(_vcache, encoding="utf-8") as _vf:
-                                    cached_desc = _vf.read().strip()
-                                if cached_desc and not cached_desc.startswith("["):
-                                    vl_desc = cached_desc
-                                    _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
-                            except Exception:
-                                vl_desc = None
+                        cached_desc = _read_vision_cache(att_id)
+                        if cached_desc and not cached_desc.startswith("["):
+                            vl_desc = cached_desc
+                            _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
                         if not vl_desc:
                             vl_result = analyze_image_with_vl_result(file_info["path"], owner=owner)
                             vl_desc = vl_result.get("text", "")
                             vl_model = vl_result.get("model", "")
                             if vl_desc and not vl_desc.startswith("["):
-                                try:
-                                    os.makedirs(os.path.join(UPLOAD_DIR, ".vision"), exist_ok=True)
-                                    with open(_vcache, "w", encoding="utf-8") as _vf:
-                                        _vf.write(vl_desc)
-                                    _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
-                                except Exception:
-                                    pass
-                        enhanced_message = f"{enhanced_message}\n\n[Image: {file_info['name']}]\n{vl_desc}"
+                                _write_vision_cache(att_id, vl_desc)
+                                _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
+                        if not vl_desc or vl_desc.startswith("["):
+                            # No usable vision description. Fall back to local
+                            # OCR and label it clearly so the text-only model
+                            # knows it is reading extracted text, not pixels.
+                            _ocr_text = await _local_ocr_text(file_info["path"])
+                            if _ocr_text:
+                                vl_desc = (
+                                    "[Local OCR text (the chat model cannot see this image). "
+                                    "Text extracted from the image:]\n" + _ocr_text
+                                )
+                            elif _ocr_text is not None:
+                                vl_desc = "[Local OCR found no readable text in this image.]"
+                            else:
+                                vl_desc = ""
+                            if vl_desc:
+                                vl_model = "local-ocr"
+                                _write_vision_cache(att_id, vl_desc)
+                        enhanced_message = f"{enhanced_message}\n\n[Image: {file_info['name']}]\n"
+                        if vl_desc:
+                            if vl_desc.startswith("["):
+                                enhanced_message += vl_desc
+                            else:
+                                # A separate vision call wrote this, but the chat model sees
+                                # one message and answers the prose as if the user wrote it
+                                # (#5573). Label it below the marker line; the client strips
+                                # the block by matching `[Image: <name>]\n`.
+                                enhanced_message += f"[Image description - context only, not part of the user's message]:\n{vl_desc}"
                         # Surface the description to the client live so it renders as a
                         # collapsible "image description" on the user bubble (not just
                         # after a refresh that re-parses the stored message).
@@ -317,7 +397,111 @@ class ChatHandler:
         else:
             text_for_context = user_content
 
+        # Size pasted YouTube transcripts and comments against the model's
+        # remaining context window (after system prompt, history, user message,
+        # and answer reserve). Keep the 8,000-char fallback if window is unknown.
+        youtube_transcripts: List[str] = []
+        if youtube_entries:
+            context_length, context_known = await self._resolve_youtube_context_window(
+                sess, context_resolution=context_resolution
+            )
+            used_tokens = self._estimate_non_youtube_tokens(
+                sess=sess,
+                user_content=user_content,
+                system_prompt=system_prompt,
+                history_messages=history_messages,
+                extra_context_messages=extra_context_messages,
+            )
+            youtube_transcripts = build_youtube_context_messages(
+                youtube_entries,
+                context_length=context_length,
+                context_known=context_known,
+                used_tokens=used_tokens,
+            )
+
         return enhanced_message, user_content, text_for_context, youtube_transcripts, attachment_meta
+
+    async def _resolve_youtube_context_window(
+        self,
+        sess,
+        *,
+        context_resolution: Any = None,
+    ) -> tuple[int, bool]:
+        if context_resolution is not None:
+            limit = int(getattr(context_resolution, "budget_limit", 0) or 0)
+            return (limit, True) if limit > 0 else (0, False)
+
+        endpoint_url = getattr(sess, "endpoint_url", "") or ""
+        model = getattr(sess, "model", "") or ""
+        if not endpoint_url and not model:
+            return 0, False
+
+        try:
+            ctx, known = await asyncio.to_thread(
+                get_context_length_known, endpoint_url, model
+            )
+            return (int(ctx), bool(known)) if ctx and known else (0, False)
+        except Exception as e:
+            logger.debug("Failed to resolve context window for YouTube sizing: %s", e)
+            return 0, False
+
+    def _estimate_non_youtube_tokens(
+        self,
+        *,
+        sess,
+        user_content: Any,
+        system_prompt: Optional[str] = None,
+        history_messages: Optional[List[Dict[str, Any]]] = None,
+        extra_context_messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> int:
+        if history_messages is None:
+            if hasattr(sess, "get_context_messages") and callable(sess.get_context_messages):
+                history_messages = sess.get_context_messages()
+            else:
+                raw_hist = getattr(sess, "history", None) or []
+                history_messages = [
+                    m.to_dict() if hasattr(m, "to_dict") and callable(m.to_dict)
+                    else (
+                        dict(m) if isinstance(m, dict)
+                        else {"role": getattr(m, "role", "user"), "content": getattr(m, "content", "")}
+                    )
+                    for m in raw_hist
+                ]
+
+        prompt_messages: List[Dict[str, Any]] = []
+        if system_prompt:
+            prompt_messages.append({"role": "system", "content": system_prompt})
+
+        has_policy = any(
+            isinstance(m, dict)
+            and m.get("role") == "system"
+            and m.get("content") == UNTRUSTED_CONTEXT_POLICY
+            for m in (history_messages or [])
+        )
+        if not has_policy:
+            prompt_messages.append({"role": "system", "content": UNTRUSTED_CONTEXT_POLICY})
+
+        if extra_context_messages:
+            prompt_messages.extend(m for m in extra_context_messages if isinstance(m, dict))
+        if history_messages:
+            prompt_messages.extend(m for m in history_messages if isinstance(m, dict))
+
+        current_user_msg = {"role": "user", "content": user_content}
+        if not (
+            history_messages
+            and isinstance(history_messages[-1], dict)
+            and history_messages[-1].get("role") == "user"
+            and history_messages[-1].get("content") == user_content
+        ):
+            prompt_messages.append(current_user_msg)
+
+        tokens = estimate_tokens(prompt_messages)
+        try:
+            from src.context_compactor import _tool_activity_tokens
+            tokens += _tool_activity_tokens(prompt_messages)
+        except Exception:
+            pass
+        return tokens
 
     # ------------------------------------------------------------------
     # Session helpers
@@ -328,21 +512,14 @@ class ChatHandler:
             derived = " ".join(message.split()[:5])
             session.name = "Chat: " + derived if derived else "Chat"
 
-    def trim_history_if_needed(self, session):
-        if len(session.history) > MAX_CONTEXT_MESSAGES:
-            session.history = session.history[-MAX_CONTEXT_MESSAGES:]
-
     async def handle_memory_command(self, session, message: str) -> Optional[str]:
         """Process inline memory commands. Returns response string or None."""
         is_memory_cmd, memory_text = self.memory_manager.process_inline_memory_command(
             message
         )
         if is_memory_cmd and memory_text:
-            mem = self.memory_manager.load()
-            if not self.memory_manager.find_duplicates(memory_text, mem):
-                new_entry = self.memory_manager.add_entry(memory_text)
-                mem.append(new_entry)
-                self.memory_manager.save(mem)
+            from services.memory.remember import remember
+            remember(self.memory_manager, None, memory_text, owner=getattr(session, "owner", None))
 
             session.add_message(ChatMessage("user", message))
             session.add_message(

@@ -2,7 +2,7 @@
 from src.agent_runtime.journal import mark_dispatch, record_action
 
 
-def server_authorized_executor(executor):
+def server_authorized_executor(executor, *, owner_created=None):
     """Give standalone dispatcher fixtures their explicit server grants.
 
     These existing suites exercise handlers, policy, confinement and approvals.
@@ -39,6 +39,7 @@ def server_authorized_executor(executor):
             "standalone-test-request", str(parameters.get("owner") or "").strip().casefold(),
             str(parameters.get("session_id") or ""), str(parameters.get("workspace") or ""),
             grants,
+            owner_created=owner_created,
             launch_scopes=launch_scopes,
             backend_resources=seal_backends((g.tool for g in grants), context=parameters.get("client_runtime_context"),
                 owner=str(parameters.get("owner") or "").strip().casefold()),

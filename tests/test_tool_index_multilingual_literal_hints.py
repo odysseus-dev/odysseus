@@ -1,5 +1,4 @@
 from src.tool_index import ToolIndex
-from src.agent_loop import _compact_native_route_tools
 
 
 def empty_index() -> ToolIndex:
@@ -31,11 +30,3 @@ def test_unrelated_non_latin_text_does_not_enable_state_managers():
     assert not {"manage_tasks", "manage_calendar", "manage_notes"} & tools
 
 
-def test_compact_reducer_preserves_explicit_multilingual_task_manager():
-    original = {"manage_tasks", "list_emails", "read_email", "send_email", "read_file"}
-    tools = _compact_native_route_tools(
-        original,
-        "检查所有计划任务的运行状态，并发邮件通知团队。",
-        {"email"},
-    )
-    assert "manage_tasks" in tools

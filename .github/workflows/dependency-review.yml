@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
 
       - name: Review dependency changes
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294  # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           # Fail the PR on any newly introduced moderate-or-worse advisory.
           fail-on-severity: moderate
@@ -63,12 +63,26 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Run pip-audit on requirements
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ca-certificates
+          python scripts/check_ca_trust.py --system
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
           pip install pip-audit==2.10.0
-          pip-audit -r requirements.txt -r requirements-optional.txt --strict
+          # Temporary single-advisory exception for Pillow 13.0.0:
+          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940) has no fixed Pillow release yet.
+          # Odysseus does not call PIL.ImageMath; the only installed caller is
+          # optional psd-tools (psd_tools/api/pil_io.py), which uses floating-point
+          # numbers and clamps the divisor to at least 1, whereas this advisory
+          # concerns integer division or modulo by -1.
+          # Remove this exception once Pillow releases a fix.
+          pip-audit -r requirements.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          pip-audit -r requirements-dev.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          pip-audit -r requirements-optional.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          pip-audit -r requirements-dev.txt -r requirements-optional.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9

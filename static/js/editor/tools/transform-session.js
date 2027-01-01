@@ -63,6 +63,11 @@ import {
   renderPlacedLayer,
   transformPlacedData,
 } from '../placed-layer.js';
+import {
+  isPerspectiveActive,
+  keystoneCorners,
+  perspectiveWarpCanvas,
+} from '../perspective-warp.js';
 
 export function createTransformSession({
   activeLayer, saveState, composite, fitZoom, drawTransformHandles,
@@ -86,6 +91,10 @@ export function createTransformSession({
       '#ge-transform-w': state.transformPendingFlipH ? -state.transformPendingW : state.transformPendingW,
       '#ge-transform-h': state.transformPendingFlipV ? -state.transformPendingH : state.transformPendingH,
       '#ge-transform-rot': state.transformPendingRot,
+      '#ge-transform-skew-x': state.transformPendingSkewX,
+      '#ge-transform-skew-y': state.transformPendingSkewY,
+      '#ge-transform-persp-x': state.transformPendingPerspX,
+      '#ge-transform-persp-y': state.transformPendingPerspY,
     };
     for (const [selector, value] of Object.entries(values)) {
       const input = pop.querySelector(selector);
@@ -156,6 +165,11 @@ export function createTransformSession({
     state.transformPendingRot = 0;
     state.transformPendingFlipH = false;
     state.transformPendingFlipV = false;
+    state.transformPendingSkewX = 0;
+    state.transformPendingSkewY = 0;
+    state.transformPendingPerspX = 0;
+    state.transformPendingPerspY = 0;
+    state.transformPendingDistort = null;
     // Snapshot the layer so live preview can re-derive from the
     // original pixels on every keystroke instead of stacking
     // destructive edits.
@@ -169,10 +183,9 @@ export function createTransformSession({
     lastValidLayerTarget = currentTransformTarget();
     lastTransformLimitMessage = '';
     saveState(`Transform ${selectionLabel(state, `"${layer.name || 'layer'}"`)}`);
-    // Fit canvas to viewport so the corner handles are visible —
-    // without this, a layer larger than the viewport leaves the grab
-    // markers off-screen.
-    try { fitZoom(); } catch {}
+    // Fit canvas only when the user has not chosen a manual zoom;
+    // otherwise starting Transform snapped back to the fitted size.
+    try { if (state.zoomViewMode === 'fit') fitZoom(); } catch {}
     composite();
     drawTransformHandles();
     openTransformPopup();
@@ -212,7 +225,7 @@ export function createTransformSession({
     state.transformPendingFlipH = false;
     state.transformPendingFlipV = false;
     saveState('Transform selection');
-    try { fitZoom(); } catch {}
+    try { if (state.zoomViewMode === 'fit') fitZoom(); } catch {}
     composite();
     drawTransformHandles();
     openTransformPopup();
@@ -221,11 +234,23 @@ export function createTransformSession({
   }
 
   function closeTransformPopup() {
+    if (mobileBoundsHandler) {
+      window.removeEventListener('resize', mobileBoundsHandler);
+      mobileBoundsHandler = null;
+    }
     if (state.transformPopup) {
-      try { state.transformPopup.remove(); } catch {}
+      try {
+        state.transformPopup.closest('.ge-controls')?.classList.remove('ge-transform-active');
+        state.transformPopup.innerHTML = '';
+        state.transformPopup.style.display = 'none';
+      } catch {}
       state.transformPopup = null;
     }
+    document.querySelectorAll('.ge-controls.ge-transform-active').forEach(c => c.classList.remove('ge-transform-active'));
   }
+
+  let mobileBoundsHandler = null;
+
 
   // Floating Transform popup — horizontal layout, draggable via its
   // header, anchored over the right panel (layers area) by default
@@ -239,20 +264,30 @@ export function createTransformSession({
     // signal than those transient messages, so clear them first.
     document.querySelector('.tour-hint .tour-hint-dismiss')?.click();
     document.querySelector('#toast.show .toast-close-btn')?.click();
-    const pop = document.createElement('div');
-    pop.className = 'ge-transform-popup';
-    pop.innerHTML = transformPopupHTML();
+    // The transform controls live inline in the editor options strip (header
+    // bar) instead of a floating popup over the canvas.
+    const pop = document.getElementById('ge-transform-section');
+    if (!pop) return;
+    const parentControls = pop.closest('.ge-controls');
+    if (parentControls) {
+      parentControls.classList.add('ge-transform-active');
+      parentControls.classList.remove('dismissed');
+    }
+    pop.innerHTML = `<div class="ge-transform-popup">${transformPopupHTML()}</div>`;
     const title = pop.querySelector('.ge-adj-title');
     if (title && state.transformTarget === 'selection') title.textContent = 'Transform Selection';
     else if (title && state.transformLayers.length > 1) title.textContent = `Transform ${state.transformLayers.length} layers`;
-    state.container.appendChild(pop);
+    pop.style.display = '';
     state.transformPopup = pop;
-    wireTransformDrag(pop);
     const wInput = pop.querySelector('#ge-transform-w');
     const hInput = pop.querySelector('#ge-transform-h');
     const rotInput = pop.querySelector('#ge-transform-rot');
     const xInput = pop.querySelector('#ge-transform-x');
     const yInput = pop.querySelector('#ge-transform-y');
+    const skewXInput = pop.querySelector('#ge-transform-skew-x');
+    const skewYInput = pop.querySelector('#ge-transform-skew-y');
+    const perspXInput = pop.querySelector('#ge-transform-persp-x');
+    const perspYInput = pop.querySelector('#ge-transform-persp-y');
     const aspectBtn = pop.querySelector('#ge-transform-aspect');
     const preserveSource = pop.querySelector('#ge-transform-preserve-source');
     const preserveField = pop.querySelector('.ge-transform-preserve-field');
@@ -296,6 +331,10 @@ export function createTransformSession({
       const rot = parseInt(rotInput.value, 10) || 0;
       const x = Number.parseFloat(xInput.value);
       const y = Number.parseFloat(yInput.value);
+      const skewX = Number.parseFloat(skewXInput?.value) || 0;
+      const skewY = Number.parseFloat(skewYInput?.value) || 0;
+      const perspX = Number.parseFloat(perspXInput?.value) || 0;
+      const perspY = Number.parseFloat(perspYInput?.value) || 0;
       state.transformPendingFlipH = w < 0;
       state.transformPendingFlipV = h < 0;
       w = Math.abs(w || state.transformOrigW);
@@ -303,6 +342,10 @@ export function createTransformSession({
       state.transformPendingW = Math.max(1, w);
       state.transformPendingH = Math.max(1, h);
       state.transformPendingRot = rot;
+      state.transformPendingSkewX = skewX;
+      state.transformPendingSkewY = skewY;
+      state.transformPendingPerspX = perspX;
+      state.transformPendingPerspY = perspY;
       if (Number.isFinite(x) && Number.isFinite(y)) state.transformCenter = { x, y };
       reapplyTransform();
     };
@@ -335,6 +378,10 @@ export function createTransformSession({
       refresh();
     });
     rotInput.addEventListener('input', refresh);
+    skewXInput?.addEventListener('input', refresh);
+    skewYInput?.addEventListener('input', refresh);
+    perspXInput?.addEventListener('input', refresh);
+    perspYInput?.addEventListener('input', refresh);
     aspectBtn.addEventListener('click', () => {
       state.transformAspectLock = !state.transformAspectLock;
       aspectBtn.classList.toggle('active', state.transformAspectLock);
@@ -386,103 +433,6 @@ export function createTransformSession({
     attachSpinRepeat(pop);
   }
 
-  // Header-drag for the Transform popup. Default position: over the
-  // right panel (layers area). Mobile pins via stylesheet so we use
-  // setProperty 'important' to override during drag.
-  function wireTransformDrag(pop) {
-    const isMobile = window.matchMedia('(max-width: 820px)').matches;
-    const defaultRight = 20;
-    const defaultTop = 60;
-    if (isMobile) {
-      pop.style.setProperty('position', 'fixed', 'important');
-    } else {
-      pop.style.position = 'absolute';
-      pop.style.right = defaultRight + 'px';
-      pop.style.top = defaultTop + 'px';
-      pop.style.left = 'auto';
-    }
-    const dragSource = pop.querySelector('[data-transform-drag]') || pop;
-    let dragging = false;
-    let startX = 0, startY = 0, originLeft = 0, originTop = 0;
-    const NON_DRAG = 'input,button,select,textarea,a,[contenteditable]';
-
-    const setPos = (x, y) => {
-      if (isMobile) {
-        pop.style.setProperty('left', x + 'px', 'important');
-        pop.style.setProperty('top', y + 'px', 'important');
-        pop.style.setProperty('right', 'auto', 'important');
-        pop.style.setProperty('bottom', 'auto', 'important');
-        pop.style.setProperty('width', 'auto', 'important');
-        pop.style.setProperty('max-width', 'calc(100vw - 16px)', 'important');
-      } else {
-        pop.style.left = x + 'px';
-        pop.style.top = y + 'px';
-        pop.style.right = 'auto';
-      }
-    };
-
-    const beginDrag = (clientX, clientY) => {
-      dragging = true;
-      const rect = pop.getBoundingClientRect();
-      if (isMobile) {
-        originLeft = rect.left;
-        originTop = rect.top;
-      } else {
-        const parentRect = state.container.getBoundingClientRect();
-        originLeft = rect.left - parentRect.left;
-        originTop = rect.top - parentRect.top;
-      }
-      startX = clientX;
-      startY = clientY;
-      setPos(originLeft, originTop);
-      pop.classList.add('ge-transform-popup-dragging');
-      document.body.style.userSelect = 'none';
-    };
-
-    const moveDrag = (clientX, clientY) => {
-      if (!dragging) return;
-      const dx = clientX - startX;
-      const dy = clientY - startY;
-      let nx = originLeft + dx;
-      let ny = originTop + dy;
-      if (isMobile) {
-        const rect = pop.getBoundingClientRect();
-        nx = Math.max(0, Math.min(window.innerWidth - rect.width, nx));
-        ny = Math.max(0, Math.min(window.innerHeight - rect.height, ny));
-      }
-      setPos(nx, ny);
-    };
-
-    const endDrag = () => {
-      if (!dragging) return;
-      dragging = false;
-      document.body.style.userSelect = '';
-      pop.classList.remove('ge-transform-popup-dragging');
-    };
-
-    dragSource.addEventListener('mousedown', (e) => {
-      if (e.target.closest(NON_DRAG)) return;
-      e.preventDefault();
-      beginDrag(e.clientX, e.clientY);
-    });
-    document.addEventListener('mousemove', (e) => moveDrag(e.clientX, e.clientY));
-    document.addEventListener('mouseup', endDrag);
-
-    dragSource.addEventListener('touchstart', (e) => {
-      if (e.target.closest(NON_DRAG)) return;
-      if (!e.touches || e.touches.length !== 1) return;
-      e.preventDefault();
-      beginDrag(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: false });
-    document.addEventListener('touchmove', (e) => {
-      if (!dragging) return;
-      if (!e.touches || e.touches.length !== 1) return;
-      e.preventDefault();
-      moveDrag(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: false });
-    document.addEventListener('touchend', endDrag);
-    document.addEventListener('touchcancel', endDrag);
-  }
 
   function renderSnapshot(source, snapshot, geometry) {
     const canvas = document.createElement('canvas');
@@ -494,6 +444,27 @@ export function createTransformSession({
     ctx.save();
     ctx.translate(canvas.width / 2, canvas.height / 2);
     if (geometry.rotation) ctx.rotate(geometry.radians);
+    if (geometry.distort && geometry.quad) {
+      // Free distort: map the quad into the output bounds and warp.
+      const { points, minX, minY, quadW, quadH } = geometry.quad;
+      const normalized = points.map(point => ({
+        x: (point.x - minX) / quadW,
+        y: (point.y - minY) / quadH,
+      }));
+      const warped = perspectiveWarpCanvas(source, normalized, canvas.width, canvas.height);
+      ctx.scale(Math.sign(geometry.signedScaleX) || 1, Math.sign(geometry.signedScaleY) || 1);
+      ctx.drawImage(warped, -warped.width / 2, -warped.height / 2);
+      ctx.restore();
+      return canvas;
+    }
+    if (isPerspectiveActive(geometry.perspectiveX, geometry.perspectiveY)) {
+      const warped = perspectiveWarpCanvas(source, keystoneCorners(geometry.perspectiveX, geometry.perspectiveY), canvas.width, canvas.height);
+      ctx.scale(Math.sign(geometry.signedScaleX) || 1, Math.sign(geometry.signedScaleY) || 1);
+      ctx.drawImage(warped, -warped.width / 2, -warped.height / 2);
+      ctx.restore();
+      return canvas;
+    }
+    if (geometry.skewX || geometry.skewY) ctx.transform(1, Math.tan((geometry.skewY || 0) * Math.PI / 180), Math.tan((geometry.skewX || 0) * Math.PI / 180), 1, 0, 0);
     ctx.scale(geometry.signedScaleX, geometry.signedScaleY);
     ctx.drawImage(source, -snapshot.width / 2, -snapshot.height / 2, snapshot.width, snapshot.height);
     ctx.restore();
@@ -507,6 +478,11 @@ export function createTransformSession({
       rotation: state.transformPendingRot,
       flipH: state.transformPendingFlipH,
       flipV: state.transformPendingFlipV,
+      skewX: state.transformPendingSkewX,
+      skewY: state.transformPendingSkewY,
+      perspectiveX: state.transformPendingPerspX,
+      perspectiveY: state.transformPendingPerspY,
+      distort: state.transformPendingDistort,
       centerX: state.transformCenter?.x,
       centerY: state.transformCenter?.y,
     };
@@ -519,6 +495,11 @@ export function createTransformSession({
     state.transformPendingRot = target.rotation;
     state.transformPendingFlipH = target.flipH;
     state.transformPendingFlipV = target.flipV;
+    state.transformPendingSkewX = target.skewX || 0;
+    state.transformPendingSkewY = target.skewY || 0;
+    state.transformPendingPerspX = target.perspectiveX || 0;
+    state.transformPendingPerspY = target.perspectiveY || 0;
+    state.transformPendingDistort = target.distort || null;
     state.transformCenter = { x: target.centerX, y: target.centerY };
   }
 
@@ -581,7 +562,12 @@ export function createTransformSession({
     for (const { snapshot, geometry: plannedGeometry } of plan.items) {
       const layer = snapshot.layer;
       let geometry = plannedGeometry;
-      if (snapshot.placed && (snapshot.wasPlaced || state.transformPreserveSource !== false)) {
+      // A free-distort quad is a non-affine warp that placed-layer data cannot
+      // express, so bake it into the raster instead of the placed source.
+      const usePlaced = snapshot.placed
+        && (snapshot.wasPlaced || state.transformPreserveSource !== false)
+        && !plannedGeometry.distort;
+      if (usePlaced) {
         layer.placed = transformPlacedData(snapshot.placed, documentTransform);
         const rendered = renderPlacedLayer(layer);
         geometry = {
@@ -591,7 +577,7 @@ export function createTransformSession({
           offset: rendered.offset,
         };
       } else {
-        if (snapshot.kind === 'raster') {
+        if (snapshot.kind === 'raster' || plannedGeometry.distort) {
           layer.kind = 'raster';
           layer.placed = null;
         }
@@ -714,6 +700,11 @@ export function createTransformSession({
     state.transformPendingRot = 0;
     state.transformPendingFlipH = false;
     state.transformPendingFlipV = false;
+    state.transformPendingSkewX = 0;
+    state.transformPendingSkewY = 0;
+    state.transformPendingPerspX = 0;
+    state.transformPendingPerspY = 0;
+    state.transformPendingDistort = null;
     state.transformActive = false;
     state.transformTarget = null;
     state.transformLayer = null;

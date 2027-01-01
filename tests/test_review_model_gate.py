@@ -25,6 +25,6 @@ async def test_exiting_foreground_does_not_decrement_other_waiters(monkeypatch):
     # The queued request has not resumed yet, so it must still be counted.
     assert core._LOCAL_MODEL_WAITING_FOREGROUND[key] == 1
     await entered.wait()
-    assert core._LOCAL_MODEL_WAITING_FOREGROUND[key] == 0
+    assert key not in core._LOCAL_MODEL_WAITING_FOREGROUND
     release.set()
     await task

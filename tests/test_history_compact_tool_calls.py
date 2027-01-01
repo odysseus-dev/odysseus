@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
@@ -108,8 +109,12 @@ def _compact_prompt_for(monkeypatch, history):
     import src.model_context as model_context
 
     monkeypatch.setattr(agent_runs, "is_active", lambda session_id: False)
-    def fake_resolve_endpoint(kind, owner=None):
+    def fake_resolve_endpoint(kind, owner=None, **kwargs):
         captured.setdefault("resolve_calls", []).append((kind, owner))
+        if "fallback_url" in kwargs:
+            captured.setdefault("fallback_calls", []).append(
+                (kind, owner, kwargs)
+            )
         return None, None, {}
 
     monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", fake_resolve_endpoint)
@@ -127,6 +132,13 @@ def _compact_prompt_for(monkeypatch, history):
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
     assert manager.saved is True
+    assert any(
+        kind == "utility"
+        and kwargs.get("fallback_url") == session.endpoint_url
+        and kwargs.get("fallback_model") == session.model
+        and kwargs.get("fallback_headers") == session.headers
+        for kind, _owner, kwargs in captured.get("fallback_calls", [])
+    )
     return captured["messages"][1]["content"]
 
 
@@ -151,8 +163,12 @@ def _registered_compact_response(monkeypatch, history, active_run=False):
     import src.llm_core as llm_core
 
     monkeypatch.setattr(agent_runs, "is_active", lambda session_id: active_run)
-    def fake_resolve_endpoint(kind, owner=None):
+    def fake_resolve_endpoint(kind, owner=None, **kwargs):
         captured.setdefault("resolve_calls", []).append((kind, owner))
+        if "fallback_url" in kwargs:
+            captured.setdefault("fallback_calls", []).append(
+                (kind, owner, kwargs)
+            )
         return None, None, {}
 
     monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", fake_resolve_endpoint)
@@ -200,6 +216,35 @@ def test_manual_compact_tolerates_dict_message_with_none_content(monkeypatch):
     assert "ASSISTANT: " in compact_prompt
 
 
+def test_manual_compact_refuses_a_model_that_the_owner_may_not_use(monkeypatch):
+    """The refusal arrives as such and the chat stays as it was."""
+    import src.endpoint_resolver as endpoint_resolver
+    import src.llm_core as llm_core
+    import src.model_context as model_context
+
+    async def no_call(*args, **kwargs):
+        raise AssertionError("no model may be asked")
+
+    monkeypatch.setattr(history_routes, "_verify_session_owner", lambda request, session_id: None)
+    monkeypatch.setattr("src.auth_helpers.effective_user", lambda request: "bob")
+    monkeypatch.setattr("src.model_policy.allowed_models_for_owner",
+                        lambda owner, auth_manager=None: frozenset({"cheap-mini"}))
+    monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *args, **kwargs: (None, None, None))
+    monkeypatch.setattr(llm_core, "llm_call_async", no_call)
+    monkeypatch.setattr(model_context, "get_context_length", lambda endpoint_url, model: 1000)
+    history = [ChatMessage(role="user", content=f"Question {number}") for number in range(8)]
+    manager = _FakeSessionManager(_FakeSession(list(history)))
+    app = FastAPI()
+    app.include_router(history_routes.setup_history_routes(manager))
+
+    response = TestClient(app).post("/api/session/session-1/compact")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Your account is not allowed to use model 'test-model'."
+    assert manager.session.history == history
+    assert manager.saved is False
+
+
 def test_registered_manual_compact_route_tolerates_none_content(monkeypatch):
     response, captured, manager = _registered_compact_response(
         monkeypatch,
@@ -237,6 +282,14 @@ def test_registered_manual_compact_route_uses_session_owner(monkeypatch):
     assert response.status_code == 200
     assert manager.replaced_messages is not None
     assert ("utility", "session-owner") in captured["resolve_calls"]
+    assert any(
+        kind == "utility"
+        and owner == "session-owner"
+        and kwargs.get("fallback_url") == manager.session.endpoint_url
+        and kwargs.get("fallback_model") == manager.session.model
+        and kwargs.get("fallback_headers") == manager.session.headers
+        for kind, owner, kwargs in captured.get("fallback_calls", [])
+    )
 
 
 def test_registered_manual_compact_route_rejects_active_agent_run(monkeypatch):
@@ -257,3 +310,31 @@ def test_registered_manual_compact_route_rejects_active_agent_run(monkeypatch):
     assert "active run" in response.text
     assert captured == {}
     assert manager.replaced_messages is None
+
+
+@pytest.mark.parametrize("routes", ["session", "history"])
+@pytest.mark.parametrize("model, status, detail", [
+    ("", 400, "No model configured for compaction"), ("big-model", 403, "not allowed to use model 'big-model'"),
+])
+def test_compacting_without_a_model_is_no_question_of_permission(monkeypatch, routes, model, status, detail):
+    import src.agent_runs as agent_runs
+    import src.endpoint_resolver as endpoint_resolver
+    import src.model_context as model_context
+    import src.model_policy as model_policy
+
+    module = session_routes if routes == "session" else history_routes
+    monkeypatch.setattr(session_routes, "router", APIRouter(prefix="/api", tags=["sessions"]))
+    monkeypatch.setattr(module, "_verify_session_owner", lambda request, session_id: None)
+    monkeypatch.setattr(agent_runs, "is_active", lambda session_id: False)
+    monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *args, **kwargs: (None, None, {}))
+    monkeypatch.setattr(model_context, "get_context_length", lambda endpoint_url, model: 1000)
+    monkeypatch.setattr(model_policy, "allowed_models_for_owner", lambda owner, **kwargs: ["cheap-model"])
+
+    session = _FakeSession([ChatMessage("user", f"Message {number}") for number in range(8)])
+    session.model = model
+    manager = _FakeSessionManager(session)
+    app = FastAPI()
+    app.include_router(session_routes.setup_session_routes(manager, {}) if routes == "session"
+                       else history_routes.setup_history_routes(manager))
+    response = TestClient(app).post("/api/session/session-1/compact")
+    assert response.status_code == status and detail in response.json()["detail"]

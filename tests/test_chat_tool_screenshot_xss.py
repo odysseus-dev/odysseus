@@ -26,10 +26,20 @@ def test_private_browser_preview_uses_sanitized_screenshot_src():
 
 
 def test_browser_screenshot_is_persisted_for_history_reload():
-    loop = (_REPO / "src" / "agent_loop.py").read_text(encoding="utf-8")
+    from src.agent_runtime.canonical_engine import _build_tool_event
+    from src.agent_runtime.canonical_results import result_projection
+    from src.tool_types import ToolBlock
 
-    assert 'tool_output_data["screenshot"] = f"data:{img[\'mimeType\']};base64,{img[\'data\']}"' in loop
-    assert 'tool_event["screenshot"] = f"data:{img[\'mimeType\']};base64,{img[\'data\']}"' in loop
+    block = ToolBlock("private_browser", '{"action":"screenshot"}')
+    output = {"output": "Fixture screenshot", "exit_code": 0,
+              "images": [{"mimeType": "image/png", "data": "aW1hZ2U="}]}
+    text, fields = result_projection(block, output, "shot-1")
+    saved = _build_tool_event(block, "Screenshot", output, text, round_num=1,
+                              screenshot=fields.get("screenshot"))
+    assert saved["screenshot"] == fields["screenshot"] == "data:image/png;base64,aW1hZ2U="
+
+    output["images"][0]["mimeType"] = "image/svg+xml"
+    assert "screenshot" not in result_projection(block, output, "shot-2")[1]
 
 
 def test_restored_private_browser_preview_uses_module_escape():
@@ -37,7 +47,7 @@ def test_restored_private_browser_preview_uses_module_escape():
 
     assert "private-browser-preview-img" in renderer
     assert "uiModule.esc(screenshotSrc)" in renderer
-    assert "uiModule.esc(_privateBrowserActionLabel(command))" in renderer
+    assert "uiModule.esc(url ? `open: ${url}` : _privateBrowserActionLabel(command))" in renderer
     assert "${esc(screenshotSrc)}" not in renderer
 
 
@@ -74,7 +84,7 @@ def test_generated_image_urls_are_vetted_before_assignment_or_open():
 
     assert "export function safeDisplayImageSrc(raw)" in renderer
     assert "safeDisplayImageSrc(imageUrl)" in renderer
-    assert "img.src = safeImageUrl" in renderer
+    assert "media.src = safeImageUrl" in renderer
     assert "window.open(safeImageUrl, '_blank', 'noopener,noreferrer')" in renderer
     assert "safeDisplayImageSrc," in renderer
     assert "safeDisplayImageSrc(json.image_url)" in compare

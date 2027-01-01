@@ -22,6 +22,7 @@ _HAS_NODE = shutil.which("node") is not None
 _IMPORT_REWRITES = {}
 
 _STUBS = {
+    "chatDebugInfo.mjs": "export const buildChatDebugInfo = () => null;\n",
     "storage.mjs": r"""
 const Storage = {
   get: (key, fallback = null) => localStorage.getItem(key) ?? fallback,
@@ -93,6 +94,8 @@ function makeClassList() {
     },
   };
 }
+
+const dispatched = [];
 
 function makeWorld() {
   const byId = new Map();
@@ -167,6 +170,7 @@ function makeWorld() {
     location: { origin: 'http://odysseus.test', hash: '', pathname: '/', href: '/' },
     addEventListener() {},
     removeEventListener() {},
+    dispatchEvent(event) { dispatched.push(event.type); return true; },
     chatModule: {
       detachCurrentStream() {},
       showWelcomeScreen() {},
@@ -245,6 +249,7 @@ const sessions = await import(SESSIONS_URL + '?bootstrap');
 const shell = await import(SHELL_URL + '?bootstrap');
 
 const seeded = await sessions.loadSessions();
+const eventsAfterSeed = [...dispatched];
 world.paint(1);
 localStorage.setItem('lastSessionId', 'existing');
 message.value = 'draft must survive';
@@ -260,6 +265,7 @@ const beforePaint = row.status.textContent;
 world.paint(2);
 world.runTimers();
 const staleRouteRan = shell.runDeferredRouteOpener({ sessionsSettled: true });
+const eventsAfter503 = [...dispatched];
 
 const errorsBeforeAuth = __sessionErrors.length;
 globalThis.fetch = async () => {
@@ -289,6 +295,9 @@ console.log(JSON.stringify({
   authResult,
   authRedirect: window.location.href,
   authAddedError: __sessionErrors.length !== errorsBeforeAuth,
+  eventsAfterSeed,
+  eventsAfter503,
+  eventsAfterAuth: [...dispatched],
 }));
 """
 
@@ -299,8 +308,13 @@ def results(tmp_path_factory):
         pytest.skip("node is not installed")
 
     module_dir = tmp_path_factory.mktemp("session-bootstrap-js")
+    shutil.copytree(_REPO / "static" / "js" / "shared", module_dir / "shared")
     source = _SESSIONS.read_text(encoding="utf-8")
     versioned_rewrites = (
+        (
+            r"import \{ buildChatDebugInfo as _buildChatDebugInfo \} from './chatDebugInfo\.js(?:[?#][^']*)?';",
+            "import { buildChatDebugInfo as _buildChatDebugInfo } from './chatDebugInfo.mjs';",
+        ),
         (
             r"import Storage from './storage\.js(?:[?#][^']*)?';",
             "import Storage from './storage.mjs';",
@@ -389,3 +403,11 @@ def test_401_keeps_global_auth_redirect_contract(results):
     assert results["authRedirect"] == "/login"
     assert results["authAddedError"] is False
     assert results["sessionIds"] == ["existing"]
+
+
+def test_sessions_loaded_fires_only_once_a_list_is_applied(results):
+    # The Notes context strip re-reads each chat's note on this event, so it
+    # must follow the seeded list and never a 503 or a 401 that kept the old one.
+    assert results["eventsAfterSeed"] == ["odysseus:sessions-loaded"]
+    assert results["eventsAfter503"] == ["odysseus:sessions-loaded"]
+    assert results["eventsAfterAuth"] == ["odysseus:sessions-loaded"]

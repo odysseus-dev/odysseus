@@ -16,6 +16,8 @@
 // BUILTIN_ACTIONS + src/cookbook_serve_lifecycle.py + its
 // registration line in app.py.
 
+import { escapeHtml as esc } from './shared/domain/html.js';
+
 try { (function () {
   function _safe(fn) {
     return function () {
@@ -23,12 +25,6 @@ try { (function () {
       catch (e) { try { console.warn("[cookbookSchedule]", e); } catch (_) {} }
     };
   }
-  function esc(s) {
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  }
-
   function fetchWithTimeout(input, init = {}, timeoutMs = 20000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -51,7 +47,7 @@ try { (function () {
   async function _getToast() {
     if (_toastFn) return _toastFn;
     try {
-      const m = await import("/static/js/ui.js?v=20260916largetoolscroll1");
+      const m = await import("/static/js/ui.js?v=20261231release104");
       _toastFn = m.default?.showToast || m.showToast || null;
     } catch (_) { _toastFn = null; }
     return _toastFn;
@@ -70,7 +66,7 @@ try { (function () {
   let _tasksMod = null;
   async function _getTasksMod() {
     if (_tasksMod) return _tasksMod;
-    try { _tasksMod = await import("/static/js/tasks.js?v=20260914taskmodel1"); } catch (_) {}
+    try { _tasksMod = await import("/static/js/tasks.js?v=20261231release104"); } catch (_) {}
     return _tasksMod;
   }
   async function openTaskInTasksTab(taskId) {

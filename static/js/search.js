@@ -24,14 +24,10 @@ async function _fetchProvider() {
   } catch (e) { /* keep default */ }
 }
 
-export function getCurrentProvider() {
-  return _provider;
-}
-
 const _labels = {
   searxng: 'SearXNG', brave: 'Brave', duckduckgo: 'DuckDuckGo',
   google_pse: 'Google', tavily: 'Tavily', serper: 'Serper',
-  disabled: 'search (disabled)',
+  you_com: 'You.com', disabled: 'search (disabled)',
 };
 
 export function getProviderLabel() {
@@ -48,7 +44,6 @@ export function refresh() {
 
 const searchModule = {
   init,
-  getCurrentProvider,
   getProviderLabel,
   refresh
 };

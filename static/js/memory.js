@@ -1,7 +1,8 @@
 // Memory Management Functions
 // This module handles all memory-related operations
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
+import { formatRecentAge } from './shared/domain/relativeTime.js';
 import sessionModule from './sessions.js';
 import spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
@@ -9,8 +10,6 @@ import { snapModalToZone } from './tileManager.js?v=20260910responsivebounds1';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
 import { bindMenuDismiss } from './escMenuStack.js';
-
-var escapeHtml = uiModule.esc;
 
 let memories = [];
 let activeCategory = 'all';
@@ -150,9 +149,8 @@ function _wireMemoryDrag() {
 function relativeTime(timestamp) {
   const now = Math.floor(Date.now() / 1000);
   const diff = now - timestamp;
-  if (diff < 60) return 'just now';
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  const recent = formatRecentAge(diff);
+  if (recent !== null) return recent;
   if (diff < 604800) return `${Math.floor(diff / 86400)}d ago`;
   if (diff < 2592000) return `${Math.floor(diff / 604800)}w ago`;
   if (diff < 31536000) return `${Math.floor(diff / 2592000)}mo ago`;
@@ -163,11 +161,13 @@ function buildCategoryChips() {
   const container = document.getElementById('memory-category-filters');
   if (!container) return;
 
+  const cats = new Set(memories.map(m => m.category || 'fact'));
+  if (activeCategory !== 'all' && !cats.has(activeCategory)) activeCategory = 'all';
+
   // Hide the chip row entirely when there are no memories — no point showing
   // an "all" chip with nothing to filter.
   if (!memories.length) { container.innerHTML = ''; return; }
 
-  const cats = new Set(memories.map(m => m.category || 'fact'));
   const sorted = ['all', ...Array.from(cats).sort()];
   const counts = memories.reduce((result, memory) => {
     const category = memory.category || 'fact';
@@ -208,7 +208,6 @@ async function syncToggles() {
   await syncPrefToggle('auto-skills-toggle', 'auto_skills', 'Auto-extract skills enabled', 'Auto-extract skills disabled', false);
   await syncPrefToggle('auto-approve-skills-toggle', 'auto_approve_skills', 'Auto-approve skills enabled', 'Auto-approve skills disabled', false);
   await syncPrefSlider('skill-confidence-slider', 'skill_min_confidence', 'skill-confidence-label', 0.85);
-  await syncPrefNumber('skill-max-input', 'skill_max_injected', 3);
 
   // Reflect the header toggle into the sidebar dim + modal body opacity.
   const headerToggle = document.getElementById('memory-enabled-header-toggle');
@@ -272,11 +271,12 @@ export function openMemoryModal(tabName = 'browse') {
   if (tab) {
     tab.click();
   } else if (target === 'skills') {
-    import('./skills.js?v=20260909kebabconsistency1').then(m => {
+    import('./skills.js?v=20270101simplemenu2').then(m => {
       if (m.loadSkills) m.loadSkills(true);
       else if (m.default?.loadSkills) m.default.loadSkills(true);
     });
   }
+  if (mode === 'memory') return loadMemories();
 }
 
 function _decodeMemoryAnchorId(memoryId) {
@@ -297,9 +297,8 @@ function _resetMemoryDeepLinkFilters() {
 // Memory search output may expose a shortened id, so prefix matching is
 // intentional here.
 export async function openMemory(memoryId, attempt = 0) {
-  openMemoryModal('browse');
   _resetMemoryDeepLinkFilters();
-  await loadMemories();
+  await openMemoryModal('browse');
   if (renderMemoryList) renderMemoryList();
   const wanted = _decodeMemoryAnchorId(memoryId);
   if (!wanted) return;
@@ -382,48 +381,6 @@ async function syncPrefSlider(elementId, prefKey, labelId, defaultVal) {
         });
         if (!res.ok) { showError('Failed to save preference'); return; }
         showToast(pref === 0 ? 'Skill confidence: All' : `Skill confidence ≥ ${Math.round(pref * 100)}%`);
-      } catch (e) {
-        console.error(`Failed to save ${prefKey} pref:`, e);
-        showError('Failed to save preference');
-      }
-    });
-  }
-}
-
-/** Load/save an integer-valued pref backed by a <input type="number">. */
-async function syncPrefNumber(elementId, prefKey, defaultVal) {
-  const input = document.getElementById(elementId);
-  if (!input) return;
-  const clamp = (raw) => {
-    let v = parseInt(raw, 10);
-    if (isNaN(v)) v = defaultVal;
-    const lo = Number(input.min), hi = Number(input.max);
-    if (!isNaN(lo)) v = Math.max(lo, v);
-    if (!isNaN(hi)) v = Math.min(hi, v);
-    return v;
-  };
-  try {
-    const res = await fetch(`${window.location.origin}/api/prefs/${prefKey}`);
-    if (res.ok) {
-      const data = await res.json();
-      input.value = String((data.value === undefined || data.value === null) ? defaultVal : clamp(data.value));
-    }
-  } catch (e) {
-    console.error(`Failed to load ${prefKey} pref:`, e);
-  }
-  if (!input.dataset.bound) {
-    input.dataset.bound = '1';
-    input.addEventListener('change', async () => {
-      const v = clamp(input.value);
-      input.value = String(v);
-      try {
-        const res = await fetch(`${window.location.origin}/api/prefs/${prefKey}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: v })
-        });
-        if (!res.ok) { showError('Failed to save preference'); return; }
-        showToast(v === 0 ? 'No skills injected' : `Max injected skills: ${v}`);
       } catch (e) {
         console.error(`Failed to save ${prefKey} pref:`, e);
         showError('Failed to save preference');
@@ -579,6 +536,10 @@ function toggleSelectAll() {
 
 async function bulkDelete() {
   if (selectedIds.size === 0) return;
+  if (await separateFirst(selectedIds)) {
+    exitSelectMode();
+    return;
+  }
   const count = selectedIds.size;
   if (!await uiModule.styledConfirm(`Delete ${count} ${count === 1 ? 'memory' : 'memories'}?`, { confirmText: 'Delete', danger: true })) return;
 
@@ -586,7 +547,7 @@ async function bulkDelete() {
   const deletedIds = [];
   for (const id of selectedIds) {
     try {
-      const res = await fetch(`${window.location.origin}/api/memory/${id}`, { method: 'DELETE' });
+      const res = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
         deleted++;
         deletedIds.push(id);
@@ -600,6 +561,77 @@ async function bulkDelete() {
   exitSelectMode();
   await loadMemories();
   showToast(`Deleted ${deleted} ${deleted === 1 ? 'memory' : 'memories'}`);
+}
+
+// ---- Memories that share an id ----
+
+// Restoring an older backup could store two memories under one id. The server
+// refuses to guess which one a change is meant for, so each gets its own first.
+const sharesId = (id) => memories.filter(memory => memory.id === id).length > 1;
+
+/** Offer to separate such memories. Returns true if the change has to wait for that. */
+async function separateFirst(ids) {
+  const shared = [...new Set(ids)].filter(sharesId);
+  if (!shared.length) return false;
+  if (!await uiModule.styledConfirm('Several memories were stored under one ID, so this change could reach the wrong one. Give each its own ID? The memories stay as they are.', { confirmText: 'Separate' })) return true;
+  try {
+    for (const id of shared) {
+      const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}/separate`, { method: 'POST' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    }
+    showToast('Separated. Each memory can be changed now.');
+  } catch (error) {
+    console.error('Failed to separate memories:', error);
+    showError('Failed to separate the memories');
+  }
+  await loadMemories();
+  return true;
+}
+
+// ---- Earlier versions ----
+
+const HISTORY_REASONS = { changed: 'until', edited: 'edited', merged: 'merged', restored: 'replaced' };
+
+function earlierVersions(memory) {
+  const details = document.createElement('details');
+  details.className = 'memory-history';
+  const summary = document.createElement('summary');
+  summary.textContent = memory.history.length === 1 ? 'Earlier version' : `${memory.history.length} earlier versions`;
+  details.appendChild(summary);
+
+  memory.history.forEach((earlier, position) => {
+    const row = document.createElement('div');
+    row.className = 'memory-history-row';
+    const text = document.createElement('span');
+    text.textContent = earlier.text;
+    const when = document.createElement('span');
+    when.className = 'memory-item-time';
+    when.textContent = `${HISTORY_REASONS[earlier.reason] || 'until'} ${new Date(earlier.until * 1000).toLocaleDateString()}`;
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.className = 'memory-item-btn';
+    restore.textContent = 'restore';
+    restore.setAttribute('aria-label', `Restore "${earlier.text}"`);
+    restore.addEventListener('click', () => restoreVersion(memory.id, position, earlier.text));
+    row.append(text, when, restore);
+    details.insertBefore(row, summary.nextSibling); // newest first
+  });
+  return details;
+}
+
+async function restoreVersion(memoryId, position, text) {
+  if (await separateFirst([memoryId])) return;
+  try {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(memoryId)}/restore`, {
+      method: 'POST',
+      body: new URLSearchParams({ position, text }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || 'Restore failed');
+    showToast('Memory restored');
+  } catch (error) {
+    showError(error.message);
+  }
+  await loadMemories();
 }
 
 // ---- Tidy (audit) ----
@@ -636,6 +668,11 @@ export async function tidyMemories() {
     }
 
     const data = await res.json();
+    if (data.ok === false) {
+      await loadMemories();
+      showToast(`Merged ${data.removed} memories. Tidy is incomplete. Review the list and try again.`);
+      return;
+    }
     if ((data.removed || 0) === 0) {
       if (tidySpinner) tidySpinner.destroy();
       if (tidyBtn) { tidyBtn.disabled = false; tidyBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-1px;margin-right:2px;color:var(--accent, var(--red));"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg> Tidy'; }
@@ -671,10 +708,10 @@ export async function tidyMemories() {
     renderMemoryList();
     updateMemoryCount();
 
-    showToast(`Tidied: ${data.removed} removed (${data.before} \u2192 ${data.after})`);
+    showToast(`Merged ${data.removed} (${data.before} \u2192 ${data.after} memories)`);
   } catch (error) {
     console.error('Tidy failed:', error);
-    showError('Tidy failed — check console');
+    showError(error.message || 'Tidy failed');
   } finally {
     if (tidySpinner) tidySpinner.destroy();
     if (tidyBtn) {
@@ -901,6 +938,7 @@ export function renderMemoryList() {
 
     content.appendChild(textSpan);
     content.appendChild(meta);
+    if (memory.history?.length && !selectMode) content.appendChild(earlierVersions(memory));
 
     if (memory.pinned) item.classList.add('memory-pinned');
 
@@ -1120,6 +1158,10 @@ export function renderMemoryList() {
 // ---- Inline edit with category picker ----
 
 function startInlineEdit(item, memory) {
+  if (sharesId(memory.id)) {
+    separateFirst([memory.id]);
+    return;
+  }
   item.innerHTML = '';
   item.className = 'memory-item memory-item-editing';
 
@@ -1192,7 +1234,7 @@ async function saveInlineEdit(id, newText, newCategory) {
     const params = new URLSearchParams({ text: newText });
     if (newCategory) params.append('category', newCategory);
 
-    const response = await fetch(`${window.location.origin}/api/memory/${id}`, {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: params
     });
@@ -1262,9 +1304,11 @@ export async function addNewMemory() {
     });
 
     if (response.ok) {
+      const { outcome, earlier } = await response.json();
       input.value = '';
       await loadMemories();
-      showToast('Memory added');
+      showToast(outcome === 'known' ? 'Already in memory'
+        : outcome === 'changed' ? `Memory updated. Before: ${earlier}` : 'Memory added');
     } else {
       const errorData = await response.json();
       console.error('Server error details:', errorData);
@@ -1276,19 +1320,10 @@ export async function addNewMemory() {
   }
 }
 
-export async function editMemory(id) {
-  const memory = memories.find(m => m.id === id);
-  if (!memory) return;
-
-  const newText = prompt('Edit memory:', memory.text);
-  if (!newText || newText === memory.text) return;
-
-  await saveInlineEdit(id, newText);
-}
-
 async function togglePin(id, pinned) {
+  if (await separateFirst([id])) return;
   try {
-    const res = await fetch(`${window.location.origin}/api/memory/${id}/pin`, {
+    const res = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}/pin`, {
       method: 'POST',
       body: new URLSearchParams({ pinned: pinned.toString() })
     });
@@ -1296,7 +1331,11 @@ async function togglePin(id, pinned) {
       const mem = memories.find(m => m.id === id);
       if (mem) mem.pinned = pinned;
       renderMemoryList();
-      showToast(pinned ? 'Pinned — always in context' : 'Unpinned — RAG only');
+      showToast(
+        pinned
+          ? 'Pinned — core identity is always included; others when relevant'
+          : 'Unpinned — included when relevant'
+      );
     }
   } catch (e) {
     console.error('Failed to toggle pin:', e);
@@ -1306,12 +1345,12 @@ async function togglePin(id, pinned) {
 
 export async function deleteMemory(id) {
   const memory = memories.find(m => m.id === id);
-  if (!memory) return;
+  if (!memory || await separateFirst([id])) return;
 
   if (!await uiModule.styledConfirm(`Delete this memory?\n"${memory.text}"`, { confirmText: 'Delete', danger: true })) return;
 
   try {
-    const response = await fetch(`${window.location.origin}/api/memory/${id}`, {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, {
       method: 'DELETE'
     });
 
@@ -1325,76 +1364,6 @@ export async function deleteMemory(id) {
   } catch (error) {
     showError('Failed to delete memory');
   }
-}
-
-export async function extractMemory(sessionId) {
-  const res = await fetch(`${window.location.origin}/api/memory/extract`, {
-    method: 'POST',
-    body: new URLSearchParams({ session: sessionId })
-  });
-  if (!res.ok) {
-    showError('Failed to extract memory suggestions');
-    return;
-  }
-  const data = await res.json();
-  const suggestions = data.suggestions || [];
-
-  const modal = document.getElementById('memory-modal');
-  const body = document.getElementById('memory-suggestions-body');
-  if (!body) {
-    console.error('memory-suggestions-body element not found');
-    return;
-  }
-
-  body.innerHTML = '';
-  body.classList.remove('hidden');
-
-  const memList = document.getElementById('memory-list');
-  if (memList) memList.classList.add('hidden');
-
-  if (suggestions.length === 0) {
-    body.innerHTML = '<div class="memory-empty">No useful information detected.</div>';
-  } else {
-    const header = document.createElement('div');
-    header.className = 'memory-suggestions-header';
-    header.innerHTML = '<span>Suggested memories</span>';
-    const backBtn = document.createElement('button');
-    backBtn.className = 'memory-item-btn';
-    backBtn.textContent = 'back';
-    backBtn.addEventListener('click', () => {
-      body.classList.add('hidden');
-      body.innerHTML = '';
-      if (memList) memList.classList.remove('hidden');
-    });
-    header.appendChild(backBtn);
-    body.appendChild(header);
-
-    suggestions.forEach(s => {
-      const div = document.createElement('div');
-      div.className = 'memory-suggestion-item';
-      const txt = document.createElement('span');
-      txt.className = 'memory-item-text';
-      txt.textContent = s;
-      const btn = document.createElement('button');
-      btn.className = 'memory-item-btn save';
-      btn.textContent = 'save';
-      btn.addEventListener('click', async () => {
-        await fetch(`${window.location.origin}/api/memory/add`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: s })
-        });
-        btn.disabled = true;
-        btn.textContent = 'saved';
-        showToast('Saved to memory');
-      });
-      div.appendChild(txt);
-      div.appendChild(btn);
-      body.appendChild(div);
-    });
-  }
-
-  openMemoryModal('browse');
 }
 
 // ---- Export ----
@@ -1613,7 +1582,7 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       // Lazy-load skills tab (cascade=true → play the domino-in entrance)
       if (target === 'skills') {
-        import('./skills.js?v=20260909kebabconsistency1').then(m => { if (m.loadSkills) m.loadSkills(true); else if (m.default?.loadSkills) m.default.loadSkills(true); });
+        import('./skills.js?v=20270101simplemenu2').then(m => { if (m.loadSkills) m.loadSkills(true); else if (m.default?.loadSkills) m.default.loadSkills(true); });
       }
     });
   });
@@ -1673,9 +1642,7 @@ const memoryModule = {
   renderMemoryList,
   updateMemoryCount,
   addNewMemory,
-  editMemory,
   deleteMemory,
-  extractMemory,
   buildCategoryChips,
   tidyMemories,
   importMemories,

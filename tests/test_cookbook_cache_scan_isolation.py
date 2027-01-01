@@ -9,13 +9,14 @@ from fastapi import FastAPI
 
 import routes.cookbook_routes as routes
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+from tests.helpers.agent_identity import accept_agent_tools
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('remote', ['', 'linux', 'windows'])
 async def test_concurrent_cache_scans_keep_their_own_directories(monkeypatch, tmp_path, remote):
     monkeypatch.setattr(routes, 'TMUX_LOG_DIR', tmp_path)
-    app = FastAPI()
+    app = accept_agent_tools(FastAPI())
     app.include_router(routes.setup_cookbook_routes())
     ready = asyncio.Event()
     started = []
@@ -52,7 +53,7 @@ async def test_concurrent_cache_scans_keep_their_own_directories(monkeypatch, tm
 @pytest.mark.parametrize('authorized,params', [(False, {}), (True, {'host': 'host; unsafe'})])
 async def test_cache_scan_rejection_never_launches_process(monkeypatch, authorized, params):
     monkeypatch.setenv('AUTH_ENABLED', 'true')
-    app = FastAPI()
+    app = accept_agent_tools(FastAPI())
     app.include_router(routes.setup_cookbook_routes())
     async def spawn(*args, **kwargs):
         pytest.fail('A rejected request must not start a process')
@@ -67,7 +68,7 @@ async def test_cache_scan_rejection_never_launches_process(monkeypatch, authoriz
 @pytest.mark.parametrize('cancel,stubborn', [(False, False), (True, False), (False, True)])
 async def test_abandoned_scan_stops_its_own_process(monkeypatch, tmp_path, cancel, stubborn):
     monkeypatch.setattr(routes, 'TMUX_LOG_DIR', tmp_path)
-    app = FastAPI()
+    app = accept_agent_tools(FastAPI())
     app.include_router(routes.setup_cookbook_routes())
     started = asyncio.Event()
     class Process:

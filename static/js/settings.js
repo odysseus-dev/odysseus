@@ -1,14 +1,21 @@
-// static/js/settings.js — Settings panel module (ES6)
-// User-facing preferences: AI models, search, appearance
+// static/js/settings.js - Settings entry point and coordinator (ES6)
+//
+// The panels live in ./settings/*. This module builds the shared services
+// (access resolution, the endpoint catalog, the model-default plumbing), wires
+// the shell and initializes the panels once, in a fixed order. It keeps the
+// public API that app.js, admin.js and the other callers depend on.
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
-import searchModule from './search.js';
+import uiModule from './ui.js?v=20261231release104';
 import { byId } from './settings/dom.js';
+import { esc } from './settings/html.js';
+import { createSettingsAccess } from './settings/access.js';
+import { createEndpointCatalog } from './settings/endpointCatalog.js';
+import { createModelDefaultCards } from './settings/modelDefaultCards.js';
+import { createSettingsShell } from './settings/shell.js';
+import { applySettingsSectionScopes } from './settings/scope.js';
 import { postSettings as _postSettings } from './settings/api.js';
-import { initTtsSettings, initSttSettings } from './settings/speech.js';
-import { initDocumentWritingStyle } from './settings/writingStyle.js';
-import { initImageSettings } from './settings/imageModels.js';
-import { initAgentSettings } from './settings/agent.js';
+import { initTtsSettings } from './settings/speech.js?v=20261231release104';
+import { initImageSettings } from './settings/imageModels.js?v=20261231release104';
 import { getSettingsRegistryIssues } from './settings/registry.js';
 import { bindSettingsSearch } from './settings/search.js';
 import { bindSettingsSidebar } from './settings/sidebar.js';
@@ -19,38 +26,51 @@ import {
   bindOpenPromptModalLink,
 } from './settings/lifecycle.js';
 import { bindSettingsPeekToggle } from './settings/peek.js';
-import { createSettingsShell } from './settings/shell.js';
 import { handleSettingsOauthReturn } from './settings/oauthReturn.js';
-import { sortModelIds } from './modelSort.js';
-import { providerLogo } from './providers.js';
-import { isAltGrEvent } from './platform.js';
-import { bindMenuDismiss } from './escMenuStack.js';
-import { invalidateSettings } from './appConfig.js';
-import { SEARCH_PROVIDER_LOGOS as _SEARCH_PROVIDER_LOGOS } from './searchProviderIcons.js';
+import { initDefaultChat } from './settings/defaultChat.js';
+import { initTeacherModel } from './settings/teacherModel.js';
+import { initUtilityModel } from './settings/utilityModel.js';
+import { initVisionSettings } from './settings/visionModel.js';
+import { initSearchSettings, initResearchSearchSettings } from './settings/searchProviders.js';
+import { initResearchSettings } from './settings/researchModel.js';
+import { initAgentSettings } from './settings/agent.js?v=20261231release104';
+import { initDocumentWritingStyle } from './settings/writingStyle.js';
+import { initAppearance, syncAppearanceCheckboxes } from './settings/appearance.js';
+import { initShortcuts } from './settings/shortcuts.js';
+import { initAccount } from './settings/account.js';
+import { initEmailAccountsSettings } from './settings/email.js';
+import { initReminderSettings } from './settings/reminders.js';
+import {
+  initUnifiedIntegrations as _initUnifiedIntegrations,
+  refreshIntegrationsForAccess,
+} from './settings/integrations/unified.js?v=20261231release104';
 
 let initialized = false;
 let modalEl = null;
-let _authPolicy = { password_min_length: 8 };
 
-/**
- * POST a settings patch, then drop the shared snapshot in appConfig.js.
- *
- * Every write in this file goes through here so no save path can forget the
- * invalidation — a stale settings object served for the rest of the session is
- * a worse bug than the duplicate fetches the cache removes. The invalidation is
- * in a `finally` because a request that throws on the way back may still have
- * been applied server-side.
- *
- * Reads in this file deliberately stay direct fetches: this panel is the writer
- * and edits what it reads, so it must see the authoritative state, not a cache.
- */
-
-const el = byId;
-function esc(s) { return uiModule.esc(s); }
-function safeRasterDataUrl(raw) {
-  const value = String(raw || '').trim();
-  return /^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(value) ? value : '';
+// Show the caller's access in the modal: offered panels and scope labels.
+// Safe to repeat; scope labels are replaced, not added.
+function _applySettingsAccess(access) {
+  if (!modalEl) return;
+  _shell.syncAdminVisibility();
+  applySettingsSectionScopes(modalEl, access);
 }
+
+// What this caller may change (see settings/access.js). Unknown until
+// /api/auth/status answers; the first answer is shown in the modal if it is
+// already built. The model catalogs and defaults depend on it, so they are
+// built on the same resolver.
+const _access = createSettingsAccess({
+  onResolved(access) {
+    _applySettingsAccess(access);
+    // A list built while the lookup was failing is filled in once, now.
+    refreshIntegrationsForAccess().catch(function(error) {
+      console.warn('Could not refresh integrations after access resolved', error);
+    });
+  },
+});
+const _catalog = createEndpointCatalog({ resolveAccess: _access.resolve });
+const _cards = createModelDefaultCards({ resolveAccess: _access.resolve, catalog: _catalog });
 
 /* ── Settings shell coordination ──
    Panel activation side effects, the admin handoff, admin-only visibility and
@@ -58,1173 +78,735 @@ function safeRasterDataUrl(raw) {
    supplies the panel-owned pieces the shell needs. */
 const _shell = createSettingsShell({
   getModal: () => modalEl,
-  ensureInitialized: () => { if (!initialized) initAll(); },
-  syncAppearanceCheckboxes: () => syncAppearanceCheckboxes(),
+  ensureInitialized: () => {
+    if (!initialized) initAll();
+    // Reopening Settings asks again after a failed status lookup.
+    else if (!_access.isResolved()) _access.resolve().catch(function() {});
+  },
+  syncAppearanceCheckboxes: () => syncAppearanceCheckboxes(modalEl),
   refreshAiModelEndpoints: () => refreshAiModelEndpoints(),
-  isAdmin: () => !!window._isAdmin,
+  isAdmin: () => _access.canManage(),
+  accountsEnabled: () => _access.accountsEnabled(),
+  accessKnown: () => _access.known(),
   getAdminModule: () => window.adminModule,
 });
 
-/* ═══════════════════════════════════════════
-   AI TAB
-   ═══════════════════════════════════════════ */
+function initAll() {
+  modalEl = byId('settings-modal');
 
-const _aiEndpointRefreshers = new Set();
-let _aiEndpointRefreshInFlight = null;
-
-async function _fetchModelEndpoints() {
-  const epRes = await fetch('/api/model-endpoints', { credentials: 'same-origin' });
-  if (!epRes.ok) throw new Error(`HTTP ${epRes.status}`);
-  const endpoints = await epRes.json();
-  return Array.isArray(endpoints) ? endpoints : [];
-}
-
-function _selectableEndpointModels(endpoint) {
-  if (!endpoint) return [];
-  return Array.from(new Set([
-    ...(Array.isArray(endpoint.models) ? endpoint.models : []),
-    ...(Array.isArray(endpoint.pinned_models) ? endpoint.pinned_models : []),
-  ].filter(Boolean).map(String)));
-}
-
-function _endpointLabel(ep) {
-  return ep.name + (ep.online ? '' : ' (offline)');
-}
-
-function _fillEndpointSelect(selectEl, endpoints, selected, keepBlank) {
-  if (!selectEl) return;
-  const previous = selected !== undefined ? selected : selectEl.value;
-  const blankText = keepBlank && selectEl.options[0] && selectEl.options[0].value === ''
-    ? selectEl.options[0].textContent
-    : null;
-  while (selectEl.options.length) selectEl.remove(0);
-  if (blankText !== null) {
-    const blank = document.createElement('option');
-    blank.value = '';
-    blank.textContent = blankText;
-    selectEl.appendChild(blank);
-  }
-  (endpoints || []).forEach(function(ep) {
-    if (!ep.is_enabled) return;
-    const opt = document.createElement('option');
-    opt.value = ep.id;
-    opt.textContent = _endpointLabel(ep);
-    selectEl.appendChild(opt);
+  // Who may change what comes from the server. Until it answers, the
+  // model-default cards stay read-only; their Retry (or reopening Settings)
+  // asks again. Access may already be known (an endpoint refresh can run
+  // before Settings is first opened), so apply it here as well.
+  _access.resolve().then(_applySettingsAccess, function(error) {
+    console.warn('Settings access is unknown until /api/auth/status answers', error);
   });
-  if (previous && Array.from(selectEl.options).some(function(o) { return o.value === previous; })) {
-    selectEl.value = previous;
-  } else if (blankText !== null) {
-    selectEl.value = '';
+
+  bindSettingsNavigation(modalEl, {
+    openAdminTab: _shell.openAdminTab,
+    onPanelActivated: _shell.onPanelActivated,
+  });
+
+  bindSettingsSearch(modalEl, {
+    isAdmin: () => _access.canManage(),
+    accountsEnabled: () => _access.accountsEnabled(),
+    openPanel(tab) {
+      const button = modalEl.querySelector(`[data-settings-tab="${tab}"]`);
+      if (button) button.click();
+    },
+  });
+
+  bindSettingsSidebar(modalEl);
+
+  const registryIssues = getSettingsRegistryIssues(modalEl);
+  if (registryIssues.length) {
+    console.warn('Settings registry/DOM mismatch:', registryIssues);
   }
-  _syncEndpointLogo(selectEl);
+
+  bindSettingsDrag(modalEl);
+
+  bindSettingsClose(modalEl, {
+    closeSettings: close,
+    isTouchInsideModal: () => uiModule.isTouchInsideModal(),
+  });
+
+  bindOpenPromptModalLink({
+    getModal: () => modalEl,
+    closeSettings: close,
+  });
+
+  bindSettingsPeekToggle(modalEl);
+  initialized = true;
+  initDefaultChat({ catalog: _catalog, cards: _cards });
+  initTeacherModel({ catalog: _catalog, restricted: _access.restricted });
+  initUtilityModel({ catalog: _catalog, cards: _cards });
+  initImageSettings({ restricted: _access.restricted });
+  initVisionSettings({ catalog: _catalog });
+  initTtsSettings({ restricted: _access.restricted });
+  initSearchSettings();
+  initResearchSettings({ catalog: _catalog, cards: _cards });
+  initResearchSearchSettings();
+  initAgentSettings();
+  initAppearance(modalEl, { canManage: _access.canManage });
+  initAdultBlockSetting();
+  initBrowserSettings();
+  initShortcuts();
+  initAccount();
+  initEmailAccountsSettings({ openSettings: open });
+  initReminderSettings(modalEl, { canManage: _access.canManage, restricted: _access.restricted });
+  initUnifiedIntegrations();
+  initDocumentWritingStyle();
+  initAiDefaultsGallery();
+  initSettingsGalleries();
 }
 
-// Mirror the selected model's provider logo into a sibling <span id="<selectId>-logo">.
-// Wires the change listener exactly once so we can call this every time the
-// select is repopulated without piling on duplicate handlers.
-function _syncModelLogo(selectEl) {
-  if (!selectEl) return;
-  const logoEl = document.getElementById(selectEl.id + '-logo');
-  if (!logoEl) return;
-  const apply = () => { logoEl.innerHTML = providerLogo(selectEl.value) || ''; };
-  apply();
-  if (!selectEl.dataset.logoSync) {
-    selectEl.dataset.logoSync = '1';
-    selectEl.addEventListener('change', apply);
-  }
-}
 
-// Same idea but for endpoint dropdowns where the <option value="…">
-// is an opaque endpoint UUID — fall back to the option's text label
-// so providerLogo() can pattern-match (Anthropic, OpenAI, Ollama, …).
-function _syncEndpointLogo(selectEl) {
-  if (!selectEl) return;
-  const logoEl = document.getElementById(selectEl.id + '-logo');
-  if (!logoEl) return;
-  const apply = () => {
-    const opt = selectEl.options[selectEl.selectedIndex];
-    const label = (opt && opt.textContent) || selectEl.value || '';
-    logoEl.innerHTML = providerLogo(label) || '';
+function _enhanceSearchableSelect(select) {
+  if (!select || select.dataset.searchableReady === '1') return;
+  select.dataset.searchableReady = '1';
+  const wrap = document.createElement('div');
+  wrap.className = 'searchable-select';
+  select.parentNode.insertBefore(wrap, select);
+  wrap.appendChild(select);
+  select.classList.add('searchable-select-native');
+  select.setAttribute('tabindex', '-1');
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'searchable-select-btn';
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-expanded', 'false');
+  const valueEl = document.createElement('span');
+  valueEl.className = 'searchable-select-value';
+  const caret = document.createElement('span');
+  caret.className = 'searchable-select-caret';
+  caret.setAttribute('aria-hidden', 'true');
+  caret.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+  btn.append(valueEl, caret);
+
+  const menu = document.createElement('div');
+  menu.className = 'searchable-select-menu';
+  menu.style.display = 'none';
+  menu.innerHTML = '<div class="searchable-select-search-row"><input type="search" class="searchable-select-search" placeholder="Search…" autocomplete="off" aria-label="Search options"></div><div class="searchable-select-list" role="listbox"></div><div class="searchable-select-empty" hidden>No matches</div>';
+  const input = menu.querySelector('.searchable-select-search');
+  const list = menu.querySelector('.searchable-select-list');
+  const empty = menu.querySelector('.searchable-select-empty');
+  wrap.append(btn, menu);
+
+  const syncValue = () => {
+    const opt = select.options[select.selectedIndex];
+    valueEl.textContent = opt ? (opt.textContent || '').trim() : '—';
+    btn.disabled = !!select.disabled;
   };
-  apply();
-  if (!selectEl.dataset.epLogoSync) {
-    selectEl.dataset.epLogoSync = '1';
-    selectEl.addEventListener('change', apply);
-  }
-}
-
-function _fillModelSelect(selectEl, models, selected, keepBlank) {
-  if (!selectEl) return;
-  const previous = selected !== undefined ? selected : selectEl.value;
-  const blankText = keepBlank && selectEl.options[0] && selectEl.options[0].value === ''
-    ? selectEl.options[0].textContent
-    : null;
-  while (selectEl.options.length) selectEl.remove(0);
-  if (blankText !== null) {
-    const blank = document.createElement('option');
-    blank.value = '';
-    blank.textContent = blankText;
-    selectEl.appendChild(blank);
-  }
-  sortModelIds(models).forEach(function(m) {
-    const opt = document.createElement('option');
-    opt.value = m;
-    opt.textContent = String(m).split('/').pop();
-    selectEl.appendChild(opt);
-  });
-  if (previous && Array.from(selectEl.options).some(function(o) { return o.value === previous; })) {
-    selectEl.value = previous;
-  } else if (blankText !== null) {
-    selectEl.value = '';
-  }
-  _syncModelLogo(selectEl);
-}
-
-function _registerAiEndpointRefresh(fn) {
-  _aiEndpointRefreshers.add(fn);
-}
-
-export async function refreshAiModelEndpoints() {
-  if (_aiEndpointRefreshInFlight) return _aiEndpointRefreshInFlight;
-  _aiEndpointRefreshInFlight = (async function() {
-    try {
-      const endpoints = await _fetchModelEndpoints();
-      _aiEndpointRefreshers.forEach(function(fn) {
-        try { fn(endpoints); } catch (e) { console.warn('[settings] endpoint refresh handler failed', e); }
-      });
-    } catch (e) {
-      console.warn('[settings] failed to refresh model endpoints', e);
-    } finally {
-      _aiEndpointRefreshInFlight = null;
-    }
-  })();
-  return _aiEndpointRefreshInFlight;
-}
-
-/* Shared fallback-chain widget — mirrors the Default Chat Model fallback UI
- * for other model cards (Utility, Vision, …). Pass in the container/button
- * IDs, the endpoints list, the settings key to persist under, and the
- * model-filter (for Vision we exclude non-chat-capable models).
- */
-function _bindFallbackWidget(opts) {
-  var fbContainer = el(opts.containerId);
-  var addBtn = el(opts.addBtnId);
-  var endpointsRef = opts.endpoints;       // mutable list reference
-  var modelsFilter = opts.modelsFilter || function() { return true; };
-  var settingKey = opts.settingKey;
-  var current = opts.initial || [];        // [{endpoint_id, model}]
-
-  if (!fbContainer || !addBtn) return { setEndpoints: function() {}, setInitial: function() {} };
-
-  function enabledEps() { return (endpointsRef() || []).filter(function(e) { return e.is_enabled; }); }
-
-  function fillModels(selectEl, epId, selected) {
-    while (selectEl.options.length) selectEl.remove(0);
-    var ep = (endpointsRef() || []).find(function(e) { return e.id === epId; });
-    if (ep && ep.models) {
-      sortModelIds(ep.models).forEach(function(m) {
-        if (!modelsFilter(m, ep)) return;
-        var o = document.createElement('option');
-        o.value = m;
-        o.textContent = m.split('/').pop();
-        selectEl.appendChild(o);
-      });
-    }
-    if (selected) selectEl.value = selected;
-  }
-
-  async function save() {
-    var clean = current.filter(function(f) { return f.endpoint_id && f.model; });
-    var body = {};
-    body[settingKey] = clean;
-    try {
-      await _postSettings(body);
-    } catch (e) { console.warn('[fallback] save failed for ' + settingKey, e); }
-  }
-
-  function render() {
-    fbContainer.innerHTML = '';
-    current.forEach(function(fb, idx) {
-      var row = document.createElement('div');
-      row.className = 'settings-fallback-row';
-
-      var num = document.createElement('span');
-      num.className = 'settings-fallback-num';
-      num.textContent = (idx + 1) + '.';
-
-      var epS = document.createElement('select');
-      epS.className = 'settings-select';
-      enabledEps().forEach(function(ep) {
-        var o = document.createElement('option');
-        o.value = ep.id;
-        o.textContent = ep.name + (ep.online ? '' : ' (offline)');
-        epS.appendChild(o);
-      });
-      var first = enabledEps()[0];
-      epS.value = fb.endpoint_id || (first ? first.id : '');
-
-      var mS = document.createElement('select');
-      mS.className = 'settings-select';
-      fillModels(mS, epS.value, fb.model);
-
-      fb.endpoint_id = epS.value;
-      fb.model = mS.value;
-
-      epS.addEventListener('change', function() {
-        fb.endpoint_id = epS.value;
-        fillModels(mS, epS.value, '');
-        fb.model = mS.value;
-        save();
-      });
-      mS.addEventListener('change', function() { fb.model = mS.value; save(); });
-
-      var rm = document.createElement('button');
-      rm.type = 'button';
-      rm.className = 'settings-fallback-remove';
-      rm.title = 'Remove fallback';
-      rm.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
-      rm.addEventListener('click', function() {
-        current.splice(idx, 1);
-        render();
-        save();
-      });
-
-      row.appendChild(num);
-      row.appendChild(epS);
-      row.appendChild(mS);
-      row.appendChild(rm);
-      fbContainer.appendChild(row);
-    });
-  }
-
-  addBtn.addEventListener('click', function() {
-    var first = enabledEps()[0];
-    current.push({ endpoint_id: first ? first.id : '', model: '' });
-    render();
-    save();
-  });
-
-  render();
-
-  return {
-    setInitial: function(list) { current = (list || []).slice(); render(); },
-    refresh: render,
+  const close = () => {
+    menu.style.display = 'none';
+    btn.setAttribute('aria-expanded', 'false');
   };
-}
-
-/* ── Default Chat Model ── */
-async function initDefaultChat() {
-  var epSel = el('set-defaultEpSelect');
-  var modelSel = el('set-defaultModelSelect');
-  var msg = el('set-defaultChatMsg');
-  var _endpoints = [];
-
-  // Fill any <select> with the models for a given endpoint id.
-  function fillModels(selectEl, epId, selected) {
-    var ep = _endpoints.find(function(e) { return e.id === epId; });
-    _fillModelSelect(selectEl, _selectableEndpointModels(ep), selected, false);
-  }
-
-  try {
-    _endpoints = await _fetchModelEndpoints();
-    _fillEndpointSelect(epSel, _endpoints, epSel.value, false);
-  } catch (e) { console.warn('Failed to load endpoints for default chat', e); }
-
-  function refreshModels(selectedModel) { fillModels(modelSel, epSel.value, selectedModel); }
-  function refreshEndpointOptions(selectedEndpoint, selectedModel) {
-    _fillEndpointSelect(epSel, _endpoints, selectedEndpoint !== undefined ? selectedEndpoint : epSel.value, false);
-    refreshModels(selectedModel !== undefined ? selectedModel : modelSel.value);
-  }
-
-  try {
-    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    var settings = await res.json();
-    if (settings.default_endpoint_id
-        && _endpoints.some(function(ep) { return ep.id === settings.default_endpoint_id && ep.is_enabled; })) {
-      epSel.value = settings.default_endpoint_id;
-    }
-    refreshModels(settings.default_model || '');
-  } catch (e) { console.warn('Failed to load default chat settings', e); }
-
-  epSel.addEventListener('change', function() { refreshModels(''); saveDefault(); });
-  modelSel.addEventListener('change', saveDefault);
-
-  async function saveDefault() {
-    try {
-      var response = await _postSettings({
-        default_endpoint_id: epSel.value,
-        default_model: modelSel.value
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(function() { msg.textContent = ''; }, 2000);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
-  }
-
-  _registerAiEndpointRefresh(function(endpoints) {
-    _endpoints = endpoints;
-    refreshEndpointOptions(epSel.value, modelSel.value);
-  });
-}
-
-/* ── Utility Model ── */
-async function initUtilityModel() {
-  var epSel = el('set-utilityEpSelect');
-  var modelSel = el('set-utilityModelSelect');
-  var msg = el('set-utilityChatMsg');
-  var _endpoints = [];
-  var fallbackWidget = null;
-  if (epSel && epSel.options[0]) epSel.options[0].textContent = 'Same as chat';
-  if (modelSel && modelSel.options[0]) modelSel.options[0].textContent = 'Same as chat';
-
-  try {
-    _endpoints = await _fetchModelEndpoints();
-    _fillEndpointSelect(epSel, _endpoints, epSel.value, true);
-  } catch (e) { console.warn('Failed to load endpoints for utility model', e); }
-
-  function refreshModels(selectedModel) {
-    var epId = epSel.value;
-    var ep = _endpoints.find(function(e) { return e.id === epId; });
-    _fillModelSelect(modelSel, ep ? ep.models : [], selectedModel, true);
-  }
-
-  try {
-    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    var settings = await res.json();
-    if (settings.utility_endpoint_id) epSel.value = settings.utility_endpoint_id;
-    refreshModels(settings.utility_model || '');
-    fallbackWidget = _bindFallbackWidget({
-      containerId: 'set-utilityFallbacks',
-      addBtnId: 'set-utilityAddFallback',
-      endpoints: function() { return _endpoints; },
-      settingKey: 'utility_model_fallbacks',
-      initial: Array.isArray(settings.utility_model_fallbacks)
-        ? settings.utility_model_fallbacks.map(function(f) { return { endpoint_id: (f && f.endpoint_id) || '', model: (f && f.model) || '' }; })
-        : [],
-    });
-  } catch (e) { console.warn('Failed to load utility model settings', e); }
-
-  // Persist whatever's currently selected. Empty endpoint or model → backend
-  // transparently falls back to the chat model (mirrors the teacher panel:
-  // no toggle, "—" means "unset, use chat").
-  async function saveUtility() {
-    try {
-      await _postSettings({
-        utility_endpoint_id: epSel.value || '',
-        utility_model: modelSel.value || ''
-      });
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(function() { msg.textContent = ''; }, 1500);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
-  }
-
-  epSel.addEventListener('change', function() { refreshModels(''); saveUtility(); });
-  modelSel.addEventListener('change', saveUtility);
-
-  _registerAiEndpointRefresh(function(endpoints) {
-    _endpoints = endpoints;
-    _fillEndpointSelect(epSel, _endpoints, epSel.value, true);
-    refreshModels(modelSel.value);
-    if (fallbackWidget && fallbackWidget.refresh) fallbackWidget.refresh();
-  });
-}
-
-/* ── Teacher Model ── */
-// SOTA model called automatically when a self-hosted student model
-// fails an agent-mode task. Stored as a single `teacher_model` string
-// in the form `model@endpoint_name` so the backend's _resolve_model
-// can dispatch directly. Master toggle is the separate
-// `teacher_enabled` flag so the user can pause the feature without
-// losing their endpoint+model selection.
-async function initTeacherModel() {
-  var enabledToggle = el('set-teacherEnabledToggle');
-  var epSel = el('set-teacherEpSelect');
-  var modelSel = el('set-teacherModelSelect');
-  var msg = el('set-teacherChatMsg');
-  if (!epSel || !modelSel) return;
-  var _endpoints = [];
-
-  try {
-    _endpoints = await _fetchModelEndpoints();
-    _fillEndpointSelect(epSel, _endpoints, epSel.value, true);
-  } catch (e) { console.warn('Failed to load endpoints for teacher model', e); }
-
-  function refreshModels(selectedModel) {
-    var epId = epSel.value;
-    var ep = _endpoints.find(function(e) { return e.id === epId; });
-    _fillModelSelect(modelSel, ep ? ep.models : [], selectedModel, true);
-  }
-
-  // Disable / enable the endpoint+model dropdowns based on the
-  // master switch. Greys them out so users see at a glance that the
-  // selection is dormant.
-  function syncEnabled() {
-    var off = enabledToggle ? !enabledToggle.checked : true;
-    // Dim the card when off as a "dormant" cue, but keep the endpoint+model
-    // dropdowns INTERACTIVE — the toggle gates whether escalation runs, not
-    // whether you can configure it. (Previously the config was inert when off,
-    // so users couldn't pick an endpoint until they'd already enabled it.)
-    var card = enabledToggle ? enabledToggle.closest('.admin-card') : null;
-    if (card) card.style.opacity = off ? '0.7' : '';
-    var wrap = card ? card.querySelector('.settings-col') : null;
-    if (wrap) wrap.style.pointerEvents = '';
-    epSel.disabled = false;
-    modelSel.disabled = false;
-  }
-
-  try {
-    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    var settings = await res.json();
-    if (enabledToggle) enabledToggle.checked = !!settings.teacher_enabled;
-    // teacher_model is stored as "model@endpoint_name". Split on the
-    // LAST `@` so model ids that contain @ aren't mangled.
-    var spec = settings.teacher_model || '';
-    var savedModel = spec;
-    var savedEpName = '';
-    var at = spec.lastIndexOf('@');
-    if (at >= 0) {
-      savedModel = spec.slice(0, at);
-      savedEpName = spec.slice(at + 1);
-    }
-    if (savedEpName) {
-      var match = _endpoints.find(function(ep) {
-        return ep.name && ep.name.toLowerCase().indexOf(savedEpName.toLowerCase()) >= 0;
-      });
-      if (match) epSel.value = match.id;
-    }
-    refreshModels(savedModel);
-    syncEnabled();
-  } catch (e) { console.warn('Failed to load teacher model settings', e); }
-
-  async function saveTeacher() {
-    try {
-      var spec = '';
-      if (epSel.value && modelSel.value) {
-        var ep = _endpoints.find(function(e) { return e.id === epSel.value; });
-        spec = ep ? (modelSel.value + '@' + ep.name) : modelSel.value;
+  const setActive = (el) => {
+    list.querySelectorAll('.kb-active').forEach(n => n.classList.remove('kb-active'));
+    if (el) { el.classList.add('kb-active'); el.scrollIntoView({ block: 'nearest' }); }
+  };
+  const choose = (index) => {
+    const opt = select.options[index];
+    if (!opt || opt.disabled) return;
+    select.value = opt.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    syncValue();
+    close();
+    btn.focus();
+  };
+  const renderList = () => {
+    const q = input.value.trim().toLowerCase();
+    list.innerHTML = '';
+    let shown = 0;
+    Array.from(select.options).forEach((opt, index) => {
+      const label = (opt.textContent || '').trim();
+      if (!q || `${label} ${opt.value}`.toLowerCase().includes(q)) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'searchable-select-option' + (opt.value === select.value ? ' selected' : '');
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', opt.value === select.value ? 'true' : 'false');
+        item.dataset.index = String(index);
+        item.disabled = !!opt.disabled;
+        item.textContent = label || '—';
+        item.addEventListener('click', () => choose(index));
+        list.appendChild(item);
+        shown++;
       }
-      var enabled = enabledToggle ? !!enabledToggle.checked : false;
-      await _postSettings({ teacher_enabled: enabled, teacher_model: spec });
-      msg.textContent = enabled ? (spec ? 'Saved' : 'Pick an endpoint + model') : 'Disabled';
-      msg.style.color = enabled && !spec ? 'var(--red)' : 'var(--fg)';
-      setTimeout(function() { msg.textContent = ''; }, 2000);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
-  }
-
-  if (enabledToggle) {
-    enabledToggle.addEventListener('change', function() {
-      syncEnabled();
-      saveTeacher();
     });
-  }
-  epSel.addEventListener('change', function() { refreshModels(''); saveTeacher(); });
-  modelSel.addEventListener('change', saveTeacher);
-
-  _registerAiEndpointRefresh(function(endpoints) {
-    _endpoints = endpoints;
-    _fillEndpointSelect(epSel, _endpoints, epSel.value, true);
-    refreshModels(modelSel.value);
+    empty.hidden = shown > 0;
+  };
+  const openMenu = () => {
+    if (select.disabled) return;
+    input.value = '';
+    renderList();
+    menu.style.display = '';
+    btn.setAttribute('aria-expanded', 'true');
+    btn.classList.add('open');
+    requestAnimationFrame(() => {
+      if (window.innerWidth < 768) input.focus({ preventScroll: true });
+      const selected = list.querySelector('.searchable-select-option.selected');
+      if (selected) setActive(selected);
+    });
+  };
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (menu.style.display === 'none') openMenu();
+    else close();
   });
-}
-
-/* ── Image Generation ── */
-
-/* ── Vision ── */
-async function initVisionSettings() {
-  const vlSel = el('set-vlModelSelect');
-  const msg = el('set-visionSettingsMsg');
-  const enabledToggle = el('set-visionEnabledToggle');
-  const configWrap = vlSel ? vlSel.closest('div[style*="flex-direction"]') : null;
-  var _visionEndpoints = [];
-  var visionFallbackWidget = null;
-  var _vlExclude = ['audio', 'realtime', 'tts', 'dall-e', 'embedding', 'search', 'whisper'];
-  function _isVisionModel(mid) {
-    var lower = String(mid || '').toLowerCase();
-    return !_vlExclude.some(function(kw) { return lower.includes(kw); });
-  }
-  try {
-    const modelsRes = await fetch('/api/models', { credentials: 'same-origin' });
-    const modelsData = await modelsRes.json();
-    const visionModels = [];
-    (modelsData.items || []).forEach(item => {
-      if (item.offline) return;
-      (item.models || []).forEach(mid => {
-        if (_isVisionModel(mid)) {
-          visionModels.push(mid);
-        }
-      });
-    });
-    sortModelIds(visionModels).forEach(mid => {
-      var opt = document.createElement('option'); opt.value = mid; opt.textContent = mid; vlSel.appendChild(opt);
-    });
-  } catch (e) { console.warn('Failed to load models for vision settings', e); }
-  // Also pull the raw endpoint list so the fallback widget can resolve
-  // endpoint-id → models the same way the other cards do.
-  try {
-    _visionEndpoints = await _fetchModelEndpoints();
-  } catch (e) { console.warn('Failed to load endpoints for vision fallback', e); }
-  try {
-    const settingsRes = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    const settings = await settingsRes.json();
-    if (settings.vision_model) vlSel.value = settings.vision_model;
-    _syncModelLogo(vlSel);
-    if (enabledToggle) enabledToggle.checked = settings.vision_enabled !== false;
-    visionFallbackWidget = _bindFallbackWidget({
-      containerId: 'set-visionFallbacks',
-      addBtnId: 'set-visionAddFallback',
-      endpoints: function() { return _visionEndpoints; },
-      // Vision fallback list filters to vision-capable models (same heuristic
-      // as the primary select above — exclude audio/tts/embedding/etc.).
-      modelsFilter: function(mid) { return _isVisionModel(mid); },
-      settingKey: 'vision_model_fallbacks',
-      initial: Array.isArray(settings.vision_model_fallbacks)
-        ? settings.vision_model_fallbacks.map(function(f) { return { endpoint_id: (f && f.endpoint_id) || '', model: (f && f.model) || '' }; })
-        : [],
-    });
-  } catch (e) { console.warn('Failed to load vision settings', e); }
-
-  function syncVisionDisabled() {
-    var off = enabledToggle && !enabledToggle.checked;
-    var card = enabledToggle ? enabledToggle.closest('.admin-card') : null;
-    if (card) card.style.opacity = off ? '0.45' : '';
-    if (configWrap) configWrap.style.pointerEvents = off ? 'none' : '';
-  }
-  syncVisionDisabled();
-
-  async function saveSettings() {
-    try {
-      await _postSettings({ vision_enabled: enabledToggle ? enabledToggle.checked : true, vision_model: vlSel.value });
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)'; setTimeout(() => { msg.textContent = ''; }, 2000);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
-  }
-  vlSel.addEventListener('change', saveSettings);
-  if (enabledToggle) enabledToggle.addEventListener('change', function() { syncVisionDisabled(); saveSettings(); });
-
-  _registerAiEndpointRefresh(function(endpoints) {
-    _visionEndpoints = endpoints;
-    if (visionFallbackWidget && visionFallbackWidget.refresh) visionFallbackWidget.refresh();
+  btn.addEventListener('keydown', (e) => {
+    if (['Enter', ' ', 'ArrowDown'].includes(e.key)) { e.preventDefault(); openMenu(); }
+    else if (e.key === 'Escape') close();
   });
-}
-
-/* ── Face Recognition ── */
-
-/* ── Text to Speech ── */
-
-/* ── Speech to Text ── */
-
-/* ═══════════════════════════════════════════
-   SEARCH TAB
-   ═══════════════════════════════════════════ */
-
-var _LINK = function(href, text) {
-  return '<a href="' + href + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent, var(--red));text-decoration:underline;">' + text + '</a>';
-};
-var _searchProviderHints = {
-  searxng: 'Private, self-hosted instance. Leave URL empty to use the SEARXNG_INSTANCE env var.',
-  duckduckgo: 'No API key needed, but rate-limited — heavy use can return empty results. Configure a fallback below.',
-  brave: 'Get your API key from ' + _LINK('https://brave.com/search/api/', 'brave.com/search/api'),
-  google_pse: 'Requires a Google API key and a Programmable Search Engine ID (CX). Create one at ' + _LINK('https://programmablesearchengine.google.com/', 'programmablesearchengine.google.com'),
-  tavily: 'AI-optimized search. 1,000 free credits/month at ' + _LINK('https://tavily.com/', 'tavily.com'),
-  serper: 'Google results via API. 2,500 free queries at ' + _LINK('https://serper.dev/', 'serper.dev'),
-  disabled: 'Web search and deep research tools will be unavailable.',
-};
-var _searchNeedsKey = { brave: 1, google_pse: 1, tavily: 1, serper: 1 };
-var _searchLabels = {
-  searxng: 'SearXNG', duckduckgo: 'DuckDuckGo', brave: 'Brave Search',
-  google_pse: 'Google PSE', tavily: 'Tavily', serper: 'Serper', disabled: 'Disabled',
-};
-var _searchKeyFields = {
-  brave: 'brave_api_key', google_pse: 'google_pse_key',
-  tavily: 'tavily_api_key', serper: 'serper_api_key',
-};
-
-async function initSearchSettings() {
-  var provSel = el('set-searchProvider');
-  var countSel = el('set-searchResultCount');
-  var countCustomInput = el('set-searchResultCountCustom');
-  var urlInput = el('set-searchUrl');
-  var urlRow = el('set-searchUrlRow');
-  var keyInput = el('set-searchApiKey');
-  var keyRow = el('set-searchKeyRow');
-  var cxInput = el('set-searchCx');
-  var cxRow = el('set-searchCxRow');
-  var hint = el('set-searchHint');
-  var msg = el('set-searchMsg');
-  var _settings = {};
-
-  function keyFieldFor(prov) { return _searchKeyFields[prov] || ''; }
-
-  function loadKeyForProvider(prov) {
-    var field = keyFieldFor(prov);
-    keyInput.value = field ? (_settings[field] || _settings.search_api_key || '') : '';
-  }
-
-  function updateVisibility() {
-    var prov = provSel.value;
-    urlRow.style.display = prov === 'searxng' ? 'flex' : 'none';
-    keyRow.style.display = _searchNeedsKey[prov] ? 'flex' : 'none';
-    cxRow.style.display = prov === 'google_pse' ? 'flex' : 'none';
-    hint.innerHTML = _searchProviderHints[prov] || '';
-    if (prov === 'brave') keyInput.placeholder = 'Brave API key';
-    else if (prov === 'google_pse') keyInput.placeholder = 'Google API key';
-    else if (prov === 'tavily') keyInput.placeholder = 'Tavily API key';
-    else if (prov === 'serper') keyInput.placeholder = 'Serper API key';
-    else keyInput.placeholder = 'API key';
-    loadKeyForProvider(prov);
-  }
-
-  function updateCountDisplay() {
-    var val = _settings.search_result_count || 5;
-    var presets = ['3', '5', '10', '20'];
-    if (presets.includes(String(val))) {
-      countSel.value = String(val);
-      countCustomInput.style.display = 'none';
-    } else {
-      countSel.value = 'custom';
-      countCustomInput.value = Math.max(1, Math.min(100, val));
-      countCustomInput.style.display = 'block';
-    }
-  }
-
-  try {
-    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    _settings = await res.json();
-    if (_settings.search_provider) provSel.value = _settings.search_provider;
-    updateCountDisplay();
-    if (_settings.search_url) urlInput.value = _settings.search_url;
-    if (_settings.google_pse_cx) cxInput.value = _settings.google_pse_cx;
-  } catch (e) { console.warn('Failed to load search settings', e); }
-
-  countSel.addEventListener('change', function() {
-    if (this.value === 'custom') {
-      countCustomInput.style.display = 'block';
-      countCustomInput.focus();
-    } else {
-      countCustomInput.style.display = 'none';
+  menu.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('input', renderList);
+  menu.addEventListener('keydown', (e) => {
+    const items = Array.from(list.querySelectorAll('.searchable-select-option:not(:disabled)'));
+    const cur = items.findIndex(n => n.classList.contains('kb-active'));
+    if (e.key === 'Escape') { e.preventDefault(); close(); btn.focus(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!items.length) return;
+      const next = e.key === 'ArrowDown'
+        ? (cur < items.length - 1 ? cur + 1 : 0)
+        : (cur > 0 ? cur - 1 : items.length - 1);
+      setActive(items[next]);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const active = items.find(n => n.classList.contains('kb-active')) || items[0];
+      if (active) active.click();
     }
   });
+  document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) close(); });
+  select.addEventListener('change', syncValue);
+  new MutationObserver(syncValue).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+  syncValue();
+}
 
-  updateVisibility();
+function enhanceAiDefaultSelects(panel) {
+  panel.querySelectorAll('select.settings-select:not([data-searchable-ready])').forEach(_enhanceSearchableSelect);
+}
 
-  async function refreshStatus() {
-    try {
-      var sRes = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-      var s = await sRes.json();
-      _settings = s;
-      var active = s.search_provider || 'searxng';
-      var label = _searchLabels[active] || active;
-      var extra = '';
-      var kf = keyFieldFor(active);
-      var hasKey = kf ? ((s[kf] || '').trim() || (s.search_api_key || '').trim()) : false;
-      if (_searchNeedsKey[active]) {
-        extra = hasKey ? ' (key set)' : ' (no key)';
-      } else if (active === 'searxng' && (s.search_url || '').trim()) {
-        extra = ' (' + s.search_url + ')';
-      }
-      var count = s.search_result_count || 5;
-      msg.textContent = 'Active: ' + label + extra + ' \u00b7 ' + count + ' results';
-      msg.style.color = active === 'disabled' ? 'var(--red)' : (_searchNeedsKey[active] && !hasKey) ? 'var(--red)' : 'var(--fg)';
-    } catch (e) { /* ignore */ }
-  }
-  refreshStatus();
+function initAiDefaultsGallery() {
+  const panel = modalEl?.querySelector('[data-settings-panel="ai"]');
+  if (!panel || panel.dataset.aiGalleryReady === '1') return;
+  const cards = Array.from(panel.querySelectorAll(':scope > .admin-card'));
+  const byKey = new Map();
+  cards.forEach(card => {
+    const text = (card.querySelector('h2')?.textContent || '').trim();
+    const config = AI_DEFAULT_CONFIG.find(item => item.match.test(text));
+    if (config && !byKey.has(config.key)) byKey.set(config.key, card);
+  });
+  if (!byKey.size) return;
 
-  async function saveSearch() {
-    try {
-      var prov = provSel.value;
-      var resultCount;
-      if (countSel.value === 'custom') {
-        var customVal = parseInt(countCustomInput.value, 10);
-        if (isNaN(customVal) || customVal < 1 || customVal > 100) {
-          resultCount = _settings.search_result_count || 5;
-        } else {
-          resultCount = customVal;
-        }
-      } else {
-        resultCount = parseInt(countSel.value, 10);
-      }
-      var payload = {
-        search_provider: prov,
-        search_result_count: resultCount,
-        search_url: urlInput.value.trim(),
-        google_pse_cx: cxInput.value.trim(),
-      };
-      var kf = keyFieldFor(prov);
-      if (kf) {
-        payload[kf] = keyInput.value.trim();
-        _settings[kf] = keyInput.value.trim();
-      }
-      await _postSettings(payload);
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(refreshStatus, 2000);
-      if (searchModule && searchModule.refresh) searchModule.refresh();
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
-  }
+  const home = document.createElement('div');
+  home.className = 'admin-card ai-defaults-home';
+  home.innerHTML = `<h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>AI Defaults</h2><div class="admin-toggle-sub" style="margin-bottom:8px">Choose a role to configure the model or behavior it uses.</div><div id="ai-defaults-gallery" class="intg-grid"></div>`;
+  panel.insertBefore(home, cards[0] || null);
+  const grid = home.querySelector('#ai-defaults-gallery');
+  const items = AI_DEFAULT_CONFIG.map(config => {
+    const card = byKey.get(config.key);
+    if (!card) return null;
+    card.classList.add('ai-default-role');
+    card.hidden = true;
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'gallery-back-btn ai-default-back';
+    back.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>All defaults';
+    back.addEventListener('click', showHome);
+    card.prepend(back);
+    return { ...config, card };
+  }).filter(Boolean);
 
-  provSel.addEventListener('change', function() { updateVisibility(); saveSearch(); _syncSearchPicker(); });
-  countSel.addEventListener('change', saveSearch);
-  urlInput.addEventListener('change', saveSearch);
-  keyInput.addEventListener('change', saveSearch);
-  cxInput.addEventListener('change', saveSearch);
-
-  // ── Provider picker with logos (mirrors the hidden <select>) ──
-  var picker = el('search-provider-picker');
-  var pickerBtn = el('search-provider-btn');
-  var pickerMenu = el('search-provider-menu');
-  var pickerCurrent = picker ? picker.querySelector('.adm-provider-current') : null;
-  function _searchProviderLogoSvg(key) {
-    return _SEARCH_PROVIDER_LOGOS[key] || '';
-  }
-  function _renderSearchPickerMenu() {
-    if (!pickerMenu) return;
-    pickerMenu.innerHTML = Array.from(provSel.options).map(function(o) {
-      var logo = _searchProviderLogoSvg(o.dataset.searchLogo);
-      var active = o.value === provSel.value ? ' active' : '';
-      return '<div class="adm-provider-item' + active + '" role="option" data-value="' + o.value.replace(/"/g, '&quot;') + '">' +
-        '<span class="adm-provider-logo">' + logo + '</span>' +
-        '<span>' + o.textContent + '</span>' +
-      '</div>';
+  function refresh() {
+    grid.innerHTML = items.map(item => {
+      const state = aiDefaultState(item.key);
+      return `<article class="intg-card intg-tile ai-default-tile" role="button" tabindex="0" data-ai-default-key="${item.key}" aria-label="Configure ${esc(item.title)}">
+        <div class="intg-tile-top"><span class="intg-logo">${AI_DEFAULT_LOGOS[item.key] || ''}</span><div class="intg-tile-title"><div class="intg-name">${esc(item.title)}</div><div class="intg-cat">${esc(item.category)}</div></div></div>
+        <div class="intg-summary" title="${esc(state.detail || state.value)}">${esc(state.value)}</div>
+        <div class="intg-tile-foot"><span class="intg-status intg-status-${state.tone}"><span class="intg-status-dot"></span>${esc(state.status)}</span><span class="intg-manage">Configure <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></span></div>
+      </article>`;
     }).join('');
   }
-  function _syncSearchPicker() {
-    if (!pickerCurrent) return;
-    var opt = provSel.selectedOptions[0] || provSel.options[0];
-    var logo = _searchProviderLogoSvg(opt.dataset.searchLogo);
-    pickerCurrent.querySelector('.adm-provider-logo').innerHTML = logo;
-    pickerCurrent.querySelector('.adm-provider-name').textContent = opt.textContent;
-  }
-  if (picker && pickerBtn && pickerMenu && pickerCurrent) {
-    _renderSearchPickerMenu();
-    _syncSearchPicker();
-    pickerBtn.addEventListener('click', function(e) {
-      e.stopPropagation();
-      pickerMenu.classList.toggle('hidden');
-    });
-    pickerMenu.addEventListener('click', function(e) {
-      var item = e.target.closest('.adm-provider-item');
-      if (!item) return;
-      provSel.value = item.dataset.value;
-      provSel.dispatchEvent(new Event('change', { bubbles: true }));
-      pickerMenu.classList.add('hidden');
-      _renderSearchPickerMenu();
-    });
-    document.addEventListener('click', function(e) {
-      if (!picker.contains(e.target)) pickerMenu.classList.add('hidden');
-    });
+
+  function showHome() {
+    items.forEach(item => { item.card.hidden = true; });
+    home.hidden = false;
+    refresh();
+    setTimeout(() => home.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
   }
 
-  // ── Fallback chain ──
-  // Stored as an ordered array of provider IDs (primary not included).
-  // When the primary fails or hits rate-limit, the backend walks this
-  // list in order trying each one.
-  var fbWrap = el('set-searchFallbackChain');
-  function _availableFallbackOptions() {
-    var primary = provSel.value;
-    var chain = _settings.search_fallback_chain || [];
-    var inChain = new Set(chain.concat([primary, 'disabled']));
-    return Array.from(provSel.options)
-      .map(function(o) { return { value: o.value, label: o.textContent, logo: o.dataset.searchLogo }; })
-      .filter(function(o) { return !inChain.has(o.value); });
+  function showCard(key) {
+    const item = items.find(entry => entry.key === key);
+    if (!item) return;
+    home.hidden = true;
+    items.forEach(entry => { entry.card.hidden = entry.key !== key; });
+    setTimeout(() => item.card.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
   }
-  var addBtn = el('set-searchAddFallback');
-  var TRASH_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
-  function _renderFallbackChain() {
-    if (!fbWrap) return;
-    var chain = (_settings.search_fallback_chain || []).slice();
-    fbWrap.innerHTML = '';
-    chain.forEach(function(p, idx) {
-      var row = document.createElement('div');
-      row.className = 'settings-fallback-row';
 
-      var num = document.createElement('span');
-      num.className = 'settings-fallback-num';
-      num.textContent = (idx + 1) + '.';
-      row.appendChild(num);
-
-      // Inline logo so the row identifies its provider at a glance even
-      // before opening the dropdown. The <select> below still drives
-      // selection; we just mirror its value into the logo span.
-      var logoWrap = document.createElement('span');
-      logoWrap.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0;color:var(--fg);';
-      var setLogo = function(val) {
-        var srcOpt = Array.from(provSel.options).find(function(o) { return o.value === val; });
-        logoWrap.innerHTML = srcOpt ? _searchProviderLogoSvg(srcOpt.dataset.searchLogo) : '';
-      };
-      setLogo(p);
-      row.appendChild(logoWrap);
-
-      var sel = document.createElement('select');
-      sel.className = 'settings-select';
-      // Options: this row's current value + every other provider not yet in the chain (and not the primary or 'disabled').
-      var primary = provSel.value;
-      var others = new Set(chain.filter(function(x) { return x !== p; }).concat([primary, 'disabled']));
-      Array.from(provSel.options).forEach(function(o) {
-        if (o.value !== p && others.has(o.value)) return;
-        var opt = document.createElement('option');
-        opt.value = o.value;
-        opt.textContent = o.textContent;
-        sel.appendChild(opt);
-      });
-      sel.value = p;
-      sel.addEventListener('change', function() {
-        setLogo(sel.value);
-        var next = (_settings.search_fallback_chain || []).slice();
-        next[idx] = sel.value;
-        _saveFallbackChain(next);
-      });
-      row.appendChild(sel);
-
-      var rm = document.createElement('button');
-      rm.type = 'button';
-      rm.className = 'settings-fallback-remove';
-      rm.title = 'Remove fallback';
-      rm.innerHTML = TRASH_SVG;
-      rm.addEventListener('click', function() {
-        var next = (_settings.search_fallback_chain || []).filter(function(x, i) { return i !== idx; });
-        _saveFallbackChain(next);
-      });
-      row.appendChild(rm);
-
-      fbWrap.appendChild(row);
-    });
-    // Add-fallback button: disabled when there are no remaining providers to add.
-    if (addBtn) {
-      var hasMore = _availableFallbackOptions().length > 0;
-      addBtn.style.display = hasMore ? '' : 'none';
-    }
-  }
-  if (addBtn && !addBtn._wired) {
-    addBtn._wired = true;
-    addBtn.addEventListener('click', function() {
-      var avail = _availableFallbackOptions();
-      if (!avail.length) return;
-      var next = (_settings.search_fallback_chain || []).slice();
-      next.push(avail[0].value);
-      _saveFallbackChain(next);
-    });
-  }
-  async function _saveFallbackChain(chain) {
-    _settings.search_fallback_chain = chain;
-    try {
-      await _postSettings({ search_fallback_chain: chain });
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(refreshStatus, 2000);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
-    _renderFallbackChain();
-  }
-  _renderFallbackChain();
-  // Re-render whenever the primary changes (it gets filtered out of "Add").
-  provSel.addEventListener('change', _renderFallbackChain);
-
-  // ── Test button ── runs a one-off query against the configured provider.
-  var testBtn = el('set-searchTestBtn');
-  if (testBtn) {
-    testBtn.addEventListener('click', async function() {
-      var prov = provSel.value;
-      if (!prov || prov === 'disabled') {
-        msg.textContent = 'Pick a provider first';
-        msg.style.color = 'var(--red)';
-        return;
-      }
-      // Persist current form values first so the test uses what's on screen.
-      await saveSearch();
-      testBtn.disabled = true;
-      var origHtml = testBtn.innerHTML;
-      var wp = null;
-      try {
-        var sp = window.spinnerModule || (await import('./spinner.js')).default;
-        wp = sp.createWhirlpool(11);
-        wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;margin:0 4px 0 0;';
-        testBtn.innerHTML = '';
-        testBtn.appendChild(wp.element);
-        testBtn.appendChild(document.createTextNode('Testing'));
-      } catch (_) {
-        testBtn.innerHTML = origHtml.replace(/>Test\s*$/, '>Testing...');
-      }
-      msg.textContent = '';
-      var t0 = performance.now();
-      try {
-        var fd = new FormData();
-        fd.append('query', 'hello world');
-        fd.append('provider', prov);
-        fd.append('count', '3');
-        var r = await fetch('/api/search/query', { method: 'POST', body: fd, credentials: 'same-origin' });
-        var d = await r.json();
-        var ms = Math.round(performance.now() - t0);
-        if (d.error) {
-          msg.textContent = '✗ ' + d.error + ' (' + ms + 'ms)';
-          msg.style.color = 'var(--red)';
-        } else if (!d.results || !d.results.length) {
-          msg.textContent = '⚠ No results returned (' + ms + 'ms)';
-          msg.style.color = 'var(--red)';
-        } else {
-          var topTitle = (d.results[0].title || d.results[0].url || '').slice(0, 60);
-          msg.textContent = '✓ ' + d.results.length + ' result' + (d.results.length === 1 ? '' : 's') + ' · ' + ms + 'ms · top: ' + topTitle;
-          msg.style.color = 'var(--fg)';
-        }
-      } catch (e) {
-        msg.textContent = '✗ Test failed: ' + (e && e.message ? e.message : e);
-        msg.style.color = 'var(--red)';
-      } finally {
-        if (wp) { try { wp.destroy(); } catch (_) {} }
-        testBtn.disabled = false; testBtn.innerHTML = origHtml;
-      }
-    });
-  }
+  grid.addEventListener('click', event => {
+    const tile = event.target.closest('[data-ai-default-key]');
+    if (tile) showCard(tile.dataset.aiDefaultKey);
+  });
+  grid.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const tile = event.target.closest('[data-ai-default-key]');
+    if (!tile) return;
+    event.preventDefault();
+    showCard(tile.dataset.aiDefaultKey);
+  });
+  panel.addEventListener('change', refresh);
+  panel.addEventListener('input', refresh);
+  new MutationObserver(() => {
+    if (!panel.classList.contains('hidden')) refresh();
+  }).observe(panel, { attributes: true, attributeFilter: ['class'] });
+  [0, 500, 1500].forEach(delay => setTimeout(refresh, delay));
+  enhanceAiDefaultSelects(panel);
+  new MutationObserver(() => enhanceAiDefaultSelects(panel)).observe(panel, { childList: true, subtree: true });
+  panel.dataset.aiGalleryReady = '1';
+  refresh();
 }
 
-/* ── Deep Research Model (AI tab) ── */
-async function initResearchSettings() {
-  var epSel = el('set-researchEndpoint');
-  var modelSel = el('set-researchModel');
-  var tokensInput = el('set-researchMaxTokens');
-  var extractTimeoutInput = el('set-researchExtractTimeout');
-  var extractConcurrencyInput = el('set-researchExtractConcurrency');
-  var runTimeoutInput = el('set-researchRunTimeout');
-  var msg = el('set-researchMsg');
-  var endpoints = [];
+function aiDefaultSelectText(id) {
+  const select = el(id);
+  if (!select || !select.value) return '';
+  return (select.selectedOptions?.[0]?.textContent || '').trim();
+}
 
-  try {
-    endpoints = await _fetchModelEndpoints();
-    _fillEndpointSelect(epSel, endpoints, epSel.value, true);
-  } catch (e) { console.warn('Failed to load endpoints for research', e); }
-
-  function refreshModels(selectedModel) {
-    var epId = epSel.value;
-    var ep = endpoints.find(function(e) { return e.id === epId; });
-    _fillModelSelect(modelSel, ep ? ep.models : [], selectedModel, true);
+function aiDefaultState(key) {
+  if (key === 'chat') {
+    const model = aiDefaultSelectText('set-defaultModelSelect');
+    const endpoint = aiDefaultSelectText('set-defaultEpSelect');
+    return model
+      ? { value: model, detail: endpoint, status: 'Configured', tone: 'ok' }
+      : { value: 'App default', detail: 'Uses the app-wide default endpoint and model', status: 'App default', tone: 'muted' };
   }
-
-  try {
-    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    var settings = await res.json();
-    if (settings.research_endpoint_id) epSel.value = settings.research_endpoint_id;
-    refreshModels(settings.research_model || '');
-    if (settings.research_max_tokens) tokensInput.value = settings.research_max_tokens;
-    if (settings.research_extraction_timeout_seconds) extractTimeoutInput.value = settings.research_extraction_timeout_seconds;
-    if (settings.research_extraction_concurrency) extractConcurrencyInput.value = settings.research_extraction_concurrency;
-    if (settings.research_run_timeout_seconds !== undefined && settings.research_run_timeout_seconds !== null) {
-      runTimeoutInput.value = settings.research_run_timeout_seconds;
-    }
-  } catch (e) { console.warn('Failed to load research settings', e); }
-
-  function showStatus() {
-    var parts = [];
-    if (epSel.value) {
-      var epName = epSel.options[epSel.selectedIndex].textContent;
-      var mName = modelSel.value ? modelSel.value.split('/').pop() : 'auto';
-      parts.push(epName + ' / ' + mName);
-    }
-    if (tokensInput.value) {
-      parts.push('Max tokens: ' + tokensInput.value);
-    }
-    if (extractTimeoutInput.value) {
-      parts.push('Extract: ' + extractTimeoutInput.value + 's');
-    }
-    if (extractConcurrencyInput.value) {
-      parts.push('Parallel: ' + extractConcurrencyInput.value);
-    }
-    if (runTimeoutInput.value !== '') {
-      var rtv = parseInt(runTimeoutInput.value, 10);
-      if (!isNaN(rtv)) {
-        parts.push(rtv === 0 ? 'Max time: no limit' : 'Max time: ' + rtv + 's');
-      }
-    }
-    if (parts.length) {
-      msg.textContent = parts.join(' · ');
-      msg.style.color = 'var(--fg)';
-    } else {
-      msg.textContent = 'Using chat defaults';
-      msg.style.color = 'var(--fg)';
-    }
+  if (key === 'utility') {
+    const model = aiDefaultSelectText('set-utilityModelSelect');
+    const endpoint = aiDefaultSelectText('set-utilityEpSelect');
+    return model
+      ? { value: model, detail: endpoint, status: 'Configured', tone: 'ok' }
+      : { value: 'Same as chat', detail: 'Background tasks use the chat model', status: 'Inherited', tone: 'muted' };
   }
-  showStatus();
-
-  async function saveResearch() {
-    var payload = {
-      research_endpoint_id: epSel.value,
-      research_model: modelSel.value,
+  if (key === 'vision') {
+    const enabled = el('set-visionEnabledToggle')?.checked !== false;
+    if (!enabled) return { value: 'Off', detail: 'Image understanding is disabled', status: 'Off', tone: 'muted' };
+    const model = aiDefaultSelectText('set-vlModelSelect');
+    return model
+      ? { value: model, detail: 'Vision model', status: 'Configured', tone: 'ok' }
+      : { value: 'Auto-detect', detail: 'Automatically picks a vision model', status: 'Automatic', tone: 'muted' };
+  }
+  if (key === 'research') {
+    const model = aiDefaultSelectText('set-researchModel');
+    const endpoint = aiDefaultSelectText('set-researchEndpoint');
+    return model
+      ? { value: model, detail: endpoint, status: 'Configured', tone: 'ok' }
+      : { value: 'Same as chat', detail: 'Deep Research uses the chat model', status: 'Inherited', tone: 'muted' };
+  }
+  if (key === 'image') {
+    const enabled = el('set-imgEnabledToggle')?.checked === true;
+    if (!enabled) return { value: 'Off', detail: 'Image generation is disabled', status: 'Off', tone: 'muted' };
+    const model = aiDefaultSelectText('set-imgModelSelect') || 'Auto-detect';
+    const quality = aiDefaultSelectText('set-imgQualitySelect');
+    return { value: model, detail: quality, status: 'Enabled', tone: 'ok' };
+  }
+  if (key === 'speech') {
+    if (el('set-ttsEnabledToggle')?.checked === false) {
+      return { value: 'Off', detail: 'Read-aloud is disabled', status: 'Off', tone: 'muted' };
+    }
+    const providerSelect = el('set-ttsProviderSelect');
+    const provider = providerSelect?.value || '';
+    const providerLabel = aiDefaultSelectText('set-ttsProviderSelect');
+    if (provider === 'disabled') return { value: 'Off', detail: 'Read-aloud is disabled', status: 'Off', tone: 'muted' };
+    if (provider === 'browser') return { value: 'Browser voice', detail: 'Uses the browser speech engine', status: 'Browser', tone: 'ok' };
+    if (provider === 'custom') {
+      const model = (el('set-ttsModelInput')?.value || '').trim() || aiDefaultSelectText('set-ttsModelSelect') || 'Default model';
+      return { value: model, detail: 'Custom OpenAI-compatible endpoint', status: 'Custom', tone: 'ok' };
+    }
+    const model = (el('set-ttsModelInput')?.value || '').trim() || aiDefaultSelectText('set-ttsModelSelect');
+    return {
+      value: model || 'Endpoint voice',
+      detail: providerLabel || 'TTS endpoint',
+      status: 'Enabled',
+      tone: 'ok',
     };
-    var tv = parseInt(tokensInput.value, 10);
-    if (tv && tv >= 1024) payload.research_max_tokens = tv;
-    var et = parseInt(extractTimeoutInput.value, 10);
-    if (et && et >= 15 && et <= 3600) payload.research_extraction_timeout_seconds = et;
-    var ec = parseInt(extractConcurrencyInput.value, 10);
-    if (ec && ec >= 1 && ec <= 12) payload.research_extraction_concurrency = ec;
-    if (runTimeoutInput.value !== '') {
-      var rt = parseInt(runTimeoutInput.value, 10);
-      // 0 = no limit (disables the hard timeout); otherwise 60s..86400s (24h)
-      if (!isNaN(rt) && (rt === 0 || (rt >= 60 && rt <= 86400))) {
-        payload.research_run_timeout_seconds = rt;
-      }
-    }
-    try {
-      await _postSettings(payload);
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(showStatus, 2000);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
   }
+  if (key === 'writing') {
+    const style = (el('set-document-style')?.value || '').trim();
+    if (!style) return { value: 'Default style', detail: 'No custom writing style', status: 'Default', tone: 'muted' };
+    const firstLine = style.split('\n')[0].trim();
+    return {
+      value: firstLine.length > 72 ? `${firstLine.slice(0, 69)}...` : firstLine,
+      detail: 'Custom writing style',
+      status: 'Custom',
+      tone: 'ok',
+    };
+  }
+  return { value: 'Default', detail: '', status: 'Default', tone: 'muted' };
+}
 
-  epSel.addEventListener('change', async function() {
-    refreshModels('');
-    saveResearch();
-  });
-  modelSel.addEventListener('change', saveResearch);
-  tokensInput.addEventListener('change', saveResearch);
-  extractTimeoutInput.addEventListener('change', saveResearch);
-  extractConcurrencyInput.addEventListener('change', saveResearch);
-  runTimeoutInput.addEventListener('change', saveResearch);
+const el = byId;
 
-  _registerAiEndpointRefresh(function(nextEndpoints) {
-    endpoints = nextEndpoints;
-    _fillEndpointSelect(epSel, endpoints, epSel.value, true);
-    refreshModels(modelSel.value);
+function syncAdultBlockCheckboxes(enabled) {
+  var chk = el('settings-block-adult');
+  if (chk) chk.checked = enabled === true;
+}
+
+async function initAdultBlockSetting() {
+  var chk = el('settings-block-adult');
+  if (!chk) return;
+  var card = chk.closest('.admin-card');
+  if (card) card.style.display = 'none';
+
+  // Also true for the operator of an install with login off. An unknown status
+  // counts as restricted, so the card stays hidden.
+  if (await _access.restricted()) return;
+  if (card) card.style.display = '';
+
+  if (chk.dataset.adultBound === '1') return;
+  chk.dataset.adultBound = '1';
+
+  fetch('/api/prefs/browser_block_adult', { credentials: 'same-origin' })
+    .then(function(res) { return res.ok ? res.json() : null; })
+    .then(function(data) { if (data) syncAdultBlockCheckboxes(data.value === true); })
+    .catch(function() {});
+
+  chk.addEventListener('change', async function() {
+    var enabled = chk.checked;
+    chk.disabled = true;
+    try {
+      var res = await fetch('/api/prefs/browser_block_adult', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: enabled }),
+      });
+      if (!res.ok) throw new Error('save failed');
+      syncAdultBlockCheckboxes(enabled);
+      if (uiModule && uiModule.showToast) {
+        uiModule.showToast(enabled
+          ? 'Adult and gambling sites are blocked in Browser.'
+          : 'Adult and gambling site blocking is off.');
+      }
+    } catch (_) {
+      syncAdultBlockCheckboxes(!enabled);
+      if (uiModule && uiModule.showToast) {
+        uiModule.showToast('Could not save that setting.');
+      }
+    } finally {
+      chk.disabled = false;
+    }
   });
 }
 
-/* ── Deep Research Search (Search tab) ── */
-async function initResearchSearchSettings() {
-  var searchSel = el('set-researchSearch');
-  var msg = el('set-researchSearchMsg');
-  var logoEl = el('set-researchSearch-logo');
+/* ── Browser tab: home page and browsing data ── */
+function syncClearOnCloseCheckbox(enabled) {
+  var chk = el('settings-browser-clear-close');
+  if (chk) chk.checked = enabled === true;
+}
 
-  function updateSearchLogo() {
-    if (!logoEl) return;
-    var opt = searchSel.selectedOptions[0];
-    var key = opt && opt.dataset ? opt.dataset.searchLogo : '';
-    logoEl.innerHTML = key ? (_SEARCH_PROVIDER_LOGOS[key] || '') : '';
+function initBrowserSettings() {
+  var home = el('settings-browser-home');
+  var saveBtn = el('settings-browser-home-save');
+  var resetBtn = el('settings-browser-home-reset');
+  var homeMsg = el('settings-browser-home-msg');
+  var clearClose = el('settings-browser-clear-close');
+  var blockAds = el('settings-block-ads');
+  var clearNow = el('settings-browser-clear-now');
+  var restartBtn = el('settings-browser-restart');
+  var restartMsg = el('settings-browser-restart-msg');
+
+  function setRestartMsg(text, isError) {
+    if (!restartMsg) return;
+    restartMsg.textContent = text;
+    restartMsg.style.color = isError
+      ? 'var(--red)'
+      : 'color-mix(in srgb, var(--fg) 55%, transparent)';
   }
 
-  function updateSearchOptions(settings) {
-    var options = searchSel.querySelectorAll('option');
-    options.forEach(function(opt) {
-      var prov = opt.value;
-      if (!prov) return;
-      var kf = _searchKeyFields[prov];
-      if (!kf) return;
-      var hasKey = ((settings[kf] || '').trim() || (settings.search_api_key || '').trim());
-      if (!hasKey) {
-        opt.textContent = (_searchLabels[prov] || prov) + ' (no key)';
-        opt.style.color = 'var(--red)';
-      } else {
-        opt.textContent = _searchLabels[prov] || prov;
-        opt.style.color = '';
+  function setHomeMsg(text, isError) {
+    if (!homeMsg) return;
+    homeMsg.textContent = text;
+    homeMsg.style.color = isError
+      ? 'var(--red)'
+      : 'color-mix(in srgb, var(--fg) 55%, transparent)';
+  }
+
+  async function loadBrowserPrefs() {
+    try {
+      var res = await fetch('/api/prefs', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      var prefs = await res.json();
+      if (!prefs || typeof prefs !== 'object') return;
+      if (home && home.dataset.touched !== '1') {
+        home.value = typeof prefs.browser_home_url === 'string' ? prefs.browser_home_url : '';
+      }
+      syncClearOnCloseCheckbox(prefs.browser_clear_on_close === true);
+      if (blockAds) blockAds.checked = prefs.browser_block_ads !== false;
+    } catch (_) {}
+  }
+
+  async function saveHome(value) {
+    if (!home || !saveBtn) return;
+    saveBtn.disabled = true;
+    setHomeMsg('Saving…', false);
+    try {
+      var res = await fetch('/api/prefs/browser_home_url', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: value }),
+      });
+      var data = await res.json().catch(function() { return {}; });
+      if (!res.ok) throw new Error(data.detail || 'Could not save that home page.');
+      home.value = typeof data.value === 'string' ? data.value : '';
+      delete home.dataset.touched;
+      setHomeMsg(home.value ? 'Saved. New tabs open this page.' : 'Using the default search page.', false);
+      if (uiModule && uiModule.showToast) uiModule.showToast('Browser home page saved.');
+    } catch (error) {
+      setHomeMsg(error.message || 'Could not save that home page.', true);
+      if (uiModule && uiModule.showToast) uiModule.showToast(error.message || 'Could not save that home page.');
+      if (home) home.focus();
+    } finally {
+      saveBtn.disabled = false;
+    }
+  }
+
+  if (home && home.dataset.browserHomeBound !== '1') {
+    home.dataset.browserHomeBound = '1';
+    home.addEventListener('input', function() { home.dataset.touched = '1'; });
+    home.addEventListener('keydown', function(event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        saveHome(home.value.trim());
+      }
+    });
+  }
+  if (saveBtn && saveBtn.dataset.browserHomeBound !== '1') {
+    saveBtn.dataset.browserHomeBound = '1';
+    saveBtn.addEventListener('click', function() { saveHome(home ? home.value.trim() : ''); });
+  }
+  if (resetBtn && resetBtn.dataset.browserHomeBound !== '1') {
+    resetBtn.dataset.browserHomeBound = '1';
+    resetBtn.addEventListener('click', function() {
+      if (home) home.value = '';
+      saveHome('');
+    });
+  }
+
+  if (blockAds && blockAds.dataset.browserAdsBound !== '1') {
+    blockAds.dataset.browserAdsBound = '1';
+    blockAds.addEventListener('change', async function() {
+      var enabled = blockAds.checked;
+      blockAds.disabled = true;
+      try {
+        var res = await fetch('/api/prefs/browser_block_ads', {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: enabled }),
+        });
+        if (!res.ok) throw new Error('save failed');
+        if (uiModule && uiModule.showToast) {
+          uiModule.showToast(enabled
+            ? 'Ad and tracker blocking is on for Browser.'
+            : 'Ad and tracker blocking is off for Browser.');
+        }
+      } catch (_) {
+        blockAds.checked = !enabled;
+        if (uiModule && uiModule.showToast) {
+          uiModule.showToast('Could not save that setting.');
+        }
+      } finally {
+        blockAds.disabled = false;
       }
     });
   }
 
-  try {
-    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    var settings = await res.json();
-    if (settings.research_search_provider) searchSel.value = settings.research_search_provider;
-    updateSearchOptions(settings);
-    updateSearchLogo();
-  } catch (e) { console.warn('Failed to load research search settings', e); }
-
-  async function saveResearchSearch() {
-    try {
-      await _postSettings({ research_search_provider: searchSel.value });
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(function() { msg.textContent = ''; }, 2000);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
+  if (clearClose && clearClose.dataset.browserClearBound !== '1') {
+    clearClose.dataset.browserClearBound = '1';
+    clearClose.addEventListener('change', async function() {
+      var enabled = clearClose.checked;
+      clearClose.disabled = true;
+      try {
+        var res = await fetch('/api/prefs/browser_clear_on_close', {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: enabled }),
+        });
+        if (!res.ok) throw new Error('save failed');
+        syncClearOnCloseCheckbox(enabled);
+        if (uiModule && uiModule.showToast) {
+          uiModule.showToast(enabled
+            ? 'Browser data will be cleared when it closes.'
+            : 'Browser data will be kept when it closes.');
+        }
+      } catch (_) {
+        syncClearOnCloseCheckbox(!enabled);
+        if (uiModule && uiModule.showToast) uiModule.showToast('Could not save that setting.');
+      } finally {
+        clearClose.disabled = false;
+      }
+    });
   }
 
-  searchSel.addEventListener('change', function() { updateSearchLogo(); saveResearchSearch(); });
-}
-
-/* ── Agent Settings (AI tab) ── */
-
-/* ═══════════════════════════════════════════
-   APPEARANCE TAB
-   ═══════════════════════════════════════════ */
-function initAppearance() {
-  syncAppearanceCheckboxes();
-  syncPrivacyCheckboxes();
-
-  modalEl.querySelectorAll('[data-ui-key]').forEach(function(chk) {
-    chk.addEventListener('change', async function() {
-      var key = chk.dataset.uiKey;
-
-      if (window.UI_VIS_ADMIN_ONLY && window.UI_VIS_ADMIN_ONLY.has(key) && !chk.checked && !window._isAdmin) {
-        chk.checked = true;
+  if (clearNow && clearNow.dataset.browserClearBound !== '1') {
+    clearNow.dataset.browserClearBound = '1';
+    clearNow.addEventListener('click', async function() {
+      if (!window.confirm('Clear all Browser data? This closes the browser and deletes cookies, history, cache, and logins.')) return;
+      clearNow.disabled = true;
+      var label = clearNow.textContent;
+      clearNow.textContent = 'Clearing…';
+      try {
+        var res = await fetch('/api/live-browser/clear-data', {
+          method: 'POST',
+          credentials: 'same-origin',
+        });
+        var data = await res.json().catch(function() { return {}; });
+        if (!res.ok) throw new Error(data.detail || 'Could not clear browser data.');
         if (uiModule && uiModule.showToast) {
-          uiModule.showToast('Only admins can hide Settings.');
+          uiModule.showToast(data.cleared ? 'Browser data cleared.' : 'Browser data was already clear.');
         }
-        return;
+      } catch (error) {
+        if (uiModule && uiModule.showToast) uiModule.showToast(error.message || 'Could not clear browser data.');
+      } finally {
+        clearNow.disabled = false;
+        clearNow.textContent = label;
       }
+    });
+  }
 
-      // Hiding the Settings cog removes the only visible way to re-open this
-      // panel. Warn the user and remind them about the `/settings` slash
-      // command so they don't lock themselves out.
-      if (key === 'sidebar-settings-btn' && !chk.checked) {
-        var ok = true;
-        try {
-          ok = await (uiModule && uiModule.styledConfirm
-            ? uiModule.styledConfirm(
-                'Hide the Settings cog?\n\nYou can re-open this panel any time by typing /settings in the chat input.',
-                { confirmText: 'Hide', cancelText: 'Cancel' }
-              )
-            : Promise.resolve(window.confirm('Hide the Settings cog?\n\nYou can re-open this panel any time by typing /settings in the chat input.')));
-        } catch (_) { ok = false; }
-        if (!ok) {
-          chk.checked = true;
+  if (restartBtn && restartBtn.dataset.browserRestartBound !== '1') {
+    restartBtn.dataset.browserRestartBound = '1';
+    restartBtn.addEventListener('click', async function() {
+      var label = restartBtn.textContent;
+      restartBtn.disabled = true;
+      restartBtn.textContent = 'Restarting…';
+      setRestartMsg('', false);
+      try {
+        var statusRes = await fetch('/api/live-browser/status', { credentials: 'same-origin' });
+        var status = await statusRes.json().catch(function() { return {}; });
+        if (!statusRes.ok) throw new Error(status.detail || 'Could not read browser status.');
+        if (!status.running) {
+          setRestartMsg('Browser is not running.', true);
+          if (uiModule && uiModule.showToast) uiModule.showToast('Browser is not running.');
           return;
         }
-        if (uiModule && uiModule.showToast) {
-          uiModule.showToast('Settings cog hidden — type /settings to bring it back.', 5000);
+        if (!window.confirm('Restart the Browser? Open tabs will close, but your logins stay.')) {
+          setRestartMsg('', false);
+          return;
+        }
+        var stopRes = await fetch('/api/live-browser/stop', {
+          method: 'POST',
+          credentials: 'same-origin',
+        });
+        if (!stopRes.ok) {
+          var stopData = await stopRes.json().catch(function() { return {}; });
+          throw new Error(stopData.detail || 'Could not stop Browser.');
+        }
+        var target = typeof status.url === 'string' && status.url && status.url !== 'about:blank' ? status.url : '';
+        var startRes = await fetch('/api/live-browser/start', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: target }),
+        });
+        var startData = await startRes.json().catch(function() { return {}; });
+        if (!startRes.ok) throw new Error(startData.detail || 'Could not restart Browser.');
+        setRestartMsg('Restarted.', false);
+        if (uiModule && uiModule.showToast) uiModule.showToast('Browser restarted.');
+      } catch (error) {
+        setRestartMsg(error.message || 'Could not restart Browser.', true);
+        if (uiModule && uiModule.showToast) uiModule.showToast(error.message || 'Could not restart Browser.');
+      } finally {
+        restartBtn.disabled = false;
+        restartBtn.textContent = label;
+      }
+    });
+  }
+
+  loadBrowserPrefs();
+  initRemoteBlocklistSetting();
+}
+
+function initRemoteBlocklistSetting() {
+  var card = el('settings-browser-blocklist-card');
+  var input = el('settings-browser-blocklist-url');
+  var saveBtn = el('settings-browser-blocklist-save');
+  var resetBtn = el('settings-browser-blocklist-reset');
+  var msg = el('settings-browser-blocklist-msg');
+  if (!card || !input || !saveBtn) return;
+
+  function setMsg(text, isError) {
+    if (!msg) return;
+    msg.textContent = text;
+    msg.style.color = isError
+      ? 'var(--red)'
+      : 'color-mix(in srgb, var(--fg) 55%, transparent)';
+  }
+
+  async function save(value) {
+    saveBtn.disabled = true;
+    setMsg('Saving…', false);
+    try {
+      var res = await _postSettings({ browser_blocklist_url: value });
+      var data = await res.json().catch(function() { return {}; });
+      if (!res.ok) throw new Error(data.detail || 'Could not save that blocklist URL.');
+      input.value = typeof data.browser_blocklist_url === 'string' ? data.browser_blocklist_url : '';
+      delete input.dataset.touched;
+      setMsg(input.value
+        ? 'Saved. Applies to every user\'s Browser.'
+        : 'Remote blocklist disabled.', false);
+      if (uiModule && uiModule.showToast) {
+        uiModule.showToast(input.value ? 'Custom blocklist URL saved.' : 'Custom blocklist disabled.');
+      }
+    } catch (error) {
+      setMsg(error.message || 'Could not save that blocklist URL.', true);
+      if (uiModule && uiModule.showToast) uiModule.showToast(error.message || 'Could not save that blocklist URL.');
+      if (input) input.focus();
+    } finally {
+      saveBtn.disabled = false;
+    }
+  }
+
+  (async function init() {
+    var admin = !(await _access.restricted());
+    card.style.display = admin ? '' : 'none';
+    if (!admin) return;
+    try {
+      var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
+      if (res.ok) {
+        var settings = await res.json();
+        if (settings && typeof settings.browser_blocklist_url === 'string' && input.dataset.touched !== '1') {
+          input.value = settings.browser_blocklist_url;
         }
       }
+    } catch (_) {}
+  })();
 
-      var s = window.loadUIVis();
-      s[key] = chk.checked;
-      window.saveUIVis(s);
-      window.applyUIVis(s);
+  if (input.dataset.browserBlocklistBound !== '1') {
+    input.dataset.browserBlocklistBound = '1';
+    input.addEventListener('input', function() { input.dataset.touched = '1'; });
+    input.addEventListener('keydown', function(event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        save(input.value.trim());
+      }
     });
-  });
-
-  modalEl.querySelectorAll('[data-privacy-key]').forEach(function(chk) {
-    chk.addEventListener('change', function() {
-      if (chk.dataset.privacyKey !== 'sensitive-blur') return;
-      localStorage.setItem('odysseus-sensitive-blur', chk.checked ? 'on' : 'off');
-      window.dispatchEvent(new CustomEvent('odysseus-sensitive-blur-change', {
-        detail: { enabled: chk.checked }
-      }));
+  }
+  if (saveBtn.dataset.browserBlocklistBound !== '1') {
+    saveBtn.dataset.browserBlocklistBound = '1';
+    saveBtn.addEventListener('click', function() { save(input.value.trim()); });
+  }
+  if (resetBtn && resetBtn.dataset.browserBlocklistBound !== '1') {
+    resetBtn.dataset.browserBlocklistBound = '1';
+    resetBtn.addEventListener('click', function() {
+      input.value = '';
+      save('');
     });
-  });
-
-  // Per-section reset buttons (arrow-circle-back icon in each card's h2).
-  // Removes only the keys belonging to this section from the persisted
-  // visibility map so other sections keep their user settings.
-  modalEl.querySelectorAll('[data-vis-reset]').forEach(function(btn) {
-    btn.addEventListener('click', function() {
-      var card = btn.closest('.admin-card');
-      if (!card) return;
-      var keys = Array.from(card.querySelectorAll('[data-ui-key]'))
-        .map(function(c) { return c.dataset.uiKey; })
-        .filter(Boolean);
-      if (!keys.length) return;
-      var s = window.loadUIVis ? window.loadUIVis() : {};
-      keys.forEach(function(k) { delete s[k]; });
-      if (window.saveUIVis) window.saveUIVis(s);
-      syncAppearanceCheckboxes();
-      syncPrivacyCheckboxes();
-      if (window.applyUIVis) window.applyUIVis(s);
-    });
-  });
-}
-
-function syncAppearanceCheckboxes() {
-  var s = window.loadUIVis ? window.loadUIVis() : {};
-  var defaultOff = window.UI_VIS_DEFAULT_OFF || new Set();
-  modalEl.querySelectorAll('[data-ui-key]').forEach(function(chk) {
-    var key = chk.dataset.uiKey;
-    chk.checked = key in s ? s[key] !== false : !defaultOff.has(key);
-  });
-}
-
-function syncPrivacyCheckboxes() {
-  modalEl.querySelectorAll('[data-privacy-key="sensitive-blur"]').forEach(function(chk) {
-    chk.checked = localStorage.getItem('odysseus-sensitive-blur') === 'on';
-  });
+  }
 }
 
 /* ═══════════════════════════════════════════
@@ -1312,3873 +894,257 @@ const SHORTCUT_CATEGORIES = [
   { name: 'Open Tools', keys: ['open_calendar', 'open_compare', 'open_cookbook', 'open_research', 'open_gallery', 'open_library', 'open_memory', 'open_skills', 'open_notes', 'open_tasks', 'open_theme'] },
 ];
 
-function _formatKeyCaps(combo) {
-  return combo.split('+').map(p => {
-    let label;
-    if (p === 'ctrl') label = 'Ctrl';
-    else if (p === 'alt') label = 'Alt';
-    else if (p === 'shift') label = 'Shift';
-    else if (p === 'meta') label = 'Cmd';
-    else if (p === 'escape') label = 'Esc';
-    else if (p === ',') label = ',';
-    else if (p === '/') label = '/';
-    else if (p === 'space') label = 'Space';
-    else label = p.charAt(0).toUpperCase() + p.slice(1);
-    return `<kbd>${label}</kbd>`;
-  }).join('');
-}
-
-function _comboFromEvent(e) {
-  // Drop a stray AltGr keystroke (e.g. AltGr+E to type €) so it isn't recorded
-  // as a bogus ctrl+alt+<char> binding — onKey ignores empty combos. See
-  // platform.js for the macOS carve-out and Windows trade-off.
-  if (isAltGrEvent(e)) return '';
-  const parts = [];
-  if (e.ctrlKey || e.metaKey) parts.push('ctrl');
-  if (e.altKey) parts.push('alt');
-  if (e.shiftKey) parts.push('shift');
-  const key = e.key.toLowerCase();
-  if (!['control', 'alt', 'shift', 'meta'].includes(key)) {
-    parts.push(key === ' ' ? 'space' : key);
-  }
-  return parts.join('+');
-}
-
-async function initShortcuts() {
-  const listEl = el('shortcuts-list');
-  const resetBtn = el('shortcuts-reset-btn');
-  if (!listEl) return;
-
-  // Load saved keybinds
-  let keybinds = { ...SHORTCUT_DEFAULTS };
-  try {
-    const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    const settings = await res.json();
-    if (settings.keybinds) keybinds = { ...keybinds, ...settings.keybinds };
-    if (keybinds.toggle_sidebar === 'ctrl+b') {
-      keybinds.toggle_sidebar = SHORTCUT_DEFAULTS.toggle_sidebar;
-    }
-  } catch (e) {}
-
-  function _findConflicts() {
-    const comboMap = {};
-    for (const [action, combo] of Object.entries(keybinds)) {
-      if (!comboMap[combo]) comboMap[combo] = [];
-      comboMap[combo].push(action);
-    }
-    const conflicts = new Set();
-    for (const actions of Object.values(comboMap)) {
-      if (actions.length > 1) actions.forEach(a => conflicts.add(a));
-    }
-    return conflicts;
-  }
-
-  function render() {
-    listEl.innerHTML = '';
-    const conflicts = _findConflicts();
-
-    for (const cat of SHORTCUT_CATEGORIES) {
-      const catHeader = document.createElement('div');
-      catHeader.className = 'shortcut-category';
-      catHeader.textContent = cat.name;
-      listEl.appendChild(catHeader);
-
-      for (const action of cat.keys) {
-        if (!(action in keybinds)) continue;
-        const combo = keybinds[action];
-        // Unbound shortcuts (empty combo) still render so the user can
-        // assign one \u2014 they show a "Set" affordance instead of keycaps.
-        const label = SHORTCUT_LABELS[action] || action;
-        const icon = SHORTCUT_ICONS[action] || '';
-        const isCustom = combo !== (SHORTCUT_DEFAULTS[action] || '');
-        const hasConflict = combo && conflicts.has(action);
-        const row = document.createElement('div');
-        row.className = 'shortcut-row' + (hasConflict ? ' shortcut-conflict' : '');
-        row.dataset.action = action;
-        const keyContent = combo ? _formatKeyCaps(combo) : '<span class="shortcut-unset">Set</span>';
-        row.innerHTML = `
-          <span class="shortcut-label"><span class="shortcut-icon">${icon}</span>${esc(label)}${hasConflict ? '<span class="shortcut-warn" title="Duplicate shortcut">!</span>' : ''}</span>
-          <div class="shortcut-controls">
-            <span class="shortcut-hint" hidden></span>
-            <button class="shortcut-key${combo ? '' : ' shortcut-key-unset'}" data-action="${action}" title="Click to rebind">${keyContent}</button>
-            <button class="shortcut-action-btn ${isCustom ? 'is-reset' : ''}" data-action="${action}" title="${isCustom ? 'Reset to default' : 'Confirm'}" style="${isCustom ? '' : 'visibility:hidden'}">
-              ${isCustom
-                ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>'
-                : '\u2713'}
-            </button>
-          </div>
-        `;
-        listEl.appendChild(row);
-      }
-    }
-
-    listEl.querySelectorAll('.shortcut-key').forEach(btn => {
-      btn.addEventListener('click', () => startRebind(btn));
-    });
-
-    listEl.querySelectorAll('.shortcut-action-btn.is-reset').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const action = btn.dataset.action;
-        keybinds[action] = SHORTCUT_DEFAULTS[action];
-        saveKeybinds();
-        render();
-      });
-    });
-  }
-
-  function startRebind(btn) {
-    const action = btn.dataset.action;
-    const row = btn.closest('.shortcut-row');
-    const actionBtn = row.querySelector('.shortcut-action-btn');
-    const hintEl = row.querySelector('.shortcut-hint');
-
-    // Remove any other active rebind
-    listEl.querySelectorAll('.shortcut-key.listening').forEach(b => {
-      b.classList.remove('listening');
-      b.innerHTML = _formatKeyCaps(keybinds[b.dataset.action]);
-      const otherRow = b.closest('.shortcut-row');
-      const otherAction = otherRow.querySelector('.shortcut-action-btn');
-      if (otherAction && !otherAction.classList.contains('is-reset')) otherAction.style.visibility = 'hidden';
-    });
-
-    btn.classList.add('listening');
-    btn.textContent = 'Press keys...';
-    // Show confirm button
-    actionBtn.textContent = '\u2713';
-    actionBtn.classList.remove('is-reset');
-    actionBtn.style.visibility = 'visible';
-    actionBtn.title = 'Confirm';
-    // Hint: tell the user how to commit / cancel the rebind.
-    if (hintEl) {
-      hintEl.hidden = false;
-      hintEl.textContent = 'press a key';
-    }
-
-    let pendingCombo = null;
-
-    // Wire confirm button
-    const confirmHandler = () => {
-      if (pendingCombo) {
-        keybinds[action] = pendingCombo;
-        saveKeybinds();
-      }
-      cleanup();
-      render();
-    };
-    actionBtn.addEventListener('click', confirmHandler, { once: true });
-
-    function onKey(e) {
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (e.key === 'Escape') {
-        cleanup();
-        btn.innerHTML = _formatKeyCaps(keybinds[action]);
-        const isCustom = keybinds[action] !== SHORTCUT_DEFAULTS[action];
-        if (isCustom) {
-          actionBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
-          actionBtn.classList.add('is-reset');
-          actionBtn.title = 'Reset to default';
-        } else {
-          actionBtn.style.visibility = 'hidden';
-        }
-        return;
-      }
-
-      // Enter commits the previewed combo (same as clicking \u2713). Only acts
-      // as commit once a combo has been captured \u2014 otherwise it would just
-      // try to bind Enter itself.
-      if (e.key === 'Enter' && pendingCombo) {
-        confirmHandler();
-        return;
-      }
-
-      const combo = _comboFromEvent(e);
-      if (!combo || combo === 'ctrl' || combo === 'alt' || combo === 'shift' || combo === 'ctrl+alt' || combo === 'ctrl+shift' || combo === 'alt+shift' || combo === 'ctrl+alt+shift') return;
-
-      // Preview the combo, wait for confirm
-      pendingCombo = combo;
-      btn.innerHTML = _formatKeyCaps(combo);
-      // Now that a combo is captured, prompt to commit with Enter.
-      if (hintEl) hintEl.textContent = '\u21B5 Enter to save';
-    }
-
-    function cleanup() {
-      btn.classList.remove('listening');
-      if (hintEl) { hintEl.hidden = true; hintEl.textContent = ''; }
-      document.removeEventListener('keydown', onKey, true);
-      actionBtn.removeEventListener('click', confirmHandler);
-    }
-
-    document.addEventListener('keydown', onKey, true);
-  }
-
-  async function saveKeybinds() {
-    try {
-      await _postSettings({ keybinds });
-      // Update global keybinds so they take effect immediately
-      window._odysseusKeybinds = keybinds;
-      if (uiModule && uiModule.showToast) uiModule.showToast('Shortcut saved');
-    } catch (e) {
-      console.error('Failed to save keybinds:', e);
-    }
-  }
-
-  if (resetBtn) {
-    resetBtn.addEventListener('click', async () => {
-      keybinds = { ...SHORTCUT_DEFAULTS };
-      render();
-      await saveKeybinds();
-      if (uiModule && uiModule.showToast) uiModule.showToast('Shortcuts reset to defaults');
-    });
-  }
-
-  render();
-}
 
 /* ═══════════════════════════════════════════
-   INIT & REFRESH
+   AI DEFAULTS + SETTINGS GALLERIES
    ═══════════════════════════════════════════ */
-function initAccount() {
-  // Populate user info
-  fetch('/api/auth/status', { credentials: 'same-origin' })
-    .then(r => r.json())
-    .then(d => {
-      const nameEl = el('settings-account-username');
-      const roleEl = el('settings-account-role');
-      const avatarEl = el('settings-account-avatar');
-      if (nameEl) nameEl.textContent = d.username || 'Unknown';
-      if (roleEl) roleEl.textContent = d.is_admin ? 'Admin' : 'User';
-      if (avatarEl) {
-        const initial = (d.username || '?')[0].toUpperCase();
-        avatarEl.textContent = initial;
-      }
-    }).catch(() => {});
-
-  // Update password placeholder and policy from server
-  fetch('/api/auth/policy', { credentials: 'same-origin' })
-    .then(r => r.ok ? r.json() : null)
-    .then(policy => {
-      if (!policy) return;
-      _authPolicy = policy;
-      const pwNew = el('settings-pw-new');
-      if (pwNew) pwNew.placeholder = `New password (min ${policy.password_min_length})`;
-    }).catch(() => {});
-
-  // Change password
-  const saveBtn = el('settings-pw-save');
-  const msgEl = el('settings-pw-msg');
-  if (saveBtn) {
-    saveBtn.addEventListener('click', async () => {
-      const cur = el('settings-pw-current').value;
-      const nw = el('settings-pw-new').value;
-      const conf = el('settings-pw-confirm').value;
-      msgEl.style.color = '';
-      if (!cur || !nw) { msgEl.textContent = 'Fill in all fields'; msgEl.style.color = 'var(--red)'; return; }
-      if (nw.length < _authPolicy.password_min_length) { msgEl.textContent = `Min ${_authPolicy.password_min_length} characters`; msgEl.style.color = 'var(--red)'; return; }
-      if (nw !== conf) { msgEl.textContent = 'Passwords don\'t match'; msgEl.style.color = 'var(--red)'; return; }
-      saveBtn.disabled = true;
-      try {
-        const res = await fetch('/api/auth/change-password', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ current_password: cur, new_password: nw })
-        });
-        if (!res.ok) { const d = await res.json(); throw new Error(d.detail || 'Failed'); }
-        msgEl.style.color = 'var(--green)';
-        msgEl.textContent = 'Password updated';
-        el('settings-pw-current').value = '';
-        el('settings-pw-new').value = '';
-        el('settings-pw-confirm').value = '';
-      } catch (e) {
-        msgEl.style.color = 'var(--red)';
-        msgEl.textContent = e.message;
-      } finally {
-        saveBtn.disabled = false;
-      }
-    });
-  }
-
-  // ── Two-Factor Authentication ──
-  const tfaContent = el('settings-2fa-content');
-  if (tfaContent) {
-    async function render2FA() {
-      try {
-        const res = await fetch('/api/auth/2fa/status', { credentials: 'same-origin' });
-        const data = await res.json();
-        if (data.enabled) {
-          // 2FA is ON — show disable option
-          tfaContent.innerHTML = `
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
-              <span style="color:var(--color-save-green, #4caf50);font-size:12px;font-weight:600;">&#x2713; Enabled</span>
-              <span style="font-size:11px;opacity:0.5;">Authenticator app required on login</span>
-            </div>
-            <input id="tfa-disable-pw" type="password" placeholder="Enter password to disable" autocomplete="current-password" style="padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg);font-family:inherit;font-size:12px;width:100%;box-sizing:border-box;margin-bottom:6px;">
-            <div class="settings-row" style="justify-content:flex-end;">
-              <span id="tfa-msg" style="font-size:11px;margin-right:auto;"></span>
-              <button class="admin-btn-add" id="tfa-disable-btn" style="opacity:0.7;">Disable 2FA</button>
-            </div>`;
-          el('tfa-disable-btn').addEventListener('click', async () => {
-            const pw = el('tfa-disable-pw').value;
-            const msg = el('tfa-msg');
-            if (!pw) { msg.textContent = 'Enter your password'; msg.style.color = 'var(--red)'; return; }
-            try {
-              const r = await fetch('/api/auth/2fa/disable', {
-                method: 'POST', credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ password: pw })
-              });
-              if (!r.ok) { const d = await r.json(); throw new Error(d.detail || 'Failed'); }
-              render2FA();
-            } catch (e) { msg.textContent = e.message; msg.style.color = 'var(--red)'; }
-          });
-        } else {
-          // 2FA is OFF — show setup button
-          tfaContent.innerHTML = `
-            <div style="font-size:12px;opacity:0.6;margin-bottom:8px;">Add an extra layer of security with an authenticator app (Aegis, Google Authenticator, etc.)</div>
-            <div class="settings-row" style="justify-content:flex-end;">
-              <span id="tfa-msg" style="font-size:11px;margin-right:auto;"></span>
-              <button class="admin-btn-add" id="tfa-setup-btn">Set Up 2FA</button>
-            </div>`;
-          el('tfa-setup-btn').addEventListener('click', async () => {
-            const msg = el('tfa-msg');
-            try {
-              const r = await fetch('/api/auth/2fa/setup', { method: 'POST', credentials: 'same-origin' });
-              if (!r.ok) { const d = await r.json(); throw new Error(d.detail || 'Failed'); }
-              const setup = await r.json();
-              const qrCode = safeRasterDataUrl(setup.qr_code);
-              // Show QR code + manual secret + verify input
-              tfaContent.innerHTML = `
-                <div style="text-align:center;margin-bottom:12px;">
-                  ${qrCode ? `<img src="${esc(qrCode)}" alt="QR Code" style="border-radius:8px;max-width:200px;">` : ''}
-                </div>
-                <div style="font-size:11px;opacity:0.5;text-align:center;margin-bottom:8px;">
-                  Scan with your authenticator app, or enter manually:
-                </div>
-                <div style="font-family:monospace;font-size:12px;text-align:center;padding:6px;background:var(--bg);border:1px solid var(--border);border-radius:4px;margin-bottom:12px;word-break:break-all;user-select:all;cursor:text;">${esc(setup.secret)}</div>
-                <input id="tfa-verify-code" type="text" placeholder="Enter 6-digit code to verify" autocomplete="one-time-code" inputmode="numeric" maxlength="8" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg);font-family:inherit;font-size:13px;box-sizing:border-box;text-align:center;letter-spacing:3px;margin-bottom:6px;">
-                <div class="settings-row" style="justify-content:flex-end;">
-                  <span id="tfa-msg" style="font-size:11px;margin-right:auto;"></span>
-                  <button class="admin-btn-add" id="tfa-cancel-btn" style="opacity:0.5;">Cancel</button>
-                  <button class="admin-btn-add" id="tfa-verify-btn">Verify & Enable</button>
-                </div>`;
-              el('tfa-verify-code').focus();
-              el('tfa-cancel-btn').addEventListener('click', () => render2FA());
-              el('tfa-verify-btn').addEventListener('click', async () => {
-                const code = el('tfa-verify-code').value.trim();
-                const vmsg = el('tfa-msg');
-                if (!code) { vmsg.textContent = 'Enter the code'; vmsg.style.color = 'var(--red)'; return; }
-                try {
-                  const vr = await fetch('/api/auth/2fa/confirm', {
-                    method: 'POST', credentials: 'same-origin',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ code })
-                  });
-                  if (!vr.ok) { const d = await vr.json(); throw new Error(d.detail || 'Invalid code'); }
-                  const result = await vr.json();
-                  // Show backup codes
-                  const codes = result.backup_codes || [];
-                  tfaContent.innerHTML = `
-                    <div style="color:var(--color-save-green, #4caf50);font-size:13px;font-weight:600;margin-bottom:8px;">&#x2713; 2FA Enabled!</div>
-                    <div style="font-size:12px;opacity:0.7;margin-bottom:8px;">Save these backup codes somewhere safe. Each can be used once if you lose your authenticator:</div>
-                    <div style="font-family:monospace;font-size:12px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;columns:2;column-gap:16px;margin-bottom:8px;">${codes.map(c => '<div style="margin-bottom:2px;">' + c + '</div>').join('')}</div>
-                    <button class="admin-btn-add" id="tfa-done-btn">Done</button>`;
-                  el('tfa-done-btn').addEventListener('click', () => render2FA());
-                } catch (e) { vmsg.textContent = e.message; vmsg.style.color = 'var(--red)'; }
-              });
-            } catch (e) { msg.textContent = e.message; msg.style.color = 'var(--red)'; }
-          });
-        }
-      } catch (_) {
-        tfaContent.innerHTML = '<div style="font-size:11px;opacity:0.4;">Could not load 2FA status</div>';
-      }
-    }
-    render2FA();
-  }
-
-  // Logout
-  const logoutBtn = el('settings-logout-btn');
-  if (logoutBtn) {
-    logoutBtn.addEventListener('mouseenter', () => { logoutBtn.style.opacity = '1'; logoutBtn.style.borderColor = 'var(--red)'; logoutBtn.style.color = 'var(--red)'; });
-    logoutBtn.addEventListener('mouseleave', () => { logoutBtn.style.opacity = ''; logoutBtn.style.borderColor = ''; logoutBtn.style.color = ''; });
-    logoutBtn.addEventListener('click', async () => {
-      try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (_) {}
-      // SECURITY: wipe all client-side state on logout so the next user that
-      // signs in on this browser doesn't inherit the previous account's
-      // session id, last-used model, draft chat input, or any cached lists.
-      // Keep "odysseus-last-user" so the login form remembers the username
-      // (if "Remember me" was on). Without this the chat composer pre-loaded
-      // the previous user's last model into a fresh session, which read as
-      // cross-account leakage.
-      try {
-        const _keepKeys = new Set(['odysseus-last-user']);
-        const _toRemove = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && !_keepKeys.has(k)) _toRemove.push(k);
-        }
-        _toRemove.forEach(k => localStorage.removeItem(k));
-        sessionStorage.clear();
-      } catch (_) {}
-      window.location.href = '/login';
-    });
-  }
-}
-
-function initAll() {
-  modalEl = el('settings-modal');
-
-  bindSettingsNavigation(modalEl, {
-    openAdminTab: _shell.openAdminTab,
-    onPanelActivated: _shell.onPanelActivated,
-  });
-
-  bindSettingsSearch(modalEl, {
-    isAdmin: () => !!window._isAdmin,
-    openPanel(tab) {
-      const button = modalEl.querySelector(`[data-settings-tab="${tab}"]`);
-      if (button) button.click();
-    },
-  });
-
-  bindSettingsSidebar(modalEl);
-
-  const registryIssues = getSettingsRegistryIssues(modalEl);
-  if (registryIssues.length) {
-    console.warn('Settings registry/DOM mismatch:', registryIssues);
-  }
-
-  bindSettingsDrag(modalEl);
-
-  bindSettingsClose(modalEl, {
-    closeSettings: close,
-    isTouchInsideModal: () => uiModule.isTouchInsideModal(),
-  });
-
-  bindOpenPromptModalLink({
-    getModal: () => modalEl,
-    closeSettings: close,
-  });
-
-  bindSettingsPeekToggle(modalEl);
-  initialized = true;
-  initDefaultChat();
-  initTeacherModel();
-  initUtilityModel();
-  initImageSettings();
-  initVisionSettings();
-  initTtsSettings();
-  initSttSettings();
-  initSearchSettings();
-  initResearchSettings();
-  initResearchSearchSettings();
-  initAgentSettings();
-  initAppearance();
-  initShortcuts();
-  initAccount();
-  initIntegrations();
-  initEmailSettings();
-  initEmailAccountsSettings();
-  initReminderSettings();
-  initUnifiedIntegrations();
-  initDocumentWritingStyle();
-}
-
-
-function notifyIntegrationsChanged() {
-  try {
-    window.dispatchEvent(new CustomEvent('odysseus-integrations-changed'));
-  } catch (_) {}
-}
-
-async function initReminderSettings() {
-  const root = el('settings-modal');
-  if (!root || !root.querySelector('[data-settings-panel="reminders"]')) return;
-
-  // Public URL field (used for deep-links in outgoing alert emails)
-  const pubUrlIn = el('set-app-public-url');
-  const pubUrlMsg = el('set-app-public-url-msg');
-  if (pubUrlIn) {
-    try {
-      const r = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-      const s = await r.json();
-      pubUrlIn.value = s.app_public_url || '';
-    } catch (_) {}
-    let pubDebounce;
-    pubUrlIn.addEventListener('input', () => {
-      clearTimeout(pubDebounce);
-      pubDebounce = setTimeout(async () => {
-        try {
-          const val = pubUrlIn.value.trim().replace(/\/+$/, '');
-          await _postSettings({ app_public_url: val });
-          if (pubUrlMsg) {
-            pubUrlMsg.textContent = val ? 'Saved' : 'Cleared (deep-links disabled)';
-            pubUrlMsg.style.color = 'var(--green,#50fa7b)';
-            setTimeout(() => { pubUrlMsg.textContent = ''; }, 2000);
-          }
-        } catch (_) {
-          if (pubUrlMsg) { pubUrlMsg.textContent = 'Save failed'; pubUrlMsg.style.color = 'var(--red)'; }
-        }
-      }, 600);
-    });
-  }
-
-  const channelSel = el('set-reminder-channel');
-  const emailOpt = el('set-reminder-channel-email-opt');
-  const ntfyOpt = el('set-reminder-channel-ntfy-opt');
-  const webhookOpt = el('set-reminder-channel-webhook-opt');
-  const hint = el('set-reminder-channel-hint');
-  const llmToggle = el('set-reminder-llm-toggle');
-  // "Integrations" link in the channel-hint copy. Jumps to the
-  // Integrations tab so the user can configure the underlying accounts
-  // (email, ntfy server) the channel dropdown depends on. Idempotent.
-  const openIntgBtn = el('set-reminders-open-integrations');
-  if (openIntgBtn && !openIntgBtn.dataset.wired) {
-    openIntgBtn.dataset.wired = '1';
-    openIntgBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const target = modalEl?.querySelector('[data-settings-tab="integrations"]');
-      if (target) target.click();
-    });
-  }
-  if (!channelSel || !llmToggle) return;
-
-  // Detect configured email accounts. The legacy single-account
-  // `/api/email/config` endpoint was a no-op stub for most installs;
-  // the real per-account list lives at `/api/email/accounts` and is
-  // what the Integrations panel manages. Treat the email channel as
-  // configured if there's at least one account with SMTP set.
-  let emailAccounts = [];
-  const smtpAccountReady = (account) => !!(
-    account.smtp_host
-    && account.smtp_user
-    && (account.has_smtp_password || account.oauth_provider === 'google')
-  );
-  try {
-    const res = await fetch('/api/email/accounts', { credentials: 'same-origin' });
-    if (res.ok) {
-      const d = await res.json();
-      emailAccounts = (d.accounts || []).filter(smtpAccountReady);
-    }
-  } catch (_) {}
-  let smtpConfigured = emailAccounts.length > 0;
-
-  if (!smtpConfigured && emailOpt) {
-    emailOpt.disabled = true;
-    emailOpt.textContent = 'Email (add an account in Integrations)';
-  }
-
-  // Detect whether ntfy integration exists — try admin endpoint, fall back to
-  // checking if an ntfy integration was saved in settings (non-admin users).
-  let ntfyConfigured = false;
-  try {
-    const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-    if (res.ok) {
-      const data = await res.json();
-      ntfyConfigured = (data.integrations || []).some(
-        i => (i.preset === 'ntfy' || (i.name || '').toLowerCase() === 'ntfy') && i.enabled !== false && i.base_url
-      );
-    }
-  } catch (_) {}
-  // If admin check failed, check if ntfy was previously selected (trust the saved setting)
-  if (!ntfyConfigured) {
-    try {
-      const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-      const s = await res.json();
-      if (s.reminder_channel === 'ntfy') ntfyConfigured = true;
-    } catch (_) {}
-  }
-
-  if (!ntfyConfigured && ntfyOpt) {
-    ntfyOpt.disabled = true;
-    ntfyOpt.textContent = 'ntfy (add in Integrations first)';
-  }
-
-  // Webhook: available whenever at least one integration with a base_url exists.
-  // The user picks which integration to target and supplies a payload template.
-  let allIntegrations = [];
-  let webhookConfigured = false;
-  try {
-    const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-    if (res.ok) {
-      const data = await res.json();
-      allIntegrations = (data.integrations || []).filter(i => i.base_url && i.enabled !== false);
-      webhookConfigured = allIntegrations.length > 0;
-    }
-  } catch (_) {}
-  if (!webhookConfigured && webhookOpt) {
-    webhookOpt.disabled = true;
-    webhookOpt.textContent = 'Webhook (add an Integration first)';
-  }
-
-  const emailFromRow = el('set-reminder-email-from-row');
-  const emailAcctSel = el('set-reminder-email-account');
-  const emailToRow = el('set-reminder-email-to-row');
-  const emailToIn = el('set-reminder-email-to');
-  const ntfyTopicRow = el('set-reminder-ntfy-topic-row');
-  const ntfyTopicIn = el('set-reminder-ntfy-topic');
-  const webhookIntgRow = el('set-reminder-webhook-intg-row');
-  const webhookIntgSel = el('set-reminder-webhook-intg');
-  const webhookTemplateRow = el('set-reminder-webhook-template-row');
-  const webhookTemplateIn = el('set-reminder-webhook-template');
-
-  function populateReminderEmailAccounts(selectedId = '') {
-    if (!emailAcctSel) return;
-    emailAcctSel.innerHTML = emailAccounts.map(a =>
-      `<option value="${a.id}">${esc(a.name || a.from_address || a.imap_user || 'Unnamed')}${a.is_default ? ' (default)' : ''}</option>`
-    ).join('');
-    const fallback = (emailAccounts.find(a => a.is_default) || emailAccounts[0] || {}).id || '';
-    emailAcctSel.value = (selectedId && emailAccounts.some(a => a.id === selectedId)) ? selectedId : fallback;
-  }
-
-  function populateWebhookIntegrations(selectedId = '') {
-    if (!webhookIntgSel) return;
-    webhookIntgSel.innerHTML = allIntegrations.length
-      ? allIntegrations.map(i => `<option value="${esc(i.id)}">${esc(i.name || i.id)}</option>`).join('')
-      : '<option value="">No integrations configured</option>';
-    if (selectedId && allIntegrations.some(i => i.id === selectedId)) webhookIntgSel.value = selectedId;
-  }
-
-  function applyReminderChannelAvailability() {
-    if (emailOpt) {
-      emailOpt.disabled = !smtpConfigured;
-      emailOpt.textContent = smtpConfigured ? 'Email' : 'Email (add an account in Integrations)';
-    }
-    if (ntfyOpt) {
-      ntfyOpt.disabled = !ntfyConfigured;
-      ntfyOpt.textContent = ntfyConfigured ? 'ntfy' : 'ntfy (add in Integrations first)';
-    }
-    if (webhookOpt) {
-      webhookOpt.disabled = !webhookConfigured;
-      webhookOpt.textContent = webhookConfigured ? 'Webhook' : 'Webhook (add an Integration first)';
-    }
-  }
-
-  async function refreshReminderChannelAvailability() {
-    const currentChannel = channelSel.value || 'browser';
-    const currentEmailAccount = emailAcctSel?.value || '';
-    const currentWebhookIntg = webhookIntgSel?.value || '';
-    try {
-      const res = await fetch('/api/email/accounts', { credentials: 'same-origin' });
-      if (res.ok) {
-        const d = await res.json();
-        emailAccounts = (d.accounts || []).filter(smtpAccountReady);
-      }
-    } catch (_) {}
-    smtpConfigured = emailAccounts.length > 0;
-
-    ntfyConfigured = false;
-    try {
-      const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = await res.json();
-        ntfyConfigured = (data.integrations || []).some(
-          i => (i.preset === 'ntfy' || (i.name || '').toLowerCase() === 'ntfy') && i.enabled !== false && i.base_url
-        );
-        allIntegrations = (data.integrations || []).filter(i => i.base_url && i.enabled !== false);
-        webhookConfigured = allIntegrations.length > 0;
-      }
-    } catch (_) {}
-    if (!ntfyConfigured) {
-      try {
-        const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-        const s = await res.json();
-        if (s.reminder_channel === 'ntfy') ntfyConfigured = true;
-      } catch (_) {}
-    }
-
-    applyReminderChannelAvailability();
-    populateReminderEmailAccounts(currentEmailAccount);
-    populateWebhookIntegrations(currentWebhookIntg);
-    if (currentChannel === 'email' && !smtpConfigured) channelSel.value = 'browser';
-    else if (currentChannel === 'ntfy' && !ntfyConfigured) channelSel.value = 'browser';
-    else if (currentChannel === 'webhook' && !webhookConfigured) channelSel.value = 'browser';
-    else channelSel.value = currentChannel;
-    if (hint) hint.textContent = CHANNEL_HINTS[channelSel.value] || '';
-    syncChannelRows();
-  }
-
-  // Populate the "Send from" picker with all configured email accounts.
-  populateReminderEmailAccounts();
-
-  function syncChannelRows() {
-    const isEmail = channelSel.value === 'email';
-    const isWebhook = channelSel.value === 'webhook';
-    if (emailFromRow) emailFromRow.style.display = (isEmail && emailAccounts.length > 1) ? 'flex' : 'none';
-    if (emailToRow) emailToRow.style.display = isEmail ? 'flex' : 'none';
-    if (ntfyTopicRow) ntfyTopicRow.style.display = channelSel.value === 'ntfy' ? 'flex' : 'none';
-    if (webhookIntgRow) webhookIntgRow.style.display = isWebhook ? 'flex' : 'none';
-    if (webhookTemplateRow) webhookTemplateRow.style.display = isWebhook ? 'flex' : 'none';
-  }
-
-  // Browser notifications fire on EVERY reminder (see
-  // routes/note_routes.py — the in-app notif is always queued
-  // regardless of channel). The hint should make that clear so
-  // users don't think they have to choose between channels.
-  const CHANNEL_HINTS = {
-    browser: 'Reminders appear as browser notifications inside Odysseus.',
-    email: 'Reminders are emailed and shown as a browser notification.',
-    ntfy: 'Reminders are pushed via ntfy AND shown as a browser notification.',
-    webhook: 'Reminders are POSTed to the selected integration AND shown as a browser notification. Use {{title}} and {{message}} in the payload template.',
-  };
-
-  applyReminderChannelAvailability();
-  if (!channelSel.dataset.integrationRefreshWired) {
-    channelSel.dataset.integrationRefreshWired = '1';
-    window.addEventListener('odysseus-integrations-changed', () => {
-      refreshReminderChannelAvailability().catch(e => console.warn('Failed to refresh reminder channels', e));
-    });
-  }
-
-  // Default payload templates for known presets — auto-filled when the user
-  // picks a matching integration so they don't have to write JSON from scratch.
-  // Defined here (before the load block) so both the load path and the change
-  // handler can reference it.
-  const WEBHOOK_PRESET_TEMPLATES = {
-    discord_webhook: '{"embeds": [{"title": "{{title}}", "description": "{{message}}", "color": 5793266}]}',
-  };
-
-  try {
-    const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    const s = await res.json();
-    let savedChannel = s.reminder_channel || 'browser';
-    if (savedChannel === 'email' && !smtpConfigured) savedChannel = 'browser';
-    if (savedChannel === 'ntfy' && !ntfyConfigured) savedChannel = 'browser';
-    if (savedChannel === 'webhook' && !webhookConfigured) savedChannel = 'browser';
-    channelSel.value = savedChannel;
-    llmToggle.checked = !!s.reminder_llm_synthesis;
-    // Persona dropdown — populate from built-in PROMPT_TEMPLATES (characters)
-    // plus any custom character preset. Selected value persists to
-    // reminder_llm_persona (backend hook lives in src/notes.py once
-    // /api/notes/fire-reminder lands).
-    const personaSel = el('set-reminder-llm-persona');
-    if (personaSel) {
-      try {
-        const presetsMod = await import('./presets.js?v=20260908personaname1');
-        const tpl = presetsMod.PROMPT_TEMPLATES || [];
-        const chars = tpl.filter(t => t.isCharacter);
-        for (const c of chars) {
-          const opt = document.createElement('option');
-          opt.value = c.id;
-          opt.textContent = c.name;
-          personaSel.appendChild(opt);
-        }
-        // Custom character (single-slot preset)
-        try {
-          const all = (presetsMod.getAllPresets && presetsMod.getAllPresets()) || {};
-          if (all.custom && all.custom.character_name) {
-            const opt = document.createElement('option');
-            opt.value = 'custom';
-            opt.textContent = all.custom.character_name + ' (custom)';
-            personaSel.appendChild(opt);
-          }
-        } catch (_) {}
-      } catch (_) {}
-      personaSel.value = s.reminder_llm_persona || '';
-      personaSel.addEventListener('change', () => {
-        save({ reminder_llm_persona: personaSel.value });
-      });
-    }
-    if (emailToIn) emailToIn.value = s.reminder_email_to || '';
-    if (ntfyTopicIn) ntfyTopicIn.value = s.reminder_ntfy_topic || 'Reminders';
-    populateWebhookIntegrations(s.reminder_webhook_integration_id || '');
-    if (webhookTemplateIn) {
-      webhookTemplateIn.value = s.reminder_webhook_payload_template || '';
-      // If an integration is already selected but no template was ever saved,
-      // auto-fill with the preset default so the first test works out of the box.
-      if (!webhookTemplateIn.value && webhookIntgSel?.value) {
-        const intg = allIntegrations.find(i => i.id === webhookIntgSel.value);
-        const tpl = WEBHOOK_PRESET_TEMPLATES[intg?.preset] || '';
-        if (tpl) { webhookTemplateIn.value = tpl; save({ reminder_webhook_payload_template: tpl }); }
-      }
-    }
-    // Restore the previously-picked email account (if any), otherwise
-    // default to the account flagged is_default in the integrations
-    // list. Falls through to the first option if neither exists.
-    if (emailAcctSel) {
-      const savedId = s.reminder_email_account_id;
-      populateReminderEmailAccounts(savedId || '');
-      if (emailAcctSel.value && emailAcctSel.value !== (savedId || '')) {
-        save({ reminder_email_account_id: emailAcctSel.value || null });
-      }
-    }
-    if (hint) hint.textContent = CHANNEL_HINTS[channelSel.value] || '';
-    syncChannelRows();
-  } catch (e) { console.warn('Failed to load reminder settings', e); }
-
-  async function save(patch) {
-    try {
-      await _postSettings(patch);
-    } catch (e) { console.warn('Failed to save reminder settings', e); }
-  }
-
-  channelSel.addEventListener('change', () => {
-    if (hint) hint.textContent = CHANNEL_HINTS[channelSel.value] || '';
-    syncChannelRows();
-    save({ reminder_channel: channelSel.value });
-    // Email reminder bell visibility tracks this — broadcast so the
-    // email library can re-evaluate without waiting for a re-open.
-    try { window.dispatchEvent(new CustomEvent('odysseus-reminder-channel-changed', { detail: { channel: channelSel.value } })); } catch (_) {}
-  });
-  if (emailToIn) {
-    let emailDebounce;
-    emailToIn.addEventListener('input', () => {
-      clearTimeout(emailDebounce);
-      emailDebounce = setTimeout(() => save({ reminder_email_to: emailToIn.value.trim() }), 600);
-    });
-  }
-  if (emailAcctSel) {
-    emailAcctSel.addEventListener('change', () => {
-      save({ reminder_email_account_id: emailAcctSel.value || null });
-    });
-  }
-  if (ntfyTopicIn) {
-    let topicDebounce;
-    ntfyTopicIn.addEventListener('input', () => {
-      clearTimeout(topicDebounce);
-      topicDebounce = setTimeout(() => save({ reminder_ntfy_topic: ntfyTopicIn.value.trim() || 'reminders' }), 600);
-    });
-  }
-  if (webhookIntgSel) {
-    webhookIntgSel.addEventListener('change', () => {
-      save({ reminder_webhook_integration_id: webhookIntgSel.value || '' });
-      // If the template is empty and we recognise the integration's preset,
-      // pre-fill with a sensible default so users can test immediately.
-      if (webhookTemplateIn && !webhookTemplateIn.value.trim()) {
-        const intg = allIntegrations.find(i => i.id === webhookIntgSel.value);
-        const tpl = WEBHOOK_PRESET_TEMPLATES[intg?.preset] || '';
-        if (tpl) {
-          webhookTemplateIn.value = tpl;
-          save({ reminder_webhook_payload_template: tpl });
-        }
-      }
-    });
-  }
-  if (webhookTemplateIn) {
-    let templateDebounce;
-    webhookTemplateIn.addEventListener('input', () => {
-      clearTimeout(templateDebounce);
-      templateDebounce = setTimeout(() => save({ reminder_webhook_payload_template: webhookTemplateIn.value.trim() }), 600);
-    });
-  }
-  // Dim the whole AI Synthesis card when off (matches Vision/Utility/etc.).
-  function syncSynthesisDim() {
-    const card = llmToggle.closest('.admin-card');
-    if (card) card.style.opacity = llmToggle.checked ? '' : '0.45';
-  }
-  syncSynthesisDim();
-  llmToggle.addEventListener('change', () => {
-    syncSynthesisDim();
-    save({ reminder_llm_synthesis: llmToggle.checked });
-  });
-
-  // Test button
-  const testBtn = el('set-reminder-test-btn');
-  const testMsg = el('set-reminder-test-msg');
-  if (testBtn) {
-    testBtn.addEventListener('click', async () => {
-      testBtn.disabled = true;
-      if (testMsg) { testMsg.textContent = 'Sending'; testMsg.style.color = 'var(--fg)'; }
-      // Whirlpool loader right next to the "Sending" text while it sends.
-      let _testSpin = null;
-      try {
-        const _sp = (await import('./spinner.js')).default;
-        _testSpin = _sp.createWhirlpool(14);
-        _testSpin.element.style.cssText = 'width:14px;height:14px;margin:0 0 0 7px;display:inline-block;vertical-align:middle;';
-        (testMsg || testBtn).insertAdjacentElement('afterend', _testSpin.element);
-      } catch (_) {}
-      const _stopTestSpin = () => { try { _testSpin && _testSpin.stop(); _testSpin && _testSpin.element.remove(); } catch (_) {} };
-      try {
-        // Persona picker is in a different scope (Reminders init), look it up
-        // by id so we can pass whatever is currently selected on screen.
-        const personaSel = el('set-reminder-llm-persona');
-        const res = await fetch('/api/notes/fire-reminder', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            note_id: 'test-' + Date.now(),
-            title: 'Test Reminder',
-            body: 'This is a test reminder to verify your settings are working.',
-            channel: channelSel.value,
-            // Mirror the in-UI AI Synthesis toggle + persona so the test never
-            // races a pending save and lets the user preview changes before
-            // hitting Save.
-            llm_synthesis: !!(llmToggle && llmToggle.checked),
-            llm_persona: (personaSel && personaSel.value) || '',
-            ...(channelSel.value === 'webhook' ? {
-              webhook_integration_id: webhookIntgSel?.value || '',
-              webhook_payload_template: webhookTemplateIn?.value.trim() || '',
-            } : {}),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Server error');
-        if (channelSel.value === 'email' && !data.email_sent) {
-          throw new Error(data.email_error || 'Email reminder was not sent');
-        }
-        if (channelSel.value === 'ntfy' && !data.ntfy_sent) {
-          throw new Error(data.ntfy_error || 'ntfy reminder was not sent');
-        }
-        if (channelSel.value === 'webhook' && !data.webhook_sent) {
-          const activeChannel = data.channel ? ` (server used channel: "${data.channel}")` : '';
-          throw new Error((data.webhook_error || 'Webhook reminder was not sent') + activeChannel);
-        }
-        let status = 'Delivered via ' + channelSel.value;
-        if (data.synthesis) status += ' (AI: "' + data.synthesis.slice(0, 60) + '...")';
-        if (data.email_sent) status += ' — email sent';
-        if (data.ntfy_sent) status += ' — ntfy sent';
-        if (data.webhook_sent) status += ' — webhook sent';
-        if (testMsg) { testMsg.textContent = status; testMsg.style.color = 'var(--green, #50fa7b)'; }
-        // Also fire a browser notification so user can see it
-        if ('Notification' in window && Notification.permission === 'granted') {
-          try {
-            new Notification('Test Reminder', {
-              body: data.synthesis || 'This is a test reminder.',
-              tag: 'reminder-test',
-              icon: '/static/favicon.ico',
-            });
-          } catch {}
-        }
-      } catch (e) {
-        if (testMsg) { testMsg.textContent = 'Failed: ' + e.message; testMsg.style.color = 'var(--red)'; }
-      } finally {
-        _stopTestSpin();
-        testBtn.disabled = false;
-      }
-    });
-  }
-}
-
-async function initEmailAccountsSettings() {
-  const root = el('settings-modal');
-  if (!root || !root.querySelector('[data-settings-panel="email"]')) return;
-
-  const emailPreferences = el('settings-email-preferences');
-  if (emailPreferences && emailPreferences.dataset.emailSettingsBound !== '1') {
-    emailPreferences.dataset.emailSettingsBound = '1';
-    try {
-      const mod = await import('./emailLibrary.js?v=20260915trashmove2');
-      if (typeof mod.mountEmailSettings === 'function') {
-        await mod.mountEmailSettings(emailPreferences);
-      }
-    } catch (e) {
-      console.warn('Failed to mount Email settings', e);
-    }
-  }
-  const manageBtn = el('set-email-open-integrations');
-  if (manageBtn && manageBtn.dataset.bound !== '1') {
-    manageBtn.dataset.bound = '1';
-    manageBtn.addEventListener('click', () => open('integrations'));
-  }
-  const tasksBtn = el('set-email-open-tasks');
-  if (tasksBtn && tasksBtn.dataset.bound !== '1') {
-    tasksBtn.dataset.bound = '1';
-    tasksBtn.addEventListener('click', async () => {
-      try {
-        const mod = await import('./tasks.js?v=20260914taskmodel1');
-        const openTasks = mod.openTasks || (mod.default && mod.default.openTasks);
-        if (typeof openTasks === 'function') openTasks(null, { filter: 'Email' });
-        else document.getElementById('tool-tasks-btn')?.click();
-      } catch (_) {
-        document.getElementById('tool-tasks-btn')?.click();
-      }
-    });
-  }
-  const listEl = el('set-email-accounts-list');
-  const msgEl = el('set-email-accounts-msg');
-  const formEl = el('set-email-accounts-form');
-  const addBtn = el('set-email-accounts-add-btn');
-  if (!listEl || !addBtn || !formEl) return;
-
-  const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-  async function fetchAccounts() {
-    const r = await fetch('/api/email/accounts', { credentials: 'same-origin' });
-    const d = await r.json();
-    return d.accounts || [];
-  }
-
-  function renderRow(a) {
-    const imap = a.imap_host ? `${a.imap_host}:${a.imap_port}` : '<no IMAP>';
-    const badge = a.is_default
-      ? '<span style="font-size:9px;text-transform:uppercase;letter-spacing:0.5px;padding:1px 6px;border-radius:3px;background:color-mix(in srgb, var(--accent,#50fa7b) 15%, transparent);color:var(--accent,#50fa7b)">Default</span>'
-      : (a.enabled ? '' : '<span style="font-size:9px;text-transform:uppercase;letter-spacing:0.5px;padding:1px 6px;border-radius:3px;opacity:0.4">Disabled</span>');
-    return `<div class="email-account-row" data-acc-id="${esc(a.id)}" style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:6px">
-      <div style="flex:1;min-width:0">
-        <div style="font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px">${esc(a.name)} ${badge}</div>
-        <div style="font-size:11px;opacity:0.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.imap_user || a.from_address || '')} — ${esc(imap)}</div>
-      </div>
-      ${a.is_default ? '' : `<button class="admin-btn-sm email-acc-default-btn" style="font-size:10px">Make Default</button>`}
-      <button class="admin-btn-sm email-acc-edit-btn" style="font-size:10px">Edit</button>
-      <button class="admin-btn-sm email-acc-del-btn" style="font-size:10px;opacity:0.6">Delete</button>
-    </div>`;
-  }
-
-  async function renderList() {
-    const accs = await fetchAccounts();
-    if (!accs.length) {
-      listEl.innerHTML = '<div style="padding:12px;opacity:0.5;font-size:12px;text-align:center">No email accounts configured</div>';
-      return;
-    }
-    listEl.innerHTML = accs.map(renderRow).join('');
-    listEl.querySelectorAll('.email-account-row').forEach(row => {
-      const id = row.dataset.accId;
-      row.querySelector('.email-acc-default-btn')?.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        await fetch(`/api/email/accounts/${id}/set-default`, { method: 'POST', credentials: 'same-origin' });
-        renderList();
-      });
-      row.querySelector('.email-acc-edit-btn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        showForm(accs.find(a => a.id === id));
-      });
-      row.querySelector('.email-acc-del-btn')?.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        if (!await window.styledConfirm(`Delete account "${accs.find(a => a.id === id)?.name}"?`, { confirmText: 'Delete', danger: true })) return;
-        await fetch(`/api/email/accounts/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-        renderList();
-      });
-    });
-  }
-
-  function showForm(existing) {
-    const a = existing || {};
-    const isEdit = !!existing;
-    formEl.style.display = '';
-    // Small `?` indicator next to each label. Hover/focus to read the
-    // hint via the native `title` tooltip. tabindex makes it
-    // keyboard-focusable too.
-    const _hint = (tip) =>
-      `<span class="eaf-hint" title="${esc(tip)}" aria-label="${esc(tip)}" tabindex="0" `
-      + `style="display:inline-block;width:13px;height:13px;border-radius:50%;`
-      + `border:1px solid currentColor;font-size:9px;line-height:11px;text-align:center;`
-      + `opacity:0.45;margin-left:5px;cursor:help;vertical-align:1px;font-weight:600;">?</span>`;
-    // Provider presets — picking one fills host/port/STARTTLS for both
-    // IMAP and SMTP. Dovecot is IMAP-only here; the host is intentionally
-    // blank because it may live on another machine (DNS, LAN, Tailscale).
-    const PROVIDERS = {
-      gmail:             { label: 'Gmail',                       imap: { host: 'imap.gmail.com',        port: 993, starttls: false }, smtp: { host: 'smtp.gmail.com',        port: 465 } },
-      google_workspace:  { label: 'Google Workspace / .edu',   imap: { host: 'imap.gmail.com',        port: 993, starttls: false }, smtp: { host: 'smtp.gmail.com',        port: 587 }, oauth: 'google' },
-      migadu:            { label: 'Migadu',                     imap: { host: 'imap.migadu.com',       port: 993, starttls: false }, smtp: { host: 'smtp.migadu.com',       port: 465 } },
-      icloud:            { label: 'iCloud',                     imap: { host: 'imap.mail.me.com',      port: 993, starttls: false }, smtp: { host: 'smtp.mail.me.com',      port: 587 } },
-      outlook:           { label: 'Outlook / Office 365',       imap: { host: 'outlook.office365.com', port: 993, starttls: false }, smtp: { host: 'smtp.office365.com',    port: 587 } },
-      fastmail:          { label: 'Fastmail',                   imap: { host: 'imap.fastmail.com',     port: 993, starttls: false }, smtp: { host: 'smtp.fastmail.com',     port: 465 } },
-      yahoo:             { label: 'Yahoo',                      imap: { host: 'imap.mail.yahoo.com',   port: 993, starttls: false }, smtp: { host: 'smtp.mail.yahoo.com',   port: 465 } },
-      dovecot:           { label: 'Dovecot IMAP (no SMTP)',     imap: { host: '',                      port: 31143, starttls: false }, smtp: { host: '',                     port: 465 } },
-    };
-    const _providerOptions = Object.entries(PROVIDERS)
-      .map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`)
-      .join('');
-    const _smtpSecurity = (acct) => acct?.smtp_security || ((parseInt(acct?.smtp_port || 465) === 587) ? 'starttls' : 'ssl');
-    formEl.innerHTML = `
-      <h3 style="font-size:12px;margin:0 0 8px">${isEdit ? 'Edit Account' : 'New Account'}</h3>
-      <div class="settings-col">
-        <div class="settings-row"><label class="settings-label">Provider${_hint('Pick a known provider to auto-fill the IMAP and SMTP host/port. Choose Custom to type your own.')}</label><select id="eaf-provider" class="settings-select"><option value="">Custom…</option>${_providerOptions}</select></div>
-        <div id="eaf-provider-note" style="display:none;font-size:11px;line-height:1.5;padding:8px 10px;margin:2px 0 4px;border:1px solid color-mix(in srgb, var(--fg) 15%, transparent);border-left:3px solid var(--accent, var(--red));border-radius:4px;background:color-mix(in srgb, var(--fg) 4%, transparent);"></div>
-        <div class="settings-row"><label class="settings-label">Name${_hint('Optional label for this account (e.g. “Work” or “Personal”). Leave blank to use the email address.')}</label><input id="eaf-name" class="settings-input" placeholder="(optional — leave blank to use email)" value="${esc(a.name || '')}"></div>
-        <div class="settings-row"><label class="settings-label">Email${_hint('Your email address. Used as the From: header on outgoing mail and as the display label when Name is blank.')}</label><input id="eaf-from" class="settings-input" placeholder="you@example.com" value="${esc(a.from_address || '')}"></div>
-        <div class="settings-row"><label class="settings-label">Display Name${_hint('Your name as it appears in the From: field of emails you send, e.g. Jane Smith. Auto-filled from Google during OAuth.')}</label><input id="eaf-display-name" class="settings-input" placeholder="Your Name" value="${esc(a.display_name || '')}"></div>
-        <div id="eaf-oauth-section" style="display:none;margin:8px 0;padding:10px;border:1px solid var(--border);border-radius:6px;background:color-mix(in srgb,var(--accent,#50fa7b) 6%,transparent)">
-          <div style="font-size:11px;font-weight:600;margin-bottom:6px">Google OAuth2 — required for Workspace / .edu accounts</div>
-          <div id="eaf-oauth-status" style="font-size:11px;opacity:0.7;margin-bottom:6px">${a.oauth_provider === 'google' ? '✓ Connected via Google OAuth' : 'Not connected — click below to authorize'}</div>
-          <button type="button" id="eaf-oauth-btn" class="admin-btn-add" style="font-size:11px">${a.oauth_provider === 'google' ? 'Reconnect with Google' : 'Connect with Google'}</button>
-        </div>
-        <div style="font-size:11px;font-weight:600;opacity:0.6;margin:6px 0 2px">IMAP (Receiving)</div>
-        <div class="settings-row"><label class="settings-label">Host${_hint('Your IMAP server, e.g. imap.gmail.com, imap.migadu.com, a LAN host, or a Tailscale IP for Dovecot.')}</label><input id="eaf-imap-host" class="settings-input" value="${esc(a.imap_host || '')}"></div>
-        <div class="settings-row"><label class="settings-label">Port${_hint('993 for IMAPS (most providers), 143 for plain or STARTTLS. Local servers often use a custom port like 31143.')}</label><input id="eaf-imap-port" class="settings-input" type="number" value="${esc(a.imap_port || 993)}" style="max-width:100px"></div>
-        <div class="settings-row"><label class="settings-label">Username${_hint('Usually your full email address.')}</label><input id="eaf-imap-user" class="settings-input" value="${esc(a.imap_user || '')}"></div>
-        <div class="eaf-password-section"><div class="settings-row"><label class="settings-label">Password${_hint('Your IMAP login password. Use an app-specific password if your provider requires 2FA. Outlook / Office 365 generally requires OAuth and will not work with a normal password here.')}</label><input id="eaf-imap-pass" class="settings-input" type="password" placeholder="${isEdit && a.has_imap_password ? '(unchanged)' : ''}"></div></div>
-        <div class="settings-row"><label class="settings-label">STARTTLS${_hint('Turn ON for port 143/587 to upgrade plain to TLS. Turn OFF for port 993 (IMAPS — already encrypted) or a local server with no TLS configured.')}</label><label class="admin-switch"><input type="checkbox" id="eaf-imap-starttls" ${a.imap_starttls !== false ? 'checked' : ''}><span class="admin-slider"></span></label></div>
-        <div style="font-size:11px;font-weight:600;opacity:0.6;margin:8px 0 2px">SMTP (Sending) <span style="font-weight:normal;opacity:0.7">— optional, leave blank for read-only</span></div>
-        <div class="settings-row"><label class="settings-label">Host${_hint('Your outgoing-mail server, e.g. smtp.gmail.com, smtp.migadu.com. Leave blank to make this account read-only.')}</label><input id="eaf-smtp-host" class="settings-input" value="${esc(a.smtp_host || '')}"></div>
-        <div class="settings-row"><label class="settings-label">Port${_hint('465 for SSL/SMTPS, 587 for STARTTLS. 25 is usually blocked by ISPs.')}</label><input id="eaf-smtp-port" class="settings-input" type="number" value="${esc(a.smtp_port || 465)}" style="max-width:100px"></div>
-        <div class="settings-row"><label class="settings-label">Security${_hint('SSL for port 465, STARTTLS for port 587, or None for local SMTP bridges such as Proton Mail Bridge.')}</label><select id="eaf-smtp-security" class="settings-select"><option value="ssl">SSL</option><option value="starttls">STARTTLS</option><option value="none">None</option></select></div>
-        <div class="settings-row"><label class="settings-label">Same as IMAP${_hint('Use the IMAP username and password for SMTP too (this is right for almost every provider). Turn off to enter separate SMTP credentials.')}</label><label class="admin-switch"><input type="checkbox" id="eaf-smtp-same" ${(!isEdit || (a.smtp_user && a.imap_user && a.smtp_user === a.imap_user)) ? 'checked' : ''}><span class="admin-slider"></span></label></div>
-        <div class="settings-row eaf-smtp-creds"><label class="settings-label">Username${_hint('Usually the same as your IMAP username (your email address).')}</label><input id="eaf-smtp-user" class="settings-input" value="${esc(a.smtp_user || '')}"></div>
-        <div class="settings-row eaf-smtp-creds"><label class="settings-label">Password${_hint('Your SMTP password — often the same as your IMAP password. Outlook / Office 365 generally requires OAuth and will not work with a normal password here.')}</label><input id="eaf-smtp-pass" class="settings-input" type="password" placeholder="${isEdit && a.has_smtp_password ? '(unchanged)' : ''}"></div>
-        <div class="settings-row" style="margin-top:10px;align-items:center;">
-          <button class="admin-btn-add" id="eaf-save" style="background:var(--red);border-color:var(--red);color:#fff;display:inline-flex;align-items:center;gap:5px;font-weight:600;">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-            ${isEdit ? 'Save' : 'Create'}
-          </button>
-          <span id="eaf-msg" style="font-size:11px;flex:1;margin-left:8px;"></span>
-          <button class="admin-btn-add" id="eaf-cancel" style="opacity:0.7;display:inline-flex;align-items:center;gap:5px;position:relative;top:1px;margin-left:auto;">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            Cancel
-          </button>
-        </div>
-      </div>
-    `;
-
-    // Show/hide OAuth section and password fields based on provider selection.
-    function _syncOauthUI(providerKey) {
-      const p = PROVIDERS[providerKey];
-      const isOauth = !!(p && p.oauth);
-      el('eaf-oauth-section').style.display = isOauth ? '' : 'none';
-      formEl.querySelectorAll('.eaf-password-section').forEach(r => {
-        r.style.display = isOauth ? 'none' : '';
-      });
-    }
-
-    const eafProviderNotes = {
-      outlook: {
-        title: 'Outlook / Office 365 needs OAuth',
-        body: 'Microsoft disables normal password login for IMAP/SMTP in most Outlook and Microsoft 365 accounts. Odysseus does not support Microsoft OAuth/Graph mail yet, so this preset is only a placeholder for future support.',
-      },
-    };
-    const eafNoteEl = el('eaf-provider-note');
-    const _renderEafProviderNote = (key) => {
-      const n = eafProviderNotes[key];
-      if (!eafNoteEl || !n) {
-        if (eafNoteEl) {
-          eafNoteEl.style.display = 'none';
-          eafNoteEl.innerHTML = '';
-        }
-        return;
-      }
-      eafNoteEl.style.display = '';
-      eafNoteEl.innerHTML = `<div style="font-weight:600;margin-bottom:3px;">${esc(n.title)}</div><div style="opacity:0.8;">${esc(n.body)}</div>`;
-    };
-
-    // Provider preset → autofill host/port/STARTTLS for both halves.
-    el('eaf-provider').addEventListener('change', (e) => {
-      _renderEafProviderNote(e.target.value);
-      const p = PROVIDERS[e.target.value];
-      if (!p) { _syncOauthUI(''); return; }
-      el('eaf-imap-host').value = p.imap.host;
-      el('eaf-imap-port').value = p.imap.port;
-      el('eaf-imap-starttls').checked = !!p.imap.starttls;
-      el('eaf-smtp-host').value = p.smtp.host;
-      el('eaf-smtp-port').value = p.smtp.port;
-      el('eaf-smtp-security').value = p.smtp.security || ((parseInt(p.smtp.port || 465) === 587) ? 'starttls' : 'ssl');
-      _syncOauthUI(e.target.value);
-    });
-
-    // Init OAuth UI for accounts already connected via OAuth.
-    if (a.oauth_provider === 'google') _syncOauthUI('google_workspace');
-
-    // "Connect with Google" button — save the account first, then redirect to OAuth.
-    el('eaf-oauth-btn').addEventListener('click', async () => {
-      // Must save the account first to get an account_id to pass to the OAuth flow.
-      const body = {
-        name: el('eaf-name').value.trim() || el('eaf-from').value.trim(),
-        from_address: el('eaf-from').value.trim(),
-        display_name: el('eaf-display-name').value.trim(),
-        imap_host: el('eaf-imap-host').value.trim(),
-        imap_port: parseInt(el('eaf-imap-port').value) || 993,
-        imap_user: el('eaf-imap-user').value.trim(),
-        imap_starttls: el('eaf-imap-starttls').checked,
-        smtp_host: el('eaf-smtp-host').value.trim(),
-        smtp_port: parseInt(el('eaf-smtp-port').value) || 587,
-        smtp_security: el('eaf-smtp-security').value,
-        smtp_user: el('eaf-imap-user').value.trim(),
-      };
-      if (!body.name) { el('eaf-msg').textContent = 'Enter a Name or Email first'; el('eaf-msg').style.color = 'var(--red)'; return; }
-      const url = isEdit ? `/api/email/accounts/${a.id}` : '/api/email/accounts';
-      const method = isEdit ? 'PUT' : 'POST';
-      const r = await fetch(url, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const d = await r.json();
-      if (!d.ok) { el('eaf-msg').textContent = d.error || 'Save failed'; el('eaf-msg').style.color = 'var(--red)'; return; }
-      const accId = isEdit ? a.id : d.id;
-      window.location.href = `/api/email/oauth/google/authorize?account_id=${encodeURIComponent(accId)}`;
-    });
-    el('eaf-smtp-security').value = _smtpSecurity(a);
-
-    // "Same as IMAP" toggle — hide the SMTP creds rows when on. The save
-    // handler copies the IMAP user/password into SMTP at submit time.
-    const _syncSmtpSame = () => {
-      const same = el('eaf-smtp-same').checked;
-      formEl.querySelectorAll('.eaf-smtp-creds').forEach(r => {
-        r.style.display = same ? 'none' : '';
-      });
-    };
-    el('eaf-smtp-same').addEventListener('change', _syncSmtpSame);
-    _syncSmtpSame();
-
-    el('eaf-cancel').addEventListener('click', () => { formEl.style.display = 'none'; });
-    el('eaf-save').addEventListener('click', async () => {
-      const body = {
-        name: el('eaf-name').value.trim(),
-        from_address: el('eaf-from').value.trim(),
-        display_name: el('eaf-display-name').value.trim(),
-        imap_host: el('eaf-imap-host').value.trim(),
-        imap_port: parseInt(el('eaf-imap-port').value) || 993,
-        imap_user: el('eaf-imap-user').value.trim(),
-        imap_starttls: el('eaf-imap-starttls').checked,
-        smtp_host: el('eaf-smtp-host').value.trim(),
-        smtp_port: parseInt(el('eaf-smtp-port').value) || 465,
-        smtp_security: el('eaf-smtp-security').value,
-        smtp_user: el('eaf-smtp-user').value.trim(),
-      };
-      if (el('eaf-imap-pass').value) body.imap_password = el('eaf-imap-pass').value;
-      if (el('eaf-smtp-pass').value) body.smtp_password = el('eaf-smtp-pass').value;
-      // "Same as IMAP" toggle — copy IMAP username/password into SMTP at
-      // save time, so the hidden SMTP-creds rows don't matter. We only
-      // mirror the password if the user actually typed an IMAP one
-      // (otherwise SMTP keeps whatever it already had on the server).
-      if (el('eaf-smtp-same').checked) {
-        body.smtp_user = body.imap_user;
-        if (body.imap_password) body.smtp_password = body.imap_password;
-      }
-      // Name is optional — fall back to the From address so the list view
-      // still has a label to render. Only refuse if both are blank.
-      if (!body.name) body.name = body.from_address;
-      if (!body.name) { el('eaf-msg').textContent = 'Need at least a Name or Email'; el('eaf-msg').style.color = 'var(--red)'; return; }
-
-      try {
-        const url = isEdit ? `/api/email/accounts/${a.id}` : '/api/email/accounts';
-        const method = isEdit ? 'PUT' : 'POST';
-        const r = await fetch(url, {
-          method, credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const d = await r.json();
-        if (d.ok || d.id) {
-          el('eaf-msg').textContent = 'Saved';
-          el('eaf-msg').style.color = 'var(--green,#50fa7b)';
-          setTimeout(() => { formEl.style.display = 'none'; renderList(); }, 400);
-        } else {
-          el('eaf-msg').textContent = d.error || 'Save failed';
-          el('eaf-msg').style.color = 'var(--red)';
-        }
-      } catch (e) {
-        el('eaf-msg').textContent = 'Error: ' + e.message;
-        el('eaf-msg').style.color = 'var(--red)';
-      }
-    });
-  }
-
-  addBtn.addEventListener('click', () => showForm(null));
-  await renderList();
-}
-
-async function initEmailSettings() {
-  const root = el('settings-modal');
-  if (!root || !root.querySelector('[data-settings-panel="email"]')) return;
-
-  const styleKey = () => {
-    const account = String(window.__odysseusActiveEmailAccount || '').trim();
-    return account ? `odysseus-email-writing-style:${account}` : 'odysseus-email-writing-style';
-  };
-  const styleEl = el('set-email-style');
-  const emailAccountSuffix = () => {
-    const account = String(window.__odysseusActiveEmailAccount || '').trim();
-    return account ? `?account_id=${encodeURIComponent(account)}` : '';
-  };
-
-  // The account/CardDAV config endpoints can be slow when remote mail servers
-  // are cold. Populate the Writing Style box independently so saved prose does
-  // not appear seconds after the panel opens.
-  try {
-    const cachedStyle = localStorage.getItem(styleKey());
-    if (styleEl && cachedStyle !== null && !styleEl.value) styleEl.value = cachedStyle;
-  } catch (_) {}
-
-  const loadWritingStyle = async () => {
-    try {
-      const res = await fetch(`/api/email/style${emailAccountSuffix()}`);
-      const data = await res.json();
-      const style = data.style || '';
-      if (styleEl) styleEl.value = style;
-      try { localStorage.setItem(styleKey(), style); } catch (_) {}
-    } catch (_) {}
-  };
-  loadWritingStyle();
-
-  // Load current email config
-  try {
-    const res = await fetch('/api/email/config');
-    const cfg = await res.json();
-    if (el('set-email-imap-host')) el('set-email-imap-host').value = cfg.imap_host || '';
-    if (el('set-email-imap-port')) el('set-email-imap-port').value = cfg.imap_port || '';
-    if (el('set-email-imap-user')) el('set-email-imap-user').value = cfg.imap_user || '';
-    if (el('set-email-imap-pass')) el('set-email-imap-pass').value = ''; // never prefill
-    if (el('set-email-smtp-host')) el('set-email-smtp-host').value = cfg.smtp_host || '';
-    if (el('set-email-smtp-port')) el('set-email-smtp-port').value = cfg.smtp_port || '';
-    if (el('set-email-smtp-user')) el('set-email-smtp-user').value = cfg.smtp_user || '';
-    if (el('set-email-smtp-pass')) el('set-email-smtp-pass').value = '';
-    if (el('set-email-from')) el('set-email-from').value = cfg.from_address || '';
-  } catch (_) {}
-
-  // Load contacts config
-  try {
-    const res = await fetch('/api/contacts/config');
-    const cfg = await res.json();
-    if (el('set-carddav-url')) el('set-carddav-url').value = cfg.url || '';
-    if (el('set-carddav-user')) el('set-carddav-user').value = cfg.username || '';
-    if (el('set-carddav-pass')) el('set-carddav-pass').value = '';
-  } catch (_) {}
-
-  // Save email config
-  el('set-email-save')?.addEventListener('click', async () => {
-    const msg = el('set-email-msg');
-    if (msg) msg.textContent = 'Saving...';
-    const data = {
-      imap_host: el('set-email-imap-host').value,
-      imap_port: parseInt(el('set-email-imap-port').value) || 0,
-      imap_user: el('set-email-imap-user').value,
-      smtp_host: el('set-email-smtp-host').value,
-      smtp_port: parseInt(el('set-email-smtp-port').value) || 0,
-      smtp_user: el('set-email-smtp-user').value,
-      email_from: el('set-email-from').value,
-    };
-    const imapPass = el('set-email-imap-pass').value;
-    const smtpPass = el('set-email-smtp-pass').value;
-    if (imapPass) data.imap_password = imapPass;
-    if (smtpPass) data.smtp_password = smtpPass;
-    try {
-      const res = await fetch('/api/email/config', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-      const result = await res.json();
-      if (msg) msg.textContent = result.success ? '✓ Saved' : (result.error || 'Failed');
-      setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
-    } catch (e) {
-      if (msg) msg.textContent = 'Failed';
-    }
-  });
-
-  // Save CardDAV config
-  el('set-carddav-save')?.addEventListener('click', async () => {
-    const msg = el('set-carddav-msg');
-    if (msg) msg.textContent = 'Saving...';
-    const data = {
-      carddav_url: el('set-carddav-url').value,
-      carddav_username: el('set-carddav-user').value,
-    };
-    const pass = el('set-carddav-pass').value;
-    if (pass) data.carddav_password = pass;
-    try {
-      const res = await fetch('/api/contacts/config', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-      const result = await res.json();
-      if (msg) msg.textContent = result.success ? '✓ Saved' : (result.error || 'Failed');
-      setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
-    } catch (e) {
-      if (msg) msg.textContent = 'Failed';
-    }
-  });
-
-  // Extract writing style
-  el('set-email-style-extract')?.addEventListener('click', async () => {
-    const btn = el('set-email-style-extract');
-    const msg = el('set-email-style-msg');
-    btn.disabled = true;
-    // Render whirlpool + label inside the status area (same pattern as
-    // the "Find" / network-discover button in Add Models).
-    let wp = null;
-    if (msg) {
-      msg.className = '';
-      msg.innerHTML = '';
-      try {
-        const sp = window.spinnerModule || (await import('./spinner.js')).default;
-        wp = sp.createWhirlpool(16);
-        wp.element.style.cssText = 'display:inline-block;vertical-align:middle;margin:0 8px 0 0;';
-        const wrap = document.createElement('span');
-        wrap.style.cssText = 'display:inline-flex;align-items:center;';
-        wrap.appendChild(wp.element);
-        const txt = document.createElement('span');
-        txt.textContent = 'Analyzing your sent emails…';
-        txt.style.cssText = 'font-size:12px;opacity:0.7;';
-        wrap.appendChild(txt);
-        msg.appendChild(wrap);
-      } catch (_) {
-        msg.textContent = 'Analyzing your sent emails…';
-      }
-    }
-    try {
-      const res = await fetch(`/api/email/extract-style${emailAccountSuffix()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sample_count: 15 }),
-      });
-      const data = await res.json();
-      if (data.success && data.style) {
-        if (styleEl) styleEl.value = data.style;
-        try { localStorage.setItem(styleKey(), data.style); } catch (_) {}
-        if (msg) msg.textContent = '✓ Style extracted';
-      } else {
-        if (msg) msg.textContent = data.error || 'Failed';
-      }
-    } catch (e) {
-      if (msg) msg.textContent = 'Failed to extract';
-    } finally {
-      if (wp && wp.destroy) { try { wp.destroy(); } catch (_) {} }
-      btn.disabled = false;
-      setTimeout(() => { if (msg) msg.textContent = ''; }, 5000);
-    }
-  });
-
-  // Save writing style manually
-  el('set-email-style-save')?.addEventListener('click', async () => {
-    const msg = el('set-email-style-msg');
-    if (msg) msg.textContent = 'Saving...';
-    try {
-      const style = styleEl ? styleEl.value : '';
-      const res = await fetch(`/api/email/style${emailAccountSuffix()}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ style }),
-      });
-      const result = await res.json();
-      if (result.success) {
-        try { localStorage.setItem(styleKey(), style); } catch (_) {}
-      }
-      if (msg) msg.textContent = result.success ? '✓ Saved' : 'Failed';
-      setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
-    } catch (e) {
-      if (msg) msg.textContent = 'Failed';
-    }
-  });
-}
-
-async function initIntegrations() {
-  const listEl = el('integrations-list');
-  const formCard = el('integration-form-card');
-  const addBtn = el('intg-add-btn');
-  if (!listEl || !formCard) return;
-
-  const presetSel = el('intg-preset');
-  const nameIn = el('intg-name');
-  const urlIn = el('intg-url');
-  const authTypeSel = el('intg-auth-type');
-  const authHeaderRow = el('intg-auth-header-row');
-  const authHeaderIn = el('intg-auth-header');
-  const keyIn = el('intg-key');
-  const descIn = el('intg-description');
-  const saveBtn = el('intg-save-btn');
-  const cancelBtn = el('intg-cancel-btn');
-  const testBtn = el('intg-test-btn');
-  const statusEl = el('intg-status');
-  const formTitle = el('integration-form-title');
-
-  let editingId = null;
-  let presets = {};
-
-  // Presets where the secret is embedded in the URL — no separate key or
-  // auth header is used, so hiding those fields avoids confusion.
-  const URL_AUTH_PRESETS = ['discord_webhook'];
-
-  // Toggle auth header + key row visibility based on auth type and preset.
-  function syncAuthRow() {
-    const v = authTypeSel.value;
-    authHeaderRow.style.display = (v === 'header' || v === 'query') ? 'flex' : 'none';
-    if (v === 'query') authHeaderIn.placeholder = 'api_key';
-    else authHeaderIn.placeholder = 'X-Auth-Token';
-    const keyRow = keyIn?.closest('.settings-row');
-    if (keyRow) keyRow.style.display = URL_AUTH_PRESETS.includes(presetSel?.value) ? 'none' : '';
-  }
-  authTypeSel.addEventListener('change', syncAuthRow);
-
-  // Load presets
-  try {
-    const res = await fetch('/api/auth/integrations/presets', { credentials: 'same-origin' });
-    if (res.ok) {
-      const data = await res.json();
-      presets = data.presets || {};
-      for (const [key, preset] of Object.entries(presets)) {
-        const opt = document.createElement('option');
-        opt.value = key;
-        opt.textContent = preset.name || key;
-        presetSel.appendChild(opt);
-      }
-    }
-  } catch (e) {}
-
-  // Preset auto-fill
-  presetSel.addEventListener('change', () => {
-    const p = presets[presetSel.value];
-    if (!p) return;
-    nameIn.value = p.name || '';
-    authTypeSel.value = p.auth_type || 'none';
-    authHeaderIn.value = p.auth_header || '';
-    descIn.value = p.description || '';
-    syncAuthRow();
-  });
-
-  // Render list
-  async function renderList() {
-    try {
-      const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-      if (!res.ok) { listEl.innerHTML = '<div style="padding:12px;opacity:0.5;font-size:12px;">Admin access required</div>'; return; }
-      const data = await res.json();
-      const items = data.integrations || [];
-      if (!items.length) {
-        listEl.innerHTML = '<div style="padding:12px;opacity:0.5;font-size:12px;text-align:center;">No integrations configured</div>';
-        return;
-      }
-      listEl.innerHTML = items.map(i => `
-        <div class="admin-card" style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
-          <div style="flex:1;min-width:0;">
-            <div style="font-size:13px;font-weight:600;">${_esc(i.name || i.id)}</div>
-            <div style="font-size:11px;opacity:0.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_esc(i.base_url || '')}</div>
-          </div>
-          <div style="display:flex;gap:4px;flex-shrink:0;">
-            <button class="admin-btn-sm intg-edit-btn" data-id="${i.id}" style="font-size:11px;">Edit</button>
-            <button class="admin-btn-sm intg-del-btn" data-id="${i.id}" style="font-size:11px;opacity:0.6;">Del</button>
-          </div>
-        </div>
-      `).join('');
-      listEl.querySelectorAll('.intg-edit-btn').forEach(b => b.addEventListener('click', () => startEdit(b.dataset.id)));
-      listEl.querySelectorAll('.intg-del-btn').forEach(b => b.addEventListener('click', () => doDelete(b.dataset.id)));
-    } catch (e) { listEl.innerHTML = '<div style="padding:12px;color:var(--red);font-size:12px;">Failed to load</div>'; }
-  }
-
-  function _esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-
-  // Start editing
-  async function startEdit(id) {
-    editingId = id;
-    formTitle.textContent = 'Edit Integration';
-    // Fetch full data (with unmasked key from a dedicated edit fetch — we'll just load what we have)
-    try {
-      const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-      const data = await res.json();
-      const item = (data.integrations || []).find(i => i.id === id);
-      if (!item) return;
-      presetSel.value = item.preset || '';
-      nameIn.value = item.name || '';
-      urlIn.value = item.base_url || '';
-      authTypeSel.value = item.auth_type || 'none';
-      authHeaderIn.value = item.auth_header || '';
-      keyIn.value = ''; // masked — user re-enters if changing
-      keyIn.placeholder = item.api_key ? 'Leave blank to keep current' : 'API key or token';
-      descIn.value = item.description || '';
-      syncAuthRow();
-      formCard.style.display = '';
-    } catch (e) {}
-  }
-
-  // Show add form
-  addBtn.addEventListener('click', () => {
-    editingId = null;
-    formTitle.textContent = 'Add Integration';
-    presetSel.value = '';
-    nameIn.value = '';
-    urlIn.value = '';
-    authTypeSel.value = 'header';
-    authHeaderIn.value = '';
-    keyIn.value = '';
-    keyIn.placeholder = 'API key or token';
-    descIn.value = '';
-    statusEl.textContent = '';
-    syncAuthRow();
-    formCard.style.display = '';
-  });
-
-  cancelBtn.addEventListener('click', () => {
-    formCard.style.display = 'none';
-    statusEl.textContent = '';
-  });
-
-  // Save
-  saveBtn.addEventListener('click', async () => {
-    const payload = {
-      name: nameIn.value.trim(),
-      base_url: urlIn.value.trim().replace(/\/+$/, ''),
-      auth_type: authTypeSel.value,
-      auth_header: authHeaderIn.value.trim(),
-      description: descIn.value.trim(),
-    };
-    if (presetSel.value) payload.preset = presetSel.value;
-    if (keyIn.value.trim()) payload.api_key = keyIn.value.trim();
-    if (!payload.name) { statusEl.textContent = 'Name required'; statusEl.style.color = 'var(--red)'; return; }
-    if (!payload.base_url) { statusEl.textContent = 'URL required'; statusEl.style.color = 'var(--red)'; return; }
-
-    try {
-      const url = editingId ? `/api/auth/integrations/${editingId}` : '/api/auth/integrations';
-      const method = editingId ? 'PUT' : 'POST';
-      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), credentials: 'same-origin' });
-      if (res.ok) {
-        statusEl.textContent = 'Saved';
-        statusEl.style.color = 'var(--green, #98c379)';
-        formCard.style.display = 'none';
-        await renderList();
-        notifyIntegrationsChanged();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        statusEl.textContent = err.detail || 'Save failed';
-        statusEl.style.color = 'var(--red)';
-      }
-    } catch (e) {
-      statusEl.textContent = 'Error saving';
-      statusEl.style.color = 'var(--red)';
-    }
-  });
-
-  // Test
-  testBtn.addEventListener('click', async () => {
-    if (!editingId) { statusEl.textContent = 'Save first, then test'; statusEl.style.color = 'var(--fg)'; return; }
-    statusEl.textContent = 'Testing...';
-    statusEl.style.color = 'var(--fg)';
-    try {
-      const res = await fetch(`/api/auth/integrations/${editingId}/test`, { method: 'POST', credentials: 'same-origin' });
-      const data = await res.json();
-      statusEl.textContent = data.message || (data.ok ? 'OK' : 'Failed');
-      statusEl.style.color = data.ok ? 'var(--green, #98c379)' : 'var(--red)';
-    } catch (e) {
-      statusEl.textContent = 'Connection failed';
-      statusEl.style.color = 'var(--red)';
-    }
-  });
-
-  // Delete
-  async function doDelete(id) {
-    if (!await window.styledConfirm('Delete this integration?', { confirmText: 'Delete', danger: true })) return;
-    try {
-      await fetch(`/api/auth/integrations/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-      if (editingId === id) { formCard.style.display = 'none'; editingId = null; }
-      await renderList();
-      notifyIntegrationsChanged();
-    } catch (e) {}
-  }
-
-  syncAuthRow();
-  renderList();
-}
-
-/* ══ Unified Integrations ══ */
-
-const INTG_TYPES = {
-  api:     { label: 'API',     icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>' },
-  caldav:  { label: 'CalDAV',  icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>' },
-  contacts: { label: 'Contacts', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>' },
-  carddav: { label: 'CardDAV', icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>' },
-  email:   { label: 'Email',   icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>' },
-  mcp:     { label: 'MCP',     icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>' },
-  codex:   { label: 'Codex',   icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 10.696.453a6.023 6.023 0 0 0-5.75 4.172 6.061 6.061 0 0 0-3.946 2.945 6.024 6.024 0 0 0 .742 7.099 5.98 5.98 0 0 0 .516 4.911 6.046 6.046 0 0 0 6.51 2.9A5.996 5.996 0 0 0 13.26 23.547a6.023 6.023 0 0 0 5.75-4.172 6.061 6.061 0 0 0 3.946-2.945 6.024 6.024 0 0 0-.674-6.609zM13.26 21.047a4.508 4.508 0 0 1-2.886-1.041l.143-.082 4.793-2.769a.777.777 0 0 0 .391-.676V10.34l2.026 1.17a.072.072 0 0 1 .039.061v5.596a4.532 4.532 0 0 1-4.506 4.48zM3.968 17.64a4.473 4.473 0 0 1-.537-3.018l.143.086 4.793 2.769a.79.79 0 0 0 .782 0l5.852-3.379v2.34a.072.072 0 0 1-.029.062l-4.845 2.796a4.532 4.532 0 0 1-6.159-1.656zM2.804 7.922a4.49 4.49 0 0 1 2.348-1.973V11.6a.778.778 0 0 0 .391.676l5.852 3.378-2.026 1.17a.072.072 0 0 1-.068 0L4.456 14.03a4.532 4.532 0 0 1-1.652-6.108zm16.423 3.823L13.375 8.367l2.026-1.17a.072.072 0 0 1 .068 0l4.845 2.796a4.525 4.525 0 0 1-.7 8.08V12.42a.778.778 0 0 0-.387-.676zm2.015-3.025l-.143-.086-4.793-2.769a.79.79 0 0 0-.782 0L9.672 9.243V6.903a.072.072 0 0 1 .029-.062l4.845-2.796a4.525 4.525 0 0 1 6.696 4.675zM8.598 12.66L6.57 11.49a.072.072 0 0 1-.039-.061V5.833a4.525 4.525 0 0 1 7.413-3.48l-.143.082-4.793 2.769a.777.777 0 0 0-.391.676l-.019 6.78zm1.1-2.379l2.607-1.505 2.607 1.505v3.01l-2.607 1.505-2.607-1.505z"/></svg>' },
-  claude:  { label: 'Claude',  icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></svg>' },
-  vault:   { label: 'Vault',   icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' },
+const _intgTile = (content, bg) => `<svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true" focusable="false"><rect width="40" height="40" rx="10" fill="${bg}"/>${content}</svg>`;
+const _intgGlyph = (glyph, bg) => _intgTile(`<g transform="translate(8 8)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${glyph}</g>`, bg);
+
+const _intgThemeGlyph = (glyph) => `<svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true" focusable="false"><rect width="40" height="40" rx="10" fill="var(--accent, var(--red))" opacity="0.14"/><g transform="translate(8 8)" fill="none" stroke="var(--accent, var(--red))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${glyph}</g></svg>`;
+
+const _intgLetter = (letter, bg) => _intgTile(`<text x="20" y="26" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="18" font-weight="700" fill="#fff">${letter}</text>`, bg);
+
+const AI_DEFAULT_LOGOS = {
+  chat: _intgThemeGlyph('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
+  utility: _intgThemeGlyph('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>'),
+  vision: _intgThemeGlyph('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>'),
+  research: _intgThemeGlyph('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/>'),
+  image: _intgThemeGlyph('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>'),
+  speech: _intgThemeGlyph('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>'),
+  writing: _intgThemeGlyph('<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>'),
 };
 
-// Config shared by the Codex Agent and Claude Agent forms. Both use the same
-// scope-gated /api/codex/* backend; this just parameterizes the UI label,
-// default token name, and the per-agent install commands.
-const AGENT_CONFIGS = {
-  codex: {
-    label: 'Codex Agent',
-    word: 'Codex',
-    namePrefix: 'codex agent',
-    defaultName: 'Codex Agent',
-    pluginPath: '/api/codex/plugin.zip',
-    setupDescription: 'Downloads a plugin bundle and registers it.',
-    buildSetup: (origin, token) => `export ODYSSEUS_URL=${origin}
-export ODYSSEUS_API_TOKEN='${token}'
-mkdir -p ~/plugins
-curl -fsSL -H "Authorization: Bearer $ODYSSEUS_API_TOKEN" "$ODYSSEUS_URL/api/codex/plugin.zip" -o /tmp/odysseus-codex-plugin.zip
-python3 -m zipfile -e /tmp/odysseus-codex-plugin.zip ~/plugins
-python3 - <<'PY'
-import json
-from pathlib import Path
+const AI_DEFAULT_CONFIG = [
+  { key: 'chat', title: 'Chat', category: 'Core', match: /default chat model/i },
+  { key: 'utility', title: 'Utility', category: 'Core', match: /utility model/i },
+  { key: 'vision', title: 'Vision', category: 'Understanding', match: /^vision/i },
+  { key: 'research', title: 'Research', category: 'Understanding', match: /research model/i },
+  { key: 'image', title: 'Image Generation', category: 'Creation', match: /image generation/i },
+  { key: 'speech', title: 'Text to Speech', category: 'Creation', match: /text to speech/i },
+  { key: 'writing', title: 'Writing Style', category: 'Writing', match: /writing style/i },
+];
 
-p = Path.home() / ".agents" / "plugins" / "marketplace.json"
-p.parent.mkdir(parents=True, exist_ok=True)
-if p.exists():
-    data = json.loads(p.read_text())
-else:
-    data = {"name": "personal", "interface": {"displayName": "Personal"}, "plugins": []}
+const SETTINGS_GALLERY_GLYPHS = {
+  search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16" y2="16"/>',
+  research: '<circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>',
+  sidebar: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>',
+  chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H8l-5 3 1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/>',
+  chatbar: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="15" y2="18"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+  sparkle: '<path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2L12 2z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h.01M12 13h.01M16 13h.01M7 16h10"/>',
+  user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+  tools: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9l-3.8 3.8z"/>',
+  grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
+  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/>',
+  userplus: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>',
+  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+  backup: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+  danger: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+};
 
-data.setdefault("name", "personal")
-data.setdefault("interface", {}).setdefault("displayName", "Personal")
-plugins = data.setdefault("plugins", [])
-entry = {
-    "name": "odysseus",
-    "source": {"source": "local", "path": "./plugins/odysseus"},
-    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
-    "category": "Productivity",
-}
-data["plugins"] = [item for item in plugins if item.get("name") != "odysseus"] + [entry]
-p.write_text(json.dumps(data, indent=2) + "\\n")
-PY
-codex plugin add odysseus@personal
-python3 ~/plugins/odysseus/scripts/odysseus_api.py capabilities`,
+const SETTINGS_GALLERY_CONFIG = {
+  search: {
+    title: 'Search', subtitle: 'Web search and deep research.',
+    entries: [
+      { key: 'web-search', heading: 'Web Search', title: 'Web Search', category: 'Search', summary: 'Provider, result count, images, and fallbacks.', glyph: 'search' },
+      { key: 'deep-research', heading: 'Deep Research', title: 'Deep Research', category: 'Research', summary: 'Runtime limits for long research runs.', glyph: 'research' },
+    ],
   },
-  claude: {
-    label: 'Claude Agent',
-    word: 'Claude',
-    namePrefix: 'claude agent',
-    defaultName: 'Claude Agent',
-    pluginPath: '/api/claude/plugin.zip',
-    setupDescription: 'Downloads a plugin bundle and registers it.',
-    buildSetup: (origin, token) => `export ODYSSEUS_URL=${origin}
-export ODYSSEUS_API_TOKEN='${token}'
-mkdir -p ~/.claude
-curl -fsSL -H "Authorization: Bearer $ODYSSEUS_API_TOKEN" "$ODYSSEUS_URL/api/claude/plugin.zip" -o /tmp/odysseus-claude-skill.zip
-python3 -m zipfile -e /tmp/odysseus-claude-skill.zip ~/.claude/
-python3 ~/.claude/skills/odysseus/scripts/odysseus_api.py capabilities`,
+  appearance: {
+    title: 'Appearance', subtitle: 'Choose a part of the interface to customise.',
+    entries: [
+      { key: 'sidebar', heading: 'Sidebar', title: 'Sidebar', category: 'Appearance', summary: 'Sidebar visibility and layout options.', glyph: 'sidebar' },
+      { key: 'chat-area', heading: 'Chat Area', title: 'Chat Area', category: 'Appearance', summary: 'Messages, metadata, and chat layout.', glyph: 'chat' },
+      { key: 'chat-bar', heading: 'Chat Bar', title: 'Chat Bar', category: 'Appearance', summary: 'Composer and input controls.', glyph: 'chatbar' },
+    ],
+  },
+  reminders: {
+    title: 'Reminders', subtitle: 'Delivery, AI writing, and links.',
+    entries: [
+      { key: 'delivery', heading: "How you're reminded", title: 'Delivery', category: 'Notifications', summary: 'Channels and test delivery.', glyph: 'bell' },
+      { key: 'synthesis', heading: 'AI Synthesis', title: 'AI Synthesis', category: 'Automation', summary: 'Use the utility model for reminder wording.', glyph: 'sparkle' },
+      { key: 'app-url', heading: 'Public App URL', title: 'Public App URL', category: 'Links', summary: 'Base URL used in reminder links.', glyph: 'link' },
+    ],
+  },
+  shortcuts: {
+    title: 'Shortcuts', subtitle: 'Keyboard navigation and controls.',
+    entries: [
+      { key: 'keyboard', heading: 'Keyboard Shortcuts', title: 'Keyboard Shortcuts', category: 'Navigation', summary: 'Browse and reset keyboard shortcuts.', glyph: 'keyboard' },
+    ],
+  },
+  account: {
+    title: 'Account', subtitle: 'Profile, password, and sign-in security.',
+    entries: [
+      { key: 'profile', heading: 'Account', title: 'Account', category: 'Account', summary: 'Profile, role, and sign out.', glyph: 'user' },
+      { key: 'password', heading: 'Change Password', title: 'Change Password', category: 'Security', summary: 'Update your sign-in password.', glyph: 'lock' },
+      { key: 'two-factor', heading: 'Two-Factor Authentication', title: 'Two-Factor Authentication', category: 'Security', summary: 'Add a second step to sign-in.', glyph: 'shield' },
+    ],
+  },
+  tools: {
+    title: 'Tools', subtitle: 'Agent limits and built-in tool access.',
+    entries: [
+      { key: 'agent', heading: 'Agent', title: 'Agent', category: 'Agent', summary: 'Tool call limits and step budget.', glyph: 'tools' },
+      { key: 'builtin', heading: 'Built-in Tools', title: 'Built-in Tools', category: 'Tools', summary: 'Enable or disable built-in tools.', glyph: 'grid' },
+    ],
+  },
+  users: {
+    title: 'Users', subtitle: 'Registration, defaults, and accounts.',
+    entries: [
+      { key: 'registration', heading: 'Registration', title: 'Registration', category: 'Admin', summary: 'Control who can create accounts.', glyph: 'userplus' },
+      { key: 'model-defaults', heading: 'Model Defaults', title: 'Model Defaults', category: 'Admin', summary: 'Default models for new users.', glyph: 'grid' },
+      { key: 'user-list', heading: 'Users', title: 'Users', category: 'Users', summary: 'Manage existing accounts.', glyph: 'users' },
+      { key: 'add-user', heading: 'Add User', title: 'Add User', category: 'Users', summary: 'Create a new account.', glyph: 'userplus' },
+    ],
+  },
+  system: {
+    title: 'System', subtitle: 'Logs, backups, and destructive actions.',
+    entries: [
+      { key: 'logs', heading: 'Logs', title: 'System Logs', category: 'System', summary: 'Terminal output and task notifications.', glyph: 'terminal' },
+      { key: 'backup', heading: 'Data Backup', title: 'Data Backup', category: 'Backup', summary: 'Export or import app data.', glyph: 'backup' },
+      { key: 'danger', heading: 'Danger Zone', title: 'Danger Zone', category: 'Danger', summary: 'Wipe or reset application data.', glyph: 'danger' },
+    ],
   },
 };
 
-let _unifiedInited = false;
+function settingsCardHeading(card) {
+  const h = card.querySelector('h2');
+  return h ? h.textContent.replace(/\s+/g, ' ').trim() : '';
+}
 
-async function initUnifiedIntegrations() {
-  if (_unifiedInited) return;
-  _unifiedInited = true;
+function buildSettingsGalleryGroups(config, cards) {
+  const used = new Set();
+  const groups = [];
+  config.entries.forEach(entry => {
+    const matches = cards.filter(card => !used.has(card) && settingsCardHeading(card).startsWith(entry.heading));
+    matches.forEach(card => used.add(card));
+    if (matches.length) groups.push({ ...entry, cards: matches });
+  });
+  const leftovers = cards.filter(card => !used.has(card));
+  if (leftovers.length && groups.length) groups[0].cards.push(...leftovers);
+  return groups;
+}
 
-  const listEl = el('unified-integrations-list');
-  const formEl = el('unified-intg-form');
-  const addBtn = el('unified-intg-add-btn');
-  if (!listEl) return;
-  let integrationNotice = '';
+function renderSettingsGalleryTiles(panel) {
+  const state = panel._settingsGallery;
+  if (!state) return;
+  const grid = state.home.querySelector('.settings-gallery-grid');
+  const empty = state.home.querySelector('.settings-gallery-empty');
+  if (!grid) return;
+  const q = (panel.dataset.settingsGalleryQuery || '').trim().toLowerCase();
+  const visible = state.groups.filter(group => {
+    if (!q) return true;
+    return `${group.title} ${group.category} ${group.summary}`.toLowerCase().includes(q);
+  });
+  grid.innerHTML = visible.map(group => `<article class="intg-card intg-tile settings-gallery-tile" role="button" tabindex="0" data-settings-gallery-key="${esc(group.key)}" aria-label="Open ${esc(group.title)}">
+    <div class="intg-tile-top"><span class="intg-logo">${_intgThemeGlyph(SETTINGS_GALLERY_GLYPHS[group.glyph] || SETTINGS_GALLERY_GLYPHS.grid)}</span><div class="intg-tile-title"><div class="intg-name">${esc(group.title)}</div><div class="intg-cat">${esc(group.category)}</div></div></div>
+    <div class="intg-summary">${esc(group.summary)}</div>
+    <div class="intg-tile-foot"><span class="intg-status intg-status-muted"><span class="intg-status-dot"></span>Open</span><span class="intg-manage">Configure <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></span></div>
+  </article>`).join('');
+  if (empty) empty.hidden = visible.length > 0;
+}
 
-  // Hide the "+ Add Integration" button whenever the per-type create form
-  // is open so it doesn't compete visually with the in-progress form.
-  // Many call sites toggle formEl.style.display directly; observe instead
-  // of patching every one of them.
-  if (formEl && addBtn && addBtn.parentElement && !formEl._addBtnObserved) {
-    formEl._addBtnObserved = true;
-    const addBtnWrap = addBtn.parentElement;
-    const _syncAddBtnWrap = () => {
-      const formOpen = formEl.style.display && formEl.style.display !== 'none';
-      addBtnWrap.style.display = formOpen ? 'none' : '';
-    };
-    new MutationObserver(_syncAddBtnWrap).observe(formEl, { attributes: true, attributeFilter: ['style'] });
-    _syncAddBtnWrap();
-  }
+function applySettingsGalleryView(panel) {
+  const state = panel._settingsGallery;
+  if (!state) return;
+  const selected = panel.dataset.settingsGallerySelected || '';
+  const active = state.groups.find(group => group.key === selected);
+  if (selected && !active) delete panel.dataset.settingsGallerySelected;
+  state.home.hidden = !!active;
+  state.groups.forEach(group => {
+    group.cards.forEach(card => { card.hidden = group.key !== (active ? active.key : ''); });
+  });
+}
 
-  function _openEmailSettings() {
-    open('email');
-  }
-
-  async function fetchAll() {
-    const [apiRes, calRes, cardRes, contactsRes, emailAccountsRes, mcpRes, vaultRes, tokenRes, calendarsRes] = await Promise.all([
-      fetch('/api/auth/integrations', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : { integrations: [] }).catch(() => ({ integrations: [] })),
-      fetch('/api/calendar/config/accounts', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : { accounts: [] }).catch(() => ({ accounts: [] })),
-      fetch('/api/contacts/config', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : {}).catch(() => ({})),
-      fetch('/api/contacts/list', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : { contacts: [], count: 0 }).catch(() => ({ contacts: [], count: 0 })),
-      fetch('/api/email/accounts', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : { accounts: [] }).catch(() => ({ accounts: [] })),
-      fetch('/api/mcp/servers', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch('/api/vault/config', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : {}).catch(() => ({})),
-      fetch('/api/tokens', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch('/api/calendar/calendars', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : { calendars: [] }).catch(() => ({ calendars: [] })),
-    ]);
-    const items = [];
-    // API integrations
-    for (const intg of (apiRes.integrations || [])) {
-      items.push({ type: 'api', id: intg.id, name: intg.name || 'Unnamed', detail: intg.base_url || '', enabled: intg.enabled !== false, data: intg });
-    }
-    // CalDAV — one card per account
-    for (const acc of (calRes.accounts || [])) {
-      items.push({ type: 'caldav', id: acc.id, name: acc.label || 'Calendar (CalDAV)', detail: acc.url, enabled: true, data: acc });
-    }
-    // Contacts import first, then the optional CardDAV sync account.
-    const contactCount = Number(contactsRes.count || (contactsRes.contacts || []).length || 0);
-    if (contactCount > 0) {
-      items.push({
-        type: 'contacts',
-        id: '__contacts__',
-        name: 'Contacts Import',
-        detail: `${contactCount} contact${contactCount === 1 ? '' : 's'}`,
-        enabled: true,
-        data: contactsRes,
-      });
-    }
-    if (cardRes.url) {
-      items.push({
-        type: 'carddav',
-        id: '__carddav__',
-        name: 'Contacts (CardDAV)',
-        detail: cardRes.url,
-        enabled: true,
-        data: cardRes,
-      });
-    }
-    // Email — one entry per EmailAccount row
-    for (const acc of (emailAccountsRes.accounts || [])) {
-      const label = acc.name + (acc.is_default ? ' (default)' : '');
-      const detail = [acc.from_address || acc.imap_user, acc.imap_host].filter(Boolean).join(' — ');
-      items.push({ type: 'email', id: acc.id, name: label, detail, enabled: acc.enabled !== false, data: acc });
-    }
-    // MCP servers
-    const mcpList = Array.isArray(mcpRes) ? mcpRes : (mcpRes.servers || []);
-    for (const srv of mcpList) {
-      const statusText = srv.needs_oauth ? 'needs auth' : srv.status === 'connected' ? `${srv.enabled_tool_count}/${srv.tool_count} tools` : srv.status === 'error' ? 'error' : 'disconnected';
-      items.push({ type: 'mcp', id: srv.id || srv.name, name: srv.name || 'MCP Server', detail: statusText, enabled: srv.is_enabled !== false, data: srv });
-    }
-    for (const tok of (Array.isArray(tokenRes) ? tokenRes : [])) {
-      const scopes = tok.scopes || [];
-      const lowerName = (tok.name || '').toLowerCase();
-      let agentType = null;
-      if (lowerName.startsWith('claude agent')) agentType = 'claude';
-      else if (lowerName.startsWith('codex agent')) agentType = 'codex';
-      else if (scopes.some(s => String(s || '').startsWith('todos:') || String(s || '').startsWith('email:') || String(s || '').startsWith('documents:'))) {
-        // Legacy / un-prefixed scoped tokens fall back to Codex for backwards compat.
-        agentType = 'codex';
-      }
-      if (!agentType) continue;
-      const detail = `${tok.token_prefix || 'token'}... - ${scopes.join(', ') || 'chat'}`;
-      items.push({ type: agentType, id: tok.id, name: tok.name || (agentType === 'claude' ? 'Claude Agent' : 'Codex Agent'), detail, enabled: true, data: tok });
-    }
-    // Vaultwarden removed as an integration option.
-    return items;
-  }
-
-  function renderCard(item) {
-    const t = INTG_TYPES[item.type] || INTG_TYPES.api;
-    // Static enabled/disabled indicator — same dot every integration
-    // type gets. (The clickable glow-on-test variant for email was
-    // removed earlier; this matches the API/CalDAV/MCP pattern.)
-    const statusDot = item.enabled
-      ? '<span style="width:8px;height:8px;border-radius:50%;background:var(--color-success,#50fa7b);flex-shrink:0;--notif-glow:var(--color-success,#50fa7b);animation:cookbook-notif-pulse 2s ease-in-out infinite;" title="Active"></span>'
-      : '<span style="width:8px;height:8px;border-radius:50%;background:var(--fg);opacity:0.3;flex-shrink:0" title="Disabled"></span>';
-    return `<div class="intg-card" data-intg-id="${item.id}" data-intg-type="${item.type}" style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:color-mix(in srgb, var(--fg) 3%, transparent);margin-bottom:6px;cursor:pointer;transition:all 0.15s;" title="Click to edit">
-      <span style="color:var(--accent, var(--red));flex-shrink:0">${t.icon}</span>
-      <div style="flex:1;min-width:0">
-        <div style="font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px">${item.name} <span style="font-size:9px;text-transform:uppercase;letter-spacing:0.5px;padding:1px 5px;border:1px solid color-mix(in srgb, var(--accent, var(--red)) 50%, transparent);border-radius:3px;color:var(--accent, var(--red));background:color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);">${t.label}</span></div>
-        <div style="font-size:11px;opacity:0.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${item.detail || ''}</div>
-      </div>
-      ${statusDot}
-      <button class="admin-btn-sm intg-del-btn" data-intg-id="${item.id}" data-intg-type="${item.type}" data-intg-name="${(item.name || '').replace(/"/g, '&quot;')}" title="Remove" style="background:none;border:none;padding:4px;cursor:pointer;color:var(--red);opacity:0.55;display:inline-flex;align-items:center;justify-content:center;">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-      </button>
-    </div>`;
-  }
-
-  async function renderList() {
-    const items = await fetchAll();
-    const noticeHtml = integrationNotice ? `
-      <div class="intg-followup-note" style="display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:8px;border:1px solid color-mix(in srgb, var(--accent, var(--red)) 35%, transparent);border-left:3px solid var(--accent, var(--red));border-radius:5px;background:color-mix(in srgb, var(--accent, var(--red)) 8%, transparent);font-size:11px;">
-        <span style="flex:1;line-height:1.35">${integrationNotice}</span>
-        <button type="button" class="admin-btn-sm intg-open-email-settings" style="white-space:nowrap;">Email settings</button>
-      </div>` : '';
-    if (items.length === 0) {
-      listEl.innerHTML = noticeHtml + '<div style="padding:12px;opacity:0.5;font-size:12px;text-align:center">No integrations configured</div>';
-    } else {
-      listEl.innerHTML = noticeHtml + items.map(renderCard).join('');
-    }
-    listEl.querySelector('.intg-open-email-settings')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _openEmailSettings();
-    });
-    // Wire edit clicks
-    listEl.querySelectorAll('.intg-card').forEach(card => {
-      card.addEventListener('click', (e) => {
-        if (e.target.closest('.intg-del-btn')) return;
-        const type = card.dataset.intgType;
-        const id = card.dataset.intgId;
-        // Toggle a class instead of mutating inline borderColor — the
-        // inline border shorthand made the reset unreliable, leaving
-        // stale accent borders on previously-clicked cards.
-        listEl.querySelectorAll('.intg-card.intg-card-active').forEach(c => c.classList.remove('intg-card-active'));
-        card.classList.add('intg-card-active');
-        showForm(type, id);
-      });
-    });
-    // Wire delete
-    listEl.querySelectorAll('.intg-del-btn').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const intgName = btn.dataset.intgName || 'this integration';
-        if (!await window.styledConfirm(`Remove "${intgName}"?`, { confirmText: 'Remove', danger: true })) return;
-        const type = btn.dataset.intgType;
-        const id = btn.dataset.intgId;
-        try {
-          if (type === 'api') await fetch(`/api/auth/integrations/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-          else if (type === 'caldav') await fetch(`/api/calendar/config/accounts/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-          else if (type === 'contacts') {
-            await fetch('/api/contacts/clear', { method: 'DELETE', credentials: 'same-origin' });
-          }
-          else if (type === 'carddav') {
-            await fetch('/api/contacts/config', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ carddav_url: '', carddav_username: '', carddav_password: '' }) });
-          }
-          else if (type === 'email') await fetch(`/api/email/accounts/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-          else if (type === 'mcp') await fetch(`/api/mcp/servers/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-          else if (type === 'codex' || type === 'claude') await fetch(`/api/tokens/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-          else if (type === 'vault') await fetch('/api/vault/logout', { method: 'POST', credentials: 'same-origin' });
-        } catch (_) {}
-        formEl.style.display = 'none';
-        await renderList();
-        notifyIntegrationsChanged();
-      });
-    });
-  }
-
-  function showForm(type, editId) {
-    formEl.style.display = '';
-    if (type === 'api') showApiForm(editId);
-    else if (type === 'caldav') showCalDavForm(editId);
-    else if (type === 'contacts' || type === 'carddav') showCardDavForm();
-    else if (type === 'email') showEmailForm(editId);
-    else if (type === 'mcp') showMcpForm(editId);
-    else if (type === 'codex') showAgentForm('codex', editId);
-    else if (type === 'claude') showAgentForm('claude', editId);
-    else if (type === 'vault') showVaultForm();
-  }
-
-  // ── API form ──
-  async function showApiForm(editId) {
-    let presets = {};
-    try {
-      const r = await fetch('/api/auth/integrations/presets', { credentials: 'same-origin' });
-      if (r.ok) { const d = await r.json(); presets = d.presets || {}; }
-    } catch (_) {}
-    const presetEntries = Object.entries(presets);
-    // Same `?` hint helper as the email form. Native title tooltip,
-    // tabbable for keyboard users. Inline-styled so it doesn't need
-    // a CSS dependency.
-    const _apiHint = (tip) =>
-      `<span class="uf-hint" title="${esc(tip.replace(/<[^>]+>/g, ''))}" aria-label="${esc(tip.replace(/<[^>]+>/g, ''))}" tabindex="0" `
-      + `style="display:inline-block;width:13px;height:13px;border-radius:50%;`
-      + `border:1px solid currentColor;font-size:9px;line-height:11px;text-align:center;`
-      + `opacity:0.45;margin-left:5px;cursor:help;vertical-align:1px;font-weight:600;">?</span>`;
-    // Real <select> instead of <datalist>: datalists are silently
-    // suppressed in Firefox when autocomplete="off" is on the input,
-    // and they're patchy on mobile browsers. A native select renders
-    // the same everywhere and makes the available options visible
-    // without needing the user to type.
-    const sortedPresets = presetEntries.sort((a, b) => (a[1].name || a[0]).localeCompare(b[1].name || b[0]));
-    const selectOpts = sortedPresets
-      .map(([k, p]) => `<option value="${k}">${esc(p.name || k)}</option>`)
-      .join('');
-    // Letter-in-brand-color logo for each API preset; outline plug icon for
-    // "Custom (no preset)". Matches the email-provider dropdown pattern.
-    const _apiLetter = (letter, bg) => `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style="flex-shrink:0"><circle cx="12" cy="12" r="11" fill="${bg}"/><text x="12" y="16.5" font-size="13" font-weight="700" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif">${letter}</text></svg>`;
-    const _apiCustomIco = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;opacity:0.7"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
-    const API_PRESET_LOGO = {
-      miniflux:        _apiLetter('M', '#214c87'),
-      gitea:           _apiLetter('G', '#609926'),
-      linkding:        _apiLetter('L', '#1f2937'),
-      home_assistant:  _apiLetter('H', '#41bdf5'),
-      ntfy:            _apiLetter('n', '#317f43'),
-      vaultwarden:     _apiLetter('V', '#175ddc'),
-      freshrss:        _apiLetter('R', '#ef6c00'),
-    };
-    const _apiIconFor = (k) => {
-      if (!k) return _apiCustomIco;
-      if (API_PRESET_LOGO[k]) return API_PRESET_LOGO[k];
-      const first = (presets[k]?.name || k).trim().charAt(0).toUpperCase() || '?';
-      return _apiLetter(first, '#6b7280');
-    };
-    const _apiRows = [['', 'Custom (no preset)'], ...sortedPresets.map(([k, p]) => [k, p.name || k])]
-      .map(([k, label]) => `<button type="button" class="ufapi-option" data-value="${esc(k)}" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;background:transparent;border:0;color:var(--fg);font:inherit;cursor:pointer;text-align:left;">${_apiIconFor(k)}<span>${esc(label)}</span></button>`).join('');
-    formEl.innerHTML = `
-      <div class="admin-card" style="margin-top:8px">
-        <h2 style="font-size:13px;display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent, var(--red));flex-shrink:0;"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>API Integration</h2>
-        <div class="settings-col">
-          <div class="settings-row"><label class="settings-label">Preset</label>
-            <div style="position:relative;flex:1;min-width:0;">
-              <select id="uf-api-preset" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;"><option value="">Custom (no preset)</option>${selectOpts}</select>
-              <button type="button" id="uf-api-preset-trigger" class="settings-select" style="display:flex;align-items:center;gap:10px;cursor:pointer;text-align:left;width:100%;padding-right:24px;position:relative;">
-                <span class="ufapi-icon" style="display:inline-flex;align-items:center;">${_apiCustomIco}</span>
-                <span class="ufapi-label" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Custom (no preset)</span>
-                <span aria-hidden="true" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);opacity:0.5;font-size:10px;pointer-events:none;">▾</span>
-              </button>
-              <div id="uf-api-preset-menu" style="display:none;position:absolute;top:calc(100% + 2px);left:0;right:0;z-index:1000;background:var(--panel);border:1px solid var(--border);border-radius:6px;max-height:340px;overflow-y:auto;box-shadow:0 6px 18px rgba(0,0,0,0.25);">${_apiRows}</div>
-            </div>
-          </div>
-          <div class="settings-row"><label class="settings-label">Name</label><input id="uf-api-name" class="settings-input" placeholder="My Service"></div>
-          <div class="settings-row"><label class="settings-label">Base URL</label><input id="uf-api-url" class="settings-input" placeholder="http://localhost:8080"></div>
-          <div id="uf-api-ntfy-hint" style="display:none;font-size:11px;line-height:1.35;opacity:0.68;margin:-2px 0 2px 106px;"></div>
-          <div class="settings-row"><label class="settings-label">Auth${_apiHint('How this service expects the credential to be sent. <b>Bearer</b> = sends "Authorization: Bearer YOUR_KEY" (most modern APIs, ntfy, OpenAI-style). <b>Header</b> = sends YOUR_KEY verbatim under a header name you choose (Miniflux uses X-Auth-Token). <b>Basic</b> = HTTP basic auth (user:pass). <b>None</b> = the API is open / no auth.')}</label><select id="uf-api-auth" class="settings-input"><option value="bearer">Bearer (most common)</option><option value="header">Header</option><option value="basic">Basic</option><option value="none">None</option></select></div>
-          <div class="settings-row" id="uf-api-header-row"><label class="settings-label">Header${_apiHint('The HTTP header name the key goes under (Miniflux: X-Auth-Token; most others: Authorization). Only used when Auth = Header.')}</label><input id="uf-api-header" class="settings-input" placeholder="X-Auth-Token"></div>
-          <div class="settings-row"><label class="settings-label">API Key${_apiHint('The secret token the service issued you (generated in its admin panel / settings). Used to prove your identity on each request. Required for any Auth mode except None.')}</label><input id="uf-api-key" class="settings-input" type="password" placeholder="Token/key"></div>
-          <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
-            <span id="uf-api-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-api-test" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Test</button>
-            <button class="admin-btn-add" id="uf-api-save" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">Save</button>
-            <button class="admin-btn-add" id="uf-api-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Cancel</button>
-          </div>
-        </div>
-      </div>`;
-    // Custom preset dropdown wire-up (hidden select stays as data source).
-    (() => {
-      const trig = el('uf-api-preset-trigger');
-      const menu = el('uf-api-preset-menu');
-      const sel = el('uf-api-preset');
-      if (!trig || !menu || !sel) return;
-      const lbl = trig.querySelector('.ufapi-label');
-      const ico = trig.querySelector('.ufapi-icon');
-      const _setFromKey = (k) => {
-        const row = menu.querySelector(`.ufapi-option[data-value="${k}"]`);
-        const text = row?.querySelector('span')?.textContent || 'Custom (no preset)';
-        if (lbl) lbl.textContent = text;
-        if (ico) ico.innerHTML = _apiIconFor(k);
-      };
-      // Menu is reused (hidden, not recreated). close() hides it and tears down
-      // its outside-click listener + Escape-stack entry; bindMenuDismiss is
-      // re-registered fresh on each open (see _open).
-      let _close = () => { menu.style.display = 'none'; };
-      const _open = () => {
-        menu.style.display = 'block';
-        const tRect = trig.getBoundingClientRect();
-        const mRect = menu.getBoundingClientRect();
-        const below = window.innerHeight - tRect.bottom;
-        const above = tRect.top;
-        if (mRect.height > below && above > below) { menu.style.top = 'auto'; menu.style.bottom = 'calc(100% + 2px)'; }
-        else { menu.style.top = 'calc(100% + 2px)'; menu.style.bottom = 'auto'; }
-        _close = bindMenuDismiss(menu, () => { menu.style.display = 'none'; }, (ev) => !menu.contains(ev.target) && ev.target !== trig);
-      };
-      trig.addEventListener('click', (e) => { e.stopPropagation(); menu.style.display === 'block' ? _close() : _open(); });
-      menu.querySelectorAll('.ufapi-option').forEach(btn => {
-        btn.addEventListener('mouseenter', () => { btn.style.background = 'color-mix(in srgb, var(--fg) 8%, transparent)'; });
-        btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const k = btn.dataset.value || '';
-          sel.value = k;
-          _setFromKey(k);
-          _close();
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-        });
-      });
-      _setFromKey(sel.value || '');
-    })();
-
-    const preset = el('uf-api-preset'), name = el('uf-api-name'), url = el('uf-api-url'), auth = el('uf-api-auth'), header = el('uf-api-header'), key = el('uf-api-key'), ntfyHint = el('uf-api-ntfy-hint');
-    let _editId = editId && editId !== 'new' ? editId : null;
-    // Load existing
-    if (_editId) {
-      try {
-        const r = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-        const d = await r.json();
-        const item = (d.integrations || []).find(i => i.id === _editId);
-        if (item) { name.value = item.name || ''; url.value = item.base_url || ''; auth.value = item.auth_type || 'none'; header.value = item.auth_header || ''; }
-      } catch (_) {}
-    }
-    // Native <select>: the option `value` is the preset key directly, so
-    // no typed-name → key lookup is needed (datalist-era leftover).
-    const _applyPreset = () => {
-      const p = presets[preset.value];
-      const isNtfy = preset.value === 'ntfy' || (p && (p.name || '').toLowerCase() === 'ntfy');
-      const isUrlAuth = preset.value === 'discord_webhook'; // secret embedded in URL — no key/auth fields needed
-      if (ntfyHint) {
-        ntfyHint.style.display = isNtfy ? 'block' : 'none';
-        if (isNtfy) {
-          ntfyHint.innerHTML = 'Enter the ntfy server URL Odysseus can reach. Examples: <code>http://127.0.0.1:8091</code>, <code>http://100.x.y.z:8091</code>, or <code>https://ntfy.example.com</code>.';
-        }
-      }
-      if (url) {
-        url.placeholder = isNtfy ? 'http://127.0.0.1:8091' : isUrlAuth ? 'https://discord.com/api/webhooks/...' : 'http://localhost:8080';
-      }
-      // For presets that embed the secret in the URL, hide auth/key/header rows
-      // so users aren't confused into thinking they need to fill them in.
-      const keyRow = key?.closest('.settings-row');
-      const authRow = auth?.closest('.settings-row');
-      const headerRow = el('uf-api-header-row');
-      if (keyRow) keyRow.style.display = isUrlAuth ? 'none' : '';
-      if (authRow) authRow.style.display = isUrlAuth ? 'none' : '';
-      if (headerRow) headerRow.style.display = isUrlAuth ? 'none' : '';
-      if (!p) return;
-      name.value = p.name || '';
-      auth.value = p.auth_type || 'none';
-      header.value = p.auth_header || '';
-    };
-    preset.addEventListener('change', _applyPreset);
-    _applyPreset();
-    el('uf-api-cancel').addEventListener('click', () => { formEl.style.display = 'none'; });
-    el('uf-api-save').addEventListener('click', async () => {
-      const presetKey = preset.value || undefined;
-      const nameValue = name.value.trim();
-      const urlValue = url.value.trim();
-      if (!nameValue) { el('uf-api-msg').textContent = 'Name required'; el('uf-api-msg').style.color = 'var(--red)'; return; }
-      if (!urlValue) { el('uf-api-msg').textContent = 'Base URL required'; el('uf-api-msg').style.color = 'var(--red)'; return; }
-      const body = { name: nameValue, base_url: urlValue, auth_type: auth.value, auth_header: header.value, preset: presetKey };
-      if (key.value) body.api_key = key.value;
-      try {
-        const u = _editId ? `/api/auth/integrations/${_editId}` : '/api/auth/integrations';
-        const m = _editId ? 'PUT' : 'POST';
-        const r = await fetch(u, { method: m, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        if (!r.ok) throw new Error();
-        const saved = await r.json().catch(() => null);
-        // If this was a create, capture the new ID so Test works
-        // immediately without needing a form reopen. The POST response
-        // shape is {ok, integration: {id, ...}} — saved.id at the top
-        // level would silently miss, leaving Test perpetually stuck on
-        // "Save first" until the form was reopened.
-        if (!_editId && saved) _editId = saved.integration?.id || saved.id;
-        el('uf-api-msg').textContent = 'Saved'; el('uf-api-msg').style.color = 'var(--green,#50fa7b)';
-        await renderList();
-        notifyIntegrationsChanged();
-      } catch (_) { el('uf-api-msg').textContent = 'Failed'; el('uf-api-msg').style.color = 'var(--red)'; }
-    });
-    el('uf-api-test').addEventListener('click', async () => {
-      if (!_editId) { el('uf-api-msg').textContent = 'Save first'; return; }
-      try {
-        const r = await fetch(`/api/auth/integrations/${_editId}/test`, { method: 'POST', credentials: 'same-origin' });
-        const d = await r.json();
-        // Backend returns {ok: bool, message: str}
-        if (d.ok) {
-          el('uf-api-msg').textContent = d.message || 'Connected';
-          el('uf-api-msg').style.color = 'var(--green,#50fa7b)';
-        } else {
-          el('uf-api-msg').textContent = (d.message || d.error || d.detail || `HTTP ${r.status}`).slice(0, 360);
-          el('uf-api-msg').style.color = 'var(--red)';
-        }
-      } catch (e) { el('uf-api-msg').textContent = 'Error: ' + e.message; el('uf-api-msg').style.color = 'var(--red)'; }
-    });
-  }
-
-  // ── CalDAV form (supports add + edit per account) ──
-  async function showCalDavForm(editId) {
-    const isNew = !editId || editId === 'new';
-    formEl.innerHTML = `
-      <div class="admin-card" style="margin-top:8px">
-        <h2 style="font-size:13px;display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent, var(--red));flex-shrink:0;"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>${isNew ? 'Add CalDAV Calendar' : 'Edit CalDAV Calendar'}</h2>
-        <div class="settings-col">
-          <div class="settings-row"><label class="settings-label">Label</label><input id="uf-caldav-label" class="settings-input" placeholder="e.g. Work, Personal"></div>
-          <div class="settings-row"><label class="settings-label">Server URL</label><input id="uf-caldav-url" class="settings-input" placeholder="https://www.google.com/calendar/dav/you@gmail.com/user/"></div>
-          <div class="settings-row"><label class="settings-label">Username</label><input id="uf-caldav-user" class="settings-input" placeholder="you@example.com"></div>
-          <div class="settings-row"><label class="settings-label">Password</label><input id="uf-caldav-pass" class="settings-input" type="password" placeholder="${isNew ? '' : 'Leave blank to keep existing'}"></div>
-          <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
-            <span id="uf-caldav-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-caldav-test" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Test</button>
-            <button class="admin-btn-add" id="uf-caldav-save" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">Save</button>
-            <button class="admin-btn-add" id="uf-caldav-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Cancel</button>
-          </div>
-        </div>
-      </div>`;
-
-    if (!isNew) {
-      try {
-        const r = await fetch('/api/calendar/config/accounts', { credentials: 'same-origin' });
-        const d = await r.json();
-        const acc = (d.accounts || []).find(a => a.id === editId);
-        if (acc) {
-          el('uf-caldav-label').value = acc.label || '';
-          el('uf-caldav-url').value = acc.url || '';
-          el('uf-caldav-user').value = acc.username || '';
-        }
-      } catch (_) {}
-    }
-
-    el('uf-caldav-cancel').addEventListener('click', () => { formEl.style.display = 'none'; });
-
-    const _runCalDavTest = async () => {
-      const body = {
-        url: el('uf-caldav-url').value.trim(),
-        username: el('uf-caldav-user').value.trim(),
-        password: el('uf-caldav-pass').value,
-      };
-      if (!isNew && !body.password) body.account_id = editId;
-      try {
-        const r = await fetch('/api/calendar/test', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        return await r.json();
-      } catch (e) {
-        return { ok: false, error: 'Network error: ' + e.message };
-      }
-    };
-
-    const _setCalDavMsg = (text, ok) => {
-      const msg = el('uf-caldav-msg');
-      msg.textContent = text;
-      msg.style.color = ok ? 'var(--green, #50fa7b)' : 'var(--red)';
-    };
-
-    el('uf-caldav-save').addEventListener('click', async () => {
-      _setCalDavMsg('Testing…', true);
-      el('uf-caldav-msg').style.color = '';
-      const d = await _runCalDavTest();
-      if (!d.ok) {
-        _setCalDavMsg(d.error || 'Connection failed — not saved', false);
-        return;
-      }
-      try {
-        const payload = {
-          label: el('uf-caldav-label').value.trim(),
-          url: el('uf-caldav-url').value.trim(),
-          username: el('uf-caldav-user').value.trim(),
-          password: el('uf-caldav-pass').value,
-        };
-        let resp;
-        if (isNew) {
-          resp = await fetch('/api/calendar/config/accounts', {
-            method: 'POST', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-        } else {
-          resp = await fetch(`/api/calendar/config/accounts/${editId}`, {
-            method: 'PUT', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-        }
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => ({}));
-          _setCalDavMsg(err.detail || 'Save failed', false);
-          return;
-        }
-        _setCalDavMsg('Saved', true);
-        formEl.style.display = 'none';
-        await renderList();
-        notifyIntegrationsChanged();
-      } catch (_) {
-        _setCalDavMsg('Save failed', false);
-      }
-    });
-
-    el('uf-caldav-test').addEventListener('click', async () => {
-      _setCalDavMsg('Testing…', true);
-      el('uf-caldav-msg').style.color = '';
-      const d = await _runCalDavTest();
-      _setCalDavMsg(d.ok ? 'Connected' : (d.error || 'Failed'), d.ok);
-    });
-  }
-
-  // ── CardDAV form + contacts manager ──
-  async function showCardDavForm() {
-    formEl.innerHTML = `
-      <div class="admin-card" style="margin-top:8px">
-        <h2 style="font-size:13px;display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent, var(--red));flex-shrink:0;"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Contacts (CardDAV)</h2>
-        <div class="settings-col">
-          <div class="settings-row"><label class="settings-label">URL</label><input id="uf-carddav-url" class="settings-input" placeholder="http://localhost:5232/user/contacts/"></div>
-          <div class="settings-row"><label class="settings-label">Username</label><input id="uf-carddav-user" class="settings-input"></div>
-          <div class="settings-row"><label class="settings-label">Password</label><input id="uf-carddav-pass" class="settings-input" type="password"></div>
-          <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
-            <span id="uf-carddav-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-carddav-save" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-              Save
-            </button>
-            <button class="admin-btn-add" id="uf-carddav-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-              Cancel
-            </button>
-          </div>
-        </div>
-      </div>
-      <div class="admin-card contacts-manager" style="margin-top:8px">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-          <h2 style="font-size:13px;margin:0;display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent, var(--red));flex-shrink:0;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Contacts Import <span id="cm-count" style="opacity:0.5;font-weight:normal;font-size:11px;"></span></h2>
-          <button class="admin-btn-sm" id="cm-import-btn" style="margin-left:auto;">Import</button>
-          <button class="admin-btn-sm" id="cm-export-vcf-btn">Export .vcf</button>
-          <button class="admin-btn-sm" id="cm-export-csv-btn">Export .csv</button>
-          <button class="admin-btn-sm" id="cm-add-toggle">+ Add</button>
-          <input type="file" id="cm-import-file" accept=".vcf,.csv,text/vcard,text/csv" multiple style="display:none">
-        </div>
-        <div id="cm-add-row" class="contacts-add-row" style="display:none;flex-direction:column;gap:4px;">
-          <input id="cm-add-name" class="settings-input" placeholder="Name">
-          <input id="cm-add-email" class="settings-input" placeholder="email@example.com">
-          <input id="cm-add-phone" class="settings-input" placeholder="Phone (optional)">
-          <input id="cm-add-address" class="settings-input" placeholder="Address (optional)">
-          <div style="display:flex;gap:6px;justify-content:flex-end;"><button class="admin-btn-sm" id="cm-add-save">Save</button></div>
-        </div>
-        <input type="text" id="cm-search" class="settings-input" placeholder="Search contacts (name, email, phone, address)" style="margin-top:6px;">
-        <div id="cm-list" class="contacts-list"><div style="opacity:0.4;font-size:11px;padding:8px 2px;">Loading…</div></div>
-      </div>`;
-    try {
-      const r = await fetch('/api/contacts/config', { credentials: 'same-origin' }); const d = await r.json();
-      el('uf-carddav-url').value = d.url || ''; el('uf-carddav-user').value = d.username || '';
-      // Server masks the password as '***' when one is saved (or '' when
-      // none). Surface that state via the input's placeholder so users
-      // can tell their password is already on file without us echoing it.
-      const passInput = el('uf-carddav-pass');
-      if (passInput && d.password) passInput.placeholder = '(unchanged)';
-    } catch (_) {}
-    el('uf-carddav-cancel').addEventListener('click', () => { formEl.style.display = 'none'; });
-    el('uf-carddav-save').addEventListener('click', async () => {
-      const body = { carddav_url: el('uf-carddav-url').value, carddav_username: el('uf-carddav-user').value };
-      if (el('uf-carddav-pass').value) body.carddav_password = el('uf-carddav-pass').value;
-      try {
-        await fetch('/api/contacts/config', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        el('uf-carddav-msg').textContent = 'Saved';
-        el('uf-carddav-msg').style.color = 'var(--green, #50fa7b)';
-        // Refresh both the sub-panel (contacts manager) AND the
-        // outer integrations list so the CardDAV row appears
-        // immediately instead of waiting for a page reload.
-        await _renderContactsManager();
-        await renderList();
-        notifyIntegrationsChanged();
-      } catch (_) {
-        el('uf-carddav-msg').textContent = 'Failed';
-        el('uf-carddav-msg').style.color = 'var(--red)';
-      }
-    });
-    // Add-row toggle + save
-    el('cm-add-toggle')?.addEventListener('click', () => {
-      const row = el('cm-add-row');
-      const open = row.style.display !== 'none';
-      row.style.display = open ? 'none' : 'flex';
-      if (!open) el('cm-add-name')?.focus();
-    });
-    el('cm-add-save')?.addEventListener('click', async () => {
-      const name = el('cm-add-name').value.trim();
-      const email = el('cm-add-email').value.trim();
-      const phone = el('cm-add-phone')?.value.trim() || '';
-      const address = el('cm-add-address')?.value.trim() || '';
-      // Need at least a name or email; address-only entries without a
-      // name aren't useful as a contact.
-      if (!name && !email) { (name ? el('cm-add-email') : el('cm-add-name')).focus(); return; }
-      try {
-        await fetch('/api/contacts/add', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, email, phone, address }) });
-      } catch (_) {}
-      el('cm-add-name').value = '';
-      el('cm-add-email').value = '';
-      if (el('cm-add-phone')) el('cm-add-phone').value = '';
-      if (el('cm-add-address')) el('cm-add-address').value = '';
-      el('cm-add-row').style.display = 'none';
-      await _renderContactsManager();
-    });
-    const _downloadContacts = async (format) => {
-      const btn = el(format === 'csv' ? 'cm-export-csv-btn' : 'cm-export-vcf-btn');
-      const orig = btn ? btn.textContent : '';
-      if (btn) { btn.textContent = 'Exporting...'; btn.disabled = true; }
-      try {
-        const res = await fetch(`/api/contacts/export?format=${encodeURIComponent(format)}`, { credentials: 'same-origin' });
-        if (!res.ok) throw new Error('Export failed');
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = format === 'csv' ? 'odysseus-contacts.csv' : 'odysseus-contacts.vcf';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } catch (_) {
-        uiModule.showError ? uiModule.showError('Export failed') : alert('Export failed');
-      } finally {
-        if (btn) { btn.textContent = orig; btn.disabled = false; }
-      }
-    };
-    el('cm-export-vcf-btn')?.addEventListener('click', () => _downloadContacts('vcf'));
-    el('cm-export-csv-btn')?.addEventListener('click', () => _downloadContacts('csv'));
-
-    // Import .vcf/.csv — read each selected file as text, concatenate by type,
-    // then POST. Imported CardDAV contacts immediately feed email autocomplete
-    // because compose searches /api/contacts/search.
-    el('cm-import-btn')?.addEventListener('click', () => el('cm-import-file')?.click());
-    el('cm-import-file')?.addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files || []);
-      if (!files.length) return;
-      const btn = el('cm-import-btn');
-      const orig = btn ? btn.textContent : '';
-      if (btn) { btn.textContent = 'Importing…'; btn.disabled = true; }
-      try {
-        const texts = await Promise.all(files.map(f => f.text()));
-        const vcfParts = [];
-        const csvParts = [];
-        texts.forEach((text, idx) => {
-          const name = (files[idx]?.name || '').toLowerCase();
-          if (name.endsWith('.csv') || !String(text || '').toUpperCase().includes('BEGIN:VCARD')) csvParts.push(text);
-          else vcfParts.push(text);
-        });
-        let imported = 0, total = 0, failed = 0;
-        const _postImport = async (body) => {
-          const r = await fetch('/api/contacts/import', {
-            method: 'POST', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-          });
-          const d = await r.json();
-          if (d.error) throw new Error(d.error);
-          imported += Number(d.imported || 0);
-          total += Number(d.total || 0);
-          failed += Number(d.failed || 0);
-        };
-        if (vcfParts.length) await _postImport({ vcf: vcfParts.join('\n') });
-        if (csvParts.length) await _postImport({ csv: csvParts.join('\n') });
-        if (!vcfParts.length && !csvParts.length) throw new Error('No contact data found');
-        const msg = `Imported ${imported}/${total}` + (failed ? ` (${failed} failed)` : '');
-        uiModule.showToast ? uiModule.showToast(msg) : null;
-      } catch (err) {
-        uiModule.showError ? uiModule.showError(err?.message || 'Import failed') : alert(err?.message || 'Import failed');
-      } finally {
-        if (btn) { btn.textContent = orig; btn.disabled = false; }
-        e.target.value = '';
-        await _renderContactsManager();
-      }
-    });
-    await _renderContactsManager();
-  }
-
-  // Render the contacts list inside the manager card with inline edit +
-  // delete. Each row: name + emails; pencil flips to editable inputs.
-  async function _renderContactsManager() {
-    const list = el('cm-list');
-    if (!list) return;
-    let contacts = [];
-    try {
-      const r = await fetch('/api/contacts/list', { credentials: 'same-origin' });
-      const d = await r.json();
-      contacts = d.contacts || [];
-    } catch (_) {
-      list.innerHTML = '<div style="opacity:0.5;font-size:11px;padding:8px 2px;">Failed to load contacts (check CardDAV config above).</div>';
-      return;
-    }
-    const cnt = el('cm-count');
-    if (cnt) cnt.textContent = contacts.length ? `(${contacts.length})` : '';
-    if (!contacts.length) {
-      list.innerHTML = '<div style="opacity:0.4;font-size:11px;padding:8px 2px;">No contacts yet.</div>';
-      return;
-    }
-    // Sort by name for a stable list.
-    contacts.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-
-    // Live filter — search across name/emails/phones/address.
-    const searchInput = el('cm-search');
-    const q = (searchInput?.value || '').trim().toLowerCase();
-    const filtered = !q ? contacts : contacts.filter(c => {
-      const hay = [
-        c.name || '',
-        (c.emails || []).join(' '),
-        (c.phones || []).join(' '),
-        c.address || '',
-      ].join(' ').toLowerCase();
-      return hay.includes(q);
-    });
-    if (cnt) cnt.textContent = contacts.length ? `(${filtered.length}/${contacts.length})` : '';
-
-    if (!filtered.length) {
-      list.innerHTML = `<div style="opacity:0.4;font-size:11px;padding:8px 2px;">${q ? 'No matches.' : 'No contacts yet.'}</div>`;
-    } else {
-      list.innerHTML = filtered.map(c => {
-        const emails = (c.emails || []).join(', ');
-        const phones = (c.phones || []).join(', ');
-        const address = c.address || '';
-        const sub = [emails, phones, address].filter(Boolean).join(' · ');
-        return `<div class="contact-row" data-uid="${esc(c.uid)}">
-          <div class="contact-row-view" style="display:flex;align-items:center;gap:8px;">
-            <div style="flex:1;min-width:0;">
-              <div class="contact-name" style="font-size:12px;font-weight:600;">${esc(c.name || '(no name)')}</div>
-              <div class="contact-sub" style="font-size:10px;opacity:0.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub)}</div>
-            </div>
-            <button class="admin-btn-sm contact-edit" title="Edit" style="display:inline-flex;align-items:center;gap:4px;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 35%, var(--border));">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-              Edit
-            </button>
-            <button class="admin-btn-sm contact-del" title="Delete" style="opacity:0.85;display:inline-flex;align-items:center;gap:4px;">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-              Delete
-            </button>
-          </div>
-          <div class="contact-row-edit" style="display:none;flex-direction:column;gap:4px;">
-            <input class="settings-input contact-edit-name" value="${esc(c.name || '')}" placeholder="Name">
-            <input class="settings-input contact-edit-emails" value="${esc(emails)}" placeholder="email1, email2">
-            <input class="settings-input contact-edit-phones" value="${esc(phones)}" placeholder="phone1, phone2">
-            <input class="settings-input contact-edit-address" value="${esc(address)}" placeholder="Address">
-            <div style="display:flex;gap:6px;"><button class="admin-btn-sm contact-save">Save</button><button class="admin-btn-sm contact-cancel" style="opacity:0.7;">Cancel</button></div>
-          </div>
-        </div>`;
-      }).join('');
-    }
-
-    // Wire the search input — debounced so we don't refetch on every key.
-    if (searchInput && !searchInput._wired) {
-      searchInput._wired = true;
-      let _t;
-      searchInput.addEventListener('input', () => {
-        clearTimeout(_t);
-        _t = setTimeout(() => _renderContactsManager(), 80);
-      });
-    }
-    // Stash latest contacts so the search input doesn't have to refetch.
-    list._lastContacts = contacts;
-    // Wire each row's edit / delete / save / cancel.
-    list.querySelectorAll('.contact-row').forEach(row => {
-      const uid = row.dataset.uid;
-      const view = row.querySelector('.contact-row-view');
-      const editForm = row.querySelector('.contact-row-edit');
-      row.querySelector('.contact-edit')?.addEventListener('click', () => {
-        view.style.display = 'none';
-        editForm.style.display = 'flex';
-      });
-      row.querySelector('.contact-cancel')?.addEventListener('click', () => {
-        editForm.style.display = 'none';
-        view.style.display = 'flex';
-      });
-      row.querySelector('.contact-save')?.addEventListener('click', async () => {
-        const body = {
-          name: row.querySelector('.contact-edit-name').value.trim(),
-          emails: row.querySelector('.contact-edit-emails').value.split(',').map(s => s.trim()).filter(Boolean),
-          phones: row.querySelector('.contact-edit-phones').value.split(',').map(s => s.trim()).filter(Boolean),
-          address: row.querySelector('.contact-edit-address')?.value.trim() || '',
-        };
-        try {
-          await fetch('/api/contacts/' + encodeURIComponent(uid), { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        } catch (_) {}
-        await _renderContactsManager();
-      });
-      row.querySelector('.contact-del')?.addEventListener('click', async () => {
-        const ok = uiModule.styledConfirm
-          ? await uiModule.styledConfirm('Delete this contact?', { confirmText: 'Delete', danger: true })
-          : window.confirm('Delete this contact?');
-        if (!ok) return;
-        try {
-          await fetch('/api/contacts/' + encodeURIComponent(uid), { method: 'DELETE', credentials: 'same-origin' });
-        } catch (_) {}
-        await _renderContactsManager();
-      });
-    });
-  }
-
-  // ── Email form (multi-account) ──
-  // When editId is a real account id, edit that row. When editId is falsy or 'new',
-  // create a fresh account. Posts to /api/email/accounts, never to the legacy
-  // /api/email/config which would overwrite the default.
-  async function showEmailForm(editId) {
-    const isEdit = editId && editId !== 'new' && editId !== '__email__';
-    let existing = null;
-    if (isEdit) {
-      try {
-        const r = await fetch('/api/email/accounts', { credentials: 'same-origin' });
-        const d = await r.json();
-        existing = (d.accounts || []).find(a => a.id === editId) || null;
-      } catch (_) {}
-    }
-    const placeholderPass = (isEdit && existing) ? '(leave blank to keep current)' : '';
-    // Small `?` indicator next to each label (native title tooltip).
-    const _hint = (tip) =>
-      `<span class="uf-hint" title="${esc(tip)}" aria-label="${esc(tip)}" tabindex="0" `
-      + `style="display:inline-block;width:13px;height:13px;border-radius:50%;`
-      + `border:1px solid currentColor;font-size:9px;line-height:11px;text-align:center;`
-      + `opacity:0.45;margin-left:5px;cursor:help;vertical-align:1px;font-weight:600;">?</span>`;
-    // Provider presets — picking one auto-fills IMAP + SMTP host/port.
-    // Dovecot is IMAP-only here; the host is intentionally blank because
-    // it may be remote (DNS, LAN, Tailscale), not localhost.
-    const PROVIDERS = {
-      gmail:    { label: 'Gmail',                   emailEx: 'you@gmail.com',     imap: { host: 'imap.gmail.com',           port: 993, starttls: false }, smtp: { host: 'smtp.gmail.com',     port: 465 } },
-      google_workspace: { label: 'Google Workspace / .edu', emailEx: 'you@yourschool.edu', imap: { host: 'imap.gmail.com', port: 993, starttls: false }, smtp: { host: 'smtp.gmail.com', port: 587 }, oauth: 'google' },
-      migadu:   { label: 'Migadu',                  emailEx: 'you@yourdomain.com', imap: { host: 'imap.migadu.com',          port: 993, starttls: false }, smtp: { host: 'smtp.migadu.com',    port: 465 } },
-      icloud:   { label: 'iCloud',                  emailEx: 'you@icloud.com',    imap: { host: 'imap.mail.me.com',         port: 993, starttls: false }, smtp: { host: 'smtp.mail.me.com',   port: 587 } },
-      outlook:  { label: 'Outlook / Office 365',    emailEx: 'you@outlook.com',   imap: { host: 'outlook.office365.com',    port: 993, starttls: false }, smtp: { host: 'smtp.office365.com', port: 587 } },
-      fastmail: { label: 'Fastmail',                emailEx: 'you@fastmail.com',  imap: { host: 'imap.fastmail.com',        port: 993, starttls: false }, smtp: { host: 'smtp.fastmail.com',  port: 465 } },
-      yahoo:    { label: 'Yahoo',                   emailEx: 'you@yahoo.com',     imap: { host: 'imap.mail.yahoo.com',      port: 993, starttls: false }, smtp: { host: 'smtp.mail.yahoo.com', port: 465 } },
-      dovecot:  { label: 'Dovecot IMAP (no SMTP)',  emailEx: 'you@example.com',   imap: { host: '',                         port: 31143, starttls: false }, smtp: { host: '',                   port: 465 } },
-    };
-    const _providerOptions = Object.entries(PROVIDERS)
-      .map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('');
-    // Provider logos — small SVGs the custom dropdown renders next to each
-    // option. Letter-in-brand-color circle for known providers; outline
-    // envelope for "Custom…". Inline SVG (no external assets, no emoji).
-    const _letterLogo = (letter, bg) => `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style="flex-shrink:0"><circle cx="12" cy="12" r="11" fill="${bg}"/><text x="12" y="16.5" font-size="13" font-weight="700" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif">${letter}</text></svg>`;
-    const _customLogo = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;opacity:0.7"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>';
-    const PROV_LOGO = {
-      '':       _customLogo,
-      gmail:    _letterLogo('G', '#ea4335'),
-      google_workspace: _letterLogo('G', '#ea4335'),
-      migadu:   _letterLogo('M', '#3aa39d'),
-      icloud:   _letterLogo('i', '#3693f3'),
-      outlook:  _letterLogo('O', '#0078d4'),
-      fastmail: _letterLogo('F', '#4a5fbb'),
-      yahoo:    _letterLogo('Y', '#6001d2'),
-      dovecot:  _letterLogo('D', '#6b7280'),
-    };
-    const _provOptionRows = [['', 'Custom…'], ...Object.entries(PROVIDERS).map(([k, v]) => [k, v.label])]
-      .map(([k, label]) => `<button type="button" class="ufp-option" data-value="${esc(k)}" style="display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;background:transparent;border:0;color:var(--fg);font:inherit;cursor:pointer;text-align:left;">${PROV_LOGO[k] || _customLogo}<span>${esc(label)}</span></button>`).join('');
-    const _smtpSecurity = (acct) => acct?.smtp_security || ((parseInt(acct?.smtp_port || 465) === 587) ? 'starttls' : 'ssl');
-    formEl.innerHTML = `
-      <div class="admin-card" style="margin-top:8px">
-        <h2 style="font-size:13px">${isEdit ? 'Edit' : 'Add'} Email Account</h2>
-        <div class="settings-col">
-          <div class="settings-row"><label class="settings-label">Provider${_hint('Pick a known provider to auto-fill the IMAP and SMTP host/port. Choose Custom to type your own.')}</label>
-            <div class="ufp-wrap" style="position:relative;flex:1;min-width:0;">
-              <select id="uf-email-provider" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;"><option value="">Custom…</option>${_providerOptions}</select>
-              <button type="button" id="uf-email-provider-trigger" class="settings-select" style="display:flex;align-items:center;gap:8px;cursor:pointer;text-align:left;width:100%;padding-right:24px;position:relative;">
-                <span class="ufp-icon" style="display:inline-flex;align-items:center;">${PROV_LOGO['']}</span>
-                <span class="ufp-label" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Custom…</span>
-                <span aria-hidden="true" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);opacity:0.5;font-size:10px;pointer-events:none;">▾</span>
-              </button>
-              <div id="uf-email-provider-menu" style="display:none;position:absolute;top:calc(100% + 2px);left:0;right:0;z-index:1000;background:var(--panel);border:1px solid var(--border);border-radius:6px;max-height:280px;overflow-y:auto;box-shadow:0 6px 18px rgba(0,0,0,0.25);">${_provOptionRows}</div>
-            </div>
-          </div>
-          <div id="uf-email-provider-note" style="display:none;font-size:11px;line-height:1.5;padding:8px 10px;margin:2px 0 4px;border:1px solid color-mix(in srgb, var(--fg) 15%, transparent);border-left:3px solid var(--accent, var(--red));border-radius:4px;background:color-mix(in srgb, var(--fg) 4%, transparent);"></div>
-          <div class="settings-row"><label class="settings-label">Name${_hint('Optional label for this account (e.g. “Work” or “Personal”). Leave blank to use the email address.')}</label><input id="uf-email-name" class="settings-input" placeholder="(optional — leave blank to use email)"></div>
-          <div class="settings-row"><label class="settings-label">Email${_hint('Your email address. Used as the From: header on outgoing mail and as the display label when Name is blank.')}</label><input id="uf-email-from" class="settings-input" placeholder="you@example.com"></div>
-          <div class="settings-row"><label class="settings-label">Display Name${_hint('Your name as it appears in the From: field of emails you send, e.g. Jane Smith. Auto-filled from Google during OAuth.')}</label><input id="uf-display-name" class="settings-input" placeholder="Your Name"></div>
-          <div id="uf-oauth-section" style="display:none;margin:8px 0;padding:10px;border:1px solid var(--border);border-radius:6px;background:color-mix(in srgb,var(--accent,#50fa7b) 6%,transparent)">
-            <div style="font-size:11px;font-weight:600;margin-bottom:6px">Google OAuth2 — required for Workspace / .edu accounts</div>
-            <div id="uf-oauth-status" style="font-size:11px;opacity:0.7;margin-bottom:6px">${existing && existing.oauth_provider === 'google' ? '✓ Connected via Google OAuth' : 'Not connected — click below to authorize'}</div>
-            <button type="button" id="uf-oauth-btn" class="admin-btn-add" style="font-size:11px">${existing && existing.oauth_provider === 'google' ? 'Reconnect with Google' : 'Connect with Google'}</button>
-          </div>
-          <div style="font-size:11px;font-weight:600;opacity:0.6;margin:4px 0 2px;display:flex;align-items:center;gap:5px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent, var(--red));flex-shrink:0;" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>IMAP (Receiving)</div>
-          <div class="settings-row"><label class="settings-label">Host${_hint('Your IMAP server, e.g. imap.gmail.com, imap.migadu.com, a LAN host, or a Tailscale IP for Dovecot.')}</label><input id="uf-imap-host" class="settings-input" placeholder="imap.example.com"></div>
-          <div class="settings-row"><label class="settings-label">Port${_hint('993 for IMAPS (most providers), 143 for plain or STARTTLS. Local servers often use a custom port like 31143.')}</label><input id="uf-imap-port" class="settings-input" type="number" placeholder="993" style="max-width:100px"></div>
-          <div class="settings-row"><label class="settings-label">Username${_hint('Yes — your full email address goes here too (e.g. you@gmail.com). Same as the Email field above for almost every provider.')}</label><input id="uf-imap-user" class="settings-input" placeholder="you@example.com"></div>
-          <div class="uf-password-section"><div class="settings-row"><label class="settings-label">Password${_hint('For Gmail, iCloud, and Yahoo: paste your App Password (NOT your normal account password). For Migadu and Fastmail, your mailbox password usually works. Outlook / Office 365 generally requires OAuth and will not work with this password form.')}</label><input id="uf-imap-pass" class="settings-input" type="password" placeholder="${placeholderPass}"></div></div>
-          <div class="settings-row"><label class="settings-label">STARTTLS${_hint('Turn ON for port 143/587 to upgrade plain to TLS. Turn OFF for port 993 (IMAPS — already encrypted) or a local server with no TLS configured.')}</label><label class="admin-switch" style="margin-left:0"><input type="checkbox" id="uf-imap-starttls" checked><span class="admin-slider"></span></label></div>
-          <div style="font-size:11px;font-weight:600;opacity:0.6;margin:8px 0 2px;display:flex;align-items:center;gap:5px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent, var(--red));flex-shrink:0;" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>SMTP (Sending) <span style="font-weight:normal;opacity:0.7">— optional, leave blank for read-only</span></div>
-          <div class="settings-row"><label class="settings-label">Host${_hint('Your outgoing-mail server, e.g. smtp.gmail.com. Leave blank to make this account read-only.')}</label><input id="uf-smtp-host" class="settings-input" placeholder="smtp.example.com"></div>
-          <div class="settings-row"><label class="settings-label">Port${_hint('465 for SSL/SMTPS, 587 for STARTTLS. 25 is usually blocked by ISPs.')}</label><input id="uf-smtp-port" class="settings-input" type="number" placeholder="465" style="max-width:100px"></div>
-          <div class="settings-row"><label class="settings-label">Security${_hint('SSL for port 465, STARTTLS for port 587, or None for local SMTP bridges such as Proton Mail Bridge.')}</label><select id="uf-smtp-security" class="settings-select"><option value="ssl">SSL</option><option value="starttls">STARTTLS</option><option value="none">None</option></select></div>
-          <div class="settings-row"><label class="settings-label">Same as IMAP${_hint('Use the IMAP username and password for SMTP too (right for almost every provider). Turn off to enter separate SMTP credentials.')}</label><label class="admin-switch" style="margin-left:0"><input type="checkbox" id="uf-smtp-same" checked><span class="admin-slider"></span></label></div>
-          <div class="settings-row uf-smtp-creds"><label class="settings-label">Username${_hint('Usually the same as your IMAP username (your email address).')}</label><input id="uf-smtp-user" class="settings-input"></div>
-          <div class="settings-row uf-smtp-creds"><label class="settings-label">Password${_hint('Your SMTP password — often the same as your IMAP password. Outlook / Office 365 generally requires OAuth and will not work with this password form.')}</label><input id="uf-smtp-pass" class="settings-input" type="password" placeholder="${placeholderPass}"></div>
-          <div class="settings-row" style="margin-top:4px"><label class="settings-label">Default${_hint('Use this account whenever no specific account is chosen.')}</label><label class="admin-switch" style="margin-left:0"><input type="checkbox" id="uf-email-default"><span class="admin-slider"></span></label><span style="font-size:10px;opacity:0.5;margin-left:6px">Used when nothing else is selected</span></div>
-          <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
-            <span id="uf-email-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-email-test" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">
-              <span class="uf-email-test-ico" style="display:inline-flex;width:11px;height:11px;align-items:center;justify-content:center;">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 4 12 14.01 9 11.01"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-              </span>
-              Test
-            </button>
-            <button class="admin-btn-add" id="uf-email-save" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">
-              <span class="uf-email-save-ico" style="display:inline-flex;width:11px;height:11px;align-items:center;justify-content:center;">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-              </span>
-              <span class="uf-email-save-label">${isEdit ? 'Save' : 'Create'}</span>
-            </button>
-            <button class="admin-btn-add" id="uf-email-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-              Cancel
-            </button>
-          </div>
-        </div>
-      </div>`;
-
-    // Provider-specific helper notes — surfaces for providers that
-    // require an app-specific password (Gmail killed basic IMAP auth
-    // in 2022; iCloud + Yahoo follow the same model). The Generate
-    // button opens the right page in a new tab and copies the URL for
-    // mobile / cross-device flows.
-    const PROVIDER_NOTES = {
-      gmail: {
-        title: 'Gmail needs an App Password',
-        body: 'Your regular Google password won\'t work for IMAP. Generate a 16-character App Password (requires 2-Step Verification enabled) and paste it as the Password.',
-        url: 'https://myaccount.google.com/apppasswords',
-      },
-      icloud: {
-        title: 'iCloud needs an App-Specific Password',
-        body: 'Sign in to your Apple ID, go to Sign-In and Security → App-Specific Passwords, and generate one (requires 2FA on your Apple ID).',
-        url: 'https://account.apple.com/account/manage',
-      },
-      yahoo: {
-        title: 'Yahoo needs an App Password',
-        body: 'Generate an App Password from Yahoo Account Security (requires 2-Step Verification enabled) and paste it as the Password.',
-        url: 'https://login.yahoo.com/account/security/app-passwords',
-      },
-      outlook: {
-        title: 'Outlook / Office 365 needs OAuth',
-        body: 'Microsoft disables normal password login for IMAP/SMTP in most Outlook and Microsoft 365 accounts. Odysseus does not support Microsoft OAuth/Graph mail yet, so this preset is only a placeholder for future support.',
-        url: 'https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/disable-basic-authentication-in-exchange-online',
-        linkLabel: 'Read Microsoft note',
-      },
-    };
-    const noteEl = el('uf-email-provider-note');
-    const _copyProviderUrl = async (text) => {
-      const value = String(text || '');
-      if (!value) return false;
-      if (navigator.clipboard && window.isSecureContext) {
-        try {
-          await navigator.clipboard.writeText(value);
-          return true;
-        } catch (_) {
-          // Fall through to the textarea path below.
-        }
-      }
-      const ta = document.createElement('textarea');
-      ta.value = value;
-      ta.setAttribute('readonly', 'readonly');
-      ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;z-index:-1;';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      ta.setSelectionRange(0, value.length);
-      let ok = false;
-      try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
-      ta.remove();
-      return ok;
-    };
-    if (noteEl && !noteEl._ufProviderCopyWired) {
-      noteEl._ufProviderCopyWired = true;
-      noteEl.addEventListener('click', async (e) => {
-        const copyBtn = e.target.closest?.('.uf-prov-copy');
-        if (!copyBtn || !noteEl.contains(copyBtn)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const url = copyBtn.dataset.url || '';
-        const orig = copyBtn.innerHTML;
-        const ok = await _copyProviderUrl(url);
-        if (!ok) {
-          uiModule.showError?.('Copy failed');
-          return;
-        }
-        uiModule.showToast?.('Copied');
-        copyBtn.innerHTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> Copied';
-        setTimeout(() => {
-          if (copyBtn.isConnected) copyBtn.innerHTML = orig;
-        }, 1500);
-      });
-    }
-    const _renderProviderNote = (key) => {
-      const n = PROVIDER_NOTES[key];
-      if (!n) { noteEl.style.display = 'none'; noteEl.innerHTML = ''; return; }
-      noteEl.style.display = '';
-      noteEl.innerHTML = `
-        <div style="font-weight:600;margin-bottom:3px;">${esc(n.title)}</div>
-        <div style="opacity:0.8;margin-bottom:6px;">${esc(n.body)}</div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer" class="admin-btn-sm" style="background:var(--red);border-color:var(--red);color:#fff;text-decoration:none;display:inline-flex;align-items:center;gap:5px;font-weight:600;">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-            ${esc(n.linkLabel || 'Generate App Password')}
-          </a>
-          <button type="button" class="admin-btn-sm uf-prov-copy" data-url="${esc(n.url)}" style="opacity:0.7;display:inline-flex;align-items:center;gap:5px;">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            Copy link
-          </button>
-        </div>`;
-    };
-
-    // Show/hide the OAuth section and password fields based on provider selection.
-    function _syncOauthUI(providerKey) {
-      const p = PROVIDERS[providerKey];
-      const isOauth = !!(p && p.oauth);
-      el('uf-oauth-section').style.display = isOauth ? '' : 'none';
-      formEl.querySelectorAll('.uf-password-section').forEach(r => {
-        r.style.display = isOauth ? 'none' : '';
-      });
-    }
-
-    // Custom dropdown wire-up — the native <select> stays in the DOM as the
-    // data source and accessibility target, but the visible UI is a button +
-    // popup so each provider row can render with its SVG logo. Selecting an
-    // option updates select.value and dispatches a `change` event so the
-    // existing autofill handler below runs unchanged.
-    (() => {
-      const trigger = el('uf-email-provider-trigger');
-      const menu = el('uf-email-provider-menu');
-      const sel = el('uf-email-provider');
-      if (!trigger || !menu || !sel) return;
-      const labelEl = trigger.querySelector('.ufp-label');
-      const iconEl = trigger.querySelector('.ufp-icon');
-      const _setFromKey = (k) => {
-        const row = menu.querySelector(`.ufp-option[data-value="${k}"]`);
-        const lbl = row?.querySelector('span')?.textContent || 'Custom…';
-        if (labelEl) labelEl.textContent = lbl;
-        if (iconEl) iconEl.innerHTML = PROV_LOGO[k] || _customLogo;
-      };
-      // Menu is reused (hidden, not recreated). _closeMenu hides it and tears
-      // down its outside-click listener + Escape-stack entry; bindMenuDismiss is
-      // re-registered fresh on each open (see _openMenu).
-      let _closeMenu = () => { menu.style.display = 'none'; };
-      const _openMenu = () => {
-        menu.style.display = 'block';
-        // Drop-up when there's not enough room below the trigger.
-        const tRect = trigger.getBoundingClientRect();
-        const mRect = menu.getBoundingClientRect();
-        const below = window.innerHeight - tRect.bottom;
-        const above = tRect.top;
-        if (mRect.height > below && above > below) {
-          menu.style.top = 'auto'; menu.style.bottom = 'calc(100% + 2px)';
-        } else {
-          menu.style.top = 'calc(100% + 2px)'; menu.style.bottom = 'auto';
-        }
-        _closeMenu = bindMenuDismiss(menu, () => { menu.style.display = 'none'; }, (ev) => !menu.contains(ev.target) && ev.target !== trigger);
-      };
-      trigger.addEventListener('click', (e) => { e.stopPropagation(); menu.style.display === 'block' ? _closeMenu() : _openMenu(); });
-      menu.querySelectorAll('.ufp-option').forEach(btn => {
-        btn.addEventListener('mouseenter', () => { btn.style.background = 'color-mix(in srgb, var(--fg) 8%, transparent)'; });
-        btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const k = btn.dataset.value || '';
-          sel.value = k;
-          _setFromKey(k);
-          _closeMenu();
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-        });
-      });
-      _setFromKey(sel.value || '');
-    })();
-
-    // Provider preset → autofill IMAP + SMTP host/port + STARTTLS, set the
-    // helper note, and update the Email/Username placeholders to a
-    // provider-specific example so users see the right format at a glance.
-    el('uf-email-provider').addEventListener('change', (e) => {
-      const key = e.target.value;
-      _renderProviderNote(key);
-      _syncOauthUI(key);
-      const p = PROVIDERS[key];
-      if (!p) return;
-      el('uf-imap-host').value = p.imap.host;
-      el('uf-imap-port').value = p.imap.port;
-      el('uf-imap-starttls').checked = !!p.imap.starttls;
-      el('uf-smtp-host').value = p.smtp.host;
-      el('uf-smtp-port').value = p.smtp.port;
-      el('uf-smtp-security').value = p.smtp.security || ((parseInt(p.smtp.port || 465) === 587) ? 'starttls' : 'ssl');
-      if (p.emailEx) {
-        el('uf-email-from').placeholder = p.emailEx;
-        el('uf-imap-user').placeholder = p.emailEx;
-        el('uf-smtp-user').placeholder = p.emailEx;
-      }
-    });
-
-    // Init OAuth UI for accounts already connected via OAuth.
-    if (existing && existing.oauth_provider === 'google') _syncOauthUI('google_workspace');
-
-    // "Connect with Google" — save the account first, then redirect to OAuth.
-    el('uf-oauth-btn').addEventListener('click', async () => {
-      const body = _collectBody();
-      if (!body.name) body.name = body.from_address;
-      if (!body.name) { el('uf-email-msg').textContent = 'Enter a Name or Email first'; el('uf-email-msg').style.color = 'var(--red)'; return; }
-      const url = isEdit ? `/api/email/accounts/${editId}` : '/api/email/accounts';
-      const method = isEdit ? 'PUT' : 'POST';
-      const r = await fetch(url, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const d = await r.json();
-      if (!(d.ok || d.id)) { el('uf-email-msg').textContent = d.error || 'Save failed'; el('uf-email-msg').style.color = 'var(--red)'; return; }
-      const accId = isEdit ? editId : d.id;
-      window.location.href = `/api/email/oauth/google/authorize?account_id=${encodeURIComponent(accId)}`;
-    });
-
-    // "Same as IMAP" toggle — hide the SMTP creds rows when on.
-    const _syncSmtpSame = () => {
-      const same = el('uf-smtp-same').checked;
-      formEl.querySelectorAll('.uf-smtp-creds').forEach(r => {
-        r.style.display = same ? 'none' : '';
-      });
-    };
-    el('uf-smtp-same').addEventListener('change', _syncSmtpSame);
-    _syncSmtpSame();
-    if (existing) {
-      el('uf-email-name').value = existing.name || '';
-      el('uf-email-from').value = existing.from_address || '';
-      el('uf-display-name').value = existing.display_name || '';
-      el('uf-imap-host').value = existing.imap_host || '';
-      el('uf-imap-port').value = existing.imap_port || 993;
-      el('uf-imap-user').value = existing.imap_user || '';
-      el('uf-imap-starttls').checked = existing.imap_starttls !== false;
-      el('uf-smtp-host').value = existing.smtp_host || '';
-      el('uf-smtp-port').value = existing.smtp_port || 465;
-      el('uf-smtp-security').value = _smtpSecurity(existing);
-      el('uf-smtp-user').value = existing.smtp_user || '';
-      el('uf-email-default').checked = !!existing.is_default;
-      // If the saved SMTP user matches the IMAP user, keep the "Same as
-      // IMAP" toggle ON (and stay hidden). Otherwise turn it off so the
-      // separate SMTP credentials are visible for editing.
-      const sameCreds = !!(existing.imap_user && existing.smtp_user && existing.imap_user === existing.smtp_user);
-      el('uf-smtp-same').checked = sameCreds || !existing.smtp_user;
-      _syncSmtpSame();
-    } else {
-      el('uf-imap-port').value = 993;
-      el('uf-smtp-port').value = 465;
-      el('uf-smtp-security').value = 'ssl';
-    }
-    el('uf-email-cancel').addEventListener('click', () => { formEl.style.display = 'none'; });
-
-    // Reset the Test button to neutral when the user edits any field
-    // after a test — stale green/red would imply the new values were
-    // tested too.
-    const _resetTestBtn = () => {
-      const btn = el('uf-email-test');
-      if (!btn) return;
-      btn.style.background = '';
-      btn.style.borderColor = '';
-      btn.style.color = '';
-      btn.style.boxShadow = '';
-      btn.style.animation = '';
-      const ico = btn.querySelector('.uf-email-test-ico');
-      if (ico && btn.dataset.origIco) ico.innerHTML = btn.dataset.origIco;
-    };
-    formEl.querySelectorAll('input, select').forEach(inp => {
-      if (inp.id === 'uf-email-msg') return;
-      inp.addEventListener('input', _resetTestBtn);
-      inp.addEventListener('change', _resetTestBtn);
-    });
-
-    // Collect the current form values + apply the "Same as IMAP" mirror —
-    // shared by both Save and Test so they agree on what's being sent.
-    const _collectBody = () => {
-      const body = {
-        name: el('uf-email-name').value.trim(),
-        from_address: el('uf-email-from').value.trim(),
-        display_name: el('uf-display-name').value.trim(),
-        imap_host: el('uf-imap-host').value.trim(),
-        imap_port: parseInt(el('uf-imap-port').value) || 993,
-        imap_user: el('uf-imap-user').value.trim(),
-        imap_starttls: el('uf-imap-starttls').checked,
-        smtp_host: el('uf-smtp-host').value.trim(),
-        smtp_port: parseInt(el('uf-smtp-port').value) || 465,
-        smtp_security: el('uf-smtp-security').value,
-        smtp_user: el('uf-smtp-user').value.trim(),
-        is_default: el('uf-email-default').checked,
-      };
-      if (el('uf-imap-pass').value) body.imap_password = el('uf-imap-pass').value;
-      if (el('uf-smtp-pass').value) body.smtp_password = el('uf-smtp-pass').value;
-      if (el('uf-smtp-same').checked) {
-        body.smtp_user = body.imap_user;
-        if (body.imap_password) body.smtp_password = body.imap_password;
-      }
-      return body;
-    };
-
-    // Spinner SVG kept inline so we can swap it back to the original
-    // checkmark on completion. ~13px to match the button icon size.
-    const _spinner = '<span style="display:inline-block;width:11px;height:11px;border-radius:50%;border:1.5px solid currentColor;border-top-color:transparent;animation:whirlpool-spin 0.7s linear infinite"></span>';
-    const _checkIcon = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-
-    el('uf-email-test').addEventListener('click', async () => {
-      const body = _collectBody();
-      // Edit-mode + blank password = use the saved row's stored creds
-      // via the account_id shortcut. Other overrides in the body still
-      // win (server merges).
-      if (isEdit && !body.imap_password) body.account_id = editId;
-      const msg = el('uf-email-msg');
-      const btn = el('uf-email-test');
-      const ico = btn.querySelector('.uf-email-test-ico');
-      btn.dataset.origIco = btn.dataset.origIco || ico.innerHTML;
-      btn.disabled = true;
-      // Clear any prior green/red while testing.
-      btn.style.background = '';
-      btn.style.borderColor = '';
-      btn.style.color = '';
-      btn.style.boxShadow = '';
-      btn.style.animation = '';
-      // Use the canonical whirlpool spinner so this matches Probe / Test
-      // elsewhere; fall back to the inline CSS ring if the module fails.
-      try {
-        const sp = window.spinnerModule || (await import('./spinner.js')).default;
-        const wp = sp.createWhirlpool(11);
-        wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;position:relative;top:-2px;';
-        ico.innerHTML = '';
-        ico.appendChild(wp.element);
-      } catch (_) { ico.innerHTML = _spinner; }
-      msg.textContent = '';
-      msg.style.color = '';
-      try {
-        const r = await fetch('/api/email/accounts/test', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const d = await r.json();
-        if (d.ok) {
-          // Button becomes the indicator — green checkmark with the
-          // cookbook-style halo + breathing animation. No status text;
-          // the glow is the signal.
-          btn.style.background = 'var(--green, #50fa7b)';
-          btn.style.borderColor = 'var(--green, #50fa7b)';
-          btn.style.color = '#0b0';
-          btn.style.boxShadow =
-            '0 0 0 2px color-mix(in srgb, var(--green, #50fa7b) 25%, transparent),'
-          + ' 0 0 10px 2px color-mix(in srgb, var(--green, #50fa7b) 55%, transparent)';
-          btn.style.animation = 'cookbook-srv-glow-ok 2.4s ease-in-out infinite';
-          ico.innerHTML = _checkIcon;
-        } else {
-          // Failure — red glow, original icon, error detail in status
-          // text so we can say WHICH half failed (IMAP vs SMTP).
-          btn.style.background = 'var(--red)';
-          btn.style.borderColor = 'var(--red)';
-          btn.style.color = '#fff';
-          btn.style.boxShadow =
-            '0 0 0 2px color-mix(in srgb, var(--red) 25%, transparent),'
-          + ' 0 0 10px 2px color-mix(in srgb, var(--red) 55%, transparent)';
-          ico.innerHTML = btn.dataset.origIco;
-          const imap = d.imap?.ok ? 'IMAP ok' : `IMAP: ${d.imap?.error || 'fail'}`;
-          const smtp = d.smtp ? (d.smtp.ok ? ' · SMTP ok' : ` · SMTP: ${d.smtp.error || 'fail'}`) : '';
-          msg.textContent = imap + smtp;
-          msg.style.color = 'var(--red)';
-        }
-      } catch (e) {
-        btn.style.background = 'var(--red)';
-        btn.style.borderColor = 'var(--red)';
-        btn.style.color = '#fff';
-        ico.innerHTML = btn.dataset.origIco;
-        msg.textContent = 'Test error: ' + e.message;
-        msg.style.color = 'var(--red)';
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    el('uf-email-save').addEventListener('click', async () => {
-      const body = _collectBody();
-      // Name is optional — fall back to Email so the list still has a label.
-      if (!body.name) body.name = body.from_address;
-      if (!body.name) { el('uf-email-msg').textContent = 'Need at least a Name or Email'; el('uf-email-msg').style.color = 'var(--red)'; return; }
-      const saveBtn = el('uf-email-save');
-      saveBtn.disabled = true;
-      const saveIcoEl = saveBtn.querySelector('.uf-email-save-ico');
-      const saveLblEl = saveBtn.querySelector('.uf-email-save-label');
-      const prevIco = saveIcoEl.innerHTML;
-      const prevLbl = saveLblEl.textContent;
-      saveIcoEl.innerHTML = _spinner;
-      saveLblEl.textContent = 'Saving…';
-      try {
-        const url = isEdit ? `/api/email/accounts/${editId}` : '/api/email/accounts';
-        const method = isEdit ? 'PUT' : 'POST';
-        const r = await fetch(url, {
-          method, credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const d = await r.json();
-        if (!(d.ok || d.id)) {
-          el('uf-email-msg').textContent = d.error || 'Failed';
-          el('uf-email-msg').style.color = 'var(--red)';
-          return;
-        }
-        el('uf-email-msg').textContent = 'Saved';
-        el('uf-email-msg').style.color = 'var(--green,#50fa7b)';
-        integrationNotice = 'Email account saved. For more settings, go to Settings > Email.';
-        formEl.style.display = 'none';
-        await renderList();
-        notifyIntegrationsChanged();
-      } catch (e) {
-        el('uf-email-msg').textContent = 'Error: ' + e.message;
-        el('uf-email-msg').style.color = 'var(--red)';
-      } finally {
-        saveBtn.disabled = false;
-        saveIcoEl.innerHTML = prevIco;
-        saveLblEl.textContent = prevLbl;
-      }
-    });
-  }
-
-  // ── Vaultwarden form ──
-  async function showVaultForm() {
-    formEl.innerHTML = `
-      <div class="admin-card" style="margin-top:8px">
-        <h2 style="font-size:13px">Vaultwarden (Password Vault)</h2>
-        <div id="uf-vault-status" style="font-size:11px;opacity:0.7;margin-bottom:8px">Loading...</div>
-        <div class="settings-col">
-          <div class="settings-row"><label class="settings-label">Server URL</label><input id="uf-vault-url" class="settings-input" placeholder="https://vault.example.com"></div>
-          <div class="settings-row"><label class="settings-label">Email</label><input id="uf-vault-email" class="settings-input" placeholder="you@example.com"></div>
-          <div class="settings-row"><label class="settings-label">Master Password</label><input id="uf-vault-pass" class="settings-input" type="password" placeholder="Only required for Login / Unlock"></div>
-          <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;">
-            <span id="uf-vault-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-vault-save" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">Save Config</button>
-            <button class="admin-btn-add" id="uf-vault-login" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Login</button>
-            <button class="admin-btn-add" id="uf-vault-unlock" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Unlock</button>
-            <button class="admin-btn-add" id="uf-vault-lock" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Lock</button>
-            <button class="admin-btn-add" id="uf-vault-logout" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Logout</button>
-            <button class="admin-btn-add" id="uf-vault-cancel" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Cancel</button>
-          </div>
-          <div style="font-size:10px;opacity:0.5;margin-top:6px;line-height:1.4">
-            <strong>Login</strong> registers this device with your Vaultwarden account (once per account).<br>
-            <strong>Unlock</strong> decrypts the vault — required after restart or Lock. Session is saved so the assistant can read passwords.
-          </div>
-        </div>
-      </div>`;
-
-    const msg = (text, color) => {
-      const m = el('uf-vault-msg');
-      m.textContent = text || '';
-      m.style.color = color || '';
-    };
-
-    async function refreshStatus() {
-      try {
-        const r = await fetch('/api/vault/config', { credentials: 'same-origin' });
-        const d = await r.json();
-        el('uf-vault-url').value = d.server_url || '';
-        el('uf-vault-email').value = d.email || '';
-        const installed = d.bw_installed;
-        const parts = [];
-        parts.push(installed ? 'bw CLI: installed' : 'bw CLI: NOT installed (install nodejs-bitwarden-cli)');
-        parts.push(d.unlocked ? 'Status: UNLOCKED' : 'Status: locked');
-        if (d.unlocked_at) parts.push(`Last unlock: ${d.unlocked_at.replace('T',' ').slice(0,19)}`);
-        const statusEl = el('uf-vault-status');
-        statusEl.textContent = parts.join(' — ');
-        statusEl.style.color = !installed ? 'var(--red)' : d.unlocked ? 'var(--green,#50fa7b)' : '';
-      } catch (_) {
-        el('uf-vault-status').textContent = 'Failed to load vault status';
-      }
-    }
-    await refreshStatus();
-
-    el('uf-vault-cancel').addEventListener('click', () => { formEl.style.display = 'none'; });
-
-    el('uf-vault-save').addEventListener('click', async () => {
-      msg('Saving...');
-      try {
-        const r = await fetch('/api/vault/config', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ server_url: el('uf-vault-url').value, email: el('uf-vault-email').value }),
-        });
-        const d = await r.json();
-        if (d.ok) { msg('Saved', 'var(--green,#50fa7b)'); await refreshStatus(); await renderList(); }
-        else msg(d.error || 'Failed', 'var(--red)');
-      } catch (e) { msg('Error: ' + e.message, 'var(--red)'); }
-    });
-
-    el('uf-vault-login').addEventListener('click', async () => {
-      const email = el('uf-vault-email').value.trim();
-      const pass = el('uf-vault-pass').value;
-      if (!email || !pass) { msg('Email + master password required', 'var(--red)'); return; }
-      msg('Logging in...');
-      try {
-        const r = await fetch('/api/vault/login', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, master_password: pass }),
-        });
-        const d = await r.json();
-        if (d.ok) {
-          msg(d.already ? 'Already logged in — use Unlock' : 'Logged in', 'var(--green,#50fa7b)');
-          el('uf-vault-pass').value = '';
-          await refreshStatus(); await renderList();
-        } else msg(d.error || 'Login failed', 'var(--red)');
-      } catch (e) { msg('Error: ' + e.message, 'var(--red)'); }
-    });
-
-    el('uf-vault-unlock').addEventListener('click', async () => {
-      const pass = el('uf-vault-pass').value;
-      if (!pass) { msg('Master password required', 'var(--red)'); return; }
-      msg('Unlocking...');
-      try {
-        const r = await fetch('/api/vault/unlock', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ master_password: pass }),
-        });
-        const d = await r.json();
-        if (d.ok) {
-          msg('Vault unlocked', 'var(--green,#50fa7b)');
-          el('uf-vault-pass').value = '';
-          await refreshStatus(); await renderList();
-        } else msg(d.error || 'Unlock failed', 'var(--red)');
-      } catch (e) { msg('Error: ' + e.message, 'var(--red)'); }
-    });
-
-    el('uf-vault-lock').addEventListener('click', async () => {
-      msg('Locking...');
-      try {
-        await fetch('/api/vault/lock', { method: 'POST', credentials: 'same-origin' });
-        msg('Locked', 'var(--green,#50fa7b)');
-        await refreshStatus(); await renderList();
-      } catch (e) { msg('Error: ' + e.message, 'var(--red)'); }
-    });
-
-    el('uf-vault-logout').addEventListener('click', async () => {
-      if (!await window.styledConfirm('Log out of Bitwarden CLI? You\'ll need to re-enter your master password to log back in.', { confirmText: 'Log out' })) return;
-      msg('Logging out...');
-      try {
-        await fetch('/api/vault/logout', { method: 'POST', credentials: 'same-origin' });
-        msg('Logged out', 'var(--green,#50fa7b)');
-        await refreshStatus(); await renderList();
-      } catch (e) { msg('Error: ' + e.message, 'var(--red)'); }
-    });
-  }
-
-  // ── MCP form — full management view ──
-  async function showMcpForm(editId) {
-    // Toggle an in-flight loading state on a button (disabled + dimmed + label).
-    function _setBtnLoading(btn, loading, label) {
-      if (!btn) return;
-      btn.disabled = loading;
-      btn.style.opacity = loading ? '0.6' : '';
-      btn.style.cursor = loading ? 'progress' : '';
-      if (label != null) btn.textContent = label;
-    }
-    function _showMcpPasteback(id) {
-      const msg = el('uf-mcp-msg'); if (!msg) return;
-      if (el('uf-mcp-pasteback')) return;  // already shown
-      msg.innerHTML =
-        'Authorize in the opened tab. If the redirect fails (remote access), paste the resulting URL here: ' +
-        '<input id="uf-mcp-pasteback" class="settings-input" placeholder="http://localhost:7000/api/mcp/oauth/callback?code=..." style="margin-top:4px">' +
-        '<button class="admin-btn-sm" id="uf-mcp-paste-go" style="margin-top:4px">Submit</button>';
-      const pasteGo = el('uf-mcp-paste-go');
-      if (pasteGo) pasteGo.addEventListener('click', async () => {
-        const cb = el('uf-mcp-pasteback').value.trim();
-        if (!cb) return;
-        const pf = new FormData(); pf.append('callback_url', cb);
-        _setBtnLoading(pasteGo, true, 'Submitting…');
-        try {
-          await fetch(`/api/mcp/oauth/exchange/${id}`, { method: 'POST', credentials: 'same-origin', body: pf });
-        } finally {
-          _setBtnLoading(pasteGo, false, 'Submit');
-        }
-      });
-    }
-
-    // Drives the OAuth flow: waits for the auth_url (discovery+DCR may lag),
-    // opens it once, then resolves on connected/error.
-    async function _handleMcpAuth(id, initialAuthUrl, tries = 90) {
-      let opened = false;
-      const openAuth = (u) => { if (!opened && u) { opened = true; window.open(u, '_blank', 'noopener'); _showMcpPasteback(id); } };
-      openAuth(initialAuthUrl);
-      const msg = el('uf-mcp-msg');
-      let fails = 0;
-      for (let i = 0; i < tries; i++) {
-        await new Promise(res => setTimeout(res, 2000));
-        try {
-          const r = await fetch('/api/mcp/servers', { credentials: 'same-origin' });
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          const list = await r.json();
-          fails = 0;
-          const s = Array.isArray(list) ? list.find(x => x.id === id) : null;
-          if (!s) continue;
-          if (s.auth_url) openAuth(s.auth_url);
-          if (s.status === 'connected') {
-            if (msg) msg.textContent = `Connected (${s.tool_count || 0} tools)`;
-            await renderList(); return;
-          }
-          if (s.status === 'error') {
-            if (msg) msg.textContent = `Failed: ${s.error || 'unknown'}`; return;
-          }
-        } catch (e) {
-          // Tolerate a single blip, but surface persistent failures instead of
-          // silently polling until timeout.
-          if (++fails >= 5 && msg) msg.textContent = `Status check failing (${e.message || 'network error'}) — still retrying…`;
-        }
-      }
-      if (msg) msg.textContent = 'Authorization timed out. Reconnect from the server list to retry.';
-    }
-    if (editId && editId !== 'new') {
-      // Show management view for existing server
-      formEl.innerHTML = '<div class="admin-card" style="margin-top:8px"><span style="opacity:0.5;font-size:11px">Loading...</span></div>';
-      try {
-        const res = await fetch('/api/mcp/servers', { credentials: 'same-origin' });
-        const servers = await res.json();
-        const srv = servers.find(s => (s.id || s.name) === editId);
-        if (!srv) { formEl.innerHTML = '<div class="admin-card" style="margin-top:8px">Server not found</div>'; return; }
-        const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
-        const statusColor = srv.needs_oauth ? '#e5a33a' : srv.status === 'connected' ? 'var(--green,#50fa7b)' : srv.status === 'error' ? 'var(--red)' : 'var(--fg)';
-        const toolInfo = srv.status === 'connected' ? `${srv.enabled_tool_count}/${srv.tool_count} tools` : '';
-        const statusText = srv.needs_oauth ? 'Needs authorization' : srv.status === 'connected' ? `Connected (${toolInfo})` : srv.status === 'error' ? `Error: ${esc(srv.error || 'unknown')}` : 'Disconnected';
-        formEl.innerHTML = `
-          <div class="admin-card" style="margin-top:8px">
-            <h2 style="font-size:13px">${esc(srv.name)}</h2>
-            <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px">
-              <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${statusColor}"></span>
-              <span style="font-size:11px;opacity:0.7">${statusText}</span>
-            </div>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;justify-content:flex-end;">
-              <span id="uf-mcp-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-              ${srv.needs_oauth ? `<a href="/api/mcp/oauth/authorize/${srv.id}" target="_blank" class="admin-btn-add" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));text-decoration:none;font-weight:600;">Authorize</a>` : ''}
-              <button class="admin-btn-add" id="uf-mcp-reconnect" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Reconnect</button>
-              <button class="admin-btn-add" id="uf-mcp-toggle" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">${srv.is_enabled ? 'Disable' : 'Enable'}</button>
-              <button class="admin-btn-add" id="uf-mcp-cancel" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Close</button>
-            </div>
-            <div id="uf-mcp-tools-panel"></div>
-          </div>`;
-        // Reconnect
-        el('uf-mcp-reconnect').addEventListener('click', async () => {
-          const msg = el('uf-mcp-msg'); msg.textContent = 'Reconnecting...';
-          try {
-            const r = await fetch(`/api/mcp/servers/${srv.id}/reconnect`, { method: 'POST', credentials: 'same-origin' });
-            const d = await r.json();
-            msg.textContent = d.connected ? `Connected (${d.tool_count} tools)` : `Failed: ${d.error || 'unknown'}`;
-            await renderList();
-            showMcpForm(editId); // refresh this view
-          } catch (e) { msg.textContent = 'Failed'; }
-        });
-        // Toggle enable/disable
-        el('uf-mcp-toggle').addEventListener('click', async () => {
-          const fd = new FormData(); fd.append('is_enabled', String(!srv.is_enabled));
-          await fetch(`/api/mcp/servers/${srv.id}`, { method: 'PATCH', body: fd, credentials: 'same-origin' });
-          await renderList();
-          showMcpForm(editId);
-        });
-        el('uf-mcp-cancel').addEventListener('click', () => { formEl.style.display = 'none'; });
-        // Load tools list
-        if (srv.status === 'connected' && srv.tool_count > 0) {
-          const panel = el('uf-mcp-tools-panel');
-          try {
-            const tr = await fetch(`/api/mcp/servers/${srv.id}/tools`, { credentials: 'same-origin' });
-            const tools = await tr.json();
-            if (tools.length) {
-              const disabled = new Set(tools.filter(t => t.is_disabled).map(t => t.name));
-              panel.innerHTML = `<div class="mcp-tools-header"><span>Tools</span><span style="display:flex;gap:8px;align-items:center"><span class="mcp-tools-count">${tools.length - disabled.size}/${tools.length} enabled</span><a href="#" id="uf-mcp-all">All</a> <a href="#" id="uf-mcp-none">None</a></span></div><div class="mcp-tools-list">${tools.map(t => `<label title="${esc(t.description)}"><input type="checkbox" data-mcp-tool-name="${esc(t.name)}" ${!t.is_disabled ? 'checked' : ''}><span><strong>${esc(t.name)}</strong> <span style="opacity:0.5">— ${esc((t.description||'').slice(0,80))}</span></span></label>`).join('')}</div>`;
-              const saveFn = async () => {
-                const dis = [];
-                panel.querySelectorAll('input[type=checkbox]').forEach(cb => { if (!cb.checked) dis.push(cb.dataset.mcpToolName); });
-                await fetch(`/api/mcp/servers/${srv.id}/tools`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ disabled: dis }) });
-                const cnt = panel.querySelector('.mcp-tools-count');
-                if (cnt) cnt.textContent = `${tools.length - dis.length}/${tools.length} enabled`;
-              };
-              panel.querySelectorAll('input[type=checkbox]').forEach(cb => cb.addEventListener('change', saveFn));
-              el('uf-mcp-all')?.addEventListener('click', (e) => { e.preventDefault(); panel.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = true); saveFn(); });
-              el('uf-mcp-none')?.addEventListener('click', (e) => { e.preventDefault(); panel.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = false); saveFn(); });
-            }
-          } catch (_) { panel.innerHTML = '<span style="opacity:0.5;font-size:11px">Failed to load tools</span>'; }
-        }
-      } catch (_) { formEl.innerHTML = '<div class="admin-card" style="margin-top:8px">Failed to load server</div>'; }
-    } else {
-      // Add new MCP server form
-      formEl.innerHTML = `
-        <div class="admin-card" style="margin-top:8px">
-          <h2 style="font-size:13px">Add MCP Server</h2>
-          <div class="settings-col">
-            <div class="settings-row"><label class="settings-label">Name</label><input id="uf-mcp-name" class="settings-input" placeholder="Server name"></div>
-            <div class="settings-row"><label class="settings-label">Transport</label><select id="uf-mcp-transport" class="settings-input"><option value="stdio">stdio</option><option value="sse">SSE</option><option value="http">Streamable HTTP</option></select></div>
-            <div id="uf-mcp-stdio-fields" style="display:flex;flex-direction:column;gap:6px;">
-              <div class="settings-row"><label class="settings-label">Command</label><input id="uf-mcp-cmd" class="settings-input" placeholder="npx"></div>
-              <div class="settings-row"><label class="settings-label">Args</label><input id="uf-mcp-args" class="settings-input" placeholder='["-y", "@modelcontextprotocol/server-filesystem"]'></div>
-              <div class="settings-row"><label class="settings-label">Env</label><input id="uf-mcp-env" class="settings-input" placeholder='{"KEY": "value"}'></div>
-            </div>
-            <div id="uf-mcp-sse-fields" style="display:none;flex-direction:column;gap:6px;">
-              <div class="settings-row"><label class="settings-label">URL</label><input id="uf-mcp-url" class="settings-input" placeholder="http://localhost:3001/sse"></div>
-            </div>
-            <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
-              <span id="uf-mcp-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-              <button class="admin-btn-add" id="uf-mcp-save" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">Save</button>
-              <button class="admin-btn-add" id="uf-mcp-cancel" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Cancel</button>
-            </div>
-          </div>
-        </div>`;
-      el('uf-mcp-transport').addEventListener('change', () => {
-        const v = el('uf-mcp-transport').value;
-        const isUrl = (v === 'sse' || v === 'http');
-        el('uf-mcp-stdio-fields').style.display = isUrl ? 'none' : 'flex';
-        el('uf-mcp-sse-fields').style.display = isUrl ? 'flex' : 'none';
-        const urlInput = el('uf-mcp-url');
-        if (urlInput) urlInput.placeholder = (v === 'http') ? 'https://mcp.example.com/mcp' : 'http://localhost:3001/sse';
-      });
-      el('uf-mcp-cancel').addEventListener('click', () => { formEl.style.display = 'none'; });
-      el('uf-mcp-save').addEventListener('click', async () => {
-        const transport = el('uf-mcp-transport').value;
-        // routes/mcp_routes.py uses FastAPI Form(...) — send multipart, not JSON.
-        const fd = new FormData();
-        fd.append('name', el('uf-mcp-name').value);
-        fd.append('transport', transport);
-        if (transport === 'stdio') {
-          fd.append('command', el('uf-mcp-cmd').value);
-          // Unlike env below, an unparseable args value is not silently
-          // defaulted: it would spawn the subprocess with an empty argv.
-          let args;
-          try { args = JSON.stringify(JSON.parse(el('uf-mcp-args').value || '[]')); }
-          catch (_) { el('uf-mcp-msg').textContent = 'Args must be valid JSON, e.g. ["-y", "pkg"]'; return; }
-          let env  = '{}'; try { env  = JSON.stringify(JSON.parse(el('uf-mcp-env').value  || '{}')); } catch (_) {}
-          fd.append('args', args);
-          fd.append('env', env);
-        } else {
-          fd.append('url', el('uf-mcp-url').value);
-        }
-        const saveBtn = el('uf-mcp-save'), cancelBtn = el('uf-mcp-cancel');
-        const _origLabel = saveBtn.textContent;
-        _setBtnLoading(saveBtn, true, 'Saving…'); if (cancelBtn) cancelBtn.disabled = true;
-        try {
-          const r = await fetch('/api/mcp/servers', { method: 'POST', credentials: 'same-origin', body: fd });
-          const data = await r.json().catch(() => ({}));
-          if (r.ok && data.needs_auth) {
-            el('uf-mcp-msg').textContent = 'Preparing authorization…';
-            _handleMcpAuth(data.id, data.auth_url);
-          } else if (r.ok && (data.connected || data.status === 'connected')) {
-            el('uf-mcp-msg').textContent = `Connected (${data.tool_count || 0} tools)`;
-            formEl.style.display = 'none'; await renderList();
-          } else if (r.ok) {
-            el('uf-mcp-msg').textContent = 'Saved'; formEl.style.display = 'none'; await renderList();
-          } else {
-            // Surface the server's reason. The Args validation above rejects
-            // unparseable JSON, but `"x"` and `{}` parse and are refused by
-            // routes/mcp/mcp_routes.py with a message naming the expected
-            // shape; a bare status code sends the user looking in the wrong
-            // place. Matches what admin.js shows for the same endpoint.
-            el('uf-mcp-msg').textContent = data.detail || `Failed (${r.status})`;
-          }
-        } catch (_) { el('uf-mcp-msg').textContent = 'Failed'; }
-        finally { _setBtnLoading(saveBtn, false, _origLabel); if (cancelBtn) cancelBtn.disabled = false; }
-      });
-    }
-  }
-
-  async function showAgentForm(kind, editId) {
-    const cfg = AGENT_CONFIGS[kind] || AGENT_CONFIGS.codex;
-    let tokens = [];
-    try {
-      const tokRes = await fetch('/api/tokens', { credentials: 'same-origin' });
-      if (tokRes.ok) tokens = await tokRes.json();
-    } catch (_) {}
-
-    const toolScopes = [
-      { key: 'todos:read', label: 'Todos', detail: 'Read notes and checklists' },
-      { key: 'todos:write', label: 'Todos write', detail: 'Create, update, delete, and toggle todo items' },
-      { key: 'documents:read', label: 'Documents', detail: 'Read documents when a document API is enabled' },
-      { key: 'documents:write', label: 'Documents write', detail: 'Create and update draft documents' },
-      { key: 'email:read', label: 'Email', detail: 'Read email when an email API is enabled' },
-      { key: 'email:draft', label: 'Email drafts', detail: 'Create email reply drafts without sending' },
-      { key: 'email:send', label: 'Email send', detail: 'Send email directly' },
-      { key: 'calendar:read', label: 'Calendar', detail: 'Read calendar events when enabled' },
-      { key: 'calendar:write', label: 'Calendar write', detail: 'Create and update calendar events' },
-      { key: 'memory:read', label: 'Memory', detail: 'Read memory when enabled' },
-      { key: 'memory:write', label: 'Memory write', detail: 'Write memory when enabled' },
-      { key: 'cookbook:read', label: 'Cookbook', detail: 'List cookbook tasks + tail their tmux output (debug a model serve from outside the UI)' },
-      { key: 'cookbook:launch', label: 'Cookbook launch', detail: 'Launch and stop cookbook serve tasks. Powerful: runs SSH commands on your configured servers, bounded by the same allowlist the UI uses (vllm/python3/sglang/llama-server/...)' },
-    ];
-    // Strict name-prefix match keeps Codex and Claude tokens in their own forms.
-    const agentTokens = (Array.isArray(tokens) ? tokens : []).filter(tok =>
-      (tok.name || '').toLowerCase().startsWith(cfg.namePrefix)
+function initSettingsGalleries() {
+  const root = el('settings-modal');
+  if (!root) return;
+  Object.entries(SETTINGS_GALLERY_CONFIG).forEach(([panelKey, config]) => {
+    const panel = root.querySelector(`[data-settings-panel="${panelKey}"]`);
+    if (!panel || panel.dataset.settingsGalleryReady === '1') return;
+    const cards = Array.from(panel.children).filter(card =>
+      card.classList.contains('admin-card') &&
+      !card.classList.contains('settings-gallery-home') &&
+      !card.hidden &&
+      !card.classList.contains('hidden')
     );
-    const current = agentTokens.find(t => String(t.id) === String(editId));
-    const _scopeIcons = {
-      todos: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
-      documents: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
-      email: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="2 6 12 13 22 6"/></svg>',
-      calendar: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
-      memory: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2a2.5 2.5 0 0 0-2.5 2.5 2.5 2.5 0 0 0-2.5 2.5A2.5 2.5 0 0 0 2 9.5v3A2.5 2.5 0 0 0 4.5 15a2.5 2.5 0 0 0 2.5 2.5A2.5 2.5 0 0 0 9.5 20H10V2z"/><path d="M14.5 2a2.5 2.5 0 0 1 2.5 2.5 2.5 2.5 0 0 1 2.5 2.5A2.5 2.5 0 0 1 22 9.5v3A2.5 2.5 0 0 1 19.5 15a2.5 2.5 0 0 1-2.5 2.5A2.5 2.5 0 0 1 14.5 20H14V2z"/></svg>',
-      cookbook: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
-    };
-    const _scopeNiceLabel = (label) => label.replace(/\s+(write|drafts?|send)$/i, '');
-    const _scopeAction = (key) => (key.split(':')[1] || '').toLowerCase();
-    const _pillStyle = (action) => {
-      if (action === 'read') return 'background:rgba(150,150,150,0.18);color:var(--fg-muted,#888);';
-      return 'background:color-mix(in srgb, var(--accent, var(--red)) 18%, transparent);color:var(--accent, var(--red));';
-    };
-    const scopeToggles = (t) => {
-      const scopes = new Set(t.scopes || []);
-      return toolScopes.map(scope => {
-        const tool = scope.key.split(':')[0];
-        const action = _scopeAction(scope.key);
-        const icon = _scopeIcons[tool] || '';
-        const niceLabel = _scopeNiceLabel(scope.label);
-        return `
-        <label class="settings-row" style="align-items:center;gap:8px;display:flex;min-height:30px;padding:2px 0;">
-          <span style="opacity:0.7;display:inline-flex;align-items:center;justify-content:center;width:16px;flex-shrink:0;">${icon}</span>
-          <span class="settings-label" style="width:75px;flex-shrink:0;padding:0;">${esc(niceLabel)}</span>
-          <span style="font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;padding:1px 7px;border-radius:999px;flex-shrink:0;min-width:44px;text-align:center;margin-left:-3px;box-sizing:border-box;${_pillStyle(action)}">${esc(action)}</span>
-          <span style="font-size:11px;line-height:1.35;opacity:0.62;flex:1;min-width:0;">${esc(scope.detail)}</span>
-          <label class="admin-switch" style="margin-left:auto;flex-shrink:0;"><input type="checkbox" class="uf-codex-scope" data-token-id="${esc(t.id)}" data-scope="${esc(scope.key)}" ${scopes.has(scope.key) ? 'checked' : ''}><span class="admin-slider"></span></label>
-        </label>`;
-      }).join('');
-    };
-    const origin = window.location.origin || '';
-    const setupForToken = (token) => cfg.buildSetup(origin, token);
-
-    // Inline editor for the existing token the user clicked into (current).
-    // Shows the rename input, the prefix/last-used, and scope toggles that
-    // PATCH /api/tokens/{id} on change. The integration row's trash button
-    // handles revoke, so no Revoke button in here.
-    const editExistingHtml = current ? `
-      <div style="border:1px solid var(--border);border-radius:6px;padding:9px 10px;margin-bottom:8px;">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
-          <input type="text" id="uf-codex-existing-rename" data-token-id="${esc(current.id)}" value="${esc(current.name || cfg.defaultName)}" style="font-size:12px;font-weight:600;padding:3px 6px;flex:1;background:transparent;border:1px solid transparent;border-radius:4px;" title="Click to rename">
-          <span style="font-size:10px;opacity:0.55;">${esc(current.token_prefix || 'token')}...${current.last_used_at ? ` · Last used ${new Date(current.last_used_at).toLocaleDateString()}` : ' · Never used'}</span>
-        </div>
-        <div style="font-size:11px;font-weight:600;opacity:0.62;margin-bottom:4px;">Permissions</div>
-        ${scopeToggles(current)}
-        <div id="uf-codex-existing-msg" style="font-size:11px;min-height:14px;margin-top:4px;"></div>
-      </div>` : '';
-
-    formEl.innerHTML = `
-      <div class="admin-card" style="margin-top:8px">
-        <div class="settings-col">
-          ${editExistingHtml}
-          <div id="uf-codex-prompt" style="display:${current ? 'none' : 'block'};padding:6px 0;">
-            <div style="font-size:11px;opacity:0.7;margin-bottom:6px;">Name this ${esc(cfg.word)} agent so you can tell it apart from other ones (e.g. "${esc(cfg.defaultName)} — laptop").</div>
-            <input type="text" id="uf-codex-name-input" class="settings-select" placeholder="${esc(cfg.defaultName)}" style="width:100%;font-size:12px;padding:6px 8px;">
-          </div>
-          <div id="uf-codex-pending" style="display:none;align-items:center;gap:8px;padding:6px 0;font-size:11px;opacity:0.7;"></div>
-          <div id="uf-codex-reveal" style="display:none;width:100%;box-sizing:border-box;">
-            <div style="font-weight:600;font-size:12px;margin-bottom:6px;">Token</div>
-
-            <div style="font-size:11px;opacity:0.62;margin-bottom:4px;">Copy this token, it won't be shown again.</div>
-            <div style="position:relative;">
-              <code id="uf-codex-token" style="display:block;word-break:break-all;font-size:11px;padding:6px 30px 6px 8px;background:rgba(0,0,0,0.08);border-radius:4px;"></code>
-              <button type="button" class="admin-btn-sm" id="uf-codex-copy-token" title="Copy token" aria-label="Copy token" style="position:absolute;right:4px;top:50%;transform:translateY(-50%);padding:3px 5px;background:none;border:none;color:inherit;opacity:0.7;cursor:pointer;display:inline-flex;align-items:center;">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              </button>
-            </div>
-
-            <div style="margin-top:14px;font-weight:600;font-size:11px;margin-bottom:4px;">Quickstart &mdash; simply paste directly in your terminal.</div>
-            <div style="font-size:11px;opacity:0.62;margin-bottom:6px;">${cfg.setupDescription}</div>
-            <pre style="margin:0;white-space:pre;overflow-x:auto;max-height:220px;overflow-y:auto;font-size:10px;line-height:1.45;padding:8px 10px;background:rgba(0,0,0,0.08);border-radius:4px;width:100%;box-sizing:border-box;"><code id="uf-codex-setup-code"></code></pre>
-
-            <div style="margin-top:14px;display:flex;align-items:center;gap:8px;">
-              <span style="font-weight:600;font-size:11px;">Configure access</span>
-              <span style="flex:1"></span>
-              <button type="button" class="admin-btn-sm" id="uf-codex-copy-setup" title="Copy setup" aria-label="Copy setup" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:5px;opacity:0.85;">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span>Copy</span>
-              </button>
-              <button type="button" class="admin-btn-sm" id="uf-codex-toggle-config" aria-expanded="false" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:5px;opacity:0.85;">
-                <svg id="uf-codex-toggle-config-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transition:transform 0.15s"><polyline points="6 9 12 15 18 9"/></svg>
-                <span>Configure</span>
-              </button>
-            </div>
-            <div id="uf-codex-config-body" style="display:none;">
-              <div style="font-size:11px;opacity:0.62;margin:4px 0 6px;">Toggle which Odysseus tools this agent can use. New agents start with chat only.</div>
-              <div id="uf-codex-inline-scopes"></div>
-            </div>
-          </div>
-          <div class="settings-row" style="margin-top:10px;align-items:center;gap:6px;">
-            <button class="admin-btn-add" id="uf-codex-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-              Cancel
-            </button>
-            <span id="uf-codex-msg" style="font-size:11px;flex:1;text-align:center;"></span>
-            <button class="admin-btn-add" id="uf-codex-revoke" style="display:none;align-items:center;gap:5px;background:color-mix(in srgb, var(--color-error) 10%, transparent);color:var(--color-error);border:1px solid var(--color-error);font-weight:600;">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
-              Revoke
-            </button>
-            <button class="admin-btn-add" id="uf-codex-create-btn" style="display:${current ? 'none' : 'inline-flex'};align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/><path d="M15.5 7.5l3 3"/></svg>
-              Create token
-            </button>
-            <button class="admin-btn-add" id="uf-codex-save" style="display:none;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-              Save
-            </button>
-          </div>
-        </div>
-      </div>`;
-
-    // Editing an existing token: surface Revoke alongside Cancel, and stash
-    // the id so the Revoke handler knows what to DELETE.
-    if (current) {
-      formEl.dataset.createdTokenId = String(current.id);
-      const revokeBtn = el('uf-codex-revoke');
-      if (revokeBtn) revokeBtn.style.display = 'inline-flex';
-      // Inline rename + per-scope PATCH on change.
-      const renameInput = el('uf-codex-existing-rename');
-      if (renameInput) {
-        const original = renameInput.value;
-        const commit = async () => {
-          const name = (renameInput.value || '').trim();
-          if (!name || name === original) return;
-          try {
-            const r = await fetch(`/api/tokens/${renameInput.dataset.tokenId}`, {
-              method: 'PATCH', credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name }),
-            });
-            if (!r.ok) throw new Error('Save failed');
-            notifyIntegrationsChanged();
-          } catch (_) { renameInput.value = original; }
-        };
-        renameInput.addEventListener('blur', commit);
-        renameInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); renameInput.blur(); } });
-      }
-      formEl.querySelectorAll('.uf-codex-scope').forEach(cb => {
-        cb.addEventListener('change', async () => {
-          const msg = el('uf-codex-existing-msg');
-          const scopes = ['chat'].concat(
-            Array.from(formEl.querySelectorAll('.uf-codex-scope:checked')).map(input => input.dataset.scope)
-          );
-          try {
-            const r = await fetch(`/api/tokens/${cb.dataset.tokenId}`, {
-              method: 'PATCH', credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ scopes }),
-            });
-            const d = await r.json().catch(() => ({}));
-            if (!r.ok) throw new Error(d.detail || 'Failed');
-            if (msg) { msg.textContent = 'Saved'; msg.style.color = 'var(--green, #50fa7b)'; setTimeout(() => { msg.textContent = ''; }, 1200); }
-            notifyIntegrationsChanged();
-          } catch (err) {
-            cb.checked = !cb.checked;
-            if (msg) { msg.textContent = (err && err.message) || 'Failed'; msg.style.color = 'var(--red)'; }
-          }
-        });
+    if (!cards.length) return;
+    const groups = buildSettingsGalleryGroups(config, cards);
+    if (!groups.length) return;
+    const home = document.createElement('div');
+    home.className = 'admin-card settings-gallery-home';
+    home.innerHTML = `<h2>${esc(config.title)}</h2><div class="admin-toggle-sub" style="margin-bottom:8px">${esc(config.subtitle)}</div><div class="intg-gallery-toolbar"><input class="intg-search" type="search" placeholder="Search ${esc(config.title.toLowerCase())}..." aria-label="Search ${esc(config.title)}"></div><div class="intg-grid settings-gallery-grid"></div><div class="intg-section-empty settings-gallery-empty" hidden>No matching settings.</div>`;
+    cards[0].before(home);
+    groups.forEach(group => {
+      group.cards.forEach(card => {
+        card.classList.add('settings-gallery-role');
+        card.hidden = true;
       });
-    }
-
-    el('uf-codex-cancel')?.addEventListener('click', () => { formEl.style.display = 'none'; });
-
-    // Configure access — collapsed by default so the reveal panel doesn't
-    // dump 13 toggles at once. Click reveals + rotates the caret.
-    el('uf-codex-toggle-config')?.addEventListener('click', () => {
-      const body = el('uf-codex-config-body');
-      const btn = el('uf-codex-toggle-config');
-      const caret = el('uf-codex-toggle-config-caret');
-      if (!body || !btn) return;
-      const open = body.style.display === 'none';
-      body.style.display = open ? '' : 'none';
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if (caret) caret.style.transform = open ? 'rotate(180deg)' : '';
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'gallery-back-btn settings-gallery-back';
+      back.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg> All settings';
+      group.cards[0].prepend(back);
     });
-
-    el('uf-codex-save')?.addEventListener('click', async () => {
-      const msg = el('uf-codex-msg');
-      const tokenId = formEl.dataset.createdTokenId;
-      if (!tokenId) { formEl.style.display = 'none'; return; }
-      const scopes = ['chat'].concat(
-        Array.from(formEl.querySelectorAll('#uf-codex-inline-scopes .uf-codex-scope:checked'))
-          .map(input => input.dataset.scope)
-      );
-      try {
-        const r = await fetch(`/api/tokens/${tokenId}`, {
-          method: 'PATCH', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ scopes }),
-        });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d.detail || 'Failed');
-        if (msg) { msg.textContent = 'Saved'; msg.style.color = 'var(--green, #50fa7b)'; }
-        await renderList();
-        setTimeout(() => { formEl.style.display = 'none'; }, 350);
-      } catch (err) {
-        if (msg) { msg.textContent = err?.message || 'Save failed'; msg.style.color = 'var(--red)'; }
-      }
+    panel.dataset.settingsGalleryReady = '1';
+    panel._settingsGallery = { config, groups, home };
+    const search = home.querySelector('.intg-search');
+    search.addEventListener('input', () => {
+      panel.dataset.settingsGalleryQuery = search.value;
+      renderSettingsGalleryTiles(panel);
     });
-
-    // Revoke = delete this agent token entirely. Confirmation prompt keeps
-    // it from being a one-click footgun. Closes the form on success.
-    el('uf-codex-revoke')?.addEventListener('click', async () => {
-      const tokenId = formEl.dataset.createdTokenId;
-      if (!tokenId) return;
-      const ok = window.styledConfirm
-        ? await window.styledConfirm(`Revoke this ${cfg.word} agent token? Integrations using it will lose access.`, { confirmText: 'Revoke', danger: true })
-        : confirm(`Revoke this ${cfg.word} agent token? Integrations using it will lose access.`);
-      if (!ok) return;
-      const msg = el('uf-codex-msg');
-      try {
-        const r = await fetch(`/api/tokens/${tokenId}`, { method: 'DELETE', credentials: 'same-origin' });
-        if (!r.ok) throw new Error('Revoke failed');
-        if (msg) { msg.textContent = 'Revoked'; msg.style.color = 'var(--color-error)'; }
-        await renderList();
-        setTimeout(() => { formEl.style.display = 'none'; }, 350);
-      } catch (err) {
-        if (msg) { msg.textContent = err?.message || 'Revoke failed'; msg.style.color = 'var(--red)'; }
+    panel.addEventListener('click', ev => {
+      const back = ev.target.closest('.settings-gallery-back');
+      if (back) {
+        ev.preventDefault();
+        delete panel.dataset.settingsGallerySelected;
+        applySettingsGalleryView(panel);
+        home.scrollIntoView({ block: 'nearest' });
+        return;
       }
+      const tile = ev.target.closest('[data-settings-gallery-key]');
+      if (!tile) return;
+      ev.preventDefault();
+      panel.dataset.settingsGallerySelected = tile.dataset.settingsGalleryKey;
+      applySettingsGalleryView(panel);
+      const group = groups.find(item => item.key === panel.dataset.settingsGallerySelected);
+      if (group) setTimeout(() => group.cards[0].scrollIntoView({ block: 'nearest' }), 120);
     });
-
-    const _autoCreateCodex = async () => {
-      const msg = el('uf-codex-msg');
-      const prompt = el('uf-codex-prompt');
-      const pending = el('uf-codex-pending');
-      const createBtn = el('uf-codex-create-btn');
-      if (prompt) prompt.style.display = 'none';
-      if (createBtn) createBtn.style.display = 'none';
-      // Whirlpool spinner while the POST is in flight.
-      let _wp = null;
-      if (pending) {
-        pending.innerHTML = '';
-        pending.style.display = 'flex';
-        try {
-          const sp = window.spinnerModule || (await import('./spinner.js')).default;
-          _wp = sp.createWhirlpool(14);
-          _wp.element.style.cssText = 'display:inline-flex;width:14px;height:14px;margin:0 4px 0 0;';
-          pending.appendChild(_wp.element);
-          pending.appendChild(document.createTextNode('Creating token…'));
-        } catch (_) {
-          pending.textContent = 'Creating token…';
-        }
-      }
-      const existingNames = new Set(agentTokens.map(t => (t.name || '').trim()));
-      const nameInput = el('uf-codex-name-input');
-      // User-typed name wins. Empty / whitespace falls back to the default,
-      // auto-suffixed with " 2", " 3"… so two tokens never collide.
-      let name = (nameInput && nameInput.value || '').trim() || cfg.defaultName;
-      if (existingNames.has(name)) {
-        let n = 2;
-        const base = name;
-        while (existingNames.has(name)) { name = `${base} ${n++}`; }
-      }
-      // Minimum scope on creation so the token isn't effectively saved
-      // with everything granted before the user has clicked Save. The
-      // UI toggles below are pre-checked as a preview of what *will*
-      // be granted; nothing else is persisted server-side until Save.
-      const fd = new FormData();
-      fd.append('name', name);
-      fd.append('scopes', 'chat');
-      try {
-        const r = await fetch('/api/tokens', { method: 'POST', credentials: 'same-origin', body: fd });
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.detail || 'Failed');
-        if (_wp) { try { _wp.destroy(); } catch (_) {} }
-        if (pending) pending.style.display = 'none';
-        el('uf-codex-token').textContent = d.token || '';
-        el('uf-codex-reveal').style.display = '';
-        const setupBtn = el('uf-codex-copy-setup');
-        if (setupBtn) setupBtn.dataset.token = d.token || '';
-        const setupCode = el('uf-codex-setup-code');
-        if (setupCode) setupCode.textContent = setupForToken(d.token || '');
-        // Populate inline scope toggles for the just-created token with
-        // ALL scopes pre-checked as a UI preview — the underlying token
-        // still only has 'chat' until the user clicks Save below.
-        const uiToken = { id: d.id, scopes: ['chat'].concat(toolScopes.map(s => s.key)) };
-        const inlineEl = el('uf-codex-inline-scopes');
-        if (inlineEl) {
-          inlineEl.innerHTML = `
-            <div class="uf-codex-token" data-token-id="${esc(uiToken.id)}">
-              ${scopeToggles(uiToken)}
-              <div class="uf-codex-scope-msg" data-token-id="${esc(uiToken.id)}" style="font-size:11px;min-height:14px;"></div>
-            </div>`;
-          // No auto-PATCH: scope toggles only persist on Save click below.
-        }
-        // Now that the token exists, surface the Save button.
-        const saveBtn = el('uf-codex-save');
-        if (saveBtn) saveBtn.style.display = 'inline-flex';
-        // Remember the created token id so Save can PATCH its scopes.
-        formEl.dataset.createdTokenId = String(uiToken.id);
-        if (msg) {
-          msg.textContent = `Created "${name}".`;
-          msg.style.color = 'var(--green, #50fa7b)';
-        }
-        await renderList();
-      } catch (err) {
-        if (_wp) { try { _wp.destroy(); } catch (_) {} }
-        if (pending) pending.style.display = 'none';
-        if (msg) {
-          msg.textContent = err?.message || 'Failed';
-          msg.style.color = 'var(--red)';
-        }
-      }
-    };
-    // Bind the explicit Create button; no auto-creation.
-    el('uf-codex-create-btn')?.addEventListener('click', () => { _autoCreateCodex(); });
-    const _copyCodexToken = async (text) => {
-      const value = String(text || '');
-      if (!value) return false;
-      if (navigator.clipboard && window.isSecureContext) {
-        try {
-          await navigator.clipboard.writeText(value);
-          return true;
-        } catch (_) {}
-      }
-      const ta = document.createElement('textarea');
-      ta.value = value;
-      ta.setAttribute('readonly', 'readonly');
-      ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;z-index:-1;';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      ta.setSelectionRange(0, value.length);
-      let ok = false;
-      try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
-      ta.remove();
-      return ok;
-    };
-    const _selectTextFallback = (text, containerId) => {
-      const code = document.createElement('pre');
-      code.textContent = text;
-      code.style.cssText = 'white-space:pre-wrap;word-break:break-word;font-size:10px;margin:6px 0 0;';
-      el(containerId)?.appendChild(code);
-      const range = document.createRange();
-      range.selectNodeContents(code);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-    };
-    const COPY_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-    const CHECK_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
-    el('uf-codex-copy-setup')?.addEventListener('click', async () => {
-      const token = el('uf-codex-copy-setup')?.dataset.token || '';
-      const btn = el('uf-codex-copy-setup');
-      if (!token) return;
-      const setup = setupForToken(token);
-      const ok = await _copyCodexToken(setup);
-      if (!btn) return;
-      if (ok) {
-        btn.innerHTML = CHECK_ICON;
-        btn.style.color = 'var(--accent, var(--red))';
-        btn.style.opacity = '1';
-      } else {
-        _selectTextFallback(setup, 'uf-codex-reveal');
-      }
-      setTimeout(() => {
-        const latest = el('uf-codex-copy-setup');
-        if (latest) { latest.innerHTML = COPY_ICON; latest.style.color = ''; latest.style.opacity = '0.7'; }
-      }, 1600);
+    panel.addEventListener('keydown', ev => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const tile = ev.target.closest('[data-settings-gallery-key]');
+      if (!tile) return;
+      ev.preventDefault();
+      tile.click();
     });
-    el('uf-codex-copy-token')?.addEventListener('click', async () => {
-      const token = el('uf-codex-token')?.textContent || '';
-      const ok = await _copyCodexToken(token);
-      const btn = el('uf-codex-copy-token');
-      if (!btn) return;
-      if (ok) {
-        btn.innerHTML = CHECK_ICON;
-        btn.style.color = 'var(--accent, var(--red))';
-        btn.style.opacity = '1';
-      } else {
-        _selectTextFallback(token, 'uf-codex-reveal');
-      }
-      setTimeout(() => {
-        const latest = el('uf-codex-copy-token');
-        if (latest) { latest.innerHTML = COPY_ICON; latest.style.color = ''; latest.style.opacity = '0.7'; }
-      }, 1600);
-    });
-    function _wireScopeChange(scope) {
-      scope.querySelectorAll('.uf-codex-scope').forEach(cb => {
-        if (cb.dataset.wired === '1') return;
-        cb.dataset.wired = '1';
-        cb.addEventListener('change', async () => {
-          const tokenId = cb.dataset.tokenId;
-          const panel = formEl.querySelector(`.uf-codex-token[data-token-id="${CSS.escape(tokenId)}"]`);
-          const msg = formEl.querySelector(`.uf-codex-scope-msg[data-token-id="${CSS.escape(tokenId)}"]`);
-          const scopes = Array.from(panel.querySelectorAll('.uf-codex-scope:checked')).map(input => input.dataset.scope);
-          try {
-            const r = await fetch(`/api/tokens/${tokenId}`, {
-              method: 'PATCH',
-              credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ scopes }),
-            });
-            const d = await r.json().catch(() => ({}));
-            if (!r.ok) throw new Error(d.detail || 'Failed');
-            if (msg) { msg.textContent = 'Saved'; msg.style.color = 'var(--green, #50fa7b)'; }
-            await renderList();
-          } catch (err) {
-            cb.checked = !cb.checked;
-            if (msg) { msg.textContent = err?.message || 'Failed'; msg.style.color = 'var(--red)'; }
-          }
-        });
-      });
-    }
-    // Note: don't call _wireScopeChange(formEl) here. The existing-token
-    // editor (current) already wires its own change handler that PATCHes
-    // immediately. The inline scopes for a *just-created* token should
-    // remain unwired so they only persist on Save click below.
-  }
-
-  // ── Add button now drops a type-picker menu directly anchored to itself ──
-  if (addBtn) {
-    const _typeOptions = [
-      ['api', 'API Service'],
-      ['caldav', 'CalDAV Calendar'],
-      ['claude', 'Claude Agent'],
-      ['codex', 'Codex Agent'],
-      ['carddav', 'Contacts (CardDAV)'],
-      ['contacts', 'Contacts Import'],
-      ['email', 'Email (IMAP/SMTP)'],
-      ['mcp', 'MCP Tool Server'],
-    ];
-    const _iconFor = (k) => (INTG_TYPES[k]?.icon || '').replace(/width="14"/, 'width="16"').replace(/height="14"/, 'height="16"');
-    const _rowsHtml = _typeOptions.map(([k, label]) => `<button type="button" class="uf-type-option" data-value="${k}" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;background:transparent;border:0;color:var(--fg);font:inherit;cursor:pointer;text-align:left;"><span style="display:inline-flex;color:var(--accent, var(--red));flex-shrink:0;">${_iconFor(k)}</span><span>${esc(label)}</span></button>`).join('');
-
-    // Anchor wrapper so the absolutely-positioned menu lands directly under
-    // the add button. The button is the wrapper's only sibling.
-    if (!addBtn.parentElement.classList.contains('uf-add-anchor')) {
-      addBtn.parentElement.style.position = 'relative';
-      addBtn.parentElement.classList.add('uf-add-anchor');
-    }
-    // Menu is created per open and removed on close. _closeMenu routes through
-    // the bindMenuDismiss close() bound when the menu opens, so the outside-click
-    // listener + Escape-stack entry are torn down alongside the node removal.
-    let _menuEl = null;
-    let _closeMenu = () => {};
-    addBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (_menuEl) { _closeMenu(); return; }
-      const menu = document.createElement('div');
-      menu.className = 'uf-add-menu';
-      menu.innerHTML = _rowsHtml;
-      menu.style.cssText = 'position:absolute;right:0;z-index:1000;background:var(--panel);border:1px solid var(--border);border-radius:6px;max-height:340px;overflow-y:auto;box-shadow:0 6px 18px rgba(0,0,0,0.25);min-width:220px;';
-      addBtn.parentElement.appendChild(menu);
-      _menuEl = menu;
-      // Drop-up when there isn't enough room below the button (modal near
-      // the viewport bottom, mobile keyboard up, etc.).
-      const tRect = addBtn.getBoundingClientRect();
-      const mRect = menu.getBoundingClientRect();
-      const below = window.innerHeight - tRect.bottom;
-      const above = tRect.top;
-      if (mRect.height > below && above > below) {
-        menu.style.top = 'auto'; menu.style.bottom = 'calc(100% + 2px)';
-      } else {
-        menu.style.top = 'calc(100% + 2px)'; menu.style.bottom = 'auto';
-      }
-      menu.querySelectorAll('.uf-type-option').forEach(btn => {
-        btn.addEventListener('mouseenter', () => { btn.style.background = 'color-mix(in srgb, var(--fg) 8%, transparent)'; });
-        btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
-        btn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          const k = btn.dataset.value;
-          _closeMenu();
-          formEl.style.display = '';
-          showForm(k, 'new');
-        });
-      });
-      _closeMenu = bindMenuDismiss(menu, () => { menu.remove(); _menuEl = null; }, (ev) => !menu.contains(ev.target) && ev.target !== addBtn);
-    });
-  }
-
-  await renderList();
+    new MutationObserver(() => {
+      if (panel.classList.contains('hidden')) delete panel.dataset.settingsGallerySelected;
+      else applySettingsGalleryView(panel);
+    }).observe(panel, { attributes: true, attributeFilter: ['class'] });
+    renderSettingsGalleryTiles(panel);
+    applySettingsGalleryView(panel);
+  });
 }
 
 /* ═══════════════════════════════════════════
    PUBLIC API
    ═══════════════════════════════════════════ */
-export function open(tab) { _shell.open(tab); }
+export function open(tab, options) { _shell.open(tab, options); }
 export function close() { _shell.close(); }
+export function refreshAiModelEndpoints() { return _catalog.refresh(); }
+// The integrations entry points keep their no-argument contract; the unified
+// panel is handed open() so it never imports this module back.
+function initUnifiedIntegrations() {
+  return _initUnifiedIntegrations({ openSettings: open, restricted: _access.restricted, accessKnown: _access.known });
+}
 function syncAdminVisibility() { _shell.syncAdminVisibility(); }
 
 handleSettingsOauthReturn({ openSettings: open });
 
-const settingsModule = { open, close, initIntegrations, initUnifiedIntegrations, syncAdminVisibility, refreshAiModelEndpoints };
-
+const settingsModule = { open, close, initUnifiedIntegrations, syncAdminVisibility, refreshAiModelEndpoints };
 
 export default settingsModule;

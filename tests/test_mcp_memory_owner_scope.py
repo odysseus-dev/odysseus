@@ -148,3 +148,14 @@ def test_mcp_memory_preserves_ownerless_local_behavior(monkeypatch, tmp_path):
     delete_text = _tool_text({"action": "delete", "memory_id": legacy["id"][:8]})
     assert delete_text.startswith("Memory deleted:")
     assert all(entry["id"] != legacy["id"] for entry in manager.load_all())
+
+
+def test_mcp_memory_refuses_to_change_one_of_two_memories_with_the_same_id(monkeypatch, tmp_path):
+    manager = MemoryManager(str(tmp_path))
+    manager.save([_entry(manager, text, memory_id="ssssssss-0000-0000-0000-000000000000") for text in ("Tea", "Coffee")])
+    _configure_server(monkeypatch, manager, FakeVector())
+    before = manager.load_all()
+
+    for arguments in ({"action": "edit", "text": "Changed"}, {"action": "delete"}):
+        assert "share this ID" in _tool_text({**arguments, "memory_id": "ssssssss"})
+    assert manager.load_all() == before

@@ -56,7 +56,7 @@ def _to_float(x, default: float = 0.0) -> float:
         return default
 
 
-def _approval_policy(owner: Optional[str]) -> tuple[bool, float]:
+def approval_policy(owner: Optional[str]) -> tuple[bool, float]:
     """Read the user's automatic skill-approval gate without breaking retrieval."""
     try:
         from routes.prefs_routes import _load_for_user
@@ -461,7 +461,12 @@ class SkillsManager:
         category: str = "imported",
     ) -> Dict:
         """Install a fetched skill bundle (relative path → text) under skills/."""
-        from .skill_importer import SkillImportError, pick_skill_md, _safe_relpath
+        from .skill_importer import (
+            SkillImportError,
+            _safe_relpath,
+            bundle_destination,
+            pick_skill_md,
+        )
         from core.atomic_io import atomic_write_text
 
         if not files:
@@ -478,13 +483,18 @@ class SkillsManager:
             nm = f"{base}-{i}"
             i += 1
 
+        # The skill's own name becomes a folder, so it follows the same rules.
+        _safe_relpath(nm)
         skill_dir = self._skill_dir(cat, nm)
+        # Check every path before writing, so a refused bundle leaves nothing behind.
+        targets = [
+            (bundle_destination(skill_dir, rel), content)
+            for rel, content in files.items()
+        ]
         os.makedirs(skill_dir, exist_ok=True)
 
         # Preserve bundle layout (templates/, references/, etc.) under the skill dir.
-        for rel, content in files.items():
-            safe = _safe_relpath(rel)
-            dest = os.path.join(skill_dir, safe)
+        for dest, content in targets:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             atomic_write_text(dest, content)
 
@@ -499,6 +509,19 @@ class SkillsManager:
         atomic_write_text(self._skill_file(cat, nm), sk.to_markdown())
         sk.path = self._skill_file(cat, nm)
         return sk.to_dict()
+
+    def has_skill(self, name: str, owner: Optional[str] = None) -> bool:
+        """Whether `owner` already has a skill called `name`, in any category.
+
+        Update and delete find a skill by name within its owner, so two of
+        one owner's skills sharing a name would make them act on whichever
+        file is walked first.
+        """
+        for path in self._iter_skill_files():
+            sk = self._read_skill(path)
+            if sk and sk.name == name and (sk.owner or "") == (owner or ""):
+                return True
+        return False
 
     def update_skill(self, skill_id: str, updates: Dict, owner: Optional[str] = None) -> bool:
         """`skill_id` is the slug name. Allows updating any field plus
@@ -551,6 +574,9 @@ class SkillsManager:
             # Rename
             new_name = slugify(updates.get("name") or sk.name)
             if new_name != sk.name:
+                if self.has_skill(new_name, owner=owner):
+                    logger.warning(f"Skill rename target name in use: {new_name}")
+                    return False
                 sk.name = new_name
 
             # Write to potentially new path
@@ -674,6 +700,7 @@ class SkillsManager:
         *,
         active_toolsets: Optional[List[str]] = None,
         platform: Optional[str] = None,
+        local_model: Optional[bool] = None,
     ) -> List[Dict]:
         """Return the `[{name, description, category, status}]` list the
         agent sees in its system prompt.
@@ -683,7 +710,7 @@ class SkillsManager:
         ``published`` flag is not sufficient: a changed threshold or a legacy
         record must not make an unaudited skill eligible for prompt injection.
         """
-        auto_approve, min_confidence = _approval_policy(owner)
+        auto_approve, min_confidence = approval_policy(owner)
         out = []
         for s in self.load(owner=owner):
             status = s.get("status")
@@ -709,6 +736,11 @@ class SkillsManager:
                 continue
             # Platform gating
             if platform and s.get("platforms") and platform not in s["platforms"]:
+                continue
+            # remote-only tag: hide from local/private-endpoint models. Big
+            # on-demand reference lookups overwhelm small local contexts.
+            # local_model=None (API listings, UI) never gates.
+            if local_model and "remote-only" in (s.get("tags") or []):
                 continue
             # requires_toolsets: hide unless every required toolset is active.
             # active_toolsets=None means the caller doesn't know the active
@@ -745,6 +777,7 @@ class SkillsManager:
         min_confidence: float = 0.0,
         available_toolsets: Optional[Iterable[str]] = None,
         platform: Optional[str] = None,
+        published_only: bool = False,
     ) -> List[Dict]:
         if skills is None:
             skills = self.load_all()
@@ -775,9 +808,15 @@ class SkillsManager:
                 if not skill.get("platforms") or platform in skill.get("platforms", [])
             ]
         # Prompt injection is fail-closed for user skills. Built-ins are
-        # shipped procedures; every other skill needs a passing audit and a
-        # confidence score at the user's current threshold.
-        if min_confidence > 0:
+        # shipped procedures. With Auto-approve OFF (published_only), the
+        # user's publish is the approval; otherwise a skill needs a passing
+        # audit and a confidence score at the user's current threshold.
+        if published_only:
+            skills = [
+                s for s in skills
+                if s.get("source") == "builtin" or s.get("status") == "published"
+            ]
+        elif min_confidence > 0:
             def _passes(s):
                 if s.get("source") == "builtin":
                     return True

@@ -16,19 +16,7 @@ uncaught.
 
 This test drives the real producer (_append_tool_results) into the sanitizer.
 """
-import sys
-from unittest.mock import MagicMock
-
-# Mock heavy dependencies before importing (mirrors tests/test_agent_loop.py).
-for mod in [
-    'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.ext', 'sqlalchemy.ext.declarative',
-    'sqlalchemy.ext.hybrid', 'sqlalchemy.sql', 'sqlalchemy.sql.expression',
-    'src.database', 'core.models', 'core.database',
-]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-from src.agent_loop import _append_tool_results
+from backend.agent.tool_history import append_tool_results
 from src.llm_core import _REFERENCE_CONTEXT_BOUNDARY, _sanitize_llm_messages
 
 
@@ -38,7 +26,7 @@ def test_sanitize_keeps_no_prose_assistant_tool_call_message():
     messages = []
     # Model emitted only a tool call, no prose -> _append_tool_results sets the
     # assistant message's content to None (cb13d09).
-    _append_tool_results(messages, "", native, [{}], ["page text"],
+    append_tool_results(messages, "", native, [{}], ["page text"],
                          used_native=True, round_num=1)
     assert messages[0]["role"] == "assistant"
     assert messages[0]["content"] is None  # producer contract (cb13d09)
@@ -201,3 +189,17 @@ def test_build_anthropic_payload_alternating_roles():
     assert anth_messages[0]["role"] == "user"
     assert anth_messages[0]["content"] == "web search results\n\nuser query"
 
+
+
+def test_every_tool_round_keeps_its_reasoning():
+    """DeepSeek rejects a history in which a tool call lost its reasoning.
+
+    A round with an invalid call used to remove the reasoning of all earlier rounds.
+    """
+    messages = [{"role": "user", "content": "compare the two files"}]
+    for number in (1, 2):
+        call = {"id": f"call_{number}", "name": "read_file", "arguments": "{}"}
+        append_tool_results(messages, "", [call], [{}], ["text"], True, number,
+                            round_reasoning=f"thought {number}")
+    sent = [m for m in _sanitize_llm_messages(messages) if m["role"] == "assistant"]
+    assert [m["reasoning_content"] for m in sent] == ["thought 1", "thought 2"]

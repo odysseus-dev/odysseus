@@ -6,6 +6,7 @@ preserved the tool count left the stale description in place.  After the fix
 the _generation counter is included so any structural change invalidates it.
 """
 import asyncio
+import json
 
 from src.mcp_manager import McpManager
 
@@ -51,7 +52,7 @@ def test_prompt_cache_busted_after_disconnect_same_tool_count():
                                    "inputSchema": {"type": "object", "properties": {}}}])
     mgr._generation += 1  # simulated successful connect
 
-    desc_a = mgr.get_tool_descriptions_for_prompt()
+    desc_a = json.dumps(mgr.get_all_openai_schemas())
     assert "tool_alpha" in desc_a
 
     # Disconnect A — same tool count (1) as what follows
@@ -62,7 +63,7 @@ def test_prompt_cache_busted_after_disconnect_same_tool_count():
                                    "inputSchema": {"type": "object", "properties": {}}}])
     mgr._generation += 1  # simulated successful connect
 
-    desc_b = mgr.get_tool_descriptions_for_prompt()
+    desc_b = json.dumps(mgr.get_all_openai_schemas())
 
     # Without the fix both describe tool_alpha (stale cache hit).
     assert "tool_beta" in desc_b, (

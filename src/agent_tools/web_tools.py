@@ -28,19 +28,21 @@ PDF_EXTRACT_MAX_BYTES = 80_000_000
 _ACTIVE_BROWSER_SESSIONS: set[str] = set()
 
 
+# Windows has no SIGKILL; there every kill is a TerminateProcess.
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _user_runtime_dir() -> Path:
+    configured = os.getenv("XDG_RUNTIME_DIR")
+    if configured:
+        return Path(configured)
+    return Path(f"/run/user/{os.getuid()}") if hasattr(os, "getuid") else Path(tempfile.gettempdir())
+
+
 def _service_home() -> Path:
     """Return the account home even when a task overrides ``HOME``."""
 
     return platform_compat.service_home()
-
-
-def _host_npm_roots() -> list[Path]:
-    """Return user npm roots visible to a runtime using an isolated HOME."""
-
-    roots = [_service_home() / ".npm"]
-    roots.extend(Path("/home").glob("*/.npm"))
-    roots.append(Path("/root/.npm"))
-    return list(dict.fromkeys(roots))
 
 
 def _accessible_glob(roots: list[Path], pattern: str):
@@ -51,27 +53,6 @@ def _accessible_glob(roots: list[Path], pattern: str):
             yield from root.glob(pattern)
         except (OSError, PermissionError):
             continue
-
-
-def _browser_executable_candidates() -> list[Path]:
-    """Return executable Chromium builds from standard host cache layouts."""
-
-    homes = [_service_home()]
-    homes.extend(path for path in _accessible_glob([Path("/home")], "*") if path.is_dir())
-    homes.append(Path("/root"))
-    patterns = (
-        ".cache/ms-playwright/chromium-*/chrome-linux64/chrome",
-        ".cache/ms-playwright/chromium_headless_shell-*/"
-        "chrome-headless-shell-linux64/chrome-headless-shell",
-        ".chromium-browser-snapshots/chromium/linux-*/chrome-linux/chrome",
-    )
-    candidates = [
-        path
-        for pattern in patterns
-        for path in _accessible_glob(list(dict.fromkeys(homes)), pattern)
-        if path.is_file() and os.access(path, os.X_OK)
-    ]
-    return sorted(dict.fromkeys(candidates), reverse=True)
 
 
 def _bounded_browser_identity(value: str, *, max_length: int = 20) -> str:
@@ -102,21 +83,6 @@ def _browser_namespace(env: dict[str, str] | None) -> str:
 _BROWSER_CALL_PROCS: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "_BROWSER_CALL_PROCS", default=None
 )
-
-
-async def _spawn_browser_cli(*command, **kwargs):
-    proc = await asyncio.create_subprocess_exec(*command, **kwargs)
-    # Identity taken while we hold the unreaped child: teardown later signals
-    # its group only while this identity still verifies, never on the pid
-    # alone (the event loop may reap it before returncode is observed).
-    pid = getattr(proc, "pid", None)
-    if isinstance(pid, int) and pid > 0:
-        with contextlib.suppress(Exception):
-            proc._ody_identity = process_lifecycle.ProcessIdentity.capture(pid, pgid=pid)
-    tracked = _BROWSER_CALL_PROCS.get()
-    if tracked is not None:
-        tracked.append(proc)
-    return proc
 
 
 def _browser_pid_file_candidates(
@@ -274,10 +240,6 @@ def _format_search_metadata(query: str, results: list[dict]) -> tuple[str, list[
     return "\n".join(parts), sources
 
 
-def _looks_like_youtube_video_id(value: str) -> bool:
-    return bool(re.fullmatch(r"[A-Za-z0-9_-]{10,16}", str(value or "").strip()))
-
-
 def _arxiv_listing_api_hint(url: str, error: str) -> str:
     """Return an explicit recovery path for a blocked arXiv date listing."""
     if "406" not in str(error or ""):
@@ -374,9 +336,9 @@ class WebSearchTool:
                 text, sources = _format_search_metadata(query, results)
                 if sources:
                     output = text[:MAX_OUTPUT_CHARS] if len(text) > MAX_OUTPUT_CHARS else text
-                    output += "\n\n<!-- SOURCES:" + json.dumps(sources) + " -->"
                     return {
                         "output": output,
+                        "web_sources": sources,
                         "exit_code": 0,
                         "evidence_status": "available",
                         "degraded_mode": "metadata_after_content_timeout",
@@ -434,10 +396,23 @@ class WebSearchTool:
         from src.search_passages import bounded_search_observation
         text = bounded_search_observation(text, MAX_OUTPUT_CHARS)
         output = text[:MAX_OUTPUT_CHARS] if len(text) > MAX_OUTPUT_CHARS else text
-        if sources:
-            output += "\n\n<!-- SOURCES:" + json.dumps(sources) + " -->"
-        return {"output": output, "exit_code": 0,
+        return {"output": output, "exit_code": 0, "web_sources": sources,
                 "evidence_status": "available" if sources else "empty"}
+
+_ACCESS_CHALLENGE = re.compile(
+    r"\A\s*(?:just a moment|client challenge|security verification|verify you are human|403 forbidden)\b"
+    r"|challenge-error-text|captcha-delivery\.com|\bvar dd\s*=\s*\{"
+    r"|enable javascript and cookies to continue|performing security verification"
+    r"|access is temporarily restricted|verify (?:that )?you are (?:a )?human",
+    re.IGNORECASE,
+)
+
+
+def _is_access_challenge(text: str) -> bool:
+    """Whether a rendered page is only a bot check or refusal, not content."""
+
+    return len(text) < 6000 and bool(_ACCESS_CHALLENGE.search(text))
+
 
 class WebFetchTool:
     _MAX_BATCH_URLS = 12
@@ -698,6 +673,17 @@ class WebFetchTool:
         if local_path.lower().startswith("file:///workspace/"):
             local_path = local_path[7:]
         if local_path.startswith("/workspace/"):
+            from src.tool_execution import _owner_is_admin
+            from src.tool_security import is_public_blocked_tool
+            owner = ctx.get("owner") if isinstance(ctx, dict) else None
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": (
+                        "web_fetch: local workspace reads require admin access "
+                        "(read_file is restricted for non-admin users)"
+                    ),
+                    "exit_code": 1,
+                }
             suffix = Path(local_path.split("?", 1)[0].split("#", 1)[0]).suffix.lower()
             if suffix in {".html", ".htm"}:
                 return {
@@ -732,7 +718,8 @@ class WebFetchTool:
             return {"error": f"web_fetch: unsupported URL scheme (only http/https): {url[:80]}", "exit_code": 1}
         if not low.startswith(("http://", "https://")):
             url = "https://" + url
-        if re.search(r"(?:\.pdf(?:[?#]|$)|arxiv\.org/pdf/)", url, re.IGNORECASE) and not query:
+        is_pdf = bool(re.search(r"(?:\.pdf(?:[?#]|$)|arxiv\.org/pdf/)", url, re.IGNORECASE))
+        if is_pdf and not query:
             runtime_context = ctx.get("client_runtime_context") if isinstance(ctx, dict) else None
             request_text = (
                 str(runtime_context.get("request_text") or "")
@@ -748,6 +735,9 @@ class WebFetchTool:
                     ),
                     "exit_code": 1,
                 }
+        # Always use the checked HTTP reader (fetch_webpage_content) rather than
+        # the unproxied pre-Wave-3 browser so outbound URL safety checks and
+        # admin-only browser isolation are never bypassed.
         loop = asyncio.get_running_loop()
         try:
             def _fetch():
@@ -1235,34 +1225,34 @@ class PdfExtractTool:
         """Return compact PDF rows with x coordinates for column-safe reading."""
         try:
             import pdfplumber
-            import httpx
-            from services.search.content import _PinnedTransport, _resolve_public_ips
+            from services.search.content import _get_public_url
             from src.constants import WEB_FETCH_HARD_MAX_BYTES, WEB_FETCH_USER_AGENT
         except ImportError:
             return ""
         local_path = PdfExtractTool._local_pdf_path(url)
         if local_path is not None:
-            if not local_path.is_file():
-                return ""
-            pdf_bytes = local_path.read_bytes()
+            with PdfExtractTool._open_local_pdf(local_path) as source:
+                pdf_bytes = source.read(PDF_EXTRACT_MAX_BYTES + 1)
             declared_size = len(pdf_bytes)
         else:
-            ips = _resolve_public_ips(url)
             headers = {
                 "User-Agent": WEB_FETCH_USER_AGENT,
                 "Accept": "application/pdf,*/*",
             }
-            with httpx.Client(
+            response = _get_public_url(
+                url,
                 headers=headers,
                 timeout=30,
-                follow_redirects=True,
-                transport=_PinnedTransport(ips[0]),
-            ) as client:
-                response = client.get(url)
+                max_bytes=WEB_FETCH_HARD_MAX_BYTES,
+            )
             response.raise_for_status()
             pdf_bytes = response.content
-            declared = response.headers.get("content-length")
-            declared_size = int(declared) if declared and declared.isdigit() else 0
+            declared_size = response.declared_bytes or 0
+            if response.truncated:
+                return (
+                    f"[PDF too large for pdf_extract positioned table reader: "
+                    f"over {WEB_FETCH_HARD_MAX_BYTES:,} bytes]"
+                )
         if declared_size and declared_size > PDF_EXTRACT_MAX_BYTES:
             return (
                 f"[PDF too large for pdf_extract positioned table reader: "
@@ -1689,6 +1679,20 @@ class PdfExtractTool:
         )
 
     @staticmethod
+    @contextlib.contextmanager
+    def _open_local_pdf(path):
+        from src.agent_runtime.resource_binding import active_resource_operation
+
+        bound = active_resource_operation()
+        if bound is None:
+            with path.open("rb") as source:
+                yield source
+        else:
+            with bound.open_file(str(path), read_only=True) as fd:
+                with os.fdopen(fd, "rb", closefd=False) as source:
+                    yield source
+
+    @staticmethod
     def _local_text_evidence(path: Path, query: str) -> str:
         """Return focused text pages when a local PDF has no positioned rows."""
         try:
@@ -1706,7 +1710,7 @@ class PdfExtractTool:
         pages: list[tuple[int, int, str]] = []
         page_columns: list[tuple[int, str, str]] = []
         try:
-            with pdfplumber.open(path) as pdf:
+            with PdfExtractTool._open_local_pdf(path) as source, pdfplumber.open(source) as pdf:
                 for page_number, page in enumerate(pdf.pages, 1):
                     text = str(page.extract_text(layout=True) or "").strip()
                     if not text:
@@ -1815,17 +1819,25 @@ class PdfExtractTool:
                 ),
                 "exit_code": 1,
             }
-        loop = asyncio.get_running_loop()
         local_path = self._local_pdf_path(url)
+        source = url
         if local_path is not None:
-            from src.tool_execution import _display_tool_path
+            owner = (ctx or {}).get("owner") or (ctx or {}).get("user")
+            from src.tool_security import is_public_blocked_tool
+            from src.tool_execution import _display_tool_path, _owner_is_admin
 
-            url = _display_tool_path(str(local_path))
+            if is_public_blocked_tool("read_file") and not _owner_is_admin(owner):
+                return {
+                    "error": "pdf_extract: local workspace reads require admin access (read_file is restricted for non-admin users)",
+                    "exit_code": 1,
+                }
+            source = str(local_path)
+            url = _display_tool_path(source)
 
         async def _positioned_evidence() -> str:
             try:
                 return await asyncio.wait_for(
-                    loop.run_in_executor(None, self._positioned_table_evidence, url, query),
+                    asyncio.to_thread(self._positioned_table_evidence, source, query),
                     timeout=30,
                 )
             except Exception:
@@ -1906,9 +1918,7 @@ class PdfExtractTool:
                 return {"output": f"Source: {url}\n\n{positioned}", "exit_code": 0}
             if local_path is not None:
                 text_evidence = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None, self._local_text_evidence, local_path, query
-                    ),
+                    asyncio.to_thread(self._local_text_evidence, local_path, query),
                     timeout=30,
                 )
                 if text_evidence:
@@ -1939,6 +1949,42 @@ class YouTubeTool:
     """YouTube-specific read tool for videos, transcripts, comments, channels."""
 
     _ACTIONS = {"comments", "transcript", "metadata", "latest_channel_video"}
+    _VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
+    # The agent keeps the first 8000 characters of a tool result. A page has to
+    # fit with its header and continuation note, or the next offset is cut off.
+    _TRANSCRIPT_PAGE_CHARS = 7000
+
+    @classmethod
+    def _extract_video_id(cls, url_or_id: str) -> str:
+        target = str(url_or_id or "").strip()
+        if target.startswith(("http://", "https://")):
+            parsed = urllib.parse.urlparse(target)
+            host = (parsed.hostname or "").lower()
+            if (
+                "\\" in target
+                or parsed.username
+                or parsed.password
+                or parsed.port is not None
+            ):
+                candidate = ""
+            elif host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+                parts = parsed.path.strip("/").split("/")
+                candidate = (
+                    urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+                    if parsed.path == "/watch"
+                    else parts[1] if len(parts) == 2 and parts[0] in {"shorts", "embed", "live"} else ""
+                )
+            elif host in {"youtu.be", "www.youtu.be"}:
+                candidate = parsed.path.strip("/")
+            else:
+                candidate = ""
+        else:
+            candidate = target
+        return candidate if cls._VIDEO_ID_RE.fullmatch(candidate) else ""
+
+    @staticmethod
+    def _canonical_video_url(video_id: str) -> str:
+        return f"https://www.youtube.com/watch?v={video_id}"
 
     async def execute(self, content: str, ctx: dict) -> dict:
         from services.youtube.youtube_handler import (
@@ -1981,28 +2027,16 @@ class YouTubeTool:
         url_or_id = str(args.get("url") or args.get("video_url") or args.get("video_id") or "").strip()
         # The shared extractor accepts ID prefixes inside text. At the tool
         # boundary require the complete target, not a truncated invented ID.
-        if url_or_id.startswith(('http://', 'https://')):
-            parsed = urllib.parse.urlparse(url_or_id)
-            host = (parsed.hostname or '').lower()
-            if host in {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'}:
-                parts = parsed.path.strip('/').split('/')
-                candidate = (urllib.parse.parse_qs(parsed.query).get('v', [''])[0]
-                             if parsed.path == '/watch' else
-                             parts[1] if len(parts) == 2 and parts[0] in {'shorts', 'embed', 'live'} else '')
-            elif host in {'youtu.be', 'www.youtu.be'}:
-                candidate = parsed.path.strip('/')
-            else:
-                candidate = ''
-        else:
-            candidate = url_or_id
-        if (not re.fullmatch(r'[A-Za-z0-9_-]{11}', candidate)
+        candidate = self._extract_video_id(url_or_id)
+        if (not candidate
                 or (args.get('video_id') and str(args['video_id']) != candidate)):
             return {"error": f"youtube_tool {action}: invalid video target. Resolve the actual video URL "
                     "from the user or an observed link. A title or channel page is not a video ID; "
                     "open the referenced video in the browser or use latest_channel_video first.",
                     "exit_code": 1, "failure_kind": "invalid_target"}
         video_id = candidate
-        url = url_or_id if url_or_id.startswith(("http://", "https://")) else f"https://www.youtube.com/watch?v={video_id}"
+        canonical_url = self._canonical_video_url(video_id)
+        url = canonical_url
 
         if action == "comments":
             api_result = await self._comments_from_data_api(video_id, max_results)
@@ -2029,7 +2063,15 @@ class YouTubeTool:
                     "exit_code": 1,
                     "untrusted_content": True,
                 }
-            return {"output": self._format_transcript(transcript_data, url), "exit_code": 0, "untrusted_content": True}
+            offset = args.get("offset", args.get("start", 0))
+            max_chars = args.get("max_chars", args.get("limit"))
+            return {
+                "output": self._format_transcript(
+                    transcript_data, canonical_url, offset=offset, max_chars=max_chars
+                ),
+                "exit_code": 0,
+                "untrusted_content": True,
+            }
 
         return await self._metadata(url)
 
@@ -2111,21 +2153,158 @@ class YouTubeTool:
         output = "\n".join(lines)
         return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
 
-    def _format_transcript(self, data: dict, url: str) -> str:
-        lines = [
-            f"YouTube transcript for {url}",
-            f"Video ID: {data.get('video_id') or ''}",
-            f"Language: {data.get('language') or 'unknown'}",
-            "",
-        ]
+    def _format_transcript(self, data: dict, url: str, offset=0, max_chars=None) -> str:
+        body_lines = []
         segments = data.get("segments") or []
         if segments:
             for seg in segments:
                 if not isinstance(seg, dict):
                     continue
-                lines.append(f"[{seg.get('timestamp') or '??:??'}] {seg.get('text') or ''}")
+                body_lines.append(f"[{seg.get('timestamp') or '??:??'}] {seg.get('text') or ''}")
         else:
-            lines.append(str(data.get("transcript") or ""))
+            body_lines.append(str(data.get("transcript") or ""))
+        body = "\n".join(body_lines)
+        total = len(body)
+        try:
+            start = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            start = 0
+        try:
+            limit = int(max_chars) if max_chars else self._TRANSCRIPT_PAGE_CHARS
+        except (TypeError, ValueError):
+            limit = self._TRANSCRIPT_PAGE_CHARS
+        limit = max(1000, min(limit, self._TRANSCRIPT_PAGE_CHARS))
+        start = min(start, total)
+        end = min(total, start + limit)
+        chunk = body[start:end]
+        raw_video_id = str(data.get("video_id") or "").strip()
+        validated_id = self._extract_video_id(url) or (
+            raw_video_id if self._VIDEO_ID_RE.fullmatch(raw_video_id) else ""
+        )
+        header_url = (
+            self._canonical_video_url(validated_id)
+            if validated_id
+            else str(url or "").strip()
+        )
+        header_video_id = validated_id or raw_video_id
+        header = [
+            f"YouTube transcript for {header_url}",
+            f"Video ID: {header_video_id}",
+            f"Language: {data.get('language') or 'unknown'}",
+            f"Transcript characters: {start}-{end} of {total}",
+            "",
+        ]
+        output = "\n".join(header) + chunk
+        if end < total:
+            output += (
+                "\n\n[...transcript continues; call youtube_tool again with "
+                f"action=\"transcript\", same video, offset={end} to read more]"
+            )
+        return output
+
+    @staticmethod
+    def _fmt_count(value) -> str:
+        try:
+            return f"{int(value):,}"
+        except (TypeError, ValueError):
+            return str(value or "")
+
+    @staticmethod
+    def _fmt_duration(value) -> str:
+        if isinstance(value, str) and ":" in value:
+            return value
+        try:
+            total = max(0, int(float(value)))
+        except (TypeError, ValueError):
+            return str(value or "")
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+    @staticmethod
+    def _fmt_timestamp(value) -> str:
+        try:
+            total = max(0, int(float(value)))
+        except (TypeError, ValueError):
+            return str(value or "") or "??:??"
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+    @staticmethod
+    def _fmt_upload_date(value) -> str:
+        text = str(value or "").strip()
+        if re.fullmatch(r"\d{8}", text):
+            return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+        return text
+
+    def _format_metadata(self, data: dict, url: str) -> str:
+        channel = str(data.get("channel") or data.get("uploader") or "").strip()
+        handle = str(data.get("uploader_id") or "").strip()
+        if handle and not handle.startswith("@"):
+            handle = ""
+        lines = [f"Title: {data.get('title') or ''}"]
+        if channel:
+            lines.append(f"Channel: {channel}{f' ({handle})' if handle else ''}")
+        channel_url = str(data.get("channel_url") or data.get("uploader_url") or "").strip()
+        if channel_url:
+            lines.append(f"Channel URL: {channel_url}")
+        if data.get("channel_follower_count") is not None:
+            lines.append(f"Subscribers: {self._fmt_count(data.get('channel_follower_count'))}")
+        lines.append(f"URL: {data.get('webpage_url') or url}")
+        duration = self._fmt_duration(data.get("duration_string") or data.get("duration"))
+        if duration:
+            lines.append(f"Duration: {duration}")
+        published = self._fmt_upload_date(data.get("upload_date"))
+        if published:
+            lines.append(f"Published: {published}")
+        for label, key in (("Views", "view_count"), ("Likes", "like_count"), ("Comments", "comment_count")):
+            if data.get(key) is not None:
+                lines.append(f"{label}: {self._fmt_count(data.get(key))}")
+        categories = [str(c) for c in (data.get("categories") or []) if str(c).strip()]
+        if categories:
+            lines.append(f"Category: {', '.join(categories)}")
+        tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()]
+        if tags:
+            tag_text = ", ".join(tags[:25])
+            if len(tags) > 25:
+                tag_text += f" (+{len(tags) - 25} more)"
+            lines.append(f"Tags: {tag_text}")
+        if data.get("availability"):
+            lines.append(f"Availability: {data.get('availability')}")
+        if data.get("live_status") and data.get("live_status") != "not_live":
+            lines.append(f"Live status: {data.get('live_status')}")
+        if data.get("age_limit"):
+            lines.append(f"Age restricted: yes ({data.get('age_limit')}+)")
+        for label, key in (("Subtitles", "subtitles"), ("Auto captions", "automatic_captions")):
+            languages = data.get(key)
+            if not isinstance(languages, dict) or not languages:
+                continue
+            names = sorted(str(name) for name in languages.keys())
+            if label == "Auto captions" and len(names) > 12:
+                has_english = any(name.lower().startswith("en") for name in names)
+                if has_english:
+                    lines.append(f"{label}: English + {len(names) - 1} more")
+                else:
+                    lines.append(f"{label}: {len(names)} languages")
+                continue
+            shown = ", ".join(names[:8])
+            if len(names) > 8:
+                shown += f" (+{len(names) - 8} more)"
+            lines.append(f"{label}: {shown}")
+        chapters = [c for c in (data.get("chapters") or []) if isinstance(c, dict)]
+        if chapters:
+            lines.append("Chapters:")
+            for chapter in chapters:
+                timestamp = self._fmt_timestamp(chapter.get("start_time"))
+                title = str(chapter.get("title") or "").strip()
+                lines.append(f"  {timestamp} {title}".rstrip())
+        description = str(data.get("description") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if description:
+            cap = 6000
+            if len(description) > cap:
+                description = description[:cap].rstrip() + "\n\n[description truncated]"
+            lines.extend(["", "Description:", description])
         output = "\n".join(lines)
         return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
 
@@ -2133,30 +2312,82 @@ class YouTubeTool:
         result = await self._ytdlp_json(url, timeout=30)
         if not result.get("success"):
             return {"error": f"youtube_tool metadata: {result.get('error')}", "exit_code": 1, "untrusted_content": True}
-        data = result["data"]
-        lines = [
-            f"Title: {data.get('title') or ''}",
-            f"Channel: {data.get('channel') or data.get('uploader') or ''}",
-            f"URL: {data.get('webpage_url') or url}",
-            f"Duration: {data.get('duration_string') or data.get('duration') or ''}",
-            f"View count: {data.get('view_count') or ''}",
-            f"Like count: {data.get('like_count') or ''}",
-            f"Upload date: {data.get('upload_date') or ''}",
-        ]
-        return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
+        return {"output": self._format_metadata(result["data"], url), "exit_code": 0, "untrusted_content": True}
+
+    _ALLOWED_YOUTUBE_HOSTS = frozenset({
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+    })
+    _CHANNEL_PATH_RE = re.compile(r"^/(?:@[^/?#]+|(?:channel|c|user)/[^/?#]+)(?:/videos)?$")
+    _BARE_CHANNEL_RE = re.compile(
+        r"^(?:@[A-Za-z0-9._-]+(?:/videos)?|(?:channel|c|user)/[A-Za-z0-9._-]+(?:/videos)?)$"
+    )
+
+    @classmethod
+    def _canonical_youtube_channel_videos_url(cls, raw_url: str) -> str | None:
+        value = str(raw_url or "").strip()
+        if not value or "\\" in value or any(ord(ch) < 32 or ch.isspace() for ch in value):
+            return None
+        parsed = urllib.parse.urlparse(value)
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme.lower() != "https"
+            or host not in cls._ALLOWED_YOUTUBE_HOSTS
+            or parsed.username
+            or parsed.password
+            or parsed.port is not None
+        ):
+            return None
+        path = parsed.path.rstrip("/")
+        if ".." in path.split("/") or not cls._CHANNEL_PATH_RE.match(path):
+            return None
+        if not path.endswith("/videos"):
+            path = f"{path}/videos"
+        return f"https://{host}{path}"
 
     async def _latest_channel_video(self, channel: str, *, max_results: int = 5) -> dict:
+        channel = str(channel or "").strip()
         original_channel = channel
-        if channel.startswith("@"):
-            channel = f"https://www.youtube.com/{channel}/videos"
-        elif channel.startswith(("http://", "https://")):
-            if "/videos" not in urllib.parse.urlparse(channel).path:
-                channel = channel.rstrip("/") + "/videos"
+        invalid_error = {
+            "error": "youtube_tool latest_channel_video: channel_url has to be on youtube.com",
+            "exit_code": 1,
+            "failure_kind": "invalid_target",
+        }
+        if not channel:
+            return invalid_error
+        is_url_like = (
+            "://" in channel
+            or channel.startswith("//")
+            or bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", channel))
+        )
+        direct_url: str | None = None
+        if is_url_like:
+            direct_url = self._canonical_youtube_channel_videos_url(channel)
+            if direct_url is None:
+                return invalid_error
         else:
-            channel = f"https://www.youtube.com/{channel.strip('/')}/videos"
-        result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+            if channel.startswith("-") or "\\" in channel or ".." in channel.split("/"):
+                return invalid_error
+            cleaned = channel.strip("/")
+            if self._BARE_CHANNEL_RE.match(cleaned):
+                direct_url = f"https://www.youtube.com/{cleaned}"
+                if not direct_url.endswith("/videos"):
+                    direct_url = f"{direct_url}/videos"
+                direct_url = self._canonical_youtube_channel_videos_url(direct_url)
+                if direct_url is None:
+                    return invalid_error
+
+        if direct_url is not None:
+            channel = direct_url
+            result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+        else:
+            result = {"success": False, "error": "channel lookup required"}
+
         if not result.get("success"):
             resolved_channel = await self._resolve_channel_from_search(original_channel)
+            resolved_channel = self._canonical_youtube_channel_videos_url(resolved_channel) if resolved_channel else None
             if resolved_channel:
                 retry = await self._ytdlp_json(
                     resolved_channel,
@@ -2186,7 +2417,10 @@ class YouTubeTool:
             return {"error": "youtube_tool latest_channel_video: no videos found", "exit_code": 1, "untrusted_content": True}
         entries = entries[:max_results]
         heading = "Latest channel video" if len(entries) == 1 else f"Latest {len(entries)} channel videos"
+        channel_name = str(data.get("channel") or data.get("uploader") or "").strip()
         lines = [f"{heading} for {channel}", ""]
+        if channel_name:
+            lines.insert(1, f"Channel: {channel_name}")
         for idx, entry in enumerate(entries, 1):
             video_id = entry.get("id") or ""
             video_url = entry.get("url") or entry.get("webpage_url") or ""
@@ -2195,9 +2429,16 @@ class YouTubeTool:
             lines.extend([
                 f"{idx}. {entry.get('title') or ''}",
                 f"   URL: {video_url}",
-                f"   Duration: {entry.get('duration_string') or entry.get('duration') or ''}",
                 f"   Video ID: {video_id}",
             ])
+            duration = self._fmt_duration(entry.get("duration_string") or entry.get("duration"))
+            if duration:
+                lines.append(f"   Duration: {duration}")
+            if entry.get("view_count") is not None:
+                lines.append(f"   Views: {self._fmt_count(entry.get('view_count'))}")
+            published = self._fmt_upload_date(entry.get("upload_date"))
+            if published:
+                lines.append(f"   Published: {published}")
         return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
 
     async def _resolve_channel_from_search(self, channel: str) -> str:
@@ -2250,10 +2491,7 @@ class YouTubeTool:
                 resolved = f"https://www.youtube.com/{uploader_id}"
         if not resolved:
             return ""
-        parsed = urllib.parse.urlparse(resolved)
-        if parsed.netloc and "/videos" not in parsed.path:
-            resolved = resolved.rstrip("/") + "/videos"
-        return resolved
+        return self._canonical_youtube_channel_videos_url(resolved) or ""
 
     @staticmethod
     def _channel_search_query(channel: str) -> str:
@@ -2416,7 +2654,7 @@ class PrivateBrowserTool:
             verdict = process_lifecycle.group_ownership_verdict(
                 identity.pid, identity.pid, identity.start_token)
             if verdict == process_lifecycle.OWNED:
-                process_lifecycle.signal_group(identity.pid, identity.pid, signal.SIGKILL)
+                process_lifecycle.signal_group(identity.pid, identity.pid, _SIGKILL)
         with contextlib.suppress(Exception):
             proc.kill()
 
@@ -2460,7 +2698,7 @@ class PrivateBrowserTool:
         if owned:
             process_lifecycle.terminate_identities(
                 sorted(owned, key=lambda identity: identity.pid, reverse=True),
-                steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                steps=((_SIGKILL, 1.0),), poll_s=0.02,
             )
 
     @staticmethod
@@ -2484,7 +2722,7 @@ class PrivateBrowserTool:
                 root, key, pid_alive=lambda pid: _process_is_alive(pid)
             ).as_dict()
             pid_files.append(root / f"{key}.pid")
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         pid_files = [
             path
             for path in _browser_pid_file_candidates(runtime_dir, namespace, session_id)
@@ -2511,7 +2749,7 @@ class PrivateBrowserTool:
                 continue
             if "agent-browser" in command_line:
                 sweep = process_lifecycle.terminate_identities(
-                    [seen.identity], steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                    [seen.identity], steps=((_SIGKILL, 1.0),), poll_s=0.02,
                 )
                 if not sweep.survivors and not sweep.unverified:
                     with contextlib.suppress(FileNotFoundError, PermissionError, OSError):
@@ -2536,7 +2774,7 @@ class PrivateBrowserTool:
             root, key, pid_alive=lambda pid: _process_is_alive(pid)
         ):
             return True
-        runtime_dir = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        runtime_dir = _user_runtime_dir()
         for pid_file in _browser_pid_file_candidates(runtime_dir, namespace, session_id):
             if pid_file == root / f"{key}.pid":
                 continue
@@ -2690,7 +2928,6 @@ class PrivateBrowserTool:
             }
         except Exception:
             return None
-
 
 
 async def shutdown_private_browser_sessions() -> None:

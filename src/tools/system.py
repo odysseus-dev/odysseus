@@ -82,6 +82,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         md = sm.read_skill_md(name, owner=owner)
         if md is None:
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
+        sm.record_use(name, owner=owner)
         return {"results": md}
 
     if action == "view_ref":
@@ -280,18 +281,61 @@ def _skill_dump(sk) -> Dict:
 # Task management tool
 # ---------------------------------------------------------------------------
 
-def _task_date_utc(value):
-    """Parse the advertised one-off ISO datetime into the DB's naive UTC."""
-    from datetime import datetime, timezone
+def _task_zone(name):
+    """The named IANA zone for a task's times, or None when they are in UTC."""
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(str(name))
+    except Exception as exc:
+        raise ValueError(f"Unknown timezone {name!r}; use an IANA name such as Europe/Paris") from exc
+
+
+def _next_run_text(next_run, zone):
+    """When the task runs next, as the user reads the clock."""
+    from datetime import timezone
+    if not next_run:
+        return ""
+    if not zone:
+        return f". Next run: {next_run.isoformat()}Z"
+    local = next_run.replace(tzinfo=timezone.utc).astimezone(zone)
+    return f". Next run: {local:%A %Y-%m-%d %H:%M} ({zone.key})"
+
+
+def _task_date_utc(value, zone=None):
+    """Parse the one-off ISO datetime into the DB's naive UTC. With a zone it is that zone's clock time."""
+    from datetime import datetime, timedelta, timezone
     if not isinstance(value, str) or not value.strip():
         raise ValueError("scheduled_date is required for a one-off task")
     try:
         parsed = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
     except ValueError as exc:
         raise ValueError("scheduled_date must be an ISO datetime") from exc
+    if zone is not None and parsed.utcoffset() in (None, timedelta(0)):
+        parsed = parsed.replace(tzinfo=zone)
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     return parsed
+
+
+def _crosses_midnight(task, zone):
+    """Whether a UTC schedule that names days falls on other days in this zone."""
+    from datetime import datetime, timezone
+    fields = (task.cron_expression or '').split() if task.schedule == 'cron' else []
+    if task.schedule == 'cron':
+        if len(fields) != 5 or fields[2:] == ['*', '*', '*']:
+            return False
+        if not (fields[0].isdigit() and fields[1].isdigit()):
+            return True
+        hour, minute = int(fields[1]), int(fields[0])
+    elif task.schedule in ('weekly', 'monthly'):
+        hour, minute = (int(part) for part in (task.scheduled_time or '09:00').split(':')[:2])
+    else:
+        return False
+    utc = datetime.now(timezone.utc).replace(hour=hour, minute=minute)
+    return utc.astimezone(zone).date() != utc.date()
+
 
 def _task_structured_schedule(args, fallback_time=None):
     """Translate unambiguous day fields into the scheduler's legacy format."""
@@ -325,11 +369,32 @@ def _task_structured_schedule(args, fallback_time=None):
             'cron_expression': f'{parsed.minute} {parsed.hour} * * {cron_days}'}
 
 
+def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], action_name: Optional[str],
+                              output_target: Optional[str] = None) -> Optional[Dict]:
+    """Apply the shared admin-only task-action policy to a tool call.
+
+    ``POST /api/tasks`` and the scheduler both refuse ``run_local``,
+    ``run_script``, ``ssh_command`` and ``cookbook_serve`` action tasks for
+    owners without admin task privileges (``src.task_action_policy``).
+    Those actions reach ``subprocess.run(shell=True)`` / SSH with no sandbox,
+    so the model-facing tool must apply the same policy at create/edit/
+    resume/run time instead of storing a task the scheduler will only pause
+    later. The same holds for a result that goes out through an MCP server.
+    Returns the tool error dict to hand back, or None when allowed.
+    """
+    from src.task_action_policy import admin_only_task_reason, owner_has_admin_task_privileges
+
+    reason = admin_only_task_reason(task_type, action_name, output_target)
+    if reason and not owner_has_admin_task_privileges(owner):
+        return {"error": reason, "exit_code": 1}
+    return None
+
+
 async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_tasks tool calls: CRUD on scheduled tasks."""
     import uuid as _uuid
     from core.database import SessionLocal, ScheduledTask
-    from src.task_scheduler import compute_next_run
+    from src.task_scheduler import _resolve_task_timezone, compute_next_run
 
     try:
         args = _parse_tool_args(content)
@@ -432,11 +497,24 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     ScheduledTask.prompt.contains(query_filter),
                 ))
             tasks = q.order_by(ScheduledTask.created_at.desc()).all()
+            if not tasks and query_filter and not name_filter:
+                # "jokes" or "tells jokes" should still find "Daily joke".
+                words = {word.removesuffix("s") for word in re.findall(r"\w{3,}", query_filter.lower())} - {"task"}
+                every = db.query(ScheduledTask)
+                if owner:
+                    every = every.filter(ScheduledTask.owner == owner)
+                if status_filter:
+                    every = every.filter(ScheduledTask.status == status_filter)
+                tasks = [
+                    task for task in every.order_by(ScheduledTask.created_at.desc()).all()
+                    if any(word in f"{task.name} {task.prompt}".lower() for word in words)
+                ]
             if not tasks:
                 suffix = f" matching '{name_filter or query_filter}'" if (name_filter or query_filter) else ""
                 return {"response": f"No scheduled tasks found{suffix}.", "exit_code": 0}
 
             lines = [f"Found {len(tasks)} tasks:"]
+            task_rows = []
             for idx, t in enumerate(tasks, 1):
                 bits = [t.status or "unknown"]
                 if t.schedule:
@@ -445,13 +523,29 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     bits.append(t.cron_expression)
                 if t.scheduled_time:
                     bits.append(str(t.scheduled_time))
+                if t.schedule != "once" and (zone := _resolve_task_timezone(db, t)):
+                    bits.append(f"in {zone} time")
                 if t.next_run:
                     bits.append(f"next {t.next_run.isoformat()}Z")
                 detail = ", ".join(bits)
+                task_rows.append({
+                    "name": t.name, "id": t.id, "status": bits[0], "details": detail,
+                })
                 if t.prompt:
                     detail = f"{detail}; prompt: {t.prompt}"
                 lines.append(f"{idx}. {t.name} ({t.id}) — {detail}")
-            return {"response": "\n".join(lines), "exit_code": 0}
+            return {"response": "\n".join(lines), "task_rows": task_rows, "exit_code": 0}
+
+        elif action == "create" and args.get("output_target") == "reminder" and args.get("scheduled_date"):
+            from src.tools.calendar import do_manage_calendar
+            day, _, clock = str(args["scheduled_date"]).partition("T")
+            # "Remind me in 3 minutes to feed the cat" is about feeding the cat.
+            about = re.sub(r"^\s*(?:please\s+)?remind\s+(?:me|us)\b.*?\bto\s+(?=\S)", "",
+                           str(args.get("name") or args.get("prompt") or "Reminder"), flags=re.I | re.S).rstrip(" .")
+            return await do_manage_calendar(json.dumps({
+                "action": "create_event", "summary": about[:1].upper() + about[1:],
+                "local_start": {"date": day, "time": clock[:5]}, "reminder_minutes": 0,
+            }), owner=owner)
 
         elif action == "create":
             args = _task_structured_schedule(args)
@@ -462,20 +556,25 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": "Prompt is required for llm/research tasks", "exit_code": 1}
             if task_type == "action" and not args.get("action_name"):
                 return {"error": "action_name is required for action tasks", "exit_code": 1}
+            denied = _admin_task_action_denied(owner, task_type, args.get("action_name"), args.get("output_target"))
+            if denied:
+                return denied
 
             # Compute next_run for schedule triggers
             next_run = None
             scheduled_date = None
+            zone = _task_zone(args.get("timezone"))
             if trigger_type == "schedule":
                 schedule = args.get("schedule", "daily")
                 if args.get('scheduled_date') and schedule != 'once':
                     raise ValueError('scheduled_date is only for schedule=once; use day_of_month and scheduled_time for monthly tasks, or weekdays and scheduled_time for weekly tasks')
                 if schedule == "once":
-                    scheduled_date = _task_date_utc(args.get("scheduled_date"))
+                    scheduled_date = _task_date_utc(args.get("scheduled_date"), zone)
                 next_run = compute_next_run(
                     schedule, args.get("scheduled_time", "09:00"),
                     args.get("scheduled_day"), scheduled_date,
                     cron_expression=args.get("cron_expression"),
+                    tz_name=zone.key if zone else None,
                 )
                 if schedule == "once" and next_run is None:
                     return {"error": "scheduled_date must be in the future", "exit_code": 1}
@@ -499,6 +598,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 action=args.get("action_name"),
                 schedule=args.get("schedule", "daily") if trigger_type == "schedule" else None,
                 scheduled_time=args.get("scheduled_time", "09:00") if trigger_type == "schedule" else None,
+                timezone=zone.key if zone and trigger_type == "schedule" and args.get("schedule") != "once" else None,
                 scheduled_day=args.get("scheduled_day"),
                 scheduled_date=scheduled_date,
                 cron_expression=args.get("cron_expression") if trigger_type == "schedule" else None,
@@ -512,7 +612,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             )
             db.add(task)
             db.commit()
-            return {"response": f"Created task '{name}' (id: {task_id})", "task_id": task_id, "exit_code": 0}
+            return {"response": f"Created task '{name}' (id: {task_id}){_next_run_text(next_run, zone)}", "task_id": task_id, "exit_code": 0}
 
         elif action == "edit":
             task, error = _task_by_id_or_exact_name("edit")
@@ -525,6 +625,26 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if owner and task.owner != owner:
                 return {"error": "Access denied", "exit_code": 1}
 
+            # Check the policy against the task as it would be after the
+            # edit, so an llm task can't be flipped into a shell action.
+            next_task_type = args["task_type"] if args.get("task_type") is not None else task.task_type
+            next_action = args["action_name"] if args.get("action_name") is not None else task.action
+            next_target = args["output_target"] if args.get("output_target") is not None else task.output_target
+            denied = _admin_task_action_denied(owner, next_task_type, next_action, next_target)
+            if denied:
+                return denied
+
+            asked_zone = _task_zone(args.get("timezone"))
+            retimed = any(args.get(field) is not None for field in (
+                "schedule", "scheduled_time", "weekdays", "day_of_month", "scheduled_day", "cron_expression"))
+            if (asked_zone and retimed and (args.get("schedule") or task.schedule) != "once"
+                    and not _resolve_task_timezone(db, task)):
+                named_days = any(args.get(field) is not None for field in (
+                    "weekdays", "day_of_month", "scheduled_day", "cron_expression"))
+                if not named_days and args.get("schedule") in (None, task.schedule) and _crosses_midnight(task, asked_zone):
+                    raise ValueError("This task's days are stored in UTC. Supply its weekdays or day_of_month "
+                                     "together with the new scheduled_time")
+                task.timezone = asked_zone.key
             if 'weekdays' in args or 'day_of_month' in args:
                 clock = task.scheduled_time
                 if task.schedule == 'cron':
@@ -541,7 +661,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 try:
                     clock = datetime.strptime(args['scheduled_time'], '%H:%M')
                 except (TypeError, ValueError) as exc:
-                    raise ValueError('scheduled_time must be HH:MM UTC') from exc
+                    raise ValueError('scheduled_time must be HH:MM') from exc
                 fields = (task.cron_expression or '').split()
                 if len(fields) != 5:
                     raise ValueError('Supply cron_expression to retime a schedule without a five-field cron expression')
@@ -575,6 +695,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 changed.append("trigger_count")
 
             schedule_changed = False
+            zone = None
             for field in ("schedule", "scheduled_time", "scheduled_day", "cron_expression"):
                 if args.get(field) is not None:
                     setattr(task, field, args[field])
@@ -583,17 +704,19 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if "scheduled_date" in args:
                 if args.get('scheduled_date') and task.schedule != 'once':
                     raise ValueError('scheduled_date is only for schedule=once; use day_of_month and scheduled_time for monthly tasks, or weekdays and scheduled_time for weekly tasks')
-                task.scheduled_date = _task_date_utc(args["scheduled_date"])
+                task.scheduled_date = _task_date_utc(args["scheduled_date"], asked_zone)
                 changed.append("scheduled_date")
                 schedule_changed = True
 
             if schedule_changed and (task.trigger_type or "schedule") == "schedule":
                 if task.schedule == "once" and task.scheduled_date is None:
                     raise ValueError("scheduled_date is required for a one-off task")
+                zone = _resolve_task_timezone(db, task)
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time, task.scheduled_day,
                     task.scheduled_date,
                     cron_expression=task.cron_expression,
+                    tz_name=zone,
                 )
                 if task.schedule == "once" and task.next_run is None:
                     raise ValueError("scheduled_date must be in the future")
@@ -601,7 +724,16 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     raise ValueError("A valid cron_expression is required for schedule=cron")
 
             db.commit()
-            return {"response": f"Updated task '{task.name}': {', '.join(changed)}", "exit_code": 0}
+            answer = f"Updated task '{task.name}': {', '.join(changed)}"
+            if asked_zone and schedule_changed:
+                answer += _next_run_text(task.next_run, asked_zone)
+            elif zone and task.schedule != "once" and task.next_run:
+                # The model may have converted to UTC, as it does for other tasks.
+                answer += f". Its schedule is in {zone} time, not UTC. Next run: {task.next_run.isoformat()}Z"
+            elif not schedule_changed and task.schedule and task.next_run:
+                shown = _task_zone(_resolve_task_timezone(db, task))
+                answer += f". The schedule was not changed{_next_run_text(task.next_run, shown)}"
+            return {"response": answer, "exit_code": 0}
 
         elif action == "delete":
             task, error = _task_by_id_or_exact_name("delete")
@@ -624,12 +756,16 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if action == "pause":
                 task.status = "paused"
             else:
+                denied = _admin_task_action_denied(owner, task.task_type, task.action, task.output_target)
+                if denied:
+                    return denied
                 task.status = "active"
                 if (task.trigger_type or "schedule") == "schedule":
                     task.next_run = compute_next_run(
                         task.schedule, task.scheduled_time, task.scheduled_day,
                         task.scheduled_date,
                         cron_expression=task.cron_expression,
+                        tz_name=_resolve_task_timezone(db, task),
                     )
                     if task.schedule == "once" and task.next_run is None:
                         raise ValueError("A future scheduled_date is required to resume this one-off task")
@@ -644,6 +780,9 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return error
             if owner and task.owner != owner:
                 return {"error": "Access denied", "exit_code": 1}
+            denied = _admin_task_action_denied(owner, task.task_type, task.action, task.output_target)
+            if denied:
+                return denied
 
             from src.event_bus import get_task_scheduler
             scheduler = get_task_scheduler()
@@ -723,7 +862,10 @@ _APP_API_BLOCKLIST_PREFIXES = (
     "/api/tokens",         # api token mgmt (bare /api/tokens list+create must also block)
     "/api/admin",          # admin one-shots (wipe etc.)
     "/api/shell",          # host shell execution must stay behind named command tooling
-    "/api/backup/restore", # destructive restore
+    "/api/vault",          # Bitwarden/vault credential and session management
+    "/api/export",         # full settings/credential backup export
+    "/api/import",         # bulk backup restore/import
+    "/api/backup/restore", # legacy destructive restore path
 )
 
 # (method, prefix) pairs to refuse specifically. Used for endpoints
@@ -732,6 +874,21 @@ _APP_API_BLOCKLIST_PREFIXES = (
 # {"tasks": []} to /api/cookbook/state, which overwrote the whole file.
 # Use dedicated tools or UI flows instead.
 _APP_API_BLOCKLIST_METHOD_PATH = (
+    ("POST",   "/api/tools"),  # global tool policy is changed by a human in Settings
+    # MCP server registration, reconnect, toggles, tool policy, deletion, and OAuth
+    # exchange are host-control / credential-authority mutations (GET read-only stays allowed).
+    ("POST",   "/api/mcp/servers"),
+    ("PUT",    "/api/mcp/servers"),
+    ("PATCH",  "/api/mcp/servers"),
+    ("DELETE", "/api/mcp/servers"),
+    ("POST",   "/api/mcp/oauth"),
+    ("GET",    "/api/mcp/oauth"),  # the callback GET runs the same code exchange
+    # The mail tools check whether the user asked for the change.
+    ("POST",   "/api/email"),
+    ("PUT",    "/api/email"),
+    ("PATCH",  "/api/email"),
+    ("DELETE", "/api/email"),
+    ("POST",   "/api/codex/emails"),
     ("GET",    "/api/email/accounts"),  # owner-filtered in tool context; use list_email_accounts MCP tool
     ("POST",   "/api/cookbook/state"),   # whole-file overwrite — agent must use serve_preset/serve_model instead
     ("DELETE", "/api/cookbook/state"),
@@ -766,6 +923,13 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     ("PUT",    "/api/calendar/events"),
     ("DELETE", "/api/calendar/events"),
 )
+
+
+def _matches_app_api_prefix(candidate: str, prefix: str) -> bool:
+    """Segment-boundary case-insensitive prefix check for app_api blocklists."""
+    c = (candidate or "").rstrip("/").lower() or "/"
+    p = prefix.rstrip("/").lower()
+    return c == p or c.startswith(p + "/")
 
 
 async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
@@ -817,12 +981,16 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         for path, methods in (data.get("paths") or {}).items():
             if not isinstance(methods, dict):
                 continue
-            if any(path.startswith(p) for p in _APP_API_BLOCKLIST_PREFIXES):
+            path_lower = path.lower()
+            if any(_matches_app_api_prefix(path_lower, p) for p in _APP_API_BLOCKLIST_PREFIXES):
                 continue
             for method, op in methods.items():
                 if method.lower() not in ("get", "post", "put", "patch", "delete"):
                     continue
-                if any(method.upper() == m and path.startswith(p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
+                if any(
+                    method.upper() == m and _matches_app_api_prefix(path_lower, p)
+                    for m, p in _APP_API_BLOCKLIST_METHOD_PATH
+                ):
                     continue
                 summary = (op or {}).get("summary") or (op or {}).get("description") or ""
                 if isinstance(summary, str):
@@ -844,39 +1012,77 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         return {"output": "\n".join(lines), "endpoints": rows, "exit_code": 0}
 
     # action == "call"
-    path = args.get("path") or ""
-    if not path:
+    import posixpath
+    from urllib.parse import unquote
+
+    raw_path = args.get("path") or ""
+    if not isinstance(raw_path, str) or not raw_path.strip():
         return {"error": "path is required (e.g. '/api/cookbook/gpus')", "exit_code": 1}
+    raw_path = raw_path.strip()
+    # Reject query/fragment smuggling, backslashes, and control characters in path.
+    if any(ch in raw_path for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+        return {"error": f"Invalid app_api path: {raw_path}", "exit_code": 1}
+    # Iteratively percent-decode to detect single/double-encoded traversal or slashes.
+    decoded = raw_path
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if any(ch in decoded for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
+    # The decoded form is what the checks below see and what is sent, and the
+    # server decodes it once more. A path that is still encoded after the loop
+    # would be checked as one route and served as another.
+    if unquote(decoded) != decoded:
+        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
+    if not decoded.startswith("/"):
+        decoded = "/" + decoded
+    # Reject explicit dot-segments (.. or .) before collapsing slashes.
+    raw_segments = [seg for seg in decoded.split("/") if seg]
+    if any(seg in (".", "..") for seg in raw_segments):
+        return {"error": f"Path traversal is not allowed via app_api: {raw_path}", "exit_code": 1}
+    # Collapse repeated slashes (including POSIX-preserved leading '//') before normpath.
+    collapsed = "/" + "/".join(raw_segments)
+    path = posixpath.normpath(collapsed)
     if not path.startswith("/"):
         path = "/" + path
-    if any(path.startswith(p) for p in _APP_API_BLOCKLIST_PREFIXES):
+    path_lower = path.lower()
+
+    if any(_matches_app_api_prefix(path_lower, p) for p in _APP_API_BLOCKLIST_PREFIXES):
         return {"error": f"Path blocked for safety: {path}. Sensitive endpoints are off-limits via app_api.", "exit_code": 1}
 
     method = (args.get("method") or "GET").upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         return {"error": f"Unsupported method: {method}", "exit_code": 1}
-    if any(method == m and path.startswith(p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
-        if "/api/email/accounts" in path:
-            return {"error": "Don't use /api/email/accounts via app_api — it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
-        if "/api/cookbook/packages/install" in path:
-            return {"error": "Don't POST /api/cookbook/packages/install via app_api — package installation is host code execution. Use the dedicated Cookbook dependency UI/flow instead.", "exit_code": 1}
-        if "/api/cookbook/rebuild-engine" in path:
-            return {"error": "Don't POST /api/cookbook/rebuild-engine via app_api — engine rebuild mutates local or remote host state. Use the dedicated Cookbook UI/flow instead.", "exit_code": 1}
-        if "/api/cookbook/kill-pid" in path:
-            return {"error": "Don't POST /api/cookbook/kill-pid via app_api — process signalling is host control. Use the dedicated Cookbook stop/diagnostic flow instead.", "exit_code": 1}
-        if "/api/model/download" in path:
-            return {"error": "Don't POST /api/model/download directly — use the `download_model` tool (it resolves the server name, sets the venv env_prefix, and registers the task so it shows in the UI).", "exit_code": 1}
-        if "/api/model/serve" in path:
-            return {"error": "Don't POST /api/model/serve directly — use the `serve_model` or `serve_preset` tool (handles host resolution, env_prefix, and cookbook tracking).", "exit_code": 1}
-        if "/api/research/start" in path:
-            return {"error": "Don't POST /api/research/start directly — use the `trigger_research` tool (it surfaces the session in the Deep Research sidebar).", "exit_code": 1}
-        if "/api/search" in path:
-            return {"error": "Don't hit /api/search via app_api — use the `web_search` tool for online lookups, or `web_fetch` for a specific URL.", "exit_code": 1}
-        if "/api/notes" in path:
-            return {"error": "Don't hit /api/notes via app_api — use the `manage_notes` tool. It accepts natural-language due_date ('11pm today', 'tomorrow at 9am'), fires reminders from the due_date itself (no separate calendar event), and uses the caller's timezone. The raw endpoint requires ISO-UTC + a separate calendar event, both of which the agent tends to get wrong.", "exit_code": 1}
-        if "/api/calendar/events" in path:
-            return {"error": "Don't hit /api/calendar/events via app_api — use the `manage_calendar` tool. It handles tz-aware natural-language datetimes and reminder_minutes correctly. If the user wants a note + reminder, prefer `manage_notes` with due_date — it bundles both.", "exit_code": 1}
-        return {"error": f"{method} {path} is blocked — it overwrites the whole cookbook state file. Use list_serve_presets / serve_preset / serve_model instead.", "exit_code": 1}
+    if any(method == m and _matches_app_api_prefix(path_lower, p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
+        if _matches_app_api_prefix(path_lower, "/api/tools"):
+            return {"error": "Tool policy cannot be replaced from chat. Re-enable tools in Settings > Agent Tools; use manage_settings to list or disable them.", "exit_code": 1}
+        if _matches_app_api_prefix(path_lower, "/api/mcp/servers") or _matches_app_api_prefix(path_lower, "/api/mcp/oauth"):
+            return {"error": "MCP server and tool policy cannot be changed from chat. Ask the user to change it in Settings > Integrations.", "exit_code": 1}
+        if method != "GET" and any(_matches_app_api_prefix(path_lower, p) for p in ("/api/email", "/api/codex/emails")):
+            return {"error": f"Don't {method} {path} via app_api - use the email tools, such as `send_email`, `archive_email`, `delete_email` or `bulk_email`.", "exit_code": 1}
+        if "/api/email/accounts" in path_lower:
+            return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
+        if "/api/cookbook/packages/install" in path_lower:
+            return {"error": "Don't POST /api/cookbook/packages/install via app_api - package installation is host code execution. Use the dedicated Cookbook dependency UI/flow instead.", "exit_code": 1}
+        if "/api/cookbook/rebuild-engine" in path_lower:
+            return {"error": "Don't POST /api/cookbook/rebuild-engine via app_api - engine rebuild mutates local or remote host state. Use the dedicated Cookbook UI/flow instead.", "exit_code": 1}
+        if "/api/cookbook/kill-pid" in path_lower:
+            return {"error": "Don't POST /api/cookbook/kill-pid via app_api - process signalling is host control. Use the dedicated Cookbook stop/diagnostic flow instead.", "exit_code": 1}
+        if "/api/model/download" in path_lower:
+            return {"error": "Don't POST /api/model/download directly - use the `download_model` tool (it resolves the server name, sets the venv env_prefix, and registers the task so it shows in the UI).", "exit_code": 1}
+        if "/api/model/serve" in path_lower:
+            return {"error": "Don't POST /api/model/serve directly - use the `serve_model` or `serve_preset` tool (handles host resolution, env_prefix, and cookbook tracking).", "exit_code": 1}
+        if "/api/research/start" in path_lower:
+            return {"error": "Don't POST /api/research/start directly - use the `trigger_research` tool (it surfaces the session in the Deep Research sidebar).", "exit_code": 1}
+        if "/api/search" in path_lower:
+            return {"error": "Don't hit /api/search via app_api - use the `web_search` tool for online lookups, or `web_fetch` for a specific URL.", "exit_code": 1}
+        if "/api/notes" in path_lower:
+            return {"error": "Don't hit /api/notes via app_api - use the `manage_notes` tool. It accepts natural-language due_date ('11pm today', 'tomorrow at 9am'), fires reminders from the due_date itself (no separate calendar event), and uses the caller's timezone. The raw endpoint requires ISO-UTC + a separate calendar event, both of which the agent tends to get wrong.", "exit_code": 1}
+        if "/api/calendar/events" in path_lower:
+            return {"error": "Don't hit /api/calendar/events via app_api - use the `manage_calendar` tool. It handles tz-aware natural-language datetimes and reminder_minutes correctly. If the user wants a note + reminder, prefer `manage_notes` with due_date - it bundles both.", "exit_code": 1}
+        return {"error": f"{method} {path} is blocked - it overwrites the whole cookbook state file. Use list_serve_presets / serve_preset / serve_model instead.", "exit_code": 1}
 
     body = args.get("body")
     query = args.get("query") or None

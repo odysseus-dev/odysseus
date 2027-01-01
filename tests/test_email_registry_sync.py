@@ -4,7 +4,7 @@ The review rounds on #3681 each found a hand-maintained copy of the email tool
 list that had drifted. This PR's scope pins the SECURITY-RELEVANT surfaces to
 the single source of truth (the email MCP server itself, the fence tags, the
 non-admin blocklist, the bare<->qualified alias rule, and the plan-mode
-read-only fix the alias gate requires). The wider advertising/registry
+deny policy for unenrolled email). The wider advertising/registry
 consolidation (schemas, prompt sections, RAG index, UI selector, assistant
 seed) lives in a follow-up PR with its own sync tests.
 """
@@ -15,7 +15,6 @@ import src.agent_tools  # noqa: F401 — resolve the circular-import cluster fir
 from src.tool_security import (
     BUILTIN_EMAIL_TOOLS,
     NON_ADMIN_BLOCKED_TOOLS,
-    PLAN_MODE_READONLY_TOOLS,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -42,31 +41,13 @@ def test_non_admin_blocklist_covers_email_tools():
     assert BUILTIN_EMAIL_TOOLS <= NON_ADMIN_BLOCKED_TOOLS
 
 
-def test_plan_mode_classifies_every_email_tool():
-    """Every fence-taggable email tool must be EXPLICITLY classified for plan
-    mode: read-only (allowlisted) or mutating (in the static denylist via the
-    fail-closed backstop). Allowed-by-omission is not a classification — it
-    silently flips when schemas/backstop change, and it leaves bare-alias
-    safety depending on the MCP read-only inventory being present."""
-    from src.tool_security import plan_mode_disabled_tools
+def test_plan_mode_denies_all_unenrolled_email_names():
+    from src.tool_security import plan_mode_disabled_tools, plan_read_allowed
 
-    denied = plan_mode_disabled_tools()
-    readonly = {"list_email_accounts", "list_emails", "read_email", "search_emails", "scan_email_unsubscribes"}
-    for tool in sorted(BUILTIN_EMAIL_TOOLS):
-        if tool in readonly:
-            assert tool in PLAN_MODE_READONLY_TOOLS, f"{tool} must be explicit read-only"
-            assert tool not in denied, f"read-only {tool} must not be denied in plan mode"
-        else:
-            assert tool in denied, f"mutating {tool} missing from the plan-mode denylist"
-
-
-def test_plan_mode_allows_qualified_readonly_email_discovery():
-    """list_email_accounts has a native schema, so plan mode's schema-derived
-    bare denylist contains it; with the bidirectional alias gate, the bare
-    entry would also block the qualified mcp__email__ call that the MCP
-    read-only filter deliberately allows — unless it's in the read-only
-    allowlist (which subtracts it from the denylist)."""
-    assert "list_email_accounts" in PLAN_MODE_READONLY_TOOLS
+    assert BUILTIN_EMAIL_TOOLS <= plan_mode_disabled_tools()
+    for tool in BUILTIN_EMAIL_TOOLS:
+        assert not plan_read_allowed(tool)
+        assert not plan_read_allowed(f"mcp__email__{tool}", backend_namespace="mcp")
 
 
 def test_email_policy_name_aliases():
