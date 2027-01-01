@@ -51,7 +51,7 @@ def test_installed_but_nonfunctional_bwrap_is_not_available(monkeypatch):
 async def test_shipped_mode_refuses_without_namespaces(tool, source, workspace, monkeypatch):
     assert containment.CONTAINMENT_MODE == containment.MODE_ENFORCING
     monkeypatch.setattr(containment, "MECHANISMS", tuple(
-        item for item in containment.MECHANISMS if item.name != "bubblewrap"
+        item for item in containment.MECHANISMS if item.name not in ("bubblewrap", "landlock")
     ))
     async def forbidden(*args, **kwargs):
         pytest.fail("uncontained model command spawned")

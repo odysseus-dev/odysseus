@@ -128,6 +128,7 @@ else
     PY="$(command -v /opt/homebrew/bin/python3.11 || command -v python3.11 || true)"
 fi
 brew_ensure tmux tmux
+brew_ensure ffmpeg ffmpeg
 brew_ensure llama-server llama.cpp
 brew_ensure apfel apfel
 
@@ -274,11 +275,19 @@ ensure_app_venv() {
 
 ensure_app_venv "$PY" "$VENV_PY"
 
-# 4. First-run setup: creates data dirs and prints an initial admin password
-#    the first time (idempotent — does nothing if already set up). Suppress its
+# 4. First-run setup: creates data dirs (idempotent — does nothing if already
+#    set up). On loopback the browser creates the first account. Suppress its
 #    manual run hint — we launch the server ourselves just below.
 echo "▶ Preparing Odysseus…"
-ODYSSEUS_SKIP_RUN_HINT=1 ./venv/bin/python setup.py
+APP_BIND="$HOST" ODYSSEUS_SKIP_RUN_HINT=1 ./venv/bin/python setup.py
+
+# Opening web pages needs its own small program and a Chrome (about 200 MB, first run only).
+echo "▶ Checking the web browser tool…"
+if BROWSER_BIN="$("$VENV_PY" scripts/install_agent_browser.py venv/agent-browser)"; then
+    export AGENT_BROWSER_BIN="$PWD/$BROWSER_BIN"
+else
+    echo "  Odysseus works without it, but cannot open web pages. Run ./start-macos.sh again to retry."
+fi
 
 # Local provider bootstrap.
 #     On Apple Silicon macOS, Apfel is treated as a sibling local model server
@@ -417,9 +426,21 @@ elif ensure_standalone_chroma_bin && [ -x "$CHROMA_BIN" ]; then
     echo "  logging to $CHROMA_LOG"
     nohup "$CHROMA_BIN" run --host "$CHROMA_BIND" --port "$CHROMA_PORT" --path "$PWD/data/chroma" >"$CHROMA_LOG" 2>&1 &
     CHROMA_PID=$!
+    # Odysseus connects to it once, at startup.
+    for _ in $(seq 30); do
+        (exec 3<>"/dev/tcp/127.0.0.1/$CHROMA_PORT") 2>/dev/null && break
+        kill -0 "$CHROMA_PID" 2>/dev/null || break
+        sleep 1
+    done
 else
     echo "▶ Standalone ChromaDB binary unavailable; skipping (tool index and RAG will run in keyword-only mode)."
 fi
+
+# Private web search. The first run downloads it (about a minute, in the background);
+# until it is up, web search uses DuckDuckGo.
+SEARXNG_LOG="${TMPDIR:-/tmp}/odysseus-searxng.log"
+nohup "$VENV_PY" scripts/local_searxng.py venv/searxng >"$SEARXNG_LOG" 2>&1 &
+SEARXNG_PID=$!
 
 # 5. Launch. Bind to loopback by default; opt into LAN/Tailscale with
 #    ODYSSEUS_HOST=0.0.0.0.
@@ -463,7 +484,7 @@ fi
 # Setup is done — drop the setup-failure handler, and clean up the background
 # opener when the server exits or the user presses Ctrl+C.
 trap - ERR
-trap '[ -n "$POLLER_PID" ] && kill "$POLLER_PID" 2>/dev/null; [ -n "$APFEL_PID" ] && kill "$APFEL_PID" 2>/dev/null; [ -n "$CHROMA_PID" ] && kill "$CHROMA_PID" 2>/dev/null' EXIT INT TERM
+trap 'set +e; [ -n "$POLLER_PID" ] && kill "$POLLER_PID" 2>/dev/null; [ -n "$APFEL_PID" ] && kill "$APFEL_PID" 2>/dev/null; [ -n "$CHROMA_PID" ] && kill "$CHROMA_PID" 2>/dev/null; kill "$SEARXNG_PID" 2>/dev/null' EXIT INT TERM
 
 echo
 echo "▶ Starting Odysseus — it will open in your browser at $URL"

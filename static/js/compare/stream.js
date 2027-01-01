@@ -1,11 +1,11 @@
 // compare/stream.js — SSE streaming to panes
 import state from './state.js';
 import { consumeCompareEvents } from './sse.js';
-import { addFinishBadge } from './vote.js?v=20261218resendphoto2';
-import { getModelCost, renderAskUserCard, safeDisplayImageSrc } from '../chatRenderer.js?v=20261218resendphoto2';
-import markdownModule from '../markdown.js';
+import { addFinishBadge } from './vote.js?v=20261231release104';
+import { getModelCost, renderAskUserCard, safeDisplayImageSrc } from '../chatRenderer.js?v=20270101simplemenu2';
+import markdownModule from '../markdown.js?v=20261231release104a';
 import spinnerModule from '../spinner.js';
-import uiModule from '../ui.js?v=20260916largetoolscroll1';
+import uiModule from '../ui.js?v=20261231release104';
 import presetsModule from '../presets.js?v=20260908personaname1';
 
 var escapeHtml = uiModule.esc;
@@ -476,6 +476,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
     await consumeCompareEvents(response,
       (json) => {
         try {
+          if (json.images_as_links) markdownModule.setImagesAsLinks(true);
           if (json.type === 'metrics') {
             metrics = json.data;
 

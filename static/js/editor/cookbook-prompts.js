@@ -70,8 +70,7 @@ export function createCookbookPrompts({ uiModule }) {
   }
 
   // Async check whether `rembg` is installed on the Odysseus server.
-  // Toggles the "install rembg" notice + the Bg Remove run button. The
-  // `/api/cookbook/packages` endpoint is cheap (importlib calls only).
+  // Toggles the "install rembg" notice + the Bg Remove run button.
   async function _checkRembgInstalled() {
     const noticeEl = document.getElementById('ge-rembg-dep-missing');
     const runRow = document.getElementById('ge-rembg-run-row');
@@ -83,7 +82,7 @@ export function createCookbookPrompts({ uiModule }) {
       return;
     }
     try {
-      const r = await fetch('/api/cookbook/packages', { credentials: 'same-origin' });
+      const r = await fetch('/api/cookbook/packages?only=rembg', { credentials: 'same-origin' });
       if (!r.ok) throw new Error('packages query failed');
       const data = await r.json();
       const pkg = (data.packages || []).find(p => (p.name || '').toLowerCase() === 'rembg');

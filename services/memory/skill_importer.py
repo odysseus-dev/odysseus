@@ -12,6 +12,7 @@ from urllib.parse import quote, urljoin, urlparse
 import httpcore
 import httpx
 
+from src.path_confinement import canonical_root, confine
 from src.url_safety import _default_resolver, check_outbound_url
 
 logger = logging.getLogger(__name__)
@@ -54,14 +55,53 @@ class SkillImportError(ValueError):
     pass
 
 
+# Windows opens a device for these names in any folder and with any extension.
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{dev}{n}" for dev in ("COM", "LPT") for n in "123456789\u00b9\u00b2\u00b3"}
+)
+
+
 def _safe_relpath(rel: str) -> str:
-    rel = (rel or "").replace("\\", "/").strip().lstrip("/")
-    if not rel or rel.startswith("..") or "/../" in f"/{rel}/":
+    """Normalize a bundle-relative path, refusing names that could leave the folder.
+
+    Windows path rules apply on every platform, so a bundle is accepted or
+    refused the same way wherever Odysseus runs.
+    """
+    rel = rel or ""
+    # A colon is a drive letter or a named stream; a leading slash is an
+    # absolute or network path.
+    if (
+        not rel
+        or rel.startswith("/")
+        or "\\" in rel
+        or ":" in rel
+        or any(ord(ch) < 32 for ch in rel)
+    ):
         raise SkillImportError(f"unsafe path: {rel!r}")
     parts = [p for p in rel.split("/") if p and p != "."]
-    if any(p == ".." for p in parts):
+    if not parts:
         raise SkillImportError(f"unsafe path: {rel!r}")
+    for part in parts:
+        # Windows drops trailing dots and spaces, so "name." opens "name".
+        # This also covers "..".
+        if part.endswith((".", " ")):
+            raise SkillImportError(f"unsafe path: {rel!r}")
+        if part.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_DEVICE_NAMES:
+            raise SkillImportError(f"unsafe path: {rel!r}")
     return "/".join(parts)
+
+
+def bundle_destination(skill_dir: str, rel: str) -> str:
+    """Return the path to write ``rel`` to, confirmed to be under ``skill_dir``."""
+    root = canonical_root(skill_dir)
+    try:
+        # Join first: confine() expands a leading "~" in a relative candidate.
+        return confine(root, os.path.join(root, _safe_relpath(rel)), allow_root=False)
+    except SkillImportError:
+        raise
+    except (ValueError, OSError) as e:
+        raise SkillImportError(f"unsafe path: {rel!r}") from e
 
 
 def _is_text_file(name: str) -> bool:
@@ -413,12 +453,13 @@ def _list_github_dir(src: ResolvedSource, rel_dir: str, out: Dict[str, str], *, 
             continue
         name = ent.get("name") or ""
         ent_type = ent.get("type")
+        # Skip what is never imported before judging its name.
+        if ent_type != "dir" and (ent_type != "file" or not _is_text_file(name)):
+            continue
         rel = _safe_relpath(f"{rel_dir}/{name}" if rel_dir else name)
         if ent_type == "dir":
             _list_github_dir(src, rel, out, depth=depth + 1)
             total = sum(len(v.encode("utf-8")) for v in out.values())
-            continue
-        if ent_type != "file" or not _is_text_file(name):
             continue
         dl = ent.get("download_url")
         if not dl:
@@ -481,7 +522,3 @@ def pick_skill_md(files: Dict[str, str]) -> Tuple[str, str]:
         if rel.lower().endswith("skill.md"):
             return rel, content
     raise SkillImportError("bundle has no SKILL.md")
-
-
-def default_category_from_source(src: ResolvedSource) -> str:
-    return "imported"

@@ -861,16 +861,6 @@ export function createDocumentsView(deps) {
       });
     }
 
-    const archivedBtn = document.getElementById('doclib-archived-btn');
-    if (archivedBtn) {
-      archivedBtn.addEventListener('click', () => {
-        _archivedView = !_archivedView;
-        archivedBtn.classList.toggle('active', _archivedView);
-        archivedBtn.title = _archivedView ? 'Show active documents' : 'Show archived documents';
-        if (selection.isSelectMode()) selection.exitSelectMode();
-        fetchDocuments(false);
-      });
-    }
 
     const tidyBtn = document.getElementById('doclib-tidy-btn');
     if (tidyBtn) {

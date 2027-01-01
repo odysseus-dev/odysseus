@@ -29,7 +29,7 @@ import argparse, json, logging, os, sys
 from pathlib import Path
 
 try:
-    from services.memory.memory import MemoryManager
+    from services.memory.memory import MemoryManager, MemoryStoreUnreadable
     quiet_logs()
 except ModuleNotFoundError as e:
     sys.stderr.write(f"error: {e}\nhint: run from repo root with venv active.\n")
@@ -45,6 +45,13 @@ def _manager() -> MemoryManager:
     if _mgr is None:
         _mgr = MemoryManager(_DATA_DIR)
     return _mgr
+
+
+def _change(edit):
+    try:
+        return _manager().change(edit)
+    except MemoryStoreUnreadable as e:
+        fail(f"the memory store cannot be read, nothing was changed: {e}")
 
 
 def _memory_entries(entries):
@@ -87,22 +94,22 @@ def cmd_add(args):
         category=args.category,
         owner=args.owner,
     )
-    # add_entry doesn't save by default — the call in chat does it
-    # after dedup checks. Persist here so a one-shot CLI add sticks.
-    all_entries = _manager().load_all()
-    if not any(isinstance(e, dict) and e.get("id") == entry.get("id") for e in all_entries):
-        all_entries.append(entry)
-        _manager().save(all_entries)
+    # add_entry doesn't save by default. The change is written to the current
+    # file, so a running server loses nothing.
+    _change(lambda entries: entries.append(entry))
     emit(entry, args)
 
 
 def cmd_delete(args):
-    entries = _memory_entries(_manager().load_all())
-    target = next((e for e in entries if e.get("id") == args.id), None)
+    def delete(entries):
+        target = next((e for e in _memory_entries(entries) if e.get("id") == args.id), None)
+        if target is not None:
+            entries.remove(target)
+        return target
+
+    target = _change(delete)
     if not target:
         fail(f"no memory with id {args.id!r}")
-    remaining = [e for e in entries if e.get("id") != args.id]
-    _manager().save(remaining)
     emit({"ok": True, "deleted": target}, args)
 
 

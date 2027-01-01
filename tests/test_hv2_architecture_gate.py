@@ -6,6 +6,8 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _OBSOLETE_COORDINATORS = {"src.agent_loop", "src.clean_agent_preview"}
+# Ajax was trained and measured on its own engine, so its one entry point may reach it.
+_AJAX_ENGINE_CALL = ("src/ajax_loop.py", "src.clean_agent_preview")
 _SOURCE_PACKAGES = ("src", "backend", "routes", "services", "core")
 
 
@@ -71,6 +73,8 @@ def _transitive_legacy_reaches():
             continue
         for target in _resolved_imports(path):
             if target in _OBSOLETE_COORDINATORS:
+                if (path.relative_to(_ROOT).as_posix(), target) == _AJAX_ENGINE_CALL:
+                    continue
                 predecessors[(target, source)] = path.relative_to(_ROOT).as_posix()
                 continue
             if target in by_module and target not in reached:
@@ -138,4 +142,5 @@ def test_only_remaining_compatibility_callers_import_legacy_coordinators():
     }
     assert references <= {
         ("routes/chat_routes.py", "src.agent_loop"),
+        _AJAX_ENGINE_CALL,
     }, references

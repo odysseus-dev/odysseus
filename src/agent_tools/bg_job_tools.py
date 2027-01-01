@@ -82,8 +82,9 @@ class ManageBgJobsTool:
 
         from src.agent_runtime.process_resources import active_process_operation, expected_job, require_process_admission
         from src.agent_runtime.resources import ResourceIdentityError
+        from src.owner_identity import acting_owner
         bound = active_process_operation()
-        if bound is None or (bound.owner, bound.thread_id) != (str(ctx.get("owner") or "").strip().casefold(), session_id):
+        if bound is None or (bound.owner, bound.thread_id) != (acting_owner(ctx.get("owner")), session_id):
             return {"error": "manage_bg_jobs: no exact server resource binding", "exit_code": 1,
                     "blocked": True, "failure_kind": "resource_identity_denied"}
         from src.agent_runtime.authority import ExactOperation

@@ -311,7 +311,7 @@ async def test_teacher_runs_after_parent_gate_and_cannot_change_parent_control_s
     else:
         assert chunks.count(DONE) == 1
         assert chunks[-1] == DONE
-    assert calls == (['parent', 'child', 'distill'] if state == 'normal' else ['parent', 'child'])
+    assert calls == ['parent', 'child']
     assert current_journal() is None
     assert active_turn_contract() is None
 

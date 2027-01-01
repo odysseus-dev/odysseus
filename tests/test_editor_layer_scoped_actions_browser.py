@@ -11,6 +11,18 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _wait_in_page(page, condition):
+    """Wait for the editor's state: wait_for_function does not wait for async conditions."""
+    page.evaluate("""async () => {
+      const {state}=await import('/static/js/editor/state.js');
+      const done=()=>%s;
+      for(const end=Date.now()+15000; !done();) {
+        if(Date.now()>end) throw new Error('The editor never got there');
+        await new Promise(r=>setTimeout(r,20));
+      }
+    }""" % condition)
+
+
 @pytest.fixture(scope="module")
 def browser_instance():
     if sync_playwright is None:
@@ -158,10 +170,7 @@ def test_cut_placed_image_rasterizes_once_without_confirmation(page):
       document.activeElement?.blur();
       document.dispatchEvent(new KeyboardEvent('keydown',{key:'x',code:'KeyX',ctrlKey:true,bubbles:true,cancelable:true}));
     }""")
-    page.wait_for_function("""async () => {
-      const {state}=await import('/static/js/editor/state.js');
-      return !!state.internalClipboard && state.layers.at(-1).ctx.getImageData(0,0,1,1).data[3]===0;
-    }""")
+    _wait_in_page(page, "!!state.internalClipboard && state.layers.at(-1).ctx.getImageData(0,0,1,1).data[3]===0")
     result=page.evaluate("""async () => {
       const {state}=await import('/static/js/editor/state.js');
       return {kind:state.layers.at(-1).kind,placed:state.layers.at(-1).placed,
@@ -177,18 +186,18 @@ def test_drop_shadow_dialog_inside_and_direction_apply(page):
     page.add_style_tag(content=':root{--panel:#242426;--bg:#171719;--fg:#eee;--border:#454549;--red:#d47965;}body{background:var(--bg);color:var(--fg);font-family:Arial,sans-serif;}')
     page.evaluate("""async () => {
       document.body.innerHTML='<div id="toast"></div><div id="gallery-editor-container" style="height:680px"></div>';
-      const editor=await import('/static/js/galleryEditor.js');
-      editor.openEditor(null,null,{w:64,h:64},'Shadow test');
+      window.__editor=await import('/static/js/galleryEditor.js');
+    }""")
+    # Synchronous for the reason given in the cut test above.
+    page.evaluate("""() => {
+      window.__editor.openEditor(null,null,{w:64,h:64},'Shadow test');
       document.querySelector('[data-filter-action="effect-drop-shadow"]').click();
     }""")
     page.locator('.ge-filter-overlay select[data-key="inside"]').select_option('1')
     page.locator('.ge-filter-overlay input[data-key="angle"]').evaluate("el=>{el.value='90';el.dispatchEvent(new Event('input',{bubbles:true}));}")
     page.screenshot(path='/tmp/editor-shadow-inside-direction.png')
     page.locator('.ge-filter-overlay [data-action="apply"]').click()
-    page.wait_for_function("""async () => {
-      const {state}=await import('/static/js/editor/state.js');
-      return state.layers.at(-1).effects.length===1;
-    }""")
+    _wait_in_page(page, "state.layers.at(-1).effects.length===1")
     result=page.evaluate("""async () => {
       const {state}=await import('/static/js/editor/state.js');
       const {inside,x,y}=state.layers.at(-1).effects[0].params;
@@ -344,9 +353,11 @@ def test_quick_edit_background_removal_precedes_creative_routing():
 def test_background_tool_suggestion_prepares_command_and_enter_submits(page, run):
     source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     picker = 'const pickSuggestion = ' + source.split('const pickSuggestion = ', 1)[1].split("  wrap.addEventListener('pointerdown'", 1)[0]
-    assert "runPrompt: id === 'rembg' ? 'remove background' : null" in source
-    result = page.evaluate("""({picker, run}) => {
-      const suggestionItems = [{toolId:'rembg', label:'Bg Remove', runPrompt:'remove background'}];
+    assert "toolAction: id === 'rembg' ? '#ge-rembg-run' : null" in source
+    result = page.evaluate("""async ({picker, run}) => {
+      const button = document.createElement('button'); button.id = 'ge-rembg-run'; document.body.append(button);
+      let clicked = 0; button.addEventListener('click', () => clicked++);
+      const suggestionItems = [{toolId:'rembg', label:'Bg Remove', toolAction:'#ge-rembg-run'}];
       const input = document.createElement('input'); input.value = 'bg';
       let submitted = 0, selected = null, clearSynced = false;
       const form = {requestSubmit: () => submitted++};
@@ -355,9 +366,10 @@ def test_background_tool_suggestion_prepares_command_and_enter_submits(page, run
       const hideSuggestions = () => {};
       const syncClearButton = () => clearSynced = true;
       eval(picker + '; pickSuggestion(0, run);');
-      return {prompt:input.value, submitted, selected, clearSynced};
+      await new Promise(requestAnimationFrame);
+      return {prompt:input.value, submitted, selected, clearSynced, clicked};
     }""", {'picker':picker, 'run':run})
-    assert result == dict(prompt='remove background', submitted=int(run), selected='rembg', clearSynced=True)
+    assert result == dict(prompt='', submitted=0, selected='rembg', clearSynced=True, clicked=int(run))
 
 
 @pytest.mark.parametrize('tool', ['dodge', 'burn'])

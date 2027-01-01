@@ -11,13 +11,13 @@ import { streamDocOpen as _streamDocOpenFromLiveStream, streamDocDelta as _strea
  * and theme-aware styling.
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261231release104';
 
 import './sessions.js';
 
-import markdownModule from './markdown.js';
+import markdownModule from './markdown.js?v=20261231release104a';
 
-import { openLibrary, closeLibrary, isLibraryOpen, initLibrary } from './documentLibrary.js?v=20260911librarybulkdelete1';
+import { openLibrary, closeLibrary, isLibraryOpen, initLibrary } from './documentLibrary.js?v=20261231release104';
 
 import './modalManager.js';
 
@@ -43,8 +43,6 @@ import './document/ui/editor/sourceEditor.js';
 import './document/ui/richEditor/imageMenus.js';
 
 import { generateEmailReply as _runEmailAiReply } from './document/ui/email/aiReply.js';
-
-import './document/ui/header/overflow.js';
 
 import { _ensureDocPaneMounted, createDocument, getChatDocumentId, injectFreshDoc, loadDocument, moveActiveDocumentToCurrentChat, moveActiveDocumentToNewChat } from './document/ui/documentFlows.js';
 import { replaceSelections, _selections, clearSelection } from './document/ui/selection/selectionHighlights.js';

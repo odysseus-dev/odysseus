@@ -8,53 +8,13 @@ import threading
 
 import pytest
 
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    sync_playwright = None
+from tests.helpers.browser_page import ORIGIN, ROOT, page, sync_playwright  # noqa: F401
 
-ROOT = Path(__file__).resolve().parents[1]
-ORIGIN = "http://notes.test"
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
 
 
-@pytest.fixture
-def page():
-    if sync_playwright is None:
-        pytest.fail("playwright is required for notes browser tests. Install requirements-dev.txt")
-    with sync_playwright() as playwright:
-        launch_kwargs = {"headless": True, "args": ["--disable-dev-shm-usage", "--no-sandbox"]}
-        if os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"):
-            launch_kwargs["executable_path"] = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
-        browser = playwright.chromium.launch(**launch_kwargs)
-        page = browser.new_page()
-        foreign = []
-
-        def serve(route):
-            url = route.request.url
-            if not url.startswith(ORIGIN + "/"):
-                foreign.append(url)
-                route.abort()
-                return
-            relative = url[len(ORIGIN) + 1:].split("?", 1)[0]
-            if not relative:
-                route.fulfill(body="<html><body></body></html>", content_type="text/html")
-            elif relative.startswith("api/"):
-                route.fulfill(status=404, body="{}", content_type="application/json")
-            elif (ROOT / relative).is_file():
-                route.fulfill(path=str(ROOT / relative))
-            else:
-                route.fulfill(status=404, body="Not found")
-
-        page.route("**/*", serve)
-        page.goto(ORIGIN + "/")
-        page.foreign_requests = foreign
-        yield page
-        browser.close()
-
-
 RENDER = """async (source) => {
-  const {mdToHtml} = await import('/static/js/markdown.js');
+  const {mdToHtml} = await import('/static/js/markdown.js?v=20261231release104a');
   return mdToHtml(source, {tasks: 'interactive', images: 'notes'});
 }"""
 
@@ -91,7 +51,7 @@ def test_notes_scrub_keeps_structure_when_nothing_fetches(page):
         "```js", "const x = '<b>' + 1;", "```", "", "> quote with `code` & < >",
     ])
     scrubbed, plain = page.evaluate("""async (source) => {
-      const {mdToHtml} = await import('/static/js/markdown.js');
+      const {mdToHtml} = await import('/static/js/markdown.js?v=20261231release104a');
       return [mdToHtml(source, {tasks: 'interactive', images: 'notes'}), mdToHtml(source, {tasks: 'interactive'})];
     }""", source)
     assert scrubbed == plain
@@ -153,7 +113,7 @@ def test_notes_cards_mount_images_locally_and_editor_sends_full_document(page):
     assert page.foreign_requests == []
 
     # The note window saves the whole document, against the revision it saw.
-    card.locator('.note-card-title').click()
+    page.evaluate("() => window.notesModule.openNoteWindow('plain')")
     _window_body(page).wait_for()
     page.wait_for_function("""() => ['upload', 'raster'].every(alt =>
       document.querySelector(`#note-window-modal .note-window-body img[alt="${alt}"]`)?.naturalWidth === 1)""")
@@ -167,7 +127,7 @@ def test_notes_cards_mount_images_locally_and_editor_sends_full_document(page):
     assert writes[0]["content"] == "Replacement without images"
     _close_window(page)
     # A drawing opens in the window with its image; nothing loads from elsewhere.
-    page.locator('.note-card[data-note-id="canvas"] .note-card-title').click()
+    page.evaluate("() => window.notesModule.openNoteWindow('canvas')")
     page.locator('#note-window-modal .note-window-body img.md-note-image').wait_for(state="attached")
     assert page.foreign_requests == []
 
@@ -210,7 +170,7 @@ def test_edit_typed_during_save_restores_with_new_revision(page, mobile):
 
     page.route(f"{ORIGIN}/api/notes**", note_api)
     _mount_notes(page)
-    page.locator('.note-card[data-note-id="draft"] .note-card-title').click()
+    page.evaluate("() => window.notesModule.openNoteWindow('draft')")
     # The autosave of the first text is held at the server while more is typed.
     with page.expect_request(lambda request: request.method == "PUT"):
         _replace_body(page, "Submitted text")
@@ -256,8 +216,7 @@ def test_stale_drafts_are_copyable_without_being_applied(page):
     # This test page is not a secure context: give it a clipboard to read back.
     page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', {
       configurable: true, value: { writeText: async text => { window.copiedDraft = text; } } })""")
-    title = page.locator('.note-card[data-note-id="draft"] .note-card-title')
-    title.click()
+    page.evaluate("() => window.notesModule.openNoteWindow('draft')")
     body = _window_body(page)
     body.wait_for()
     assert body.inner_text() == "Server text", "a stale draft is never laid over the newer note"
@@ -275,7 +234,7 @@ def test_stale_drafts_are_copyable_without_being_applied(page):
     assert writes[0]["body_revision"] == "r2"
     assert writes[-1]["content"] == "Chosen edit on current revision"
     _close_window(page)
-    title.click()
+    page.evaluate("() => window.notesModule.openNoteWindow('draft')")
     assert body.inner_text() == "Chosen edit on current revision"
     page.evaluate("() => { window.copiedDraft = undefined; }")
     banner.get_by_role("button", name="Copy draft").click()
@@ -326,7 +285,7 @@ def test_task_link_navigates_and_checkbox_still_toggles(page):
 def test_sanitizer_enforces_referrerpolicy_and_rel_in_real_dompurify(page):
     """Real Chromium + vendored DOMPurify 3.5.1 checks for P2-1 and P3 rel/SVG hardening."""
     res = page.evaluate("""async () => {
-      const md = await import('/static/js/markdown.js');
+      const md = await import('/static/js/markdown.js?v=20261231release104a');
       const allowedHost = document.createElement('div');
       const renderedHost = document.createElement('div');
       document.body.append(allowedHost, renderedHost);
@@ -372,7 +331,7 @@ def test_processed_markdown_preserves_trusted_svg_previews_and_blocks_forged_ifr
     page.add_script_tag(url=f"{ORIGIN}/static/lib/katex/katex.min.js")
     res = page.evaluate("""async () => {
       window.__xss = 0;
-      const md = await import('/static/js/markdown.js');
+      const md = await import('/static/js/markdown.js?v=20261231release104a');
       const host = document.createElement('div');
       document.body.appendChild(host);
 
@@ -400,7 +359,7 @@ def test_processed_markdown_preserves_trusted_svg_previews_and_blocks_forged_ifr
       md.replaceWithProcessedMarkdown(host, md.squashOutsideCode(initialSource));
       const readState = () => {
         const frames = Array.from(host.querySelectorAll('iframe'));
-        const forgedSpan = host.querySelector('span[data-svg-visual-slot="forged-0"]');
+        const forgedSpan = host.querySelector('details span');
         return {
           iframeCount: frames.length,
           titles: frames.map(f => f.getAttribute('title')),
@@ -409,7 +368,7 @@ def test_processed_markdown_preserves_trusted_svg_previews_and_blocks_forged_ifr
           allHaveCsp: frames.every(f => Boolean(f.getAttribute('srcdoc')?.includes("default-src 'none'"))),
           thinkingSections: host.querySelectorAll('.thinking-section').length,
           katexSpans: host.querySelectorAll('.katex').length,
-          forgedStayedBenignSpan: Boolean(forgedSpan && forgedSpan.textContent === 'forged-text'),
+          forgedStayedBenignSpan: forgedSpan?.textContent === 'forged-text' && !host.querySelector('[data-svg-visual-slot]'),
           xss: window.__xss,
         };
       };
@@ -551,7 +510,7 @@ def test_referrerpolicy_unsafe_url_blocks_referer_header_on_network_request():
                 browser_page = browser.new_page()
                 browser_page.goto(f"{app_origin}/?secret=token-98765#frag", wait_until="domcontentloaded")
                 attrs = browser_page.evaluate("""async (trapOrigin) => {
-                  const md = await import('/static/js/markdown.js');
+                  const md = await import('/static/js/markdown.js?v=20261231release104a');
                   const allowedHost = document.createElement('div');
                   const renderedHost = document.createElement('div');
                   document.body.append(allowedHost, renderedHost);
@@ -607,9 +566,9 @@ def test_service_worker_offline_mjs_import_succeeds_under_vary_origin():
         def do_GET(self):
             req_path = self.path.split("?", 1)[0]
             headers = [("Vary", "Origin")]
-            origin = self.headers.get("Origin")
-            if origin:
-                headers.append(("Access-Control-Allow-Origin", origin))
+            expected_origin = f"http://127.0.0.1:{int(self.server.server_port)}"
+            if self.headers.get("Origin") == expected_origin:
+                headers.append(("Access-Control-Allow-Origin", expected_origin))
                 headers.append(("Access-Control-Allow-Credentials", "true"))
 
             if req_path == "/static/sw-offline-test.html":
@@ -674,7 +633,7 @@ def test_service_worker_offline_mjs_import_succeeds_under_vary_origin():
                 context.set_offline(True)
                 offline = sw_page.evaluate("""async () => {
                   const pur = await import('/static/lib/dompurify/purify.es.mjs');
-                  const md = await import('/static/js/markdown.js');
+                  const md = await import('/static/js/markdown.js?v=20261231release104a');
                   return {
                     purifyVersion: pur.default?.version || null,
                     hasSanitize: typeof md.sanitizeAllowedHtml === 'function',

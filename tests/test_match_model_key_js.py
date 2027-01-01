@@ -46,3 +46,14 @@ def test_prefers_longest_specific_key():
 def test_base_model_and_unknown():
     assert _match("gpt-4o-2024-08-06") == "gpt-4o"
     assert _match("some-unknown-model") is None
+
+
+@pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
+def test_names_with_a_dot_find_the_key_with_a_dash():
+    js = (
+        f"import {{ matchModelKey }} from '{_HELPER.as_posix()}';"
+        "console.log(matchModelKey('anthropic/claude-opus-5.6', ['claude-opus-5', 'claude-opus-5-6']),"
+        " matchModelKey('gpt-5-2025-08-07', ['gpt-5', 'gpt-5.2']));"
+    )
+    proc = subprocess.run(["node", "--input-type=module"], input=js, capture_output=True, text=True, timeout=30)
+    assert proc.stdout.split() == ["claude-opus-5-6", "gpt-5"], proc.stderr

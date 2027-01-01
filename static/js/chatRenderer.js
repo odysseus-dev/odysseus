@@ -1,16 +1,16 @@
 // static/js/chatRenderer.js
 // Extracted from chat.js — message rendering, sources, images, metrics
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
-import markdownModule from './markdown.js';
+import { renderEmailApproval } from './emailApproval.js';
+import uiModule from './ui.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
 import { generatedImageResult } from './generatedImageResult.js';
-import { svgifyEmoji } from './markdown.js';
-import { addAITTSButton } from './tts-ai.js';
+import { svgifyEmoji } from './markdown.js?v=20261231release104a';
+import { addAITTSButton } from './tts-ai.js?v=20261231release104';
 import { providerLogo, providerLabel } from './providers.js';
-import settingsModule from './settings.js?v=20260912writingstyle3';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
-import { loadPanel } from './panels.js?v=20260909movepicklayer1';
+import { loadPanel } from './panels.js?v=20261231release104';
 import { matchModelKey } from './model/matchKey.js';
 import { getTools } from './appConfig.js';
 import { getShowPersonaName } from './presets.js?v=20260908personaname1';
@@ -19,7 +19,8 @@ import { HIDE_NOTE_RUN_NOTICES, noteRunDisplayText } from './features/notes/doma
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>';
 const REPORT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>';
 const CHAT_ABOUT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
-const COPY_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const COMPARE_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/><path d="M10 8h4"/><path d="M10 16h4"/></svg>';
+const COPY_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const CHECK_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 const TRASH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
 const PAPERCLIP_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 17.93 8.8l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
@@ -92,9 +93,20 @@ function _safeHref(url) {
   return '#';
 }
 
+/** Sanitize untrusted external image/page URLs: absolute http(s) only. */
+function _safeAbsoluteHttpUrl(url) {
+  var raw = String(url || '').trim();
+  if (!/^https?:\/\//i.test(raw)) return '';
+  try {
+    var parsed = new URL(raw);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return uiModule.esc(parsed.href);
+  } catch(e) { /* invalid URL */ }
+  return '';
+}
+
 export function safeToolScreenshotSrc(raw) {
   const src = String(raw || '').trim();
-  if (/^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src)) {
+  if (/^data:(?:image\/(?:png|jpe?g|gif|webp)|video\/(?:mp4|webm|quicktime));base64,[a-z0-9+/=\s]+$/i.test(src)) {
     return src;
   }
   return '';
@@ -103,7 +115,7 @@ export function safeToolScreenshotSrc(raw) {
 export function safeDisplayImageSrc(raw) {
   const src = String(raw || '').trim();
   if (!src) return '';
-  if (/^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src)) {
+  if (/^data:(?:image\/(?:png|jpe?g|gif|webp)|video\/(?:mp4|webm|quicktime));base64,[a-z0-9+/=\s]+$/i.test(src)) {
     return src;
   }
   try {
@@ -115,6 +127,17 @@ export function safeDisplayImageSrc(raw) {
   return '';
 }
 
+export function isVideoMediaSrc(raw) {
+  const src = String(raw || '').trim();
+  if (/^data:video\//i.test(src)) return true;
+  try {
+    const parsed = new URL(src, window.location.origin);
+    return /\.(?:mp4|m4v|webm|mov)$/i.test(parsed.pathname);
+  } catch (_) {
+    return /\.(?:mp4|m4v|webm|mov)(?:[?#]|$)/i.test(src);
+  }
+}
+
 function _isPrivateBrowserTool(tool) {
   const name = String(tool || '').toLowerCase();
   return name === 'private_browser'
@@ -122,6 +145,11 @@ function _isPrivateBrowserTool(tool) {
     || name.includes('builtin_browser')
     || name.startsWith('browser_')
     || name.includes('__browser_');
+}
+
+function _isWebFetchTool(tool) {
+  const name = String(tool || '').toLowerCase();
+  return name === 'web_fetch' || name.endsWith('web_fetch') || name.includes('__web_fetch');
 }
 
 function _privateBrowserActionLabel(command) {
@@ -133,6 +161,9 @@ function _privateBrowserActionLabel(command) {
     if (action) {
       const target = parsed.url || parsed.selector || parsed.target || parsed.key || '';
       return target ? `${action}: ${String(target).slice(0, 90)}` : action;
+    }
+    if (parsed && typeof parsed.url === 'string' && parsed.url) {
+      return `open: ${parsed.url.slice(0, 90)}`;
     }
   } catch (_) {}
   return raw.slice(0, 110);
@@ -185,19 +216,6 @@ function _webSearchQueryFromCommand(command) {
   return raw;
 }
 
-function _searxngSearchUrl(query) {
-  const q = String(query || '').trim();
-  if (!q) return '';
-  try {
-    const url = new URL('/search/web', window.location.origin);
-    url.search = '';
-    url.hash = '';
-    url.searchParams.set('q', q);
-    return url.href;
-  } catch (_) {
-    return '';
-  }
-}
 
 function _toolHeaderLinkHtml(url, title = 'Open link') {
   const href = _safeExternalToolUrl(url);
@@ -243,6 +261,53 @@ function _toolOutputText(data) {
 function _target(kind, id, title) {
   const safeId = _safeToolTargetId(id);
   return safeId ? { href: `#${kind}-${safeId}`, title } : null;
+}
+
+function _emailSearchResults(args = {}, data = null) {
+  const text = _toolOutputText(data).replace(/\\n/g, '\n');
+  const results = [];
+  for (const block of text.split(/\n(?=\s*\d+\.\s+)/)) {
+    const uidMatch = block.match(/\bUID:\s*(\d+)\b/i);
+    if (!uidMatch) continue;
+    const folderMatch = block.match(/\bFolder:\s*([^\r\n]+)/i);
+    const accountMatch = block.match(/\bAccount:\s*[^\r\n<]*<([^>\r\n]+)>/i);
+    const subjectMatch = block.match(/^\s*\d+\.\s+(?:\*\*)?(.+?)(?:\*\*)?\s*$/m);
+    const subject = subjectMatch ? subjectMatch[1].replace(/\*\*/g, '').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim() : '';
+    results.push({
+      uid: uidMatch[1],
+      folder: (folderMatch ? folderMatch[1].trim() : '') || String(args?.folder || 'INBOX'),
+      account: (accountMatch ? accountMatch[1].trim() : '') || String(args?.account || args?.account_id || ''),
+      subject,
+    });
+  }
+  if (!results.length && /^\d+$/.test(String(args?.uid || '').trim())) {
+    results.push({
+      uid: String(args.uid).trim(),
+      folder: String(args.folder || 'INBOX'),
+      account: String(args.account || args.account_id || ''),
+      subject: '',
+    });
+  }
+  return results;
+}
+
+function _emailSearchResultTarget(args = {}, data = null) {
+  const result = _emailSearchResults(args, data)[0];
+  if (!result) return null;
+  const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
+  const id = [clean(result.folder), result.uid, result.account ? clean(result.account) : ''].filter(Boolean).join(':');
+  return { ...result, href: `#email-${id}` };
+}
+
+function _emailResultLinksHtml(results) {
+  return (results || []).slice(0, 6).map(result => {
+    const label = result.subject || `UID ${result.uid}`;
+    const href = result.href || (() => {
+      const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
+      return `#email-${[clean(result.folder), result.uid, result.account ? clean(result.account) : ''].filter(Boolean).join(':')}`;
+    })();
+    return `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(href)}" title="Open ${uiModule.esc(result.folder)} · UID ${uiModule.esc(result.uid)}">${uiModule.esc(label)}</a>`;
+  }).join('<span class="agent-thread-result-sep"> · </span>');
 }
 
 function _emailTarget(args = {}, data = null) {
@@ -314,6 +379,10 @@ export function getToolActionTarget(tool, command, data = null) {
     return { href: `#${definition.fallback}`, title: `Open ${definition.fallback}` };
   }
 
+  if (lower.includes('search_emails') || lower.includes('list_emails')) {
+    const result = _emailSearchResultTarget(args || {}, data);
+    return result ? { href: result.href, title: 'Open found email' } : null;
+  }
   if (lower.includes('read_email') || lower.endsWith('email')) {
     return _emailTarget(args || {}, data) || _target('email', _hashTargetFromText(output, 'email'), 'Open email');
   }
@@ -324,6 +393,12 @@ export function getToolActionTarget(tool, command, data = null) {
     return _target('session', data?.session_id || args?.session_id || _hashTargetFromText(output, 'session'), 'Open session');
   }
   return null;
+}
+
+/** The name of a tool from an MCP server, without the internal server id. */
+export function mcpToolLabel(tool) {
+  const match = /^mcp__.+?__(.+)$/.exec(String(tool || ''));
+  return match ? match[1].replace(/_+/g, ' ') : '';
 }
 
 /** A note edit's tool row: "See what changed" (the note's History on this chat's edit) above the call. '' for any other call. */
@@ -342,7 +417,8 @@ export function noteEditCommandHtml(tool, command, data = null) {
 }
 
 export function renderToolIcon(tool, command, data = null) {
-  const icon = getToolIcon(tool);
+  let icon = getToolIcon(tool);
+  if (_isWebFetchTool(tool) && data?.screenshot) icon = TOOL_ICONS.private_browser;
   if (!icon) return '';
   const target = getToolActionTarget(tool, command, data);
   if (!target) return `<span class="agent-thread-tool-icon">${icon}</span>`;
@@ -355,22 +431,49 @@ function _browserPreviewHtml(command, screenshotSrc, fallbackUrl = '') {
   const url = _privateBrowserUrlFromCommand(command) || String(fallbackUrl || '');
   const urlAttr = url ? ` data-browser-url="${uiModule.esc(url)}" title="Open ${uiModule.esc(url)}"` : '';
   const imgHtml = screenshotSrc
-    ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Private browser screenshot" />`
-    : '<div class="private-browser-preview-empty"><span class="private-browser-preview-spinner" aria-hidden="true"></span><span>Browsing…</span></div><img class="private-browser-preview-img" alt="Private browser screenshot" />';
-  return `<div class="private-browser-preview"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Private Browser</span><span class="private-browser-preview-status">${uiModule.esc(_privateBrowserActionLabel(command))}</span><button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
+    ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Browser screenshot" />`
+    : '<div class="private-browser-preview-empty"><span class="private-browser-preview-spinner" aria-hidden="true"></span><span>Browsing…</span></div><img class="private-browser-preview-img" alt="Browser screenshot" />';
+  return `<div class="private-browser-preview"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Browser</span><span class="private-browser-preview-status">${uiModule.esc(url ? `open: ${url}` : _privateBrowserActionLabel(command))}</span><button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
 }
+
+function _linkifyEmailReferencesInHtml(html) {
+  try {
+    if (String(html || '').includes('email-inline-link')) return html;
+    const re = /Folder:\s*([A-Za-z0-9_.\/\[\] -]{1,80}?)\s*(?:·|\||,)?\s*UID[:\s]+(\d{2,})/gi;
+    const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
+    return String(html || '').replace(/>([^<]+)</g, (full, text) => {
+      const linked = text.replace(re, (match, folder, uid) => {
+        const targetFolder = String(folder || 'INBOX').trim() || 'INBOX';
+        return `<a class="email-inline-link" href="#email-${clean(targetFolder)}:${uid}" title="Open ${targetFolder} · UID ${uid}">${match}</a>`;
+      });
+      return `>${linked}<`;
+    });
+  } catch (_) {
+    return html;
+  }
+}
+
+export function linkifyEmailReferences(html) { return _linkifyEmailReferencesInHtml(html); }
 
 function _renderAssistantBody(text, metadata) {
   const suppressThinking = !!(metadata && metadata.character_name);
   if (suppressThinking) {
     const extracted = markdownModule.extractThinkingBlocks(text || '');
     const visible = (extracted && typeof extracted.content === 'string') ? extracted.content : String(text || '');
-    return markdownModule.mdToHtml(markdownModule.squashOutsideCode(visible));
+    return _linkifyEmailReferencesInHtml(markdownModule.mdToHtml(markdownModule.squashOutsideCode(visible)));
   }
-  return markdownModule.processWithThinking(text);
+  return _linkifyEmailReferencesInHtml(markdownModule.processWithThinking(text));
 }
 
-function _toolDisplayInfo(tool, command, data = null) {
+export function _toolHasEmailResults(tool, command, data = null) {
+  const lower = String(tool || '').toLowerCase();
+  if (!lower.includes('search_emails') && !lower.includes('list_emails')) return false;
+  let args = null;
+  try { args = JSON.parse(command || '{}'); } catch (_) {}
+  return _emailSearchResults(args || {}, data).length > 0;
+}
+
+export function toolDisplayInfo(tool, command, data = null) {
   const rawTool = String(tool || '');
   const lower = rawTool.toLowerCase();
   let args = null;
@@ -387,7 +490,7 @@ function _toolDisplayInfo(tool, command, data = null) {
   if (lower === 'web_fetch' || lower.endsWith('web_fetch') || lower.includes('__web_fetch')) {
     const url = _webFetchUrlFromCommand(command);
     return {
-      label: '',
+      label: data?.screenshot ? 'Browser' : '',
       headerActionHtml: _toolHeaderLinkHtml(url, 'Open fetched page'),
       commandHtml: url
         ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${uiModule.esc(url)}">${uiModule.esc(url)}</a>`
@@ -436,19 +539,29 @@ function _toolDisplayInfo(tool, command, data = null) {
     const max = args && args.max_results ? String(args.max_results) : '';
     const folder = args && args.folder ? String(args.folder) : 'INBOX';
     const bits = [folder, max ? `${max} latest` : 'latest'].filter(Boolean).join(' · ');
+    const results = _emailSearchResults(args || {}, data);
+    const first = _emailSearchResultTarget(args || {}, data);
+    const links = _emailResultLinksHtml(results);
     return {
       label: 'Check email',
-      commandHtml: `<div class="agent-thread-summary">${uiModule.esc(bits)}</div>`,
+      headerActionHtml: first ? _toolHeaderHashLinkHtml(first.href, 'Open found email') : '',
+      commandHtml: `<div class="agent-thread-summary">${uiModule.esc(bits)}</div>` +
+        (links ? `<div class="agent-thread-email-results">${links}</div>` : ''),
     };
   }
   if (emailTool && (lower.includes('search_emails') || lower.endsWith('search_emails'))) {
     const q = args && args.query ? String(args.query) : '';
+    const results = _emailSearchResults(args || {}, data);
+    const first = _emailSearchResultTarget(args || {}, data);
+    const links = _emailResultLinksHtml(results);
     return {
       label: 'Search email',
-      commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
+      headerActionHtml: first ? _toolHeaderHashLinkHtml(first.href, 'Open found email') : '',
+      commandHtml: (q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '') +
+        (links ? `<div class="agent-thread-email-results">${links}</div>` : ''),
     };
   }
-  return { label: '', commandHtml: noteEditCommandHtml(tool, command, data) };
+  return { label: mcpToolLabel(tool), commandHtml: noteEditCommandHtml(tool, command, data) };
 }
 
 function _suppressRawToolOutput(tool, ok) {
@@ -950,12 +1063,23 @@ const TOOL_NARRATION_RE = /(?:The (?:result|output) shows?:?\s*)?-?\s*(?:stdout|
 // Model info: pricing (per 1M tokens) + context window length
 const MODEL_INFO = {
   // --- Anthropic ---
-  'claude-sonnet-4-5':    { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-sonnet-4-6':    { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-sonnet-4':      { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-opus-4':        { input: 15.00, output: 75.00, ctx: 200000 },
-  'claude-opus-4-6':      { input: 15.00, output: 75.00, ctx: 200000 },
-  'claude-haiku-4':       { input: 0.80,  output: 4.00,  ctx: 200000 },
+  'claude-fable-5-2':    { input: 8.00,  output: 40.00, ctx: 1000000 },
+  'claude-fable-5':      { input: 10.00, output: 50.00, ctx: 1000000 },
+  'claude-mythos-5-2':   { input: 8.00,  output: 40.00, ctx: 1000000 },
+  'claude-mythos-5':     { input: 10.00, output: 50.00, ctx: 1000000 },
+  'claude-opus-5-6':     { input: 4.00,  output: 20.00, ctx: 1000000 },
+  'claude-opus-5-5':     { input: 4.00,  output: 20.00, ctx: 1000000 },
+  'claude-opus-5':       { input: 5.00,  output: 25.00, ctx: 1000000 },
+  'claude-opus-4-8':     { input: 5.00,  output: 25.00, ctx: 1000000 },
+  'claude-opus-4-7':     { input: 5.00,  output: 25.00, ctx: 1000000 },
+  'claude-opus-4-6':     { input: 5.00,  output: 25.00, ctx: 1000000 },
+  'claude-opus-4-5':     { input: 5.00,  output: 25.00, ctx: 200000 },
+  'claude-opus-4':       { input: 15.00, output: 75.00, ctx: 200000 },
+  'claude-sonnet-5':     { input: 2.00,  output: 10.00, ctx: 1000000 },
+  'claude-sonnet-4-6':   { input: 3.00,  output: 15.00, ctx: 1000000 },
+  'claude-sonnet-4':     { input: 3.00,  output: 15.00, ctx: 200000 },
+  'claude-haiku-5-5':    { input: 0.10,  output: 0.50,  ctx: 1000000 },
+  'claude-haiku-4':      { input: 1.00,  output: 5.00,  ctx: 200000 },
   'claude-haiku-3-5':     { input: 0.80,  output: 4.00,  ctx: 200000 },
   'claude-3-5-sonnet':    { input: 3.00,  output: 15.00, ctx: 200000 },
   'claude-3-5-haiku':     { input: 0.80,  output: 4.00,  ctx: 200000 },
@@ -963,7 +1087,25 @@ const MODEL_INFO = {
   'claude-3-sonnet':      { input: 3.00,  output: 15.00, ctx: 200000 },
   'claude-3-haiku':       { input: 0.25,  output: 1.25,  ctx: 200000 },
   // --- OpenAI ---
-  'gpt-5':                { input: 2.00,  output: 8.00,  ctx: 400000 },
+  'gpt-6-astra':         { input: 10.00, output: 50.00, ctx: 1050000 },
+  'gpt-6.2-astra':       { input: 8.00,  output: 40.00, ctx: 1050000 },
+  'gpt-6.3-astra':       { input: 8.00,  output: 40.00, ctx: 1050000 },
+  'gpt-6-sol':           { input: 2.00,  output: 10.00, ctx: 1050000 },
+  'gpt-6.1-sol':         { input: 2.00,  output: 10.00, ctx: 1050000 },
+  'gpt-6.2-sol':         { input: 2.00,  output: 10.00, ctx: 1050000 },
+  'gpt-6.1-terra':       { input: 1.00,  output: 5.00,  ctx: 1050000 },
+  'gpt-6-luna':          { input: 0.10,  output: 0.50,  ctx: 1050000 },
+  'gpt-5.6-sol':         { input: 5.00,  output: 30.00, ctx: 1050000 },
+  'gpt-5.6-terra':       { input: 2.00,  output: 12.00, ctx: 1050000 },
+  'gpt-5.6-luna':        { input: 0.20,  output: 1.20,  ctx: 1050000 },
+  'gpt-5.5':             { input: 5.00,  output: 30.00, ctx: 1050000 },
+  'gpt-5.4':             { input: 2.50,  output: 15.00, ctx: 1050000 },
+  'gpt-5.4-mini':        { input: 0.75,  output: 4.50,  ctx: 400000 },
+  'gpt-5.4-nano':        { input: 0.20,  output: 1.25,  ctx: 400000 },
+  'gpt-5.2':             { input: 1.75,  output: 14.00, ctx: 400000 },
+  'gpt-5':               { input: 1.25,  output: 10.00, ctx: 400000 },
+  'gpt-5-mini':          { input: 0.25,  output: 2.00,  ctx: 400000 },
+  'gpt-5-nano':          { input: 0.05,  output: 0.40,  ctx: 400000 },
   'gpt-4.1':              { input: 2.00,  output: 8.00,  ctx: 1047576 },
   'gpt-4.1-mini':         { input: 0.40,  output: 1.60,  ctx: 1047576 },
   'gpt-4.1-nano':         { input: 0.10,  output: 0.40,  ctx: 1047576 },
@@ -1440,21 +1582,6 @@ export function getSessionCost(sessionId) {
   } catch (_e) { return 0; }
 }
 
-/** Reset session cost for the given session (defaults to current). */
-export function resetSessionCost(sessionId) {
-  const sid = sessionId || (window.sessionModule && window.sessionModule.getCurrentSessionId());
-  if (!sid) return;
-  try {
-    const costs = _readCostLedger(_COST_KEY);
-    costs.delete(sid);
-    _writeCostLedger(_COST_KEY, costs);
-    const runCosts = _readCostRunLedger();
-    runCosts.delete(sid);
-    _writeCostRunLedger(runCosts);
-  } catch (_e) { /* ignore */ }
-  updateSessionCostUI();
-}
-
 /** Update the persistent session-cost badge in the input bar. */
 export function updateSessionCostUI() {
   const el = document.getElementById('session-cost-display');
@@ -1636,9 +1763,23 @@ export function stripToolBlocks(text) {
  * nothing (e.g. turns interrupted mid-thinking).
  */
 export function copyMessageText(msgElement) {
-  const raw = msgElement.dataset.raw || msgElement.querySelector('.body')?.textContent || '';
+  if (msgElement.dataset.raw) {
+    const raw = msgElement.dataset.raw;
+    const { content } = markdownModule.extractThinkingBlocks(stripToolBlocks(raw));
+    return content || raw;
+  }
+  const body = msgElement.querySelector('.body');
+  if (!body) return '';
+  const clone = body.cloneNode(true);
+  clone.querySelectorAll('.thinking-section, .thinking-content, .thinking-header, .msg-footer, .sources-section, .chat-images, .followup-suggestions')
+    .forEach(node => node.remove());
+  const raw = clone.textContent || '';
   const { content } = markdownModule.extractThinkingBlocks(stripToolBlocks(raw));
-  return content || raw;
+  const cleaned = String(content || raw)
+    .replace(/^\s*(?:view\s+)?thinking process(?:\s+\d+(?:\.\d+)?\s*s)?\s*$/gim, '')
+    .replace(/^\s*thought for \d+(?:\.\d+)?\s*s\s*$/gim, '')
+    .trim();
+  return cleaned || content || raw;
 }
 
 /**
@@ -1665,13 +1806,81 @@ export function buildSourcesBox(sources, type, expanded) {
   var arrow = expanded ? 'down' : 'right';
   var expandedClass = expanded ? ' expanded' : '';
   return '<div class="sources-section">'
-    + '<div class="sources-header" data-sources-id="' + id + '" onclick="window.toggleSources(\'' + id + '\')">'
+    + '<div class="sources-header" data-sources-id="' + id + '">'
     + '<div class="sources-header-left">' + SEARCH_ICON + '<span>' + count + ' ' + label + '</span></div>'
     + '<span class="sources-toggle" id="' + id + '-toggle" data-arrow="' + arrow + '"></span>'
     + '</div>'
     + '<div class="sources-content' + expandedClass + '" id="' + id + '">'
     + '<div class="sources-content-inner">' + lines + '</div>'
     + '</div></div>';
+}
+
+/**
+ * Build follow-up question chips chosen after a web search.
+ * Clicking one sends that question (delegated in chat.js).
+ * @param {Array<string|{text: string}>} suggestions
+ */
+export function buildFollowups(suggestions) {
+  if (!suggestions || !suggestions.length) return '';
+  var esc = uiModule.esc;
+  var items = '';
+  var enterIcon = '<svg class="followup-enter" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M4 2.5v5.5a1.5 1.5 0 0 0 1.5 1.5H12.5"/>'
+    + '<path d="M9.5 6.5 12.5 9.5 9.5 12.5"/></svg>';
+  var browserIcon = '<svg class="followup-enter" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<circle cx="12" cy="12" r="9"/>'
+    + '<path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+  var searchIcon = '<svg class="followup-enter" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<circle cx="11" cy="11" r="7"/>'
+    + '<path d="M20 20l-4.2-4.2"/></svg>';
+  for (var i = 0; i < suggestions.length; i++) {
+    var s = suggestions[i];
+    var text = typeof s === 'string' ? s : (s && s.text) || '';
+    text = String(text || '').trim();
+    if (!text) continue;
+    var prompt = text;
+    if (s && s.action === 'browser') prompt = 'Can you use the browser to verify this?';
+    else if (s && s.action === 'search') prompt = 'Search the web for more information about this.';
+    items += '<button type="button" class="followup-chip" style="--i:' + i + '" data-followup="' + esc(prompt) + '">'
+      + ((s && s.action === 'browser') ? browserIcon : ((s && s.action === 'search') ? searchIcon : enterIcon)) + esc(text) + '</button>';
+  }
+  if (!items) return '';
+  return '<div class="followup-suggestions" aria-label="Suggested follow-up questions">' + items + '</div>';
+}
+
+/**
+ * Build a compact image-results gallery. Two cards are visible by default plus
+ * a skeleton "Show N more" tile; the rest expand in place (handled in chat.js).
+ * @param {Array<{title,thumbnail,image,page_url,source}>} images
+ */
+export function buildImageResults(images) {
+  if (!images || !images.length) return '';
+  var esc = uiModule.esc;
+  var cards = '';
+  var shown = 0;
+  for (var i = 0; i < images.length; i++) {
+    var im = images[i] || {};
+    var thumb = _safeAbsoluteHttpUrl(im.thumbnail || im.image || '');
+    var page = _safeAbsoluteHttpUrl(im.page_url || im.image || im.thumbnail || '');
+    if (!thumb || !page) continue;
+    var full = _safeAbsoluteHttpUrl(im.image || im.thumbnail || '') || thumb;
+    var title = String(im.title || 'Image result').trim() || 'Image result';
+    var source = String(im.source || '').trim();
+    cards += '<div class="chat-image-card chat-image-real">'
+      + '<a class="chat-image-open" href="' + full + '" target="_blank" rel="noopener noreferrer" aria-label="Open image: ' + esc(title) + '">'
+      + '<img src="' + thumb + '" alt="' + esc(title) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">'
+      + '</a>'
+      + (source ? '<a class="chat-image-source" href="' + page + '" target="_blank" rel="noopener noreferrer">' + esc(source) + '</a>' : '')
+      + '</div>';
+    shown++;
+  }
+  if (!shown) return '';
+  var more = shown > 2
+    ? '<button type="button" class="chat-image-card chat-image-skeleton chat-images-more" data-images-more>'
+      + '<span class="chat-image-more-label">Show ' + (shown - 2) + ' more</span></button>'
+    : '';
+  return '<div class="chat-images" data-image-count="' + shown + '">'
+    + '<div class="chat-images-grid">' + cards + more + '</div></div>';
 }
 
 /**
@@ -1725,7 +1934,7 @@ export function buildFindingsBox(findings, expanded) {
   var arrow = expanded ? 'down' : 'right';
   var expandedClass = expanded ? ' expanded' : '';
   return '<div class="sources-section">'
-    + '<div class="sources-header" data-sources-id="' + id + '" onclick="window.toggleSources(\'' + id + '\')">'
+    + '<div class="sources-header" data-sources-id="' + id + '">'
     + '<div class="sources-header-left">' + FINDINGS_ICON + '<span>' + count + ' Raw collected findings</span></div>'
     + '<span class="sources-toggle" id="' + id + '-toggle" data-arrow="' + arrow + '"></span>'
     + '</div>'
@@ -1804,12 +2013,7 @@ function _appendReportButton(container, sessionId) {
   container.appendChild(wrap);
 }
 
-window.toggleSources = function(id) {
-  // Debounce to prevent double-fire from both inline onclick and delegation
-  var now = Date.now();
-  if (window._lastSourcesToggle && now - window._lastSourcesToggle < 100) return;
-  window._lastSourcesToggle = now;
-
+function toggleSources(id) {
   var content = document.getElementById(id);
   var toggle = document.getElementById(id + '-toggle');
   if (content && toggle) {
@@ -1817,7 +2021,7 @@ window.toggleSources = function(id) {
     content.classList.toggle('expanded', !expanded);
     toggle.dataset.arrow = expanded ? 'right' : 'down';
   }
-};
+}
 
 // Event delegation for sources toggle (capture phase, handles SVG targets)
 document.addEventListener('click', function(e) {
@@ -1826,7 +2030,7 @@ document.addEventListener('click', function(e) {
   while (el && el !== document) {
     if (el.classList && el.classList.contains('sources-header') && el.dataset && el.dataset.sourcesId) {
       e.stopPropagation();
-      window.toggleSources(el.dataset.sourcesId);
+      toggleSources(el.dataset.sourcesId);
       return;
     }
     el = el.parentElement || el.parentNode;
@@ -1869,6 +2073,12 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     }
   } catch (_) {}
   if (!href.startsWith('#')) return;
+  if (/^#events-more-/.test(href)) {
+    e.preventDefault();
+    e.stopPropagation();
+    document.getElementById('tool-calendar-btn')?.click();
+    return;
+  }
   if (href === '#plan') {
     e.preventDefault();
     e.stopPropagation();
@@ -1896,14 +2106,14 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     } else if (panel === 'skills') {
       document.getElementById('tool-skills-btn')?.click();
     } else if (panel === 'research') {
-        import('./research/panel.js?v=20260913researchrailerrors1').then(mod => {
+        import('./research/panel.js?v=20261231release104').then(mod => {
         const open = mod.openPanel || (mod.default && mod.default.openPanel);
         if (open) open();
       }).catch(() => {});
     }
     return;
   }
-  let m = href.match(/^#(session|document|note|memory|image|email|event|task|skill|research|cookbook)-(.+)$/);
+  let m = href.match(/^#(session|document|note|memory|image|email|event|task|skill|research|cookbook|settings)-(.+)$/);
   if (!m) {
     const noteOpen = href.match(/^#open=notes&note=([^&]+)/);
     if (noteOpen) m = ['note', 'note', decodeURIComponent(noteOpen[1])];
@@ -1944,40 +2154,39 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       } catch {}
     });
   } else if (kind === 'document') {
-    import('./document.js?v=20260916docctx2').then(mod => {
+    import('./document.js?v=20261231release104').then(mod => {
       const open = mod.loadDocument
         || mod.openDocument
         || (mod.default && (mod.default.loadDocument || mod.default.openDocument));
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'note') {
-      import('./notes.js?v=20260911notesselectioncancel1').then(mod => {
-      // "See what changed" on a note edit: the note's History, on this chat's latest edit.
-      const showHistory = a.dataset && a.dataset.noteHistory && mod.default && mod.default.openNoteHistory;
-      const open = mod.openNote || (mod.default && mod.default.openNote);
-      if (showHistory) {
-        const sessionId = window.sessionModule?.getCurrentSessionId?.() || null;
-        Promise.resolve(showHistory(id, { sessionId })).then(ok => { if (!ok && open) open(id); }).catch(() => { if (open) open(id); });
-      } else if (open) open(id);
-      // `#note-<id>` is the open window's history entry (notes windowRoute.js): it stays.
-      try {
-        if (/^#open=notes&note=/.test(window.location.hash || '')) {
-          history.replaceState(null, '', window.location.pathname + window.location.search);
-        }
-      } catch (_) {}
-    }).catch(() => {});
+    try {
+      const open = window.notesModule && window.notesModule.openNote;
+      if (typeof open === 'function') {
+        Promise.resolve(open(id)).catch(() => {});
+      } else {
+        document.getElementById('tool-notes-btn')?.click();
+      }
+    } catch (_) {}
+    // `#note-<id>` is the open window's history entry (notes windowRoute.js): it stays.
+    try {
+      if (/^#open=notes&note=/.test(window.location.hash || '')) {
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch (_) {}
   } else if (kind === 'memory') {
     import('./memory.js').then(mod => {
       const open = mod.openMemory || (mod.default && mod.default.openMemory);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'image') {
-    import('./gallery.js?v=20260910promptcopy1').then(mod => {
+    import('./gallery.js?v=20261231release104').then(mod => {
       const open = mod.openGalleryImage || (mod.default && mod.default.openGalleryImage);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'email') {
-    import('./emailLibrary.js?v=20260915trashmove2').then(mod => {
+    import('./emailLibrary.js?v=20261205bubbleactions2').then(mod => {
       const open = mod.openEmailLibrary || (mod.default && mod.default.openEmailLibrary);
       if (!open) return;
       const parts = String(id || '').split(':');
@@ -1985,29 +2194,42 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
         const opts = { folder: parts[0] || 'INBOX', uid: parts[1] };
         const account = parts.slice(2).join(':');
         if (account) opts.account_id = account;
-        open(opts);
+        const fromTool = mod.openEmailFromTool || (mod.default && mod.default.openEmailFromTool);
+        a.classList.add('agent-thread-link-loading');
+        a.setAttribute('aria-busy', 'true');
+        const done = () => {
+          a.classList.remove('agent-thread-link-loading');
+          a.removeAttribute('aria-busy');
+        };
+        if (fromTool) {
+          fromTool({ folder: opts.folder, uid: opts.uid, account })
+            .catch((err) => { console.error('openEmailFromTool failed', err); open(opts); })
+            .finally(done);
+        } else {
+          open(opts);
+          done();
+        }
       } else {
         open({ uid: id });
       }
     }).catch(() => {});
   } else if (kind === 'event') {
-    import('./calendar.js?v=20260914emailsource11').then(mod => {
+    import('./calendar.js?v=20261231release104').then(mod => {
       const open = mod.openCalendarTo || (mod.default && mod.default.openCalendarTo);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'task') {
-    import('./tasks.js?v=20260914taskmodel1').then(mod => {
+    import('./tasks.js?v=20261231release104').then(mod => {
       const open = mod.openTasks || (mod.default && mod.default.openTasks);
       if (open) open(id);
-      else { const b = document.getElementById('tasks-btn'); if (b) b.click(); }
-    }).catch(() => { const b = document.getElementById('tasks-btn'); if (b) b.click(); });
+    }).catch(() => {});
   } else if (kind === 'skill') {
-    import('./skills.js?v=20260909kebabconsistency1').then(mod => {
+    import('./skills.js?v=20270101simplemenu2').then(mod => {
       const open = mod.openSkill || (mod.default && mod.default.openSkill);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'research') {
-    import('./research/panel.js?v=20260913researchrailerrors1').then(mod => {
+    import('./research/panel.js?v=20261231release104').then(mod => {
       const open = mod.openPanel || (mod.default && mod.default.openPanel);
       if (open) open(id);
     }).catch(() => {});
@@ -2019,6 +2241,16 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       else if (id.startsWith('model-')) open({ tab: 'Serve', focusRepo: id.slice(6).replace('~', '/') });
       else open();
     }).catch(() => {});
+  } else if (kind === 'settings') {
+    const [tab, section] = id.split('--');
+    if (window.settingsModule?.open) {
+      window.settingsModule.open(tab, { section });
+    } else {
+      import('./settings.js?v=20261231release104').then(mod => {
+        const open = mod.open || (mod.default && mod.default.open);
+        if (open) open(tab, { section });
+      }).catch(() => {});
+    }
   }
 }
 
@@ -2029,39 +2261,42 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
 // duplicate click that browsers emit immediately afterward.
 let _streamEntityPointer = null;
 let _streamEntitySuppressClick = null;
-const _isEntityHref = (href) => /^#(?:(?:calendar|memory|notes|tasks|documents|skills|research)$|(?:session|document|note|memory|image|email|event|task|skill|research|cookbook)-)/.test(String(href || ''));
-document.addEventListener('pointerdown', function(e) {
-  const a = e.target?.closest?.('#chat-history .msg-ai.streaming a[href]');
-  const href = a?.getAttribute('href') || '';
-  _streamEntityPointer = a && _isEntityHref(href)
-    ? { a, href, x: e.clientX, y: e.clientY, pointerId: e.pointerId }
-    : null;
-}, true);
-document.addEventListener('pointerup', function(e) {
-  const pending = _streamEntityPointer;
-  _streamEntityPointer = null;
-  if (!pending || pending.pointerId !== e.pointerId) return;
-  if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 10) return;
-  _streamEntitySuppressClick = { href: pending.href, until: performance.now() + 800 };
-  _activateEntityAnchor(e, pending.a);
-}, true);
-document.addEventListener('pointercancel', function() {
-  _streamEntityPointer = null;
-}, true);
-document.addEventListener('click', function(e) {
-  const a = e.target?.closest?.('a[href]');
-  const href = a?.getAttribute('href') || '';
-  if (_streamEntitySuppressClick
-      && performance.now() <= _streamEntitySuppressClick.until
-      && href === _streamEntitySuppressClick.href) {
+const _isEntityHref = (href) => /^#(?:(?:calendar|memory|notes|tasks|documents|skills|research)$|(?:session|document|note|memory|image|email|event|task|skill|research|cookbook|settings)-)/.test(String(href || ''));
+if (!window.__odysseusEntityLinkDelegation) {
+  window.__odysseusEntityLinkDelegation = true;
+  document.addEventListener('pointerdown', function(e) {
+    const a = e.target?.closest?.('#chat-history .msg-ai.streaming a[href]');
+    const href = a?.getAttribute('href') || '';
+    _streamEntityPointer = a && _isEntityHref(href)
+      ? { a, href, x: e.clientX, y: e.clientY, pointerId: e.pointerId }
+      : null;
+  }, true);
+  document.addEventListener('pointerup', function(e) {
+    const pending = _streamEntityPointer;
+    _streamEntityPointer = null;
+    if (!pending || pending.pointerId !== e.pointerId) return;
+    if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 10) return;
+    _streamEntitySuppressClick = { href: pending.href, until: performance.now() + 800 };
+    _activateEntityAnchor(e, pending.a);
+  }, true);
+  document.addEventListener('pointercancel', function() {
+    _streamEntityPointer = null;
+  }, true);
+  document.addEventListener('click', function(e) {
+    const a = e.target?.closest?.('a[href]');
+    const href = a?.getAttribute('href') || '';
+    if (_streamEntitySuppressClick
+        && performance.now() <= _streamEntitySuppressClick.until
+        && href === _streamEntitySuppressClick.href) {
+      _streamEntitySuppressClick = null;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     _streamEntitySuppressClick = null;
-    e.preventDefault();
-    e.stopPropagation();
-    return;
-  }
-  _streamEntitySuppressClick = null;
-  _activateEntityAnchor(e);
-}, true);
+    _activateEntityAnchor(e);
+  }, true);
+}
 
 /**
  * Build a generated-image bubble element.
@@ -2089,13 +2324,25 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     return wrap;
   }
 
-  const img = document.createElement('img');
-  img.className = 'generated-image';
-  img.alt = prompt || 'Generated image';
-  img.title = prompt || 'Generated image';
-  img.src = safeImageUrl;
-  img.addEventListener('click', () => { window.open(safeImageUrl, '_blank', 'noopener,noreferrer'); });
-  body.appendChild(img);
+  const isVideo = isVideoMediaSrc(safeImageUrl);
+  if (isVideo) {
+    const media = document.createElement('video');
+    media.className = 'generated-image';
+    media.controls = true;
+    media.playsInline = true;
+    media.preload = 'metadata';
+    media.title = prompt || 'Generated video';
+    media.src = safeImageUrl;
+    body.appendChild(media);
+  } else {
+    const img = document.createElement('img');
+    img.className = 'generated-image';
+    img.alt = prompt || 'Generated image';
+    img.title = prompt || 'Generated image';
+    img.src = safeImageUrl;
+    img.addEventListener('click', () => { window.open(safeImageUrl, '_blank', 'noopener,noreferrer'); });
+    body.appendChild(img);
+  }
 
   if (prompt) {
     const caption = document.createElement('div');
@@ -2137,7 +2384,7 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
       const blob = await resp.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = (prompt || 'image').slice(0, 40).replace(/[^a-zA-Z0-9 ]/g, '') + '.png';
+      a.download = (prompt || (isVideo ? 'video' : 'image')).slice(0, 40).replace(/[^a-zA-Z0-9 ]/g, '') + (isVideo ? '.mp4' : '.png');
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -2149,10 +2396,15 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
   actions.appendChild(dlBtn);
 
   const reuseBtn = document.createElement('button');
-  reuseBtn.className = 'footer-copy-btn';
+  reuseBtn.className = 'footer-copy-btn footer-edit-btn';
   reuseBtn.type = 'button';
-  reuseBtn.title = 'Attach image to new prompt';
-  reuseBtn.innerHTML = PAPERCLIP_ICON;
+  reuseBtn.title = 'Edit image';
+  reuseBtn.setAttribute('aria-label', 'Edit image');
+  reuseBtn.style.width = 'auto';
+  reuseBtn.style.padding = '0 7px';
+  reuseBtn.style.fontSize = '11px';
+  reuseBtn.style.fontWeight = '600';
+  reuseBtn.textContent = 'Edit';
   reuseBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
     reuseBtn.disabled = true;
@@ -2173,12 +2425,12 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
       const input = document.getElementById('message');
       if (input) input.focus();
       reuseBtn.innerHTML = CHECK_ICON;
-      if (window.showToast) window.showToast('Image attached');
+      uiModule.showToast('Image attached');
       setTimeout(() => { reuseBtn.innerHTML = PAPERCLIP_ICON; reuseBtn.disabled = false; }, 1400);
     } catch (err) {
       console.warn('Attach generated image failed', err);
       reuseBtn.textContent = '\u2717';
-      if (window.showToast) window.showToast('Could not attach image');
+      uiModule.showToast('Could not attach image');
       setTimeout(() => { reuseBtn.innerHTML = PAPERCLIP_ICON; reuseBtn.disabled = false; }, 1600);
     }
   });
@@ -2193,7 +2445,7 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     e.stopPropagation();
     try {
       const [galleryMod, editorMod] = await Promise.all([
-        import('./gallery.js?v=20260910promptcopy1'),
+        import('./gallery.js?v=20261231release104'),
         loadPanel('editor'),
       ]);
       // Ensure the Gallery modal is open so the editor has a container
@@ -2217,6 +2469,10 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     }
   });
   actions.appendChild(editBtn);
+  if (isVideo) {
+    reuseBtn.style.display = 'none';
+    editBtn.style.display = 'none';
+  }
 
   if (imageId) {
     const galleryBtn = document.createElement('button');
@@ -2227,7 +2483,7 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
     galleryBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       try {
-        const mod = await import('./gallery.js?v=20260910promptcopy1');
+        const mod = await import('./gallery.js?v=20261231release104');
         const open = mod.openGalleryImage || (mod.default && mod.default.openGalleryImage);
         if (open) open(imageId);
       } catch (err) {
@@ -2343,6 +2599,7 @@ export function showWelcomeScreen() {
 // ── Dynamic action buttons (show 3 most recent, rest under ···) ──
 const _ACTION_RECENTS_KEY = 'odysseus-msg-actions-recent';
 const _MAX_VISIBLE = 2;
+const _PINNED_ACTIONS = ['copy', 'regen'];
 
 function _getRecentActions() {
   try { return JSON.parse(localStorage.getItem(_ACTION_RECENTS_KEY) || '[]'); } catch { return []; }
@@ -2374,6 +2631,10 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
       btn.innerHTML = CHECK_ICON;
       setTimeout(() => { btn.innerHTML = COPY_ICON; }, 1500);
     }},
+    { id: 'compare', icon: COMPARE_ICON, html: true, title: 'Compare with another model', cls: 'msg-action-btn', handler(e) {
+      e.stopPropagation();
+      import('./inlineCompare.js').then(m => m.compareMessage(msgElement)).catch(err => console.error('[compare]', err));
+    }},
     { id: 'edit', icon: '\u270E', title: 'Edit', cls: 'msg-action-btn', handler(e) {
       e.stopPropagation();
       if (window.chatModule?.editAIMessage) window.chatModule.editAIMessage(msgElement);
@@ -2385,10 +2646,6 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
     { id: 'shorten', icon: '\u2702', title: 'Rewrite shorter', cls: 'msg-action-btn', handler(e) {
       e.stopPropagation();
       if (window.chatModule?.rewriteWith) window.chatModule.rewriteWith(msgElement, 'Rewrite your last response to be shorter and more concise. Keep the key information but cut the fluff.');
-    }},
-    { id: 'explain', icon: '?', title: 'Explain simpler', cls: 'msg-action-btn', handler(e) {
-      e.stopPropagation();
-      if (window.chatModule?.rewriteWith) window.chatModule.rewriteWith(msgElement, 'Explain your last response in simpler terms. Use plain language and short sentences.');
     }},
     { id: 'fork', icon: '\u2ADD', title: 'Fork conversation', cls: 'msg-action-btn', handler(e) {
       e.stopPropagation();
@@ -2403,9 +2660,10 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
   // Filter out unavailable actions (e.g. TTS when not enabled)
   const availableActions = allActions.filter(a => !a.available || a.available());
 
-  // Determine which 3 to show: use recent order, fallback to defaults
+  // Use recent order, fallback to defaults. Pinned actions (regenerate) stay
+  // visible regardless of recency; the rest fill the remaining slots.
   const recent = _getRecentActions();
-  const defaults = ['copy', 'delete', 'fork'];
+  const defaults = ['copy', 'compare', 'delete', 'fork'];
   const order = recent.length > 0 ? recent : defaults;
   const sorted = [...availableActions].sort((a, b) => {
     const ai = order.indexOf(a.id), bi = order.indexOf(b.id);
@@ -2414,8 +2672,13 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
     if (bi >= 0) return 1;
     return 0;
   });
-  const visible = sorted.slice(0, _MAX_VISIBLE);
-  const overflow = sorted.slice(_MAX_VISIBLE);
+  const pinned = _PINNED_ACTIONS
+    .map(id => sorted.find(a => a.id === id))
+    .filter(Boolean);
+  const visible = [...pinned, ...sorted.filter(a => !pinned.includes(a))]
+    .slice(0, Math.max(_MAX_VISIBLE, pinned.length));
+  const visibleSet = new Set(visible);
+  const overflow = sorted.filter(a => !visibleSet.has(a));
 
   // Render visible buttons
   function _addBtn(action, container) {
@@ -2482,6 +2745,16 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
     actions.appendChild(moreBtn);
   }
 
+  // Restore the footer TTS button for saved/replayed messages. The footer is
+  // appended by the caller after this function returns, so defer one tick.
+  setTimeout(() => {
+    try {
+      if (!window.aiTTSManager?.available || window.aiTTSManager?._provider === 'disabled') return;
+      const ttsText = copyMessageText(msgElement);
+      if (ttsText) addAITTSButton(msgElement, ttsText);
+    } catch (_) {}
+  }, 0);
+
   // Memory-used indicator pill
   const mems = msgElement._memoriesUsed;
   if (mems && mems.length > 0) {
@@ -2491,8 +2764,8 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
     const pinnedCount = mems.filter(m => m.type === 'pinned').length;
     const recalledCount = mems.filter(m => m.type === 'recalled').length;
     const parts = [];
-    if (pinnedCount) parts.push(`${pinnedCount} pinned`);
-    if (recalledCount) parts.push(`${recalledCount} recalled`);
+    if (pinnedCount) parts.push(`×${pinnedCount}`);
+    if (recalledCount) parts.push(`↻${recalledCount}`);
     pill.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:3px"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span class="memory-used-pill-text">${parts.join(', ')}</span>`;
     pill.title = mems.map(m => `[${m.type}] ${m.text}`).join('\n');
 
@@ -2615,8 +2888,13 @@ export function createUserMsgFooter(msgElement) {
     if (bi >= 0) return 1;
     return 0;
   });
-  const visible = sorted.slice(0, _MAX_VISIBLE);
-  const overflow = sorted.slice(_MAX_VISIBLE);
+  const pinned = _PINNED_ACTIONS
+    .map(id => sorted.find(a => a.id === id))
+    .filter(Boolean);
+  const visible = [...pinned, ...sorted.filter(a => !pinned.includes(a))]
+    .slice(0, Math.max(_MAX_VISIBLE, pinned.length));
+  const visibleSet = new Set(visible);
+  const overflow = sorted.filter(a => !visibleSet.has(a));
 
   visible.forEach(a => {
     const btn = _makeActionBtn(a.cls, a.title, a.html ? '' : a.icon, (ev) => {
@@ -2737,13 +3015,16 @@ export function displayMetrics(messageElement, metrics) {
     const costRows = costStr ? `<div class="ctx-stat-row"><span class="ctx-label">Cost</span><span class="ctx-stat-value">${costStr}</span></div>` : '';
     const speedStr = hasTps ? tpsText : 'n/a';
     const speedLabel = metrics.tps_source === 'computed' ? 'Speed (wall)' : 'Speed';
+    const wallTps = Number(metrics.wall_tokens_per_second);
+    const wallSpeedRow = metrics.tps_source === 'generation' && Number.isFinite(wallTps) && wallTps > 0
+      ? `<div class="ctx-stat-row"><span class="ctx-label">Speed (whole turn)</span><span class="ctx-stat-value">${wallTps.toFixed(2)} tok/s</span></div>` : '';
     const totalTok = inputTokens + outputTokens;
     const ctxColor = ctxPct >= 85 ? 'var(--red, #e06c75)' : ctxPct >= 70 ? '#ff9900' : 'var(--color-muted-alt, #6b7280)';
     const prepTime = metrics.agent_prep_time;
     const modelWaitTime = metrics.agent_model_wait_time;
     const visibleTtft = metrics.client_ttft ?? metrics.time_to_first_token;
     const schemaCount = metrics.tool_schema_count;
-    const agentRounds = metrics.agent_rounds;
+    const agentRounds = metrics.rounds ?? metrics.agent_rounds;
     const toolCalls = metrics.tool_calls;
     const prepBreakdown = metrics.agent_prep_breakdown || null;
     const prepDetails = prepBreakdown
@@ -2769,8 +3050,8 @@ export function displayMetrics(messageElement, metrics) {
         <div class="ctx-stat-row"><span class="ctx-label">Total</span><span class="ctx-stat-value">${totalTok.toLocaleString()} tokens</span></div>
       </div>
       <div class="ctx-stat-section">
-        <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>
-        <div class="ctx-stat-row"><span class="ctx-label">Time</span><span class="ctx-stat-value">${Number(responseTime).toFixed(3)}s</span></div>
+        <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>${wallSpeedRow}
+        ${responseTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Time</span><span class="ctx-stat-value">${Number(responseTime).toFixed(3)}s</span></div>` : ''}
         ${prepTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Prep</span><span class="ctx-stat-value">${prepTime}s</span></div>` : ''}
         ${modelWaitTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Model wait</span><span class="ctx-stat-value">${modelWaitTime}s</span></div>` : ''}
         ${visibleTtft != null ? `<div class="ctx-stat-row"><span class="ctx-label">TTFT</span><span class="ctx-stat-value">${Number(visibleTtft).toFixed(3)}s</span></div>` : ''}
@@ -3143,12 +3424,17 @@ export function renderAskUserCard(payload, options) {
   card.setAttribute('aria-labelledby', question.id);
 
   if (isToolApproval && aq.action) {
+    if (aq.action.email) card.appendChild(renderEmailApproval(aq.action));
     const action = document.createElement('div');
     action.className = 'ask-user-option-desc';
-    const effects = Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
+    const source = aq.action.mcp_source;
+    // A server that the user added decides what its tool does, so there are no
+    // known effects to list.
+    const effects = !source && Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
     action.textContent = [
-      aq.action.tool || 'tool',
-      aq.action.content || '',
+      source ? `${source.tool} (MCP server: ${source.server})` : aq.action.tool || 'tool',
+      aq.action.email ? '' : aq.action.content || '',
+      source ? 'Odysseus cannot check what this tool does.' : '',
       effects ? `Effects: ${effects}` : '',
       aq.action.workspace ? `Workspace: ${aq.action.workspace}` : '',
       aq.action.document_id ? `Document: ${aq.action.document_id}` : '',
@@ -3186,8 +3472,13 @@ export function renderAskUserCard(payload, options) {
     }
     _markAskUserAnswered(card, text);
     const input = uiModule.el('message');
-    if (input) input.value = text;
-    const sendButton = document.querySelector('.send-btn');
+    if (input) {
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const form = input?.closest('form') || document.getElementById('chat-form');
+    const sendButton = form?.querySelector('.send-btn') || document.querySelector('.send-btn');
     if (sendButton) sendButton.click();
   };
 
@@ -3301,9 +3592,37 @@ export function renderAskUserCard(payload, options) {
   return card;
 }
 
+/** A quiet line between two messages of a chat. */
+export function turnNote(text) {
+  const note = document.createElement('div');
+  note.className = 'chat-turn-note';
+  note.textContent = text;
+  return note;
+}
+
+export function takeoverNote({ model, student_failure: reason }) {
+  return turnNote(`The first model failed: ${reason}. ${shortModel(model)} took over as the teacher.`);
+}
+
 /**
  * Add a message to the chat history.
  */
+function _quickLookupFromSavedText(content) {
+  const text = typeof content === 'string' ? content.trim() : '';
+  if (!text) return null;
+  const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+  if (lines.length !== 3) return null;
+  const url = lines[1];
+  if (!/^https?:\/\//i.test(url)) return null;
+  return {
+    query: lines[0],
+    top: { title: lines[0], url, snippet: lines[2] },
+    extras: [],
+    label: 'SearXNG',
+    expanded: false,
+  };
+}
+
 export function addMessage(role, content, modelName, metadata) {
   try {
     hideWelcomeScreen();
@@ -3315,6 +3634,10 @@ export function addMessage(role, content, modelName, metadata) {
     // refresh: assistant turn renders the question, next user turn stamps the
     // answer onto that card instead of deleting it.
     if (role === 'user') _answerAskUserCards(box, Array.isArray(content) ? markdownModule.renderContent(content) : content);
+
+    if (role === 'assistant' && metadata?.takeover) box.appendChild(takeoverNote(metadata.takeover));
+    if (metadata?.images_as_links || metadata?.research) markdownModule.setImagesAsLinks(true);
+    else if (!box.querySelector('.msg')) markdownModule.setImagesAsLinks(false);
 
     var esc = uiModule.esc;
     const textRaw = Array.isArray(content) ? markdownModule.renderContent(content) : content;
@@ -3348,18 +3671,14 @@ export function addMessage(role, content, modelName, metadata) {
         roundTexts[finalIndex] = typeof textRaw === 'string' ? textRaw : '';
       } else if (metadata?._fromHistory && typeof textRaw === 'string' && textRaw.trim()) {
         roundTexts = Array.isArray(roundTexts) ? [...roundTexts] : [];
-        let lastTextIdx = -1;
-        for (let i = roundTexts.length - 1; i >= 0; i--) {
-          if (String(roundTexts[i] || '').trim()) {
-            lastTextIdx = i;
-            break;
-          }
-        }
-        if (lastTextIdx >= 0) {
-          roundTexts[lastTextIdx] = textRaw;
-        } else {
-          roundTexts.push(textRaw);
-        }
+        const lastToolIndex = toolEvents.reduce((max, event) => Math.max(max, Number(event.round ?? 1) || 0), 0);
+        let finalIndex = Math.max(
+          (Number(metadata.agent_rounds) || 1) - 1,
+          lastToolIndex
+        );
+        if (roundTexts.length > finalIndex) finalIndex = roundTexts.length - 1;
+        roundTexts.length = Math.max(roundTexts.length, finalIndex + 1);
+        roundTexts[finalIndex] = textRaw;
       } else if (
         roundTexts.length === 1
         && typeof textRaw === 'string'
@@ -3466,7 +3785,15 @@ export function addMessage(role, content, modelName, metadata) {
           if (isLastTextRound && metadata?.rag_sources?.length) {
             agentFindingsSuffix += buildRagSourcesBox(metadata.rag_sources);
           }
-          body.innerHTML = agentSourcesPrefix + markdownModule.processWithThinking(markdownModule.squashOutsideCode(txt)) + agentFindingsSuffix;
+          var agentImagesSuffix = '';
+          if (isLastTextRound && metadata?.images?.length) {
+            agentImagesSuffix = buildImageResults(metadata.images);
+          }
+          var agentFollowupsSuffix = '';
+          if (isLastTextRound && metadata?.followups?.length) {
+            agentFollowupsSuffix = buildFollowups(metadata.followups);
+          }
+          body.innerHTML = agentSourcesPrefix + _linkifyEmailReferencesInHtml(markdownModule.processWithThinking(markdownModule.squashOutsideCode(txt))) + agentFindingsSuffix + agentImagesSuffix + agentFollowupsSuffix;
           wrap.appendChild(body);
           wrap.dataset.raw = txt;
           if (metadata?._db_id) wrap.dataset.dbId = metadata._db_id;
@@ -3500,7 +3827,8 @@ export function addMessage(role, content, modelName, metadata) {
               outHtml = `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(ev.output)}</pre></details>`;
             }
             const screenshotSrc = safeToolScreenshotSrc(ev.screenshot);
-            if (_isPrivateBrowserTool(ev.tool)) {
+            const browserVisual = _isPrivateBrowserTool(ev.tool) || (_isWebFetchTool(ev.tool) && !!screenshotSrc);
+            if (browserVisual) {
               const currentBrowserUrl = _privateBrowserUrlFromCommand(ev.command) || lastPrivateBrowserUrl;
               if (currentBrowserUrl) lastPrivateBrowserUrl = currentBrowserUrl;
               outHtml += _browserPreviewHtml(ev.command, screenshotSrc, currentBrowserUrl);
@@ -3530,11 +3858,11 @@ export function addMessage(role, content, modelName, metadata) {
               evDiffHtml = `<details class="agent-tool-output agent-tool-diff"><summary><span class="diff-file">${esc(d.file || 'diff')}</span> <span class="diff-summary-stats">${stat}</span></summary><pre class="diff-pre">${rows}</pre></details>`;
             }
             const node = document.createElement('div');
-            const browserTool = _isPrivateBrowserTool(ev.tool);
-            node.className = 'agent-thread-node' + status.className + (browserTool ? ' open browser-preview-node' : '');
+            const browserTool = _isPrivateBrowserTool(ev.tool) || (_isWebFetchTool(ev.tool) && !!screenshotSrc);
+            node.className = 'agent-thread-node' + status.className + (browserTool || _toolHasEmailResults(ev.tool, ev.command, ev) ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
             // Hide raw JSON for high-level app tools and diffs; show the same
             // compact command summary that live streaming uses.
-            const evToolInfo = _toolDisplayInfo(ev.tool, ev.command, ev);
+            const evToolInfo = toolDisplayInfo(ev.tool, ev.command, ev);
             const evHeaderAction = evToolInfo.headerActionHtml || '';
             const evToolIcon = renderToolIcon(ev.tool, ev.command, ev);
             const evCmdHtml = browserTool ? '' : (evToolInfo.commandHtml || ((ev.command && !(ev.diff && ev.diff.text)) ? `<pre class="agent-thread-cmd">${esc(ev.command)}</pre>` : ''));
@@ -3723,6 +4051,9 @@ export function addMessage(role, content, modelName, metadata) {
     if (role === 'assistant' && metadata?.rag_sources?.length) {
       findingsSuffix += buildRagSourcesBox(metadata.rag_sources);
     }
+    if (role === 'assistant' && metadata?.images?.length) {
+      findingsSuffix += buildImageResults(metadata.images);
+    }
     // If thinking is stored in metadata (not in text), reconstruct the full display.
     // Persona/character chats suppress the thinking UI so the persona answer stays
     // in-character; the metadata remains saved for debugging/export.
@@ -3780,7 +4111,7 @@ export function addMessage(role, content, modelName, metadata) {
 
       b.querySelectorAll('[data-doc-edit-ref]').forEach(button => {
         button.addEventListener('click', () => {
-          import('./document.js?v=20260916docctx2').then(mod => {
+          import('./document.js?v=20261231release104').then(mod => {
             const restore = mod.restoreSelectionReference
               || mod.default?.restoreSelectionReference;
             return restore?.(button.dataset.docEditRef || '', {
@@ -3953,8 +4284,11 @@ export function addMessage(role, content, modelName, metadata) {
       // survives a page refresh (live-stream path sets it via SSE, but
       // history reloads need this assignment).
       if (metadata?.memories_used?.length) wrap._memoriesUsed = metadata.memories_used;
-      wrap.appendChild(createMsgFooter(wrap));
-      if (metadata) displayMetrics(wrap, metadata);
+      // Search/slash result cards do not get message action footers (copy /
+      // dismiss); their actions live inside the card itself.
+      const hasSearchChrome = !!metadata?.quick_lookup || metadata?.source === 'slash';
+      if (!hasSearchChrome) wrap.appendChild(createMsgFooter(wrap));
+      if (metadata && !hasSearchChrome) displayMetrics(wrap, metadata);
     } else {
       // Add timestamp to user header (like AI messages)
       r.appendChild(roleTimestamp(metadata?.timestamp));
@@ -3963,6 +4297,39 @@ export function addMessage(role, content, modelName, metadata) {
     }
 
     box.appendChild(wrap);
+
+    if (!metadata?._fromHistory) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!wrap.isConnected) return;
+        try {
+          wrap.style.animation = 'none';
+          void wrap.offsetWidth;
+          wrap.style.animation = '';
+        } catch (_) {}
+      }));
+    }
+
+    if (role === 'assistant' && (metadata?.quick_lookup || metadata?.source === 'slash')) {
+      // Older /go cards were saved as title + URL + snippet text without the
+      // quick_lookup payload. Rebuild that payload so a refresh shows the same
+      // card as the live stream instead of a bare text block.
+      const savedLookup = metadata?.quick_lookup || _quickLookupFromSavedText(content);
+      if (savedLookup) {
+        const runHydrate = () => {
+          if (typeof window.__odysseusHydrateQuickLookup !== 'function') return false;
+          window.__odysseusHydrateQuickLookup(wrap, savedLookup);
+          return true;
+        };
+        try {
+          if (!runHydrate()) {
+            wrap.dataset.quickLookupJson = JSON.stringify(savedLookup);
+            (window.__odysseusPendingQuickLookups ||= []).push(wrap);
+          }
+        } catch (err) {
+          console.warn('Failed to hydrate saved SearXNG preview:', err);
+        }
+      }
+    }
 
     // TTS is now part of the msg-actions system
     if (role === 'assistant' && markdownModule.renderMermaid) {
@@ -3987,7 +4354,6 @@ const chatRenderer = {
   isSubscriptionEndpoint,
   getImageCost,
   getSessionCost,
-  resetSessionCost,
   updateSessionCostUI,
   recordSessionMetricsCost,
   roleTimestamp,
@@ -3999,6 +4365,8 @@ const chatRenderer = {
   toolPresentation,
   renderAskUserCard,
   buildSourcesBox,
+  buildImageResults,
+  buildFollowups,
   buildFindingsBox,
   buildRagSourcesBox,
   appendReportButton,
@@ -4008,6 +4376,8 @@ const chatRenderer = {
   createMsgFooter,
   displayMetrics,
   addMessage,
+  turnNote,
+  takeoverNote,
   buildAttachCards,
   stripAttachmentRefText,
   updateMessageAttachments,

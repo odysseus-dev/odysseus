@@ -101,6 +101,82 @@ def _endpoint_lookup_keys(endpoint_url: str) -> List[str]:
     return keys
 
 
+def _configured_endpoints(
+    db,
+    endpoint_url: str,
+    owner: Optional[str] = None,
+    headers: Optional[Dict] = None,
+    endpoint_id: Optional[str] = None,
+) -> list:
+    """The saved endpoints that a runtime chat URL can stand for."""
+    from core.database import ModelEndpoint as _ME
+
+    endpoints = []
+    seen_ids = set()
+    if endpoint_id:
+        query = db.query(_ME).filter(_ME.id == endpoint_id)
+        if owner:
+            from src.auth_helpers import owner_filter
+
+            query = owner_filter(query, _ME, owner)
+        endpoints = [row for row in [query.first()] if row is not None]
+    if not endpoints:
+        for key in _endpoint_lookup_keys(endpoint_url):
+            query = db.query(_ME).filter(_ME.base_url == key)
+            if owner:
+                from src.auth_helpers import owner_filter
+
+                query = owner_filter(query, _ME, owner)
+            rows = query.all() if hasattr(query, "all") else [query.first()]
+            for row in rows:
+                row_id = getattr(row, "id", None)
+                if row is not None and row_id not in seen_ids:
+                    seen_ids.add(row_id)
+                    endpoints.append(row)
+    # Two accounts can share one address. The request headers tell them apart.
+    if headers is not None and len(endpoints) > 1:
+        from src.endpoint_resolver import build_headers, resolve_endpoint_runtime
+
+        expected_headers = {
+            str(key).lower(): str(value)
+            for key, value in (headers or {}).items()
+        }
+        matched = []
+        for candidate in endpoints:
+            runtime_base, api_key = resolve_endpoint_runtime(candidate, owner=owner)
+            candidate_headers = {
+                str(key).lower(): str(value)
+                for key, value in build_headers(api_key, runtime_base).items()
+            }
+            if candidate_headers == expected_headers:
+                matched.append(candidate)
+        if matched:
+            endpoints = matched
+    return endpoints
+
+
+def endpoint_supports_tools(
+    endpoint_url: str,
+    owner: Optional[str] = None,
+    headers: Optional[Dict] = None,
+) -> Optional[bool]:
+    """The endpoint's own setting for native tools, or None for automatic."""
+    try:
+        from core.database import SessionLocal as _SL
+
+        db = _SL()
+        try:
+            settings = {endpoint.supports_tools for endpoint in
+                        _configured_endpoints(db, endpoint_url, owner=owner, headers=headers)}
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.debug("endpoint tool support lookup failed: %s", exc)
+        return None
+    # Accounts that disagree leave the choice to the provider.
+    return settings.pop() if len(settings) == 1 else None
+
+
 def _configured_model_tool_surface_raw(
     endpoint_url: str,
     model: str,
@@ -113,51 +189,12 @@ def _configured_model_tool_surface_raw(
     if not model:
         return ""
     try:
-        from core.database import SessionLocal as _SL, ModelEndpoint as _ME
+        from core.database import SessionLocal as _SL
 
         db = _SL()
         try:
-            endpoints = []
-            seen_ids = set()
-            if endpoint_id:
-                query = db.query(_ME).filter(_ME.id == endpoint_id)
-                if owner:
-                    from src.auth_helpers import owner_filter
-
-                    query = owner_filter(query, _ME, owner)
-                endpoints = [row for row in [query.first()] if row is not None]
-            if not endpoints:
-                for key in _endpoint_lookup_keys(endpoint_url):
-                    query = db.query(_ME).filter(_ME.base_url == key)
-                    if owner:
-                        from src.auth_helpers import owner_filter
-
-                        query = owner_filter(query, _ME, owner)
-                    rows = query.all() if hasattr(query, "all") else [query.first()]
-                    for row in rows:
-                        row_id = getattr(row, "id", None)
-                        if row is not None and row_id not in seen_ids:
-                            seen_ids.add(row_id)
-                            endpoints.append(row)
-            if headers is not None and endpoints:
-                from src.endpoint_resolver import build_headers, resolve_endpoint_runtime
-
-                expected_headers = {
-                    str(key).lower(): str(value)
-                    for key, value in (headers or {}).items()
-                }
-                matched = []
-                for candidate in endpoints:
-                    runtime_base, api_key = resolve_endpoint_runtime(candidate, owner=owner)
-                    candidate_headers = {
-                        str(key).lower(): str(value)
-                        for key, value in build_headers(api_key, runtime_base).items()
-                    }
-                    if candidate_headers == expected_headers:
-                        matched.append(candidate)
-                if matched:
-                    endpoints = matched
-            for endpoint in endpoints:
+            for endpoint in _configured_endpoints(
+                    db, endpoint_url, owner=owner, headers=headers, endpoint_id=endpoint_id):
                 modes = _parse_model_tool_modes(getattr(endpoint, "model_tool_modes", None))
                 mode = _model_tool_mode_for_model(modes, model)
                 if mode:
@@ -206,4 +243,5 @@ __all__ = [
     "_model_tool_mode_for_model",
     "_normalize_model_tool_surface",
     "_parse_model_tool_modes",
+    "endpoint_supports_tools",
 ]

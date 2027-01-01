@@ -63,7 +63,6 @@
     "tests/test_agent_evidence.py": 0.081,
     "tests/test_agent_evidence_loop.py": 4.092,
     "tests/test_agent_external_tool_schemas.py": 0.757,
-    "tests/test_agent_loop.py": 0.088,
     "tests/test_agent_loop_tool_output_truncation.py": 0.012,
     "tests/test_agent_migration_manifest.py": 0.04,
     "tests/test_agent_render_ownership.py": 0.008,

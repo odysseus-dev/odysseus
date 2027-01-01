@@ -36,7 +36,7 @@ export function createFilterPrompt({
   // restore the layer's pixels).
   let _activeFilterPrompt = null;
 
-  function _filterSliderPrompt(title, params, onPreview, onCancel) {
+  function _filterSliderPrompt(title, params, onPreview, onCancel, options = {}) {
     _activeFilterPrompt?.cancel();
     return new Promise((resolve) => {
       if (!state.container) { resolve(null); return; }
@@ -57,11 +57,24 @@ export function createFilterPrompt({
         // default. Value chip on the same line as the label.
         const isColor = p.type === 'color';
         const isSelect = p.type === 'select';
+        const isCheck = p.type === 'checkbox';
+        if (isCheck) {
+          rows += `
+          <div class="ge-filter-row ge-eraser-row ge-filter-check-row" data-filter-row="${p.key}">
+            <span class="ge-filter-check-label">${p.label}</span>
+            <label class="ge-filter-check">
+              <input type="checkbox" data-key="${p.key}" aria-label="${p.label}" ${p.value ? 'checked' : ''} ${p.disabled ? 'disabled' : ''} />
+              ${p.checkLabel || ''}
+            </label>
+          </div>
+        `;
+          continue;
+        }
         rows += `
-        <div class="ge-filter-row ge-eraser-row">
+        <div class="ge-filter-row ge-eraser-row" data-filter-row="${p.key}">
           <label>${p.label}${isColor || isSelect ? '' : ` <span class="ge-filter-row-value" data-val-for="${p.key}">${p.value}${p.suffix || ''}</span>`}</label>
           ${isSelect
-            ? `<select data-key="${p.key}" class="ge-ctl-select" aria-label="${p.label}">${p.options.map(option => `<option value="${option.value}"${String(option.value) === String(p.value) ? ' selected' : ''}>${option.label}</option>`).join('')}</select>`
+            ? `<div class="ge-filter-select-line"><select data-key="${p.key}" class="ge-ctl-select" aria-label="${p.label}">${p.options.map(option => `<option value="${option.value}"${String(option.value) === String(p.value) ? ' selected' : ''}>${option.label}</option>`).join('')}</select>${typeof p.swatch === 'function' ? `<span class="ge-filter-inline-swatch" data-swatch-for="${p.key}" aria-hidden="true"></span>` : ''}</div>`
             : isColor
             ? `<input type="color" data-key="${p.key}" value="${p.value}" aria-label="${p.label}" />`
             : `<input type="range" data-key="${p.key}" min="${p.min}" max="${p.max}" step="${p.step || 1}" value="${p.value}" />`}
@@ -74,13 +87,38 @@ export function createFilterPrompt({
         ${rows}
         <div class="ge-filter-modal-actions">
           <button type="button" class="ge-btn ge-btn-sm" data-action="cancel">Cancel</button>
-          <button type="button" class="ge-btn ge-btn-sm ge-btn-primary" data-action="apply">Apply</button>
+          <button type="button" class="ge-btn ge-btn-sm ge-btn-primary" data-action="apply">${options.applyLabel || 'Apply'}</button>
         </div>
       </div>
     `;
       state.container.appendChild(overlay);
       const values = {};
       for (const p of params) values[p.key] = p.value;
+      const syncRowVisibility = () => {
+        for (const p of params) {
+          if (typeof p.visibleWhen !== 'function') continue;
+          const row = overlay.querySelector(`[data-filter-row="${p.key}"]`);
+          if (!row) continue;
+          const show = !!p.visibleWhen(values);
+          row.hidden = !show;
+          row.style.display = show ? '' : 'none';
+        }
+      };
+      const syncSwatches = () => {
+        for (const p of params) {
+          if (typeof p.swatch !== 'function') continue;
+          const el = overlay.querySelector(`[data-swatch-for="${p.key}"]`);
+          if (!el) continue;
+          let swatch = '';
+          try { swatch = p.swatch(values) || ''; } catch {}
+          el.style.background = swatch;
+          el.classList.toggle('is-gradient', /gradient\(/i.test(swatch));
+        }
+      };
+      const focusableFields = () => [...overlay.querySelectorAll('input, select, button')]
+        .filter(el => !el.disabled && el.offsetParent !== null);
+      syncRowVisibility();
+      syncSwatches();
       // Initial preview render.
       try { onPreview(values); } catch {}
       overlay.querySelectorAll('input[data-key], select[data-key]').forEach(inp => {
@@ -88,8 +126,16 @@ export function createFilterPrompt({
           if (!isCurrent()) { cleanup(null); return; }
           const k = e.target.dataset.key;
           const param = params.find(p => p.key === k);
-          const v = param?.type === 'color' ? e.target.value : parseFloat(e.target.value);
+          let v;
+          if (param?.type === 'checkbox') v = e.target.checked;
+          else if (param?.type === 'select') {
+            const option = param.options?.find(opt => String(opt.value) === String(e.target.value));
+            v = option ? option.value : e.target.value;
+          } else if (param?.type === 'color') v = e.target.value;
+          else v = parseFloat(e.target.value);
           values[k] = v;
+          syncRowVisibility();
+          syncSwatches();
           const lbl = overlay.querySelector(`[data-val-for="${k}"]`);
           if (lbl) lbl.textContent = v + (param && param.suffix ? param.suffix : '');
           try { onPreview(values); } catch {}
@@ -114,7 +160,7 @@ export function createFilterPrompt({
           e.preventDefault();
           cleanup(e.target?.dataset.action === 'cancel' ? null : values);
         } else if (e.key === 'Tab') {
-          const fields = [...overlay.querySelectorAll('input, select, button')];
+          const fields = focusableFields();
           const index = fields.indexOf(document.activeElement);
           e.preventDefault();
           fields[(index + (e.shiftKey ? -1 : 1) + fields.length) % fields.length]?.focus();
@@ -126,7 +172,7 @@ export function createFilterPrompt({
         if (!overlay.isConnected || !isCurrent()) cleanup(null);
       });
       observer.observe(state.container, { childList: true, subtree: true });
-      overlay.querySelector('input, select, button')?.focus({ preventScroll: true });
+      focusableFields()[0]?.focus({ preventScroll: true });
       overlay.querySelector('[data-action="apply"]').addEventListener('click', () => cleanup(values));
       overlay.querySelector('[data-action="cancel"]').addEventListener('click', () => cleanup(null));
       // Click outside the modal (on the dim backdrop) = cancel.

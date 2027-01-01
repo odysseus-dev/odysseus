@@ -15,7 +15,6 @@ let _deps = {};
 
 function topPortalZ() {
   if (typeof _deps.topPortalZ === 'function') return _deps.topPortalZ();
-  if (typeof window !== 'undefined' && typeof window.topPortalZ === 'function') return window.topPortalZ();
   return 10031;
 }
 
@@ -465,55 +464,6 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
     };
   }
 
-  /** Show inline diff by modifying the code highlight element directly */
-  function _showInlineDiff(findText, replaceText) {
-    const codeEl = _getCodeEl();
-    const textarea = _getTextarea();
-    if (!codeEl || !textarea) return;
-
-    const text = textarea.value || '';
-    const idx = text.indexOf(findText);
-    if (idx === -1) return;
-
-    const before = text.substring(0, idx);
-    const after = text.substring(idx + findText.length);
-
-    // Character-level diff
-    let cPre = 0;
-    while (cPre < findText.length && cPre < replaceText.length && findText[cPre] === replaceText[cPre]) cPre++;
-    let cSuf = 0;
-    while (cSuf < (findText.length - cPre) && cSuf < (replaceText.length - cPre) &&
-           findText[findText.length - 1 - cSuf] === replaceText[replaceText.length - 1 - cSuf]) cSuf++;
-
-    const commonBefore = findText.substring(0, cPre);
-    const commonAfter = findText.substring(findText.length - cSuf);
-    const delPart = findText.substring(cPre, findText.length - cSuf);
-    const addPart = replaceText.substring(cPre, replaceText.length - cSuf);
-
-    // Replace codeEl content with diff-marked version
-    codeEl.innerHTML = '';
-    codeEl.appendChild(document.createTextNode(before));
-    if (commonBefore) codeEl.appendChild(document.createTextNode(commonBefore));
-
-    if (delPart) {
-      const del = document.createElement('span');
-      del.className = 'sugg-inline-del';
-      del.textContent = delPart;
-      codeEl.appendChild(del);
-    }
-    if (addPart) {
-      const add = document.createElement('span');
-      add.className = 'sugg-inline-add';
-      add.textContent = addPart;
-      codeEl.appendChild(add);
-    }
-
-    if (commonAfter) codeEl.appendChild(document.createTextNode(commonAfter));
-    codeEl.appendChild(document.createTextNode(after + '\n'));
-
-    // Mark that we have an active diff so syncHighlighting doesn't overwrite it
-    if (codeEl.dataset) codeEl.dataset.hasDiff = '1';
-  }
 
   /** Clear inline diff - restore normal highlighting */
   function _clearInlineDiff() {
@@ -636,25 +586,6 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
     _animateNext();
   }
 
-  /** Dismiss a suggestion - just remove the card */
-  function dismissSuggestion(id) {
-    const sugg = _activeSuggestions.find(s => s.id === id);
-    if (!sugg) return;
-
-    if (sugg.cardEl && sugg.cardEl.style) {
-      sugg.cardEl.style.transition = 'opacity 0.15s';
-      sugg.cardEl.style.opacity = '0';
-      setTimeout(() => sugg.cardEl?.remove(), 150);
-    }
-
-    _activeSuggestions = _activeSuggestions.filter(s => s.id !== id);
-    _clearSuggestionHighlight();
-
-    if (_activeSuggestions.length === 0 && typeof document !== 'undefined') {
-      const container = document.getElementById('doc-suggestions-container');
-      if (container) container.style.display = 'none';
-    }
-  }
 
   /** Clear all suggestion cards */
   function clearAllSuggestions() {
@@ -667,8 +598,6 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
     if (typeof document !== 'undefined') {
       const old = document.getElementById('doc-suggestion-active');
       if (old) { if (old._cleanup) old._cleanup(); old.remove(); }
-      const container = document.getElementById('doc-suggestions-container');
-      if (container) { container.innerHTML = ''; container.style.display = 'none'; }
     }
     // Restore line numbers
     const ta = _getTextarea();
@@ -779,13 +708,6 @@ export function setSuggestionTotal(num) {
   _suggestionTotal = typeof num === 'number' ? num : 0;
 }
 
-export function getSuggestionIndex() {
-  return _suggestionIndex;
-}
-
-export function setSuggestionIndex(idx) {
-  _suggestionIndex = typeof idx === 'number' ? idx : 0;
-}
 
 export {
   _activeSuggestions,
@@ -798,12 +720,10 @@ export {
   _restoreSuggestionsFromStorage,
   _positionCard,
   _showCurrentSuggestion,
-  _showInlineDiff,
   _clearInlineDiff,
   _applySuggestions,
   _animateNext,
   acceptSuggestion,
-  dismissSuggestion,
   clearAllSuggestions,
   _highlightSuggestionText,
   _clearSuggestionHighlight,

@@ -145,19 +145,6 @@ class ResearchService:
             )
         return sources
 
-    def start_background(
-        self,
-        session_id: str,
-        topic: str,
-        llm_endpoint: str,
-        llm_model: str,
-        max_time: int = 300,
-    ) -> dict:
-        """Start research in background. Returns task info."""
-        return self.handler.start_research(
-            session_id, topic, llm_endpoint, llm_model, max_time
-        )
-
     def get_status(self, session_id: str) -> Optional[dict]:
         """Get status of background research."""
         return self.handler.get_status(session_id)

@@ -1,11 +1,13 @@
 # src/constants.py
 """Application-wide constants and configuration values."""
 import os
+import re
+import sys
 import subprocess
 
 from src.runtime_paths import get_app_root, get_default_data_dir
 
-APP_VERSION = "1.0.4-dev.s1"
+APP_VERSION = "1.0.7"
 BUILTIN_SKILLS_DIR = os.path.join(get_app_root(), "resources", "skills")
 # Identifies the private maintainer-preview build without changing the public
 # application semver used by release and readiness checks. Keep the API/UI
@@ -74,6 +76,7 @@ CONTACTS_FILE = os.path.join(DATA_DIR, "contacts.json")
 APP_KEY_FILE = os.path.join(DATA_DIR, ".app_key")
 EMBEDDING_ENDPOINT_FILE = os.path.join(DATA_DIR, "embedding_endpoint.json")
 COOKBOOK_STATE_FILE = os.path.join(DATA_DIR, "cookbook_state.json")
+COOKBOOK_STARTED_FILE = os.path.join(DATA_DIR, "cookbook_started.json")
 BG_JOBS_FILE = os.path.join(DATA_DIR, "bg_jobs.json")
 CONTAINMENT_STATE_FILE = os.path.join(DATA_DIR, "containment_grants.json")
 VAULT_FILE = os.path.join(DATA_DIR, "vault.json")
@@ -233,8 +236,10 @@ def internal_api_base() -> str:
     Agent tools and background jobs reach admin-gated routes by calling the
     running server over HTTP. Resolution order:
       1. ODYSSEUS_INTERNAL_BASE  - explicit override (e.g. behind a TLS proxy).
-      2. APP_PORT                - http://127.0.0.1:$APP_PORT (docker-compose).
-      3. Fallback http://127.0.0.1:7011 - matches app.py's bind default.
+      2. uvicorn's --port        - the port this server was started on; in
+                                   Docker that is not the published APP_PORT.
+      3. APP_PORT                - http://127.0.0.1:$APP_PORT.
+      4. Fallback http://127.0.0.1:7011 - matches app.py's bind default.
 
     127.0.0.1 (not "localhost") avoids IPv6/DNS ambiguity for a strictly-local
     call. Without this, loopback tools fail with "All connection attempts
@@ -243,4 +248,8 @@ def internal_api_base() -> str:
     override = os.environ.get("ODYSSEUS_INTERNAL_BASE")
     if override:
         return override.rstrip("/")
-    return f"http://127.0.0.1:{os.environ.get('APP_PORT', '7011')}"
+    started_on = None
+    if "app:app" in sys.argv:
+        started_on = re.search(r"--port[= ](\d+)", " ".join(sys.argv))
+    port = started_on.group(1) if started_on else os.environ.get("APP_PORT", "7011")
+    return f"http://127.0.0.1:{port}"

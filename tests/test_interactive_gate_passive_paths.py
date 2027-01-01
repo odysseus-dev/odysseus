@@ -8,6 +8,11 @@ def test_email_unread_state_is_passive_like_urgency_state():
     assert should_track_interactive_request("/api/email/unread-state") is False
 
 
+def test_task_notification_logs_are_passive():
+    assert should_track_interactive_request("/api/tasks/notification-logs", "GET") is False
+    assert should_track_interactive_request("/api/tasks/notification-logs", "POST") is False
+
+
 def test_real_interactive_paths_still_tracked():
     assert should_track_interactive_request("/api/chat_stream") is True
     assert should_track_interactive_request("/api/email/messages") is True

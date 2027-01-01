@@ -12,6 +12,7 @@ from pathlib import Path
 
 from core import platform_compat
 import src.agent_tools.web_tools as web_tools
+import src.agent_tools.web_tools_prewave3 as legacy_browser
 from src.agent_tools.web_tools import (
     PrivateBrowserTool,
     YouTubeTool,
@@ -112,7 +113,7 @@ def test_browser_executable_discovery_supports_chromium_snapshot_cache(
     chrome.parent.mkdir(parents=True)
     chrome.write_text("#!/bin/sh\n")
     chrome.chmod(0o755)
-    monkeypatch.setattr(web_tools, "_service_home", lambda: tmp_path)
+    monkeypatch.setattr(legacy_browser, "_service_home", lambda: tmp_path)
     real_glob = Path.glob
 
     def _glob(path, pattern):
@@ -122,7 +123,7 @@ def test_browser_executable_discovery_supports_chromium_snapshot_cache(
 
     monkeypatch.setattr(Path, "glob", _glob)
 
-    assert web_tools._browser_executable_candidates() == [chrome]
+    assert legacy_browser._browser_executable_candidates() == [chrome]
 
 
 def test_browser_pid_candidates_include_upstream_root_session() -> None:
@@ -402,48 +403,6 @@ def test_youtube_tool_comment_author_keeps_single_at_prefix() -> None:
 
     assert "@AlreadyPrefixed [1 likes]: Looks good." in output
     assert "@@AlreadyPrefixed" not in output
-
-
-class _FakeBrowserMcp:
-    def get_all_tools(self, disabled_map=None):
-        disabled = (disabled_map or {}).get("builtin_browser", set())
-        return [
-            {
-                "server_id": "builtin_browser",
-                "server_name": "Built-in: Browser",
-                "name": "browser_navigate",
-                "qualified_name": "mcp__builtin_browser__browser_navigate",
-                "description": "Navigate",
-                "input_schema": {"type": "object", "properties": {}},
-                "is_disabled": "browser_navigate" in disabled,
-            }
-        ]
-
-    def get_all_openai_schemas(self, disabled_map=None):
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": tool["qualified_name"],
-                    "description": tool["description"],
-                    "parameters": tool["input_schema"],
-                },
-            }
-            for tool in self.get_all_tools(disabled_map)
-            if not tool["is_disabled"]
-        ]
-
-    def get_tool_descriptions_for_prompt(self, disabled_map=None, allowed_names=None):
-        lines = []
-        for tool in self.get_all_tools(disabled_map):
-            if tool["is_disabled"]:
-                continue
-            if allowed_names is not None and tool["qualified_name"] not in allowed_names:
-                continue
-            lines.append(tool["qualified_name"])
-        return "\n".join(lines)
-
-
 
 
 def test_generic_go_to_phrase_is_browser_interaction() -> None:
@@ -747,3 +706,44 @@ async def test_shutdown_cleans_up_invalidated_registered_browser_session(monkeyp
     assert cleaned == [(Path("/tmp/test-socket-dir"), "ody-test1234")]
     assert browser._REGISTRY == {}
     record.invalidate.assert_called_once()
+
+
+def test_search_engine_urls_redirect_to_configured_searxng(monkeypatch):
+    from src.agent_tools.web_tools_prewave3 import searxng_search_url_for_engine
+
+    monkeypatch.setenv("SEARXNG_INSTANCE", "http://127.0.0.1:8080")
+    assert searxng_search_url_for_engine(
+        "https://www.google.com/search?q=latest+ai+news&hl=en"
+    ) == "http://127.0.0.1:8080/search?q=latest+ai+news"
+    assert searxng_search_url_for_engine(
+        "https://www.google.co.uk/search?q=qwen3"
+    ) == "http://127.0.0.1:8080/search?q=qwen3"
+    assert searxng_search_url_for_engine(
+        "https://duckduckgo.com/?q=example+query&ia=web"
+    ) == "http://127.0.0.1:8080/search?q=example+query"
+    assert searxng_search_url_for_engine(
+        "https://www.bing.com/search?q=odysseus"
+    ) == "http://127.0.0.1:8080/search?q=odysseus"
+    # Normal pages and direct result links are untouched.
+    assert searxng_search_url_for_engine("https://example.com/page") == "https://example.com/page"
+    assert searxng_search_url_for_engine(
+        "https://www.google.com/maps/place/x"
+    ) == "https://www.google.com/maps/place/x"
+
+
+def test_search_action_routes_to_searxng_and_legacy_actions_are_refused(monkeypatch):
+    from src.agent_runtime.resources import ResourceIdentityError
+    from src.agent_tools.web_tools_prewave3 import searxng_search_url
+    from src.browser_identity import SESSION_ACTIONS, parse_operation
+
+    monkeypatch.setenv('SEARXNG_INSTANCE', 'http://127.0.0.1:8080')
+    monkeypatch.setattr('src.live_browser.local_server.answers', lambda url: True)
+    assert searxng_search_url('latest AI news') == (
+        'http://127.0.0.1:8080/search?q=latest+AI+news')
+    # Harness v2 has no src.clean_agent_preview; private_browser only executes
+    # SESSION_ACTIONS (session_info) and refuses search/goto/batch actions.
+    assert SESSION_ACTIONS == frozenset({'session_info'})
+    assert 'navigate' not in SESSION_ACTIONS
+    for action in ('search', 'goto', 'batch'):
+        with pytest.raises(ResourceIdentityError):
+            parse_operation(json.dumps({'action': action}))

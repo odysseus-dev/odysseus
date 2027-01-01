@@ -17,7 +17,7 @@ def png(image):
     return base64.b64encode(output.getvalue()).decode()
 
 
-@pytest.mark.parametrize('model', ['openai/gpt-5-image', 'openai/gpt-image-2'])
+@pytest.mark.parametrize('model', ['openai/gpt-5-image', 'openai/gpt-5.4-image-2', 'openai/gpt-image-2'])
 @pytest.mark.parametrize('saved_settings', [False, True])
 @pytest.mark.parametrize('full_frame', [False, True])
 def test_openrouter_inpaint_keeps_unmasked_pixels(monkeypatch, caplog, model, saved_settings, full_frame):
@@ -81,6 +81,55 @@ def test_openrouter_inpaint_keeps_unmasked_pixels(monkeypatch, caplog, model, sa
     assert 'private-cloud-prompt' not in caplog.text
 
 
+@pytest.mark.parametrize('full_frame', [False, True])
+def test_xai_inpaint_uses_json_and_keeps_unmasked_pixels(monkeypatch, full_frame):
+    endpoint = SimpleNamespace(base_url='https://api.x.ai/v1', api_key='test')
+
+    class Db:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(gallery, 'SessionLocal', Db)
+    monkeypatch.setattr(gallery, 'require_privilege', lambda *args: 'alice')
+    monkeypatch.setattr(gallery, '_visible_image_endpoint_for_base', lambda *args: endpoint)
+    monkeypatch.setattr('src.url_safety.check_outbound_url', lambda *args, **kwargs: (True, ''))
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        assert str(request.url) == endpoint.base_url + '/images/edits'
+        assert request.headers['content-type'].startswith('application/json')
+        payload = json.loads(request.content)
+        assert payload['model'] == 'grok-imagine-image-2.0'
+        assert payload['image']['type'] == 'image_url'
+        assert payload['image']['url'].startswith('data:image/png;base64,')
+        assert request.headers['authorization'] == 'Bearer test'
+        image = png(Image.new('RGB', (4, 4) if full_frame else (2, 1), 'blue'))
+        return httpx.Response(200, json={'data': [{'b64_json': image}]})
+
+    monkeypatch.setattr('src.url_safety.SafeAsyncTransport', lambda **_: httpx.MockTransport(respond))
+    mask = Image.new('L', (2, 1))
+    if full_frame:
+        mask.paste(255, (0, 0, 2, 1))
+    mask.putpixel((1, 0), 255)
+
+    class Request:
+        async def json(self):
+            return {'_endpoint': endpoint.base_url, '_model': 'grok-imagine-image-2.0',
+                    'image': png(Image.new('RGB', (2, 1), 'red')), 'mask': png(mask), 'prompt': 'Make blue'}
+
+    route = next(r for r in gallery.setup_gallery_routes().routes if r.path == '/api/image/inpaint')
+    result = asyncio.run(route.endpoint(Request()))
+    output = Image.open(io.BytesIO(base64.b64decode(result['image'])))
+    if full_frame:
+        assert output.size == (4, 4)
+        assert result['full_frame'] is True
+    else:
+        assert output.getpixel((0, 0)) == (255, 0, 0, 255)
+        assert output.getpixel((1, 0)) == (0, 0, 255, 255)
+    assert len(requests) == 1
+
+
 def test_partial_image_edit_preserves_ratio_and_unmasked_pixels():
     source = Image.new('RGBA',(4,4),'red')
     generated = Image.new('RGBA',(4,2),'blue')
@@ -122,7 +171,7 @@ def test_quick_edit_inpaint_requests_source_ratio_without_width_height_fields(mo
     assert image.size == (1536,864)
 
 
-def test_mixed_endpoint_requires_configured_image_model(monkeypatch):
+def test_mixed_endpoint_accepts_image_models_and_rejects_chat_models(monkeypatch):
     endpoint = SimpleNamespace(base_url='https://openrouter.ai/api/v1', owner='alice',
                                model_type='llm', cached_models='["openai/gpt-5-image", "text-model"]', pinned_models=None)
 
@@ -140,8 +189,48 @@ def test_mixed_endpoint_requires_configured_image_model(monkeypatch):
     lookup = gallery._visible_image_endpoint_for_base
     assert lookup(Query(), endpoint.base_url, 'alice', 'openai/gpt-5-image') is endpoint
     assert lookup(Query(), endpoint.base_url, 'alice', 'text-model') is None
-    assert lookup(Query(), endpoint.base_url, 'alice', 'openai/gpt-image-1') is None
+    # Image models missing from the cached chat catalog still resolve; the name
+    # itself has to look image-specific.
+    assert lookup(Query(), endpoint.base_url, 'alice', 'openai/gpt-image-1') is endpoint
+    assert lookup(Query(), endpoint.base_url, 'alice', 'gpt-5') is None
     assert lookup(Query(), 'https://unregistered.test/v1', 'alice', 'openai/gpt-5-image') is None
+
+
+def test_mixed_endpoint_allows_xai_and_openrouter_image_models_only(monkeypatch):
+    xai_ep = SimpleNamespace(
+        base_url='https://api.x.ai/v1',
+        owner='alice',
+        model_type='llm',
+        cached_models='["grok-4-fast", "grok-imagine-image-2.0"]',
+        pinned_models=None,
+    )
+    or_ep = SimpleNamespace(
+        base_url='https://openrouter.ai/api/v1',
+        owner='alice',
+        model_type='llm',
+        cached_models='["openai/gpt-5-image"]',
+        pinned_models='["openai/gpt-5.4-image-2"]',
+    )
+
+    class Query:
+        def query(self, _model):
+            return self
+        def filter(self, *_args):
+            return self
+        def all(self):
+            return [xai_ep, or_ep]
+
+    monkeypatch.setattr('src.auth_helpers.owner_filter', lambda q, _model, _owner: q)
+    lookup = gallery._visible_image_endpoint_for_base
+
+    assert lookup(Query(), xai_ep.base_url, 'alice', 'grok-imagine-image-2.0') is xai_ep
+    assert lookup(Query(), xai_ep.base_url, 'alice', 'grok-4-fast') is None
+    # Not in the endpoint's cached list, but an image model by name.
+    assert lookup(Query(), xai_ep.base_url, 'alice', 'grok-imagine-image-3.0') is xai_ep
+
+    assert lookup(Query(), or_ep.base_url, 'alice', 'openai/gpt-5.4-image-2') is or_ep
+    assert lookup(Query(), or_ep.base_url, 'alice', 'openai/gpt-5-image') is or_ep
+    assert lookup(Query(), or_ep.base_url, 'alice', 'openai/gpt-image-1') is or_ep
 
 
 def _form_fields(content, content_type):
@@ -161,7 +250,7 @@ def _form_fields(content, content_type):
 
 
 def _self_hosted_inpaint(monkeypatch, image, mask, body_extra, respond, include_mask=True):
-    base_url = 'http://100.69.120.65:8188/v1'
+    base_url = 'http://100.64.0.10:8188/v1'
     endpoint = SimpleNamespace(base_url=base_url, api_key='local', owner='alice')
     monkeypatch.setattr(gallery, 'SessionLocal', lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(gallery, 'require_privilege', lambda *a: 'alice')
@@ -185,7 +274,7 @@ def test_self_hosted_inpaint_caps_oversize_and_restores_dimensions(monkeypatch):
     seen = {}
 
     def respond(request):
-        assert str(request.url) == 'http://100.69.120.65:8188/v1/images/edits'
+        assert str(request.url) == 'http://100.64.0.10:8188/v1/images/edits'
         seen.update(_form_fields(request.content, request.headers['content-type']))
         return httpx.Response(200, json={'data': [{'b64_json': png(Image.new('RGB', (768, 576), 'blue'))}]})
 

@@ -16,7 +16,6 @@
  *   saveState:                 (label?: string) => void,
  *   commitSelectionMask:       (mask, layer, mode, source, offset) => void,
  *   composite:                 () => void,
- *   drawLassoOverlay:          () => void,
  *   syncToolClearIndicators:   () => void,
  * }} deps
  */
@@ -76,7 +75,7 @@ function snapToEdge(field, x, y, radius, contrast) {
 
 export function createLassoTool({
   activeLayer, saveState, commitSelectionMask,
-  composite, drawLassoOverlay, syncToolClearIndicators,
+  composite, syncToolClearIndicators,
 }) {
   let pendingMode = 'replace';
   let edgeField = null;

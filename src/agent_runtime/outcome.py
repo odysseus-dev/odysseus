@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Iterable
 
+from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
 from src.agent_evidence import CompletionStatus
 
 
@@ -48,9 +49,18 @@ class RunOutcome:
     retry_safe: bool = False
     parent_run_id: str | None = None
     actual_model: str | None = None
+    images_as_links: bool = False  # see ToolRunSecurityContext.images_as_links
+    context_sources: list[str] = field(default_factory=list)  # untrusted text that was added to the request
     # Operations the server refused (authorization denied). Read from the
     # server-authored action receipt, never from model text.
     refusals: list[dict] = field(default_factory=list)
+
+    @property
+    def sources(self) -> list[str]:
+        """What the run had read, by name, for a chat that stores only its answer."""
+        from src.tool_history import CONTEXT_SOURCES_KEY, replayed_gate_sources
+        return replayed_gate_sources({'role': 'assistant', 'content': self.answer, 'metadata': {
+            CONTEXT_SOURCES_KEY: self.context_sources, 'tool_events': self.tool_events}})
 
     @property
     def successful(self) -> bool:
@@ -327,12 +337,16 @@ class OutcomeReader:
         if kind in {'cancelled', 'stopped'}:
             self._cancelled = True
         if kind == 'agent_step':
+            out.images_as_links |= data.get('images_as_links') is True
+            out.context_sources.extend(data.get('_turn_sources') or ())
             self._round = data.get('round', self._round)
         if kind in {'tool_start', 'tool_progress', 'tool_output'}:
             self._dispatched = True
         if kind == 'tool_output':
             card = {key: data.get(key) for key in ('tool', 'command', 'output', 'exit_code')}
             card['round'] = self._round
+            if data.get(SHARED_NOTE_RESULT_KEY) is True:
+                card[SHARED_NOTE_RESULT_KEY] = True
             self._record_refusal(
                 data.get('action_receipt'), tool=data.get('tool'), round_number=self._round,
             )
@@ -397,16 +411,4 @@ def read_outcome(chunks: Iterable[str], *, cancelled: bool = False) -> RunOutcom
     reader = OutcomeReader()
     for chunk in chunks:
         reader.feed(chunk)
-    return reader.finish(cancelled=cancelled)
-
-
-async def collect_stream_outcome(stream: Any, *, cancelled: bool = False) -> RunOutcome:
-    """Read an async or sync stream of SSE chunks to its normalized terminal outcome."""
-    reader = OutcomeReader()
-    if hasattr(stream, '__aiter__'):
-        async for chunk in stream:
-            reader.feed(chunk)
-    else:
-        for chunk in stream:
-            reader.feed(chunk)
     return reader.finish(cancelled=cancelled)

@@ -23,7 +23,9 @@ def scheduler_db(tmp_path, monkeypatch):
         name = Column(String)
         task_type = Column(String, default="llm")
         action = Column(String)
+        output_target = Column(String, default="session")
         status = Column(String, default="active")
+        output_target = Column(String, default="session")
         next_run = Column(DateTime)
         last_run = Column(DateTime)
         prompt = Column(Text, default='')
@@ -141,6 +143,7 @@ def test_stop_task_cleans_up_queued_handle_and_run(scheduler_db):
         scheduler._executing_lock = asyncio.Lock()
         scheduler._run_semaphore = asyncio.Semaphore(1)
         scheduler._task_handles = {}
+        scheduler._end_reasons = {}
         scheduler._concurrency_cap = 1
         scheduler._task_defer_counts = {}
         await scheduler._run_semaphore.acquire()
@@ -184,7 +187,7 @@ def test_stop_task_cleans_up_queued_handle_and_run(scheduler_db):
         db.close()
 
 
-@pytest.mark.parametrize('mode', ['foreground', 'single', 'queued', 'queued_repeat'])
+@pytest.mark.parametrize('mode', ['single', 'queued', 'queued_repeat'])
 @pytest.mark.parametrize('lock_mode', ['EXCLUSIVE', 'IMMEDIATE'])
 def test_cancel_keeps_event_loop_responsive_during_database_lock(scheduler_db, hold_write_lock, mode, lock_mode):
     session_local, ScheduledTask, TaskRun = scheduler_db
@@ -212,10 +215,7 @@ def test_cancel_keeps_event_loop_responsive_during_database_lock(scheduler_db, h
                     assert scheduler._task_handles['locked-task'] is pending
 
                 with hold_write_lock(lock_mode) as collisions:
-                    if mode == 'foreground':
-                        stop = tasks.create_task(scheduler.stop_background_tasks_for_foreground())
-                    else:
-                        stop = tasks.create_task(scheduler.stop_task('locked-task'))
+                    stop = tasks.create_task(scheduler.stop_task('locked-task'))
                     await collisions.get()
                     if queued:
                         # Both stop_task and the cancelled handle persist the abort.
@@ -225,18 +225,14 @@ def test_cancel_keeps_event_loop_responsive_during_database_lock(scheduler_db, h
                         await collisions.get()
                         assert pending.cancelling() == 1
 
-                if mode == 'foreground':
-                    assert await stop == 1
-                else:
-                    assert await stop is True
+                assert await stop is True
                 if mode == 'queued_repeat':
                     assert await repeat is True
                 if queued:
                     with pytest.raises(asyncio.CancelledError):
                         await pending
                     assert 'locked-task' not in scheduler._task_handles
-                if mode != 'foreground':
-                    assert 'locked-task' not in scheduler._executing
+                assert 'locked-task' not in scheduler._executing
         finally:
             if queued:
                 scheduler._run_semaphore.release()
@@ -253,8 +249,9 @@ def test_cancel_keeps_event_loop_responsive_during_database_lock(scheduler_db, h
             assert task.next_run > datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+@pytest.mark.parametrize('through', ['stop', 'activity'])
 def test_running_task_cancel_keeps_event_loop_responsive_during_database_lock(
-    scheduler_db, hold_write_lock, monkeypatch,
+    scheduler_db, hold_write_lock, monkeypatch, through,
 ):
     session_local, ScheduledTask, TaskRun = scheduler_db
     from src.task_scheduler import TaskScheduler
@@ -283,11 +280,16 @@ def test_running_task_cancel_keeps_event_loop_responsive_during_database_lock(
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(wait_for_run())
             with hold_write_lock('EXCLUSIVE') as collisions:
-                stop = tasks.create_task(scheduler.stop_task('running-task'))
-                # Both stop_task and the running-task cleanup persist changes.
+                if through == 'activity':
+                    # Only the cleanup of the run itself persists changes.
+                    assert await scheduler.stop_background_tasks_for_foreground(owner='alice') == 1
+                else:
+                    stop = tasks.create_task(scheduler.stop_task('running-task'))
+                    # Both stop_task and the running-task cleanup persist changes.
+                    await collisions.get()
                 await collisions.get()
-                await collisions.get()
-            assert await stop is True
+            if through == 'stop':
+                assert await stop is True
         assert 'running-task' not in scheduler._task_handles
         assert 'running-task' not in scheduler._executing
 
@@ -295,7 +297,8 @@ def test_running_task_cancel_keeps_event_loop_responsive_during_database_lock(
     with session_local() as db:
         run = db.query(TaskRun).filter_by(task_id='running-task').one()
         assert run.status == 'aborted'
-        assert run.error == 'Stopped by user'
+        assert run.error == {'stop': 'Stopped by user',
+                             'activity': 'Interrupted because you started using Odysseus'}[through]
         assert run.finished_at is not None
         task = db.get(ScheduledTask, 'running-task')
         assert task.status == 'active'

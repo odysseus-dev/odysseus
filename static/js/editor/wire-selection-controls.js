@@ -33,9 +33,6 @@
  *   wandDeleteSelection:     () => void,
  *   wandCopyToNewLayer:      () => void,
  *   wandToMask:              () => void,
- *   buildSelectionHintMask:  () => string | null,
- *   applyImageTool:          (endpoint, payload, name, btn, opts?) => Promise<void>,
- *   uiModule:                object,
  * }} deps
  */
 import { state } from './state.js';
@@ -49,8 +46,6 @@ export function wireSelectionControls({
   lassoDeleteSelection, lassoCopyToLayer, lassoToMask,
   runMagicWand,
   wandClear, wandDeleteSelection, wandCopyToNewLayer, wandToMask,
-  buildSelectionHintMask, applyImageTool,
-  uiModule,
   toggleQuickMask,
   signal,
 }) {
@@ -328,16 +323,6 @@ export function wireSelectionControls({
     quickSize.addEventListener('input', syncQuickSize);
     syncQuickSize();
   }
-  // Selection-constrained Bg Remove — reuses the same path the toolbar
-  // Bg Remove button does. buildSelectionHintMask picks the active
-  // wand/lasso selection, so this just kicks off the existing flow.
-  document.getElementById('ge-wand-rembg')?.addEventListener('click', async () => {
-    const btn = document.getElementById('ge-wand-rembg');
-    const hint = buildSelectionHintMask();
-    if (!hint) { if (uiModule) uiModule.showToast('Click to make a wand selection first'); return; }
-    await applyImageTool('/api/image/remove-bg', { hint_mask: hint }, 'BG Removed', btn);
-    wandClear();
-  });
 
   // Live tolerance preview (just opacity-tracking like sharpen).
   const wandTolPrev = document.getElementById('ge-wand-tol-preview');

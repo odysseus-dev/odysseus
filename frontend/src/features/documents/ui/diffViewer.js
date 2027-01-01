@@ -8,8 +8,6 @@
  * Extracted from document.js for modularity, testability, and clean separation.
  */
 
-const DIFF_MODE_THRESHOLD = 3; // min changed lines to trigger diff mode
-
 // Diff mode state
 export let _diffModeActive = false;
 let _diffOldContent = null;
@@ -663,20 +661,8 @@ export function initDiffViewer(options = {}) {
   _deps = { ...options };
 }
 
-export function getDiffChunks() {
-  return _diffChunks;
-}
-
-export function getDiffUnresolvedCount() {
-  return _diffUnresolvedCount;
-}
-
-export function getCurrentChunkIndex() {
-  return _currentChunkIndex;
-}
 
 export {
-  DIFF_MODE_THRESHOLD,
   diffLines,
   _computeLineDiff,
   _buildDiffChunks,

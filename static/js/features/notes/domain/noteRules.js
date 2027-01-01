@@ -66,7 +66,15 @@ export function _isPastReminder(n, clock) {
 export function _serializeNoteForCopy(note) {
   const lines = [];
   if (note.title) lines.push(note.title);
-  if (note.content) lines.push(note.content);
+  const isChecklist = note.note_type === 'checklist' || note.note_type === 'todo';
+  if (isChecklist && Array.isArray(note.items) && note.items.length) {
+    lines.push(note.items.map(item => {
+      const indent = '  '.repeat(Math.max(0, Number(item?.indent) || 0));
+      return `${indent}- [ ] ${String(item?.text ?? item ?? '').trim()}`;
+    }).join('\n'));
+  } else if (note.content) {
+    lines.push(note.content);
+  }
   return lines.join('\n').trim();
 }
 

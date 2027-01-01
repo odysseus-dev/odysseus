@@ -1,5 +1,6 @@
 """History routes — session history, truncation, fork, conversation topics."""
 
+import asyncio
 import json
 import os
 import uuid
@@ -12,10 +13,13 @@ from fastapi import APIRouter, Request, HTTPException, Depends
 from core.models import ChatMessage
 from core.database import SessionLocal, ChatMessage as DbChatMessage, Session as DbSession
 from src.auth_helpers import effective_user, require_chat_api_token_scope
+from src.owner_identity import acting_owner
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
+from src.stopped_answers import DRAFT_KEY, asks_to_resume, is_stopped_record, shown_messages
 from src.tool_approval_scopes import sanitize_client_message_metadata
-from src.tool_history import replayed_gate_sources
+from src.tool_capabilities import without_middle_mentions
+from src.tool_history import CONTEXT_SOURCES_KEY, replayed_gate_sources
 from routes.session_routes import (
     _message_role,
     _message_text,
@@ -50,7 +54,7 @@ def _display_approvals(history, request, session_id):
             available = False
             if not card.get("resolved"):
                 pending = tool_approval_store.peek(card.get("approval_id"))
-                owner = (effective_user(request) or "").strip().casefold()
+                owner = acting_owner(effective_user(request))
                 if (pending and pending.owner == owner and pending.session_id == session_id
                         and not is_delegated_credential(request) and not is_internal_tool_request(request)
                         and pending.public_payload()["action"] == card.get("action")):
@@ -241,28 +245,8 @@ def _merge_continue_rows_to_delete(db_messages, db1, db2):
     return to_delete
 
 
-def _is_continue_interruption_message(message: Any) -> bool:
-    if isinstance(message, ChatMessage):
-        role = message.role
-        content = message.content
-    elif isinstance(message, dict):
-        role = message.get("role", "")
-        content = message.get("content", "")
-    else:
-        role = getattr(message, "role", "")
-        content = getattr(message, "content", "")
-    normalized = " ".join(str(content or "").strip().lower().split())
-    return role == "user" and (
-        "previous response was interrupted" in normalized
-        or normalized in {
-            "continue from where you left off.",
-            "continue from where you left off",
-        }
-    )
-
-
 def _has_immediate_continue_marker(messages: list[Any], idx1: int, idx2: int) -> bool:
-    return idx2 - idx1 == 2 and _is_continue_interruption_message(messages[idx1 + 1])
+    return idx2 - idx1 == 2 and asks_to_resume(messages[idx1 + 1])
 
 
 def _keep_count_before_message(db_messages, before_msg_id: str | None) -> int | None:
@@ -370,7 +354,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     if not (entry.get("metadata") or {}).get("hidden")
                 ]
                 return {
-                    "history": _display_approvals(history_dict, request, session_id),
+                    "history": _display_approvals(shown_messages(history_dict), request, session_id),
                     "model": db_session.model,
                     "endpoint_url": db_session.endpoint_url,
                     "endpoint_id": getattr(db_session, "endpoint_id", None),
@@ -434,7 +418,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 db.close()
 
         return {
-            "history": _display_approvals(history_dict, request, session_id),
+            "history": _display_approvals(shown_messages(history_dict), request, session_id),
             "model": session.model,
             "endpoint_url": session.endpoint_url,
             "endpoint_id": getattr(session, "endpoint_id", None),
@@ -639,6 +623,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     try: meta = json.loads(db_msg.meta_data)
                     except (json.JSONDecodeError, ValueError): pass
                 meta['edited'] = True
+                meta.pop(DRAFT_KEY, None)  # the user's own text replaces it
                 db_msg.meta_data = json.dumps(meta)
 
                 # Update in-memory history by matching _db_id
@@ -648,9 +633,11 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                         if isinstance(hmsg, ChatMessage):
                             hmsg.content = content
                             hmsg.metadata['edited'] = True
+                            hmsg.metadata.pop(DRAFT_KEY, None)
                         elif isinstance(hmsg, dict):
                             hmsg['content'] = content
                             hmsg['metadata']['edited'] = True
+                            hmsg['metadata'].pop(DRAFT_KEY, None)
                         break
 
                 db.commit()
@@ -671,34 +658,33 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         _verify_session_owner(request, session_id)
         try:
             session = session_manager.get_session(session_id)
-            # Find last assistant message and add stopped metadata
-            for msg in reversed(session.history):
-                if (isinstance(msg, ChatMessage) and msg.role == 'assistant') or \
-                   (isinstance(msg, dict) and msg.get('role') == 'assistant'):
-                    if isinstance(msg, ChatMessage):
-                        if not msg.metadata:
-                            msg.metadata = {}
-                        msg.metadata['stopped'] = True
-                        if not msg.metadata.get('model'):
-                            msg.metadata['model'] = session.model
-                    else:
-                        if 'metadata' not in msg:
-                            msg['metadata'] = {}
-                        msg['metadata']['stopped'] = True
-                        if not msg['metadata'].get('model'):
-                            msg['metadata']['model'] = session.model
-                    break
+            # The answer that was stopped comes after the user's message. If it is
+            # not stored yet, the stream records the Stop with it, and the
+            # answer before it is not the one that was stopped.
+            msg = session.history[-1] if session.history else None
+            if isinstance(msg, ChatMessage) and msg.role == 'assistant':
+                if not msg.metadata:
+                    msg.metadata = {}
+                msg.metadata['stopped'] = True
+                if not msg.metadata.get('model'):
+                    msg.metadata['model'] = session.model
+            elif isinstance(msg, dict) and msg.get('role') == 'assistant':
+                if 'metadata' not in msg:
+                    msg['metadata'] = {}
+                msg['metadata']['stopped'] = True
+                if not msg['metadata'].get('model'):
+                    msg['metadata']['model'] = session.model
             # Also update in DB
             db = SessionLocal()
             try:
                 import json as _json
                 db_messages = (
                     db.query(DbChatMessage)
-                    .filter(DbChatMessage.session_id == session_id, DbChatMessage.role == 'assistant')
+                    .filter(DbChatMessage.session_id == session_id)
                     .order_by(DbChatMessage.timestamp.desc())
                     .first()
                 )
-                if db_messages:
+                if db_messages and db_messages.role == 'assistant':
                     meta = {}
                     if db_messages.meta_data:
                         try:
@@ -801,6 +787,9 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 return {"status": "ok", "merged": False, "reason": "no_continue_marker"}
 
             msg1, msg2 = session.history[idx1], session.history[idx2]
+            if is_stopped_record(msg2):
+                # Merging says that the answer was finished. This one was stopped again.
+                return {"status": "ok", "merged": False, "reason": "stopped"}
 
             content1 = msg1.content if isinstance(msg1, ChatMessage) else msg1.get('content', '')
             content2 = msg2.content if isinstance(msg2, ChatMessage) else msg2.get('content', '')
@@ -839,10 +828,9 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 if (metadata.get('trusted') is False
                         and metadata.get('tool_gate_untrusted') is True):
                     sources.append('merged assistant context')
-                sources = list(dict.fromkeys(sources))
                 return [{'role': 'user', 'content': '', 'metadata': {
                     'trusted': False, 'source': source, 'tool_gate_untrusted': True,
-                }} for source in sources]
+                }} for source in without_middle_mentions(sources)]
 
             if has_clean_trace:
                 first_clean = clean1 if isinstance(clean1, list) else []
@@ -871,9 +859,11 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             if positive:
                 merged_meta.update({
                     'trusted': False,
-                    'source': '; '.join(dict.fromkeys(positive)),
+                    'source': '; '.join(without_middle_mentions(positive)),
                     'tool_gate_untrusted': True,
                 })
+                # Named above, each before the tools of its own part.
+                merged_meta.pop(CONTEXT_SOURCES_KEY, None)
             thinking1 = str(meta1.get('thinking') or '').strip()
             thinking2 = str(meta2.get('thinking') or '').strip()
             if thinking1 and thinking2:
@@ -1043,7 +1033,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
 
             messages = session.get_context_messages()
             used = int(estimate_tokens(messages))
-            ctx_len = int(get_context_length(session.endpoint_url, session.model) or 0)
+            ctx_len = int(await asyncio.to_thread(get_context_length, session.endpoint_url, session.model) or 0)
             thinking_supported = supports_user_thinking_toggle(session.model)
             stored_temperature = (lookup(session.endpoint_url, session.model) or {}).get("temperature")
             override_temperature = getattr(session, "temperature_override", None)
@@ -1284,7 +1274,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             if len(session.history) < 6:
                 return {"status": "ok", "message": "Not enough messages to compact"}
 
-            ctx_len = get_context_length(session.endpoint_url, session.model)
+            ctx_len = await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
             messages_before = session.get_context_messages()
             used_before = estimate_tokens(messages_before)
             pct_before = round((used_before / ctx_len) * 100, 1) if ctx_len else 0
@@ -1311,8 +1301,13 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 fallback_headers=getattr(session, "headers", None),
                 owner=owner or None,
             )
+            if not util_model and session.model:
+                from src.model_policy import require_model_allowed_for_owner
+                require_model_allowed_for_owner(owner, session.model)
             compact_url = util_url or session.endpoint_url
             compact_model = util_model or session.model
+            if not compact_url or not compact_model:
+                raise HTTPException(400, "No model configured for compaction")
             compact_headers = util_headers if util_url else session.headers
 
             from src.context_compactor import SELF_SUMMARY_SYSTEM_PROMPT, normalize_compaction_summary
@@ -1404,6 +1399,8 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 "after": pct_after,
             }
 
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"Manual compact error {session_id}: {e}")
             raise HTTPException(500, str(e))
