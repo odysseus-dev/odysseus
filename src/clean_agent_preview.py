@@ -43,7 +43,7 @@ from src.tool_schemas import (
     normalized_native_function_argument_error,
 )
 from src.tool_types import ToolBlock
-from src.email_targets import SelectionReview, stored_email_results
+from src.email_targets import SelectionReview, shown_email_list, stored_email_results
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
 from src.text_scanning import iter_prefixed_token_matches
@@ -5002,6 +5002,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                       }
                       and (message.get('metadata') or {}).get('trusted') is False]
     groups = []
+    shown_emails = {}
     for item in getattr(history_session, 'history', []) or []:
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
@@ -5017,6 +5018,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
             saved = (metadata or {}).get('clean_v3_turn')
             if isinstance(saved, list):
                 groups[-1].extend(text_only_clean_trace(saved))
+                shown_emails[id(groups[-1][0])] = (saved, content)
                 # Native trace metadata owns tool protocol continuity, while
                 # the persisted assistant row owns what the user actually saw.
                 # Structured renderers can finish after the trace was captured,
@@ -5043,12 +5045,14 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
     # the user's actual constraints (dates, names, booking details) out of the
     # retained window. Keep visible answers intact but cap historical tool
     # payloads. The current turn (groups[-1]) is never truncated.
+    shortened = set()
     for group in groups[:-1]:
         for message in group:
             if message.get('role') != 'tool':
                 continue
             content = message.get('content')
             if isinstance(content, str) and len(content) > 1600:
+                shortened.add(id(group[0]))
                 message['content'] = (
                     content[:1600] + '\n[Earlier tool output shortened for context.]'
                 )
@@ -5068,6 +5072,13 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
         if len(answer_text) > 3500:
             answer_text = answer_text[:3500] + '\n[Earlier answer shortened for context.]'
         groups[index] = [group[0], {'role': 'assistant', 'content': answer_text}]
+        shortened.add(id(group[0]))
+    # "Delete those emails" needs the numbers, accounts and subjects that were cut.
+    for group in groups[-3:-1]:
+        if id(group[0]) in shortened and id(group[0]) in shown_emails:
+            listed = shown_email_list(*shown_emails[id(group[0])])
+            if listed:
+                group.append(untrusted_context_message('emails shown in an earlier turn', listed))
     # Drop whole turns only, never orphan tool results from their native calls.
     groups = groups[-12:]
     while len(groups) > 1 and len(json.dumps(groups)) > 60000:

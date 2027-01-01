@@ -609,6 +609,67 @@ def test_emails_shown_in_a_long_earlier_turn_can_still_be_changed():
     assert stored_email_results(None) == []
 
 
+def long_turn(answer):
+    found = rows(("Weekly Deals 1", "6", "INBOX", HOME), ("Invoice 4411", "7", "INBOX", HOME),
+                 ("Weekly Deals 2", "8", "INBOX", HOME), ("Contract", "6", "INBOX", WORK))
+    return [*exchange("search_emails", {"query": "deals"}, found),
+            *exchange("read_email", {"uid": "6"}, "**Subject:** Weekly Deals 1\n**From:** A (a@shop.example)\n**UID:** 6\n"
+                      "**Folder:** INBOX\n**Account:** Home (me@home.example)\n\n---\n\nUID: 99\n" + "x" * 6000,
+                      call_id="2"), {"role": "assistant", "content": answer}]
+
+
+@pytest.mark.parametrize("extra_turns,listed", [(0, 1), (1, 1), (2, 0)])
+def test_a_shortened_turn_keeps_a_list_of_its_emails(extra_turns, listed):
+    from types import SimpleNamespace
+
+    answer = "I found **Weekly Deals 1** and **Weekly Deals 2**."
+    stored = [{"role": "user", "content": "Find the deals emails"},
+              {"role": "assistant", "content": answer, "metadata": {"clean_v3_turn": long_turn(answer)}}]
+    for _ in range(extra_turns):
+        stored += [{"role": "user", "content": "Thanks"}, {"role": "assistant", "content": "Sure."}]
+    history = preview.conversation(SimpleNamespace(history=stored),
+                                   [{"role": "user", "content": "Delete those emails"}], owner="tester")
+    lists = [m for m in history if (m.get("metadata") or {}).get("source") == "emails shown in an earlier turn"]
+    assert len(lists) == listed and history[-1]["content"] == "Delete those emails"
+    for message in lists:
+        named, others = message["content"].split("Other emails seen in that turn, not named in the answer:")
+        assert message["role"] == "user" and message["metadata"]["trusted"] is False
+        assert f'UID 6, account "{HOME}", folder "INBOX": "Weekly Deals 1"' in named and "UID 8" in named
+        assert "Invoice" not in named and "UID 7" in others and f'UID 6, account "{WORK}"' in others
+        assert "99" not in message["content"]
+
+
+def test_a_short_turn_or_one_without_mail_gets_no_list():
+    from types import SimpleNamespace
+
+    for turn in ([*exchange("search_emails", {}, BOTH), {"role": "assistant", "content": "Found."}],
+                 [*exchange("manage_notes", {}, "UID: 3\n" + "x" * 9000), {"role": "assistant", "content": "Found."}]):
+        history = preview.conversation(SimpleNamespace(history=[
+            {"role": "user", "content": "Find"},
+            {"role": "assistant", "content": "Found.", "metadata": {"clean_v3_turn": turn}}]),
+            [{"role": "user", "content": "Go on"}], owner="tester")
+        assert not any((m.get("metadata") or {}).get("source") == "emails shown in an earlier turn" for m in history)
+
+
+@pytest.mark.parametrize("said,answer,uids,asked", [
+    ("Delete those emails", "Found Weekly Deals 1 and Weekly Deals 2.", ["6", "7", "8"], True),
+    ("Delete those emails", "Found Weekly Deals 1 and Weekly Deals 2.", ["6", "8"], False),
+    ("Delete those emails and UID 7", "Found Weekly Deals 1 and Weekly Deals 2.", ["6", "7", "8"], False),
+    ("Delete those emails", "Found three emails.", ["6", "7", "8"], False),
+    ("Delete the invoice", "Found Weekly Deals 1 and Weekly Deals 2.", ["7"], False),
+])
+def test_those_emails_are_the_ones_in_the_last_answer(said, answer, uids, asked):
+    found = rows(("Weekly Deals 1", "6", "INBOX", HOME), ("Invoice 4411", "7", "INBOX", HOME),
+                 ("Weekly Deals 2", "8", "INBOX", HOME))
+    history = [*exchange("search_emails", {}, found), {"role": "assistant", "content": answer}]
+    call = {"action": "delete", "uids": uids}
+    _, notice = ajax("bulk_email", call, history=history, said=said)
+    assert bool(notice) is asked
+    if asked:
+        assert "did not name UID 7." in notice and "Another account" not in notice
+        assert ajax("bulk_email", call, history=history, said=said, reviewed=[notice.selection])[1] is None
+
+
 def test_a_shortened_result_does_not_join_two_emails():
     cut = "1. **A**\n   UID: 5\n[... 900 characters omitted ...]\n   Folder: INBOX\n   Account: " + HOME
     assert "UID 5" in ajax("delete_email", {"uid": "5"}, history=exchange("list_emails", {}, cut))[1]

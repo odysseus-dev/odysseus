@@ -99,6 +99,10 @@ _OTHER_EMAILS = re.compile(
     r"|all\s+(?:of|the|my|from)"
     r"|(?:those|these)(?=\s*(?:$|[.,;!?]|(?:and|but|too|from|as\s+well|ones)\b))"
     r"|(?:first|second|third|last|next|previous)\s+(?:one|" + _MAIL + r"))\b", re.I)
+# "Delete those" points at the emails in the last answer.
+_THOSE_EMAILS = re.compile(
+    r"\b(?:those|these|them|both|ces|ceux|celles|diese|sie|esos|estos)\b", re.I)
+_LISTED_EMAILS = 40
 # Words that say nothing about which email is meant, even if a subject has them too.
 _PLAIN_WORDS = _ORDER_WORDS | frozenset(
     "an any anymore more longer no not don't dont doesn't isn't won't can't never need needs needed want wants like get got "
@@ -224,6 +228,22 @@ def observations_from_events(events, current_round=None):
     return found
 
 
+def _mail_lookups(turn):
+    """The mail lookups of one stored turn, as native messages."""
+    found, lookups = [], set()
+    for message in turn if isinstance(turn, list) else ():
+        if not isinstance(message, dict):
+            continue
+        calls = [call for call in message.get('tool_calls') or ()
+                 if canonical_tool((call.get('function') or {}).get('name') or '') in _READ_TOOLS]
+        if calls:
+            lookups.update(call.get('id') for call in calls)
+            found.append({'role': 'assistant', 'content': None, 'tool_calls': calls})
+        elif message.get('role') == 'tool' and message.get('tool_call_id') in lookups:
+            found.append(message)
+    return found
+
+
 def stored_email_results(session):
     """The mail lookups of earlier answers, complete and as native messages.
 
@@ -233,19 +253,42 @@ def stored_email_results(session):
     found = []
     for item in getattr(session, 'history', None) or ():
         metadata = item.get('metadata') if isinstance(item, dict) else getattr(item, 'metadata', None)
-        turn = metadata.get('clean_v3_turn') if isinstance(metadata, dict) else None
-        lookups = set()
-        for message in turn if isinstance(turn, list) else ():
-            if not isinstance(message, dict):
-                continue
-            calls = [call for call in message.get('tool_calls') or ()
-                     if canonical_tool((call.get('function') or {}).get('name') or '') in _READ_TOOLS]
-            if calls:
-                lookups.update(call.get('id') for call in calls)
-                found.append({'role': 'assistant', 'content': None, 'tool_calls': calls})
-            elif message.get('role') == 'tool' and message.get('tool_call_id') in lookups:
-                found.append(message)
+        found.extend(_mail_lookups(metadata.get('clean_v3_turn') if isinstance(metadata, dict) else None))
     return found
+
+
+def shown_email_list(turn, answer=''):
+    """A short list of the emails one stored turn showed, those named in its answer first.
+
+    It stands in for tool results that are cut from a long turn, so the model
+    does not have to guess which email a UID was.
+    """
+    targets = EmailTargets(observations_from_messages(_mail_lookups(turn)))
+    named, others = [], []
+    for (uid, place), email in targets.emails.items():
+        line = f'UID {uid}, {place}: {email}'
+        (named if _in_answer(email, answer) else others).append(line)
+    parts = []
+    if named:
+        parts += ['Emails named in that answer:', *named[:_LISTED_EMAILS]]
+    if others and len(named) < _LISTED_EMAILS:
+        parts += ['Other emails seen in that turn, not named in the answer:' if named else 'Emails seen in that turn:',
+                  *others[:_LISTED_EMAILS - len(named)]]
+    left = len(named) + len(others) - _LISTED_EMAILS
+    if left > 0:
+        parts.append(f'{left} more not listed.')
+    return '\n'.join(parts)
+
+
+def _in_answer(email, answer):
+    """Whether an answer names an email by its subject."""
+    try:
+        subject = json.JSONDecoder().raw_decode(email)[0].strip()
+    except ValueError:
+        return False
+    plain = re.sub(r'[\s*_`]+', ' ', str(answer or ''))
+    subject = re.sub(r'[\s*_`]+', ' ', subject).strip()
+    return bool(subject and re.search(rf'(?<!\w){re.escape(subject)}(?!\w)', plain, re.I))
 
 
 def observations_from_session(session):
@@ -448,7 +491,16 @@ class EmailTargets:
             return []
         return [uid for uid, sender in senders.items() if sender and sender != common]
 
-    def review(self, args, uids, user_text, reviewed):
+    def _not_in_answer(self, uids, place, user_text, previous_answer):
+        """The selected emails the last answer left out, if "those" points at that answer."""
+        if not _THOSE_EMAILS.search(str(user_text or '')):
+            return []
+        if not any(_in_answer(email, previous_answer) for email in self.emails.values()):
+            return []
+        return [uid for uid in uids if (uid, place) in self.emails and not _named_by_user(uid, user_text)
+                and not _in_answer(self.emails[uid, place], previous_answer)]
+
+    def review(self, args, uids, user_text, reviewed, previous_answer=''):
         """Ask once to compare the selected emails with the request.
 
         A model that listed two accounts can take a number from the wrong list.
@@ -461,16 +513,18 @@ class EmailTargets:
         elsewhere = [uid for uid in uids if not _named_by_user(uid, user_text) and any(
             other.account and self._named_account(other.account).casefold() != selection[0]
             for other in self.places.get(uid, ()))]
-        if not elsewhere or not place.account:
+        unnamed = self._not_in_answer(uids, place, user_text, previous_answer)
+        if not (elsewhere or unnamed) or not place.account:
             return None
         emails = '; '.join(f'UID {uid}: {self.emails.get((uid, place), "subject not shown")}' for uid in uids)
-        hints = ''
+        reason = 'Another account has emails with the same UIDs. ' if elsewhere else ''
+        hints = f'Your last answer did not name UID {", ".join(unnamed)}. ' if unnamed else ''
         if differs := self._differs(uids, place):
             hints += f'Not from the same sender as the others: UID {", ".join(differs)}. '
         if self.open and self.open != (uids[0], place):
             hints += f'Open in the reader is another email, {self._open_email()}. '
         notice = SelectionReview(
-            f'Check the selection first, {_UNCHANGED} Another account has emails with the same UIDs. '
+            f'Check the selection first, {_UNCHANGED} {reason}'
             f'This call selects, in {place}: {emails}. Compare each one with what the user asked for. {hints}'
             'If all of them are right, send the same call again. If not, send it with only the right uids.')
         notice.selection = selection
@@ -622,5 +676,5 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     if not error and targets.open and mentions_open_email(user_text):
         error = targets.not_named(bound, uids, user_text)
     if not error and reviewed is not None and _operation(tool, args) in _REVIEWED:
-        error = targets.review(bound, uids, user_text, reviewed)
+        error = targets.review(bound, uids, user_text, reviewed, previous_answer)
     return bound, error
