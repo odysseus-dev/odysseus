@@ -72,6 +72,10 @@ def preview_tool_result_text(result, tool, args):
                            if result.get('partial') or editor_batch_continues(tool, args) else
                            'Suggestions are queued for review.',
         }
+    if (canonical(tool) == 'manage_calendar' and isinstance(result.get('response'), str) and not result.get('output')
+            and ('events' in result or result.get('dtstart'))):
+        from src.tools.calendar import calendar_result_for_model
+        output = calendar_result_for_model(result)
     if result.get('error') or result.get('exit_code') not in (None, 0):
         # A nonempty stdout is not proof of success. This text is also the
         # model's saved tool message; SSE-only status cannot inform follow-ups.
