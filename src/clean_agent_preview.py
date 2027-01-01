@@ -9164,8 +9164,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 round_visual_blocks = []
                 settled_calls = []
                 awaiting_user = False
-                for call in proposed:
+                skipped_calls = set()
+                for index, call in enumerate(proposed):
                     name = offered_tool_alias(call['function']['name'], round_offered)
+                    if terminal_suppression_violation and canonical(name) in permanently_suppressed_tools:
+                        skipped_calls.add(index)
+                        continue
                     arguments = call['function']['arguments']
                     tool_start_emitted = False
                     schema = next((s for s in round_offered if s['function']['name'] == name), None)
@@ -10643,6 +10647,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             not is_ajax_model(model) or terminal_guard_block
                             or refused_calls > 3 or round_number >= round_limit
                         )
+                if skipped_calls:
+                    # Keep the provider transcript paired without emitting another error per rejected call.
+                    message['tool_calls'] = [
+                        call for index, call in enumerate(message['tool_calls']) if index not in skipped_calls
+                    ]
+                    logging.getLogger(__name__).info(
+                        'Skipped %d calls to suppressed tools in round %d', len(skipped_calls), round_number,
+                    )
                 if awaiting_user:
                     break
                 if round_visual_blocks:

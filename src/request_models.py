@@ -6,6 +6,7 @@ from typing import Optional, List
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=50000, description="Chat message")
     session: str = Field(..., description="Session ID")
+    incognito: bool = Field(default=False, description="Incognito requires /api/chat_stream")
     attachments: Optional[List[str]] = Field(default=[], description="Attachment IDs")
     use_web: Optional[bool] = Field(default=False, description="Enable web search")
     use_research: Optional[bool] = Field(default=False, description="Enable deep research")
