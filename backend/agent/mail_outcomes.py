@@ -40,6 +40,7 @@ class MailOutcome:
     recipient: str = ''
     people: frozenset = frozenset()
     action_id: str = ''
+    in_place: bool = False   # a move from a folder to the same folder
 
 
 _RESULTS = {
@@ -47,6 +48,13 @@ _RESULTS = {
     'inbox': 'moved back to the inbox', 'read': 'marked as read', 'unread': 'marked as unread',
 }
 _BULK_ACTIONS = {'archive': 'archive', 'junk': 'junk', 'unarchive': 'inbox', 'mark_read': 'read', 'mark_unread': 'unread'}
+# The last part of a folder name, as in "[Gmail]/Trash" or "INBOX.Trash".
+_FOLDERS = {
+    'trash': re.compile(r'(?:.*[/.])?(?:trash|bin|deleted (?:items|messages))', re.I),
+    'archive': re.compile(r'(?:.*[/.])?(?:archives?|all mail)', re.I),
+    'junk': re.compile(r'(?:.*[/.])?(?:junk|spam)', re.I),
+    'inbox': re.compile(r'inbox', re.I),
+}
 _DONE = re.compile(r'(?:Done — (\d+) email\(s\) |(?:Deleted|Archived|Marked|Moved) UID |Sent email to |Replied to UID )')
 _LEFT = re.compile(r'Done — \d+ email\(s\) [^.]*\. (\d+) of the (\d+) requested were not ')
 _SENT_TO_SOME = re.compile(r'Sent email to (\d+) of (\d+) recipients\b')
@@ -95,7 +103,7 @@ def mail_outcome(tool: str, arguments: Any, report: str, *, succeeded: bool, act
     outcome = MailOutcome(operation, MailState.UNKNOWN, 0, len(set(selected)),
                           frozenset((*place, uid) for uid in selected), recipient,
                           frozenset(address.casefold() for address in _ADDRESS.findall(str(arguments.get('to') or ''))),
-                          action_id)
+                          action_id, operation in _FOLDERS and bool(_FOLDERS[operation].fullmatch(place[1].strip())))
     report = str(report or '').strip()
     if operation == 'draft':
         if succeeded and _DRAFTED.match(report):
@@ -197,17 +205,30 @@ _REPORT = re.compile(
     r"\b(?:e-?mails?|mails?|messages?|repl(?:y|ies)|drafts?|they|it|all|both|them|\d+)\b[^.;!?\n]{0,80}?)$", re.I)
 _HEDGED = re.compile(
     r"\b(?:if|when|whenever|unless|until|can|could|may|might|should|would|will|must|whether|shall|to\s+be)\b", re.I)
-# A mail that is described, such as "The invoice email was sent on Monday".
+# When or by whom a described email was sent, as in "The invoice email was sent on Monday". "Sent from your
+# account" or "sent on your behalf" says nothing of the kind.
+_WEEKDAY = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b"
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|"
+          r"nov(?:ember)?|dec(?:ember)?)\b")
+_DATE = (rf"(?:{_WEEKDAY}|yesterday\b|last\s+(?:night|week|month|year|{_WEEKDAY})|in\s+{_MONTH}|{_MONTH}\.?\s+\d|"
+         rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}|\d{{4}}-\d\d-\d\d|\d{{1,2}}[/.]\d{{1,2}}[/.]\d{{2,4}})")
+_NOT_A_SENDER = rf"(?:me|us|you|your|my|our|the|ajax|odysseus|{_WEEKDAY}|{_MONTH})\b"
 _RECEIVED = re.compile(
-    r"\s+(?:by\s+(?!me\b|us\b)|from\b|on\b|in\b|last\b|yesterday\b|(?:mon|tues|wednes|thurs|fri|satur|sun)day\b)", re.I)
-# "was sent", "Budget meeting email sent", or the "Sent:" line of a described email.
-_DESCRIBED_SENT = re.compile(r"\b(?:was|were|e-?mail|message)\s+sent\b|^\W*sent:", re.I)
+    rf":?\s+(?:from\s+(?!{_NOT_A_SENDER})[^.;!?\n]{{1,40}}?\s+)?(?:at\s+\d{{1,2}}(?:[:.]\d\d)?\s*(?:[ap]m|utc)?,?\s+)?"
+    rf"(?:on\s+)?(?:the\s+)?{_DATE}|"
+    rf"\s+by\s+(?!{_NOT_A_SENDER})(?:(?-i:[A-Z])|[\w.+-]+@)", re.I)
+# "was sent", "Budget meeting email: sent", or the "Sent:" line of a described email.
+_DESCRIBED_SENT = re.compile(r"\b(?:(?:was|were)\s+|(?:e-?mail|message)\s*[:–—-]?\s*)sent\b|^\W*sent(?=:)", re.I)
+# "The email to Bob was sent on Friday" is what the assistant would say of its own email.
+_TO_SOMEONE = re.compile(
+    r"\b(?:(?:e-?mail|message|reply)|sent\b[^.;!?\n]{0,60}?)\s+to\s+(?:(?-i:[A-Z])|[\w.+-]+@)", re.I)
 _ACTIVE = re.compile(r"\b(?:I|we)(?:['’]ve)?\b[^.;!?\n]*$", re.I)
 _DENIAL = r"(?:\b(?:not|never|failed\s+to|unable\s+to|cannot)\b|n['’]t\b)[^.;!?\n]{0,30}"
 _NOT_SENT = re.compile(
     _DENIAL + r"\b(?:sen[dt]|deliver(?:ed)?|go(?:ne)?\s+(?:out|through))\b|"
     r"\b(?:send|sending|delivery)\b[^.;!?\n]{0,30}\bfailed\b", re.I)
 _NOT_MOVED = re.compile(_DENIAL + r"\b(?:deleted?|archived?|moved?)\b", re.I)
+_ARRIVED = re.compile(r"\b(?:delivered|(?:gone|went)\s+out|on\s+(?:its|the)\s+way)\b", re.I)
 _ADVICE = re.compile(r"\W*(?:please\s+)?(?:do\s+not|don['’]t)\b", re.I)
 # "The three emails are now in your Trash" says the same as "were moved to Trash".
 _NOW_IN = re.compile(r"(?:\b(?:is|are)|['’](?:s|re))\s+(?:(?:all|both|now)\s+)*in\s+(?:your\s+|the\s+)?(trash|archive|junk|spam)\b", re.I)
@@ -239,19 +260,31 @@ class MailReport:
 
     def __init__(self, outcomes: Iterable[MailOutcome] = (), *, changed_elsewhere: bool = False,
                  mail_was_read: bool = False) -> None:
+        outcomes = list(outcomes)
+        written = any(item.operation in {'send', 'draft'} for item in outcomes)
         sends = [item for item in outcomes if item.operation == 'send']
+        # A move to the folder that the emails are in already says nothing new.
+        counted = {item.operation for item in outcomes if not item.in_place}
+        kept = []
+        for item in outcomes:
+            if item.in_place and item.operation in counted:
+                continue
+            if item.in_place:
+                counted.add(item.operation)
+            kept.append(item)
+        outcomes = kept
         # A draft is not worth a word once an email to the same people was sent, or may have been.
         outcomes = [item for item in outcomes if item.operation != 'draft' or not any(
             item.people & send.people or not (item.people and send.people) for send in sends)]
         self.changed_elsewhere = changed_elsewhere
-        # Only then can an answer describe an email that someone else sent.
-        self.mail_was_read = mail_was_read and not sends
-        # A later success for the same emails settles an earlier refusal.
+        # Only then can an answer describe an email that someone else sent. A turn that wrote one may mean its own.
+        self.mail_was_read = mail_was_read and not written
+        # A success for the same emails settles a refusal before or after it.
         self.outcomes = [
-            item for index, item in enumerate(outcomes)
+            item for item in outcomes
             if not (item.state is MailState.UNCHANGED and item.targets and any(
-                later.operation == item.operation and later.state is MailState.CHANGED and item.targets <= later.targets
-                for later in outcomes[index + 1:]))]
+                other.operation == item.operation and other.state is MailState.CHANGED and item.targets <= other.targets
+                for other in outcomes))]
 
     def __bool__(self) -> bool:
         return bool(self.outcomes)
@@ -302,13 +335,19 @@ class MailReport:
             if any(item.state is MailState.UNKNOWN for item in moved) or (
                     moved and _COUNT.search(statement) and not self._shown(moved, statement)):
                 return False
+        arrived = _ARRIVED.search(statement)
+        if (arrived and _MAIL_WORD.search(statement) and not _HEDGED.search(statement[:arrived.start()])
+                and not _DENIED.search(statement[:arrived.start()])
+                and any(item.operation == 'draft' or (item.operation == 'send' and item.state is not MailState.CHANGED)
+                        for item in self.outcomes)):
+            return False
         supported = None
         for verb in _VERB.finditer(statement):
             before = statement[:verb.start()]
             if _HEDGED.search(before):
                 continue
             matching = self._named(verb)
-            if matching is None or self.describes_received(statement[:verb.end() + 20]):
+            if matching is None or self._described(statement, verb):
                 continue
             if _DENIED.search(before):
                 if (matching and all(item.state is MailState.CHANGED for item in matching)
@@ -322,13 +361,16 @@ class MailReport:
             supported = True
         return supported
 
+    def _described(self, statement: str, verb: re.Match[str]) -> bool:
+        return self.mail_was_read and not _TO_SOMEONE.search(statement) and any(
+            sent.end() == verb.end() and _RECEIVED.match(statement, sent.end())
+            and not _ACTIVE.search(statement[:sent.start()]) for sent in _DESCRIBED_SENT.finditer(statement))
+
     def describes_received(self, statement: str) -> bool:
-        """Whether a sentence tells when or by whom an email was sent that the model read."""
-        if not self.mail_was_read:
-            return False
+        """Whether a sentence only tells when or by whom an email was sent that the model read."""
         statement = re.sub(r'[*_]{2,}', '', statement)
-        sent = _DESCRIBED_SENT.search(statement)
-        return bool(sent and _RECEIVED.match(statement, sent.end()) and not _ACTIVE.search(statement[:sent.start()]))
+        described = [self._described(statement, verb) for verb in _VERB.finditer(statement)]
+        return bool(described) and all(described)
 
     def _named(self, verb: re.Match[str]) -> list[MailOutcome] | None:
         permanently, deleted, other, flag = verb.groups()

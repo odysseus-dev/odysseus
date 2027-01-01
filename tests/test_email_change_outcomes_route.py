@@ -146,6 +146,7 @@ CHANGES = {
 }
 SEND = CHANGES["send"][2]
 DRAFT = ["mcp__email__draft_email", SEND[1]]
+FALSE_CLAIMS = ("Email sent from your Home account.", "The email was sent on your behalf.", "Email sent to Bob.")
 OTHER_SENDS = [[SEND[0], {**SEND[1], "body": "hello again"}], [SEND[0], {**SEND[1], "to": "me@example.com"}]]
 LEFT = " 1 of the 2 requested were not in INBOX and were not changed."
 OUTCOMES = {
@@ -183,6 +184,8 @@ def played(tmp_path_factory):
         ["draft, sent", message, [DRAFT, SEND, "Email sent to bob@example.com."], OUTCOMES["send", "done"][0]],
         ["draft, unknown", message, [DRAFT, SEND, *OTHER_SENDS, "It couldn't be sent. Shall I try again?"], None],
     ]
+    listing = ["mcp__email__list_emails", {"max_results": 20}]
+    cases += [[claim, message, [listing, DRAFT, claim, claim, claim], None] for claim in FALSE_CLAIMS]
     environment = {
         **{name: value for name, value in os.environ.items() if name != "ODYSSEUS_SPEC_ROUTER_URL"},
         "ODYSSEUS_DATA_DIR": str(data), "DATABASE_URL": "sqlite:///" + (data / "app.db").as_posix(),
@@ -218,6 +221,14 @@ def test_nothing_more_is_sent_after_an_unknown_send(played, model):
     assert turn["calls"] == ["draft_email", "send_email"]
     assert OUTCOMES["send", "unknown"][1] in turn["saved"] and "couldn't" not in turn["saved"]
     assert "try again" not in turn["saved"]
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("claim", FALSE_CLAIMS)
+def test_a_draft_is_never_called_sent(played, claim, model):
+    turn = played[claim][model]
+    assert turn["calls"] == ["draft_email"]
+    assert turn["saved"] == "A draft to bob@example.com was saved. It has not been sent."
 
 
 def test_both_engines_were_used(played):

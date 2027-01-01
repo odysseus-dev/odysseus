@@ -206,6 +206,77 @@ def test_an_email_that_the_answer_describes_is_not_a_claim(tmp_path, monkeypatch
     assert answer(tmp_path, monkeypatch, [read, (SEND_BOB, TimeoutError("timed out"))], described)[0] == MAYBE_SENT
 
 
+NOT_RECEIVED = (
+    "Email sent from your Home account.", "The email was sent on your behalf.", "Email sent to Bob.",
+    "The email was sent from your Home account to Bob.", "Your email was sent in a few seconds.",
+    "Your email to Bob was sent from me@home.example.", "The email was sent by email.", "The email was sent by Ajax.",
+    "The email to Bob was sent on Friday.", "The email was sent on Friday to bob@example.com.")
+
+
+@pytest.mark.parametrize("claim", NOT_RECEIVED)
+def test_reading_mail_does_not_make_a_false_sent_claim_true(tmp_path, monkeypatch, claim):
+    read = (("mcp__email__list_emails", {"max_results": 20}), "Found 1 email(s)")
+    only_draft = "A draft to bob@example.com was saved. It has not been sent."
+    assert answer(tmp_path, monkeypatch, [read, (DRAFT_BOB, DRAFTED)], claim)[0] == only_draft
+    deleted = (("mcp__email__delete_email", {"uid": "7"}), "Deleted UID 7.")
+    shown = answer(tmp_path, monkeypatch, [read, deleted], "I deleted the invoice. " + claim)[0]
+    assert claim not in shown and "deleted the invoice" in shown
+
+
+def test_a_date_is_no_proof_in_a_turn_that_wrote_an_email(tmp_path, monkeypatch):
+    read = (("mcp__email__list_emails", {"max_results": 20}), "Found 1 email(s)")
+    claim = "Email sent on Thursday, 31 December 2026."
+    assert claim not in answer(tmp_path, monkeypatch, [read, (DRAFT_BOB, DRAFTED)], claim)[0]
+
+
+@pytest.mark.parametrize("text", [
+    "**Budget meeting email:** sent **Thursday 31 Dec 2026, 10:00 UTC**.", "The Budget email was sent on 31 December.",
+    "The Budget email was sent at 10:00 on Thursday.", "The Budget email was sent by Boss.",
+    "The Budget email was sent on the 31st of December.", "The Budget email was sent on 2026-12-31."])
+def test_a_date_or_a_sender_describes_a_received_email(tmp_path, monkeypatch, text):
+    read = (("mcp__email__read_email", {"uid": "10"}), "Subject: Budget meeting")
+    assert answer(tmp_path, monkeypatch, [read, (DELETE_TWO, TRASHED)], text)[0] == text
+    # The rest of the sentence is still checked.
+    more = text.rstrip(".") + " and I deleted all five emails."
+    assert more not in answer(tmp_path, monkeypatch, [read, (DELETE_TWO, TRASHED)], more)[0]
+
+
+def test_an_email_that_did_not_go_out_is_not_called_delivered(tmp_path, monkeypatch):
+    refused = "Error: The email was not sent: (550, b'no such user')"
+    for claim in ("Your message has been delivered to Bob.", "Your email is on its way to Bob!", "The email has gone out."):
+        assert answer(tmp_path, monkeypatch, [(SEND_BOB, TimeoutError("timed out"))], claim)[0] == MAYBE_SENT
+        assert claim not in answer(tmp_path, monkeypatch, [(SEND_BOB, refused)], claim)[0]
+        assert claim not in answer(tmp_path, monkeypatch, [(DRAFT_BOB, DRAFTED)], claim)[0]
+        assert claim in answer(tmp_path, monkeypatch, [(SEND_BOB, SENT)], claim)[0]
+    parcel = "Your parcel has been delivered."
+    assert parcel in answer(tmp_path, monkeypatch, [(DRAFT_BOB, DRAFTED)], parcel)[0]
+
+
+@pytest.mark.parametrize("folder", ["Trash", "[Gmail]/Trash", "INBOX.Trash", "Deleted Items"])
+def test_emails_that_already_were_in_the_folder_are_not_counted_again(tmp_path, monkeypatch, folder):
+    part = "Done — 2 email(s) moved to Trash. 1 of the 3 requested were not in INBOX and were not changed."
+    again = ((BULK, {"action": "delete", "folder": folder, "uids": ["101", "102"]}), TRASHED)
+    first = (BULK, {"action": "delete", "folder": "INBOX", "uids": ["6", "8", "9"]})
+    said = "2 of 3 emails were moved to Trash. The rest was not changed."
+    assert answer(tmp_path, monkeypatch, [(first, part), again, again], "All three emails have been deleted.")[0] == said
+    assert answer(tmp_path, monkeypatch, [again, again], "Done.")[0] == "2 emails were moved to Trash."
+    for failed in ("Error: No matching UIDs found in Trash; 0 of 2 email(s) moved to Trash.", TimeoutError("timed out")):
+        assert answer(tmp_path, monkeypatch, [(first, part), (again[0], failed)], "Done.")[0] == said
+    # Another folder, or a removal for good, is a change of its own.
+    other = ((BULK, {"action": "delete", "folder": "Robin", "uids": ["1", "2"]}), TRASHED)
+    assert answer(tmp_path, monkeypatch, [(DELETE_TWO, TRASHED), other], "Done.")[0] == "4 emails were moved to Trash."
+    gone = ((BULK, {"action": "delete", "permanent": True, "folder": folder, "uids": ["101", "102"]}),
+            "Done — 2 email(s) permanently deleted.")
+    assert answer(tmp_path, monkeypatch, [(DELETE_TWO, TRASHED), gone], "Done.")[0] == (
+        "2 emails were moved to Trash. 2 emails were permanently deleted.")
+
+
+def test_a_failed_repeat_does_not_undo_a_success(tmp_path, monkeypatch):
+    missing = "Error: No matching UIDs found in INBOX; 0 of 2 email(s) moved to Trash."
+    steps = [(DELETE_TWO, TRASHED), (DELETE_TWO, missing)]
+    assert answer(tmp_path, monkeypatch, steps, "Done.")[0] == "2 emails were moved to Trash."
+
+
 def test_where_the_emails_are_now_is_checked_too(tmp_path, monkeypatch):
     part = "Done — 2 email(s) moved to Trash. 1 of the 3 requested were not in INBOX and were not changed."
     claim = 'The three Weekly Deals emails are now in your Trash.'
