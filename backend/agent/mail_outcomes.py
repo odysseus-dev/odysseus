@@ -55,7 +55,7 @@ _FOLDERS = {
     'junk': re.compile(r'(?:.*[/.])?(?:junk|spam)', re.I),
     'inbox': re.compile(r'inbox', re.I),
 }
-_DONE = re.compile(r'(?:Done — (\d+) email\(s\) |(?:Deleted|Archived|Marked|Moved) UID |Sent email to |Replied to UID )')
+_DONE = re.compile(r'(?:Done — (\d+) email\(s\) |(?:Deleted|Permanently deleted|Archived|Marked|Moved) UID |Sent email to |Replied to UID )')
 _LEFT = re.compile(r'Done — \d+ email\(s\) [^.]*\. (\d+) of the (\d+) requested were not ')
 _SENT_TO_SOME = re.compile(r'Sent email to (\d+) of (\d+) recipients\b')
 # Failures that the server reports before it changed or sent anything.

@@ -295,6 +295,15 @@ def test_emails_that_already_were_in_the_folder_are_not_counted_again(tmp_path, 
         "2 emails were moved to Trash. 2 emails were permanently deleted.")
 
 
+@pytest.mark.parametrize("arguments, report, fact", [
+    ({}, "Moved UID 42 to Trash.", "1 email was moved to Trash."),
+    ({"permanent": True}, "Permanently deleted UID 42.", "1 email was permanently deleted.")])
+def test_one_deleted_email_is_confirmed_in_the_words_of_the_server(tmp_path, monkeypatch, arguments, report, fact):
+    step = (("mcp__email__delete_email", {"uid": "42", **arguments}), report)
+    assert answer(tmp_path, monkeypatch, [step], "Done.") == (fact, "")
+    assert answer(tmp_path, monkeypatch, [step], "Done.", ajax=True) == "Done."
+
+
 def test_a_failed_repeat_does_not_undo_a_success(tmp_path, monkeypatch):
     missing = "Error: No matching UIDs found in INBOX; 0 of 2 email(s) moved to Trash."
     steps = [(DELETE_TWO, TRASHED), (DELETE_TWO, missing)]

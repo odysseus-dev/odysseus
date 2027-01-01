@@ -8,7 +8,7 @@ import pytest
 
 from src import clean_agent_preview as preview
 from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
-from src.email_targets import asks_for_reply, asks_for_separate_email
+from src.email_targets import AFTER_FAILED_MOVE, asks_for_reply, asks_for_separate_email
 from src.tool_policy import ToolPolicy
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 from src.turn_contract import resolve_turn_contract
@@ -47,10 +47,14 @@ def _earlier(tool="search_emails", result=FOUND, said="Find the latest offers", 
             {"role": "assistant", "content": answer, "metadata": {"clean_v3_turn": turn}}]
 
 
-def _chat(monkeypatch, said, steps=(), history=None, confirm=True, failed=None):
-    """Play one turn; ``failed`` is what the email server says to every send instead of a success. Returns the offered tools, the calls that ran and all events as text."""
+def _chat(monkeypatch, said, steps=(), history=None, confirm=True, failed=None, result=None, requests=None):
+    """Play one turn. Returns the offered tools, the calls that ran and all events as text.
+
+    ``failed`` is what the email server says to every send, ``result`` what every call returns.
+    """
     endpoint = "http://model.invalid/v1/chat/completions"
-    script, requests, executed = list(steps), [], []
+    script, executed = list(steps), []
+    requests = [] if requests is None else requests
 
     @asynccontextmanager
     async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
@@ -77,6 +81,8 @@ def _chat(monkeypatch, said, steps=(), history=None, confirm=True, failed=None):
 
     async def execute(block, *args, **kwargs):
         executed.append((block.tool_type, json.loads(block.content)))
+        if result:
+            return block.tool_type, result
         tool = preview.canonical(block.tool_type)
         sent = {"reply_to_email": "Replied to UID 41: 'Re: Offers'", "send_email": "Sent email to deals@example.com"}
         if failed and tool in sent:
@@ -225,3 +231,27 @@ def test_without_confirmation_a_draft_can_be_sent_but_nothing_goes_out_twice(mon
 ])
 def test_what_counts_as_asking_for_a_reply(said, before, asked, expected):
     assert asks_for_reply(said, before, asked) is expected
+
+
+def test_ajax_answers_after_a_delete_failed_instead_of_trying_everything(monkeypatch):
+    tries = [("delete_email", {"uid": "41"}), ("bulk_email", {"action": "archive", "uids": ["41"]}),
+             ("bulk_email", {"action": "delete", "uids": ["41"]}), ("archive_email", {"uid": "41"}),
+             ("bulk_email", {"action": "mark_read", "uids": ["41"]})]
+    _, ran, text = _chat(monkeypatch, "Delete that email", tries,
+                         result={"error": "Error: no Trash folder", "exit_code": 1})
+    assert ran == [("delete_email", "41")]
+    refused = [line for line in text.splitlines() if line.startswith('data: {"type": "tool_output"') and AFTER_FAILED_MOVE in line]
+    assert len(refused) == 2
+    assert "Your reply is ready." in text
+
+
+@pytest.mark.parametrize("error, told, not_told", [
+    ("Error: Failed to move the email: this mailbox has no Trash folder.", "still where it was", "not known"),
+    ("Error: timed out", "the result is not known", "still where it was"),
+])
+def test_ajax_is_told_what_is_known_about_the_failed_delete(monkeypatch, error, told, not_told):
+    requests = []
+    tries = [("delete_email", {"uid": "41"}), ("archive_email", {"uid": "41"}), ("archive_email", {"uid": "41"})]
+    _chat(monkeypatch, "Delete that email", tries, result={"error": error, "exit_code": 1}, requests=requests)
+    last = json.dumps(requests[-1]["messages"])
+    assert told in last and not_told not in last

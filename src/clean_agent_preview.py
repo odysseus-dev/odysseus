@@ -43,7 +43,7 @@ from src.tool_schemas import (
     normalized_native_function_argument_error,
 )
 from src.tool_types import ToolBlock
-from src.email_targets import SelectionReview
+from src.email_targets import AFTER_FAILED_MOVE, SelectionReview
 from backend.agent.mail_outcomes import SEND_AFTER_UNKNOWN, SEND_TOOLS, MailState, mail_outcome
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
@@ -7323,6 +7323,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     action_promise_recovery_attempts = 0
     citation_recovery_attempted = False
     force_no_tools_next_round = False
+    changes_after_failed_move = 0
     tool_markup_retry_used = False
     lost_call_retries = 0
     refused_calls = 0
@@ -9462,6 +9463,19 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if semantic_error and semantic_error is email_target_error and isinstance(
                                 email_target_error, SelectionReview):
                             round_reviews.append(email_target_error.selection)
+                        if semantic_error == AFTER_FAILED_MOVE:
+                            # One refusal is a reminder; after the second the model has to answer.
+                            if changes_after_failed_move:
+                                force_no_tools_next_round = True
+                                round_recovery_messages.append(
+                                    'It is not known whether the email was deleted or archived, and nothing you tried '
+                                    'after that was done. Answer now: name the email, say that the result is not '
+                                    'known, and ask the user to check the mailbox first.' if mail_uncertain else
+                                    'The email could not be deleted or archived, and nothing you tried after that '
+                                    'was done either: that email is not archived, moved, marked or deleted. Answer '
+                                    'now: name the email, say it is still where it was, and give the reason from the '
+                                    'first error.')
+                            changes_after_failed_move += 1
                         semantic_error = semantic_error or youtube_reference_error(
                             name, args, user_text=direct_user_text, history=history,
                         )
