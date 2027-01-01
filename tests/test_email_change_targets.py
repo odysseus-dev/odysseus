@@ -273,14 +273,55 @@ def test_this_email_is_the_open_one(said):
 @pytest.mark.parametrize("said", [
     "Delete the Weekly Deals emails", "Delete this email and the one from Weekly Deals", "Delete them",
     "Delete emails like this email", "Don't delete this email, delete Weekly Deals 2",
-    "Summarize this email and delete the Weekly Deals email", "Keep this email but delete the invoice from Billing",
-    "Delete this email and the invoice from Billing", "Delete Weekly Deals 2, not this email",
+    "Summarize this email and delete the Weekly Deals email", "Delete Weekly Deals 2, not this email",
 ])
 def test_other_emails_can_still_be_changed_while_one_is_open(said):
     call = {"uid": "8", "account": "Home"}
     _, notice = reader_call("delete_email", call, said)
     assert "Check the selection" in notice and 'Open in the reader is another email, UID 8: "Budget' in notice
     assert reader_call("delete_email", call, said, [notice.selection])[1] is None
+
+
+@pytest.mark.parametrize("said", [
+    "Keep this email but delete the invoice from Billing", "Delete this email and the invoice from Billing",
+])
+def test_the_email_named_next_to_the_open_one_is_the_only_other_choice(said):
+    history = exchange("search_emails", {}, rows(
+        ("Weekly Deals 1", "6", "INBOX", HOME), ("Invoice 4411", "9", "INBOX", HOME)))
+    history.append(preview.active_email_context_message(OPEN))
+    _, error = ajax("delete_email", {"uid": "6", "account": "Home"}, history=history, said=said)
+    assert "does not name UID 6" in error
+    call = {"uid": "9", "account": "Home"}
+    _, notice = ajax("delete_email", call, history=history, said=said, reviewed=())
+    assert notice is None or ajax("delete_email", call, history=history, said=said,
+                                  reviewed=[notice.selection])[1] is None
+
+
+@pytest.mark.parametrize("said", [
+    "Delete this email, I don't need it anymore", "Can you get rid of this email?", "I want you to delete this email",
+    "Delete this email right away", "Delete this email from Boss", "Remove this email, it's not important to me",
+    "Please delete this email. I have already dealt with the budget.", "Delete this email and tell Anna about it",
+    "Ich brauche diese E-Mail nicht mehr, bitte löschen",
+])
+def test_longer_requests_about_the_open_email_reach_no_other_one(said):
+    for wrong in ({"uid": "8", "account": "Home"}, {"uid": "6"}):
+        for reviewed in ((), [(HOME.casefold(), "inbox", frozenset({"6", "8"}))]):
+            _, error = reader_call("delete_email", wrong, said, reviewed)
+            assert "nothing changed" in error and "Budget Account: Home" in error, said
+    _, error = reader_call("delete_email", {"uid": "8", "account": "Work"}, said)
+    if error:
+        assert error.selection and reader_call(
+            "delete_email", {"uid": "8", "account": "Work"}, said, [error.selection])[1] is None
+
+
+@pytest.mark.parametrize("said", [
+    "Delete this email and the one from shop.example", "Delete this email and the weekly deal", "Delete this email and UID 8",
+    "Delete this email and the others", "Delete this email and the second one", "Delete this email and those too",
+    "Keep this email from Boss but delete Weekly Deals 2",
+])
+def test_an_email_named_next_to_the_open_one_can_be_changed(said):
+    _, notice = reader_call("delete_email", {"uid": "8", "account": "Home"}, said)
+    assert notice is None or "Check the selection" in notice, notice
 
 
 @pytest.mark.parametrize("args", [

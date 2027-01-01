@@ -90,6 +90,27 @@ _ORDER_WORDS = frozenset(
     "supprime supprimer supprimez archiver archivez définitivement merci s'il te plaît stp svp "
     "lösche löschen bitte archiviere endgültig danke elimina borra archiva por favor gracias".split())
 
+# "This email from Boss" still describes the open one.
+_OPEN_EMAIL_DETAILS = re.compile(
+    _OPEN_EMAIL.pattern + r"(?:\s+(?:from|by|about|regarding)(?:\s+(?!(?:and|but|then|also|plus)\b)[^\s.,;!?]+)+)?", re.I)
+# Words for emails other than the open one that do not name a subject or sender.
+_OTHER_EMAILS = re.compile(
+    r"\b(?:e-?mails|mails|messages|courriels|nachrichten|correos|mensajes|others?|them|both|the\s+rest|everything"
+    r"|all\s+(?:of|the|my|from)"
+    r"|(?:those|these)(?=\s*(?:$|[.,;!?]|(?:and|but|too|from|as\s+well|ones)\b))"
+    r"|(?:first|second|third|last|next|previous)\s+(?:one|" + _MAIL + r"))\b", re.I)
+# Words that say nothing about which email is meant, even if a subject has them too.
+_PLAIN_WORDS = _ORDER_WORDS | frozenset(
+    "an any anymore more longer no not don't dont doesn't isn't won't can't never need needs needed want wants like get got "
+    "getting rid of off out up away right today later soon here there this that these those one ones i'm i'd i'll i've we us "
+    "our your he she they his her their be been are was were am do does did done have has had will should may might must go "
+    "going make keep leave stop but or if so because since when what which who why how than with without about by at on over "
+    "only really very still already again never mind look looks seems think see know tell say said let let's help thing "
+    "stuff email e-mail emails mail mails message messages re fw fwd aw the a com org net www http https new old first "
+    "second third last next other others all every everything both them same too well ahead good great sure fine done "
+    "ich du sie das der die den dem ein eine und oder nicht mehr brauche je tu le la les un une de du des et ou pas plus "
+    "el los las una y o no ya".split())
+
 # An answer that accepts the question as it was asked and adds nothing to it.
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
 _YES_WORDS = frozenset(
@@ -375,6 +396,25 @@ class EmailTargets:
             bound['account'] = place.account
         return bound, None
 
+    def not_named(self, args, uids, user_text):
+        """Refuse other emails for a request that mentions the open one but not them.
+
+        The subject or sender has to share a word with the request: "the invoice
+        from Billing" names an invoice, "I don't need it anymore" names nothing.
+        """
+        request = _OPEN_EMAIL_DETAILS.sub(' ', str(user_text or ''))
+        if _OTHER_EMAILS.search(request):
+            return None
+        place = Place(str(args.get('account') or ''), str(args.get('folder') or ''))
+        words = _telling_words(request)
+        others = [uid for uid in uids if (uid, place) != self.open and not _named_by_user(uid, user_text)
+                  and not words & _telling_words(self.emails.get((uid, place)))]
+        if not others:
+            return None
+        return (f'The request mentions the email that is open in the reader and does not name UID {", ".join(others)} '
+                f'in {place}, {_UNCHANGED} The open email is {self._open_email()}. If the user means that one, select '
+                'only that one. If not, ask the user which email they mean.')
+
     def _differs(self, uids, place):
         """The selected emails whose sender is not the one most of them share."""
         senders = {uid: self.senders.get((uid, place)) for uid in uids}
@@ -422,6 +462,12 @@ def _means_open_email(text):
     text = str(text or '')
     rest = _OPEN_EMAIL.sub(' ', text).casefold().replace('\u2019', "'")
     return mentions_open_email(text) and _ORDER_WORDS.issuperset(re.findall(r"[^\W_]+(?:'[^\W_]+)*", rest))
+
+
+def _telling_words(text):
+    words = re.findall(r"[^\W_]+(?:['-][^\W_]+)*", str(text or '').casefold().replace('\u2019', "'"))
+    return {word.removesuffix("'s").rstrip('s') or word for word in words
+            if len(word) > 1 and word not in _PLAIN_WORDS}
 
 
 def _named_by_user(uid, text):
@@ -549,6 +595,8 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     if targets.open and _means_open_email(user_text):
         return targets.bind_open(args, uids)
     bound, error = targets.bind(args, uids, user_text)
+    if not error and targets.open and mentions_open_email(user_text):
+        error = targets.not_named(bound, uids, user_text)
     if not error and reviewed is not None and _operation(tool, args) in _REVIEWED:
         error = targets.review(bound, uids, user_text, reviewed)
     return bound, error
