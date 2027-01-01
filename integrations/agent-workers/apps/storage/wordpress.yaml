@@ -1,0 +1,15 @@
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:?Missing worker data directory}/app
+        target: /var/www/html
+        bind:
+          create_host_path: false
+  db:
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:?Missing worker data directory}/database
+        target: /var/lib/mysql
+        bind:
+          create_host_path: false

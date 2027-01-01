@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+umask 077
+case "${1:-}" in
+    install-template|check-template)
+        if [ "$#" -eq 2 ]; then
+            case "$2" in /*) ;; *) set -- "$1" "$PWD/$2" ;; esac
+        fi ;;
+esac
+cd "$(dirname "$0")"
+if [ ! -x .venv/bin/python ]; then
+    echo 'Run sh setup.sh first.' >&2
+    exit 1
+fi
+case "${1:-}" in
+    connect) shift; exec .venv/bin/python connect.py "$@" ;;
+    portal) shift; exec .venv/bin/python portal.py "$@" ;;
+    serve) shift; exec .venv/bin/python serve.py "$@" ;;
+    apps-serve|public-gateway) exec .venv/bin/python app_services.py "$@" ;;
+    test) unset AW_STATE_VOLUME; exec .venv/bin/python -m unittest discover -v -p 'test_*.py' ;;
+    smoke) exec .venv/bin/python smoke.py ;;
+    *) exec .venv/bin/python workers.py "$@" ;;
+esac

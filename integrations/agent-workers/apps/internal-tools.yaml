@@ -1,0 +1,74 @@
+x-release: &release
+  type: bind
+  source: ${DATA_DIR:?}/release
+  target: /release
+  read_only: true
+  bind: {create_host_path: false}
+
+x-pg: &pg
+  PGHOST: db
+  PGDATABASE: modern
+  PGUSER: modern_app
+  PGPASSWORD: ${APP_PASSWORD:?}
+
+x-runtime: &runtime
+  image: agent-workers/internal-tools-backend:1
+  pull_policy: never
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  restart: unless-stopped
+  volumes: [*release]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  app:
+    image: caddy:2-alpine
+    environment:
+      NO_PROXY: localhost,127.0.0.1,::1,app,app.test,backend
+      no_proxy: localhost,127.0.0.1,::1,app,app.test,backend
+    user: "1000:1000"
+    depends_on: [backend]
+    volumes:
+      - ./apps/modern-web/Caddyfile:/etc/caddy/Caddyfile:ro
+      - *release
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp", "/config", "/data"]
+    mem_limit: 96m
+    pids_limit: 64
+
+  backend:
+    <<: *runtime
+    environment:
+      <<: *pg
+      VALKEY_PASSWORD: ${CACHE_PASSWORD:?}
+    networks: [lab, database, caching]
+    mem_limit: 512m
+
+  jobs:
+    <<: *runtime
+    environment: *pg
+    command: ["python", "-u", "/release/current/backend/jobs.py"]
+    networks: [database]
+    mem_limit: 192m
+
+  cache:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--requirepass", "${CACHE_PASSWORD:?}"]
+    restart: unless-stopped
+    networks: [caching]
+    tmpfs: ["/data:size=8m"]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 48
+
+networks:
+  caching:
+    internal: true

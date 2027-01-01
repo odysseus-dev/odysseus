@@ -1,0 +1,64 @@
+# Trusted host builds these two runtime images with ./worker pull modern-web.
+# Only the worker can edit its source directory. The runtime containers read it.
+x-source: &source
+  type: bind
+  source: ${DATA_DIR:?Missing data directory}/workspace
+  target: /workspace
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  app:
+    image: agent-workers/modern-web-frontend:1
+    pull_policy: never
+    depends_on: [backend]
+    volumes: [*source]
+    read_only: true
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    pids_limit: 128
+
+  backend:
+    image: agent-workers/modern-web-backend:1
+    pull_policy: never
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGDATABASE: modern
+      PGUSER: modern_app
+      PGPASSWORD: ${APP_PASSWORD:?Missing app credentials}
+    volumes: [*source]
+    networks: [lab, database]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    init: true
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 384m
+    pids_limit: 96
+
+  site:
+    image: caddy:2-alpine
+    user: "1000:1000"
+    volumes:
+      - ./apps/modern-web/Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${DATA_DIR:?}/release
+        target: /release
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [lab]
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp", "/config", "/data"]
+    mem_limit: 96m
+    pids_limit: 64

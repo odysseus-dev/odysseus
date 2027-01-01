@@ -1,0 +1,10 @@
+services:
+  worker:
+    environment:
+      WORKSPACE: /workspace
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:?Missing worker data directory}/workspace
+        target: /workspace
+        bind:
+          create_host_path: false

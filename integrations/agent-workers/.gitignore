@@ -1,0 +1,8 @@
+.venv/
+.workers/
+apps/custom/
+backups/
+__pycache__/
+*.pyc
+.env
+*.tar.gz

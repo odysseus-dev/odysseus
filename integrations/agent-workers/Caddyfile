@@ -1,0 +1,40 @@
+{
+	admin off
+}
+
+:8080 {
+	@badHost not host 127.0.0.1 {$VIEW_NAME:localhost}
+	@foreign header_regexp Sec-Fetch-Site ^(cross-site|same-site)$
+	route {
+		respond @badHost 403
+		respond @foreign 403
+		basic_auth {
+			worker {$VIEW_HASH}
+		}
+		header X-Frame-Options SAMEORIGIN
+		handle / {
+			root * /srv
+			file_server
+		}
+		handle {
+			reverse_proxy worker:8080 {
+				header_up -Authorization
+				header_up X-AIO-API-Key {$WORKER_KEY}
+				header_up -X-Aio-Proxy-Port
+				flush_interval -1
+			}
+		}
+	}
+}
+
+# Internal app transport. Only the manager knows this worker's routing key.
+:8081 {
+	@allowed header X-Worker-Route {$WORKER_KEY}
+	handle @allowed {
+		reverse_proxy {$APP_UPSTREAM:127.0.0.1:1} {
+			header_up -X-Worker-Route
+			header_up Host app.test
+		}
+	}
+	respond 403
+}

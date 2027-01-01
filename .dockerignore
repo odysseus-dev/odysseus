@@ -23,6 +23,7 @@ secrets.env~
 /data/
 /cookbook-data/
 /logs/
+/integrations/agent-workers/
 .git/
 .claude/
 .playwright-mcp/

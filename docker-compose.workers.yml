@@ -1,0 +1,47 @@
+# Optional overlay, also usable alone with an existing native Odysseus.
+# Only this trusted manager can start sibling containers on the Docker host.
+services:
+  agent-workers:
+    build:
+      context: ./integrations/agent-workers
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${WORKERS_BIND:-127.0.0.1}:${WORKERS_PORT:-7090}:7090"
+    environment:
+      AW_ORIGIN: "${WORKERS_ORIGIN:-http://localhost:${WORKERS_PORT:-7090}}"
+      AW_UPSTREAM: "${WORKERS_UPSTREAM:-http://odysseus:7000}"
+      AW_AUTO_BUILD: "${WORKERS_AUTO_BUILD:-1}"
+      AW_STATE_VOLUME: "${COMPOSE_PROJECT_NAME:?Compose project name required}_worker-state"
+      AW_EDGE_NETWORK: "${COMPOSE_PROJECT_NAME:?Compose project name required}_worker-edge"
+      AW_MCP_HOST: "${WORKERS_MCP_HOST:-agent-workers}"
+      AW_MCP_BIND: "0.0.0.0"
+      AW_MCP_PORT: "${WORKERS_MCP_PORT:-8787}"
+      AW_SANDBOX_IMAGE: "${WORKERS_SANDBOX_IMAGE:-ghcr.io/agent-infra/sandbox:1.11.0}"
+    volumes:
+      - type: bind
+        source: "${WORKERS_DOCKER_SOCKET:-/var/run/docker.sock}"
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+      - worker-state:/opt/agent-workers/.workers
+      - worker-templates:/opt/agent-workers/apps/custom
+    networks: [default, worker-edge]
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',7090),3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  worker-state:
+    name: "${COMPOSE_PROJECT_NAME:?Compose project name required}_worker-state"
+  worker-templates:
+networks:
+  worker-edge:
+    name: "${COMPOSE_PROJECT_NAME:?Compose project name required}_worker-edge"
+    internal: true

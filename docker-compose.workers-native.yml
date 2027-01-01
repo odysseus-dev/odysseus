@@ -1,0 +1,8 @@
+# Add to docker-compose.workers.yml when Odysseus runs on this host outside Docker.
+services:
+  agent-workers:
+    ports:
+      - "127.0.0.1:${WORKERS_MCP_PORT:-8787}:${WORKERS_MCP_PORT:-8787}"
+    environment:
+      AW_UPSTREAM: "${WORKERS_UPSTREAM:-http://host.docker.internal:${WORKERS_NATIVE_PORT:-7000}}"
+      AW_MCP_HOST: "${WORKERS_MCP_HOST:-127.0.0.1}"

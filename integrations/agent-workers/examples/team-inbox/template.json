@@ -1,0 +1,6 @@
+{
+  "id": "team-inbox",
+  "title": "Team Inbox",
+  "description": "Collect internal requests, resolve them and reopen any that need another look.",
+  "extends": "modern-web"
+}
