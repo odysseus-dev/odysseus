@@ -299,6 +299,11 @@ def describe_task(task: Task, session: Session) -> dict:
     else:
         status = _serve_status(task, session, output, exit_code, phase, diagnosis)
 
+    if task.type == "download" and not task.remote and status != "completed":
+        if "%" not in progress and not progress.startswith("Downloading"):
+            cached = _local_hf_cache_size(task.model, task.cmd, task.session_id)
+            if cached:
+                progress = cached
     if status == "completed" and task.type == "download" and session.state != ALIVE:
         progress = progress or "Download complete"
         output = output or "DOWNLOAD_OK"
@@ -376,6 +381,65 @@ def _serve_status(task: Task, session: Session, output: str, exit_code: int | No
 def _mentions_failure(output: str) -> bool:
     lower = output.lower()
     return "error" in lower or "failed" in lower or "traceback" in lower
+
+
+_HF_TOTAL_BYTES: dict[str, int] = {}
+
+
+def _hf_repo_total_bytes(repo: str, session_id: str) -> int:
+    """Fetch and cache total repo size in bytes from Hugging Face API."""
+    if session_id in _HF_TOTAL_BYTES:
+        return _HF_TOTAL_BYTES[session_id]
+    if "/" not in repo:
+        return 0
+    import json
+    import urllib.request
+    total = 0
+    try:
+        req = urllib.request.Request(f"https://huggingface.co/api/models/{repo}?blobs=true")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        total = sum(int(s.get("size") or 0) for s in data.get("siblings") or [])
+    except Exception:
+        total = 0
+    _HF_TOTAL_BYTES[session_id] = total
+    return total
+
+
+def _local_hf_cache_size(model: str, cmd: str = "", session_id: str = "") -> str:
+    """Return human-readable size and total of the local HF cache directory."""
+    from pathlib import Path
+    hub = Path.home() / ".cache" / "huggingface" / "hub"
+    repo = model if "/" in model else ""
+    if not repo and cmd:
+        m = re.search(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", cmd)
+        if m:
+            repo = m.group(1)
+    if repo:
+        cache_dir = hub / ("models--" + repo.replace("/", "--"))
+    elif model:
+        matches = list(hub.glob(f"models--*--{model.split('/')[-1]}"))
+        cache_dir = matches[0] if matches else None
+        if cache_dir:
+            repo = cache_dir.name.removeprefix("models--").replace("--", "/", 1)
+    else:
+        return ""
+    if not cache_dir or not cache_dir.is_dir():
+        return ""
+    try:
+        total = sum(p.stat().st_size for p in cache_dir.rglob("*") if p.is_file())
+    except OSError:
+        return ""
+    if total <= 0:
+        return ""
+
+    expected = _hf_repo_total_bytes(repo, session_id) if repo else 0
+    gb = total / (1024 ** 3)
+    if expected > 0:
+        exp_gb = expected / (1024 ** 3)
+        return f"{gb:.1f} / {exp_gb:.1f} GB"
+    size_str = f"{gb:.1f} GB" if gb >= 0.1 else f"{total / (1024 ** 2):.0f} MB"
+    return f"{size_str} downloaded"
 
 
 def pick_download_progress(output: str) -> str:
