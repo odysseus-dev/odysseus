@@ -9,7 +9,7 @@ import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedi
 import modelsModule from './js/models.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20270101emailapproval';
+import chatModule from './js/chat.js?v=20270101simplemenu2';
 import compareModule from './js/compare/index.js?v=20261231release104';
 import documentModule from './js/document.js?v=20261231release104';
 import searchChatModule from './js/search-chat.js';
@@ -21,7 +21,7 @@ import {
   settleSessionHydration
 } from './js/startupShell.js';
 import markdownModule from './js/markdown.js?v=20261231release104a';
-import chatRenderer from './js/chatRenderer.js?v=20270101emailapproval';
+import chatRenderer from './js/chatRenderer.js?v=20270101simplemenu2';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate
 // current-session state, so the picker can display one model while chat sends
@@ -32,11 +32,11 @@ import { startBackgroundToolJobs } from './js/backgroundToolJobs.js';
 import memoryModule from './js/memory.js';
 import censorModule from './js/censor.js';
 import galleryModule from './js/gallery.js?v=20261231release104';
-import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20261231ajax1';
+import { SIMPLE_MENU_OFF, UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20270101simplemenu2';
 import tasksModule from './js/tasks.js?v=20261231release104';
 import calendarModule from './js/calendar.js?v=20261231release104';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
-import adminModule from './js/admin.js?v=20270101browserretry';
+import adminModule from './js/admin.js?v=20270101simplemenu2';
 import settingsModule from './js/settings.js?v=20261231release104';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import { isRegistered as isManagedModal } from './js/modalManager.js';
@@ -2598,6 +2598,19 @@ function initializeEventListeners() {
     Storage.setJSON(UI_VIS_KEY, state);
   }
 
+  async function startWithSimpleMenu() {
+    if (Storage.getJSON(UI_VIS_KEY, null)) return;
+    try {
+      const res = await fetch('/api/prefs/starting_menu', { credentials: 'same-origin' });
+      if (!res.ok || (await res.json()).value !== 'simple') return;
+      // The user may have changed the menu while this was loading.
+      if (Storage.getJSON(UI_VIS_KEY, null)) return;
+      const state = Object.fromEntries(SIMPLE_MENU_OFF.map(key => [key, false]));
+      saveUIVis(state);
+      applyUIVis(state);
+    } catch {}
+  }
+
   function applyUIVis(state) {
     // resolveVisibility computes selector→visible (pure; ui_visibility.js),
     // including the tools-section parent rule that hides every tool rail
@@ -2851,6 +2864,7 @@ function initializeEventListeners() {
   (function initUIVisibility() {
     // Apply saved visibility on load
     applyUIVis(loadUIVis());
+    startWithSimpleMenu();
 
     // The only two modals without a per-module makeWindowDraggable call. Wire
     // them onto the shared helper, drag-only, to match their old behavior.

@@ -11,11 +11,11 @@ TTS = (ROOT / "static/js/tts-ai.js").read_text(encoding="utf-8")
 INDEX = (ROOT / "static/index.html").read_text(encoding="utf-8")
 SW = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 STYLE = app_css()
-CHAT_VERSION = "20270101emailapproval"
-RENDERER_VERSION = "20270101emailapproval"
+CHAT_VERSION = "20270101simplemenu2"
+RENDERER_VERSION = "20270101simplemenu2"
 SHARED_VERSION = "20261231release104"
 TTS_VERSION = "20261231release104"
-CSS_VERSION = "20270101emailapproval"
+CSS_VERSION = "20270101simplemenu2"
 APP_VERSION = CSS_VERSION
 
 
