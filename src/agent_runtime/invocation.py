@@ -15,6 +15,7 @@ from .journal import ActionJournal, bind_journal
 from .identity import JournalInvocationId
 
 if TYPE_CHECKING:
+    from core.models import Session
     from .authority import RequestAuthority
 
 
@@ -55,6 +56,11 @@ class ExecutionInvocation:
     selection_mode: str | None = None
     budget: InvocationBudget = field(default_factory=InvocationBudget)
     workload: str | None = None
+    # Display-only headers from completed mail lookups in this turn.
+    email_headers: dict[tuple[str, str, str], tuple[str, str] | None] = field(
+        default_factory=dict, repr=False, compare=False)
+    # Consult the chat only if an approval needs missing headers.
+    history_session: Session | None = field(default=None, repr=False, compare=False)
 
     @property
     def journal_invocation_id(self) -> JournalInvocationId:
