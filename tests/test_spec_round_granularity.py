@@ -2,6 +2,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from src import ajax_loop, spec_router
@@ -195,6 +196,50 @@ def test_blocked_picks_still_end_the_turn(monkeypatch, routed_as, keeps_full_men
         assert ajax_loop._spec_round_contract(full, routed, "Ajax") is (full if keeps_full_menu else routed)
         monkeypatch.setenv("ODYSSEUS_SPEC_GRANULARITY", "episode")
         assert ajax_loop._spec_round_contract(full, routed, "Ajax") is routed
+
+
+@pytest.mark.parametrize("question, p_known, outcome", [
+    ("Who wrote Hamlet?", 0.9, "spec-web-off"),
+    ("Did the Lakers win yesterday?", 0.1, "spec-policy-denied"),
+    ("Who is the pope?", 0.9, "spec-policy-denied"),  # sure, but the model's answer may be years old
+    ("Who wrote Hamlet?", None, "spec-policy-denied"),  # the router does not answer the second question
+    ("What is the weather in Berlin tomorrow?", 0.9, "spec-policy-denied"),  # a recognized web request
+])
+def test_web_search_off_still_answers_plain_questions(monkeypatch, question, p_known, outcome):
+    from src.tool_policy import ToolPolicy
+    from src.turn_contract import requested_capabilities, resolve_turn_contract
+
+    async def post(client, url, json=None, headers=None, timeout=None):
+        if "memory" in json["questions"]:
+            if p_known is None:
+                raise httpx.ConnectError("down")
+            assert json["state"]["conversation"] == []  # the skill list is not part of the chat
+            answers = {"memory": {"probabilities": {"person": 0.0, "news": 1 - p_known, "known": p_known}}}
+        else:
+            menu = json["questions"]["tool"]["criteria"]
+            web = next(key for key, line in menu.items() if line.startswith("web_search("))
+            answers = {"tool": {"choice": web, "probabilities": {web: 0.9}}}
+        return httpx.Response(200, json={"answers": answers}, request=httpx.Request("POST", url))
+
+    monkeypatch.setenv("ODYSSEUS_SPEC_MODE", "strict")
+    monkeypatch.setenv("ODYSSEUS_SPEC_GRANULARITY", "round")
+    monkeypatch.setenv("ODYSSEUS_SPEC_ROUTER_URL", "http://router.invalid")
+    monkeypatch.setattr(spec_router, "_slow_answers", 0)
+    monkeypatch.setattr(spec_router, "_paused_until", 0.0)
+    monkeypatch.setattr(spec_router.httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(ajax_loop, "_configured_model_tool_surface_raw", lambda *args, **kwargs: "spec")
+    policy = ToolPolicy(disabled_tools=frozenset({"web_search", "web_fetch"}))
+    contract = resolve_turn_contract(
+        capabilities=requested_capabilities(question, []) or {"unknown"}, schemas=MENU, policy=policy,
+        selected_tools={"manage_notes"})
+    with bind_turn_contract(None):
+        routed = asyncio.run(ajax_loop._spec_router_contract_async(
+            contract, [{"role": "user", "content": "Available skills: ...", "metadata": {"trusted": False}},
+                       {"role": "user", "content": question}], set(policy.disabled_tools),
+            "http://model.invalid", "Ajax", "owner", None, tool_policy=policy))
+    assert routed.routing_experiment == outcome
+    assert not routed.offered  # no other tool stands in for the search
+    assert bool(routed.unavailable) is (outcome == "spec-policy-denied")
 
 
 @pytest.mark.parametrize("given, expected", [
