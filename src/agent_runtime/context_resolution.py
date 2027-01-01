@@ -35,6 +35,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from src.tls_overrides import llm_verify
+
 logger = logging.getLogger(__name__)
 
 # Upper bound for all provider metadata I/O of one turn preparation. A slow
@@ -250,7 +252,7 @@ def _origin(url: str) -> tuple[str, str, Optional[int]]:
 
 def _http_client(timeout: float):
     # Credentials must never follow a redirect to another location.
-    return httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=llm_verify())
 
 
 def _provider_urls(endpoint_url: str) -> tuple[Optional[str], str]:

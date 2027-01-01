@@ -30,6 +30,7 @@ from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
 from src.first_prompt_warm_up import wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
+from src.tls_overrides import llm_verify
 from src.ajax_loop import command_has_mutation_effect, workspace_artifact_is_usable
 from core.models import Session
 from src.agent_runtime.authority import active_request_authority
@@ -330,7 +331,7 @@ async def is_llama_server(endpoint_url):
     origin = f'{parts.scheme}://{parts.netloc}'
     if origin not in _LLAMA_SERVERS:
         try:
-            async with httpx.AsyncClient(timeout=1.0) as client:
+            async with httpx.AsyncClient(timeout=1.0, verify=llm_verify()) as client:
                 reply = await client.get(f'{origin}/health')
         except (httpx.HTTPError, httpx.InvalidURL):
             return False
@@ -7368,6 +7369,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 native_workspace_enabled=native_workspace_enabled,
             ),
             limits=preview_http_limits(),
+            verify=llm_verify(),
         ) as client:
             _active_caps = set(
                 getattr(turn_contract, 'active_capabilities', ())
