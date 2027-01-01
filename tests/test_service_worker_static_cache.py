@@ -146,7 +146,7 @@ def test_no_precache_url_is_listed_twice():
 def test_worker_keeps_the_static_scope():
     index = (STATIC / "index.html").read_text(encoding="utf-8")
     registrations = re.findall(r"serviceWorker\.register\(([^)]*)\)", index)
-    assert registrations == ["'/static/sw.js?v=20261203themebubble5'"]
+    assert registrations == ["'/static/sw.js?v=20270101mobile6677'"]
     assert "Service-Worker-Allowed" not in (ROOT / "app.py").read_text(encoding="utf-8")
 
 

@@ -3,6 +3,7 @@
  * Follows the session list pattern: list items, click to open as document, archive, etc.
  */
 
+import Storage from './storage.js';
 import spinnerModule from './spinner.js';
 import sessionModule from './sessions.js';
 import {
@@ -91,7 +92,7 @@ let _docModule = null;
 let _openEmailRequestSeq = 0;
 // email address (lowercased) to filter by, or null
 // display label for the active filter chip
-let _showEmailTags = localStorage.getItem('odysseus.email.showTags') !== '0';
+let _showEmailTags = Storage.get('odysseus.email.showTags') !== '0';
 
 export function init(documentModule) {
   _docModule = documentModule;

@@ -111,7 +111,20 @@ export function setToggle(name, value) {
   saveToggleState(state);
 }
 
+// Login prefetch is optional. Blocked storage or invalid JSON must fall back to the API.
+export function takePrefetch(key) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    sessionStorage.removeItem(key);
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 const Storage = {
+  takePrefetch,
   KEYS,
   getJSON,
   setJSON,
