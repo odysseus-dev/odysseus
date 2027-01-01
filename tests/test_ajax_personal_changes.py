@@ -100,26 +100,63 @@ def test_the_guard_setting_counts_without_an_admin_login(monkeypatch, owner, sig
         assert not security.decision_for(tool, content).allowed
 
 
-@pytest.mark.parametrize("blocked, text", [
-    ({"bash"}, "Ask an administrator"), (set(), "#settings-tools--builtin-tools"),
+@pytest.mark.parametrize("off, blocked, text", [
+    ({"bash"}, {"bash"}, "ask an administrator"), ({"bash"}, set(), "#settings-tools--builtin-tools"),
+    ({"web_search"}, set(), "turn on Web search"),
 ])
-def test_an_unavailable_tool_says_how_to_get_it(monkeypatch, blocked, text):
-    from src.ajax_loop import _spec_unavailable_reply
+def test_ajax_is_told_which_tool_is_off_and_how_to_get_it(monkeypatch, off, blocked, text):
+    from src.ajax_loop import _tools_off_note
 
     monkeypatch.setattr(tool_security, "blocked_tools_for_owner", lambda _owner: blocked)
-    reply = _spec_unavailable_reply({"bash"}, "bob")
-    assert "bash" in reply and text in reply
+    assert text in _tools_off_note(off, "bob")
+
+
+@pytest.mark.parametrize("off, chunks, warned", [
+    ({"web_search"}, [{"delta": "Python 3.13"}], True),
+    ({"web_search"}, [{"delta": "Turn on Web search to check."}], False),
+    ({"web_search"}, [{"type": "tool_start", "tool": "get_weather"}, {"delta": "Snow"}], False),
+    ({"bash"}, [{"delta": "Done"}], False),
+    (set(), [{"delta": "Hello"}], False),
+])
+async def test_an_answer_that_was_not_checked_says_so(off, chunks, warned):
+    from src.ajax_loop import _say_when_not_checked, _tools_off_note
+
+    async def stream():
+        for chunk in chunks:
+            yield "data: " + json.dumps(chunk) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    sent = [chunk async for chunk in _say_when_not_checked(stream(), _tools_off_note(off) if off else "")]
+    assert sent[-1].startswith("data: [DONE]")
+    assert any("may be out of date" in chunk for chunk in sent) is warned
+
+
+def test_ajax_gets_the_question_when_the_picked_tool_is_off():
+    from src import ajax_loop, clean_agent_preview
+    from src.turn_contract import TurnContract, bind_turn_contract
+
+    def contract(**fields):
+        return TurnContract(**{**dict(
+            capabilities=frozenset({"web"}), required=frozenset(), offered=frozenset({"manage_notes"}),
+            executable=frozenset({"manage_notes"}), unavailable=frozenset({"web_search"}),
+            schema_json=(json.dumps({"type": "function", "function": {"name": "manage_notes"}}),)), **fields})
+
+    base = contract()
+    with bind_turn_contract(None):
+        got = ajax_loop._without_tools_that_are_off(base, {"web_search"})
+        nothing_left = ajax_loop._without_tools_that_are_off(base, {"manage_notes"})
+    assert not got.unavailable and got.offered == {"manage_notes"}
+    assert not nothing_left.offered
+    history = [{"role": "user", "content": "Who is the pope?"}]
+    clean_agent_preview.add_clock(history, ajax_loop._tools_off_note({"web_search"}))
+    assert "web search is off" in history[0]["content"] and history[1]["content"] == "Who is the pope?"
 
 
 def test_a_switched_off_browser_links_to_its_switch(monkeypatch):
-    from src import settings, tool_security
-    from src.ajax_loop import _spec_unavailable_reply
+    from src import settings
+    from src.ajax_loop import _tools_off_note
 
     monkeypatch.setattr(tool_security, "blocked_tools_for_owner", lambda _owner: set())
     monkeypatch.setattr(settings, "get_setting", lambda key, default=None: ["private_browser"])
-    reply = _spec_unavailable_reply({"private_browser", "web_fetch"}, "alice")
-    assert "the private browser is turned off" in reply
-    assert "(#settings-tools--builtin-tools)" in reply
-
-    monkeypatch.setattr(settings, "get_setting", lambda key, default=None: [])
-    assert "Enable Web search" in _spec_unavailable_reply({"web_search"}, "alice")
+    note = _tools_off_note({"private_browser", "web_fetch"}, "alice")
+    assert note.startswith("the private browser is off") and "(#settings-tools--builtin-tools)" in note
