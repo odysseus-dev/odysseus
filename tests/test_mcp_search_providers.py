@@ -5,14 +5,18 @@ send; only ``httpx.post`` is replaced, so the real response decoding runs.
 """
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 import pytest
+from bs4 import BeautifulSoup
 
 from services.search import core, mcp_providers, providers
 from services.search.analytics import SearchEngineError
 
+STATIC = Path(__file__).resolve().parents[1] / "static"
 PAGE = "https://docs.example.org/guide"
 KEYLESS = ("keenable", "exa", "parallel")
 SEARCH = {
@@ -463,3 +467,14 @@ def test_the_chain_moves_on_at_once_and_says_why(server, settings, name):
     assert len(server.sent) == 1
     assert core.searxng_search_results("zzqxv gizmo", 3) == []
     assert len(server.sent) == 2
+
+
+def test_settings_offers_every_provider_with_a_logo():
+    page = BeautifulSoup((STATIC / "index.html").read_text(encoding="utf-8"), "html.parser")
+    icons = (STATIC / "js/searchProviderIcons.js").read_text(encoding="utf-8")
+    drawn = set(re.findall(r"^  (\w+): '<svg", icons, re.MULTILINE))
+    primary = {option["value"]: option["data-search-logo"] for option in page.select("#set-searchProvider option")}
+    assert set(primary) == set(providers.PROVIDER_INFO)
+    assert set(primary.values()) <= drawn
+    research = {option["value"] for option in page.select("#set-researchSearch option")}
+    assert set(KEYLESS) <= research

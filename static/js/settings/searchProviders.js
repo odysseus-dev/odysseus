@@ -10,6 +10,10 @@ var _LINK = function(href, text) {
   return '<a href="' + href + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent, var(--red));text-decoration:underline;">' + text + '</a>';
 };
 
+var _keylessHint = function(href, text) {
+  return 'Works with no key, up to a free limit that Deep Research can use up quickly. Optional API key from ' + _LINK(href, text) + ' for higher limits.';
+};
+
 var _searchProviderHints = {
   searxng: 'Private, self-hosted instance. Leave URL empty to use the SEARXNG_INSTANCE env var.',
   duckduckgo: 'No API key needed, but rate-limited — heavy use can return empty results. Configure a fallback below.',
@@ -18,24 +22,29 @@ var _searchProviderHints = {
   tavily: 'AI-optimized search. 1,000 free credits/month at ' + _LINK('https://tavily.com/', 'tavily.com'),
   serper: 'Google results via API. 2,500 free queries at ' + _LINK('https://serper.dev/', 'serper.dev'),
   you_com: 'Works with no key, but keyless requests are subject to usage limits and Deep Research can consume multiple requests. Optional API key from ' + _LINK('https://you.com/platform?utm_source=odysseus-dev-odysseus&utm_medium=oss_integration&utm_campaign=2026-10-oss-integrations&utm_content=settings', 'you.com/platform') + ' for higher limits.',
+  keenable: _keylessHint('https://app.keenable.ai/console/api-keys', 'app.keenable.ai'),
+  exa: _keylessHint('https://dashboard.exa.ai/api-keys', 'dashboard.exa.ai'),
+  parallel: _keylessHint('https://platform.parallel.ai/', 'platform.parallel.ai') + ' Has no SafeSearch filter.',
   disabled: 'Web search and deep research tools will be unavailable.',
 };
 
 var _searchNeedsKey = { brave: 1, google_pse: 1, tavily: 1, serper: 1 };
 
 // Optional key: show the key field but do not treat a missing key as misconfigured.
-var _searchOptionalKey = { you_com: 1 };
+var _searchOptionalKey = { you_com: 1, keenable: 1, exa: 1, parallel: 1 };
 
 var _searchLabels = {
   searxng: 'SearXNG', duckduckgo: 'DuckDuckGo', brave: 'Brave Search',
   google_pse: 'Google PSE', tavily: 'Tavily', serper: 'Serper',
-  you_com: 'You.com', disabled: 'Disabled',
+  you_com: 'You.com', keenable: 'Keenable', exa: 'Exa', parallel: 'Parallel',
+  disabled: 'Disabled',
 };
 
 var _searchKeyFields = {
   brave: 'brave_api_key', google_pse: 'google_pse_key',
   tavily: 'tavily_api_key', serper: 'serper_api_key',
-  you_com: 'ydc_api_key',
+  you_com: 'ydc_api_key', keenable: 'keenable_api_key',
+  exa: 'exa_api_key', parallel: 'parallel_api_key',
 };
 
 // Readiness of one provider from saved settings: what the cards, the fallback
@@ -95,7 +104,8 @@ export async function initSearchSettings() {
     var prov = provSel.value;
     if (!_searchKeyFields[prov]) { keyState.textContent = ''; return; }
     var st = _searchProviderState(prov, _settings);
-    var saved = !!String(_settings[_searchKeyFields[prov]] || _settings.search_api_key || '').trim();
+    var legacy = _searchOptionalKey[prov] ? '' : _settings.search_api_key;
+    var saved = !!String(_settings[_searchKeyFields[prov]] || legacy || '').trim();
     keyState.textContent = saved ? '\u2713 Saved' : (_searchOptionalKey[prov] ? 'Optional' : 'Not added yet');
     keyState.style.color = saved ? '#2e9e5b' : (st.tone === 'bad' ? 'var(--red)' : 'inherit');
   }
@@ -121,6 +131,7 @@ export async function initSearchSettings() {
     else if (prov === 'tavily') keyInput.placeholder = 'Tavily API key';
     else if (prov === 'serper') keyInput.placeholder = 'Serper API key';
     else if (prov === 'you_com') keyInput.placeholder = 'YDC_API_KEY (optional)';
+    else if (_searchOptionalKey[prov]) keyInput.placeholder = _searchLabels[prov] + ' API key (optional)';
     else keyInput.placeholder = 'API key';
     loadKeyForProvider(prov);
     updateKeyState();
