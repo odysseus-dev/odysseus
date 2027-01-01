@@ -20,6 +20,7 @@ _READ_TOOLS = frozenset({
     'list_emails', 'search_emails', 'read_email', 'scan_spam', 'scan_email_unsubscribes',
 })
 _UNCHANGED = 'so nothing changed.'
+_ONE_MAILBOX = 'Do not repeat the call for every account. If it is not clear, ask the user.'
 
 _ROW_START = re.compile(r'^\s*\d+\.\s+\*\*')
 _FIELD = re.compile(r'^\s*(UID|Folder|Account):\s*(.*?)\s*$')
@@ -32,10 +33,52 @@ _ACCOUNT_ROW = re.compile(r'^- \*\*(.*?)\*\*.*\n\s*email:\s*(.*?)\s*\n\s*id:\s*(
 _PERMANENT = re.compile(
     r"permanen|d[eé]finitiv|endg[uü]ltig|\bforever\b|\bfor good\b|\bexpunge\b|\bhard[- ]?delete"
     r"|\b(?:empty|clear|clean)\b[^.!?\n]*\b(?:trash|bin)\b", re.I)
-_EVERY_UNREAD = re.compile(r"\bunread\b|\bun-?opened\b|\bnon[- ]lus?\b|\bungelesen|\bno le[ií]d", re.I)
-_EVERYTHING = re.compile(r"\b(?:all|every\w*|inbox|mailbox|tou[st]\w*|alle\w*|tod[oa]s?)\b", re.I)
 _NEGATED = re.compile(r"\b(?:not|never|without|don['’]?t|do not|no)\b[^.,;!?\n]{0,24}$", re.I)
-_CONTINUES = 8  # words; a longer message states its own request
+
+# "All unread" reaches emails that nobody listed, so the request has to name all of
+# them: no count, no sender and no other limit may come before or after the target.
+_MESSAGES = r"(?:e-?mails|mails?|messages)"
+_ALL_UNREAD = (
+    r"(?:(?:all|every|each)\s+(?:of\s+)?(?:(?:my|the)\s+)?(?:\d+\s+)?(?:new\s+)?(?:unread|unopened)(?:\s+(?:" + _MESSAGES + r"|e-?mail|message|ones?))?"
+    r"|(?:(?:my|the)\s+)?(?:unread|unopened)\s+" + _MESSAGES +
+    r"|tou(?:s|tes)\s+(?:les|mes)\s+(?:e-?mails|mails|messages|courriels)\s+non[- ]lus"
+    r"|alle\s+(?:meine\s+)?ungelesenen\s+(?:e-?mails|mails|nachrichten)"
+    r"|todos\s+(?:los|mis)\s+(?:correos|mensajes)\s+no\s+le[ií]dos)")
+_IN_MAILBOX = r"(?:\s+(?:in|from)\s+(?:(?:my|the|both|all|this|that)\s+)*(?:[\w.@&'-]+\s+){0,3}?(?:inbox(?:es)?|mailbox(?:es)?|accounts?))"
+_WHOLE_MAILBOX = (
+    r"(?:everything|all\s+(?:my\s+)?" + _MESSAGES + r"|all\s+(?:of\s+)?the\s+" + _MESSAGES + r"(?=" + _IN_MAILBOX + r")"
+    r"|(?:my|the)\s+(?:(?:whole|entire)\s+)?(?:[\w.@&'-]+\s+){0,2}?(?:inbox|mailbox))")
+_TARGET_END = (
+    _IN_MAILBOX + r"?(?:\s+(?:as\s+(?:read|unread|seen)|comme\s+lus|als\s+gelesen|como\s+le[ií]dos"
+    r"|(?:to|in|into)\s+(?:(?:the|my)\s+)?(?:trash|bin|archive|junk|spam)|permanently|please|now))*"
+    r"\s*(?:$|[.,;!?\n]|(?:and|then)\b)")
+_EVERY_UNREAD = re.compile(r"\b" + _ALL_UNREAD + _TARGET_END, re.I)
+_EVERYTHING = re.compile(r"\b" + _WHOLE_MAILBOX + _TARGET_END, re.I)
+_LIMITED = re.compile(r"(?:\b(?:first|last|latest|newest|oldest|next|other|some|few|of|from|except|but|one|two|three|four|five"
+                      r"|six|seven|eight|nine|ten)|\d)\s+$", re.I)
+
+# The verb right before the target: "list my unread emails and delete the first" changes one email.
+_VERBS = {
+    'delete': r"delet\w*|remov\w*|trash|bin|move|clear|clean|supprim\w*|l[oö]sch\w*|elimin\w*|borr\w*",
+    'archive': r"archiv\w*|move",
+    'junk': r"junk|move|put|send|mark|report|flag",
+    'mark_read': r"mark\w*|marqu\w*|set|flag",
+    'mark_unread': r"mark\w*|marqu\w*|set|flag",
+}
+_ORDERS = {action: re.compile(r"\b(?:" + verbs + r")\s+(?:(?!(?:and|then|et|und|y)\b)[\w'’]+\s+){0,3}$", re.I)
+           for action, verbs in _VERBS.items()}
+
+_JUNK_ORDER = re.compile(r"\b(?:move|put|send|mark|report|flag)\b[^.;!?\n]*\b(?:junk|spam)\b|^\s*(?:please\s+)?junk\b", re.I)
+_READ_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bread\b", re.I)
+_UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
+
+# An answer that accepts the question as it was asked and adds nothing to it.
+_YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
+_YES_WORDS = frozenset(
+    "yes yeah yep yup sure ok okay go ahead do it them that those all please thanks thank you confirmed delete remove "
+    "permanently forever oui ja si sí merci danke gracias".split())
+# The app adds these lines below an answer.
+_OUTCOME_NOTE = re.compile(r"External operation\b.*")
 
 
 @dataclass(frozen=True)
@@ -259,12 +302,12 @@ class EmailTargets:
             for uid in uids if uid in self.places)
         if not common:
             return args, (f'These emails are not in one mailbox, {_UNCHANGED} Make one call per account and '
-                          f'folder. {shown}')
+                          f'folder, each with only the UIDs the user means there. {shown}')
         if not matches:
             return args, (f'The account or folder does not match the email that was found, {_UNCHANGED} '
                           f'Use the exact account and folder. {shown}')
         return args, (f'The same UID belongs to different emails, {_UNCHANGED} Pass the account and folder of '
-                      f'the email the user means. If that is not clear, ask the user. {shown}')
+                      f'the emails the user means, and only their UIDs. {_ONE_MAILBOX} {shown}')
 
 
 def _named_by_user(uid, text):
@@ -277,28 +320,82 @@ def _asks(pattern, text):
     return any(not _NEGATED.search(text[:match.start()]) for match in pattern.finditer(text))
 
 
+def _asks_for_all(pattern, action, text):
+    order = _ORDERS.get(action)
+    for match in pattern.finditer(text):
+        before = text[:match.start()]
+        if order and order.search(before) and not _NEGATED.search(before) and not _LIMITED.search(before):
+            return True
+    return False
+
+
 def _request(user_text, previous_answer):
     """The user's words, plus the question they answer when they only say yes."""
     user_text = str(user_text or '')
-    if len(user_text.split()) <= _CONTINUES and str(previous_answer or '').rstrip().endswith('?'):
-        # Only the question itself; the text before it may quote an email.
-        question = re.split(r'(?<=[.!?])\s+|\n', str(previous_answer).strip())[-1]
-        return f'{user_text}\n{question}'
-    return user_text
+    words = re.findall(r"[^\W\d_]+", user_text.casefold())
+    if not _YES.match(user_text.strip()) or not _YES_WORDS.issuperset(words):
+        return user_text
+    lines = str(previous_answer or '').strip().splitlines()
+    while lines and (not lines[-1].strip() or _OUTCOME_NOTE.match(lines[-1].strip())):
+        lines.pop()
+    # Only the question itself; the text before it may quote an email.
+    question = re.split(r'(?<=[.!?])\s+', lines[-1].strip())[-1] if lines else ''
+    return f'{user_text}\n{question}' if question.endswith('?') else user_text
 
 
 def _operation(tool, args):
-    if tool != 'bulk_email':
-        return tool
-    return {'delete': 'delete_email', 'archive': 'archive_email'}.get(str(args.get('action') or ''), tool)
+    """What a call does to an email, whichever tool carries it."""
+    if tool in {'bulk_email', 'manage_email_state'}:
+        action = str(args.get('action') or '')
+        return {'delete': 'delete_email', 'archive': 'archive_email'}.get(action, action)
+    if tool == 'mark_email_read':
+        return 'mark_unread' if args.get('read') is False else 'mark_read'
+    return tool
 
 
-def _failed_move(observations):
-    for seen in observations:
-        if (seen.earlier and seen.ran and not seen.ok and seen.tool in MOVE_TOOLS
-                and _UNCHANGED not in seen.text and 'is required' not in seen.text):
-            return seen
-    return None
+def _requested_operations(user_text):
+    from backend.agent.capabilities import email_mutation_scope
+
+    asked = {tool for tool in email_mutation_scope(user_text) if tool != 'bulk_email'}
+    for pattern, operation in ((_JUNK_ORDER, 'junk'), (_READ_ORDER, 'mark_read'), (_UNREAD_ORDER, 'mark_unread')):
+        if _asks(pattern, str(user_text or '')):
+            asked.add(operation)
+    return asked
+
+
+def _uids(args):
+    many = args.get('uids')
+    uids = [args.get('uid'), *(many if isinstance(many, list) else [many])]
+    return list(dict.fromkeys(str(uid).strip() for uid in uids if str(uid or '').strip()))
+
+
+def _failed_moves(observations):
+    return [seen for seen in observations
+            if seen.earlier and seen.ran and not seen.ok and seen.tool in MOVE_TOOLS
+            and _UNCHANGED not in seen.text and 'is required' not in seen.text]
+
+
+def _after_failure(tool, args, failures, targets, user_text):
+    """Whether a change must wait for the user because a delete or archive failed in this turn."""
+    operation = _operation(tool, args)
+    if operation in {_operation(seen.tool, seen.args) for seen in failures}:
+        return True
+    if operation not in _requested_operations(user_text) or args.get('all_unread'):
+        return True
+    # "Archive the first and delete the second": the second order is not about the first email.
+    uids = _uids(args)
+    place = targets.bind(args, uids, user_text)[0]
+    for seen in failures:
+        if seen.args.get('all_unread') or not uids:
+            return True
+        if not set(uids) & set(_uids(seen.args)):
+            continue
+        failed_place = targets.bind(seen.args, _uids(seen.args), user_text)[0]
+        if not all(where.get('account') for where in (place, failed_place)) or all(
+                str(place.get(key) or '').casefold() == str(failed_place.get(key) or '').casefold()
+                for key in ('account', 'folder')):
+            return True
+    return False
 
 
 def bind_email_change(name, args, *, user_text='', previous_answer='', observations=(), reader=None):
@@ -310,29 +407,24 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     tool = canonical_tool(name)
     if tool not in CHANGE_TOOLS or not isinstance(args, dict):
         return args, None
-    failure = _failed_move(observations) if tool != 'reply_to_email' else None
-    if failure is not None:
-        from backend.agent.capabilities import email_mutation_scope
-
-        operation = _operation(tool, args)
-        if (operation == _operation(failure.tool, failure.args)
-                or operation not in email_mutation_scope(user_text)):
-            return args, ('An email could not be deleted or archived in this turn, so this change was not made. '
-                          'Stop and tell the user what failed. Do not try another action or other emails.')
+    targets = EmailTargets(observations, reader)
+    failures = _failed_moves(observations) if tool != 'reply_to_email' else []
+    if failures and _after_failure(tool, args, failures, targets, user_text):
+        return args, ('An email could not be deleted or archived in this turn, so this change was not made. '
+                      'Stop and tell the user what failed. Do not try another action or other emails.')
     request = _request(user_text, previous_answer)
     if tool in {'delete_email', 'bulk_email'} and args.get('permanent') and not _asks(_PERMANENT, request):
         return args, (f'The user did not ask to delete permanently, {_UNCHANGED} '
                       'Move the email to Trash instead, or ask the user.')
     if tool == 'bulk_email' and args.get('all_unread'):
-        wanted = _asks(_EVERY_UNREAD, request) or (
-            args.get('action') == 'mark_read' and _asks(_EVERYTHING, request))
+        action = str(args.get('action') or '')
+        wanted = _asks_for_all(_EVERY_UNREAD, action, request) or (
+            action == 'mark_read' and _asks_for_all(_EVERYTHING, action, request))
         if not wanted:
             return args, (f'The user did not ask to change all unread emails, {_UNCHANGED} '
                           'Pass the uids of the emails the user means, or ask the user.')
         return args, None
-    many = args.get('uids')
-    uids = [args.get('uid'), *(many if isinstance(many, list) else [many])]
-    uids = list(dict.fromkeys(str(uid).strip() for uid in uids if str(uid or '').strip()))
+    uids = _uids(args)
     if not uids:
         return args, None
-    return EmailTargets(observations, reader).bind(args, uids, user_text)
+    return targets.bind(args, uids, user_text)

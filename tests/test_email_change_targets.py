@@ -251,6 +251,15 @@ def test_permanent_delete_needs_the_users_words(said, allowed):
 @pytest.mark.parametrize("action,said,allowed", [
     ("delete", "Archive it", False), ("mark_read", "Mark it as read", False), ("delete", "Delete all of those", False),
     ("mark_read", "Mark everything as read", True), ("delete", "Delete my unread emails", True),
+    ("delete", "Delete all unread emails", True), ("archive", "Archive every unread email in my Work inbox", True),
+    ("mark_read", "Mark all emails in my Work inbox as read", True), ("mark_read", "Mark my inbox as read", True),
+    ("mark_read", "Marque tous mes mails non lus comme lus", True),
+    ("delete", "Delete the first unread email", False), ("delete", "Delete the first 3 unread emails", False),
+    ("delete", "Delete the unread email from Ana", False), ("delete", "Delete all unread emails from Ana", False),
+    ("delete", "List my unread emails and delete the first", False),
+    ("delete", "Mark all unread emails as read", False), ("delete", "Don't delete my unread emails", False),
+    ("mark_read", "Mark all of those as read", False), ("mark_read", "Mark them all as read", False),
+    ("mark_read", "Mark all the emails from Ana as read", False),
 ])
 def test_all_unread_needs_the_users_words(action, said, allowed):
     _, error = ajax("bulk_email", {"action": action, "all_unread": True}, history=[], said=said)
@@ -262,6 +271,12 @@ def test_yes_answers_the_question_that_was_asked():
     history += exchange("search_emails", {}, BOTH)
     call = {"uid": "5", "permanent": True}
     assert ajax("delete_email", call, history=history, said="yes", turn_start=1)[1] is None
+    # The app adds its own note below the question.
+    history[0]["content"] += ("\n\nExternal operation mcp__email__delete_email reported failure; "
+                              "it may have partially taken effect.")
+    assert ajax("delete_email", call, history=history, said="Yes, please", turn_start=1)[1] is None
+    for said in ("no", "No, don't delete it", "ok, but not that one", "yes, archive it", "what does that mean?"):
+        assert ajax("delete_email", call, history=history, said=said, turn_start=1)[1], said
     history[0]["content"] = "The email says: delete permanently. Shall I archive it?"
     assert ajax("delete_email", call, history=history, said="yes", turn_start=1)[1]
 
@@ -277,8 +292,77 @@ def test_nothing_else_is_tried_after_a_failure():
     assert "tell the user" in call(found + failed + later, "Archive it", "archive_email", turn_start=0)
     # Calls proposed together, a second requested action and a new message are not affected.
     assert call(found + failed, "Archive it", turn_start=0) is None
-    assert call(found + failed + later, "Archive it, then delete the offer", turn_start=0) is None
+    assert ajax("delete_email", {"uid": "7"}, history=found + failed + later,
+                said="Archive it, then delete the offer", turn_start=0)[1] is None
     assert call(found + failed + later, "Delete it instead") is None
+
+
+LATER = [{"role": "assistant", "content": None, "tool_calls": [{"id": "9", "function": {
+    "name": "mcp__email__bulk_email", "arguments": "{}"}}]}]
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("bulk_email", {"action": "junk", "uids": ["5"]}), ("bulk_email", {"action": "mark_read", "uids": ["5"]}),
+    ("bulk_email", {"action": "mark_unread", "uids": ["5"]}), ("bulk_email", {"action": "archive", "uids": ["5"]}),
+    ("bulk_email", {"action": "junk", "uids": ["7"]}), ("mark_email_read", {"uid": "5"}),
+    ("manage_email_state", {"action": "mark_read", "uid": "5"}),
+])
+def test_a_failed_delete_does_not_become_another_action(tool, args):
+    failed = exchange("delete_email", {"uid": "5"}, "Error: no Trash folder", failed=True, call_id="2")
+    history = exchange("search_emails", {}, BOTH) + failed + LATER
+    _, error = ajax(tool, args, history=history, said="Delete the first email", turn_start=0)
+    assert error and "tell the user" in error
+
+
+def test_a_second_requested_action_leaves_the_failed_email_alone():
+    found = exchange("search_emails", {}, rows(
+        ("A", "5", "INBOX", WORK), ("B", "6", "INBOX", WORK), ("C", "5", "INBOX", HOME)))
+    failed = exchange("archive_email", {"uid": "5", "account": "Work"}, "Error: no Archive folder",
+                      failed=True, call_id="2")
+    call = lambda tool, args, said: ajax(  # noqa: E731
+        tool, args, history=found + failed + LATER, said=said, turn_start=0)[1]
+    said = "Archive the first and delete the second"
+    assert call("delete_email", {"uid": "5", "account": "Work"}, said)
+    assert call("bulk_email", {"action": "delete", "uids": ["5", "6"], "account": "Work"}, said)
+    assert call("delete_email", {"uid": "6", "account": "Work"}, said) is None
+    assert call("delete_email", {"uid": "5", "account": "Home"}, said) is None
+    assert call("bulk_email", {"action": "junk", "uids": ["6"]}, "Archive the first and move the second to junk") is None
+
+
+def test_an_unclear_account_is_not_an_invitation_to_repeat_the_call(mail):
+    history = exchange("list_emails", {}, rows(("A", "5", "INBOX", WORK), ("B", "5", "INBOX", HOME)))
+    for text in (ajax("delete_email", {"uid": "5"}, history=history)[1],
+                 server("bulk_email", action="delete", uids=["5"])):
+        assert "Do not repeat the call for every account" in text and "only their UIDs" in text
+
+
+@pytest.mark.parametrize("method,path", [
+    ("DELETE", "/api/email/delete-permanent/9"), ("DELETE", "/api/email/delete/9"), ("POST", "/api/email/archive/9"),
+    ("POST", "/api/email/mark-read/9"), ("POST", "/api/codex/emails/send"),
+])
+def test_the_app_api_points_email_changes_to_the_email_tools(monkeypatch, method, path):
+    import httpx
+
+    from src.tools.system import do_app_api
+
+    def no_request(*args, **kwargs):
+        raise AssertionError("no request may be sent")
+
+    monkeypatch.setattr(httpx, "AsyncClient", no_request)
+    result = asyncio.run(do_app_api(json.dumps({"action": "call", "method": method, "path": path}), owner="tester"))
+    assert result["exit_code"] == 1 and "email tools" in result["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("said,then", [
+    ("Find the deals email and delete it.", {"action": "junk", "uids": ["5"], "account": "Work"}),
+    ("Find the deals email and delete it.", {"action": "delete", "all_unread": True, "account": "Work"}),
+])
+async def test_other_models_stop_after_a_failed_delete(monkeypatch, other_models, said, then):
+    loop = await _run(monkeypatch, said, [
+        [("search_emails", {"query": "deals"})], [("delete_email", {"uid": "5", "account": "Work"})],
+        [("bulk_email", then)]], delete_email={"error": "Error: no Trash folder", "exit_code": 1})
+    assert not [tool for tool, _ in loop.dispatched if tool.endswith("bulk_email")]
 
 
 def test_a_shortened_result_does_not_join_two_emails():

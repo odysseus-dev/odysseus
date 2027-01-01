@@ -355,7 +355,8 @@ def _change_account_error(name: str, arguments: dict) -> str | None:
     selector = str(arguments.get("account") or "").strip()
     if not selector:
         return (f"Error: there are several email accounts and none was given, so nothing changed. "
-                f"Pass the account of the email the user means, or ask the user. Accounts: {labels}")
+                f"Pass the account of the emails the user means, and only their UIDs. Do not repeat the call "
+                f"for every account. If it is not clear, ask the user. Accounts: {labels}")
     wanted = selector.lower()
     if any(wanted in {str(row.get("id") or "").lower(), _account_label(row).lower()} for row in rows):
         return None
