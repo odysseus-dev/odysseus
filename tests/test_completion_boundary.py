@@ -678,3 +678,37 @@ def test_explicit_operations_bind_to_their_own_tools():
     assert completion_answer(claim, ledger, ledger.evaluate()) == (claim, "")
     assert completion_answer("I ran manage_notes with action=delete and manage_calendar with action=list.",
                              ledger, ledger.evaluate())[1]
+
+
+async def _ajax_reply(answer, model='Ajax', tool=None):
+    @with_completion_gate
+    async def stream(messages, model=None):
+        if tool:
+            await tool
+        yield _event({'delta': answer})
+        yield _event({'type': 'agent_terminal', 'data': {'round_texts': [answer]}})
+        yield DONE
+
+    messages = [{'role': 'user', 'content': 'remember my door code is 4411'}]
+    return _shown([chunk async for chunk in stream(messages, model=model)])
+
+
+@pytest.mark.asyncio
+async def test_ajax_keeps_its_own_words_after_a_tool_that_worked():
+    answer = 'I have updated the report file.'
+    shown = await _ajax_reply(answer, tool=_successful_tool(ToolBlock('bash', 'true')))
+    assert shown == answer
+    assert 'omitted' in await _ajax_reply(answer, model='other', tool=_successful_tool(ToolBlock('bash', 'true')))
+
+
+@pytest.mark.asyncio
+async def test_ajax_says_plainly_that_no_tool_was_used():
+    from src.agent_runtime.completion import NO_TOOL_USED
+    answer = 'I have updated the report file.'
+    assert await _ajax_reply(answer) == f'{answer}\n\n{NO_TOOL_USED}'
+    assert await _ajax_reply('The capital of France is Paris.') == 'The capital of France is Paris.'
+
+
+@pytest.mark.asyncio
+async def test_ajax_thoughts_do_not_stay_in_the_answer():
+    assert (await _ajax_reply('Maybe I should check again.\n</think>\n\nIt is 4411.')).strip() == 'It is 4411.'

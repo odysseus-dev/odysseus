@@ -246,6 +246,7 @@ async def test_mcp_send_email_stages_with_visible_owner_account_id(tmp_path, mon
     )
 
     assert "Draft staged for approval" in out[0].text
+    assert "Only the user can approve it" in out[0].text
     conn = sqlite3.connect(scheduled_path)
     try:
         row = conn.execute(

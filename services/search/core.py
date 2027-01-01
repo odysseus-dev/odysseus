@@ -36,6 +36,7 @@ from .cache import (
 from .query import _cache_duration_for_query
 from .ranking import rank_search_results
 from .providers import (
+    refused_engines,
     searxng_search_api,
     brave_search,
     duckduckgo_search,
@@ -1041,6 +1042,7 @@ def comprehensive_web_search(
     provider_chain = _build_provider_chain(search_provider)
 
     search_results = []
+    refused_engines.set({})
     provider_attempts = {}
     for provider_name in provider_chain:
         last_err = None
@@ -1102,7 +1104,17 @@ def comprehensive_web_search(
     if not search_results:
         tally = ", ".join(f"{p}:{r}" for p, r in provider_attempts.items()) or "no providers configured"
         any_errors = any(r.startswith("error") for r in provider_attempts.values())
-        if any_errors:
+        refused = refused_engines.get()
+        if refused:
+            reasons = ", ".join(f"{name}: {reason}" for name, reason in sorted(refused.items()))
+            msg = (
+                f"No search results: some search engines refused the request ({reasons}). "
+                "So this does not mean there is nothing to find. Tell the user that in one short line. "
+                "If you answer from memory, say that you could not check it. "
+                "It often works again after a while. To use another search provider: "
+                "[Open Web Search settings](#settings-search--web-search)"
+            )
+        elif any_errors:
             msg = f"Web search failed — all providers errored or returned empty. Tried: {tally}"
         else:
             msg = (
