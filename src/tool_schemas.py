@@ -1959,7 +1959,7 @@ FUNCTION_TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["mark_read", "mark_unread", "archive", "delete", "junk"], "description": "Bulk action to perform"},
+                    "action": {"type": "string", "enum": ["mark_read", "mark_unread", "archive", "unarchive", "delete", "junk"], "description": "Bulk action to perform. unarchive puts archived emails back in the inbox (folder=Archive)"},
                     "uids": {"type": "array", "items": {"type": "string"}, "description": "UIDs from the latest list_emails result"},
                     "all_unread": {"type": "boolean", "description": "Operate on all unread messages in folder instead of explicit UIDs"},
                     "folder": {"type": "string", "description": "IMAP folder (default: INBOX)"},
