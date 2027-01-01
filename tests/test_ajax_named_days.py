@@ -150,3 +150,13 @@ async def test_a_single_reminder_rings_without_the_model(monkeypatch):
     assert (await system.do_manage_tasks(json.dumps(args), owner="alice"))["exit_code"] == 0
     assert saved == [({"action": "create_event", "summary": "Email Anna", "reminder_minutes": 0,
                        "local_start": {"date": "2027-01-01", "time": "17:32"}}, "alice")]
+
+
+@pytest.mark.parametrize("text, saved", [
+    ("Remind me in 4 minutes to walk the dog", "17:34"), ("Remind me at 9pm to walk the dog", "21:30"),
+    ("Move dinner to 21:30", "21:30")])
+def test_a_second_thought_keeps_the_named_delay(text, saved):
+    args = {"action": "update_event", "uid": "1", "local_start": {"date": "2027-01-01", "time": "21:30"}, "reminder_minutes": 1}
+    preview.split_local_times("manage_calendar", args, text)
+    assert args["local_start"] == {"date": "2027-01-01", "time": saved}
+    assert args["reminder_minutes"] == (0 if saved == "17:34" else 1)

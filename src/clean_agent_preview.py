@@ -2035,9 +2035,14 @@ def match_later_today(args, user_text, *keys):
 def match_relative_start(args, user_text):
     """Set the start of "in 20 minutes" from the clock, and remind at that time unless told otherwise."""
     text = str(user_text or '')
-    if args.get('action') != 'create_event' or _LEAD_TIME.search(text):
+    # In the same turn a small model can "correct" the time it has just set.
+    corrects = (args.get('action') == 'update_event' and args.get('local_start')
+                and re.search(r'\bremind\s+(?:me|us)\b', text, re.I))
+    if (args.get('action') != 'create_event' and not corrects) or _LEAD_TIME.search(text):
         return
     start = _delayed_start(text)
+    if corrects and start is None:
+        return
     if start is not None:
         for key in ('dtstart', 'dtend', 'local_end', 'timezone', 'all_day'):
             args.pop(key, None)
