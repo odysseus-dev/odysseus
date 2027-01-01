@@ -4863,6 +4863,7 @@ def setup_chat_routes(
                 yield f"data: {json.dumps({'type': 'memories_used', 'data': ctx.used_memories})}\n\n"
 
             # Run research as a background task (survives page refresh)
+            _asking_research_questions = False
             if effective_do_research:
                 _r_ep, _r_model, _r_headers = _resolve_research_endpoint(sess)
                 _header_names = sorted(str(k) for k in (_r_headers or ()))
@@ -4886,11 +4887,13 @@ def setup_chat_routes(
                         "The user wants to start deep web research. Before searching, ask 2-3 brief "
                         "clarifying questions to understand exactly what they want to know. For example: "
                         "what aspects matter most, are they comparing to something, what's their context "
-                        "(moving, traveling, curiosity). Be conversational. Keep it short."
+                        "(moving, traveling, curiosity). Be conversational. Keep it short. Do not answer "
+                        "the question itself yet, however simple it is: the research starts after their reply."
                     })
                     if foreground_policy.enabled:
                         getattr(ctx, "route_messages", ctx.messages).insert(0, dict(ctx.messages[0]))
                     _skip_research = True
+                    _asking_research_questions = True
                 else:
                     _skip_research = False
 
@@ -5231,7 +5234,7 @@ def setup_chat_routes(
                 yield "data: [DONE]\n\n"
                 _clear_stream_record()
                 return
-            elif chat_mode == "chat":
+            elif chat_mode == "chat" or _asking_research_questions:
                 _chat_start = time.time()
                 _answered_by = None  # set if the selected model failed and a fallback answered
                 _requested_model = sess.model

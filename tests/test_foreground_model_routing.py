@@ -148,6 +148,7 @@ def _chat_stream_endpoint(
     session_model="selected-model",
     session_history=(),
     attachment_meta=(),
+    research_handler=None,
 ):
     def add_message(message):
         captured.setdefault("added_messages", []).append(message)
@@ -297,7 +298,7 @@ def _chat_stream_endpoint(
         SimpleNamespace(),
         SimpleNamespace(),
         SimpleNamespace(),
-        SimpleNamespace(),
+        research_handler or SimpleNamespace(),
         SimpleNamespace(),
     )
     return next(route.endpoint for route in router.routes if route.path == "/api/chat_stream")
@@ -509,6 +510,27 @@ async def test_chat_stream_normal_reply_retires_pending_action_but_keeps_taint(
     assert "exact_approval" not in captured
     assert captured["agent_external_untrusted_context_seen"] is True
     assert chat_routes.tool_approval_store.peek(pending.approval_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "agent"])
+async def test_questions_before_research_are_asked_without_tools(monkeypatch, mode):
+    captured, modes = {}, []
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, mode, captured,
+        research_handler=SimpleNamespace(_get_session_json=lambda _session_id: None),
+    )
+    monkeypatch.setattr(chat_routes, "set_session_mode", lambda _session_id, value, **_kwargs: modes.append(value))
+    request = _RouteRequest(mode)
+    request._form.update({"use_research": "true", "compare_mode": ""})
+
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+
+    assert "chat" in captured
+    assert "agent" not in captured
+    assert modes[-1] == "research_pending"
 
 
 @pytest.mark.asyncio
