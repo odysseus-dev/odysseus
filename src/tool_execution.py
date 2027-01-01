@@ -1639,6 +1639,14 @@ def _owner_is_present(owner, authority, security_context) -> bool:
             and trusted_full_access(owner))
 
 
+def _opens_a_page(content) -> bool:
+    try:
+        args = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        return False
+    return isinstance(args, dict) and str(args.get("action") or "").lower() in {"open", "goto", "navigate", "search"}
+
+
 async def _legacy_private_browser(operation, transport, *, progress_cb=None, session_id=None, owner=None):
     from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
     from src.live_browser import PROFILE_DIR, SESSION_NAME, live_browser
@@ -1660,6 +1668,7 @@ async def _legacy_private_browser(operation, transport, *, progress_cb=None, ses
     try:
         if shared:
             async with live_browser.lock:
+                await live_browser.use_tab_of_chat(session_id, _opens_a_page(operation.input))
                 result = await PrivateBrowserTool().execute(operation.input, ctx)
         else:
             result = await PrivateBrowserTool().execute(operation.input, ctx)

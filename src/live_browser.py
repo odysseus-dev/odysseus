@@ -67,6 +67,8 @@ _POPUP_RETRY_RE = re.compile(r", then retry `[\w-]+`\.\s*\Z")
 PROFILE_DIR = Path(DATA_DIR) / "live_browser" / "profile"
 _TIMEOUT = 90
 _OPEN_TIMEOUT = 45
+# A chat counts as browsing for this many seconds after its last browser step.
+_CHAT_BROWSING_FOR = 120
 _STREAM_TIMEOUT = 12
 AUDIO_SINK = "odybrowser"
 AUDIO_MONITOR = f"{AUDIO_SINK}.monitor"
@@ -359,6 +361,9 @@ class LiveBrowser:
         self._home_url = ""
         self._clear_on_close = False
         self._proxy: LiveBrowserProxy | None = None
+        self._chat = ""
+        self._chat_used = 0.0
+        self._chat_tabs: dict[str, str] = {}
 
     async def _ensure_proxy(self) -> None:
         if self._proxy is not None:
@@ -968,6 +973,35 @@ class LiveBrowser:
                 current.cancel()
             self._task = asyncio.create_task(self._open_task(target))
             return {"running": True, "starting": True, "url": target}
+
+    async def use_tab_of_chat(self, chat: str | None, opens_page: bool) -> None:
+        """Give chats that browse at the same time a tab each. Hold ``lock`` while calling this.
+
+        A single chat keeps to the tab that is open, so it sees the page the user is looking at.
+        """
+        chat = str(chat or "")
+        busy = bool(self._chat) and time.monotonic() - self._chat_used < _CHAT_BROWSING_FOR
+        previous, self._chat, self._chat_used = self._chat, chat, time.monotonic()
+        if not chat or not previous or chat == previous:
+            return
+        known = self._chat_tabs.get(chat)
+        if not known and not (busy and opens_page):
+            return
+        try:
+            result = await self._run("tab", "list", "--json", timeout=_STREAM_TIMEOUT)
+            tabs = [tab for tab in (result.get("data") or {}).get("tabs") or [] if isinstance(tab, dict)]
+            active = next((str(tab.get("tabId") or "") for tab in tabs if tab.get("active")), "")
+            open_tabs = {str(tab.get("tabId") or "") for tab in tabs}
+            self._chat_tabs = {key: tab for key, tab in self._chat_tabs.items() if tab in open_tabs}
+            if active:
+                self._chat_tabs[previous] = active
+            if known and known in open_tabs:
+                if known != active:
+                    await self._run("tab", known, timeout=_STREAM_TIMEOUT)
+            elif busy and opens_page:
+                await self._run("tab", "new", "about:blank", timeout=_OPEN_TIMEOUT)
+        except LiveBrowserError as exc:
+            logger.debug("Could not change the browser tab: %s", exc)
 
     async def tabs(self) -> dict[str, Any]:
         """Return the browser's open tabs and which one is active."""
