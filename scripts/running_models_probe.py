@@ -23,6 +23,7 @@ ENGINES = (
     ("LMDeploy", r"\blmdeploy\b"),
     ("KoboldCpp", r"\bkoboldcpp"),
     ("LM Studio", r"\blm[ -]?studio\b"),
+    ("Strata", r"\bserve[./\\]server\b.*--engine[= ]strata\b"),
 )
 WRAPPERS = {"sh", "bash", "zsh", "dash", "fish", "ssh", "autossh", "tmux", "screen", "grep", "sudo", "systemd-run", "docker", "cmd", "powershell", "pwsh"}
 # Tried when the listening process belongs to another user or a container.
@@ -52,6 +53,7 @@ def engine_of(args):
 
 def started_as(args):
     """The model name a command line gives, for servers that do not tell it without a key."""
+    args = re.sub(r"""(python[\d.]*(?:\.exe)?"?)\s+-m\s+\S+""", r"\1", args, count=1)  # "-m" names a module here
     match = re.search(r"--(?:alias|served-model-name)[= ]+([^\s,-][^\s,]*)", args) \
         or re.search(r"(?:\s-m|--model|--model-path|\bvllm serve)[= ]+([^\s-]\S*)", args)
     return re.split(r"[/\\]", match.group(1).strip("\"'").rstrip("/"))[-1] if match else ""

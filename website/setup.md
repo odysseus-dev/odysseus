@@ -572,6 +572,32 @@ adapter (and the 0.9 GB vision file for GGUF).
 | [MLX 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-4bit) | 8 GB (7.5 GB model) | Apple Silicon, 16 GB RAM only with other apps closed (native macOS) | MLX |
 | [MLX 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-8bit) | 11 GB (10.4 GB model) | Apple Silicon, 32 GB+ RAM (native macOS) | MLX |
 
+## Models larger than your graphics card
+
+[Strata](https://github.com/Niko1221/Strata) is a separate model server that
+keeps the part of a model that does not fit your graphics card in RAM or on the
+SSD. Odysseus uses it like any other local model server. Cookbook does not
+install or start it.
+
+1. Install Strata as its README describes, and only from there: it warns about
+   lookalike sites with malware.
+2. Start a model. This example is made for a 12 GB card, also runs on smaller
+   ones, and needs 38 GB of disk space (28 GB with `--ple q4`):
+   ```bash
+   strata launch --family qwen4-35b-a3b --model Compact --context 64k
+   ```
+   Keep the context at 64k or more. In agent mode the list of tools alone takes
+   about 25,000 tokens.
+3. In Odysseus, open **Settings > Add Models**, click **Scan**, then **Add to
+   Odysseus** next to the model.
+
+**Odysseus in Docker, or on another computer:** Add `--access lan` to the command.
+Strata then listens on your network and creates an API key, which
+`strata launch --show-key` prints. Under **Add Models**, enter
+`http://host.docker.internal:8080/v1` (Docker) or the address of the computer
+Strata runs on, choose **API key** in the **...** menu, paste the key and click
+**Add**.
+
 ## Troubleshooting & Advanced Setup
 
 ### Upgrading native installs to remove `chromadb-client` and `orjson`
