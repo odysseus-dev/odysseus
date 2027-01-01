@@ -133,7 +133,7 @@ async def test_an_answer_that_was_not_checked_says_so(off, chunks, warned):
 
 def test_ajax_gets_the_question_when_the_picked_tool_is_off():
     from src import ajax_loop, clean_agent_preview
-    from src.turn_contract import TurnContract
+    from src.turn_contract import TurnContract, bind_turn_contract
 
     def contract(**fields):
         return TurnContract(**{**dict(
@@ -142,9 +142,11 @@ def test_ajax_gets_the_question_when_the_picked_tool_is_off():
             schema_json=(json.dumps({"type": "function", "function": {"name": "manage_notes"}}),)), **fields})
 
     base = contract()
-    got = ajax_loop._without_tools_that_are_off(base, {"web_search"})
+    with bind_turn_contract(None):
+        got = ajax_loop._without_tools_that_are_off(base, {"web_search"})
+        nothing_left = ajax_loop._without_tools_that_are_off(base, {"manage_notes"})
     assert not got.unavailable and got.offered == {"manage_notes"}
-    assert not ajax_loop._without_tools_that_are_off(base, {"manage_notes"}).offered
+    assert not nothing_left.offered
     history = [{"role": "user", "content": "Who is the pope?"}]
     clean_agent_preview.add_clock(history, ajax_loop._tools_off_note({"web_search"}))
     assert "web search is off" in history[0]["content"] and history[1]["content"] == "Who is the pope?"
