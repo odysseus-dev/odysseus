@@ -161,3 +161,27 @@ def test_plain_list_requests(message):
 ])
 def test_anything_else_goes_back_to_the_model(message):
     assert not preview.plain_list_request(message)
+
+
+@pytest.mark.parametrize("result, expected", [
+    ({"error": "Provider error", "image_edit_status": 404}, "doesn't support"),
+    ({"error": "Provider error", "image_edit_status": 429}, "busy"),
+    ({"image_url": "/api/generated-image/example.png", "image_id": UID}, "edited image"),
+])
+def test_prompt_edit_finishes_without_regeneration(monkeypatch, result, expected):
+    args = {"action": "prompt", "image_id": UID, "prompt": "Make the cube blue"}
+    monkeypatch.setitem(KINDS, "edit", ("image_editing", "edit_image", args, result, None, None, "", ""))
+    text, requests, ran = _turn(monkeypatch, "edit", "Edit this image to make the cube blue")
+    assert ran == ["prompt"]
+    assert len(requests) == 1
+    assert expected in text
+
+
+def test_gallery_lookup_can_still_correct_the_image_id(monkeypatch):
+    args = {"action": "prompt", "image_id": "cube", "prompt": "Make the cube blue"}
+    lookup = {"error": f"Image not found. Try {UID}"}
+    monkeypatch.setitem(KINDS, "edit", ("image_editing", "edit_image", args, lookup, None, None, "", ""))
+    text, requests, ran = _turn(monkeypatch, "edit", "Edit this image to make the cube blue")
+    assert ran == ["prompt"]
+    assert len(requests) == 2
+    assert text == "MODEL ANSWER"

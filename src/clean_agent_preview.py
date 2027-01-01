@@ -1120,6 +1120,20 @@ def page_listing_response(entries, user_text, max_items=10):
     return ('In page order:\n\n' + '\n'.join(rows)) if rows else ''
 
 
+def image_edit_failure_response(result):
+    """Only stop on provider failures. Gallery lookup errors can supply a corrected image ID."""
+    status = result.get('image_edit_status')
+    if status in (404, 405):
+        return "This endpoint doesn't support the requested image edit. Check the image editing model in Settings."
+    if status == 429:
+        return "The image editor is busy or rate limited. Please try again later."
+    if status == 415:
+        return "The editor couldn't read the image. Try a PNG, JPEG or WebP."
+    if isinstance(status, int) and 400 <= status < 600:
+        return f"The image editor returned HTTP {status}. I couldn't complete the edit."
+    return ''
+
+
 def calendar_terminal_response(raw, *, user_text='', max_items=8):
     """Render linked calendar evidence compactly without another LLM pass."""
     from src.ajax_loop import _calendar_list_summary_from_tool_output
@@ -10822,6 +10836,17 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         round_recovery_messages.append(
                             'The panel is open, but the request itself is not done. '
                             'Do it now with the tool that adds or changes the item.')
+                    if (execution_attempted and block is not None and block.tool_type == 'edit_image'
+                            and args.get('action') == 'prompt' and not policy_denied):
+                        failure = image_edit_failure_response(result) if failed else ''
+                        if failure:
+                            structured_terminal_response = failure
+                            skipped_calls.update(range(index + 1, len(proposed)))
+                            break
+                        if (not failed and result.get('image_url') and len(proposed) == 1
+                                and set(turn_contract.capabilities) == {'image_editing'}
+                                and set(turn_contract.required) <= {'edit_image'}):
+                            structured_terminal_response = "Here is the edited image."
                     if policy_denied:
                         refused_calls += 1
                         # The refused call never ran. Ajax sees the error and may try another way, as in its benchmark.
