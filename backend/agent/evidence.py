@@ -100,13 +100,13 @@ class CompletionRequirements:
     unresolved_commands: tuple[str, ...] = ()
     # Set only from the trusted request or the server turn contract.
     action_requested: bool = False
-    # The user's own words ask for a change to their mail.
-    mail_change_requested: bool = False
+    # Whether the user's own words order a change to their mail ('change') or ask about something ('question').
+    mail_request: str = ''
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data.pop("action_requested")
-        data.pop("mail_change_requested")
+        data.pop("mail_request")
         data["required_artifacts"] = list(self.required_artifacts)
         data["verifier_commands"] = list(self.verifier_commands)
         # Emitted only when present so every other payload keeps its prior shape.
@@ -850,7 +850,7 @@ class EvidenceLedger:
     def mail(self) -> MailReport:
         """The mail changes that the built-in email server reported on."""
         return MailReport(
-            self._mail_calls, changed_elsewhere=self._changed_elsewhere, asked=self.requirements.mail_change_requested,
+            self._mail_calls, changed_elsewhere=self._changed_elsewhere, request=self.requirements.mail_request,
             mail_was_read=any(ok and tool in {"mcp__email__list_emails", "mcp__email__search_emails", "mcp__email__read_email"}
                               for tool, _action, ok, _id, _arguments in self._operations))
 

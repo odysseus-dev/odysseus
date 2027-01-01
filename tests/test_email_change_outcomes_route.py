@@ -173,6 +173,9 @@ OUTCOMES = {
 }
 
 
+QUESTIONS = ("Tell me if my reply to Boss went out.", "Please check that the delete worked.",
+             "Could you check if the Weekly Deals emails were deleted?")
+TRUE_ANSWER = "Yes. The reply to Boss was sent, and all three Weekly Deals emails have been deleted."
 NEVER_DELETED = "All 2 emails from Weekly Deals have been deleted."
 WRONG_ACCOUNT = "Error: Email account not found for selector 'bob@example.com'. Available accounts: Home"
 
@@ -199,6 +202,14 @@ def played(tmp_path_factory):
     work = [delete[0], {**delete[1], "account": "Work"}]
     cases.append(["two accounts", CHANGES["delete"][0], [SEARCH, delete, work, "I deleted the emails."],
                   [OUTCOMES["delete", "partial"][0], OUTCOMES["delete", "done"][0]]])
+    reply = ["mcp__email__reply_to_email", {"uid": "41", "body": "Thanks"}]
+    for number, question in enumerate(QUESTIONS):
+        # The change was made in an earlier turn. This one only looks.
+        cases.append([f"question {number}", question, [SEARCH, TRUE_ANSWER, TRUE_ANSWER], None])
+    cases.append(["reply", "Reply to the offers email saying thanks",
+                  [SEARCH, ["mcp__email__send_email", {"to": "deals@example.com", "subject": "Re: Offers", "body": "Thanks"}],
+                   reply, "I sent your reply."],
+                  "Replied to UID 41: 'Re: Offers' → ['deals@example.com']"])
     missing = [delete[0], {"action": "delete", "uids": ["99"]}]
     cases += [
         ["refused delete", CHANGES["delete"][0], [SEARCH, missing, NEVER_DELETED, NEVER_DELETED], None],
@@ -278,12 +289,27 @@ def test_a_delete_in_two_accounts_gives_one_total(played, model):
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("case", ["refused delete", "no delete"])
 def test_a_delete_that_never_ran_is_not_claimed(played, case, model):
-    turn, fact = played[case][model], "No emails were moved to Trash."
+    turn, fact = played[case][model], "No emails were moved to Trash for this request."
     assert turn["calls"] == []
     if model == "Ajax":
         assert turn["saved"] == f"{NEVER_DELETED}\n\n{fact}"
     else:
         assert fact in turn["saved"] and NEVER_DELETED not in turn["saved"]
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("number", range(len(QUESTIONS)))
+def test_a_true_answer_about_an_earlier_change_gets_no_false_line(played, number, model):
+    saved = played[f"question {number}"][model]["saved"]
+    assert "for this request" not in saved and "was not sent" not in saved
+    if model == "Ajax":
+        assert saved == TRUE_ANSWER
+
+
+def test_a_reply_after_a_refused_send_is_reported_once(played):
+    # Ajax may not answer an email with a new one. The other engine asks for approval here.
+    turn = played["reply"]["Ajax"]
+    assert turn["calls"] == ["reply_to_email"] and turn["saved"] == "I sent your reply."
 
 
 @pytest.mark.parametrize("model", MODELS)

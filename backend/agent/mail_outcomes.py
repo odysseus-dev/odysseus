@@ -43,6 +43,9 @@ class MailOutcome:
     no_account: bool = False   # refused before any mailbox was chosen
     refused: bool = False   # the app did not run it
     no_such_email: bool = False   # refused because nothing that was asked for has this UID
+    reply: bool = False   # an answer to an email, whose recipient only the server knows
+    subject: str = ''   # of an email to send, without "Re:"
+    answers: bool = False   # whether its subject has one
     parts: tuple[int, ...] = ()   # what each call changed, when several were added up
     rest_unchanged: bool = True   # False once a later call changed more
 
@@ -75,6 +78,15 @@ _NO_SUCH_EMAIL = re.compile(
     r'was not (?:returned by|in) a successful email result|must be an exact identifier|does not match the email', re.I)
 _DRAFTED = re.compile(r'Created Odysseus (?:email|reply) draft |Generated AI reply and created ')
 _ADDRESS = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
+
+
+# "Replied to UID 42: 'Re: Budget' → ['boss@example.com']". Only the last arrow is the server's own.
+_REPLIED = re.compile(r"Replied to UID \d+: '(.*)' → ([^→]*)$", re.S)
+_RE = re.compile(r'\s*re:\s*', re.I)
+
+
+def _subject(text: str) -> str:
+    return _RE.sub('', text, count=1).strip().casefold() if _RE.match(text) else text.strip().casefold()
 
 
 def _operation(tool: str, arguments: Mapping[str, Any]) -> str:
@@ -117,8 +129,14 @@ def mail_outcome(tool: str, arguments: Any, report: str, *, succeeded: bool, act
     outcome = MailOutcome(operation, MailState.UNKNOWN, 0, len(set(selected)),
                           frozenset((*place, uid) for uid in selected), recipient,
                           frozenset(address.casefold() for address in _ADDRESS.findall(str(arguments.get('to') or ''))),
-                          action_id, in_place)
+                          action_id, in_place, reply=tool == PREFIX + 'reply_to_email',
+                          subject=_subject(place[0]) if operation == 'send' else '',
+                          answers=operation == 'send' and _RE.match(place[0]) is not None)
     report = str(report or '').strip()
+    answered = _REPLIED.match(report) if succeeded and outcome.reply else None
+    if answered:
+        outcome = replace(outcome, subject=_subject(answered[1]), people=frozenset(
+            address.casefold() for address in _ADDRESS.findall(answered[2])))
     if operation == 'draft':
         if succeeded and _DRAFTED.match(report):
             return replace(outcome, state=MailState.CHANGED, changed=1, requested=1)
@@ -142,18 +160,28 @@ def mail_outcome(tool: str, arguments: Any, report: str, *, succeeded: bool, act
     return outcome
 
 
-_CHANGE_VERB = r"(?:delete|remove|trash|bin|archive|move|send|reply|forward|mark)"
-_ASKS_FOR_CHANGE = re.compile(rf"\b{_CHANGE_VERB}\b", re.I)
-_ASKS_TO_KNOW = re.compile(
-    r"\W*(?:please\s+)?(?:did|do|does|have|has|had|were|was|is|are|which|what|when|where|who|why|how|show|list|find|"
-    r"search|count|read|summari[sz]e)\b", re.I)
-_AND_THEN_CHANGE = re.compile(rf"(?:\b(?:and|then)|[,;.:?!])\s+(?:(?:then|please|also)\s+)*{_CHANGE_VERB}\b", re.I)
+_CHANGE_VERB = (r"(?:delete|remove|trash|bin|archive|move|send|reply|forward|mark)\b"
+                r"(?!\s*\?|\s+(?:was|is|done)\b|[^.!?\n]*\b(?:went|worked|arrived)\b)")
+_POLITE = (r"(?:(?:please|yes|yeah|yep|ok(?:ay)?|sure|no|hi|hello|hey|ajax|now|then|so|just|also|go\s+ahead\s+and|"
+           r"(?:can|could|would|will)\s+you|i(?:['’]d\s+like|\s+want|\s+need|\s+would\s+like)(?:\s+you)?\s+to)\b[\s,.!:;—–-]*)*")
+# An order starts with its verb, or adds it to something else. "Tell me if my reply went out" is none.
+_ORDERS_CHANGE = re.compile(rf"\W*{_POLITE}{_CHANGE_VERB}", re.I)
+_NEXT_ORDER = re.compile(rf"[;.:?!]\s+{_POLITE}{_CHANGE_VERB}", re.I)
+_ALSO_ORDERS = re.compile(rf"(?:\b(?:and|then)|,)\s+{_POLITE}{_CHANGE_VERB}", re.I)
+_ASKS_BACK = re.compile(
+    rf"\W*{_POLITE}(?:did|do|does|have|has|had|were|was|is|are|which|what|when|where|who|why|how)\b", re.I)
+_LOOKS_UP = re.compile(
+    rf"\W*{_POLITE}(?:show|list|find|search|count|read|summari[sz]e|tell\s+me|let\s+me\s+know|check|confirm|verify|see|look)\b",
+    re.I)
 
 
-def asks_for_mail_change(text: str) -> bool:
-    """Whether a request tells the assistant to change or send mail, and does not only ask about it."""
+def mail_request(text: str) -> str:
+    """'change' for an order to change or send mail, 'question' for a request to look something up, else ''."""
     text = str(text or '')
-    return bool(_AND_THEN_CHANGE.search(text) or (_ASKS_FOR_CHANGE.search(text) and not _ASKS_TO_KNOW.match(text)))
+    asks_back = _ASKS_BACK.match(text)
+    if _ORDERS_CHANGE.match(text) or _NEXT_ORDER.search(text) or (not asks_back and _ALSO_ORDERS.search(text)):
+        return 'change'
+    return 'question' if asks_back or _LOOKS_UP.match(text) else ''
 
 
 def refused_mail_change(tool: str, arguments: Any, reason: str) -> MailOutcome | None:
@@ -162,6 +190,10 @@ def refused_mail_change(tool: str, arguments: Any, reason: str) -> MailOutcome |
     outcome = mail_outcome(tool, arguments, '', succeeded=False)
     return outcome and replace(outcome, state=MailState.UNCHANGED, refused=True,
                                no_such_email=not outcome.targets or _NO_SUCH_EMAIL.search(reason) is not None)
+
+
+# Said when the app ran nothing. An earlier request may have made the change, so it speaks only of this one.
+_HERE = 'for this request'
 
 
 def _emails(count: int) -> str:
@@ -173,12 +205,16 @@ def _fact(outcome: MailOutcome) -> str:
     if outcome.operation == 'draft':
         to = f' to {outcome.recipient}' if outcome.recipient else ''
         return {MailState.CHANGED: f'A draft{to} was saved. It has not been sent.',
-                MailState.UNCHANGED: 'The draft was not saved.'}.get(state, 'It is not known whether the draft was saved.')
+                MailState.UNCHANGED: f'No draft was saved {_HERE}.' if outcome.refused else 'The draft was not saved.'}.get(state, 'It is not known whether the draft was saved.')
     if outcome.operation == 'send':
-        email = 'The email' + (f' to {outcome.recipient}' if outcome.recipient else '')
+        noun = 'reply' if outcome.reply else 'email'
+        to = f' to {outcome.recipient}' if outcome.recipient else ''
+        email = f'The {noun}{to}'
+        if outcome.refused:
+            return f'No {noun}{to} was sent {_HERE}.'
         return {
             MailState.CHANGED: f'{email} was sent.',
-            MailState.PARTIAL: f'The email was sent to {changed} of {requested} recipients. '
+            MailState.PARTIAL: f'The {noun} was sent to {changed} of {requested} recipients. '
                                'The mail server did not accept the others.',
             MailState.UNCHANGED: f'{email} was not sent.',
             MailState.WAITING: f'{email} is waiting for your approval. It has not been sent yet.',
@@ -191,8 +227,10 @@ def _fact(outcome: MailOutcome) -> str:
     if state is MailState.PARTIAL:
         return f"{changed} of {requested} emails {'was' if changed == 1 else 'were'} {result}." + (
             ' The rest was not changed.' if outcome.rest_unchanged else '')
+    if outcome.refused:
+        return f'No emails were {result} {_HERE}.'
     if state is MailState.UNCHANGED:
-        return f"{'The email was not' if requested == 1 and not outcome.refused else 'No emails were'} {result}."
+        return f"{'The email was not' if requested == 1 else 'No emails were'} {result}."
     return (f"It is not known whether the {'email was' if requested == 1 else 'emails were'} {result}. "
             'Check the mailbox first.')
 
@@ -200,12 +238,13 @@ def _fact(outcome: MailOutcome) -> str:
 _TO = r'(?: to [\w.+-]+@[\w.-]+)?'
 _RESULT = '(?:' + '|'.join(_RESULTS.values()) + ')'
 _FACT = (
-    rf'(?:A draft{_TO} was saved\. It has not been sent\.|The draft was not saved\.|'
+    rf'(?:No draft was saved {_HERE}\.|No (?:email|reply){_TO} was sent {_HERE}\.|'
+    rf'No emails were {_RESULT} {_HERE}\.|A draft{_TO} was saved\. It has not been sent\.|The draft was not saved\.|'
     r'It is not known whether the draft was saved\.|'
-    rf'The email{_TO} was (?:not )?sent\.|'
-    r'The email was sent to \d+ of \d+ recipients\. The mail server did not accept the others\.|'
-    rf'The email{_TO} is waiting for your approval\. It has not been sent yet\.|'
-    rf'It is not known whether the email{_TO} was sent\. Check your Sent folder first, '
+    rf'The (?:email|reply){_TO} was (?:not )?sent\.|'
+    r'The (?:email|reply) was sent to \d+ of \d+ recipients\. The mail server did not accept the others\.|'
+    rf'The (?:email|reply){_TO} is waiting for your approval\. It has not been sent yet\.|'
+    rf'It is not known whether the (?:email|reply){_TO} was sent\. Check your Sent folder first, '
     r'because sending it again could deliver it twice\.|'
     rf'\d+ emails? (?:was|were) {_RESULT}\.|'
     rf'\d+ of \d+ emails (?:was|were) {_RESULT}\.(?: The rest was not changed\.)?|'
@@ -242,6 +281,9 @@ _REPORT = re.compile(
     r"(?:^\W*(?:(?:all\s+)?done\W+)?(?:successfully\s+)?|\b(?:I|we)(?:['’]ve|\s+have)?\s+(?:\w+ly\s+|just\s+|now\s+|also\s+)*|"
     r"\b(?:and|then|also)\s+(?:successfully\s+)?|"
     r"\b(?:e-?mails?|mails?|messages?|repl(?:y|ies)|drafts?|they|it|all|both|them|\d+)\b[^.;!?\n]{0,80}?)$", re.I)
+# What is left of '"Offers" and "Statement" have been moved' once the quoted subjects are blanked.
+_QUOTED_SUBJECTS = re.compile(
+    r"^\W*(?:(?:all\s+)?done\W+)?(?:and\W+)?(?:have|has|was|were)\s+(?:(?:\w+ly|now|all|both)\s+)?(?:been\s+)?(?:\w+ly\s+)?$", re.I)
 _HEDGED = re.compile(
     r"\b(?:if|when|whenever|unless|until|can|could|may|might|should|would|will|must|whether|shall|to\s+be)\b", re.I)
 # When or by whom a described email was sent, as in "The invoice email was sent on Monday". "Sent from your
@@ -298,9 +340,24 @@ _COUNT = re.compile(
     rf"(?:^\W*|\b(?:all|the|these|those)\s+)(\d+|{'|'.join(_WORDS)})\s+(?:was|were|have|has)\b", re.I)
 
 
+def _same_account(one: str, other: str) -> bool:
+    """Whether two names mean one account, as "Home" or "me@example.com" and "Home <me@example.com>" do."""
+    def names(label: str) -> set[str]:
+        return {label, *(part.strip() for part in re.split(r'[<>]', label) if part.strip())}
+    return one == other or bool(one and other and (one in names(other) or other in names(one)))
+
+
 def _same_place(one: tuple[str, str], other: tuple[str, str]) -> bool:
     """Whether two calls may mean the same mailbox folder. No account means the default one."""
-    return one[1] == other[1] and (one[0] == other[0] or not one[0] or not other[0])
+    return one[1] == other[1] and (not one[0] or not other[0] or _same_account(one[0], other[0]))
+
+
+def _same_answer(one: MailOutcome, other: MailOutcome) -> bool:
+    """Whether one of two sends is a reply and the other the same answer, written as a new email."""
+    if one.reply == other.reply or (one.people and other.people and not one.people & other.people):
+        return False
+    email, reply = (other, one) if one.reply else (one, other)
+    return email.answers or bool(reply.subject and email.subject == reply.subject)
 
 
 @dataclass
@@ -317,7 +374,7 @@ class _Batch:
         if not common or not _same_place(place, self.place):
             return False
         # UIDs repeat across accounts, so an unnamed account only matches for what was left over.
-        if place[0] != self.place[0] and not (uids <= self.uids and item.changed <= self.requested - self.changed):
+        if not _same_account(place[0], self.place[0]) and not (uids <= self.uids and item.changed <= self.requested - self.changed):
             return False
         self.uids |= uids
         self.requested = len(self.uids)
@@ -375,22 +432,29 @@ def _added_up(calls: list[MailOutcome]) -> list[MailOutcome]:
     return result
 
 
+def _reports(before: str, verb: re.Match[str]) -> bool:
+    """Whether a verb reports a change, going by what stands before it."""
+    return bool(_REPORT.search(before) or (
+        (verb[3] or '').lower() not in {'sent', 'replied'} and _QUOTED_SUBJECTS.search(before)))
+
+
 class MailReport:
     """The mail changes of one turn, and what an answer may say about them."""
 
     def __init__(self, outcomes: Iterable[MailOutcome] = (), *, changed_elsewhere: bool = False,
-                 mail_was_read: bool = False, asked: bool = False) -> None:
+                 mail_was_read: bool = False, request: str = '') -> None:
         calls = list(outcomes)
         written = any(item.operation in {'send', 'draft'} for item in calls)
         self.changed_elsewhere = changed_elsewhere
         # Only then can an answer describe an email that someone else sent. A turn that wrote one may mean its own.
         self.mail_was_read = mail_was_read and not written
         # Nothing was changed although the user asked for something.
-        self.untouched = asked and mail_was_read and not calls and not changed_elsewhere
+        self.untouched = request == 'change' and mail_was_read and not calls and not changed_elsewhere
         # What was carried out, and the same with the refused calls that a claim could be about.
         self.outcomes = self._settled([item for item in calls if not item.refused])
         self.tried = self._settled([item for index, item in enumerate(calls)
-                                    if not item.refused or self._left_undone(index, item, calls)])
+                                    if not item.refused or (
+                                        request != 'question' and self._left_undone(index, item, calls))])
 
     @staticmethod
     def _left_undone(index: int, item: MailOutcome, calls: list[MailOutcome]) -> bool:
@@ -401,8 +465,9 @@ class MailReport:
         same = [(position, other) for position, other in ran if other.operation == item.operation]
         if item.operation == 'send':
             reached = frozenset().union(*(other.people for _, other in same))
-            return not same or (bool(item.people - reached)
-                                and all(other.state is not MailState.UNKNOWN for _, other in same))
+            # A reply that did not go through does not say whom it was for.
+            return not same or (bool(item.people - reached) and all(
+                other.people and other.state is not MailState.UNKNOWN for _, other in same))
         if item.no_such_email:
             return not any(other.state in {MailState.CHANGED, MailState.PARTIAL} for _, other in same)
         # A later call for the same mailbox is the corrected selection.
@@ -440,7 +505,7 @@ class MailReport:
                 if other.state is MailState.CHANGED and item.targets <= other.targets:
                     return True
                 if position > index and item.operation == 'send' and (
-                        wording == {(target[0], target[2]) for target in other.targets}
+                        _same_answer(item, other) or wording == {(target[0], target[2]) for target in other.targets}
                         or (other.state is MailState.UNKNOWN and bool(item.people) and item.people <= other.people)):
                     return True
             return False
@@ -470,7 +535,7 @@ class MailReport:
             for verb in _VERB.finditer(statement):
                 before = statement[:verb.start()]
                 names = self._operations_of(verb)
-                if (names and not _HEDGED.search(before) and not _DENIED.search(before) and _REPORT.search(before)
+                if (names and not _HEDGED.search(before) and not _DENIED.search(before) and _reports(before, verb)
                         and not self._described(statement, verb)):
                     name = next(name for name in ('trash', *_RESULTS, 'send') if name in names)
                     self.tried.append(MailOutcome(name, MailState.UNCHANGED, refused=True))
@@ -538,7 +603,7 @@ class MailReport:
                         and (matching[0].operation == 'send' or _NO_SUBJECT.search(before))):
                     return False
                 continue
-            if not _REPORT.search(before):
+            if not _reports(before, verb):
                 continue
             if not matching or not self._shown(matching, statement):
                 return False

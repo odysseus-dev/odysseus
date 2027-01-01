@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from backend.agent.mail_outcomes import (
-    _RESULTS, MailOutcome, MailReport, MailState, _fact, asks_for_mail_change, is_outcome_note, mail_outcome,
+    _RESULTS, MailOutcome, MailReport, MailState, _fact, is_outcome_note, mail_outcome, mail_request,
     send_result_unknown,
 )
 from mcp_servers import email_server
@@ -52,7 +52,7 @@ class Refused(str):
     """What the app answered to a call that it did not run."""
 
 
-def answer(tmp_path, monkeypatch, steps, text, *, asked=True, ajax=False, change=True):
+def answer(tmp_path, monkeypatch, steps, text, *, asked=True, ajax=False, request="change"):
     """The checked answer of a turn in which these mail calls ran. Ajax's own words are kept."""
     journal = ActionJournal()
     journal.effects = EffectLog(journal.run_id, directory=tmp_path / "fx")
@@ -74,7 +74,7 @@ def answer(tmp_path, monkeypatch, steps, text, *, asked=True, ajax=False, change
                   else _normalize_mcp_text_error({"stdout": report, "stderr": "", "exit_code": 0}))
         action.finish(result)
         adapters.settle_effect(journal, action, capture, result=result)
-    ledger = _ledger(journal, CompletionRequirements(action_requested=asked, mail_change_requested=change))
+    ledger = _ledger(journal, CompletionRequirements(action_requested=asked, mail_request=request))
     decision = ledger.evaluate()
     assert decision.status is CompletionStatus.UNVERIFIED or not ledger.unverified_external_effects()
     shown = completion_answer(text, ledger, decision)
@@ -444,7 +444,7 @@ CHECK = Refused("Check the selection first, so nothing changed. Another account 
 NOT_FOUND = Refused("uid '99' was not returned by a successful email result or supplied by the user.")
 WRONG_PLACE = Refused("The account or folder does not match the email that was found, so nothing changed.")
 LISTED = (("mcp__email__search_emails", {"query": "Weekly Deals"}), "Found 6 email(s)")
-NONE_MOVED = "No emails were moved to Trash."
+NONE_MOVED = "No emails were moved to Trash for this request."
 
 
 @pytest.mark.parametrize("steps, text, line", [
@@ -454,9 +454,9 @@ NONE_MOVED = "No emails were moved to Trash."
     ([LISTED], "All 2 emails from Weekly Deals have been deleted.", NONE_MOVED),
     ([LISTED, (trash("1"), CHECK)], "Done.", NONE_MOVED),
     ([LISTED, (trash("1"), CHECK)], "The emails are now in your Trash.", NONE_MOVED),
-    ([LISTED], "I sent the email to Bob.", "The email was not sent."),
+    ([LISTED], "I sent the email to Bob.", "No email was sent for this request."),
     ([LISTED, (SEND_BOB, Refused("This recipient was not asked for."))], "I sent the email to Bob.",
-     "The email to bob@example.com was not sent."),
+     "No email to bob@example.com was sent for this request."),
     ([LISTED, (trash("1", "2", "3"), THREE), (trash("1", "2", "3", account="Work"), CHECK)],
      "All 6 emails were deleted.", "3 of 6 emails were moved to Trash. The rest was not changed."),
 ])
@@ -489,17 +489,89 @@ def test_a_refused_call_alone_adds_no_line(tmp_path, monkeypatch, steps, text):
 
 def test_a_question_about_deleted_mail_gets_no_line(tmp_path, monkeypatch):
     text = "These emails were deleted: Offers, More offers."
-    assert answer(tmp_path, monkeypatch, [LISTED], text, ajax=True, change=False) == text
+    assert answer(tmp_path, monkeypatch, [LISTED], text, ajax=True, request="question") == text
 
 
-@pytest.mark.parametrize("request_text, wanted", [
-    ("Delete the emails from Weekly Deals", True), ("Can you archive the newsletters?", True), ("yes, delete them", True),
-    ("Find the emails from Weekly Deals and delete them", True), ("Move them to the trash please", True),
-    ("Show me the emails I deleted this week", False), ("Did you delete them?", False),
-    ("List the emails I sent to Bob", False), ("Which emails did you archive?", False), ("What is in my inbox?", False),
+REPLY_BOSS = ("mcp__email__reply_to_email", {"uid": "42", "body": "I agree"})
+REPLIED = "Replied to UID 42: 'Re: Budget → now' → ['boss@work.example']"
+SEND_BOSS = (SEND, {"to": "boss@work.example", "subject": "Re: Budget → now", "body": "I agree"})
+DRAFTED_BEFORE = Refused("A reply to this email was already drafted.")
+CAROL = (SEND, {**SEND_BOB[1], "to": "carol@example.com"})
+
+
+@pytest.mark.parametrize("steps", [
+    [(SEND_BOSS, DRAFTED_BEFORE), (REPLY_BOSS, REPLIED)], [(REPLY_BOSS, REPLIED), (SEND_BOSS, DRAFTED_BEFORE)],
+    [(SEND_BOSS, "Error: The email was not sent: refused"), (REPLY_BOSS, REPLIED)],
+    [(SEND_BOSS, ACCOUNT_ERRORS[0]), (REPLY_BOSS, REPLIED)],
+    [(REPLY_BOSS, "Error: The email was not sent: refused"), (SEND_BOSS, "Sent email to ['boss@work.example'] with subject 'x'.")],
 ])
-def test_a_request_to_change_mail_is_told_from_a_question(request_text, wanted):
-    assert asks_for_mail_change(request_text) is wanted
+def test_a_reply_is_the_same_email_as_a_refused_or_failed_send(tmp_path, monkeypatch, steps):
+    text = "I sent your reply to Boss."
+    assert answer(tmp_path, monkeypatch, steps, text, ajax=True) == text
+    assert answer(tmp_path, monkeypatch, steps, text)[0] == text
+    shown = answer(tmp_path, monkeypatch, steps, "Done.")[0]
+    assert shown in {"The reply was sent.", "The email to boss@work.example was sent."}
+
+
+def test_a_reply_does_not_hide_another_email(tmp_path, monkeypatch):
+    failed = "Error: The email was not sent: refused"
+    shown = answer(tmp_path, monkeypatch, [(CAROL, failed), (REPLY_BOSS, REPLIED)], "Done.", ajax=True)
+    assert shown == "Done.\n\nThe email to carol@example.com was not sent."
+    lunch = (SEND, {**SEND_BOSS[1], "subject": "Lunch"})
+    assert "was not sent" in answer(tmp_path, monkeypatch, [(lunch, failed), (REPLY_BOSS, REPLIED)], "Done.", ajax=True)
+    claim = "I sent both emails."
+    shown = answer(tmp_path, monkeypatch, [(CAROL, CHECK), (REPLY_BOSS, REPLIED)], claim, ajax=True)
+    assert shown == claim + "\n\nNo email to carol@example.com was sent for this request. The reply was sent."
+    # The reply is the one that is unknown.
+    lost = "Error: The email may have been sent: Connection unexpectedly closed."
+    shown = answer(tmp_path, monkeypatch, [(SEND_BOSS, failed), (REPLY_BOSS, lost)], "Done.")[0]
+    assert shown == MAYBE_SENT.replace("email to bob@example.com", "reply")
+
+
+@pytest.mark.parametrize("steps", [[LISTED], [LISTED, (trash("1", "2"), CHECK), (SEND_BOSS, DRAFTED_BEFORE)]])
+@pytest.mark.parametrize("text", [
+    "Yes — the reply is in your Home Sent folder. The email was sent.",
+    "Confirmed. All three Weekly Deals emails have been removed."])
+def test_a_true_answer_about_an_earlier_change_gets_no_line(tmp_path, monkeypatch, steps, text):
+    assert answer(tmp_path, monkeypatch, steps, text, ajax=True, request="question") == text
+    assert "for this request" not in answer(tmp_path, monkeypatch, steps, text, request="question")[0]
+
+
+@pytest.mark.parametrize("name", ["Home", "me@example.com", ""])
+def test_two_names_of_one_account_are_not_two_accounts(tmp_path, monkeypatch, name):
+    label = "Home <me@example.com>"   # The app puts the full name into the call that it runs.
+    for first in (CHECK, NO_MATCH):
+        steps = [LISTED, (trash("1", "2", account=name), first), (trash("1", "2", account=label), TRASHED)]
+        assert answer(tmp_path, monkeypatch, steps, "I deleted the emails.")[0] == "I deleted the emails."
+        assert answer(tmp_path, monkeypatch, steps, "I deleted the emails.", ajax=True) == "I deleted the emails."
+    steps = [(trash("1", "2", "3", account=label), PART), (trash("1", "2", "3", account=name), NO_MATCH)]
+    assert answer(tmp_path, monkeypatch, steps, "Done.")[0] == TWO_OF_THREE + REST
+
+
+def test_quoted_subjects_count_as_emails(tmp_path, monkeypatch):
+    text = 'Done — "Weekly Deals 11", "Weekly Deals 12", and "Weekly Deals 13" have been moved to Trash.'
+    for steps in ([LISTED, (trash("11", "12", "13"), CHECK)], [LISTED]):
+        assert answer(tmp_path, monkeypatch, steps, text, ajax=True) == text + "\n\n" + NONE_MOVED
+    assert answer(tmp_path, monkeypatch, [LISTED, (trash("11", "12", "13"), THREE)], text, ajax=True) == text
+    received = '"Offers" was sent to you by Weekly Deals.'
+    assert answer(tmp_path, monkeypatch, [LISTED], received, ajax=True) == received
+
+
+@pytest.mark.parametrize("kind, requests", [
+    ("change", ["Delete the emails from Weekly Deals", "Can you archive the newsletters?", "yes, delete them",
+                "Find the emails from Weekly Deals and delete them", "Move them to the trash please",
+                "Hi Ajax! Please delete the emails", "I want you to move them to the trash",
+                "Reply to Boss that I agree", "Delete the Weekly Deals emails. Did it work?"]),
+    ("question", ["Show me the emails I deleted this week", "Did you delete them?", "List the emails I sent to Bob",
+                  "Which emails did you archive?", "What is in my inbox?", "Tell me if my reply to Boss went out.",
+                  "Please check that the delete worked.", "Could you check if the emails were deleted?",
+                  "Let me know whether the delete went through", "Did my reply to Boss go out?",
+                  "Did you delete and archive them?", "Was the reply sent? I can't see it."]),
+    ("", ["Make sure the archive worked", "Delete worked?", "Reply to Boss went out?", "Clean up my inbox",
+          "I asked you to delete them. Did that work?", "Tell Boss I agree"]),
+])
+def test_an_order_to_change_mail_is_told_from_a_question(kind, requests):
+    assert {text: mail_request(text) for text in requests} == dict.fromkeys(requests, kind)
 
 
 @pytest.mark.parametrize("first", [ACCOUNT_ERRORS[0], "Error: The email was not sent: Connection refused"])

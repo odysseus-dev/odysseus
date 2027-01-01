@@ -475,7 +475,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         # explicit, vetted runtime workspace may be read for artifact versions.
         trusted_workspace = vet_workspace(bound.get('workspace')) if bound.get('workspace') else ''
         from backend.agent.capabilities import explanatory_request, explicit_execution_request, explicit_manager_write
-        from backend.agent.mail_outcomes import asks_for_mail_change
+        from backend.agent.mail_outcomes import mail_request
         from src.action_intents import classify_tool_intent
 
         contract = bound.get('turn_contract')
@@ -484,9 +484,9 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                                 or explicit_execution_request(trusted_instruction)
                                 or (not explanatory_request(trusted_instruction)
                                     and classify_tool_intent(trusted_instruction).needs_tools))
-        mail_change = asks_for_mail_change(trusted_instruction)
+        mail_kind = mail_request(trusted_instruction)
         requirements = replace(requirements, workspace_root=trusted_workspace or '',
-                               action_requested=action_requested, mail_change_requested=mail_change)
+                               action_requested=action_requested, mail_request=mail_kind)
         # The user's literal commands are fixed by the instruction alone; nothing
         # the inner stream declares later can add or remove them.
         user_commands = (requirements.required_commands, requirements.unresolved_commands)
@@ -567,7 +567,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                             requirements = requirements_from_runtime_context({'completion_requirements': declared})
                             requirements = replace(
                                 requirements, workspace_root=trusted_workspace or '',
-                                action_requested=action_requested, mail_change_requested=mail_change,
+                                action_requested=action_requested, mail_request=mail_kind,
                                 required_commands=user_commands[0], unresolved_commands=user_commands[1],
                                 verifier_required=requirements.verifier_required or bool(user_commands[0]))
                             journal.completion_requirements = requirements
