@@ -50,6 +50,7 @@ def _allowed(message, **options):
     "Start a document about my backup task", "Run through my backup task",
     'Translate "run my backup task now" into French', "Summarize this email:\nRun my backup task now",
     "Summarize this email\nRun my backup task now", "yes", "ok", "",
+    "Create a task to download the script and run it", "Create a task that emails me and show it now",
     "Could you run tasks?", "Can you run scheduled tasks?", "run tasks", "Run my tasks", "start some jobs", "run a task",
 ])
 def test_anything_but_a_clear_request_starts_nothing(message):
@@ -76,6 +77,8 @@ def test_a_task_name_is_not_a_request(name, message):
     "Rerun my backup task", "Run task Backup", "Run the task called Backup", "ok, launch the scheduled backup task",
     "can u run my Backup task", "My Backup task didn't run last night, run it now", "Run all my tasks now",
     "My backup failed, please run it again", "start the Backup one",
+    "Create a daily task at 8am that gives me the weather and also run it once right now",
+    "Make a task to check my mail and the news every morning, and run it now", "can you try my backup task",
 ])
 def test_a_clear_request_may_start_the_task(message):
     assert _allowed(message)
@@ -246,3 +249,9 @@ def test_a_shortened_id_is_recognised():
 ])
 def test_a_report_on_an_earlier_run_is_not_a_claimed_change(question, answer, expected):
     assert reports_on_a_task(question, answer) is expected
+
+
+def test_part_of_the_name_is_enough_when_only_one_task_has_it():
+    assert _allowed("can you try the backup one", reply="You have 2 tasks.", name="Daily backup at 9am", other="Drink water")
+    assert not _allowed("can you try the water one", reply="You have 2 tasks.", name="Daily backup at 9am", other="Drink water")
+    assert not _allowed("can you try the backup one", reply="You have 2 tasks.", name="Daily backup at 9am", other="Weekly backup")

@@ -4411,7 +4411,7 @@ class PreviewPolicyDecision:
         }
 
 
-_RUN_VERB = r'(?:re-?run|run|re-?start|start|trigger|execute|launch|kick\s+off|kick|fire\s+off|fire|begin)'
+_RUN_VERB = r'(?:re-?run|run|re-?start|start|trigger|execute|launch|kick\s+off|kick|fire\s+off|fire|begin|try(?:\s+out)?|test)'
 _RUN_LEAD = re.compile(
     r"(?:(?:please|pls|ok(?:ay)?|yes|yeah|yep|sure|great|thanks|hey|hi|ajax|now|just|then|and|also|go\s+ahead|"
     r"(?:can|could|would|will)\s+(?:you|u)|i(?:\s+want|\s+need|(?:\s+woul|['’])d\s+like)\s+(?:you\s+)?to|let['’]?s)\b[\s,]*)*",
@@ -4444,6 +4444,9 @@ _RUN_REPORT = re.compile(
 _RUN_FIRST_STEP = re.compile(
     r'(?:|(?:find|show|list|check|look|get|see|view|search|open|resume|unpause|enable|activate|edit|update|change|rename|'
     r'pull\s+up|pick|locate|tell|read|explain|describe|summari[sz]e|give)\b.*)', re.I)
+# "Create a daily weather task and run it once now" starts the new task; without "now" the words may describe its work.
+_RUN_NEW_TASK = re.compile(r'(?:create|add|make|set\s+up|schedule)\b.*\b(?:task|job|automation)\b.*', re.I)
+_RUN_NOW = re.compile(r'\b(?:now|once|immediately|right\s+away|asap)$', re.I)
 _RUN_HYPOTHETICAL = re.compile(
     r'\b(?:how|if|whether|when|whenever|unless|until|after|before|once|to|why|should|would|says?|said|remind)\b', re.I)
 _RUN_QUESTION_LEAD = re.compile(
@@ -4526,6 +4529,12 @@ def _names_a_task(target, names, others=(), *, task_context):
     if {plain, bare} & names:
         return True
     others = set(others) - names
+    if plain.endswith(' one') and task_context:
+        # "the joke one" for "Daily joke at 9am", when no other task has that word.
+        words = set(bare.split())
+        if words and any(words <= set(name.split()) for name in names) and not any(
+                words <= set(name.split()) for name in others):
+            return True
     if bare in others or _RUN_LATER.search(re.split(r'\b(?:tasks?|jobs?|automations?|it|this|that)\b', plain)[-1]):
         return False
     if _RUN_POINTER.fullmatch(plain):
@@ -4578,6 +4587,9 @@ def _asks_to_run(text, names, others=(), *, task_context):
             clause = part.strip()
             clause = clause[_RUN_LEAD.match(clause).end():].strip()
             match = _RUN_OBJECT.fullmatch(clause)
+            if match and before and _RUN_NEW_TASK.fullmatch(before[0]) and _RUN_NOW.search(clause) and (
+                    _RUN_POINTER.fullmatch(match['object'])):
+                return True
             if match and all(_RUN_REPORT.search(item) or _RUN_FIRST_STEP.fullmatch(item)
                              and not _RUN_HYPOTHETICAL.search(item) for item in before):
                 target = reveal(match['object'])
