@@ -79,7 +79,35 @@ _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
 _YES_WORDS = frozenset(
     "yes yeah yep yup sure ok okay go ahead do it them that those all please thanks thank you confirmed delete remove "
-    "permanently forever oui ja si sí merci danke gracias".split())
+    "permanently forever oui ja si sí merci danke gracias bitte por favor "
+    "supprime supprimer le la les löschen lösche sie es eliminar eliminarlo elimínalo borrar borrarlo bórralo".split())
+_SENTENCE = re.compile(r'(?<=[.!?])\s+|\n+')
+# A quoted phrase is the email's words, not the assistant's plan or question.
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"|“[^”]*”')
+# A plan to delete for good states the action next to the word that makes it permanent.
+_PERMANENT_DELETE = re.compile(
+    r"\b(?:permanently|forever|d[eé]finitivement|endg[uü]ltig|permanentemente)\b[\s\w'’-]{0,20}?"
+    r"\b(?:delete|remove|expunge|erase|purge|wipe|supprim\w*|l[oö]sch\w*|elimin\w*|borr\w*)\b"
+    r"|\b(?:delete|remove|expunge|erase|purge|wipe|supprim\w*|l[oö]sch\w*|elimin\w*|borr\w*)\b"
+    r"(?:\s+(?!(?:and|or|but|then|so|et|und|y|puis)\b)[^\s,;.!?]+){0,4}"
+    r"\s+(?:permanently|forever|d[eé]finitivement|endg[uü]ltig|permanentemente)\b"
+    r"|\bhard[- ]?(?:delete|remove|wipe)\b", re.I)
+_PLAN_START = re.compile(
+    r"^(?:i(?:['’]ll| will|['’]m going to| am going to|['’]m about to| am about to)"
+    r"|we(?:['’]ll| will|['’]re going to| are going to)|let\s+me"
+    r"|je\s+(?:vais|veux|peux)|ich\s+(?:werde|will|möchte)|voy\s+a|quiero|puedo)\b", re.I)
+_PLAN_CONTRAST = re.compile(
+    r"\b(?:instead\s+of|rather\s+than|au\s+lieu\s+de|statt|en\s+lugar\s+de|"
+    r"not|never|without|don['’]?t|do\s+not|ne\s+pas|sans|nicht|ohne|sin)\b", re.I)
+_OTHER_ACTION = re.compile(
+    r"\b(?:archiv\w*|trash\w*|junk|spam|mark\w*|movi?ng|move|d[eé]placer|verschieben|mover|"
+    r"corbeille|papierkorb|papelera)\b", re.I)
+_CONFIRM_QUESTION = re.compile(
+    r"\b(?:proceed|continue|go\s+ahead|confirm\w*|do\s+(?:it|that|this|so)|"
+    r"(?:do|would|will)\s+you\s+want|want\s+me\s+to|ok(?:ay)?\s+to|"
+    r"should\s+i|shall\s+i|may\s+i|can\s+i|"
+    r"delete|remove|expunge|erase|purge|wipe|supprim\w*|l[oö]sch\w*|elimin\w*|borr\w*|"
+    r"voulez[-\s]vous|confirme[sz]|weiter|fortfahren|continuar|confirmas?)\b", re.I)
 # "Reply to me in French" is about the answer in the chat.
 _REPLY_ORDER = re.compile(
     r"\b(?:reply|respond|write\s+back|answer\s+(?:it|him|her|them|(?:that|this)(?:\s+(?:e-?mail|message|one))?)\b)"
@@ -395,9 +423,23 @@ def _request(user_text, previous_answer):
     lines = str(previous_answer or '').strip().splitlines()
     while lines and (not lines[-1].strip() or _OUTCOME_NOTE.match(lines[-1].strip())):
         lines.pop()
-    # Only the question itself; the text before it may quote an email.
-    question = re.split(r'(?<=[.!?])\s+', lines[-1].strip())[-1] if lines else ''
-    return f'{user_text}\n{question}' if question.endswith('?') else user_text
+    text = _QUOTED.sub('', '\n'.join(lines).replace('*', '').replace('`', ''))
+    sentences = [part.strip() for part in _SENTENCE.split(text) if part.strip()]
+    asked_at = [i for i, part in enumerate(sentences) if part.endswith('?')]
+    if not asked_at:
+        return user_text
+    index = asked_at[-1]
+    question = sentences[index]
+    # An attributed question in the middle is the email's, not the assistant's.
+    if index != len(sentences) - 1 and ':' in question:
+        return user_text
+    asked = [question]
+    plan = sentences[index - 1] if index else ''
+    if (_CONFIRM_QUESTION.search(question) and not _OTHER_ACTION.search(question)
+            and _PLAN_START.match(plan) and _PERMANENT_DELETE.search(plan)
+            and not _PLAN_CONTRAST.search(plan)):
+        asked.insert(0, plan)
+    return f'{user_text}\n' + '\n'.join(asked)
 
 
 def _operation(tool, args):
