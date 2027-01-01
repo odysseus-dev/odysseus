@@ -93,18 +93,16 @@ def test_negated_creation_and_local_web_nouns_are_not_a_search_and_create_turn(m
     assert not {"web_search", "create_document"} <= contract.offered
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("message, creator", [
-    (SEARCH_AND_DOCUMENT, "create_document"),
-    (SEARCH_AND_NOTE, "manage_notes"),
-])
-async def test_chat_route_offers_both_halves_to_ajax(monkeypatch, message, creator):
+async def _chat_contract(monkeypatch, message, *, full_access):
     from routes import chat_routes
 
-    # Cookbook saves Ajax with the "spec" surface, which enforces the routed
-    # contract. Full Access would add every family and hide that decision.
-    monkeypatch.setattr(chat_routes, "_configured_model_tool_surface_raw", lambda *args, **kwargs: "spec")
-    monkeypatch.setattr("src.tool_security._full_access_setting_enabled", lambda: False)
+    # Cookbook saves Ajax with the "spec" surface.
+    monkeypatch.setattr(chat_routes, "_configured_model_tool_surface_raw",
+                        lambda *args, **kwargs: "spec", raising=False)
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr("src.agent_runtime.authority.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr("src.tool_security.signed_in_admin", lambda owner: True)
+    monkeypatch.setattr("src.tool_security._full_access_setting_enabled", lambda: full_access)
     endpoint = _chat_stream_endpoint(monkeypatch, "agent", {}, session_model="Ajax-9B-GGUF")
     monkeypatch.setattr(chat_routes, "coerce_message_and_session",
                         lambda *args, **kwargs: (message, "session-1"))
@@ -121,5 +119,23 @@ async def test_chat_route_offers_both_halves_to_ajax(monkeypatch, message, creat
     response = await endpoint(request)
     async for _ in response.body_iterator:
         pass
+    return contracts[0]
 
-    assert {"web_search", creator} <= contracts[0].offered
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message, creator", [
+    (SEARCH_AND_DOCUMENT, "create_document"),
+    (SEARCH_AND_NOTE, "manage_notes"),
+])
+async def test_chat_route_offers_both_halves_to_ajax(monkeypatch, message, creator):
+    # Full Access would add every family and hide that decision.
+    contract = await _chat_contract(monkeypatch, message, full_access=False)
+    assert {"web_search", creator} <= contract.offered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_access", [True, False])
+@pytest.mark.parametrize("message", ["Add to todo passport", "put milk on my shopping list", "Huh"])
+async def test_wording_does_not_withhold_personal_tools_from_the_router(monkeypatch, message, full_access):
+    contract = await _chat_contract(monkeypatch, message, full_access=full_access)
+    assert {"manage_notes", "manage_calendar", "manage_memory"} <= contract.offered

@@ -36,10 +36,7 @@ from src.agent_loop import (
 from src.owner_identity import acting_owner
 from src.agent_runtime.completion import with_failure_note
 from src.agent_runtime.provider_error import ProviderFailure, parse_provider_failure
-from src.agent_runtime.model_tool_surface import (
-    _configured_model_tool_surface,
-    _configured_model_tool_surface_raw,
-)
+from src.agent_runtime.model_tool_surface import _configured_model_tool_surface
 from src import agent_runs
 from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
@@ -4397,14 +4394,8 @@ def setup_chat_routes(
             # that have no canvas to drive.
             "photo_editor_open": bool(editor_session),
         }
-        # Spec and the editor retain their protocol-specific selection.
-        # Ordinary canonical turns choose among the admitted capabilities.
-        try:
-            _spec_surface = _configured_model_tool_surface_raw(
-                getattr(sess, "endpoint_url", ""), getattr(sess, "model", ""), _user
-            ) == "spec"
-        except Exception:
-            _spec_surface = False
+        # The editor retains its protocol-specific selection. Other turns, with or
+        # without the Ajax Router, choose among the admitted capabilities.
         try:
             from src.tool_security import owner_is_admin_or_single_user
             _request_authority = request_authority_for_http(
@@ -4425,7 +4416,7 @@ def setup_chat_routes(
                 # autonomy: Auto/YOLO is for the authenticated person who chose it.
                 autonomy=_autonomy if not plan_mode and not _delegated_credential else None,
                 autonomy_enables_execution=_autonomy_enables_execution,
-                canonical_catalog=chat_mode == 'agent' and not (_spec_surface or _photo_editor_active),
+                canonical_catalog=chat_mode == 'agent' and not _photo_editor_active,
                 allow_manager_proposals=not plan_mode and not _delegated_credential
                                         and not unattended_native_runtime(client_runtime_context),
                 allow_full_access=(
@@ -4507,7 +4498,7 @@ def setup_chat_routes(
         # Keep the permission policy above, but do not apply routing omissions
         # as denials to this separate execution path.
         if (chat_mode == "agent" and not image_generation_session
-                and (_spec_surface or _photo_editor_active or _selected_mailbox_read)):
+                and (_photo_editor_active or _selected_mailbox_read)):
             from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
             from src.tool_utils import get_mcp_manager
             from src.tool_security import blocked_tools_for_owner
