@@ -1460,7 +1460,10 @@ function connectStream() {
     if (!running) return;
     setStatus(everLive ? 'Reconnecting…' : 'Starting…', false);
     setLoading(everLive ? 'Reconnecting…' : installing ? 'Downloading the browser, first time only…' : 'Starting private browser…');
-    setTimeout(() => { if (running && !stream) connectStream(); }, 900);
+    setTimeout(() => {
+      // A hidden panel does not poll the status, so it would retry a closed browser forever.
+      if (running && !stream && !overlay?.classList.contains('hidden')) connectStream();
+    }, 900);
   };
 }
 

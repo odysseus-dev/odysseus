@@ -128,8 +128,21 @@ def test_checklist_default_title_uses_user_local_date(checklist, monkeypatch):
         2026, 9, 30, 0, 30, tzinfo=timezone(timedelta(hours=2))))
     result = asyncio.run(do_manage_notes(json.dumps({
         'action': 'add', 'note_type': 'checklist',
-        'checklist_items': [{'text': 'Meeting 2pm', 'done': False}],
+        'checklist_items': [{'text': 'Meeting 2pm', 'done': False}, {'text': 'Laundry', 'done': False}],
     }), owner='sft_checklist'))
     assert result['exit_code'] == 0
     assert result['note_title'] == 'To-do - 2026-09-30'
     assert 'Meeting 2pm' in call(result['note_id'])['results']
+
+
+def test_a_list_of_one_task_is_named_after_it_and_saved_once(checklist):
+    def add(**title):
+        return asyncio.run(do_manage_notes(json.dumps({
+            'action': 'add', 'note_type': 'checklist', **title,
+            'checklist_items': [{'text': 'paint the fence', 'done': False}],
+        }), owner='sft_checklist'))
+
+    first = add()
+    assert first['note_title'] == 'paint the fence'
+    again = add(title='paint the fence')
+    assert again['duplicate'] and again['note_id'] == first['note_id']

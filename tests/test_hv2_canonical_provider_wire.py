@@ -218,7 +218,9 @@ async def test_bad_wire_termination_or_arguments_never_dispatch_native_batch(
     else:
         lines = _ollama_round(calls, ending="length" if failure == "incomplete" else "stop",
                               arguments_kind="array" if failure == "malformed" else "object")
-    client = ScriptedClient([lines])
+    # A finished reply with a malformed call is not a failed stream. The model is asked again.
+    asked_again = failure == "malformed" and provider != "ollama"
+    client = ScriptedClient([lines, _answer_round(provider)] if asked_again else [lines])
     monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
     options = request(security_admin, "main")
     options.update(endpoint_url=url, model=model, max_rounds=3,
@@ -228,7 +230,8 @@ async def test_bad_wire_termination_or_arguments_never_dispatch_native_batch(
 
     assert not any(event.get("type") == "tool_start" for event in events)
     assert not any(event.get("type") == "tool_output" for event in events)
-    assert any(chunk.startswith("event: error") for chunk in chunks)
+    assert len(client.payloads) == (2 if asked_again else 1)
+    assert any(chunk.startswith("event: error") for chunk in chunks) is not asked_again
     if failure == "incomplete":
         assert any(llm_core.TRUNCATED_PROVIDER_ROUND in chunk for chunk in chunks)
 

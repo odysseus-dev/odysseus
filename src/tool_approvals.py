@@ -8,6 +8,7 @@ are display copies, never authority.
 
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, TYPE_CHECKING
 
+from src.email_approval import email_preview
 from src.tool_approval_scopes import (
     CHAT_SESSION_APPROVAL_DECISION,
     DENY_APPROVAL_DECISION,
@@ -251,6 +253,7 @@ class PendingToolApproval:
     # In-process presentation and evidence carried by this exact card.
     # This field does not contribute to any approval match or grant.
     continuation: Any = field(default=None, repr=False, compare=False)
+    email_preview: dict | None = field(default=None, repr=False, compare=False)
 
     def public_payload(self, *, reason: str | None = None) -> dict[str, Any]:
         payload = {
@@ -306,6 +309,8 @@ class PendingToolApproval:
 
         if mcp_source := describe(self.tool_name):
             payload["action"]["mcp_source"] = mcp_source
+        elif self.email_preview is not None:
+            payload["action"]["email"] = deepcopy(self.email_preview)
         if self.exact_only:
             payload['question'] = 'Allow this exact operation?'
             payload['options'] = [
@@ -655,6 +660,9 @@ class ToolApprovalStore:
         )
         pending = PendingToolApproval(
             approval_id=secrets.token_urlsafe(32),
+            email_preview=email_preview(
+                payload["tool_name"], payload["content"], payload["owner"], payload["session_id"],
+            ),
             owner=payload["owner"],
             session_id=payload["session_id"],
             origin_run_id=payload["origin_run_id"],

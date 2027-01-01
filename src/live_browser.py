@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -55,13 +57,18 @@ from src.remote_blocklist import fetch_blocklist, normalize_blocklist_url
 from src.settings import get_setting
 from src.url_safety import check_outbound_url
 
-SESSION_NAME = "odysseus-live"
+# Two installs of one user share the folder agent-browser keeps its sessions in.
+SESSION_NAME = f"odysseus-live-{hashlib.sha256(str(Path(DATA_DIR).resolve()).encode()).hexdigest()[:8]}"
+_PROFILE_LOCKED_RE = re.compile(r"ProcessSingleton|profile (?:directory|appears to be in use)", re.I)
+_PROFILE_IN_USE = "The browser did not close properly last time and still holds its profile. Close it or restart Odysseus, then press Enter in the address bar to try again."
 _POPUP_OPEN_RE = re.compile(r"A JavaScript \w+ dialog is blocking the page: |dialog dismiss` to resolve it|dialog dismiss`, then retry `")
 # Anchored at the end: the page chooses the text before it.
 _POPUP_RETRY_RE = re.compile(r", then retry `[\w-]+`\.\s*\Z")
 PROFILE_DIR = Path(DATA_DIR) / "live_browser" / "profile"
 _TIMEOUT = 90
 _OPEN_TIMEOUT = 45
+# A chat counts as browsing for this many seconds after its last browser step.
+_CHAT_BROWSING_FOR = 120
 _STREAM_TIMEOUT = 12
 AUDIO_SINK = "odybrowser"
 AUDIO_MONITOR = f"{AUDIO_SINK}.monitor"
@@ -306,6 +313,28 @@ def _release_stale_profile_lock() -> None:
             (PROFILE_DIR / name).unlink()
 
 
+def _stop_forgotten_browser() -> bool:
+    """Stop a browser that still holds our profile although nothing controls it any more."""
+    try:
+        host, _, pid = os.readlink(PROFILE_DIR / "SingletonLock").rpartition("-")
+    except OSError:
+        return False
+    if host != socket.gethostname() or not pid.isdigit() or int(pid) <= 1:
+        return False
+    found = subprocess.run(["ps", "-ww", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5)
+    if f"--user-data-dir={PROFILE_DIR} " not in f"{found.stdout.strip()} ":
+        return False
+    for sent, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid), sent)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not _process_alive(int(pid)):
+                return True
+            time.sleep(0.1)
+    return False
+
+
 class LiveBrowser:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
@@ -332,6 +361,9 @@ class LiveBrowser:
         self._home_url = ""
         self._clear_on_close = False
         self._proxy: LiveBrowserProxy | None = None
+        self._chat = ""
+        self._chat_used = 0.0
+        self._chat_tabs: dict[str, str] = {}
 
     async def _ensure_proxy(self) -> None:
         if self._proxy is not None:
@@ -615,6 +647,17 @@ class LiveBrowser:
             raise LiveBrowserError("The browser stream is not available")
         await ws.send_str(json.dumps(payload))
 
+    async def _launch(self, target: str) -> None:
+        try:
+            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+        except LiveBrowserError as exc:
+            if not _PROFILE_LOCKED_RE.search(str(exc)):
+                raise
+            if not await asyncio.to_thread(_stop_forgotten_browser):
+                raise LiveBrowserError(_PROFILE_IN_USE) from exc
+            logger.info("Stopped a forgotten browser that held the live browser profile")
+            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+
     async def _open_task(self, target: str) -> None:
         await asyncio.to_thread(_release_stale_profile_lock)
         self._error = ""
@@ -635,14 +678,14 @@ class LiveBrowser:
             try:
                 # The first command also starts Chrome, which can take longer
                 # than the short limit of a route command.
-                await self._run("open", "about:blank", timeout=_OPEN_TIMEOUT)
+                await self._launch("about:blank")
                 async with self._lock:
                     self._adult_block_installed = frozenset()
                     await self._sync_adult_block_locked()
             except Exception as exc:
                 logger.warning(f"Live browser block route preload failed: {exc}")
         try:
-            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+            await self._launch(target)
         except Exception as exc:
             logger.warning(f"Live browser open failed: {exc}")
             self._error = f"The browser could not open: {exc}"
@@ -930,6 +973,37 @@ class LiveBrowser:
                 current.cancel()
             self._task = asyncio.create_task(self._open_task(target))
             return {"running": True, "starting": True, "url": target}
+
+    async def use_tab_of_chat(self, chat: str | None, opens_page: bool) -> None:
+        """Give chats that browse at the same time a tab each. Hold ``lock`` while calling this.
+
+        A single chat keeps to the tab that is open, so it sees the page the user is looking at.
+        """
+        chat = str(chat or "")
+        busy = bool(self._chat) and time.monotonic() - self._chat_used < _CHAT_BROWSING_FOR
+        previous, self._chat, self._chat_used = self._chat, chat, time.monotonic()
+        if not chat or not previous or chat == previous:
+            return
+        known = self._chat_tabs.get(chat)
+        if not known and not (busy and opens_page):
+            return
+        try:
+            result = await self._run("tab", "list", "--json", timeout=_STREAM_TIMEOUT)
+            tabs = [tab for tab in (result.get("data") or {}).get("tabs") or [] if isinstance(tab, dict)]
+            active = next((str(tab.get("tabId") or "") for tab in tabs if tab.get("active")), "")
+            open_tabs = {str(tab.get("tabId") or "") for tab in tabs}
+            self._chat_tabs = {key: tab for key, tab in self._chat_tabs.items() if tab in open_tabs}
+            if active:
+                self._chat_tabs[previous] = active
+            if known and known in open_tabs:
+                if known != active:
+                    await self._run("tab", known, timeout=_STREAM_TIMEOUT)
+                    # A tab change drops the element refs; the same page gets the same ones again.
+                    await self._run("snapshot", timeout=_STREAM_TIMEOUT)
+            elif busy and opens_page:
+                await self._run("tab", "new", "about:blank", timeout=_OPEN_TIMEOUT)
+        except LiveBrowserError as exc:
+            logger.debug("Could not change the browser tab: %s", exc)
 
     async def tabs(self) -> dict[str, Any]:
         """Return the browser's open tabs and which one is active."""

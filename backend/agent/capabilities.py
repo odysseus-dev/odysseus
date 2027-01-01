@@ -667,7 +667,8 @@ def explicitly_read_only_request(text):
         r"\b(?:do not|don't|dont|never|without)\s+(?:(?:make|making)\s+any\s+)?"
         r"(?:chang(?:e|ing|es)|modif(?:y|ying)|writ(?:e|ing)|sav(?:e|ing)|stor(?:e|ing)|"
         r"add(?:ing)?|creat(?:e|ing)|updat(?:e|ing)|edit(?:ing)?|delet(?:e|ing))"
-        r"\s+(?:anything|(?:any\s+)?(?:data|records|notes|memories|files))\b",
+        r"\s+(?:anything|(?:any\s+)?(?:data|records|notes|memories|files))\b|"
+        r"\b(?:do not|don't|dont|never|without)\s+(?:make|making)\s+(?:any\s+)?changes(?=\s*(?:[.,;!?]|$))",
         surface, re.I,
     ))
 

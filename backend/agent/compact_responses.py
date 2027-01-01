@@ -44,7 +44,7 @@ def preview_tool_result_text(result, tool, args):
     output = result.get('output') or result.get('error') or result
     if canonical(tool) == 'edit_document' and result.get('doc_id') and not result.get('error'):
         output = {
-            'action': 'edit', 'applied': result.get('applied', 0),
+            'action': 'edit', 'title': result.get('title'), 'applied': result.get('applied', 0),
             'skipped': result.get('skipped', 0), 'version': result.get('version'),
             'partial': bool(result.get('partial')),
         }
@@ -72,6 +72,10 @@ def preview_tool_result_text(result, tool, args):
                            if result.get('partial') or editor_batch_continues(tool, args) else
                            'Suggestions are queued for review.',
         }
+    if (canonical(tool) in {'manage_calendar', 'manage_tasks'} and isinstance(result.get('response'), str) and not result.get('output')
+            and ('events' in result or result.get('dtstart'))):
+        from src.tools.calendar import calendar_result_for_model
+        output = calendar_result_for_model(result)
     if result.get('error') or result.get('exit_code') not in (None, 0):
         # A nonempty stdout is not proof of success. This text is also the
         # model's saved tool message; SSE-only status cannot inform follow-ups.

@@ -854,6 +854,8 @@ PERSONAL_TOOLS = frozenset({
     "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "draft_email", "draft_email_reply",
     "ai_draft_email_reply", "send_email", "reply_to_email", "archive_email", "delete_email",
     "mark_email_read", "manage_email_state", "bulk_email", "block_sender",
+    # Public pages only: these readers refuse private addresses for every account.
+    "web_fetch", "pdf_extract", "youtube_tool",
 })
 
 
@@ -998,6 +1000,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                 tools.discard('api_call')
         else:
             tools = {name for name in tools if not is_tool_blocked_for_owner(name, owner)}
+            # Only administrators can open pages in the browser.
+            tools.discard('private_browser')
     from src.agent_runtime.remote_resources import seal_backends
     backends = seal_backends(sorted(tools), context=client_runtime_context, owner=owner)
     if canonical_catalog:
