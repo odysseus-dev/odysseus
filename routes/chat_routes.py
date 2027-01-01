@@ -27,6 +27,7 @@ from src.llm_core import (
     stream_llm,
     stream_llm_with_fallback,
 )
+from src.ajax_model import is_ajax_model
 from src.agent_loop import (
     _local_media_needs_browser_render,
     _looks_like_workspace_coding_request,
@@ -4406,6 +4407,14 @@ def setup_chat_routes(
                 canonical_catalog=chat_mode == 'agent' and not (_spec_surface or _photo_editor_active),
                 allow_manager_proposals=not plan_mode and not _delegated_credential
                                         and not unattended_native_runtime(client_runtime_context),
+                personal_changes=(
+                    chat_mode == 'agent'
+                    and is_ajax_model(getattr(sess, "model", ""))
+                    and not plan_mode
+                    and not _delegated_credential
+                    and not unattended_native_runtime(client_runtime_context)
+                    and not is_internal_tool_request(request)
+                ),
                 allow_full_access=(
                     chat_mode == 'agent'
                     and not plan_mode
