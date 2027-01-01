@@ -3848,6 +3848,11 @@ def _native_stream_calls_valid(calls):
     return True
 
 
+def _tool_calls_event(calls):
+    """The finished round's calls. A batch with an unreadable call is released empty, never in part."""
+    return f'data: {json.dumps({"type": "tool_calls", "calls": calls if _native_stream_calls_valid(calls) else []})}\n\n'
+
+
 _OPENAI_SUCCESSFUL_FINISH_REASONS = frozenset({"stop", "tool_calls", "function_call"})
 
 
@@ -3880,13 +3885,17 @@ class OpenAIStreamTermination:
         else:
             self.unsuccessful = True
 
-    def releases(self, calls, *, done: bool) -> bool:
-        """*calls* are ``{id, name, arguments}`` mappings; none means nothing to release."""
+    def releases(self, calls, *, done: bool, report_unreadable: bool = False) -> bool:
+        """*calls* are ``{id, name, arguments}`` mappings; none means nothing to release.
+
+        With *report_unreadable*, a confirmed stream may also end when a call
+        cannot be read. :func:`_tool_calls_event` then releases an empty batch.
+        """
         if not calls:
             return True
         if self.unsuccessful or not (done or self.confirmed):
             return False
-        return _native_stream_calls_valid(list(calls))
+        return _native_stream_calls_valid(list(calls)) or (report_unreadable and self.confirmed)
 
 
 TRUNCATED_PROVIDER_ROUND = (
@@ -4435,13 +4444,16 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      tool_choice_none: bool = False, workload: str = "foreground",
                      thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None,
                      _d13_submission=None, _completion=StreamCompletion.TEXT_COMPATIBILITY,
-                     _strict_retry=None, _retry_silent_local: bool = True):
+                     _strict_retry=None, _retry_silent_local: bool = True,
+                     _report_unreadable_calls: bool = False):
     target_url = _stream_target_url(url)
     try:
         async with _local_model_slot(target_url, model, workload), AsyncExitStack() as stack:
             strict_options = {} if _retry_silent_local else {"_retry_silent_local": False}
             if _completion is not StreamCompletion.TEXT_COMPATIBILITY:
                 strict_options["_completion"] = _completion
+            if _report_unreadable_calls:
+                strict_options["_report_unreadable_calls"] = True
             if _d13_submission is not None:
                 _d13_submission.require_current(final=False)
                 client = await stack.enter_async_context(httpx.AsyncClient(
@@ -4578,7 +4590,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             tool_choice_none: bool = False, thinking_mode: Optional[str] = None,
                             reasoning_effort: Optional[str] = None,
                             _retry_silent_local: bool = True, *, _d13_submission=None, _d13_client=None,
-                            _completion=StreamCompletion.TEXT_COMPATIBILITY, _precontent_attempt=None):
+                            _completion=StreamCompletion.TEXT_COMPATIBILITY, _precontent_attempt=None,
+                            _report_unreadable_calls: bool = False):
     """Stream LLM responses with improved error handling.
 
     Yields SSE chunks:
@@ -5037,7 +5050,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             for tb in _anth_tool_blocks.values():
                                 if not tb["arguments"]:
                                     tb["arguments"] = json.dumps(tb["initial_input"])
-                            if _anth_open_blocks or not _native_stream_calls_valid(list(_anth_tool_blocks.values())):
+                            if _anth_open_blocks or not (
+                                    _report_unreadable_calls
+                                    or _native_stream_calls_valid(list(_anth_tool_blocks.values()))):
                                 yield _incomplete_stream_event()
                                 return
                             # Emit accumulated tool calls in OpenAI-compatible format
@@ -5050,7 +5065,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                         "name": tb["name"],
                                         "arguments": tb["arguments"],
                                     })
-                                yield f'data: {json.dumps({"type": "tool_calls", "calls": calls})}\n\n'
+                                yield _tool_calls_event(calls)
                             normalized_usage = _normalize_usage_counts(
                                 _anth_input_tokens,
                                 _anth_output_tokens,
@@ -5117,8 +5132,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         """Build the tool_calls event string if any were accumulated."""
         if not _tc_acc:
             return None
-        calls = [_tc_acc[i] for i in sorted(_tc_acc)]
-        return f'data: {json.dumps({"type": "tool_calls", "calls": calls})}\n\n'
+        return _tool_calls_event([_tc_acc[i] for i in sorted(_tc_acc)])
 
     def _format_routed_content(parts: List[Tuple[str, bool]]) -> List[str]:
         events = []
@@ -5186,7 +5200,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                         continue  # display-only compatibility ignores foreign event types
                     raise _SSEFramingError("Malformed provider event")
                 if data == "[DONE]" and event_name != "error":
-                    if _termination.unsuccessful or not _termination.releases(_tc_acc.values(), done=True):
+                    if _termination.unsuccessful or not _termination.releases(
+                            _tc_acc.values(), done=True, report_unreadable=_report_unreadable_calls):
                         yield _incomplete_stream_event(truncated=_termination.truncated)
                         return
                     done_seen = True
@@ -5492,7 +5507,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 if (_termination.unsuccessful
                         or (_completion is StreamCompletion.STRICT and not _termination.confirmed)
                         or not stream_received_event
-                        or not _termination.releases(_tc_acc.values(), done=False)):
+                        or not _termination.releases(
+                            _tc_acc.values(), done=False, report_unreadable=_report_unreadable_calls)):
                     yield _incomplete_stream_event(truncated=_termination.truncated)
                     return
                 if _completion is StreamCompletion.LEGACY_AGENT and not _termination.confirmed:
