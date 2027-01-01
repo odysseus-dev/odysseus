@@ -41,6 +41,29 @@ def split_local_time_text(args: dict) -> None:
 _MAX_LISTED_CHARS = 7000
 
 
+_DATE_WORDS = re.compile(
+    r"\d|\b(?:today|tonight|tomorrow|yesterday|now|next|last|this|coming|upcoming|past|days?|weeks?|weekends?|months?|years?|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?|january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\b", re.I)
+
+
+def calendar_result_for_model(result: Dict) -> Dict:
+    """One time per event, on the user's clock and with its weekday. A raw UTC time next to it was told to the user."""
+    def readable(match):
+        return f"{datetime.fromisoformat(_user_clock(match[0])):%A %Y-%m-%d %H:%M}"
+
+    def times(text):
+        return re.sub(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\dZ?)?(?!\d|:\d|Z|[+-]\d)", readable, str(text or ""))
+
+    output = {"response": times(result["response"])}
+    if result.get("uid") and result.get("dtstart"):
+        output.update(uid=result["uid"], start=times(result["dtstart"]), end=times(result.get("dtend")))
+        for key in ("all_day", "has_reminder", "reminder_minutes", "reminder_skipped_reason", "duplicate"):
+            if result.get(key) is not None:
+                output[key] = result[key]
+    return output
+
+
 def _user_clock(value: str) -> str:
     """Show a time stored in UTC on the user's clock, the one that local_start uses."""
     if not str(value).endswith("Z"):
@@ -433,7 +456,8 @@ async def do_manage_calendar(
                 )
                 query_raw = args.get("query")
                 range_query_raw = args.get("date_range") or args.get("range")
-                if (query_raw or range_query_raw) and (not start_raw or not end_raw):
+                by_name = bool(query_raw) and not range_query_raw and not _DATE_WORDS.search(str(query_raw))
+                if (query_raw or range_query_raw) and (not start_raw or not end_raw) and not by_name:
                     return {
                         "error": (
                             "list_events needs explicit start/end ISO datetimes; "
@@ -448,7 +472,8 @@ async def do_manage_calendar(
                 if end_raw:
                     end_dt, _ = _parse_event_dt(end_raw)
                 else:
-                    end_dt = start_dt + timedelta(days=14)
+                    # "Move my gym event" gives a name and no dates.
+                    end_dt = start_dt + timedelta(days=365 if by_name else 14)
             except ValueError as e:
                 return {"error": f"Invalid date format: {e}", "exit_code": 1}
 
