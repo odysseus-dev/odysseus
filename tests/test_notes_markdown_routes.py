@@ -512,6 +512,19 @@ def test_calendar_reminder_writer_uses_task_lines(notes):
 
 
 
+def test_calendar_reminder_names_the_time_the_user_entered(notes):
+    from routes.calendar_routes import _create_calendar_reminder_for_event
+
+    ev = SimpleNamespace(
+        summary="Dentist", location="", all_day=False, is_utc=True, dtstart=datetime.datetime(2030, 1, 1, 1, 0),
+    )
+    with notes.factory() as db:
+        out = _create_calendar_reminder_for_event(db, "alice", ev, 30, "2030-01-01T10:00:00+09:00")
+        db.commit()
+    assert out["due_date"] == "2030-01-01T00:30:00Z"
+    assert notes.row(out["note_id"]).content == "- [ ] Dentist — Tue Jan 01 10:00"
+
+
 def test_calendar_tool_reminder_writer_uses_task_lines(notes):
     from src.tools.calendar import do_manage_calendar
 

@@ -760,7 +760,9 @@ def _delete_calendar_reminders_for_event(db, owner: str, ev: CalendarEvent) -> i
     return len(notes)
 
 
-def _create_calendar_reminder_for_event(db, owner: str, ev: CalendarEvent, minutes_before: int) -> dict:
+def _create_calendar_reminder_for_event(db, owner: str, ev: CalendarEvent, minutes_before: int,
+                                         shown_start: str | None = None) -> dict:
+    """``shown_start`` is the start as the user entered it, which the reminder names. ``ev`` holds it in UTC."""
     if not owner or not ev or not ev.dtstart:
         return {"note_id": None, "skipped_reason": "missing event"}
     minutes_before = max(0, int(minutes_before))
@@ -776,7 +778,8 @@ def _create_calendar_reminder_for_event(db, owner: str, ev: CalendarEvent, minut
 
     summary = (ev.summary or "(no title)").strip() or "(no title)"
     location = (ev.location or "").strip()
-    start_fmt = start.strftime("%a %b %d") if ev.all_day else start.strftime("%a %b %d %H:%M")
+    shown = _parse_dt(shown_start, preserve_timezone=True) if shown_start else start
+    start_fmt = shown.strftime("%a %b %d") if ev.all_day else shown.strftime("%a %b %d %H:%M")
     loc = f" @ {location}" if location else ""
     due_date = remind_at.isoformat() + ("Z" if getattr(ev, "is_utc", False) and not ev.all_day else "")
     note = Note(
@@ -1522,7 +1525,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             db.add(ev)
             reminder = None
             if data.reminder_minutes is not None:
-                reminder = _create_calendar_reminder_for_event(db, owner, ev, data.reminder_minutes)
+                reminder = _create_calendar_reminder_for_event(db, owner, ev, data.reminder_minutes, data.dtstart)
             db.commit()
             db.refresh(ev)
             if cal.source == "caldav":
@@ -1594,7 +1597,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             if "reminder_minutes" in reminder_fields:
                 _delete_calendar_reminders_for_event(db, owner, ev)
                 if data.reminder_minutes is not None:
-                    reminder = _create_calendar_reminder_for_event(db, owner, ev, data.reminder_minutes)
+                    reminder = _create_calendar_reminder_for_event(db, owner, ev, data.reminder_minutes, data.dtstart)
             is_caldav = ev.calendar and ev.calendar.source == "caldav"
             if is_caldav:
                 ev.caldav_sync_pending = "update"
