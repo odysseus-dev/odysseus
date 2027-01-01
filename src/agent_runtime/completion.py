@@ -368,9 +368,7 @@ NO_TOOL_USED = '*Ajax did not use a tool for this reply, so please check that it
 
 def _ajax_answer(text: str, ledger: EvidenceLedger, claim: str) -> str:
     """Ajax's answer as Ajax wrote it. Only a claim in a turn where no tool worked gets a line to the user."""
-    from src.clean_agent_preview import visible_content_after_qwen_thinking
-
-    answer = visible_content_after_qwen_thinking(text) if '</think>' in text.casefold() else text
+    answer = re.split(r'</think>\s*', text, flags=re.I)[-1]
     if claim and answer.strip() and not ledger.ran_a_tool():
         return answer.rstrip() + '\n\n' + NO_TOOL_USED
     return answer
