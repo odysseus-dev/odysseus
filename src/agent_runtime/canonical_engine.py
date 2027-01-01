@@ -1153,28 +1153,33 @@ async def stream_execution(options, profile):
         task_run_question = ''  # asked by the app when the user may have meant to start a task
         started_tasks = set()
 
+        def task_names():
+            from src.tools.system import scheduled_task_names
+            return scheduled_task_names(owner)
+
         def task_run_key(block):
-            """Which scheduled task this call would start, or None."""
+            """Which scheduled task this call would start for the user, or None. A scheduled run has no user to ask."""
+            if options.get('workload', 'foreground') != 'foreground':
+                return None
             try:
-                args = json.loads(block.content)
+                return task_to_run(block.tool_type, json.loads(block.content), task_names)
             except ValueError:
                 return None
-            task_id = task_to_run(block.tool_type, args)
-            return None if task_id is None else task_id or str(args.get('name') or '')
 
         def task_run_refused(block):
-            """Why this call may not start a scheduled task, or ''. A scheduled run has no user to ask."""
+            """Why this call may not start a scheduled task, or ''."""
             nonlocal task_run_question
             key = task_run_key(block)
-            if key is None or options.get('workload', 'foreground') != 'foreground':
+            if key is None:
                 return ''
             if key in started_tasks:
                 return 'This task was already started for this request, so it was not started again.'
             earlier = [event for message in getattr(options.get('history_session'), 'history', None) or ()
                        for event in ((message.get('metadata') if isinstance(message, dict)
                                       else getattr(message, 'metadata', None)) or {}).get('tool_events') or ()]
-            refusal = task_run_refusal(block.tool_type, json.loads(block.content), user_text=last_user, history=[
-                *task_lists_from_events(earlier), *raw_history, *task_lists_from_events(state.tool_events)])
+            refusal = task_run_refusal(
+                block.tool_type, json.loads(block.content), user_text=last_user, task_names=task_names,
+                history=[*task_lists_from_events(earlier), *raw_history, *task_lists_from_events(state.tool_events)])
             if refusal is None:
                 return ''
             reason, question = refusal

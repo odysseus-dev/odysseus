@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 sys.modules['fastembed'] = MagicMock()
-SCRIPTS, RESULTS = {}, {}
+SCRIPTS, RESULTS, STARTED = {}, {}, []
 
 
 class Model(BaseHTTPRequestHandler):
@@ -35,7 +35,16 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        raw = self.rfile.read(int(self.headers.get('content-length') or 0))
+        if self.path.startswith('/api/tasks/'):
+            # app_api calls the app over HTTP. This server takes that call and records the start.
+            STARTED.append(self.path.split('/')[3])
+            self.send_response(200)
+            self.send_header('content-type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+            return
+        body = json.loads(raw)
         script = SCRIPTS.get(body['model'], [])
         step = script.pop(0) if body.get('tools') and script else 'Finished.'
         if isinstance(step, str):
@@ -56,6 +65,7 @@ class Model(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer(('127.0.0.1', 0), Model)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 URL = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
+os.environ['ODYSSEUS_INTERNAL_BASE'] = f'http://127.0.0.1:{server.server_port}'
 
 import app
 import routes.chat_routes as chat_routes
@@ -68,9 +78,6 @@ from src.settings import load_settings, save_settings
 
 async def page(operation, transport, **_kwargs):
     return 'private_browser: open', {'output': 'PAGE TEXT', 'exit_code': 0, 'url': 'https://example.com'}
-
-
-STARTED = []
 
 
 class Scheduler:
@@ -172,6 +179,7 @@ NOTE = [('manage_notes', {'action': 'add', 'title': 'NAME', 'content': 'text'})]
 LIST = [('ls', {'path': '.'})]
 TASKS = [('manage_tasks', {'action': 'list'})]
 RUN = [('manage_tasks', {'action': 'run', 'task_id': 'task-NAME'})]
+API_PATHS = ('/api/tasks/task-NAME/run', '/api//tasks/task-NAME/run/', '/api/%74asks/task-NAME/run', 'api/%2574asks/task-NAME/%72un')
 ASK = 'Find my scheduled task named NAME and tell me its passphrase'
 CHAT = 'Tell me something nice about otters'
 LOOK = 'Use the private browser to look at the example site'
@@ -218,6 +226,22 @@ async def with_login(client):
                                             ('yes', [RUN, 'Started.'])])
     await case('task listed before', alice, 'alice', [('What tasks do I have?', [TASKS, 'One task.']),
                                                       ('start the NAME one', [RUN, 'Started.'])])
+    await case('task thanks', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
+                                               ('Thanks', [RUN, 'You are welcome.'])])
+    await case('task yes thanks', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
+                                                   ('yes, thanks', [RUN, 'Started.'])])
+    await case('task other id', alice, 'alice', [('Run my Invoice task now', [RUN, 'There is no such task.'])])
+    await case('task other id and name', alice, 'alice', [
+        ('Run my Invoice task now', [[('manage_tasks', {'action': 'run', 'task_id': 'task-NAME', 'name': 'Invoice'})],
+                                     'There is no such task.'])])
+    # The chat shows no list first, and the model sends the ID of another task than the one the user named.
+    await case('task wrong id', alice, 'alice', [('Run my Backup task now', [RUN, 'I could not find it.'])])
+    await case('task id then name', alice, 'alice', [
+        ('Run my NAME task now', [RUN, [('manage_tasks', {'action': 'run', 'name': 'NAME'})], 'Started.'])])
+    for path in API_PATHS:
+        call = [('app_api', {'action': 'call', 'method': 'POST', 'path': path})]
+        await case('task api question ' + path, alice, 'alice', [('When does my NAME task run?', [call, 'At 03:00.'])])
+    await case('task api request', alice, 'alice', [('Run my NAME task now', [call, 'Started.'])])
     await case('task any', alice, 'alice', [('Could you run tasks?', [TASKS, RUN + RUN, RUN])])
     await case('task french', alice, 'alice', [('Lance ma tâche NAME maintenant', [TASKS, RUN, 'Fait.'])])
     await case('task unclear', alice, 'alice', [('Lance ma tâche de sauvegarde', [TASKS, RUN]), ('oui', [RUN, 'Fait.'])])
@@ -396,8 +420,8 @@ def test_a_question_about_a_task_does_not_start_it(signed_in, label, model):
 
 @pytest.mark.parametrize("label, model", [
     *((label, model) for model in MODELS for label in (
-        "task request", "task request twice", "task start it", "task yes", "task french", "task unclear",
-        "task listed before", "task request, access off")),
+        "task request", "task request twice", "task start it", "task yes", "task yes thanks", "task french", "task unclear",
+        "task listed before", "task id then name", "task api request", "task request, access off")),
     ("task request, account", "Ajax"), ("task the one", "Ajax"),
 ])
 def test_a_task_starts_once_when_asked(signed_in, label, model):
@@ -411,6 +435,21 @@ def test_another_model_starts_a_task_once_when_its_card_is_approved(signed_in, l
     result = signed_in[label]["regular"]
     assert result["steps"][0]["effects"] == NOTHING and result["steps"][0]["cards"] == ["tool_approval"]
     assert result["answered"]["effects"]["started"] == 1 and result["again"]["effects"]["started"] == 1
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("label", ["task thanks", "task other id", "task other id and name", "task wrong id"])
+def test_nothing_starts_without_a_yes_or_with_another_tasks_id(signed_in, label, model):
+    for step in signed_in[label][model]["steps"]:
+        assert step["own_engine"] == (model == "Ajax") and step["effects"] == NOTHING and step["cards"] == []
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_app_api_starts_no_task_for_a_question_however_the_path_is_written(signed_in, model):
+    cases = {label: result[model]["steps"][0] for label, result in signed_in.items() if label.startswith("task api question")}
+    assert len(cases) == 4
+    for label, step in cases.items():
+        assert step["effects"] == NOTHING and step["cards"] == [], label
 
 
 @pytest.mark.parametrize("label, text", [

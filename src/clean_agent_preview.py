@@ -46,7 +46,7 @@ from src.tool_types import ToolBlock
 from src.email_targets import SelectionReview
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
-from src.task_run_request import task_run_refusal
+from src.task_run_request import task_run_refusal, task_to_run
 from src.text_scanning import iter_prefixed_token_matches
 from src.ajax_loop_helpers import (
     contains_detailed_sequence_request,
@@ -6631,6 +6631,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         '',
     )
     direct_user_text = editor_request_instructions(direct_user_text)
+
+    def task_names():
+        from src.tools.system import scheduled_task_names
+        return scheduled_task_names(owner)
+
     active_editor_target = targets_active_editor(active_document, direct_user_text)
     whole_draft_target = active_editor_whole_draft_request(active_document, direct_user_text)
     suggestion_target = active_editor_suggestion_request(active_document, direct_user_text)
@@ -8919,7 +8924,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
                         )
                         semantic_error = semantic_error or (task_run_refusal(
-                            preflight_name, preflight_args, user_text=direct_user_text, history=history,
+                            preflight_name, preflight_args, user_text=direct_user_text, history=history, task_names=task_names,
                         ) or ('',))[0]
                         if semantic_error:
                             raise ValueError(semantic_error)
@@ -9041,6 +9046,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             canonical(name),
                             json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':')),
                         )
+                        if (started_task := task_to_run(name, args, task_names)) is not None:
+                            # One request starts a task once, by its ID or by its name.
+                            call_signature = ('start task', started_task)
                         if tool_type == 'private_browser':
                             # Evidence and element refs belong to a page state,
                             # not to the entire turn across navigations.
@@ -9140,7 +9148,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             name, args, user_text=direct_user_text, history=history,
                         )
                         if not semantic_error and (refusal := task_run_refusal(
-                            name, args, user_text=direct_user_text, history=history,
+                            name, args, user_text=direct_user_text, history=history, task_names=task_names,
                         )):
                             task_run_refused = True
                             semantic_error, question = refusal

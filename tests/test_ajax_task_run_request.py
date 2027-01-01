@@ -4,7 +4,7 @@ import json
 import pytest
 
 from src.clean_agent_preview import reports_on_a_task
-from src.task_run_request import WHICH_TASK_TO_RUN, task_run_refusal
+from src.task_run_request import TASK_RUN_UNKNOWN_TASK, WHICH_TASK_TO_RUN, task_run_refusal, task_to_run
 
 UID = "11111111-2222-4333-8444-555555555555"
 RUN = {"action": "run", "task_id": UID}
@@ -74,7 +74,7 @@ def test_a_task_name_is_not_a_request(name, message):
     "I want you to run my backup task", "I'd like to run my backup task now", "Go ahead and run my backup task",
     "Find my backup task and run it", "Find my task named Backup and run it", "Open my backup task, then start it",
     "Tell me what my backup task does and then run it", "Run my backup task and tell me what it did",
-    "Hi! Run my backup task again, please", "Execute the daily report task", "Kick off the backup task",
+    "Hi! Run my backup task again, please", "Execute the scheduled backup task", "Kick off the backup task",
     "Rerun my backup task", "Run task Backup", "Run the task called Backup", "ok, launch the scheduled backup task",
     "can u run my Backup task", "My Backup task didn't run last night, run it now", "Run all my tasks now",
     "My backup failed, please run it again", "start the Backup one",
@@ -278,3 +278,90 @@ def test_the_clock_before_the_request_does_not_hide_the_conversation():
 def test_part_of_the_name_in_a_question_starts_nothing():
     for message in ("When does the joke one run?", "Did the joke one run last night?", "start the joke one tomorrow"):
         assert not _allowed(message, name="Daily joke at 9am", other="Backup")
+
+
+TASKS = {UID: "Backup", OTHER: "Cleanup"}
+
+
+def _first_message(message, args, tasks=TASKS, tool="manage_tasks"):
+    """What happens to run when the chat has no task list yet."""
+    return task_run_refusal(tool, args, user_text=message, history=[{"role": "user", "content": message}],
+                            task_names=lambda: tasks)
+
+
+def test_the_id_decides_which_task_is_checked():
+    message = "Run my Backup task now"
+    assert _first_message(message, RUN) is None
+    assert _first_message(message, {**RUN, "name": "Backup"}) is None
+    # The ID of Cleanup, without a name, with the requested name and with its own name.
+    wrong = {"action": "run", "task_id": OTHER}
+    for args in (wrong, {**wrong, "name": "Backup"}, {**wrong, "name": "Cleanup"}, {**RUN, "name": "Cleanup"}):
+        assert _first_message(message, args)
+        assert _first_message(message, args, tasks={OTHER: "Cleanup"})
+
+
+@pytest.mark.parametrize("args", [
+    {"action": "run", "task_id": OTHER}, {"action": "run", "task_id": OTHER, "name": "Backup"},
+    {"action": "run", "name": "Backup"}])
+def test_an_unknown_task_has_to_be_looked_up_first(args):
+    assert _first_message("Run my Backup task now", args, tasks={}) == (TASK_RUN_UNKNOWN_TASK, "")
+    assert task_run_refusal("manage_tasks", args, user_text="Run my Backup task now") == (TASK_RUN_UNKNOWN_TASK, "")
+
+
+def test_a_task_can_be_started_by_its_name():
+    for args in ({"action": "run", "name": "Backup"}, {"action": "run", "task_id": "Backup"}):
+        assert _first_message("Run my Backup task now", args) is None
+        assert _first_message("Run my Cleanup task now", args)
+
+
+def test_a_list_in_the_chat_does_not_rename_a_task():
+    message = "Run my Backup task now"
+    history = [{"role": "user", "content": message}, *_listed("Backup")]
+    assert task_run_refusal("manage_tasks", RUN, user_text=message, history=history,
+                            task_names=lambda: {UID: "Cleanup", OTHER: "Backup"})
+
+
+@pytest.mark.parametrize("message", [
+    "Run my Invoice task now", "Find my Invoice task and run it", "Open the task called Invoice, then start it",
+    "Execute the daily report task"])
+def test_a_task_that_does_not_exist_starts_no_other_one(message):
+    assert not _allowed(message)
+    assert _first_message(message, RUN)
+
+
+def test_it_does_not_start_a_task_ajax_did_not_show():
+    for message, reply in (("start it", "Backup is active."), ("yes", "Backup is active. Would you like me to start it?")):
+        history = [{"role": "user", "content": "How is my backup task?"}, {"role": "assistant", "content": reply},
+                   {"role": "user", "content": message}]
+        for task_id, allowed in ((UID, True), (OTHER, False)):
+            refusal = task_run_refusal("manage_tasks", {"action": "run", "task_id": task_id}, user_text=message,
+                                       history=history, task_names=lambda: TASKS)
+            assert (refusal is None) is allowed, (message, task_id)
+
+
+@pytest.mark.parametrize("message, allowed", [
+    ("Thanks", False), ("thanks!", False), ("Thank you.", False), ("now", False), ("thanks, now", False),
+    ("yes, thanks", True), ("Yes thank you", True), ("thanks, yes", True), ("yes, now", True), ("go ahead, thanks", True),
+])
+def test_thanks_alone_is_not_a_yes(message, allowed):
+    assert _allowed(message, reply=ASKED) is allowed
+
+
+@pytest.mark.parametrize("path", [
+    f"/api/tasks/{UID}/run", f"api/tasks/{UID}/run", f"/api//tasks/{UID}/run", f"//api/tasks/{UID}/run/",
+    f"/api/%74asks/{UID}/run", f"/api/%2574asks/{UID}/run", f" /api/tasks/{UID}/%72un "])
+def test_every_spelling_of_the_path_is_checked(path):
+    from src.tools.system import normalize_app_api_path
+    assert normalize_app_api_path(path) == (f"/api/tasks/{UID}/run", "")
+    args = {"action": "call", "method": "POST", "path": path}
+    assert not _allowed("What does my backup task do?", tool="app_api", args=args)
+    assert _allowed("Run my backup task now", tool="app_api", args=args)
+    assert _first_message("Run my Cleanup task now", args, tool="app_api")
+
+
+def test_every_way_to_name_a_task_is_the_same_start():
+    for args in (RUN, {"action": "run", "name": "Backup"}, {"action": "run", "task_id": UID[:8]}):
+        assert task_to_run("manage_tasks", args, lambda: TASKS) == UID
+    path = {"method": "POST", "path": f"/api/%74asks/{UID}/run"}
+    assert task_to_run("app_api", path, lambda: TASKS) == UID
+    assert task_to_run("manage_tasks", {"action": "list"}, lambda: TASKS) is None
