@@ -4321,7 +4321,8 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 header_lines.append("[EMAIL ACCOUNT ERRORS: " + "; ".join(errors) + "]\n")
 
             if not results:
-                msg = "No unread/unresponded emails found."
+                msg = ("No unread/unresponded emails found." if unread_only or unresponded_only else 
+                       f"No emails found in {arguments.get('folder') or 'INBOX'}.")
                 if header_lines:
                     msg = "\n".join(header_lines) + msg
                 return [TextContent(type="text", text=msg)]
