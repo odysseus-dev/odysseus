@@ -330,7 +330,8 @@ async def do_manage_calendar(
             desc = str(raw_args.get("description") or "")
             if re.search(r"\b(remind|reminder|alarm)\b", desc, re.I):
                 raw = desc
-        if raw in (None, "", False):
+        # 0 asks for a reminder at the event time. It also equals False.
+        if raw is False or raw in (None, ""):
             return None
         if raw is True:
             return 10
