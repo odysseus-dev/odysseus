@@ -72,6 +72,7 @@ from src.model_profiles import (
     uses_odysseus_progressive_thinking,
 )
 from src.containment import COMMANDS_OFF_HELP
+from src.delete_question import DELETE_ONLY_ASKED_ABOUT, delete_question_error
 from src.tool_security import TOOL_OFF_HELP, turned_off_tool_help
 
 ENDPOINT_ID = 'cleanv3'
@@ -134,6 +135,7 @@ _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
     EMAIL_ALREADY_WRITTEN,
     TOOL_OFF_HELP,
     DETAIL_NOT_GIVEN,
+    DELETE_ONLY_ASKED_ABOUT,
 )}
 
 
@@ -9687,6 +9689,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         unsaid = unsaid_detail_error(name, args, user_text=latest_user, history=history)
                         if unsaid:
                             raise ValueError(unsaid)
+                        # A scheduled run has no user to answer, and its text is the task's own prompt.
+                        asked_only = workload == 'foreground' and delete_question_error(
+                            canonical(name), args, user_text=latest_user)
+                        if asked_only:
+                            raise ValueError(asked_only)
                         asked = copy.deepcopy(args)
                         split_local_times(name, args, latest_user)
                         fit_preview_size(name, args, schema)
