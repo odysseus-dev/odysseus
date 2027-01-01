@@ -138,14 +138,14 @@ def _control_plane_snapshot():
     return frozenset(job_dirs | effect_dirs), frozenset(protected), frozenset(identities)
 
 
-def _control_plane_path(path, *, snapshot=None):
+def _control_plane_path(path, *, snapshot=None, hardlinks=True):
     # A scan-local snapshot bounds repeated hardlink checks. Ordinary resource
     # resolution always observes fresh state. Neither form is an atomic kernel
     # access policy, and snapshots must never survive a workspace guard call.
     # Public state and hardlink denial also applies to sealed resources. Lazy
     # import avoids coupling inert identity definitions to dispatcher startup.
     from src.tool_execution import _is_app_state_path, _is_hardlinked_regular_file
-    if _is_sensitive_path(path) or _is_app_state_path(path) or _is_hardlinked_regular_file(path):
+    if _is_sensitive_path(path) or _is_app_state_path(path) or (hardlinks and _is_hardlinked_regular_file(path)):
         return True
     directories, protected, identities = _control_plane_snapshot() if snapshot is None else snapshot
     if any(Path(path).is_relative_to(directory) for directory in directories) or path in protected:
@@ -157,7 +157,7 @@ def _control_plane_path(path, *, snapshot=None):
     if (candidate.st_dev, candidate.st_ino) in identities:
         return True
     # Only a multiply linked file can alias the (uninventoried) effect store.
-    return candidate.st_nlink > 1 and _aliases_effect_store(candidate, directories & _effect_store_dirs())
+    return hardlinks and candidate.st_nlink > 1 and _aliases_effect_store(candidate, directories & _effect_store_dirs())
 
 
 class FilesystemScope(str, Enum):

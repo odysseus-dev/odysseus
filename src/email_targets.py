@@ -75,6 +75,42 @@ _JUNK_ORDER = re.compile(r"\b(?:move|put|send|mark|report|flag)\b[^.;!?\n]*\b(?:
 _READ_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bread\b", re.I)
 _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
 
+# "This email" is the one open in the reader.
+_MAIL = r"(?:e-?mail|mail|message|courriel|nachricht|correo|mensaje)"
+_OPEN_EMAIL = re.compile(
+    r"\b(?:this|the\s+(?:open|opened|current)|ce|cet|cette|diese|este)\s+(?:(?:open|current)\s+)?" + _MAIL + r"\b"
+    r"|\b(?:delete|remove|trash|archive|junk|move|mark|block|unsubscribe|read|open|summari[sz]e|explain|translate)"
+    r"\s+(?:from\s+)?this(?:\s+one)?(?=\s*(?:$|[.,;!?\n])|\s+(?:to|as|permanently|forever|please|now)\b)", re.I)
+# All a request may say besides "this email" to be about nothing else. Any other word
+# can name another email: "keep this email but delete the invoice".
+_ORDER_WORDS = frozenset(
+    "please can could would you just now yes ok okay hi hello thanks thank and then also for me my the it its it's is s as "
+    "to in into from inbox mailbox delete remove trash bin archive junk spam move put send mark read unread report flag "
+    "block sender unsubscribe permanently forever "
+    "supprime supprimer supprimez archiver archivez définitivement merci s'il te plaît stp svp "
+    "lösche löschen bitte archiviere endgültig danke elimina borra archiva por favor gracias".split())
+
+# "This email from Boss" still describes the open one.
+_OPEN_EMAIL_DETAILS = re.compile(
+    _OPEN_EMAIL.pattern + r"(?:\s+(?:from|by|about|regarding)(?:\s+(?!(?:and|but|then|also|plus)\b)[^\s.,;!?]+)+)?", re.I)
+# Words for emails other than the open one that do not name a subject or sender.
+_OTHER_EMAILS = re.compile(
+    r"\b(?:e-?mails|mails|messages|courriels|nachrichten|correos|mensajes|others?|them|both|the\s+rest|everything"
+    r"|all\s+(?:of|the|my|from)"
+    r"|(?:those|these)(?=\s*(?:$|[.,;!?]|(?:and|but|too|from|as\s+well|ones)\b))"
+    r"|(?:first|second|third|last|next|previous)\s+(?:one|" + _MAIL + r"))\b", re.I)
+# Words that say nothing about which email is meant, even if a subject has them too.
+_PLAIN_WORDS = _ORDER_WORDS | frozenset(
+    "an any anymore more longer no not don't dont doesn't isn't won't can't never need needs needed want wants like get got "
+    "getting rid of off out up away right today later soon here there this that these those one ones i'm i'd i'll i've we us "
+    "our your he she they his her their be been are was were am do does did done have has had will should may might must go "
+    "going make keep leave stop but or if so because since when what which who why how than with without about by at on over "
+    "only really very still already again never mind look looks seems think see know tell say said let let's help thing "
+    "stuff email e-mail emails mail mails message messages re fw fwd aw the a com org net www http https new old first "
+    "second third last next other others all every everything both them same too well ahead good great sure fine done "
+    "ich du sie das der die den dem ein eine und oder nicht mehr brauche je tu le la les un une de du des et ou pas plus "
+    "el los las una y o no ya".split())
+
 # An answer that accepts the question as it was asked and adds nothing to it.
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
 _YES_WORDS = frozenset(
@@ -230,7 +266,7 @@ def _label(value):
 
 
 def _rows(observation):
-    """Yield (uid, Place, "subject" from sender) from the lines the email server writes, never from mail text."""
+    """Yield (uid, Place, "subject" from sender, address) from the lines the email server writes, never from mail text."""
     folder = str(observation.args.get('folder') or 'INBOX')
     text = observation.text
     if observation.tool == 'read_email':
@@ -265,7 +301,12 @@ def _rows(observation):
     for row in rows:
         if row.get('UID') and (not named or row.get('Account')):
             account = row.get('Account') or observation.args.get('account')
-            yield row['UID'], Place(_label(account), row.get('Folder') or folder), _describe(row)
+            yield row['UID'], Place(_label(account), row.get('Folder') or folder), _describe(row), _sender(row)
+
+
+def _sender(row):
+    addresses = re.findall(r'[^\s<>()]+@[^\s<>()]+', str(row.get('From') or ''))
+    return addresses[-1].casefold() if addresses else ''
 
 
 def _describe(row):
@@ -280,6 +321,8 @@ class EmailTargets:
     def __init__(self, observations=(), reader=None):
         self.places = {}
         self.emails = {}
+        self.senders = {}
+        self.open = None
         self.account_ids = {}
         self.observations = list(observations)
         for seen in self.observations:
@@ -289,9 +332,10 @@ class EmailTargets:
                 for name, address, account_id in _ACCOUNT_ROW.findall(seen.text):
                     self.account_ids[account_id.casefold()] = _label(f'{name} <{address}>')
             elif seen.tool in _READ_TOOLS:
-                for uid, place, email in _rows(seen):
+                for uid, place, email, sender in _rows(seen):
                     self.places.setdefault(uid, set()).add(place)
                     self.emails[uid, place] = email
+                    self.senders[uid, place] = sender
         if reader:
             fields = {}
             for line in str(reader).split('Message body preview:', 1)[0].splitlines():
@@ -302,6 +346,7 @@ class EmailTargets:
                 place = Place(_label(fields.get('Account')), fields.get('Folder') or 'INBOX')
                 self.places.setdefault(fields['Message UID'], set()).add(place)
                 self.emails[fields['Message UID'], place] = _describe(fields)
+                self.open = fields['Message UID'], place
 
     def _named_account(self, selector):
         """The one shown account a selector means, or the selector itself."""
@@ -356,6 +401,53 @@ class EmailTargets:
                       f'the emails the user means, and only their UIDs. {_ONE_MAILBOX} {shown}')
 
 
+    def _open_email(self):
+        uid, place = self.open
+        return f'UID {uid}: {self.emails[uid, place]}, in {place}'
+
+    def bind_open(self, args, uids):
+        """Return ``(args, error)`` for a request about the email open in the reader."""
+        uid, place = self.open
+        account = str(args.get('account') or '').strip()
+        folder = str(args.get('folder') or '').strip()
+        if (uids != [uid]
+                or account and place.account and self._named_account(account).casefold() != place.account.casefold()
+                or folder and folder.casefold() != place.folder.casefold()):
+            return args, (f'The user means the email that is open in the reader, {_UNCHANGED} '
+                          f'Use only that one: {self._open_email()}.')
+        bound = {**args, 'folder': place.folder}
+        if place.account:
+            bound['account'] = place.account
+        return bound, None
+
+    def not_named(self, args, uids, user_text):
+        """Refuse other emails for a request that mentions the open one but not them.
+
+        The subject or sender has to share a word with the request: "the invoice
+        from Billing" names an invoice, "I don't need it anymore" names nothing.
+        """
+        request = _OPEN_EMAIL_DETAILS.sub(' ', str(user_text or ''))
+        if _OTHER_EMAILS.search(request):
+            return None
+        place = Place(str(args.get('account') or ''), str(args.get('folder') or ''))
+        words = _telling_words(request)
+        others = [uid for uid in uids if (uid, place) != self.open and not _named_by_user(uid, user_text)
+                  and not words & _telling_words(self.emails.get((uid, place)))]
+        if not others:
+            return None
+        return (f'The request mentions the email that is open in the reader and does not name UID {", ".join(others)} '
+                f'in {place}, {_UNCHANGED} The open email is {self._open_email()}. If the user means that one, select '
+                'only that one. If not, ask the user which email they mean.')
+
+    def _differs(self, uids, place):
+        """The selected emails whose sender is not the one most of them share."""
+        senders = {uid: self.senders.get((uid, place)) for uid in uids}
+        known = [sender for sender in senders.values() if sender]
+        common = max(set(known), key=known.count, default='')
+        if known.count(common) * 2 <= len(known):
+            return []
+        return [uid for uid, sender in senders.items() if sender and sender != common]
+
     def review(self, args, uids, user_text, reviewed):
         """Ask once to compare the selected emails with the request.
 
@@ -372,12 +464,34 @@ class EmailTargets:
         if not elsewhere or not place.account:
             return None
         emails = '; '.join(f'UID {uid}: {self.emails.get((uid, place), "subject not shown")}' for uid in uids)
+        hints = ''
+        if differs := self._differs(uids, place):
+            hints += f'Not from the same sender as the others: UID {", ".join(differs)}. '
+        if self.open and self.open != (uids[0], place):
+            hints += f'Open in the reader is another email, {self._open_email()}. '
         notice = SelectionReview(
             f'Check the selection first, {_UNCHANGED} Another account has emails with the same UIDs. '
-            f'This call selects, in {place}: {emails}. Compare each one with what the user asked for. '
+            f'This call selects, in {place}: {emails}. Compare each one with what the user asked for. {hints}'
             'If all of them are right, send the same call again. If not, send it with only the right uids.')
         notice.selection = selection
         return notice
+
+
+def mentions_open_email(text):
+    return bool(_OPEN_EMAIL.search(str(text or '')))
+
+
+def _means_open_email(text):
+    """Whether the request is about the open email and names nothing else."""
+    text = str(text or '')
+    rest = _OPEN_EMAIL.sub(' ', text).casefold().replace('\u2019', "'")
+    return mentions_open_email(text) and _ORDER_WORDS.issuperset(re.findall(r"[^\W_]+(?:'[^\W_]+)*", rest))
+
+
+def _telling_words(text):
+    words = re.findall(r"[^\W_]+(?:['-][^\W_]+)*", str(text or '').casefold().replace('\u2019', "'"))
+    return {word.removesuffix("'s").rstrip('s') or word for word in words
+            if len(word) > 1 and word not in _PLAIN_WORDS}
 
 
 def _named_by_user(uid, text):
@@ -502,7 +616,11 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     uids = _uids(args)
     if not uids:
         return args, None
+    if targets.open and _means_open_email(user_text):
+        return targets.bind_open(args, uids)
     bound, error = targets.bind(args, uids, user_text)
+    if not error and targets.open and mentions_open_email(user_text):
+        error = targets.not_named(bound, uids, user_text)
     if not error and reviewed is not None and _operation(tool, args) in _REVIEWED:
         error = targets.review(bound, uids, user_text, reviewed)
     return bound, error

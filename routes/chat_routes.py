@@ -3361,6 +3361,14 @@ def setup_chat_routes(
                 "folder": active_email_folder,
                 "account": active_email_account,
             }
+            # The email tools print accounts by name; an internal ID alone cannot be
+            # compared with their results.
+            try:
+                from src.agent_runtime.mailbox import reader_account_label
+                active_email_ctx["account_label"] = reader_account_label(
+                    get_current_user(request), active_email_account)
+            except Exception:
+                logger.debug("[email-inject] account name skipped", exc_info=True)
             # Try to enrich with subject + from so the agent's system prompt
             # block can quote them. Best-effort: a stale cache is fine, a
             # missing email just means we pass uid/folder/account only.

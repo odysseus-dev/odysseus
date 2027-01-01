@@ -272,3 +272,19 @@ CASES = json.loads((Path(__file__).parent / "fixtures/serve_phase_cases.json").r
 @pytest.mark.parametrize("output, expected", CASES)
 def test_the_server_reads_a_serve_log_like_the_browser(output, expected):
     assert _parse_serve_phase(output) == expected
+
+
+@pytest.mark.parametrize("compiler", [True, False])
+@pytest.mark.parametrize("variable", ["ROCM_PATH", "HIP_PATH"])
+def test_only_a_rocm_compiler_makes_it_compile(tmp_path, monkeypatch, variable, compiler):
+    monkeypatch.setattr(llama_prebuilt.shutil, "which", lambda name: None)
+    for name in ("ROCM_PATH", "HIP_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    before = llama_prebuilt.has_rocm_compiler()
+    (tmp_path / "bin").mkdir()
+    if compiler:
+        tool = tmp_path / "bin" / "hipconfig"
+        tool.write_text("#!/bin/sh\n")
+        tool.chmod(0o755)
+    monkeypatch.setenv(variable, str(tmp_path))
+    assert llama_prebuilt.has_rocm_compiler() is (compiler or before)

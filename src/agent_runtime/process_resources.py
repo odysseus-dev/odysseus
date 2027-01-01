@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import threading
 from uuid import uuid4
 from core.atomic_io import store_transaction
@@ -381,6 +382,41 @@ def require_process_admission(bound):
             raise ResourceIdentityError("Producer operation has no request admission or exact claim")
 
 
+def _require_no_state_aliases(identities, directories, files, base):
+    """Refuse files that are also stored, as the same inode, in the server's own state."""
+    inodes = {inode for _device, inode in identities}
+
+    def unresolved(error):
+        if not isinstance(error, FileNotFoundError):
+            raise ResourceIdentityError("Launch workspace cannot be inspected") from error
+
+    def check(entry):
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if (info.st_dev, info.st_ino) in identities:
+            raise ResourceIdentityError("Launch boundary aliases server control state")
+
+    for name in files:
+        check(Path(name))
+    pending = list(directories)
+    while pending:
+        directory = pending.pop()
+        # The workspace may itself lie in the data directory.
+        if Path(directory) == base:
+            continue
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif entry.inode() in inodes:
+                        check(entry)
+        except OSError as error:
+            unresolved(error)
+
+
 def guard_launch_workspace(root):
     """Reject a boundary containing execution control state or its aliases.
 
@@ -400,15 +436,33 @@ def guard_launch_workspace(root):
     def unresolved(error):
         raise ResourceIdentityError("Launch workspace cannot be inspected") from error
     snapshot = None
+    # Package managers hard-link ordinary files (node_modules), so a second name alone proves nothing.
+    missing_names, outside = {}, set()
     for directory, dirs, files in os.walk(base, followlinks=False, onerror=unresolved):
         for name in (*dirs, *files):
             path = Path(directory) / name
             info = path.lstat()
-            if path.is_symlink() or info.st_nlink > 1:
+            if stat.S_ISLNK(info.st_mode):
                 if snapshot is None:
                     snapshot = _control_plane_snapshot()
-                if _control_plane_path(str(path.resolve()), snapshot=snapshot):
+                target = path.resolve()
+                if _control_plane_path(str(target), snapshot=snapshot, hardlinks=False):
                     raise ResourceIdentityError("Launch boundary aliases server control state")
+                if target.is_relative_to(base):
+                    continue
+                try:
+                    info = target.stat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                    outside.add((info.st_dev, info.st_ino))
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                identity = (info.st_dev, info.st_ino)
+                missing_names[identity] = missing_names.get(identity, info.st_nlink) - 1
+    outside.update(identity for identity, missing in missing_names.items() if missing > 0)
+    if outside:
+        directories, files, _identities = snapshot or _control_plane_snapshot()
+        _require_no_state_aliases(outside, directories | {os.path.realpath(constants.DATA_DIR)}, files, base)
 
 
 @store_transaction(lambda: _LAUNCH_DIR / "publication")

@@ -40,6 +40,9 @@ ALLOWED_CALLERS = frozenset({
     "src/llm_core.py",          # shared AsyncClient used by stream_llm
     "routes/model_routes.py",   # _probe_endpoint + _ping_endpoint
     "src/url_safety.py",        # configured image model APIs only, never image downloads
+    "src/clean_agent_preview.py",                # Ajax completions + llama.cpp health check
+    "src/agent_runtime/context_resolution.py",   # context window probe of the model endpoint
+    "src/editor_agent_model.py",                 # photo editor planner completions + model list
 })
 
 
@@ -111,6 +114,62 @@ def test_image_downloads_keep_default_certificate_trust(monkeypatch):
     for client in (download, model):
         assert client["follow_redirects"] is False
         assert client["trust_env"] is False
+
+
+def test_agent_model_requests_use_the_extra_ca_bundle(monkeypatch):
+    """Ajax and the photo editor planner call the configured model endpoint
+    with their own clients, so each needs the bundle."""
+    import asyncio
+
+    import httpx
+
+    from src import clean_agent_preview, editor_agent_model
+    from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
+    from src.tool_policy import ToolPolicy
+    from src.turn_contract import resolve_turn_contract
+
+    model_trust = object()
+    for module in (clean_agent_preview, editor_agent_model):
+        monkeypatch.setattr(module, "llm_verify", lambda: model_trust)
+    opened = []
+
+    def refuse(**options):
+        opened.append(options)
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "AsyncClient", refuse)
+    monkeypatch.setattr(httpx, "Client", refuse)
+    base = "https://model.invalid/v1"
+    chat_url = f"{base}/chat/completions"
+    messages = [{"role": "user", "content": "hi"}]
+
+    async def ajax_turn():
+        contract = resolve_turn_contract(capabilities=set(), schemas=[], policy=ToolPolicy())
+        async for _ in clean_agent_preview.stream_preview(
+            endpoint_url=chat_url, model="Ajax", messages=messages, headers={},
+            turn_contract=contract, session_id=None, owner="tester", disabled_tools=set(), tool_policy=None,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test", endpoint_url=chat_url, model="Ajax"),
+        ):
+            pass
+
+    async def reachability_probe():
+        editor_agent_model.probe_models(base)
+
+    for request in (
+        ajax_turn,
+        lambda: clean_agent_preview.is_llama_server(chat_url),
+        lambda: editor_agent_model._post_chat(base, "m", messages, {}, 1),
+        lambda: editor_agent_model._served_models(base),
+        reachability_probe,
+    ):
+        opened.clear()
+        try:
+            asyncio.run(request())
+        except httpx.ConnectError:
+            pass
+        assert opened, "the request opened no client"
+        assert all(options.get("verify") is model_trust for options in opened)
 
 
 def test_tls_overrides_does_not_weaken_global_tls():
