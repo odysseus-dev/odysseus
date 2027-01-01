@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 
 from src.turn_contract import canonical_tool
 
@@ -26,9 +28,9 @@ _ONE_MAILBOX = 'Do not repeat the call for every account. If it is not clear, as
 
 _ROW_START = re.compile(r'^\s*\d+\.\s+\*\*')
 _SUBJECT = re.compile(r'^\s*\d+\.\s+\*\*(.*)\*\*')
-_FIELD = re.compile(r'^\s*(UID|Folder|Account|From):\s*(.*?)\s*$')
+_FIELD = re.compile(r'^\s*(UID|Folder|Account|From|Date):\s*(.*?)\s*$')
 _SCAN_ROW = re.compile(r'^\s*UID:\s*(\S+)\s{2,}Folder:\s*(.*?)\s*$')
-_READ_FIELD = re.compile(r'^\*\*(UID|Folder|Account|From|Subject):\*\*\s*(.*?)\s*$')
+_READ_FIELD = re.compile(r'^\*\*(UID|Folder|Account|From|Subject|Date):\*\*\s*(.*?)\s*$')
 _READER_FIELD = re.compile(r'^(Message UID|Folder|Account|From|Subject):\s*(.*?)\s*$')
 _CUT = re.compile(r'characters omitted \.\.\.\]|^\[Tool result truncated')
 _ACCOUNT_ROW = re.compile(r'^- \*\*(.*?)\*\*.*\n\s*email:\s*(.*?)\s*\n\s*id:\s*(\S+)', re.M)
@@ -103,6 +105,22 @@ _OTHER_EMAILS = re.compile(
 _THOSE_EMAILS = re.compile(
     r"\b(?:those|these|them|both|ces|ceux|celles|diese|sie|esos|estos)\b", re.I)
 _LISTED_EMAILS = 40
+# "Delete the last two" counts the emails of the last answer. A word after it
+# ("the last two from Bob") names emails in another way.
+_COUNTS = {word: number for number, word in enumerate("one two three four five six seven eight nine ten".split(), 1)}
+_RANKS = {word: number for number, word in enumerate("first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1)}
+_COUNTED = re.compile(
+    r"(?<!second )(?<!third )(?<!next )\b(" + '|'.join([*_RANKS, 'last']) + r")(?:\s+(" + '|'.join(_COUNTS) + r"|\d{1,2}))?"
+    r"(?:\s+(?:ones?|e-?mails?|mails?|messages?|of\s+(?:them|those|these)))*"
+    r"(?=\s*(?:$|[.,;!?\n])|\s+(?:and|as|please|now|permanently|forever|to\s+(?:the\s+)?(?:trash|archive|junk|spam|bin))\b)", re.I)
+_ALL_BUT = re.compile(r"\b(?:except|but|keep|leave|not|don't|without)\b", re.I)
+_ANSWER_CUT = '[Earlier answer shortened for context.]'
+_MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+_MONTH = '(?:' + '|'.join(_MONTHS) + ')[a-z]*'
+_SHOWN_DAY = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)?\.?\s+" + _MONTH + r"\b|\b" + _MONTH + r"\.?\s+\d{1,2}\b"
+    r"|\b\d{4}-\d\d-\d\d\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b", re.I)
+_SHOWN_TIME = re.compile(r"(?<![\d:+-])\d{1,2}:\d\d(?!\d)|\b\d{1,2}\s*[ap]\.?m\b", re.I)
 _LIST_ITEM = re.compile(r"[ \t>]*(?:\d+[.)]|[-*+|#\u2022])")
 # Words that say nothing about which email is meant, even if a subject has them too.
 _PLAIN_WORDS = _ORDER_WORDS | frozenset(
@@ -265,18 +283,24 @@ def shown_email_list(turn, answer=''):
     does not have to guess which email a UID was.
     """
     targets = EmailTargets(observations_from_messages(_mail_lookups(turn)))
-    line = {key: f'UID {key[0]}, {key[1]}: {email}' for key, email in targets.emails.items()}
-    found = {key: email for key, email in targets.emails.items() if _in_answer(email, answer)}
-    places = _answer_order(found, answer)
-    named = [line[key] for key in sorted(found, key=places.get)]
+    line = {(uid, place): f'UID {uid}, {place}: {email}' + (
+        f', {json.dumps(date, ensure_ascii=False)}' if (date := targets.dates.get((uid, place))) else '')
+            for (uid, place), email in targets.emails.items()}
+    found, unordered = targets.in_answer(answer)
+    named = [line[key] for key in found]
     others = [line[key] for key in targets.emails if key not in found]
     parts = []
-    if named:
+    if unordered:
+        parts += ['Emails named in that answer. Some have the same subject, and the answer does not tell them apart, '
+                  'so this is not the order the user saw. If the user counts them ("the first two"), ask which ones '
+                  'they mean:', *named[:_LISTED_EMAILS]]
+    elif named:
         # "The first two" counts in the order the user read, not in the order of the search.
-        parts += ['Emails named in that answer, in the order the user saw them:', *named[:_LISTED_EMAILS]]
-        if len(set(places.values())) < len(named):
-            parts.append('Some of these have the same subject, so their order in the answer is not known. '
-                         'If the user counts them, ask which one they mean.')
+        parts += ['Emails named in that answer, in the order the user saw them:',
+                  *(f'{number}. {text}' for number, text in enumerate(named[:_LISTED_EMAILS], 1))]
+        if 2 < len(named) <= _LISTED_EMAILS:
+            parts.append('The numbers count over all accounts together: "the first two" are 1 and 2, '
+                         f'"the last two" are {len(named) - 1} and {len(named)}.')
     if others and len(named) < _LISTED_EMAILS:
         parts += ['Other emails seen in that turn, not named in the answer:' if named else 'Emails seen in that turn:',
                   *others[:_LISTED_EMAILS - len(named)]]
@@ -294,32 +318,93 @@ def _subject_of(email):
         return ''
 
 
-def _answer_order(emails, answer):
-    """Where an answer lists each email: ``{key: offset}``.
+def _shows_date(line, date):
+    """Whether a line of an answer gives this date, as far as it gives a day and a time."""
+    day, time = _SHOWN_DAY.search(line), _SHOWN_TIME.search(line)
+    if not (day or time):
+        return False
+    if day and not re.search(
+            rf"\b0?{date.day}(?:st|nd|rd|th)?\.?\s+{_MONTHS[date.month - 1]}|\b{_MONTHS[date.month - 1]}[a-z]*\.?\s+0?{date.day}\b"
+            rf"|\b{date:%Y-%m-%d}\b|\b0?{date.day}[/.]0?{date.month}[/.]|\b0?{date.month}/0?{date.day}/", line, re.I):
+        return False
+    half, minutes = 'ap'[date.hour >= 12], f'{date.minute:02}'
+    return not time or bool(re.search(
+        rf"(?<![\d:+-])0?{date.hour}:{minutes}(?!\d)(?!(?::\d\d)?\s*[ap]\.?m\b)"
+        rf"|(?<![\d:])0?{date.hour % 12 or 12}{':' + minutes if date.minute else '(?::00)?'}(?::\d\d)?\s*{half}\.?m\b", line, re.I))
+
+
+def _parsed_date(text):
+    for parse in (parsedate_to_datetime, datetime.fromisoformat):
+        try:
+            return parse(str(text or '').strip())
+        except (TypeError, ValueError, IndexError):
+            continue
+    return None
+
+
+def _answer_order(emails, answer, dates):
+    """``(keys, unordered)``: the emails in the order an answer lists them.
 
     A list item counts before a mention in the text around it. Emails that
-    share a subject are told apart by their UID, if the answer shows it.
+    share a subject are told apart by the UID or the date the answer shows.
+    ``unordered`` holds those for which that fails.
     """
     answer = str(answer or '')
     plain = re.sub(r'[*_`]', ' ', answer)
 
-    def offset(pattern, text):
-        hits = [match.start() for match in re.finditer(pattern, text, re.I)]
+    def offset(pattern):
+        hits = [match.start() for match in re.finditer(pattern, plain, re.I)]
         items = [hit for hit in hits if _LIST_ITEM.match(answer, answer.rfind('\n', 0, hit) + 1)]
         return (items or hits or [None])[0]
 
+    def dated(date):
+        date = _parsed_date(date)
+        if date is None:
+            return None
+        lines = [match.start() for match in re.finditer(r'[^\n]+', answer) if _shows_date(match[0], date)]
+        # A second line with the same time can be text of another email.
+        return lines[0] if len(lines) == 1 else None
+
     subjects = {key: tuple(re.sub(r'[*_`]', ' ', _subject_of(email)).casefold().split())
                 for key, email in emails.items()}
-    places = {}
+    places, unordered = {}, set()
     # Longest first, so "Weekly Deals" is not found inside "Weekly Deals 1".
     for subject in sorted(set(subjects.values()), key=lambda words: -len(' '.join(words))):
         pattern = r'(?<!\w)' + r'[^\S\n]+'.join(map(re.escape, subject)) + r'(?!\w)'
         same = [key for key in subjects if subjects[key] == subject]
-        for key in same:
-            at = offset(rf'\buid\W{{0,4}}{re.escape(key[0])}(?!\w)', plain) if len(same) > 1 else None
-            places[key] = at if at is not None else offset(pattern, plain)
+        at = offset(pattern)
+        at = len(answer) if at is None else at
+        places.update(dict.fromkeys(same, at))
+        if len(same) > 1:
+            for find in (lambda key: offset(rf'\buid\W{{0,4}}{re.escape(key[0])}(?!\w)'), lambda key: dated(dates.get(key))):
+                own = {key: find(key) for key in same}
+                if None not in own.values() and len(set(own.values())) == len(same):
+                    places.update(own)
+                    break
+            else:
+                unordered.update(same)
         plain = re.sub(pattern, lambda match: '\0' * len(match[0]), plain, flags=re.I)
-    return {key: len(answer) if at is None else at for key, at in places.items()}
+    return sorted(emails, key=places.get), unordered
+
+
+def _counted(text, total):
+    """The positions a request like "the last two" means in a list, or nothing."""
+    text = str(text or '').replace('\u2019', "'")
+    if _ALL_BUT.search(text):
+        return None
+    wanted = set()
+    for match in _COUNTED.finditer(text):
+        word, count = match[1].casefold(), (match[2] or '').casefold()
+        number = _COUNTS.get(count) or int(count or 1)
+        if not 0 < number <= total or (count and word not in {'first', 'last'}):
+            return None
+        if word == 'last':
+            wanted.update(range(total - number, total))
+        elif _RANKS[word] <= total:
+            wanted.update(range(number) if word == 'first' else [_RANKS[word] - 1])
+        else:
+            return None
+    return wanted or None
 
 
 def _in_answer(email, answer):
@@ -384,7 +469,7 @@ def _rows(observation):
     for row in rows:
         if row.get('UID') and (not named or row.get('Account')):
             account = row.get('Account') or observation.args.get('account')
-            yield row['UID'], Place(_label(account), row.get('Folder') or folder), _describe(row), _sender(row)
+            yield row['UID'], Place(_label(account), row.get('Folder') or folder), _describe(row), _sender(row), row.get('Date') or ''
 
 
 def _sender(row):
@@ -404,6 +489,7 @@ class EmailTargets:
     def __init__(self, observations=(), reader=None):
         self.places = {}
         self.emails = {}
+        self.dates = {}
         self.senders = {}
         self.open = None
         self.account_ids = {}
@@ -415,9 +501,11 @@ class EmailTargets:
                 for name, address, account_id in _ACCOUNT_ROW.findall(seen.text):
                     self.account_ids[account_id.casefold()] = _label(f'{name} <{address}>')
             elif seen.tool in _READ_TOOLS:
-                for uid, place, email, sender in _rows(seen):
+                for uid, place, email, sender, date in _rows(seen):
                     self.places.setdefault(uid, set()).add(place)
                     self.emails[uid, place] = email
+                    if date:
+                        self.dates[uid, place] = date[:40]
                     self.senders[uid, place] = sender
         if reader:
             fields = {}
@@ -531,6 +619,28 @@ class EmailTargets:
             return []
         return [uid for uid, sender in senders.items() if sender and sender != common]
 
+    def in_answer(self, answer):
+        """``(keys, unordered)`` for the shown emails an answer names, in its order."""
+        return _answer_order({key: email for key, email in self.emails.items() if _in_answer(email, answer)},
+                             answer, self.dates)
+
+    def _miscounted(self, uids, place, user_text, previous_answer):
+        """What to say if the user counted the emails of the last answer and the call selects others."""
+        if _ANSWER_CUT in str(previous_answer or ''):
+            return ''
+        found, unordered = self.in_answer(previous_answer)
+        wanted = _counted(user_text, len(found)) if len(found) > 1 else None
+        if not wanted or all(_named_by_user(uid, user_text) for uid in uids):
+            return ''
+        if unordered:
+            return ('The user counts the emails of your last answer, but it does not tell emails with the same subject '
+                    'apart. Ask the user which ones they mean, unless the dates settle it. ')
+        expected = [found[index] for index in sorted(wanted)]
+        if all((uid, place) in expected for uid in uids):
+            return ''
+        return ('Counted over your whole last answer, the user means: ' + '; '.join(
+            f'UID {uid}, in {shown}: {self.emails[uid, shown]}' for uid, shown in expected) + '. ')
+
     def _not_in_answer(self, uids, place, user_text, previous_answer):
         """The selected emails the last answer left out, if "those" points at that answer."""
         if not _THOSE_EMAILS.search(str(user_text or '')):
@@ -554,11 +664,13 @@ class EmailTargets:
             other.account and self._named_account(other.account).casefold() != selection[0]
             for other in self.places.get(uid, ()))]
         unnamed = self._not_in_answer(uids, place, user_text, previous_answer)
-        if not (elsewhere or unnamed) or not place.account:
+        miscounted = self._miscounted(uids, place, user_text, previous_answer)
+        if not (elsewhere or unnamed or miscounted) or not place.account:
             return None
         emails = '; '.join(f'UID {uid}: {self.emails.get((uid, place), "subject not shown")}' for uid in uids)
         reason = 'Another account has emails with the same UIDs. ' if elsewhere else ''
         hints = f'Your last answer did not name UID {", ".join(unnamed)}. ' if unnamed else ''
+        hints += miscounted
         if differs := self._differs(uids, place):
             hints += f'Not from the same sender as the others: UID {", ".join(differs)}. '
         if self.open and self.open != (uids[0], place):

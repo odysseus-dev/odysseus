@@ -659,7 +659,7 @@ def test_the_list_follows_the_order_of_the_answer(answer, order):
     text = shown_email_list(exchange("search_emails", {}, NEWEST_FIRST), answer)
     named = text.split("Other emails")[0]
     assert "in the order the user saw them" in named and "same subject" not in named
-    found = re.findall(r"^UID (\d+)", named, re.M)
+    found = re.findall(r"^\d+\. UID (\d+)", named, re.M)
     # A plain "Weekly Deals" is also named by the other subjects; only its place matters here.
     assert [uid for uid in found if uid in order] == order
 
@@ -671,7 +671,75 @@ def test_emails_with_one_subject_are_ordered_by_uid_or_marked():
                                               ("Invoice", "7", "INBOX", HOME)))
     shown = shown_email_list(turn, "1. Deals (UID 6)\n2. Invoice (UID 7)\n3. Deals (**UID:** 9)")
     assert shown.index("UID 6") < shown.index("UID 7") < shown.index("UID 9") and "same subject" not in shown
-    assert "ask which one" in shown_email_list(turn, "1. Deals\n2. Deals")
+    unknown = shown_email_list(turn, "1. Deals\n2. Deals")
+    assert "ask which ones" in unknown and "in the order" not in unknown and "1. UID" not in unknown
+
+
+def dated_rows(*found):
+    return rows(*((subject, uid, "INBOX", account) for subject, uid, account, _ in found)).replace(
+        "Date: today", "Date: {}").format(*(f"Thu, 31 Dec 2026 {at}:00 +0000" for *_, at in found))
+
+
+SAME_SUBJECT = dated_rows(("Weekly Deals", "9", HOME, "19:00"), ("Weekly Deals", "8", HOME, "18:00"), ("Weekly Deals", "6", HOME, "16:00"))
+
+
+@pytest.mark.parametrize("answer,order", [
+    ("1. **Weekly Deals** (Thu, 31 Dec 2026 16:00)\n2. **Weekly Deals** (Thu, 31 Dec 2026 18:00)\n"
+     "3. **Weekly Deals** (Thu, 31 Dec 2026 19:00)", "689"),
+    ("**Weekly Deals**\n*From:* Weekly Deals\n*Date:* Thu, 31 Dec 2026 19:00:00 +0000\n\n**Weekly Deals**\n"
+     "*Date:* Thu, 31 Dec 2026 18:00:00 +0000\n\n**Weekly Deals**\n*Date:* Thu, 31 Dec 2026 16:00:00 +0000", "986"),
+    ("- Weekly Deals, December 31 at 4 PM\n- Weekly Deals, December 31 at 6:00 PM\n- Weekly Deals, December 31 at 7 pm", "689"),
+    ("1. Weekly Deals\n2. Weekly Deals\n3. Weekly Deals", None),
+    ("1. Weekly Deals 16:00\n2. Weekly Deals 18:00\n3. Weekly Deals", None),
+    ("1. Weekly Deals 16:00\n   Sale ends at 19:00\n2. Weekly Deals 18:00\n3. Weekly Deals 19:00", None),
+    ("1. Weekly Deals 30 Dec 16:00\n2. Weekly Deals 31 Dec 18:00\n3. Weekly Deals 31 Dec 19:00", None),
+])
+def test_emails_with_one_subject_are_ordered_by_the_date_shown(answer, order):
+    import re
+
+    from src.email_targets import shown_email_list
+
+    text = shown_email_list(exchange("search_emails", {}, SAME_SUBJECT), answer)
+    assert "31 Dec 2026 16:00" in text
+    found = "".join(re.findall(r"^\d+\. UID (\d+)", text, re.M))
+    assert found == (order or "") and ("ask which ones" in text) is (order is None)
+    history = [*exchange("search_emails", {}, SAME_SUBJECT), {"role": "assistant", "content": answer}]
+    call = {"action": "delete", "uids": ["9", "8"]}
+    _, notice = ajax("bulk_email", call, history=history, said="Delete the first two")
+    if order == "986":
+        assert notice is None
+    else:
+        assert ("UID 6" if order else "Ask the user") in notice
+        assert ajax("bulk_email", call, history=history, said="Delete the first two", reviewed=[notice.selection])[1] is None
+
+
+TWO_INBOXES = dated_rows(("Deals 3", "9", HOME, "19:00"), ("Deals 2", "8", HOME, "18:00"), ("Deals 1", "6", HOME, "16:00"),
+                         ("Deals W2", "7", WORK, "17:00"), ("Deals W1", "5", WORK, "15:00"))
+TWO_ANSWER = "**Home**\n- Deals 1\n- Deals 2\n- Deals 3\n\n**Work**\n- Deals W1\n- Deals W2"
+
+
+def test_the_list_counts_over_all_accounts():
+    from src.email_targets import shown_email_list
+
+    text = shown_email_list(exchange("search_emails", {}, TWO_INBOXES), TWO_ANSWER)
+    assert "3. UID 9" in text and "4. UID 5" in text and "5. UID 7" in text and '"the last two" are 4 and 5.' in text
+
+
+@pytest.mark.parametrize("said,uids,account,asked", [
+    ("Delete the last two", ["9"], "Home", True), ("Delete the last two.", ["5", "7"], "Work", False),
+    ("Please delete the last 2 emails", ["7"], "Work", False), ("Archive the first one", ["6"], "Home", False),
+    ("Archive the first one", ["9"], "Home", True), ("Move the second to the trash", ["9"], "Home", True),
+    ("Delete the first and the last one", ["8"], "Home", True), ("Delete the first and the last one", ["7"], "Work", False),
+    ("Delete all but the last two", ["6", "8", "9"], "Home", False), ("Delete the last two from Home", ["8", "9"], "Home", False),
+    ("Delete the first unread email", ["9"], "Home", False), ("Delete the last 9", ["9"], "Home", False),
+    ("Delete the last two, UID 9", ["9"], "Home", False),
+])
+def test_a_count_means_the_emails_of_the_last_answer(said, uids, account, asked):
+    history = [*exchange("search_emails", {}, TWO_INBOXES), {"role": "assistant", "content": TWO_ANSWER}]
+    _, notice = ajax("bulk_email", {"action": "delete", "uids": uids, "account": account}, history=history, said=said)
+    assert ("Counted over your whole last answer" in (notice or "")) is asked, notice
+    if said == "Delete the last two":
+        assert "UID 5" in notice and "UID 7" in notice and WORK in notice
 
 
 def test_a_short_turn_or_one_without_mail_gets_no_list():
