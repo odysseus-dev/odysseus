@@ -280,7 +280,7 @@ _NOTE_CHANGES_WITHOUT_BODY = frozenset({
 
 def validate_batch(round_result, schemas, dispatched_ids, *, external_names=frozenset(),
                    required_read=None, round_number=1, denial_inventory=(), denial_authority=None,
-                   note_body_required=False, withheld=frozenset()):
+                   note_body_required=False, withheld=frozenset(), bind_email=None):
     """All or nothing, before conversion can repair/coerce malformed arguments."""
     from src.tool_parsing import _strict_json_loads
     from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args, unsupported_field_error
@@ -361,6 +361,13 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
                 raise RunValidationError(
                     "manage_notes was not run. Supply the requested note body in content. "
                     "For an update, keep the existing id and revision. Do not create a second note.")
+        if bind_email is not None and not denial_only:
+            bound_args, diagnostic = bind_email(name, args)
+            if diagnostic:
+                raise RunValidationError(diagnostic)
+            if bound_args != args:
+                args = bound_args
+                raw = json.dumps(args, ensure_ascii=False, allow_nan=False)
         normalized_raw = json.dumps(args, ensure_ascii=False, allow_nan=False)
         block = (ToolBlock(name, raw) if name in external_names
                  else function_call_to_tool_block(name, normalized_raw))
@@ -1188,6 +1195,25 @@ async def stream_execution(options, profile):
                 next_editor_revision = commit.after
                 editor_saved = True
 
+        def bind_email(name, args):
+            """Hold an email change to the account and folder its message was shown in."""
+            from src.email_targets import (
+                CHANGE_TOOLS, bind_email_change, observations_from_events,
+                observations_from_messages, observations_from_session,
+            )
+
+            if canonical_tool(name) not in CHANGE_TOOLS:
+                return args, None
+            previous_answer = next((
+                message['content'] for message in reversed(raw_history)
+                if message.get('role') == 'assistant' and isinstance(message.get('content'), str)
+                and message['content'].strip()), '')
+            return bind_email_change(
+                name, args, user_text=last_user, previous_answer=previous_answer,
+                observations=[*observations_from_messages(raw_history),
+                              *observations_from_session(options.get('history_session')),
+                              *observations_from_events(state.tool_events, state.rounds)])
+
         previous_failed_batch = ()
         repeated_failure = False
         consecutive_invalid_batches = 0
@@ -1418,7 +1444,7 @@ async def stream_execution(options, profile):
                                 CandidateRound(calls=[deferred_call], native_seen=True), round_schemas,
                                 frozenset(), external_names=frozenset(external),
                                 required_read=getattr(contract, 'required_read_operation', None),
-                                round_number=0, denial_inventory=denial_inventory,
+                                round_number=0, denial_inventory=denial_inventory, bind_email=bind_email,
                                 denial_authority=effective_authority.restrict(disabled_tools=native_denials))
                         except ValueError as exc:
                             message = f'Tool call validation error: {_validation_message(exc)}. The operation was not run.'
@@ -1659,6 +1685,7 @@ async def stream_execution(options, profile):
                                            external_names=frozenset(external),
                                            required_read=getattr(contract, 'required_read_operation', None),
                                            round_number=state.rounds, denial_inventory=denial_inventory,
+                                           bind_email=bind_email,
                                            denial_authority=effective_authority.restrict(
                                                disabled_tools=native_denials))
                 except ValueError as exc:

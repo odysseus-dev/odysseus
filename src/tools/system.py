@@ -872,6 +872,12 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     ("DELETE", "/api/mcp/servers"),
     ("POST",   "/api/mcp/oauth"),
     ("GET",    "/api/mcp/oauth"),  # the callback GET runs the same code exchange
+    # The mail tools check whether the user asked for the change.
+    ("POST",   "/api/email"),
+    ("PUT",    "/api/email"),
+    ("PATCH",  "/api/email"),
+    ("DELETE", "/api/email"),
+    ("POST",   "/api/codex/emails"),
     ("GET",    "/api/email/accounts"),  # owner-filtered in tool context; use list_email_accounts MCP tool
     ("POST",   "/api/cookbook/state"),   # whole-file overwrite — agent must use serve_preset/serve_model instead
     ("DELETE", "/api/cookbook/state"),
@@ -1043,6 +1049,8 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": "Tool policy cannot be replaced from chat. Re-enable tools in Settings > Agent Tools; use manage_settings to list or disable them.", "exit_code": 1}
         if _matches_app_api_prefix(path_lower, "/api/mcp/servers") or _matches_app_api_prefix(path_lower, "/api/mcp/oauth"):
             return {"error": "MCP server and tool policy cannot be changed from chat. Ask the user to change it in Settings > Integrations.", "exit_code": 1}
+        if method != "GET" and any(_matches_app_api_prefix(path_lower, p) for p in ("/api/email", "/api/codex/emails")):
+            return {"error": f"Don't {method} {path} via app_api - use the email tools, such as `send_email`, `archive_email`, `delete_email` or `bulk_email`.", "exit_code": 1}
         if "/api/email/accounts" in path_lower:
             return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
         if "/api/cookbook/packages/install" in path_lower:

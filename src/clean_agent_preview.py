@@ -4245,6 +4245,24 @@ def email_identifier_error(name, args, *, user_text='', history=()):
     return None
 
 
+def email_change_target(name, args, *, user_text='', history=(), turn_start=None):
+    """Bind an email change to the account and folder its message was shown in."""
+    from src.email_targets import bind_email_change, observations_from_messages
+
+    reader = next((
+        message.get('content') for message in reversed(history or ())
+        if isinstance(message, dict) and message.get('_agent_injected') == 'context'
+        and (message.get('metadata') or {}).get('source') == 'active email reader'), None)
+    before = history[:turn_start] if turn_start is not None else ()
+    previous_answer = next((
+        message.get('content') for message in reversed(before)
+        if message.get('role') == 'assistant' and isinstance(message.get('content'), str)
+        and message['content'].strip()), '')
+    return bind_email_change(
+        name, args, user_text=user_text, previous_answer=previous_answer, reader=reader,
+        observations=observations_from_messages(history, turn_start))
+
+
 def _latest_successful_tool_arguments(history, tool_name):
     """Return arguments from the latest matching call with successful evidence."""
     calls = {}
@@ -9101,6 +9119,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             preflight_name, preflight_args,
                             user_text=direct_user_text, history=history,
                         )
+                        if not semantic_error:
+                            preflight_args, semantic_error = email_change_target(
+                                preflight_name, preflight_args, user_text=direct_user_text,
+                                history=history, turn_start=initial_length,
+                            )
                         semantic_error = semantic_error or youtube_reference_error(
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
                         )
@@ -9214,6 +9237,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         args = ground_referenced_note_content(
                             name, args, user_text=direct_user_text, history=history,
                         )
+                        args, email_target_error = email_change_target(
+                            name, args, user_text=direct_user_text,
+                            history=history, turn_start=initial_length,
+                        )
                         # Dispatch the same canonical arguments that policy and
                         # schema validation inspected, including preview-only
                         # transport defaults.
@@ -9313,7 +9340,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         semantic_error = semantic_error or email_identifier_error(
                             name, args, user_text=direct_user_text, history=history,
-                        )
+                        ) or email_target_error
                         semantic_error = semantic_error or youtube_reference_error(
                             name, args, user_text=direct_user_text, history=history,
                         )
