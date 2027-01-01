@@ -2790,16 +2790,11 @@ def _stash_agent_draft(*, to, subject, body, in_reply_to=None, references=None,
 
 def _waits_for_approval(result) -> str:
     """Tell the model that a staged email is the user's to approve, so that it stops there."""
-    from src.email_targets import STAGED_EMAIL
     return (
-        f"{STAGED_EMAIL} (pending id: {result.get('pending_id')}). Nothing has been sent yet. "
+        f"Draft staged for approval (pending id: {result.get('pending_id')}). Nothing has been sent yet. "
         "Only the user can approve it. Do not send it again or in another way, such as a script or app_api. "
         "Tell the user that it is waiting for their approval, and do not offer to send it."
     )
-
-
-def _draft_is_the_users() -> str:
-    return " Only the user can send it, so do not offer to." if _read_agent_email_confirm_setting() else ""
 
 
 def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, bcc=None, account=None):
@@ -4630,7 +4625,6 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     f"Created Odysseus email draft [{result['title']}](#document-{result['doc_id']}) "
                     f"(document ID: {result['doc_id']}){acct_note}. "
                     "It has not been sent; open the document in Odysseus to review and send."
-                    + _draft_is_the_users()
                 ),
             )]
 
@@ -4681,7 +4675,6 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     f"Created Odysseus reply draft [{result['title']}](#document-{result['doc_id']}) for UID {uid} "
                     f"(document ID: {result['doc_id']}){acct_note}. "
                     "It has not been sent; open the document in Odysseus to review and send."
-                    + _draft_is_the_users()
                 ),
             )]
 
@@ -4706,7 +4699,6 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     f"[{result['title']}](#document-{result['doc_id']}) for UID {uid} "
                     f"(document ID: {result['doc_id']}){acct_note}. "
                     "It has not been sent; open the document in Odysseus to review and send."
-                    + _draft_is_the_users()
                 ),
             )]
 
