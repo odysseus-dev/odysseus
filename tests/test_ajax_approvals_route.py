@@ -489,7 +489,8 @@ def test_email_approval_identifies_a_listed_message_after_reload(signed_in, mode
     ]
 
 
-# Ajax changes the user's own mail without asking until it has read mail in the same turn.
+# Ajax changes the user's own mail without asking. With the injection guard on, it asks
+# again once it has read mail in the same turn.
 @pytest.mark.parametrize("label", ["email stored", "email follow up"])
 def test_ajax_changes_mail_without_an_approval_card(signed_in, label):
     step = signed_in[label]["Ajax"]["steps"][-1]

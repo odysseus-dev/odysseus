@@ -319,6 +319,11 @@ test('email approvals spell out the entire unread scope and outgoing recipients'
   assert.match(unread, /Work.*Updates.*Every unread email in this folder and account/s);
   const send = await render({ action: 'send', to: ['one', 'two'], cc: ['three'], bcc: ['four'], subject: 'News' });
   assert.match(send, /To one, two.*Cc three.*Bcc four.*Subject News/s);
+  assert.match(send, /Account Sending account selected at send time/);
+  const named = await render({ action: 'send', account: 'Work', to: ['one'], subject: 'News' });
+  assert.match(named, /Account Work/);
+  assert.doesNotMatch(named, /selected at send time/);
+  assert.match(await render({ action: 'delete', folder: 'INBOX', messages: [{ uid: '7' }] }), /Account Not identified/);
 });
 
 test('skill test approvals show the same message and exact input', async () => {

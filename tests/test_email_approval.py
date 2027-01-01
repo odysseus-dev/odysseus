@@ -76,6 +76,21 @@ def test_all_unread_has_no_sample_and_send_lists_all_recipients(index):
                     "to": ["one", "two"], "cc": ["three"], "bcc": ["four"]}
 
 
+def test_send_does_not_name_the_default_account_when_another_one_may_send(index, monkeypatch):
+    from mcp_servers import email_server
+
+    configs = {None: {"account_name": "Work"}, "a": {"account_name": "Work"},
+               "b": {"account_name": "Work Two", "smtp_host": "smtp.example.invalid",
+                     "smtp_user": "b@example.invalid", "smtp_password": "secret",
+                     "from_address": "b@example.invalid"}}
+    monkeypatch.setattr(email_server, "_load_config", lambda account=None: configs[account])
+    monkeypatch.setattr(email_server, "_list_accounts_raw", lambda: [{"id": "a"}, {"id": "b"}])
+    assert email_server._resolve_send_config()[0] == "b"
+
+    assert preview("send_email", to="one", subject="Update")["account"] == ""
+    assert preview("send_email", account="b", to="one")["account"] == "Work Two <b@example.invalid>"
+
+
 def test_card_snapshot_is_clean_and_separate_from_sealed_input(index):
     index.execute("UPDATE email_message_index SET from_name=?, subject=?",
                   ("A\r\nB\u200b", "<b>News</b>\n\u202e\u2028" + "x" * 300))

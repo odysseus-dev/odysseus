@@ -29,7 +29,9 @@ export function renderEmailApproval(action) {
   const verb = { junk: 'Move to Junk', delete_permanently: 'Permanently delete' }[email.action]
     || email.action.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
   line(box, verb, messages.length ? `${messages.length} email${messages.length === 1 ? '' : 's'}` : '');
-  line(box, 'Account', email.account || 'Not identified');
+  // Without a named account, sending may use another one than the default.
+  line(box, 'Account', email.account
+    || (email.action === 'send' ? 'Sending account selected at send time' : 'Not identified'));
   if (email.folder) line(box, 'Folder', email.folder);
   if (email.sender) line(box, 'Sender', email.sender);
   if (email.move_existing) line(box, 'Move matching messages to Junk', '');
