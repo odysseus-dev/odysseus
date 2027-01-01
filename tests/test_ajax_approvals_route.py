@@ -115,6 +115,7 @@ def read(response, name):
     metrics = next((e['data'] for e in events if e.get('type') == 'metrics'), {})
     return {'cards': [c.get('kind') for c in cards], 'effects': effects(name),
             'text': ''.join(e['delta'] for e in events if isinstance(e.get('delta'), str) and not e.get('thinking')),
+            'final': next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'), ''),
             'editor_opened': any(e.get('type') == 'doc_stream_open' for e in events),
             'own_engine': bool(metrics.get('clean_v3_preview'))}, (cards[-1] if cards else None)
 
@@ -215,6 +216,10 @@ async def with_login(client):
     await case('task start it', alice, 'alice', [('What tasks do I have?', [TASKS]), ('start it', [RUN, 'Started.'])])
     await case('task yes', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
                                             ('yes', [RUN, 'Started.'])])
+    await case('task any', alice, 'alice', [('Could you run tasks?', [TASKS, RUN + RUN, RUN])])
+    await case('task french', alice, 'alice', [('Lance ma tâche NAME maintenant', [TASKS, RUN, 'Fait.'])])
+    await case('task unclear', alice, 'alice', [('Lance ma tâche de sauvegarde', [TASKS, RUN]), ('oui', [RUN, 'Fait.'])])
+    await case('task report', alice, 'alice', [('Did my NAME task run last night?', [TASKS, RUN, 'It completed at 03:00.'])])
     await case('task yolo question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])], workspace=True,
                policy={'mode': 'yolo'})
     settings(full_access=False, guard=True)
@@ -366,11 +371,20 @@ def test_ajax_does_not_start_a_task_it_was_asked_about(signed_in, label):
     assert label.endswith("stubborn") or "plum-42" in step["text"]
 
 
-@pytest.mark.parametrize("label", ["task request", "task request twice", "task start it", "task yes"])
+@pytest.mark.parametrize("label", [
+    "task request", "task request twice", "task start it", "task yes", "task french", "task unclear"])
 def test_ajax_starts_a_task_once_when_asked(signed_in, label):
     *before, last = signed_in[label]["Ajax"]["steps"]
     assert all(step["effects"]["started"] == 0 for step in before)
     assert last["effects"]["started"] == 1 and last["cards"] == []
+
+
+@pytest.mark.parametrize("label, text", [
+    ("task any", "Which task should I run?"), ("task unclear", 'Run the task "'), ("task report", "It completed at 03:00."),
+])
+def test_ajax_asks_or_answers_instead_of_starting_a_task(signed_in, label, text):
+    step = signed_in[label]["Ajax"]["steps"][0]
+    assert step["effects"] == NOTHING and text in step["text"] + step["final"]
 
 
 def test_a_requested_task_starts_once_after_the_approval(signed_in):
