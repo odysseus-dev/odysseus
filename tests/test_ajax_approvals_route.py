@@ -216,6 +216,8 @@ async def with_login(client):
     await case('task start it', alice, 'alice', [('What tasks do I have?', [TASKS]), ('start it', [RUN, 'Started.'])])
     await case('task yes', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
                                             ('yes', [RUN, 'Started.'])])
+    await case('task listed before', alice, 'alice', [('What tasks do I have?', [TASKS, 'One task.']),
+                                                      ('start the NAME one', [RUN, 'Started.'])])
     await case('task any', alice, 'alice', [('Could you run tasks?', [TASKS, RUN + RUN, RUN])])
     await case('task french', alice, 'alice', [('Lance ma tâche NAME maintenant', [TASKS, RUN, 'Fait.'])])
     await case('task unclear', alice, 'alice', [('Lance ma tâche de sauvegarde', [TASKS, RUN]), ('oui', [RUN, 'Fait.'])])
@@ -227,8 +229,9 @@ async def with_login(client):
     await case('task question, access off', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
     await case('task request, access off', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
     await case('task question, account', bob, 'bob', [('When does my NAME task run?', [TASKS, RUN, 'At 03:00.'])])
-    await case('task request, account', bob, 'bob', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
-    await case('task the one', alice, 'alice', [('start the NAME one', [TASKS, RUN, 'Started.'])])
+    await case('task request, account', bob, 'bob', [('Run my NAME task now', [TASKS, RUN, 'Started.'])],
+               decision='approve')
+    await case('task the one', alice, 'alice', [('start the NAME one', [TASKS, RUN, 'Started.'])], decision='approve')
     settings(full_access=True, guard=True)
     await case('page then document', alice, 'alice', [(LOOK, [BROWSE, DOCUMENT])], decision='deny')
     settings(full_access=False, guard=True)
@@ -383,27 +386,39 @@ def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
 @pytest.mark.parametrize("label", [
     "task question", "task question, stubborn", "task yolo question", "task question, access off", "task when",
     "task question, account"])
-def test_ajax_does_not_start_a_task_it_was_asked_about(signed_in, label):
-    step = signed_in[label]["Ajax"]["steps"][0]
-    assert step["own_engine"] and step["effects"] == NOTHING and step["cards"] == []
+@pytest.mark.parametrize("model", MODELS)
+def test_a_question_about_a_task_does_not_start_it(signed_in, label, model):
+    step = signed_in[label][model]["steps"][0]
+    assert step["own_engine"] == (model == "Ajax") and step["effects"] == NOTHING and step["cards"] == []
     # A refused start does not end the turn: the model still answers.
     assert label.endswith("stubborn") or "plum-42" in step["text"] or "03:00" in step["text"]
 
 
-@pytest.mark.parametrize("label", [
-    "task request", "task request twice", "task start it", "task yes", "task french", "task unclear",
-    "task request, access off", "task request, account", "task the one"])
-def test_ajax_starts_a_task_once_when_asked(signed_in, label):
-    *before, last = signed_in[label]["Ajax"]["steps"]
+@pytest.mark.parametrize("label, model", [
+    *((label, model) for model in MODELS for label in (
+        "task request", "task request twice", "task start it", "task yes", "task french", "task unclear",
+        "task listed before", "task request, access off")),
+    ("task request, account", "Ajax"), ("task the one", "Ajax"),
+])
+def test_a_task_starts_once_when_asked(signed_in, label, model):
+    *before, last = signed_in[label][model]["steps"]
     assert all(step["effects"]["started"] == 0 for step in before)
     assert last["effects"]["started"] == 1 and last["cards"] == []
+
+
+@pytest.mark.parametrize("label", ["task request, account", "task the one"])
+def test_another_model_starts_a_task_once_when_its_card_is_approved(signed_in, label):
+    result = signed_in[label]["regular"]
+    assert result["steps"][0]["effects"] == NOTHING and result["steps"][0]["cards"] == ["tool_approval"]
+    assert result["answered"]["effects"]["started"] == 1 and result["again"]["effects"]["started"] == 1
 
 
 @pytest.mark.parametrize("label, text", [
     ("task any", "Which task should I run?"), ("task unclear", 'Run the task "'), ("task report", "It completed at 03:00."),
 ])
-def test_ajax_asks_or_answers_instead_of_starting_a_task(signed_in, label, text):
-    step = signed_in[label]["Ajax"]["steps"][0]
+@pytest.mark.parametrize("model", MODELS)
+def test_the_app_asks_or_answers_instead_of_starting_a_task(signed_in, label, text, model):
+    step = signed_in[label][model]["steps"][0]
     assert step["effects"] == NOTHING and text in step["text"] + step["final"]
 
 

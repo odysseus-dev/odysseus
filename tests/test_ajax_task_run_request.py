@@ -1,9 +1,10 @@
-"""Ajax starts a scheduled task only when the user asked for it, whatever access the user has."""
+"""The assistant starts a scheduled task only when the user asked for it, whatever access the user has."""
 import json
 
 import pytest
 
-from src.clean_agent_preview import WHICH_TASK_TO_RUN, reports_on_a_task, task_run_refusal
+from src.clean_agent_preview import reports_on_a_task
+from src.task_run_request import WHICH_TASK_TO_RUN, task_run_refusal
 
 UID = "11111111-2222-4333-8444-555555555555"
 RUN = {"action": "run", "task_id": UID}
