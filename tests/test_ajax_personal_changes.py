@@ -1,13 +1,16 @@
 """In a live chat Ajax changes the owner's own records without an approval question."""
 import json
+from dataclasses import replace
 
 import pytest
 
 import src.tool_security as tool_security
 from src import clean_agent_preview as preview
 from src.agent_runtime import remote_resources
-from src.agent_runtime.authority import ExactOperation, NativeBackendResource, create_request_authority
-from src.tool_capabilities import capabilities_for_action
+from src.agent_runtime.authority import (
+    ExactOperation, NativeBackendResource, RequestAuthority, bind_request_authority, create_request_authority,
+)
+from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action
 from tests.approval_security_helpers import security_admin  # noqa: F401
 
 CHANGES = [
@@ -76,3 +79,22 @@ def test_admin_and_shell_tools_are_not_personal(security_admin):
                             ("manage_tokens", {"action": "create"}), ("host_shell", {"command": "id"})):
         operation = ExactOperation.normalize(tool, json.dumps(arguments))
         assert not plain.permits(operation) and not authority.permits(operation)
+
+
+@pytest.mark.parametrize("owner, sign_in, tool, asks", [
+    ("alice", False, "manage_notes", False), ("alice", False, "bash", False),
+    ("bob", True, "manage_notes", False), ("bob", True, "bash", True),
+])
+@pytest.mark.parametrize("guard", [False, True])
+def test_the_guard_setting_counts_without_an_admin_login(monkeypatch, owner, sign_in, tool, asks, guard):
+    """Saved memories are outside text for the guard, so without this an ordinary request would ask."""
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda _owner: not sign_in)
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None:
+                        guard if key == "external_untrusted_context_gate" else default)
+    chat = RequestAuthority("request", owner, "chat", "", personal_chat=True)
+    security = ToolRunSecurityContext(external_untrusted_context_seen=True, inherited_sources=("web_search",))
+    content = json.dumps({"action": "add", "title": "Todo"} if tool == "manage_notes" else {"command": "ls"})
+    with bind_request_authority(chat):
+        assert security.decision_for(tool, content).allowed is not (asks or guard)
+    with bind_request_authority(replace(chat, inherited=True)):
+        assert not security.decision_for(tool, content).allowed

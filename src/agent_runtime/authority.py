@@ -231,6 +231,7 @@ class RequestAuthority:
     # True only when built in-memory for a signed-in trusted owner's live chat
     # (never persisted, inherited, delegated, or restored from tasks/jobs).
     live_owner_chat: bool = False
+    personal_chat: bool = False
     full_access_granted: bool = False
     narrowed_authority: "RequestAuthority | None" = field(default=None, repr=False, compare=False)
 
@@ -250,7 +251,7 @@ class RequestAuthority:
                 or len({g.tool for g in self.approval_grants}) != len(self.approval_grants)
                 or any(type(v) is not bool for v in (
                     self.block_all, self.disable_mcp, self.inherited,
-                    self.live_owner_chat, self.full_access_granted))
+                    self.live_owner_chat, self.personal_chat, self.full_access_granted))
                 or type(self.project_scope_known) is not bool
                 or (self.project_id is not None and (not self.project_scope_known
                     or not isinstance(self.project_id, str) or not self.project_id.strip()))
@@ -1096,6 +1097,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                               if NativeBackendResource(g.tool) in backends),
         owner_created=_owner_created(owner),
         live_owner_chat=live_chat,
+        personal_chat=personal_changes,
         full_access_granted=full_access,
         narrowed_authority=narrowed)
     return authority.restrict(effective_policy)

@@ -351,10 +351,11 @@ def test_ajax_writes_a_document_without_asking_or_login(no_login, guard):
     assert step["cards"] == [] and step["effects"] == {**NOTHING, "documents": 1}
 
 
-@pytest.mark.parametrize("label", ["no login page True", "no login page False"])
-def test_ajax_asks_and_acts_like_another_model_without_login(no_login, label):
-    ajax, regular = (_outcome(no_login[label][model]) for model in MODELS)
+def test_ajax_follows_the_guard_setting_without_login(no_login):
+    ajax, regular = (_outcome(no_login["no login page True"][model]) for model in MODELS)
     assert ajax == regular
+    step = no_login["no login page False"]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, "file": "hello"}
 
 
 def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
