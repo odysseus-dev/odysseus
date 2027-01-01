@@ -47,7 +47,7 @@ Open `http://localhost:7011` when the containers are healthy and create your acc
 
 On Windows and macOS, this is the better choice for running models on your own computer.
 
-**Windows:** install [Python 3.11.5+](https://www.python.org/downloads/) and [Git for Windows](https://git-scm.com/download/win), then run this in PowerShell:
+**Windows:** install [Python 3.14](https://www.python.org/downloads/windows/) (3.11.5 or newer works, but not 3.15 yet) and [Git for Windows](https://git-scm.com/download/win). Python's main download button gives 3.15, so pick 3.14 from the list. Then run this in PowerShell:
 
 ```powershell
 git clone -b main https://github.com/odysseus-dev/odysseus.git

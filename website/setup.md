@@ -437,7 +437,9 @@ macOS.
 
 **Requirements:** install these first.
 
-- [Python 3.11.5+](https://www.python.org/downloads/).
+- [Python 3.14](https://www.python.org/downloads/windows/). 3.11.5 or newer works, but
+  not 3.15 yet: the install stops at `onnxruntime`. The main download button gives
+  3.15, so pick 3.14 from the list.
 - [Git for Windows](https://git-scm.com/download/win). The commands below use it to
   get Odysseus, Cookbook needs it to download and launch models, including Ajax, and
   it provides the agent's Bash tool.
@@ -456,15 +458,15 @@ Or do it by hand:
 ```powershell
 git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
-py -3.11 -m venv venv
+py -3.14 -m venv venv
 venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python setup.py
 python -m uvicorn app:app --host 127.0.0.1 --port 7000
 ```
 
-If `python` points at an older interpreter, use `py -3.12` (or another installed
-3.11.5+ version) for the venv step.
+If you have another supported version instead of 3.14, name it in the venv step, for
+example `py -3.12`.
 
 **Exposing on a LAN/Tailscale (Windows):** the launcher binds to `127.0.0.1` and
 does **not** read `APP_BIND` / `ODYSSEUS_HOST` from `.env`, so editing `.env`
