@@ -65,6 +65,22 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _repeats(task) -> bool:
+    return ((getattr(task, "trigger_type", None) or "schedule") == "schedule"
+            and getattr(task, "schedule", None) not in (None, "once"))
+
+
+def _due_prompt(task) -> str:
+    """The task's prompt, saying that its time has come.
+
+    The prompt keeps the words it was saved with. Without this, a run of
+    "Remind me every Monday to ..." schedules the same task again.
+    """
+    if not _repeats(task):
+        return task.prompt
+    return f"{task.prompt}\n\n(This is already scheduled. Give me this time's message.)"
+
+
 # Shell/file tools a scheduled task's agent should be offered by default,
 # mirroring the chat agent (where these are on unless a privilege or global
 # setting turns them off). The RAG tool selector + ASSISTANT_ALWAYS_AVAILABLE
@@ -2066,7 +2082,11 @@ class TaskScheduler:
         # or AUTH_ENABLED=false scheduled task would still see and call shell/
         # file tools after the operator disabled them globally, because the
         # prompt/schema/execution gates only enforce what is passed in.
-        disabled_tools: set[str] = set()
+        # No live chat shows a plan, and a refused call would mark the run as failed.
+        disabled_tools: set[str] = {"update_plan"}
+        if _repeats(task) and not re.search(r"\btasks?\b", task.prompt or "", re.I):
+            # Its words, such as "every Monday", would have it schedule itself again.
+            disabled_tools.add("manage_tasks")
         if crew and crew.enabled_tools:
             try:
                 enabled = json.loads(crew.enabled_tools)
@@ -2331,7 +2351,7 @@ class TaskScheduler:
         require_model_allowed_for_owner(task.owner, model)
 
         system_content = system_prompt or "You are a helpful assistant executing a scheduled task. Use available tools to complete the task thoroughly."
-        user_content = override_user_message or task.prompt
+        user_content = override_user_message or _due_prompt(task)
         # Build the message list. The datetime context message (user-role) is
         # inserted immediately before the task prompt so the system prefix stays
         # byte-identical and cacheable across runs (see issue #2927).
