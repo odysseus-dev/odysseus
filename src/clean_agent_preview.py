@@ -83,6 +83,7 @@ class ProviderStreamError(Exception):
 
 
 EMAIL_ALREADY_WRITTEN = 'That email is already written and waits for the user. Tell them it is ready to review and send.'
+EMAIL_ALREADY_SENT = 'That email was already sent. Do not send it again. Tell the user it was sent.'
 # Only these audited, fixed domain messages may cross the exception boundary.
 # Return the canonical constants rather than arbitrary exception text.
 _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
@@ -118,6 +119,7 @@ _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
     'web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.',
     COMMANDS_OFF_HELP,
     EMAIL_ALREADY_WRITTEN,
+    EMAIL_ALREADY_SENT,
     TOOL_OFF_HELP,
 )}
 
@@ -4271,6 +4273,29 @@ def youtube_reference_error(name, args, *, user_text='', history=()):
             'call youtube_tool latest_channel_video for the observed channel, then use its returned ID.')
 
 
+def _open_email_text(history):
+    return next((
+        message.get('content') for message in reversed(history or ())
+        if isinstance(message, dict) and message.get('_agent_injected') == 'context'
+        and (message.get('metadata') or {}).get('source') == 'active email reader'), None)
+
+
+def reply_requested(user_text, history_session):
+    """Whether this message, or the request it completes, asks to answer an email."""
+    from src.email_targets import asks_for_reply
+
+    said = {'user': [], 'assistant': []}
+    for item in getattr(history_session, 'history', None) or ():
+        role, content = (item.get('role'), item.get('content')) if isinstance(item, dict) else (
+            getattr(item, 'role', None), getattr(item, 'content', None))
+        if role in said and isinstance(content, str) and content.strip():
+            said[role].append(content.strip())
+    # The current message may be stored already.
+    if said['user'] and said['user'][-1] == str(user_text or '').strip():
+        said['user'].pop()
+    return asks_for_reply(user_text, *(said[role][-1] if said[role] else '' for role in ('assistant', 'user')))
+
+
 def email_identifier_error(name, args, *, user_text='', history=()):
     """Reject invented IDs for operations on an existing email message."""
     if canonical(name) not in EMAIL_EXISTING_MESSAGE_TOOLS:
@@ -4302,10 +4327,7 @@ def email_change_target(name, args, *, user_text='', history=(), turn_start=None
     """Bind an email change to the account and folder its message was shown in."""
     from src.email_targets import bind_email_change, observations_from_messages
 
-    reader = next((
-        message.get('content') for message in reversed(history or ())
-        if isinstance(message, dict) and message.get('_agent_injected') == 'context'
-        and (message.get('metadata') or {}).get('source') == 'active email reader'), None)
+    reader = _open_email_text(history)
     before = history[:turn_start] if turn_start is not None else ()
     previous_answer = next((
         message.get('content') for message in reversed(before)
@@ -5234,6 +5256,8 @@ _EMAIL_WRITE_TOOL_NAMES = frozenset({
     'ai_draft_email_reply',
 })
 
+_EMAIL_REPLY_TOOL_NAMES = frozenset({'reply_to_email', 'draft_email_reply', 'ai_draft_email_reply'})
+
 
 def router_picked_email():
     """Whether the tool router opened this turn with an email tool."""
@@ -5255,7 +5279,7 @@ def without_email_write_schemas(offered):
 
 
 def email_writing_turn(direct_user_text, *, active_document=None,
-                       active_email=None, required_tools=()):
+                       active_email=None, required_tools=(), answers_shown_email=False):
     """Whether this turn is actually writing an email, not merely allowed to."""
     text = str(direct_user_text or '').strip().casefold()
     mentions_email = bool(re.search(r'\b(e-?mails?|mails?|inbox|gmail)\b', text))
@@ -5275,6 +5299,7 @@ def email_writing_turn(direct_user_text, *, active_document=None,
         or (required & _EMAIL_WRITE_TOOL_NAMES)
         or (mentions_email and requests_write)
         or (active_email is not None and requests_write)
+        or answers_shown_email
     )
 
 
@@ -5476,10 +5501,39 @@ def email_written_twice(tool, args, written):
     from src.settings import get_setting
 
     tool = canonical(tool)
-    if tool not in {'draft_email', 'send_email'}:
+    if tool in _EMAIL_REPLY_TOOL_NAMES:
+        uid, folder, account = _reply_target(args)
+        # The account is optional and can be a name or an address, so only two different ones tell replies apart.
+        earlier = {kind for key, kind in written.items() if isinstance(key, tuple) and key[:2] == (uid, folder)
+                   and (key[2] in account or account in key[2])}
+    elif tool in {'draft_email', 'send_email'}:
+        earlier = {written.get(str(args.get('to') or '').strip().casefold())} - {None}
+    else:
         return False
-    earlier = written.get(str(args.get('to') or '').strip().casefold())
-    return bool(earlier) and (earlier == tool or bool(get_setting('agent_email_confirm', True)))
+    return bool(earlier) and (_email_kind(tool) in earlier or bool(get_setting('agent_email_confirm', True)))
+
+
+def _email_kind(tool):
+    return 'draft_email' if 'draft' in tool else 'send_email'
+
+
+def _reply_target(args):
+    uid, folder, account = (str(args.get(key) or '').strip().casefold() for key in ('uid', 'folder', 'account'))
+    return uid, folder or 'inbox', account
+
+
+def record_written_email(tool, args, written, history=()):
+    """Remember an email this turn wrote, for ``email_written_twice``."""
+    tool = canonical(tool)
+    if tool in {'draft_email', 'send_email'}:
+        written[str(args.get('to') or '').strip().casefold()] = tool
+    elif tool in _EMAIL_REPLY_TOOL_NAMES:
+        from src.email_targets import observations_from_messages, senders_of
+
+        written[_reply_target(args)] = _email_kind(tool)
+        senders = senders_of(args.get('uid'), observations_from_messages(history), _open_email_text(history))
+        if len(senders) == 1:
+            written[senders.pop()] = _email_kind(tool)
 
 
 def denied_response(changed=False):
@@ -6826,8 +6880,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             'retrieval alternatives. Do not claim success without relevant page evidence.'
         )
     email_context = active_email_context_message(active_email)
+    from src.email_targets import chat_shows_email
+    replying = reply_requested(direct_user_text, history_session)
     email_drafting = email_writing_turn(
         direct_user_text,
+        answers_shown_email=replying and chat_shows_email(history_session),
         active_document=active_document,
         active_email=active_email,
         required_tools=getattr(turn_contract, 'required', ()) or (),
@@ -9257,7 +9314,20 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         if is_ajax_model(model) and email_written_twice(name, args, written_emails):
                             force_no_tools_next_round = True
-                            raise ValueError(EMAIL_ALREADY_WRITTEN)
+                            from src.settings import get_setting
+                            raise ValueError(
+                                EMAIL_ALREADY_SENT if _email_kind(canonical(name)) == 'send_email'
+                                and not get_setting('agent_email_confirm', True) else EMAIL_ALREADY_WRITTEN)
+                        if replying and is_ajax_model(model):
+                            from src.email_targets import observations_from_messages, reply_as_new_email
+                            not_a_reply = reply_as_new_email(
+                                name, args, observations=observations_from_messages(history),
+                                reader=_open_email_text(history), reviewed=reviewed_selections)
+                            if not_a_reply:
+                                calls += 1
+                                round_reviews.append(not_a_reply.selection)
+                                validator_error = str(not_a_reply)
+                                raise ValueError(validator_error)
                         if successful_call_counts.get(call_signature, 0) >= success_repeat_limit:
                             calls += 1
                             duplicate_count = successful_duplicate_counts.get(call_signature, 0) + 1
@@ -9572,8 +9642,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             and not result.get('error')
                         ):
                             successful_write = True
-                            if canonical(block.tool_type) in {'draft_email', 'send_email'}:
-                                written_emails[str(args.get('to') or '').strip().casefold()] = canonical(block.tool_type)
+                            record_written_email(block.tool_type, args, written_emails, history)
                             if canonical(block.tool_type) == 'edit_document':
                                 editor_batch_pending = editor_batch_continues('edit_document', args)
                                 if result.get('partial') or editor_partial_pending:
