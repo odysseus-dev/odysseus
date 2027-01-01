@@ -1,11 +1,8 @@
-"""Helpers for the optional markitdown document-extraction dependency.
+"""Helpers for markitdown document extraction.
 
 markitdown (MIT, Microsoft) converts Office/EPUB documents to Markdown, which is
-more token-efficient and model-legible than a raw text dump. It is **optional**:
-install with `pip install -r requirements-optional.txt`. When absent, callers
-degrade gracefully (chat shows a hint; the RAG indexer skips the file) — the MIT
-core never hard-depends on it. Mirrors the optional-dependency pattern in
-`src/pdf_runtime.py`.
+more token-efficient and model-legible than a raw text dump. When it is missing,
+chat shows a hint and the RAG indexer skips the file.
 """
 
 import logging
@@ -14,8 +11,8 @@ import os
 logger = logging.getLogger(__name__)
 
 MARKITDOWN_MISSING = (
-    "Office/EPUB document extraction requires markitdown. Install optional "
-    "dependencies with `pip install -r requirements-optional.txt`."
+    "Office/EPUB document extraction requires markitdown. Install it "
+    "with `pip install -r requirements.txt`, then restart Odysseus."
 )
 
 # Formats routed through markitdown. PDFs stay on pypdf (src/document_processor

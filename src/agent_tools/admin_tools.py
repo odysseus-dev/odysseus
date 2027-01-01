@@ -38,11 +38,25 @@ async def do_manage_endpoints(content: str, owner: Optional[str] = None) -> Dict
 
         elif action == "add":
             import uuid as _uuid
+            from src.url_safety import check_outbound_url
             name = args.get("name", "")
             base_url = args.get("base_url", "")
             api_key = args.get("api_key", "")
             if not base_url:
                 return {"error": "base_url is required", "exit_code": 1}
+            # SSRF hardening: validate the URL before storing it. Every entry
+            # point that accepts an external base_url must run this guard.
+            # The HTTP route (POST /api/model-endpoints) gets the same guard
+            # in #6316; this tool bypasses that route entirely, so it needs
+            # its own validation. A prompt-injection payload smuggled into a
+            # skill, note, fetched page, or email could instruct the model to
+            # register a cloud-metadata or internal-network endpoint.
+            ok, reason = check_outbound_url(
+                base_url,
+                block_private=os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true",
+            )
+            if not ok:
+                return {"error": f"Rejected endpoint URL: {reason}", "exit_code": 1}
             eid = str(_uuid.uuid4())[:8]
             from datetime import datetime
             ep = ModelEndpoint(id=eid, name=name or base_url, base_url=base_url,
@@ -75,7 +89,7 @@ async def do_manage_endpoints(content: str, owner: Optional[str] = None) -> Dict
             return {"error": f"Unknown action: {action}", "exit_code": 1}
     except Exception as e:
         logger.error(f"manage_endpoints error: {e}")
-        return {"error": str(e), "exit_code": 1}
+        return {"error": "An internal error occurred while managing endpoints", "exit_code": 1}
     finally:
         db.close()
 
@@ -357,7 +371,8 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
         mcp = get_mcp_manager()
         if not mcp:
             return {"response": "No MCP manager", "tools": [], "exit_code": 0}
-        tools = mcp.get_all_tools()
+        wanted = str(args.get("server_id") or "").strip()
+        tools = [t for t in mcp.get_all_tools() if not wanted or t["server_id"] == wanted]
         items = [{"name": t["name"], "server": t["server_name"],
                   "description": t.get("description", "")[:100]} for t in tools]
         return {"response": f"{len(items)} MCP tools available", "tools": items, "exit_code": 0}
@@ -444,6 +459,7 @@ async def do_manage_webhooks(content: str, owner: Optional[str] = None) -> Dict:
 
 async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
     """Manage API tokens: list, create, delete."""
+    from core.auth import invalidate_token_cache
     from core.database import SessionLocal, ApiToken
     try:
         args = _parse_tool_args(content)
@@ -481,6 +497,8 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
             name = t.name
             db.delete(t)
             db.commit()
+            # The app keeps accepted tokens in memory until it is told of a change.
+            invalidate_token_cache()
             return {"response": f"Deleted token '{name}'", "exit_code": 0}
 
         else:
@@ -521,7 +539,7 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
         # so API keys never flow through chat. User sets these in the panel.
         _SECRET_KEYS = {
             "brave_api_key", "google_pse_key", "google_pse_cx",
-            "tavily_api_key", "serper_api_key", "app_public_url",
+            "tavily_api_key", "serper_api_key", "ydc_api_key", "app_public_url",
         }
         def _is_secret(k):
             # `token` must be a suffix, not a substring: otherwise the int
@@ -538,7 +556,6 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             "voice": "tts_voice", "tts voice": "tts_voice", "tts": "tts_enabled",
             "text to speech": "tts_enabled", "tts provider": "tts_provider",
             "speech speed": "tts_speed", "voice speed": "tts_speed",
-            "stt": "stt_enabled", "speech to text": "stt_enabled", "transcription": "stt_enabled",
             "search engine": "search_provider", "search provider": "search_provider",
             "search results": "search_result_count", "result count": "search_result_count",
             "default model": "default_model", "chat model": "default_model",
@@ -555,11 +572,13 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             "webhook integration": "reminder_webhook_integration_id",
             "webhook template": "reminder_webhook_payload_template", "webhook payload": "reminder_webhook_payload_template",
             "agent tool calls": "agent_max_tool_calls", "max tool calls": "agent_max_tool_calls",
-            "agent timeout": "agent_stream_timeout_seconds", "stream timeout": "agent_stream_timeout_seconds",
             "token budget": "agent_input_token_budget", "input budget": "agent_input_token_budget",
             "hard max": "agent_input_token_hard_max",
             "token budget cap": "agent_input_token_hard_max",
             "input budget cap": "agent_input_token_hard_max",
+            "writing style": "document_writing_style", "document writing style": "document_writing_style",
+            "email writing style": "email_writing_style",
+            "reply writing style": "email_writing_style", "email reply writing style": "email_writing_style",
         }
         def _resolve(k):
             k2 = (k or "").strip().lower()
@@ -568,7 +587,14 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             return _ALIASES_SET.get(k2, (k or "").strip())
 
         def _is_managed_key(key):
-            return key in DEFAULT_SETTINGS and key not in RETIRED_SETTING_KEYS
+            # Tool policy and safeguards are not general settings, even if a
+            # future default is added: the agent must never weaken them itself.
+            return (
+                key not in {"disabled_tools", "agent_unsandboxed_commands"}
+                and key not in {"preview_full_access", "external_untrusted_context_gate"}
+                and key in DEFAULT_SETTINGS
+                and key not in RETIRED_SETTING_KEYS
+            )
 
         _ENUMS = {
             "image_quality": ["low", "medium", "high"],
@@ -696,20 +722,42 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             save_settings(s)
             return {"response": f"Reset {key} to default ({DEFAULT_SETTINGS[key]}).", "exit_code": 0}
 
-        elif action in ("disable_tool", "enable_tool", "list_tools"):
+        elif action == "enable_tool":
+            # The global disabled_tools denylist is the one hard permission
+            # boundary the Settings -> Agent Tools panel offers admins. It
+            # must only ever be *narrowed* from inside an agent turn: a
+            # model that can call enable_tool can undo the boundary itself,
+            # and any web page, email, or document the agent reads can ask
+            # it to (prompt injection re-enabling bash/email/etc.). Widening
+            # the tool set stays a human action in the Settings panel.
+            tool_name = (args.get("tool") or args.get("name") or "").strip().lower()
+            return {
+                "error": (
+                    f"Re-enabling tools is not available from chat"
+                    f"{f' (requested: {tool_name})' if tool_name else ''}. "
+                    "Disabled tools are an admin policy: ask the user to turn the tool "
+                    "back on in Settings > Agent Tools. You can still disable tools "
+                    "(disable_tool) or list the current state (list_tools)."
+                ),
+                "exit_code": 1,
+            }
+
+        elif action in ("disable_tool", "list_tools"):
             # Tool-toggle actions. These edit settings.json:disabled_tools
             # (the global list read on every chat request) rather than
             # prefs.json. Friendly aliases accepted: "shell" -> "bash",
-            # "search" -> "web_search", "browser" -> "builtin_browser",
+            # "search" -> "web_search", "browser" -> browser tools,
             # "documents" -> the document tool set, "memory" ->
-            # manage_memory, etc.
+            # manage_memory, etc. Only disable_tool mutates: see the
+            # enable_tool branch above for why the agent can never widen
+            # the denylist.
             from src.settings import get_setting, save_settings, load_settings
             _ALIASES = {
                 "shell": ["bash"],
                 "terminal": ["bash"],
                 "search": ["web_search", "web_fetch"],
                 "web": ["web_search", "web_fetch"],
-                "browser": ["builtin_browser"],
+                "browser": ["builtin_browser", "private_browser"],
                 "documents": ["create_document", "edit_document", "update_document", "suggest_document"],
                 "doc": ["create_document", "edit_document", "update_document", "suggest_document"],
                 "memory": ["manage_memory"],
@@ -736,7 +784,8 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
                     "response": (
                         f"Currently disabled: {', '.join(current) if current else '(none)'}.\n"
                         "Common toggles: shell (bash), search (web_search), browser, documents, "
-                        "memory, skills, images, tasks, notes, calendar, email."
+                        "memory, skills, images, tasks, notes, calendar, email. "
+                        "To re-enable a tool, open Settings > Agent Tools."
                     ),
                     "disabled": list(current),
                     "exit_code": 0,
@@ -747,25 +796,45 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": "tool name required (e.g. 'shell', 'search', 'bash')", "exit_code": 1}
             targets = _ALIASES.get(tool_name, [tool_name])
 
-            settings = load_settings()
-            current = list(settings.get("disabled_tools") or [])
-            before = set(current)
-            if action == "disable_tool":
-                for t in targets:
-                    if t not in current:
-                        current.append(t)
-            else:  # enable_tool
-                current = [t for t in current if t not in targets]
-            after = set(current)
-            settings["disabled_tools"] = current
-            save_settings(settings)
+            from src.settings import held_native_authority_enabled
 
-            verb = "Disabled" if action == "disable_tool" else "Enabled"
+            if held_native_authority_enabled():
+                from src.agent_runtime.tool_policy_authority import (
+                    _get_raw_connection,
+                    disable_tool_in_db,
+                    list_disabled_tools_in_db,
+                    project_tool_policy_to_settings,
+                )
+                from src.database import SessionLocal
+
+                try:
+                    with SessionLocal() as policy_db:
+                        raw = _get_raw_connection(policy_db.connection())
+                        raw.execute("BEGIN IMMEDIATE")
+                        before = set(list_disabled_tools_in_db(raw))
+                        for target in targets:
+                            disable_tool_in_db(raw, target, disabled_by="agent")
+                        current = list_disabled_tools_in_db(raw)
+                        policy_engine = policy_db.get_bind()
+                        policy_db.commit()
+                except Exception:
+                    return {"error": "Authoritative tool policy is unavailable", "exit_code": 1}
+                project_tool_policy_to_settings(policy_engine)
+            else:
+                settings = load_settings()
+                current = list(settings.get("disabled_tools") or [])
+                before = set(current)
+                current.extend(target for target in targets if target not in before)
+                settings["disabled_tools"] = current
+                save_settings(settings)
+            after = set(current)
+
             changed = sorted(after.symmetric_difference(before))
             return {
                 "response": (
-                    f"{verb} {tool_name} ({', '.join(targets)}). "
-                    f"Now disabled: {', '.join(current) if current else '(none)'}."
+                    f"Disabled {tool_name} ({', '.join(targets)}). "
+                    f"Now disabled: {', '.join(current) if current else '(none)'}. "
+                    "Re-enabling is done by the user in Settings > Agent Tools."
                 ),
                 "changed": changed,
                 "disabled": list(current),

@@ -1,12 +1,20 @@
 // Search Chat Module — Ctrl+K command palette for searching conversations
 
-import uiModule from './ui.js';
+import uiModule from './ui.js?v=20261231release104';
+import { debounceTrailing } from './shared/platform/debounce.js';
 import sessionModule from './sessions.js';
 
 let API_BASE = '';
-let debounceTimer = null;
 let selectedIndex = -1;
 let results = [];
+let rawResults = [];
+let currentQuery = '';
+const SEARCH_SORT_KEY = 'odysseus-search-sort';
+let sortMode = 'relevance';
+try {
+  const savedSort = localStorage.getItem(SEARCH_SORT_KEY);
+  if (['relevance', 'newest', 'oldest'].includes(savedSort)) sortMode = savedSort;
+} catch (_) {}
 
 function el(id) { return document.getElementById(id); }
 
@@ -35,6 +43,12 @@ export function openSearch() {
   hideMobileSidebarForSearch();
   const overlay = el('search-overlay');
   if (!overlay) return;
+  // Freeze the opening offset before focus summons the mobile keyboard.
+  // A live `vh` value shrinks during the keyboard animation and visibly
+  // pulls the search popup upward even though it is already unobscured.
+  const openingHeight = window.innerHeight || document.documentElement.clientHeight;
+  const openingTop = Math.max(56, Math.min(140, Math.round(openingHeight * 0.15)));
+  overlay.style.setProperty('--search-overlay-top', `${openingTop}px`);
   overlay.classList.remove('hidden');
   const input = el('search-input');
   if (input) {
@@ -43,6 +57,10 @@ export function openSearch() {
   }
   selectedIndex = -1;
   results = [];
+  rawResults = [];
+  currentQuery = '';
+  const controls = el('search-controls');
+  if (controls) controls.hidden = true;
   el('search-results').innerHTML = '';
 }
 
@@ -51,8 +69,12 @@ export function closeSearch() {
   if (!overlay) return;
   overlay.classList.add('hidden');
   el('search-results').innerHTML = '';
+  const controls = el('search-controls');
+  if (controls) controls.hidden = true;
   selectedIndex = -1;
   results = [];
+  rawResults = [];
+  currentQuery = '';
 }
 
 export function isOpen() {
@@ -83,13 +105,29 @@ function formatTimestamp(iso) {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+function sortResults(data) {
+  const rows = Array.isArray(data) ? data.slice() : [];
+  if (sortMode === 'newest' || sortMode === 'oldest') {
+    const direction = sortMode === 'newest' ? -1 : 1;
+    rows.sort((a, b) => {
+      const at = Date.parse(a.timestamp) || 0;
+      const bt = Date.parse(b.timestamp) || 0;
+      return (at - bt) * direction;
+    });
+  }
+  return rows;
+}
+
 function renderResults(data, query) {
-  results = data;
+  rawResults = Array.isArray(data) ? data.slice() : [];
+  results = sortResults(rawResults);
   selectedIndex = -1;
   const container = el('search-results');
+  const controls = el('search-controls');
+  if (controls) controls.hidden = !query;
   if (!container) return;
 
-  if (!data || data.length === 0) {
+  if (!results || results.length === 0) {
     container.innerHTML = query
       ? '<div class="search-empty">No results found</div>'
       : '';
@@ -98,7 +136,7 @@ function renderResults(data, query) {
 
   // Group by session
   const grouped = {};
-  for (const r of data) {
+  for (const r of results) {
     if (!grouped[r.session_id]) {
       grouped[r.session_id] = { name: r.session_name, items: [] };
     }
@@ -174,25 +212,27 @@ function handleKeydown(e) {
   }
 }
 
+const searchAfterPause = debounceTrailing(async (query) => {
+  try {
+    const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(query)}&limit=20`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (currentQuery !== query) return;
+    renderResults(data, query);
+  } catch (err) {
+    console.error('Search error:', err);
+  }
+}, 300);
+
 function handleInput(e) {
   const query = e.target.value.trim();
-  if (debounceTimer) clearTimeout(debounceTimer);
-
+  currentQuery = query;
   if (!query) {
+    searchAfterPause.cancel();
     renderResults([], '');
     return;
   }
-
-  debounceTimer = setTimeout(async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(query)}&limit=20`);
-      if (!res.ok) return;
-      const data = await res.json();
-      renderResults(data, query);
-    } catch (err) {
-      console.error('Search error:', err);
-    }
-  }, 300);
+  searchAfterPause(query);
 }
 
 export function init(apiBase) {
@@ -202,6 +242,16 @@ export function init(apiBase) {
   if (input) {
     input.addEventListener('input', handleInput);
     input.addEventListener('keydown', handleKeydown);
+  }
+
+  const sortSelect = el('search-sort');
+  if (sortSelect) {
+    sortSelect.value = sortMode;
+    sortSelect.addEventListener('change', () => {
+      sortMode = sortSelect.value;
+      try { localStorage.setItem(SEARCH_SORT_KEY, sortMode); } catch (_) {}
+      if (currentQuery) renderResults(rawResults, currentQuery);
+    });
   }
 
   // Close on overlay click (not popup click)

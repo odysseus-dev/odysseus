@@ -14,14 +14,22 @@ _WORKFLOW = _REPO / ".github" / "workflows" / "pr-description-check.yml"
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="node not on PATH")
 
 
-def _body(*, app_ran=False, app_not_run=False, screenshot=False, media=""):
+def _body(
+    *,
+    app_ran=False,
+    app_not_run=False,
+    screenshot=False,
+    media="",
+    linked_issue="Fixes #5934",
+    how_to="Run the focused checker regression tests and inspect their exact assertions.",
+):
     return f"""## Summary
 
 This focused change has enough concrete summary detail for the checker.
 
 ## Linked Issue
 
-Fixes #5934
+{linked_issue}
 
 ## Type of Change
 
@@ -35,7 +43,7 @@ Fixes #5934
 
 ## How to Test
 
-Run the focused checker regression tests and inspect their exact assertions.
+{how_to}
 
 ## Visual / UI changes
 
@@ -47,7 +55,15 @@ Run the focused checker regression tests and inspect their exact assertions.
 """
 
 
-def _run_checker(files, body, *, missing_labels=(), draft=False):
+def _run_checker(
+    files,
+    body,
+    *,
+    missing_labels=(),
+    draft=False,
+    owner="odysseus-dev",
+    repo="odysseus",
+):
     harness = r"""
 const checkPrDescription = require(process.argv[1]);
 const input = JSON.parse(process.argv[2]);
@@ -89,7 +105,7 @@ const context = {
       draft: input.draft,
     },
   },
-  repo: { owner: 'odysseus-dev', repo: 'odysseus' },
+  repo: { owner: input.owner, repo: input.repo },
 };
 const core = {
   warning: (message) => calls.push({ method: 'warning', message }),
@@ -109,6 +125,8 @@ checkPrDescription({ github, context, core })
             "body": body,
             "missingLabels": list(missing_labels),
             "draft": draft,
+            "owner": owner,
+            "repo": repo,
         }
     )
     proc = subprocess.run(
@@ -158,6 +176,43 @@ def test_complete_expected_state_is_ready(files, body):
     assert not any(call["method"] == "setFailed" for call in calls)
 
 
+def test_public_repo_still_requires_linked_issue():
+    calls = _run_checker(
+        ["README.md"],
+        _body(linked_issue="N/A — maintainer integration work"),
+    )
+
+    assert any(call["method"] == "setFailed" for call in calls)
+    assert "**Linked Issue**" in _comment(calls)
+    assert "ready for review" not in _added_labels(calls)
+
+
+def test_maintainer_preview_accepts_explicit_na_linked_issue():
+    calls = _run_checker(
+        ["README.md"],
+        _body(linked_issue="N/A — maintainer integration work"),
+        owner="pewdiepie-archdaemon",
+        repo="odysseus-maintainer-preview",
+    )
+
+    assert _added_labels(calls) == {"ready for review"}
+    assert not _comment(calls)
+    assert not any(call["method"] == "setFailed" for call in calls)
+
+
+def test_maintainer_preview_rejects_ambiguous_non_issue_text():
+    calls = _run_checker(
+        ["README.md"],
+        _body(linked_issue="No tracking needed"),
+        owner="pewdiepie-archdaemon",
+        repo="odysseus-maintainer-preview",
+    )
+
+    assert any(call["method"] == "setFailed" for call in calls)
+    assert "**Linked Issue**" in _comment(calls)
+    assert "ready for review" not in _added_labels(calls)
+
+
 def test_ui_checkbox_without_media_still_needs_visual_evidence():
     calls = _run_checker(
         ["static/js/example.js"],
@@ -180,6 +235,56 @@ def test_ticked_screenshot_box_counts_without_the_template_bolding():
 
     assert _added_labels(calls) == {"ready for review"}
     assert not _comment(calls)
+    assert not any(call["method"] == "setFailed" for call in calls)
+
+
+def test_media_under_sub_headings_counts_as_visual_evidence():
+    media = (
+        "#### Before\n"
+        '<img alt="before" src="https://github.com/user-attachments/assets/before" />\n\n'
+        "#### After\n"
+        '<img alt="after" src="https://github.com/user-attachments/assets/after" />'
+    )
+
+    calls = _run_checker(
+        ["static/js/example.js"],
+        _body(app_ran=True, screenshot=True, media=media),
+    )
+
+    assert _added_labels(calls) == {"ready for review"}
+    assert not _comment(calls)
+
+
+def test_screenshots_section_still_ends_at_a_sibling_heading():
+    media = "### Notes\n\nhttps://github.com/user-attachments/assets/elsewhere"
+
+    calls = _run_checker(
+        ["static/js/example.js"],
+        _body(app_ran=True, screenshot=True, media=media),
+    )
+
+    assert _added_labels(calls) == {"needs visual evidence"}
+    assert "does not contain an actual attachment or link" in _comment(calls)
+
+
+def test_how_to_test_code_block_comments_are_not_headings():
+    how_to = (
+        "```bash\n"
+        "# run the checker regression tests\n"
+        "python -m pytest tests/test_pr_description_check.py\n"
+        "```"
+    )
+
+    calls = _run_checker(["README.md"], _body(how_to=how_to))
+
+    assert _added_labels(calls) == {"ready for review"}
+    assert not any(call["method"] == "setFailed" for call in calls)
+
+
+def test_body_starting_with_a_byte_order_mark_still_finds_summary():
+    calls = _run_checker(["README.md"], "\ufeff" + _body())
+
+    assert _added_labels(calls) == {"ready for review"}
     assert not any(call["method"] == "setFailed" for call in calls)
 
 

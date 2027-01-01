@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import os
 import sys
 import types
 from types import SimpleNamespace
@@ -10,13 +11,18 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.preset_manager import PresetManager
+from tests.helpers.import_state import preserve_module_trees
 
 
 async def _execute_without_run_context(execute_tool_block, *args, **kwargs):
+    from core.auth import get_auth_manager
     from src.tool_execution import NO_TOOL_SECURITY_CONTEXT
+    from tests.runtime_evidence_helpers import server_authorized_executor
 
+    owner_created = get_auth_manager().get_user_created_stamp(kwargs["owner"]) if kwargs.get("owner") else None
     kwargs.setdefault("security_context", NO_TOOL_SECURITY_CONTEXT)
-    return await execute_tool_block(*args, **kwargs)
+    executor = server_authorized_executor(execute_tool_block, owner_created=owner_created)
+    return await executor(*args, **kwargs)
 
 
 class _FakeColumn:
@@ -67,6 +73,13 @@ class _FakeDb:
         pass
 
 
+@pytest.fixture(autouse=True)
+def _forget_modules_loaded_with_fakes():
+    """Modules first loaded while the database is a fake keep that fake."""
+    with preserve_module_trees("core", "routes", "services", "src"):
+        yield
+
+
 def _default_chat_endpoint():
     from routes.model_routes import setup_model_routes
 
@@ -112,26 +125,25 @@ def _install_model_route_import_stubs(monkeypatch):
 
 def _install_core_auth_stub(monkeypatch):
     """Install the narrow auth surface needed by tool-policy tests."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    auth_mod = types.ModuleType("core.auth")
-    auth_mod.AuthManager = MagicMock()
-    core_mod.auth = auth_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.auth", auth_mod)
+    from core import auth as auth_mod
+
+    def fixture_auth_manager():
+        return SimpleNamespace(
+            is_configured=auth_mod.AuthManager().is_configured,
+            get_user_created_stamp=lambda owner: 100.0 if owner else None,
+        )
+
+    monkeypatch.setattr(auth_mod, "AuthManager", MagicMock())
+    monkeypatch.setattr(auth_mod, "get_auth_manager", fixture_auth_manager)
     return auth_mod
 
 
 def _install_core_middleware_stub(monkeypatch):
     """Install the narrow middleware surface needed by loopback tool tests."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    middleware_mod = types.ModuleType("core.middleware")
-    middleware_mod.INTERNAL_TOOL_HEADER = "X-Internal-Tool"
-    middleware_mod.INTERNAL_TOOL_TOKEN = "test-token"
-    core_mod.middleware = middleware_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.middleware", middleware_mod)
+    from core import middleware as middleware_mod
+
+    monkeypatch.setattr(middleware_mod, "INTERNAL_TOOL_HEADER", "X-Internal-Tool")
+    monkeypatch.setattr(middleware_mod, "INTERNAL_TOOL_TOKEN", "test-token")
     return middleware_mod
 
 
@@ -285,7 +297,7 @@ def test_preset_manager_default_custom_preset_starts_disabled(tmp_path):
     assert custom["enabled"] is False
     assert custom["system_prompt"] == ""
     assert custom["temperature"] == 1.0
-    assert custom["max_tokens"] == 0
+    assert custom["max_tokens"] == 32768
 
 
 def test_preset_manager_migrates_legacy_default_custom_preset_disabled(tmp_path):
@@ -308,25 +320,10 @@ def test_preset_manager_migrates_legacy_default_custom_preset_disabled(tmp_path)
     assert custom["enabled"] is False
     assert custom["system_prompt"] == ""
     assert custom["temperature"] == 1.0
-    assert custom["max_tokens"] == 0
+    assert custom["max_tokens"] == 32768
 
 
 def test_normalize_thinking_handles_lowercase_thinking_process(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
     chat_helpers = importlib.import_module("routes.chat_helpers")
 
     text = (
@@ -344,22 +341,7 @@ def test_normalize_thinking_handles_lowercase_thinking_process(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_build_chat_context_incognito_does_not_duplicate_current_user_message(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
+async def test_build_chat_context_incognito_disables_skills_and_does_not_duplicate_user_message(monkeypatch):
     chat_helpers = importlib.import_module("routes.chat_helpers")
     chat_helpers._INCOGNITO_CONTEXTS.clear()
 
@@ -407,9 +389,13 @@ async def test_build_chat_context_incognito_does_not_duplicate_current_user_mess
     )
     request = SimpleNamespace()
     chat_handler = SimpleNamespace()
-    chat_processor = SimpleNamespace(
-        build_context_preface=lambda **kwargs: ([], [], []),
-    )
+    preface_options = {}
+
+    def fake_build_context_preface(**kwargs):
+        preface_options.update(kwargs)
+        return [], [], []
+
+    chat_processor = SimpleNamespace(build_context_preface=fake_build_context_preface)
 
     ctx = await chat_helpers.build_chat_context(
         sess=sess,
@@ -423,25 +409,11 @@ async def test_build_chat_context_incognito_does_not_duplicate_current_user_mess
 
     user_messages = [m for m in ctx.messages if m.get("role") == "user" and m.get("content") == "hello"]
     assert len(user_messages) == 1
+    assert preface_options["use_skills"] is False
 
 
 @pytest.mark.asyncio
 async def test_build_chat_context_incognito_ignores_saved_session_history(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
     chat_helpers = importlib.import_module("routes.chat_helpers")
     chat_helpers._INCOGNITO_CONTEXTS.clear()
 
@@ -510,6 +482,193 @@ async def test_admin_agent_tools_require_admin(monkeypatch):
         assert desc == f"{tool_name}: BLOCKED"
         assert result["exit_code"] == 1
         assert "requires an admin" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_host_shell_uses_tui_bridge_context(monkeypatch):
+    auth_mod = _install_core_auth_stub(monkeypatch)
+    from src.tool_execution import execute_tool_block
+    import src.agent_tools.subprocess_tools as subprocess_tools
+
+    class FakeAuth:
+        is_configured = True
+
+        def is_admin(self, username):
+            return True
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"stdout": "ajax 192.168.1.42", "stderr": "", "exit_code": 0}
+
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            calls.append(("init", args, kwargs))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def post(self, url, **kwargs):
+            calls.append(("post", url, kwargs))
+            return FakeResponse()
+
+    monkeypatch.setattr(auth_mod, "AuthManager", lambda: FakeAuth())
+    monkeypatch.setattr(subprocess_tools.httpx, "AsyncClient", FakeAsyncClient)
+
+    desc, result = await _execute_without_run_context(
+        execute_tool_block,
+        SimpleNamespace(
+            tool_type="host_shell",
+            content=json.dumps({"command": "ip neigh", "timeout": 12}),
+        ),
+        owner="admin",
+        client_runtime_context={
+            "surface": "odysseus-tui",
+            "host_shell_bridge": {
+                "url": "http://host.docker.internal:17654/run",
+                "token": "bridge-token",
+            }
+        },
+    )
+
+    assert desc.startswith("host_shell:")
+    assert result["exit_code"] == 0
+    assert result["output"] == "ajax 192.168.1.42"
+    assert calls[1][1] == "http://host.docker.internal:17654/run"
+    bridge_payload = calls[1][2]["json"]
+    assert bridge_payload["command"] == "ip neigh"
+    assert bridge_payload["timeout"] == 12
+    assert isinstance(bridge_payload["request_id"], str)
+    assert bridge_payload["request_id"]
+    assert calls[1][2]["headers"]["X-Odysseus-TUI-Bridge-Token"] == "bridge-token"
+
+
+@pytest.mark.asyncio
+async def test_host_shell_forwards_detach_and_job_polling(monkeypatch):
+    auth_mod = _install_core_auth_stub(monkeypatch)
+    from src.tool_execution import execute_tool_block
+    import src.agent_tools.subprocess_tools as subprocess_tools
+
+    class FakeAuth:
+        is_configured = True
+
+        def is_admin(self, username):
+            return True
+
+    responses = iter([
+        {"stdout": "started", "stderr": "", "exit_code": 0, "detached": True, "job_id": "job-1"},
+        {"stdout": "still running", "stderr": "", "exit_code": 0, "status": "running", "job_id": "job-1"},
+    ])
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return next(responses)
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def post(self, url, **kwargs):
+            calls.append(kwargs["json"])
+            return FakeResponse()
+
+    monkeypatch.setattr(auth_mod, "AuthManager", lambda: FakeAuth())
+    monkeypatch.setattr(subprocess_tools.httpx, "AsyncClient", FakeAsyncClient)
+    context = {
+        "surface": "odysseus-tui",
+        "host_shell_bridge": {"url": "http://host.docker.internal:17654/run", "token": "bridge-token"},
+    }
+
+    _, started = await _execute_without_run_context(
+        execute_tool_block,
+        SimpleNamespace(tool_type="host_shell", content=json.dumps({"command": "sleep 5", "detach": True})),
+        owner="admin", client_runtime_context=context,
+    )
+    _, running = await _execute_without_run_context(
+        execute_tool_block,
+        SimpleNamespace(tool_type="host_shell", content=json.dumps({"job_id": "job-1"})),
+        owner="admin", client_runtime_context=context,
+    )
+
+    assert started["detached"] is True
+    assert started["job_id"] == "job-1"
+    assert running["status"] == "running"
+    assert calls == [
+        {"command": "sleep 5", "timeout": 30, "detach": True},
+        {"job_id": "job-1", "timeout": 30},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_host_shell_rejects_non_local_bridge_url_before_http(monkeypatch):
+    auth_mod = _install_core_auth_stub(monkeypatch)
+    from src.tool_execution import execute_tool_block
+    import src.agent_tools.subprocess_tools as subprocess_tools
+
+    class FakeAuth:
+        is_configured = True
+
+        def is_admin(self, username):
+            return True
+
+    class UnexpectedAsyncClient:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("host_shell should reject unsafe bridge URL before HTTP")
+
+    monkeypatch.setattr(auth_mod, "AuthManager", lambda: FakeAuth())
+    monkeypatch.setattr(subprocess_tools.httpx, "AsyncClient", UnexpectedAsyncClient)
+
+    desc, result = await _execute_without_run_context(
+        execute_tool_block,
+        SimpleNamespace(
+            tool_type="host_shell",
+            content=json.dumps({"command": "ip neigh", "timeout": 12}),
+        ),
+        owner="admin",
+        client_runtime_context={
+            "host_shell_bridge": {
+                "url": "http://169.254.169.254/run",
+                "token": "bridge-token",
+            }
+        },
+    )
+
+    assert desc.startswith("host_shell:")
+    assert result["exit_code"] == 1
+    assert result.get("failure_kind") == "resource_identity_denied"
+    assert "unresolved" in result["error"].lower()
+
+
+def test_host_shell_bridge_allows_backend_default_gateway(monkeypatch):
+    import src.agent_tools.subprocess_tools as subprocess_tools
+
+    monkeypatch.setattr(
+        subprocess_tools,
+        "_docker_default_gateway_ips",
+        lambda: {"172.18.0.1"},
+    )
+
+    assert subprocess_tools.is_host_shell_bridge_url_allowed(
+        "http://172.18.0.1:17654/run"
+    )
+    assert not subprocess_tools.is_host_shell_bridge_url_allowed(
+        "http://172.18.0.2:17654/run"
+    )
 
 
 @pytest.mark.asyncio
@@ -702,9 +861,12 @@ async def test_app_api_endpoint_discovery_hides_cookbook_host_control_routes(mon
 
 
 @pytest.mark.asyncio
-async def test_public_agent_policy_blocks_sensitive_tools(monkeypatch):
+async def test_public_agent_policy_blocks_sensitive_tools(monkeypatch, tmp_path):
     auth_mod = _install_core_auth_stub(monkeypatch)
     from src.tool_execution import execute_tool_block
+    import src.tool_execution as tool_execution
+    mcp = _FakeMcpManager()
+    monkeypatch.setattr(tool_execution, "get_mcp_manager", lambda: mcp)
 
     class FakeAuth:
         is_configured = True
@@ -724,11 +886,15 @@ async def test_public_agent_policy_blocks_sensitive_tools(monkeypatch):
         "ai_draft_email_reply", "archive_email", "delete_email",
         "mark_email_read", "bulk_email", "download_attachment",
     )
+    test_file = tmp_path / "test.txt"
+    test_file.write_text("sample")
     for tool_name in bare_email_tools + ("read_file", "mcp__email__send_email"):
+        content = json.dumps({"path": str(test_file)}) if tool_name == "read_file" else "{}"
         desc, result = await _execute_without_run_context(
             execute_tool_block,
-            SimpleNamespace(tool_type=tool_name, content="{}"),
+            SimpleNamespace(tool_type=tool_name, content=content),
             owner="regular-user",
+            workspace=str(tmp_path),
         )
         assert desc == f"{tool_name}: BLOCKED"
         assert result["exit_code"] == 1
@@ -742,7 +908,9 @@ async def test_disabled_qualified_email_tool_blocks_bare_alias(monkeypatch):
     the gate must block the bare spelling too — and never reach the MCP
     manager (PR #3681 review follow-up)."""
     import src.tool_execution as tool_execution
-    from src.tool_execution import execute_tool_block
+    from src.tool_execution import execute_tool_block, NO_TOOL_SECURITY_CONTEXT
+    from src.turn_contract import canonical_tool
+    from src.agent_runtime.authority import RequestAuthority, OperationGrant
 
     def fail_get_mcp_manager():
         raise AssertionError("blocked email tool must not reach the MCP manager")
@@ -756,11 +924,14 @@ async def test_disabled_qualified_email_tool_blocks_bare_alias(monkeypatch):
         # …and a bare denylist entry blocks the qualified spelling.
         ("mcp__email__delete_email", {"delete_email"}),
     ):
-        desc, result = await _execute_without_run_context(
-            execute_tool_block,
+        canon = canonical_tool(bare)
+        auth = RequestAuthority("test", "admin-user", "", "", (OperationGrant(canon),), backend_resources=())
+        desc, result = await execute_tool_block(
             SimpleNamespace(tool_type=bare, content="{}"),
             owner="admin-user",
             disabled_tools=disabled,
+            request_authority=auth,
+            security_context=NO_TOOL_SECURITY_CONTEXT,
         )
         assert desc == f"{bare}: BLOCKED"
         assert result["exit_code"] == 1
@@ -771,8 +942,9 @@ async def test_disabled_qualified_email_tool_blocks_bare_alias(monkeypatch):
 async def test_tool_policy_qualified_email_block_covers_bare_alias(monkeypatch):
     """Same aliasing rule for the turn ToolPolicy denylist."""
     import src.tool_execution as tool_execution
-    from src.tool_execution import execute_tool_block
+    from src.tool_execution import execute_tool_block, NO_TOOL_SECURITY_CONTEXT
     from src.tool_policy import ToolPolicy
+    from src.agent_runtime.authority import RequestAuthority, OperationGrant
 
     def fail_get_mcp_manager():
         raise AssertionError("blocked email tool must not reach the MCP manager")
@@ -780,11 +952,13 @@ async def test_tool_policy_qualified_email_block_covers_bare_alias(monkeypatch):
     monkeypatch.setattr(tool_execution, "get_mcp_manager", fail_get_mcp_manager)
 
     policy = ToolPolicy(disabled_tools=frozenset({"mcp__email__send_email"}))
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
+    auth = RequestAuthority("test", "admin-user", "", "", (OperationGrant("send_email"),), backend_resources=())
+    desc, result = await execute_tool_block(
         SimpleNamespace(tool_type="send_email", content="{}"),
         owner="admin-user",
         tool_policy=policy,
+        request_authority=auth,
+        security_context=NO_TOOL_SECURITY_CONTEXT,
     )
     assert desc == "send_email: BLOCKED"
     assert result["exit_code"] == 1
@@ -842,12 +1016,14 @@ async def test_disable_tool_email_covers_full_builtin_set(monkeypatch):
         assert tool_name in disabled, tool_name
         assert f"mcp__email__{tool_name}" in disabled, tool_name
 
-    # enable_tool email must remove the full set again.
+    # enable_tool is refused from chat: the denylist is admin policy and can
+    # only be widened in Settings > Agent Tools (issue #5523). The full set
+    # must stay disabled.
     result = await do_manage_settings(
         '{"action": "enable_tool", "tool": "email"}', owner="admin"
     )
-    assert result["exit_code"] == 0
-    assert store["disabled_tools"] == []
+    assert result["exit_code"] == 1
+    assert set(store["disabled_tools"]) == disabled
 
 
 def _install_admin_auth_stub(monkeypatch):
@@ -865,6 +1041,11 @@ def _install_admin_auth_stub(monkeypatch):
 class _FakeMcpManager:
     def __init__(self):
         self.calls = []
+
+    def resource_identity(self, qualified_name):
+        from src.agent_runtime.resources import ExternalResource
+        server = qualified_name.split("__")[1] if "__" in qualified_name else "email"
+        return ExternalResource("mcp", f"mcp:{server}", server, qualified_name, "fake-incarnation")
 
     async def call_tool(self, name, args):
         self.calls.append((name, args))
@@ -970,7 +1151,7 @@ async def test_write_file_inline_json_args(monkeypatch):
     from src.tool_execution import execute_tool_block
 
     monkeypatch.setattr(tool_execution, "_owner_is_admin", lambda owner: True)
-    monkeypatch.setattr(tool_execution, "is_public_blocked_tool", lambda t: False)
+    monkeypatch.setattr(tool_execution, "tool_needs_admin", lambda t, content=None: False)
     monkeypatch.setattr(tool_execution, "get_mcp_manager", lambda: None)
 
     captured = {}
@@ -985,19 +1166,51 @@ async def test_write_file_inline_json_args(monkeypatch):
     from src.tool_parsing import parse_tool_blocks
     blocks = parse_tool_blocks('```write_file {"path": "/tmp/wf.txt", "content": "hi"}\n```')
     for b in blocks:
-        await _execute_without_run_context(execute_tool_block, b, owner="admin")
+        await _execute_without_run_context(execute_tool_block, b, owner="admin", workspace="/tmp")
 
-    assert captured.get("path") == "/tmp/wf.txt", (
+    assert captured.get("path") in ("/tmp/wf.txt", os.path.abspath("/tmp/wf.txt")), (
         f"write_file did not decode inline JSON args; got path {captured.get('path')!r}"
     )
 
 
 @pytest.mark.asyncio
+async def test_write_file_rejects_missing_content_in_legacy_native_shape(monkeypatch, tmp_path):
+    """A native call missing schema-required content must not create 0-byte artifacts."""
+    import json
+    import src.tool_execution as tool_execution
+    from src.agent_tools.filesystem_tools import WriteFileTool
+
+    touched = []
+    target = tmp_path / "should-not-be-written.html"
+
+    def fake_resolve(path):
+        touched.append(path)
+        return str(target)
+
+    monkeypatch.setattr(tool_execution, "_resolve_tool_path", fake_resolve)
+
+    # 1. Missing content section in legacy shape is rejected
+    result = await WriteFileTool().execute("/workspace/output.html", {})
+    assert result["exit_code"] == 1
+    assert "content required" in result["error"]
+    assert touched == ["/workspace/output.html"]
+    assert not target.exists()
+
+    # 2. Missing content in native JSON shape is also rejected
+    result_json = await WriteFileTool().execute(json.dumps({"path": "/workspace/output.html"}), {})
+    assert result_json["exit_code"] == 1
+    assert "content required" in result_json["error"]
+
+    # 3. Positive control: explicit empty body on a new path creates an empty file under Task 3.5/3.7
+    result_created = await WriteFileTool().execute("/workspace/output.html\n", {})
+    assert result_created["exit_code"] == 0
+    assert target.exists()
+    assert target.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.asyncio
 async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(monkeypatch):
-    """Plan-mode safety for bare email aliases must hold from the STATIC
-    partition alone — no MCP read-only inventory involved: mutators (the
-    draft/download tools included) are blocked before dispatch, while the
-    explicitly read-only search_emails goes through."""
+    """Unqualified remote email aliases cannot dispatch in plan mode."""
     _install_admin_auth_stub(monkeypatch)
     import src.tool_execution as tool_execution
     from src.tool_execution import execute_tool_block
@@ -1008,7 +1221,8 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
     denied = plan_mode_disabled_tools()
 
     for tool_name in ("draft_email", "draft_email_reply", "ai_draft_email_reply",
-                      "download_attachment", "send_email", "delete_email", "unsubscribe_email"):
+                      "download_attachment", "send_email", "delete_email", "unsubscribe_email",
+                      "search_emails", "scan_email_unsubscribes"):
         desc, result = await _execute_without_run_context(
             execute_tool_block,
             SimpleNamespace(tool_type=tool_name, content="{}"),
@@ -1017,30 +1231,6 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
         )
         assert result["exit_code"] == 1, tool_name
         assert mcp.calls == [], f"{tool_name} reached the MCP server in plan mode"
-
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
-        SimpleNamespace(tool_type="search_emails", content='{"query": "x"}'),
-        owner="admin-user",
-        disabled_tools=denied,
-    )
-    assert result["exit_code"] == 0
-    assert mcp.calls == [
-        ("mcp__email__search_emails", {"query": "x", "_odysseus_owner": "admin-user"}),
-    ]
-
-    mcp.calls.clear()
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
-        SimpleNamespace(tool_type="scan_email_unsubscribes", content='{"limit": 1}'),
-        owner="admin-user",
-        disabled_tools=denied,
-    )
-    assert result["exit_code"] == 0
-    assert mcp.calls == [
-        ("mcp__email__scan_email_unsubscribes", {"limit": 1, "_odysseus_owner": "admin-user"}),
-    ]
-
 
 @pytest.mark.asyncio
 async def test_bare_email_dispatch_empty_content_calls_with_empty_args(monkeypatch):
@@ -1069,10 +1259,7 @@ async def test_email_mcp_non_object_args_fail_before_dispatch(monkeypatch):
     import src.tool_execution as tool_execution
     from src.tool_execution import execute_tool_block
 
-    class FakeMcp:
-        def __init__(self):
-            self.calls = []
-
+    class FakeMcp(_FakeMcpManager):
         async def call_tool(self, name, args):
             self.calls.append((name, args))
             return {"output": "called", "exit_code": 0}
@@ -1098,10 +1285,7 @@ async def test_email_mcp_dispatch_includes_hidden_owner(monkeypatch):
     import src.tool_execution as tool_execution
     from src.tool_execution import execute_tool_block
 
-    class FakeMcp:
-        def __init__(self):
-            self.calls = []
-
+    class FakeMcp(_FakeMcpManager):
         async def call_tool(self, name, args):
             self.calls.append((name, args))
             return {"output": "called", "exit_code": 0}
@@ -1249,61 +1433,19 @@ def test_auth_disabled_configured_mode_keeps_full_tool_access(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_webhook_tool_reuses_private_url_validation():
+async def test_webhook_tool_reuses_private_url_validation(monkeypatch):
+    from src import database
+    from src.agent_tools.admin_tools import do_manage_webhooks
+
     class FakeDb:
         def close(self):
             pass
 
-    fake_core_db = types.ModuleType("core.database")
-    fake_core_db.SessionLocal = lambda: FakeDb()
-    fake_core_db.Webhook = object
-    fake_src_db = types.ModuleType("src.database")
-    fake_src_db.SessionLocal = fake_core_db.SessionLocal
-    fake_src_db.Webhook = object
-    # Importing do_manage_webhooks below re-executes src.webhook_manager bound to
-    # the faked src.database, whose Webhook is plain `object`. Save BOTH the
-    # sys.modules entry AND the parent-package attribute (src.webhook_manager) so
-    # the real module can be restored afterwards. Without this the polluted
-    # module leaks into the cache and breaks sibling tests that call
-    # WebhookManager._deliver (which evaluates `Webhook.id == webhook_id`).
-    _ABSENT = object()
-    _wm_saved_module = sys.modules.get("src.webhook_manager", _ABSENT)
-    _src_pkg = sys.modules.get("src")
-    _wm_saved_attr = (
-        getattr(_src_pkg, "webhook_manager", _ABSENT) if _src_pkg is not None else _ABSENT
+    monkeypatch.setattr(database, "SessionLocal", FakeDb)
+    result = await do_manage_webhooks(
+        '{"action":"add","url":"http://127.0.0.1:8000/hook","events":"chat.completed"}',
+        owner="admin",
     )
-
-    # Drop both bindings so the import re-executes against the fake src.database,
-    # still exercising the intended import path.
-    sys.modules.pop("src.webhook_manager", None)
-    if _src_pkg is not None and hasattr(_src_pkg, "webhook_manager"):
-        delattr(_src_pkg, "webhook_manager")
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setitem(sys.modules, "core.database", fake_core_db)
-    monkeypatch.setitem(sys.modules, "src.database", fake_src_db)
-
-    from src.agent_tools.admin_tools import do_manage_webhooks
-
-    try:
-        result = await do_manage_webhooks(
-            '{"action":"add","url":"http://127.0.0.1:8000/hook","events":"chat.completed"}',
-            owner="admin",
-        )
-    finally:
-        monkeypatch.undo()
-        # Restore src.webhook_manager to its exact pre-test state at BOTH the
-        # sys.modules and parent-package attribute level.
-        if _wm_saved_module is _ABSENT:
-            sys.modules.pop("src.webhook_manager", None)
-        else:
-            sys.modules["src.webhook_manager"] = _wm_saved_module
-        if _src_pkg is not None:
-            if _wm_saved_attr is _ABSENT:
-                if hasattr(_src_pkg, "webhook_manager"):
-                    delattr(_src_pkg, "webhook_manager")
-            else:
-                setattr(_src_pkg, "webhook_manager", _wm_saved_attr)
 
     assert result["exit_code"] == 1
     assert "private/internal" in result["error"]
@@ -1447,3 +1589,25 @@ def test_visible_models_empty_cached_returns_empty(monkeypatch):
 
     result = _visible_models([], None)
     assert result == []
+
+
+@pytest.mark.parametrize("user, allowed", [("internal-tool", True), (None, False), ("member", False)])
+def test_admin_check_needs_the_identity_set_by_the_sign_in_check(monkeypatch, user, allowed):
+    """The token of the agent's tools is only valid where the sign-in check accepted it."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from core import middleware
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = SimpleNamespace(is_configured=True, is_admin=lambda name: False)
+    request = SimpleNamespace(
+        headers={middleware.INTERNAL_TOOL_HEADER: middleware.INTERNAL_TOOL_TOKEN},
+        state=SimpleNamespace(current_user=user),
+        app=SimpleNamespace(state=SimpleNamespace(auth_manager=manager)))
+    if allowed:
+        assert middleware.require_admin(request) is None
+    else:
+        with pytest.raises(HTTPException):
+            middleware.require_admin(request)

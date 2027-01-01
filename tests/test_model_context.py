@@ -150,6 +150,20 @@ class TestEstimateTokens:
         long = estimate_tokens([{"role": "user", "content": long_text}])
         assert long > short * 10
 
+    def test_cjk_text_is_not_estimated_with_latin_character_ratio(self):
+        cjk = estimate_tokens([{"role": "user", "content": "诉讼时效期间" * 20}])
+        latin = estimate_tokens([{"role": "user", "content": "a" * 120}])
+
+        assert cjk == 124
+        assert cjk > latin * 2
+
+    def test_binary_replacement_text_is_not_estimated_as_latin(self):
+        replacement_dump = estimate_tokens([
+            {"role": "tool", "content": "\ufffd" * 1000},
+        ])
+
+        assert replacement_dump == 1004
+
 
 class TestLookupKnown:
     def test_claude_sonnet(self):
@@ -160,6 +174,9 @@ class TestLookupKnown:
 
     def test_deepseek_r1(self):
         assert _lookup_known("deepseek-r1") == 64000
+
+    def test_deepseek_flash_provider_alias(self):
+        assert _lookup_known("deepseek-flash") == 64000
 
     def test_gemini_pro(self):
         assert _lookup_known("gemini-2.5-pro") == 1048576
@@ -203,10 +220,13 @@ class _FakeResp:
 class TestGetContextLength:
     def setup_method(self):
         model_context._context_cache.clear()
+        model_context._recent_context_cache.clear()
         model_context._catalog_ctx_cache.clear()
 
     def test_local_endpoint_requeries_same_model_after_restart(self, monkeypatch):
         calls = []
+        now = [100.0]
+        monkeypatch.setattr(model_context.time, "monotonic", lambda: now[0])
 
         def fake_query(endpoint_url, model):
             calls.append((endpoint_url, model))
@@ -218,6 +238,9 @@ class TestGetContextLength:
         model = "Qwen/Qwen3-14B"
 
         first = model_context.get_context_length(endpoint, model)
+        assert model_context.get_context_length(endpoint, model) == first
+        assert len(calls) == 1, "one chat turn asks the server once"
+        now[0] += 10
         second = model_context.get_context_length(endpoint, model)
 
         assert first == 8192

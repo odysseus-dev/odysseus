@@ -149,6 +149,44 @@ def _configure_action(monkeypatch, tmp_path, account_ids):
     return builtin_actions, runtime
 
 
+def test_company_receipt_is_not_marked_urgent_or_reply_soon():
+    from src.builtin_actions import _heuristic_email_urgency_verdict
+
+    verdict = _heuristic_email_urgency_verdict(
+        {
+            "from": "Acme Company <receipts@example.com>",
+            "subject": "Your payment receipt from Acme",
+            "body": "Thanks for your purchase. This is your receipt and payment confirmation.",
+            "message_id": "<receipt-1@example.com>",
+            "unread": True,
+        },
+        triage_version=99,
+    )
+
+    assert verdict["score"] == 0
+    assert "receipt" in verdict["tags"]
+    assert "action-needed" not in verdict["tags"]
+
+
+def test_payment_due_with_deadline_is_reply_soon_bill():
+    from src.builtin_actions import _heuristic_email_urgency_verdict
+
+    verdict = _heuristic_email_urgency_verdict(
+        {
+            "from": "Billing <billing@example.com>",
+            "subject": "Payment due",
+            "body": "Your payment is due. Please pay by 18 August.",
+            "message_id": "<bill-1@example.com>",
+            "unread": True,
+        },
+        triage_version=99,
+    )
+
+    assert verdict["score"] == 2
+    assert "action-needed" in verdict["tags"]
+    assert "bills" in verdict["tags"]
+
+
 @pytest.mark.asyncio
 async def test_urgency_state_transaction_serializes_decision_and_checkpoint(tmp_path):
     """A later worker must observe the first worker's delivered UID."""
@@ -1326,3 +1364,26 @@ async def test_cached_flags_refresh_prunes_checkpoint_after_message_is_read(
     assert state["notified_uids"] == []
     assert state["per_uid"]["acct-a:1"]["unread"] is False
     assert state["total_unread"] == 0
+
+
+@pytest.mark.asyncio
+async def test_urgency_scan_connects_as_the_task_owner(monkeypatch, tmp_path):
+    import routes.note_routes as note_routes
+    from routes import email_helpers
+
+    builtin_actions, runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
+    opened = email_helpers._imap_connect
+    owners = []
+
+    def connect(account_id=None, owner="", **kwargs):
+        owners.append(owner)
+        return opened(account_id, **kwargs)
+
+    monkeypatch.setattr(email_helpers, "_imap_connect", connect)
+
+    async def delivered(**_kwargs):
+        return {"browser_sent": True, "email_sent": False, "ntfy_sent": False, "webhook_sent": False}
+
+    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    await builtin_actions.action_check_email_urgency("alice")
+    assert owners == ["alice"]

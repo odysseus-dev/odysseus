@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Dict, Any
 
 from core.constants import DATA_DIR
+from core.log_safety import SanitizingFormatter
 
 from .cache import cache_metrics
 
@@ -22,7 +23,7 @@ try:
     _log_dir.mkdir(parents=True, exist_ok=True)
     _error_handler = logging.FileHandler(_error_log_path, encoding="utf-8")
     _error_handler.setLevel(logging.WARNING)
-    _error_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    _error_handler.setFormatter(SanitizingFormatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
     error_logger.addHandler(_error_handler)
 except Exception as _e:
     logging.getLogger(__name__).warning("search_engine_error log handler unavailable: %s", _e)

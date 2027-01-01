@@ -6,7 +6,8 @@
 // to that folder (see routes/chat_routes.py + src/tool_execution.py).
 
 import Storage, { KEYS } from './storage.js';
-import uiModule from './ui.js';
+import uiModule from './ui.js?v=20261231release104';
+import { showFolderSharing } from './shareFolder.js';
 import { makeWindowDraggable } from './windowDrag.js';
 
 const API_BASE = window.location.origin;
@@ -14,6 +15,7 @@ const API_BASE = window.location.origin;
 const _FOLDER_SVG = '<svg class="workspace-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 let _modal = null;
 let _curPath = '';
+let _defaultWorkspaceLoad = null;
 
 export function getWorkspace() {
   return Storage.get(KEYS.WORKSPACE, '') || '';
@@ -35,19 +37,16 @@ function _isChatMode() {
 
 export function syncWorkspaceIndicator(path) {
   const chat = _isChatMode();
-  const pill = document.getElementById('workspace-indicator-btn');
+  const btn = document.getElementById('workspace-indicator-btn');
   const name = document.getElementById('workspace-indicator-name');
-  const overflow = document.getElementById('overflow-workspace-btn');
-  if (pill) {
-    pill.style.display = (path && !chat) ? '' : 'none';
-    pill.classList.toggle('active', !!path);
-    if (path) pill.title = `Workspace: ${path}\nFile tools are confined here; shell commands start here but are not sandboxed and can reach outside it.\nClick to clear.`;
+  if (btn) {
+    btn.style.display = chat ? 'none' : '';
+    btn.classList.toggle('active', !!path);
+    btn.title = path
+      ? `Workspace: ${path}\nFile tools are confined here; shell commands start here but are not sandboxed and can reach outside it.\nClick to open workspace picker.`
+      : 'Workspace';
   }
   if (name) name.textContent = path ? _basename(path) : '';
-  if (overflow) {
-    overflow.style.display = chat ? 'none' : '';
-    overflow.classList.toggle('active', !!path);
-  }
   // Recompute the "+" overflow dot (app.js owns updatePlusDot via this event).
   try { document.dispatchEvent(new CustomEvent('overflow-state-change')); } catch (_) {}
 }
@@ -57,9 +56,17 @@ export function applyMode(_mode) {
   syncWorkspaceIndicator(getWorkspace());
 }
 
+export function isWorkspaceDisabled() {
+  return Storage.get(KEYS.WORKSPACE_DISABLED, '') === '1';
+}
+
 export function setWorkspace(path) {
-  if (path) Storage.set(KEYS.WORKSPACE, path);
-  else Storage.remove(KEYS.WORKSPACE);
+  if (path) {
+    Storage.set(KEYS.WORKSPACE, path);
+    Storage.remove(KEYS.WORKSPACE_DISABLED);
+  } else {
+    Storage.remove(KEYS.WORKSPACE);
+  }
   syncWorkspaceIndicator(path || '');
 }
 
@@ -84,9 +91,38 @@ export async function vetAndSetWorkspace(path) {
   }
 }
 
+export async function loadDefaultWorkspace() {
+  if (isWorkspaceDisabled()) return { ok: false, path: null };
+  if (_defaultWorkspaceLoad) return _defaultWorkspaceLoad;
+  _defaultWorkspaceLoad = fetch(`${API_BASE}/api/workspace/default`, { credentials: 'same-origin' })
+    .then(async (res) => {
+      if (!res.ok) return { ok: false, path: null };
+      const data = await res.json();
+      if (data.ok && data.path && !getWorkspace() && !isWorkspaceDisabled()) {
+        setWorkspace(data.path);
+        return { ok: true, path: data.path };
+      }
+      return { ok: false, path: null };
+    })
+    .catch(() => ({ ok: false, path: null }));
+  return _defaultWorkspaceLoad;
+}
+
 export function clearWorkspace() {
-  setWorkspace('');
-  if (uiModule && uiModule.showToast) uiModule.showToast('Workspace cleared');
+  Storage.remove(KEYS.WORKSPACE);
+  Storage.set(KEYS.WORKSPACE_DISABLED, '1');
+  syncWorkspaceIndicator('');
+  if (uiModule && uiModule.showToast) uiModule.showToast('Workspace turned off');
+}
+
+export async function enableDefaultWorkspace() {
+  Storage.remove(KEYS.WORKSPACE_DISABLED);
+  _defaultWorkspaceLoad = null;
+  const result = await loadDefaultWorkspace();
+  if (result.ok && uiModule && uiModule.showToast) {
+    uiModule.showToast(`Workspace turned on: ${_basename(result.path)}`);
+  }
+  return result;
 }
 
 async function _load(path) {
@@ -138,6 +174,17 @@ async function _navigate(path) {
   }
 }
 
+async function _useSharedFolder() {
+  Storage.remove(KEYS.WORKSPACE);
+  const result = await enableDefaultWorkspace();
+  if (_modal && _modal.style.display !== 'none') await _navigate(result.path || '');
+}
+
+/** Show the folder-sharing row in `box`, when Odysseus runs in Docker. */
+export function showWorkspaceSharing(box) {
+  return showFolderSharing(box, _useSharedFolder);
+}
+
 function _getModal() {
   if (_modal) return _modal;
   _modal = document.createElement('div');
@@ -154,15 +201,41 @@ function _getModal() {
              spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"
              placeholder="Type or paste a folder path, then press Enter" />
       <p class="muted workspace-note">File tools are <strong>confined</strong> to this folder. Shell commands start here but are <strong>not sandboxed</strong> and can reach outside it. A workspace scopes the tools; it is not a security boundary.</p>
+      <div id="workspace-share" hidden></div>
       <div class="modal-body workspace-body" id="workspace-body"></div>
       <div class="modal-footer workspace-footer">
-        <button type="button" class="confirm-btn confirm-btn-secondary" id="workspace-cancel">Cancel</button>
-        <button type="button" class="confirm-btn confirm-btn-primary" id="workspace-use">Use this folder</button>
+        <button type="button" class="confirm-btn confirm-btn-secondary" id="workspace-clear">Turn off</button>
+        <button type="button" class="confirm-btn confirm-btn-secondary" id="workspace-cancel"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>Cancel</button>
+        <button type="button" class="confirm-btn confirm-btn-primary" id="workspace-use">${_FOLDER_SVG}Use this folder</button>
       </div>
     </div>`;
   document.body.appendChild(_modal);
   _modal.querySelector('#workspace-close').addEventListener('click', closeWorkspaceBrowser);
   _modal.querySelector('#workspace-cancel').addEventListener('click', closeWorkspaceBrowser);
+  _modal.querySelector('#workspace-clear').addEventListener('click', async () => {
+    const btn = _modal.querySelector('#workspace-clear');
+    if (getWorkspace()) {
+      clearWorkspace();
+      closeWorkspaceBrowser();
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Turning on…';
+    const result = await enableDefaultWorkspace();
+    btn.disabled = false;
+    if (result.ok) {
+      closeWorkspaceBrowser();
+    } else {
+      btn.textContent = 'Use default';
+      if (uiModule && uiModule.showToast) uiModule.showToast('Default workspace is unavailable');
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !_modal || _modal.style.display === 'none') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    closeWorkspaceBrowser();
+  }, true);
   // Editable path bar: Enter navigates to a typed/pasted folder.
   _modal.querySelector('#workspace-cur-path').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -184,7 +257,15 @@ function _getModal() {
 
 export async function openWorkspaceBrowser() {
   const modal = _getModal();
+  const clearBtn = modal.querySelector('#workspace-clear');
+  if (clearBtn) {
+    const active = !!getWorkspace();
+    clearBtn.style.display = (active || isWorkspaceDisabled()) ? '' : 'none';
+    clearBtn.textContent = active ? 'Turn off' : 'Use default';
+    clearBtn.title = active ? 'Turn the workspace off' : 'Turn the default workspace back on';
+  }
   modal.style.display = 'flex';
+  showWorkspaceSharing(modal.querySelector('#workspace-share'));
   try {
     _render(await _load(getWorkspace() || ''));
   } catch (e) {
@@ -198,11 +279,13 @@ export function closeWorkspaceBrowser() {
 
 export function initWorkspace() {
   // Restore persisted workspace into the pill on load.
-  syncWorkspaceIndicator(getWorkspace());
-  const overflow = document.getElementById('overflow-workspace-btn');
-  if (overflow) overflow.addEventListener('click', openWorkspaceBrowser);
-  const pill = document.getElementById('workspace-indicator-btn');
-  if (pill) pill.addEventListener('click', clearWorkspace);
+  const current = getWorkspace();
+  syncWorkspaceIndicator(current);
+  // A browser has no trustworthy local launch directory. Let a deployment
+  // provide one explicitly, and only use it when the user has no saved choice.
+  if (!current && !isWorkspaceDisabled()) loadDefaultWorkspace();
+  const workspaceBtn = document.getElementById('workspace-indicator-btn');
+  if (workspaceBtn) workspaceBtn.addEventListener('click', openWorkspaceBrowser);
 }
 
-export default { initWorkspace, openWorkspaceBrowser, getWorkspace, setWorkspace, vetAndSetWorkspace, clearWorkspace, syncWorkspaceIndicator, applyMode };
+export default { initWorkspace, openWorkspaceBrowser, getWorkspace, setWorkspace, vetAndSetWorkspace, loadDefaultWorkspace, enableDefaultWorkspace, clearWorkspace, isWorkspaceDisabled, syncWorkspaceIndicator, applyMode };

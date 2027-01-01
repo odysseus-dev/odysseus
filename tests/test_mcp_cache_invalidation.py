@@ -6,6 +6,7 @@ preserved the tool count left the stale description in place.  After the fix
 the _generation counter is included so any structural change invalidates it.
 """
 import asyncio
+import json
 
 from src.mcp_manager import McpManager
 
@@ -51,7 +52,7 @@ def test_prompt_cache_busted_after_disconnect_same_tool_count():
                                    "inputSchema": {"type": "object", "properties": {}}}])
     mgr._generation += 1  # simulated successful connect
 
-    desc_a = mgr.get_tool_descriptions_for_prompt()
+    desc_a = json.dumps(mgr.get_all_openai_schemas())
     assert "tool_alpha" in desc_a
 
     # Disconnect A — same tool count (1) as what follows
@@ -62,10 +63,41 @@ def test_prompt_cache_busted_after_disconnect_same_tool_count():
                                    "inputSchema": {"type": "object", "properties": {}}}])
     mgr._generation += 1  # simulated successful connect
 
-    desc_b = mgr.get_tool_descriptions_for_prompt()
+    desc_b = json.dumps(mgr.get_all_openai_schemas())
 
     # Without the fix both describe tool_alpha (stale cache hit).
     assert "tool_beta" in desc_b, (
         "Cache was not invalidated: got stale description after reconnect"
     )
     assert "tool_alpha" not in desc_b
+
+
+def test_owned_stdio_stack_closes_in_connection_owner_task():
+    """MCP cancel scopes must be exited by the task that entered them."""
+    class Stack:
+        def __init__(self):
+            self.owner = None
+            self.closed_in = None
+
+        async def aclose(self):
+            self.closed_in = asyncio.current_task()
+            assert self.closed_in is self.owner
+
+    async def run():
+        mgr = McpManager()
+        stack = Stack()
+
+        async def owner():
+            stack.owner = asyncio.current_task()
+            mgr._stacks["owned"] = stack
+            await mgr.hold_owned_connection("owned")
+
+        owner_task = asyncio.create_task(owner())
+        await asyncio.sleep(0)
+        await mgr.disconnect_server("owned")
+
+        assert owner_task.done()
+        assert stack.closed_in is owner_task
+        assert "owned" not in mgr._stacks
+
+    asyncio.run(run())

@@ -3,6 +3,8 @@
 // "What Fits?" hardware model fitting UI
 // ============================================
 
+import { normalizeCookbookModelDir } from './cookbookModelDirectories.js';
+
 import {
   _envState,
   _persistEnvState,
@@ -10,8 +12,6 @@ import {
   modelLogo,
   _detectBackend,
   _runModelDownload,
-  _runPanelCmd,
-  _buildDownloadCmd,
   _addTask,
   _renderRunningTab,
   _detectToolParser,
@@ -21,6 +21,7 @@ import {
   _serverKey,
   _currentServerValue,
   _shellQuote,
+  _serveBindHost,
   _MODELDIR_CHECK_ON,
   _MODELDIR_CHECK_OFF,
   _serverEntryHtml,
@@ -32,25 +33,38 @@ import {
   // importer uses. A query mismatch loads cookbook.js twice as two separate modules
   // (two _envState objects), which silently sent downloads to the wrong server.
 } from './cookbook.js';
-import uiModule from './ui.js';
+import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
+import { isAjaxModel } from './cookbookAjax.js';
 import { _loadTasks, _tmuxGracefulKill, _nextAvailablePort, _taskPort } from './cookbookRunning.js';
 import { openCookbookDependencies } from './cookbook-diagnosis.js';
+import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
+import { shellQuote, sshScript } from './cookbook/domain/server/remoteCommand.js';
 
 // Map a serve-backend code (vllm / sglang / llamacpp / mlx) → the package name
 // the Dependencies API reports. Used to look up "is this backend installed
 // on the target server" before firing a launch.
 const _BACKEND_PKG = { vllm: 'vllm', sglang: 'sglang', llamacpp: 'llama_cpp', mlx: 'mlx_lm', mlx_image: 'mflux', diffusers: 'diffusers' };
-function _dependencyPkgForModel(runBackend, modelName = '') {
-  const nm = String(modelName || '').toLowerCase();
-  if (runBackend === 'mlx_image' && nm.includes('boogu')) return 'boogu_image_mlx';
-  if (runBackend === 'diffusers' && nm.includes('krea')) return 'krea_diffusers';
-  return _BACKEND_PKG[runBackend];
-}
 
-function _normalizeCookbookModelDir(dir) {
-  const d = String(dir || '').replaceAll('\u2715', '').replaceAll('\u2716', '').trim();
-  return /^(home|mnt|media|data|opt|srv|var)\//.test(d) ? `/${d}` : d;
+function _fetchHwfitWithTimeout(input, init = {}, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const parentSignal = init.signal;
+  const abortFromParent = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) controller.abort();
+    else parentSignal.addEventListener('abort', abortFromParent, { once: true });
+  }
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', abortFromParent);
+  });
+}
+function _dependencyPkgForModel(runBackend, modelData = {}) {
+  // A catalog may explicitly declare a runtime package. Do not infer it from
+  // model names: users can run new models without a frontend code change.
+  const declared = typeof modelData === 'string' ? '' : String(modelData?.dependency_package || '').trim();
+  return declared || _BACKEND_PKG[runBackend];
 }
 
 function _wireServerColorPicker(entry) {
@@ -82,8 +96,9 @@ function _wireServerColorPicker(entry) {
       const color = item.dataset.color || '';
       select.value = color;
       const label = item.querySelector('span:last-child')?.textContent || 'Auto';
-      const labelEl = btn.querySelector('.cookbook-srv-color-label');
-      if (labelEl) labelEl.textContent = label;
+      btn.title = `Change server color (currently ${label})`;
+      btn.setAttribute('aria-label', `Change server color (currently ${label})`);
+      wrap.title = `Change server color (currently ${label})`;
       const swatch = item.style.getPropertyValue('--swatch-color') || color;
       if (/^#[0-9a-fA-F]{6}$/.test(swatch.trim())) {
         entry.style.setProperty('--cookbook-server-color', swatch.trim());
@@ -94,26 +109,45 @@ function _wireServerColorPicker(entry) {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
   });
-  document.addEventListener('click', close);
+  const onDocumentClick = () => close();
+  document.addEventListener('click', onDocumentClick);
+  // Settings rows are rebuilt when Cookbook state is refreshed. Keep the
+  // document listener tied to its row so a detached picker can be collected.
+  entry._cleanupColorPicker = () => {
+    document.removeEventListener('click', onDocumentClick);
+  };
 }
 
 // Pre-launch: ask the deps API whether the chosen backend is present on
-// the target server. Returns true if it's good to go, false if we should
-// block and route the user into Dependencies.
-async function _ensureBackendInstalled(runBackend, host, port, envPath, modelName) {
-  const pkgName = _dependencyPkgForModel(runBackend, modelName);
+// the target server and new enough for the model. Returns true if it's good to
+// go, false if we should block and route the user into Dependencies.
+async function _ensureBackendInstalled(runBackend, host, port, envPath, modelData) {
+  const modelName = typeof modelData === 'string' ? modelData : modelData?.name;
+  const pkgName = _dependencyPkgForModel(runBackend, modelData);
   if (!pkgName) return true; // unknown backend — don't block
   try {
     const params = new URLSearchParams();
+    if (runBackend) params.set('backend', runBackend);
+    if (modelName) params.set('model_hint', modelName);
+    params.set('only', pkgName);
     if (host) {
       params.set('host', host);
       if (port) params.set('ssh_port', String(port));
-      if (envPath) params.set('venv', envPath);
     }
-    const r = await fetch('/api/cookbook/packages' + (params.toString() ? '?' + params : ''));
+    if (envPath) params.set('venv', envPath);
+    const r = await _fetchHwfitWithTimeout('/api/cookbook/packages' + (params.toString() ? '?' + params : ''));
+    if (!r.ok) return true; // An unavailable probe must not falsely block launch.
     const d = await r.json();
     const pkg = (d.packages || []).find(p => p.name === pkgName);
-    if (pkg && pkg.installed) return true;
+    // null means that the server could not be asked.
+    if (!pkg || pkg.installed || (pkg.installed === null && pkg.applicable !== false)) {
+      const found = pkg?.details?.dists?.[pkgName];
+      const needed = _minBackendVersion(modelName, runBackend);
+      if (!found || !needed || _cmpSemver(found, needed) >= 0) return true;
+      uiModule.showError(`Can't launch: ${modelName} needs ${pkgName} ${needed} or newer, but ${host || 'this server'} has ${found}. Update it in Dependencies.`);
+      openCookbookDependencies(pkgName, { expandRecipe: pkgName, model: modelName });
+      return false;
+    }
   } catch (_) {
     // If we can't tell, don't block — the server's own serve route will
     // surface a clearer error anyway.
@@ -137,6 +171,7 @@ export let _cachedModelIds = null; // repo IDs already downloaded
 // checks this before rendering so a stale response can't clobber a newer one
 // after the user has switched servers.
 let _hwfitFetchToken = 0;
+let _hwfitRequestController = null;
 let _dismissedHwChips = new Set();
 // Permanently removed (X-clicked) chips. Separate from _dismissedHwChips
 // so the ranker treats "off" and "removed" the same (both ignore the
@@ -341,7 +376,7 @@ export function _renderGpuToggles(system) {
 // service restart, and a reload still shows a spinner while it re-fetches. Cache
 // the last successful /models result per param-signature in localStorage so a
 // reload paints instantly, then we refresh in the background and swap.
-const _SCAN_CACHE_KEY = 'hwfit_scan_cache_v1';
+const _SCAN_CACHE_KEY = 'hwfit_scan_cache_v3';
 const _MANUAL_HW_KEY = 'hwfit_manual_hardware_v1';
 const _CTX_KEY = 'hwfit_target_context_v1';
 const _CTX_PRESETS = [8192, 16384, 32768, 50000, 131072, 0]; // 0 = model max
@@ -522,22 +557,35 @@ function _writeScanCache(sig, data) {
   } catch {}
 }
 
+/** Open the Settings tab at one server's entry. An empty host is this machine. */
+export function openServerSettings(host = '') {
+  document.querySelector('#cookbook-modal .cookbook-tab[data-backend="Settings"]')?.click();
+  const entry = [...document.querySelectorAll('.cookbook-server-entry')]
+    .find(row => (row.querySelector('.cookbook-srv-host')?.value?.trim() || '') === (host || ''));
+  if (!entry) return;
+  requestAnimationFrame(() => {
+    entry.scrollIntoView({ block: 'center' });
+    entry.querySelector('.cookbook-srv-host')?.focus({ preventScroll: true });
+  });
+}
+
 // Render a clear scan-failure card into the model list: which server failed, the
 // underlying reason (small), and a Retry button that forces a fresh probe. Used
 // for both the backend-reported error (SSH/probe failure) and network failures,
 // instead of dumping a raw one-line message.
-function _hwfitShowError(list, host, detail) {
+function _hwfitShowError(list, host, detail, title = `Couldn't scan ${host || 'this machine'}`) {
   if (!list) return;
-  const where = host ? esc(host) : 'this machine';
   const div = document.createElement('div');
   div.className = 'hwfit-loading';
   div.style.cssText = 'flex-direction:column;gap:8px;text-align:center;';
   div.innerHTML =
-    `<div style="color:var(--red);font-weight:600;">Couldn't scan ${where}</div>`
+    `<div style="color:var(--red);font-weight:600;">${esc(title)}</div>`
     + (detail ? `<div style="opacity:0.6;font-size:11px;max-width:340px;line-height:1.4;">${esc(detail)}</div>` : '')
-    + `<button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="margin-top:2px;height:26px;">↻ Retry</button>`;
+    + `<div style="display:flex;gap:8px;margin-top:2px;"><button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="height:26px;">↻ Retry</button>`
+    + `<button type="button" class="hwfit-gpu-btn cookbook-scan-settings" style="height:26px;">Server settings</button></div>`;
   list.innerHTML = '';
   list.appendChild(div);
+  div.querySelector('.cookbook-scan-settings').addEventListener('click', () => openServerSettings(host));
   const rb = div.querySelector('#hwfit-retry');
   if (rb) rb.addEventListener('click', () => { _resetGpuToggleState(); _hwfitFetch(true); });
 }
@@ -582,14 +630,25 @@ function _applyEngineFilter(models) {
 // into per-tag hwfit rows so they slot into the main list grid alongside HF
 // scan results.
 let _ollamaLibCache = null;
+let _ollamaLibInFlight = null;
 async function _ensureOllamaLib() {
   if (_ollamaLibCache) return _ollamaLibCache;
-  try {
-    const res = await fetch('/api/cookbook/ollama/library');
-    const data = await res.json();
-    _ollamaLibCache = Array.isArray(data?.models) ? data.models : [];
-  } catch { _ollamaLibCache = []; }
-  return _ollamaLibCache;
+  if (_ollamaLibInFlight) return _ollamaLibInFlight;
+  const pending = (async () => {
+    try {
+      const res = await _fetchHwfitWithTimeout('/api/cookbook/ollama/library');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      _ollamaLibCache = Array.isArray(data?.models) ? data.models : [];
+    } catch { _ollamaLibCache = []; }
+    return _ollamaLibCache;
+  })();
+  _ollamaLibInFlight = pending;
+  const clearPending = () => {
+    if (_ollamaLibInFlight === pending) _ollamaLibInFlight = null;
+  };
+  pending.then(clearPending, clearPending);
+  return pending;
 }
 
 // Convert an Ollama library entry's sizes into per-tag hwfit rows. Shape
@@ -664,8 +723,57 @@ function _ollamaToHwfitRows(libModels, vramAvail, ramAvail) {
   return out;
 }
 
+// Order the fetched models by the active column. 1st click on a column = highest
+// first; clicking it again = lowest first. Sorting is a table operation: it never
+// needs the server.
+function _sortModels(models) {
+  const sortSel = document.getElementById('hwfit-sort');
+  const sortKey = sortSel?.value || 'newest';
+  const asc = sortSel?.dataset.reverse === '1';   // reversed → ascending (lowest first)
+  if (sortKey === 'fit') {
+    // fit_level is categorical (perfect→good→marginal→too_tight), not numeric,
+    // so rank it explicitly instead of falling through to the score column.
+    // Tie-break by score so rows within one fit tier stay meaningfully ordered.
+    const fitRank = { perfect: 4, good: 3, marginal: 2, too_tight: 1, no_fit: 0 };
+    models.sort((a, b) => {
+      const ar = fitRank[a.fit_level] ?? -1, br = fitRank[b.fit_level] ?? -1;
+      if (ar !== br) return asc ? ar - br : br - ar;
+      const as = Number(a.score) || 0, bs = Number(b.score) || 0;
+      return asc ? as - bs : bs - as;
+    });
+  } else if (sortKey === 'newest') {
+    // release_date is an ISO-ish "YYYY-MM-DD" string — lexical sort is
+    // chronological. Default direction: newest first (reverse=undefined).
+    models.sort((a, b) => {
+      const ad = String(a.release_date || ''), bd = String(b.release_date || '');
+      if (ad === bd) return 0;
+      // Empty dates land last regardless of direction so the column never
+      // floats undated rows above real releases.
+      if (!ad) return 1;
+      if (!bd) return -1;
+      return asc ? (ad < bd ? -1 : 1) : (ad < bd ? 1 : -1);
+    });
+  } else {
+    const field = { score: 'score', vram: 'required_gb', speed: 'speed_tps', params: 'params_b', context: 'context' }[sortKey] || 'score';
+    models.sort((a, b) => {
+      const av = Number(a[field]) || 0, bv = Number(b[field]) || 0;
+      return asc ? av - bv : bv - av;
+    });
+  }
+}
+
+function _resortList() {
+  const list = document.getElementById('hwfit-list');
+  if (!list || !Array.isArray(_hwfitCache?.models)) { _hwfitFetch(); return; }
+  if (document.getElementById('hwfit-usecase')?.value !== 'image_gen') _sortModels(_hwfitCache.models);
+  _hwfitRenderList(list, _applyEngineFilter(_hwfitCache.models));
+}
+
 export async function _hwfitFetch(fresh = false, opts = {}) {
   const _tk = ++_hwfitFetchToken;
+  _hwfitRequestController?.abort();
+  const _requestController = new AbortController();
+  _hwfitRequestController = _requestController;
   const allowNetwork = fresh || opts.allowNetwork !== false;
   const keepPrevious = !!opts.keepPrevious;
   const forceRevalidate = !!opts.forceRevalidate;
@@ -690,7 +798,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
   if (_cached) {
     // Tag the restored cache with its host too (scan-sig keys cache per
     // host, so a hit here is always for the current remoteHost).
-    _hwfitCache = { ..._cached, _scannedHost: remoteHost || '' };
+    _hwfitCache = { ..._cached, _scannedHost: remoteHost || '', _saved: true };
     _hwfitRenderHw(hw, _cached.system);
     if (!remoteHost && _cached.system && _cached.system.platform) {
       _envState.platform = _cached.system.platform;
@@ -754,6 +862,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
   // Only fetch cached model IDs when server changes, not on every search/sort
   const remoteKey = _currentServerValue();
   if (!_cachedModelIds || _lastCacheHost() !== remoteKey) {
+    const _cacheFetchToken = _tk;
     const _cacheSrv = _serverByVal(_envState.remoteServerKey || remoteHost);
     const _cachePort = _cacheSrv?.port || '';
     const _cacheParams = new URLSearchParams();
@@ -762,13 +871,18 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
       if (_cachePort) _cacheParams.set('ssh_port', _cachePort);
       if (_cacheSrv?.platform) _cacheParams.set('platform', _cacheSrv.platform);
     }
-    fetch(`/api/model/cached?${_cacheParams}`, { credentials: 'same-origin' })
-      .then(r => r.json())
+    _fetchHwfitWithTimeout(`/api/model/cached?${_cacheParams}`, { credentials: 'same-origin' }, 20000)
+      .then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then(d => {
+        if (_cacheFetchToken !== _hwfitFetchToken) return;
         if (d && d.error) throw new Error(d.error);
         // Exclude stalled (download-shell) entries — a 12 KB README-only
-        // folder shouldn't count as "downloaded" in the Scan/Download list.
-        _cachedModelIds = new Set((d.models || []).filter(m => m.status !== 'stalled').map(m => m.repo_id));
+        // folder shouldn't count as "downloaded" in the Scan/Download list, nor
+        // should a running download or an empty leftover folder (0 MB).
+        _cachedModelIds = new Set((d.models || []).filter(m => !['stalled', 'downloading'].includes(m.status) && m.size !== '0 MB').map(m => m.repo_id));
         _setLastCacheHost(remoteKey);
         // Re-mark rows if already rendered
         list.querySelectorAll('.hwfit-row[data-model]').forEach(row => {
@@ -781,12 +895,12 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
           }
         });
       }).catch((err) => {
+        if (_cacheFetchToken !== _hwfitFetchToken) return;
         console.warn('Cached model marker scan failed:', err);
         _setLastCacheHost('');
       });
   }
   try {
-    const sortBy = document.getElementById('hwfit-sort')?.value || 'newest';
     const quantPref = document.getElementById('hwfit-quant')?.value || '';
     const targetCtx = _ctxValue();
     // Get active GPU count from toggles
@@ -824,6 +938,8 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     if (hasManualOrDismissed) params.set('_hw_override_ts', String(Date.now()));
     // Image models use a separate registry/endpoint.
     const isImageMode = useCase === 'image_gen';
+    const officialOnly = document.getElementById('cookbook-hf-official-only')?.checked;
+    if (officialOnly) params.set('official_only', 'true');
     if ((fresh || (_paintedFromCache && !search)) && !isImageMode) {
       params.set('refresh_catalog', '1'); // update HF-backed dynamic catalogs in the background
     }
@@ -836,7 +952,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
       if (_fitOnly) params.set('fit_only', '1');
     }
     const endpoint = isImageMode ? `/api/hwfit/image-models?${params}` : `/api/hwfit/models?${params}`;
-    const res = await fetch(endpoint);
+    const res = await _fetchHwfitWithTimeout(endpoint, { signal: _requestController.signal }, 30000);
     // A newer scan started while this one was in flight (user switched servers
     // mid-probe) — drop this stale response so it can't clobber the new one.
     if (_tk !== _hwfitFetchToken) { try { wp.destroy(); } catch {} return; }
@@ -854,10 +970,17 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     }
     let data = await res.json();
     if (_tk !== _hwfitFetchToken) { try { wp.destroy(); } catch {} return; }
+    if (data.catalog_empty && !params.has('refresh_catalog')) {
+      // First visit: there is no model list yet, so get it instead of asking for a Rescan.
+      params.set('refresh_catalog', '1');
+      const firstRes = await _fetchHwfitWithTimeout(`/api/hwfit/models?${params}`, { signal: _requestController.signal }, 60000);
+      if (_tk !== _hwfitFetchToken) { try { wp.destroy(); } catch {} return; }
+      if (firstRes.ok) data = await firstRes.json();
+    }
     if (!isImageMode && quantPref && !data.error && Array.isArray(data.models) && data.models.length === 0) {
       const fallbackParams = new URLSearchParams(params);
       fallbackParams.delete('quant');
-      const fallbackRes = await fetch(`/api/hwfit/models?${fallbackParams}`);
+      const fallbackRes = await _fetchHwfitWithTimeout(`/api/hwfit/models?${fallbackParams}`, { signal: _requestController.signal }, 30000);
       if (_tk !== _hwfitFetchToken) { try { wp.destroy(); } catch {} return; }
       if (fallbackRes.ok) {
         const fallbackData = await fallbackRes.json();
@@ -882,13 +1005,14 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
         is_image_gen: true,
         quant: m.quant || m.default_quant || 'BF16',
         quant_repo: m.quant_repo || null,
+        runtime_adapter: m.runtime_adapter || m.runtime_adapter_type || '',
       }));
     }
     wp.destroy();
     if (data.error) {
       // Keep the instantly-painted cache if we had one — don't replace good data
       // with an error on a transient probe failure (stale-while-revalidate).
-      if (!_cached) { _hwfitShowError(list, remoteHost, data.error); if (hw) hw.innerHTML = ''; }
+      if (!_cached) { _hwfitShowError(list, remoteHost, data.error, data.catalog_empty ? 'No model list yet' : undefined); if (hw) hw.innerHTML = ''; }
       return;
     }
     // Merge Ollama library rows into the main list so they appear with the
@@ -919,44 +1043,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     if (!remoteHost && data.system && data.system.platform) {
       _envState.platform = data.system.platform;
     }
-    // Sort client-side by the active column so the highest↔lowest toggle is
-    // deterministic (the previous array .reverse() didn't reliably flip).
-    // 1st click on a column = highest first; clicking it again = lowest first.
-    if (!isImageMode) {
-      const sortSel = document.getElementById('hwfit-sort');
-      const sortKey = sortSel?.value || 'newest';
-      const asc = sortSel?.dataset.reverse === '1';   // reversed → ascending (lowest first)
-      if (sortKey === 'fit') {
-        // fit_level is categorical (perfect→good→marginal→too_tight), not numeric,
-        // so rank it explicitly instead of falling through to the score column.
-        // Tie-break by score so rows within one fit tier stay meaningfully ordered.
-        const fitRank = { perfect: 4, good: 3, marginal: 2, too_tight: 1, no_fit: 0 };
-        data.models.sort((a, b) => {
-          const ar = fitRank[a.fit_level] ?? -1, br = fitRank[b.fit_level] ?? -1;
-          if (ar !== br) return asc ? ar - br : br - ar;
-          const as = Number(a.score) || 0, bs = Number(b.score) || 0;
-          return asc ? as - bs : bs - as;
-        });
-      } else if (sortKey === 'newest') {
-        // release_date is an ISO-ish "YYYY-MM-DD" string — lexical sort is
-        // chronological. Default direction: newest first (reverse=undefined).
-        data.models.sort((a, b) => {
-          const ad = String(a.release_date || ''), bd = String(b.release_date || '');
-          if (ad === bd) return 0;
-          // Empty dates land last regardless of direction so the column never
-          // floats undated rows above real releases.
-          if (!ad) return 1;
-          if (!bd) return -1;
-          return asc ? (ad < bd ? -1 : 1) : (ad < bd ? 1 : -1);
-        });
-      } else {
-        const field = { score: 'score', vram: 'required_gb', speed: 'speed_tps', params: 'params_b', context: 'context' }[sortKey] || 'score';
-        data.models.sort((a, b) => {
-          const av = Number(a[field]) || 0, bv = Number(b[field]) || 0;
-          return asc ? av - bv : bv - av;
-        });
-      }
-    }
+    if (!isImageMode) _sortModels(data.models);
     _hwfitRenderList(list, _applyEngineFilter(data.models));
     // Persist this result so the next page load can paint it instantly.
     _writeScanCache(_sig, data);
@@ -970,6 +1057,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     }
   } catch (e) {
     wp.destroy();
+    if (_tk !== _hwfitFetchToken) return;
     // Same stale-while-revalidate rule: only surface the error if we have nothing
     // already on screen from the cache.
     if (!_cached) _hwfitShowError(list, remoteHost, e.message);
@@ -1014,7 +1102,7 @@ function _renderHwVisibilityWarning(sys) {
     const panel = document.getElementById('hwfit-manual-panel');
     if (panel) panel.classList.remove('hidden');
     const manualBtn = document.getElementById('hwfit-hw-manual-btn');
-    if (manualBtn) manualBtn.textContent = 'CANCEL';
+    if (manualBtn) manualBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span>CANCEL</span>';
     document.getElementById('hwfit-hw-manual-btn')?.scrollIntoView?.({
       behavior: 'smooth',
       block: 'center',
@@ -1050,6 +1138,16 @@ function _renderHwVisibilityWarning(sys) {
 
     _copyText(text);
   });
+}
+
+// Stop scans that are no longer useful after Cookbook is closed. The fetch
+// token also invalidates any completion that races the abort signal.
+export function _cancelHwfitRequests() {
+  _hwfitFetchToken++;
+  _hwfitRequestController?.abort();
+  _hwfitRequestController = null;
+  clearTimeout(_hwfitDebounce);
+  _hwfitDebounce = null;
 }
 
 export function _hwfitRenderHw(el, sys) {
@@ -1180,7 +1278,7 @@ export function _hwfitRenderHw(el, sys) {
         btn.closest('.hwfit-hw-chip-row')?.remove();
         document.getElementById('hwfit-manual-panel')?.classList.add('hidden');
         const manualBtn = document.getElementById('hwfit-hw-manual-btn');
-        if (manualBtn) manualBtn.textContent = 'EDIT';
+        if (manualBtn) manualBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 0 3 3L7 19l-4 1 1-4Z"/></svg><span>EDIT</span>';
         _resetGpuToggleState();
         _hwfitCache = null;
         _hwfitFetch(true);
@@ -1202,7 +1300,9 @@ function _wireManualHardwareControls(el) {
   const panel = document.getElementById('hwfit-manual-panel');
   if (!btn || !panel) return;
   const syncManualButton = () => {
-    btn.textContent = panel.classList.contains('hidden') ? 'EDIT' : 'CANCEL';
+    btn.innerHTML = panel.classList.contains('hidden')
+      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 0 3 3L7 19l-4 1 1-4Z"/></svg><span>EDIT</span>'
+      : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span>CANCEL</span>';
   };
   const clearManual = () => {
     _saveManualHwState(null);
@@ -1288,7 +1388,7 @@ export const _hwfitColumns = [
   { key: 'context',label: 'Ctx',   cls: 'hwfit-c-ctx' },
   { key: 'speed', label: 'Speed',  cls: 'hwfit-c-speed' },
   { key: 'score', label: 'Score',  cls: 'hwfit-c-score' },
-  { key: null,    label: 'Mode',   cls: 'hwfit-c-mode' },
+  { key: null,    label: 'Engine', cls: 'hwfit-c-mode' },
 ];
 
 function _sortHwfitRows(models) {
@@ -1331,6 +1431,10 @@ function _sortHwfitRows(models) {
 export function _hwfitRenderList(el, models) {
   if (!el) return;
   models = _sortHwfitRows(models);
+  const shouldPlayDomino = !el.querySelector('.hwfit-row[data-model]');
+  el.classList.remove('cookbook-hwfit-models-just-loaded');
+  clearTimeout(el._hwfitDominoTimer);
+  el._hwfitDominoTimer = null;
   if (!models.length) {
     // Disambiguate WHY the list is empty so capable servers don't read as "too weak":
     // active filters vs. a likely under-reported probe vs. genuinely low hardware.
@@ -1436,6 +1540,20 @@ export function _hwfitRenderList(el, models) {
     html += `</div>`;
   }
   el.innerHTML = html;
+  // Paint the complete table first, then let it settle in on the next frame.
+  // This avoids the large unstyled-looking text flash when a remote scan
+  // finishes, while keeping sorting/rerendering synchronous.
+  el.classList.remove('cookbook-model-list-fade');
+  void el.offsetWidth;
+  el.classList.add('cookbook-model-list-fade');
+  if (shouldPlayDomino) {
+    void el.offsetWidth;
+    el.classList.add('cookbook-hwfit-models-just-loaded');
+    el._hwfitDominoTimer = setTimeout(() => {
+      el.classList.remove('cookbook-hwfit-models-just-loaded');
+      el._hwfitDominoTimer = null;
+    }, 950);
+  }
   // Click row → expand inline action panel. Exception: Ollama rows skip the
   // expand panel (no HF metadata to power it) and just fill the Download
   // input with the `<name>:<size>` tag — one click → ready to pull.
@@ -1446,14 +1564,6 @@ export function _hwfitRenderList(el, models) {
       const modelData = (_hwfitCache?.models || []).find(m => m.name === name);
       if (!modelData) return;
       if (modelData._isOllama) {
-        // Force-open the Download card if it's been collapsed — otherwise
-        // filling the (hidden) input silently swallows the click.
-        const dlBody = document.getElementById('cookbook-download-card-body');
-        const dlArrow = document.getElementById('cookbook-download-card-arrow');
-        if (dlBody && dlBody.style.display === 'none') {
-          dlBody.style.display = 'block';
-          if (dlArrow) dlArrow.style.transform = 'rotate(90deg)';
-        }
         const dlInput = document.getElementById('cookbook-dl-repo');
         if (dlInput) {
           dlInput.value = modelData.name;
@@ -1503,7 +1613,7 @@ export function _hwfitRenderList(el, models) {
         // buries qwen/gemma-sized rows below absurd impossible footprints.
         sel.dataset.reverse = sortKey === 'vram' ? '1' : '0';
       }
-      _hwfitFetch();
+      _resortList();
     });
   });
 }
@@ -1577,33 +1687,6 @@ function _cmpSemver(a, b) {
   return 0;
 }
 
-// Map the detected GPU + the model's quant to SGLang's URL-hash params so
-// the cookbook page lands on the right preset. SGLang supports:
-//   hw      = b200 | b300 | gb200 | gb300 | mi300x | mi325x | mi350x | mi355x | h200
-//   quant   = mxfp8 | bf16
-//   variant = default        strategy = balanced       nodes = single
-// We only set what we can confidently infer; anything missing degrades to
-// SGLang's own default (which is `h200` + bf16 single-node balanced).
-function _sglangHashFor(modelData) {
-  const sys = (typeof _hwfitCache !== 'undefined' ? _hwfitCache?.system : null) || {};
-  const gpuName = String(sys.gpu_name || '').toLowerCase();
-  let hw = '';
-  if (/\bgb300/.test(gpuName)) hw = 'gb300';
-  else if (/\bgb200/.test(gpuName)) hw = 'gb200';
-  else if (/\bb300/.test(gpuName)) hw = 'b300';
-  else if (/\bb200/.test(gpuName)) hw = 'b200';
-  else if (/\bh200/.test(gpuName)) hw = 'h200';
-  else if (/mi355/.test(gpuName)) hw = 'mi355x';
-  else if (/mi350/.test(gpuName)) hw = 'mi350x';
-  else if (/mi325/.test(gpuName)) hw = 'mi325x';
-  else if (/mi300/.test(gpuName)) hw = 'mi300x';
-  const qRaw = String(modelData?.quant || '').toLowerCase();
-  // mxfp8 covers fp8 / mxfp8 / nvfp4; bf16 covers everything else cheap.
-  const quant = /fp8|mxfp|nvfp/.test(qRaw) ? 'mxfp8' : 'bf16';
-  const parts = ['variant=default', `quant=${quant}`, 'strategy=balanced', 'nodes=single'];
-  if (hw) parts.unshift(`hw=${hw}`);
-  return '#' + parts.join('&');
-}
 
 export function _expandModelRow(row, modelData) {
   const list = row.closest('.hwfit-list');
@@ -1621,8 +1704,6 @@ export function _expandModelRow(row, modelData) {
 
   row.classList.add('hwfit-row-active');
   const { backend, label } = _detectBackend(modelData);
-  const isVllm = backend === 'vllm';
-  const isLlamaCpp = backend === 'llamacpp';
   const ctx = modelData.context || 8192;
 
   const dlSource = _downloadSourceRepo(modelData, backend);
@@ -1665,12 +1746,8 @@ export function _expandModelRow(row, modelData) {
   const dlBtn = panel.querySelector('.hwfit-dl-btn');
   if (dlBtn) {
     dlBtn.addEventListener('click', () => {
-      const host = _syncHostFromScanDropdown();   // host the user picked, passed explicitly
-      if (backend === 'ollama') {
-        _runPanelCmd(panel, _buildDownloadCmd(modelData, backend), { timeout: 0 });
-      } else {
-        _runModelDownload(panel, modelData, backend, host);
-      }
+      _syncHostFromScanDropdown();
+      _runModelDownload(modelData, backend, _currentServerValue());
     });
   }
 
@@ -1685,20 +1762,21 @@ export function _expandModelRow(row, modelData) {
       // the Running tab while nothing is actually served (and llama.cpp just
       // errors "No GGUF found"). The Configure button and the Serve tab already
       // gate on the cached-model list — mirror that here. When the model isn't
-      // present, honor the button's "Download" half by kicking off the download
-      // instead, then the user can Run again to serve once it finishes.
+      // present, download it first; it launches by itself once that finishes.
       const _short = modelData.name.split('/').pop();
       const _downloaded = _cachedModelIds && (
         _cachedModelIds.has(modelData.name)
         || [..._cachedModelIds].some(id => id === modelData.name || id.endsWith('/' + _short))
       );
       if (_cachedModelIds && !_downloaded) {
-        uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
-        if (backend === 'ollama') {
-          _runPanelCmd(panel, _buildDownloadCmd(modelData, backend), { timeout: 0 });
-        } else {
-          _runModelDownload(panel, modelData, backend, _qrHost);
-        }
+        if (backend === 'ollama') uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
+        await _runModelDownload(modelData, backend, _currentServerValue(), { runAfter: backend !== 'ollama' });
+        return;
+      }
+      // Ajax needs its adapter and tested settings, which the Launch panel fills in.
+      if (isAjaxModel(modelData.name)) {
+        const { launchDownloadedRepo } = await import('./cookbookServe.js');
+        await launchDownloadedRepo(modelData.name);
         return;
       }
       // Detect backend and port now — the pre-launch guard below needs them.
@@ -1715,7 +1793,7 @@ export function _expandModelRow(row, modelData) {
         const _allServes = _loadTasks().filter(t =>
           t && t.type === 'serve'
           && (t.remoteHost || '') === _qrHostStr
-          && (t.status === 'running' || t.status === 'ready' || t._serveReady)
+          && _isLiveTask(t)
         );
         const _clashing = _allServes.filter(t => _taskPort(t) === _qrPort);
         if (_clashing.length) {
@@ -1737,7 +1815,7 @@ export function _expandModelRow(row, modelData) {
                 if (_stopBtn) {
                   _stopBtn.click();
                 } else {
-                  await fetch('/api/shell/exec', {
+                  await _fetchHwfitWithTimeout('/api/shell/exec', {
                     method: 'POST',
                     credentials: 'same-origin',
                     headers: { 'Content-Type': 'application/json' },
@@ -1770,63 +1848,6 @@ export function _expandModelRow(row, modelData) {
         if (!_sys.has_gpu || !(_sys.gpu_count > 0)) {
           uiModule.showError(`Can't launch: no GPU detected by nvidia-smi. ${_qrRunBackend === 'vllm' ? 'vLLM' : 'SGLang'} needs a working CUDA or ROCm device.`);
           return;
-        }
-      }
-
-      // ─── Pre-launch install + version check ─────────────────────────
-      // Catches:
-      //   a) "command not found" (binary not in PATH)
-      //   b) "version too old" (model needs e.g. vllm >= 0.10.0 for the
-      //      reasoning/tool parser registered for it).
-      // Both cases would otherwise fail 10s-3min into the launch with a
-      // cryptic shell error. Best-effort: a venv activated only by the
-      // launch wrapper can false-negative the PATH check, in which case
-      // the launch proceeds and the existing diagnosis layer handles it.
-      if (_qrRunBackend === 'vllm' || _qrRunBackend === 'sglang') {
-        try {
-          const _qrHostStr = _envState.remoteHost || '';
-          const _coreCheck = _qrRunBackend === 'vllm'
-            ? "command -v vllm >/dev/null 2>&1 && vllm --version 2>&1 | grep -oE '[0-9]+\\.[0-9]+(\\.[0-9]+)?' | head -1 || echo MISSING"
-            : "python3 -c 'import sglang, sys; sys.stdout.write(sglang.__version__)' 2>/dev/null || echo MISSING";
-          const _wrappedCheck = _qrHostStr
-            ? `ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new ${_qrHostStr} "bash -lc ${JSON.stringify(_coreCheck)}"`
-            : `bash -lc ${JSON.stringify(_coreCheck)}`;
-          const _chkRes = await fetch('/api/shell/exec', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ command: _wrappedCheck, timeout: 10 }),
-          });
-          if (_chkRes.ok) {
-            const _chk = await _chkRes.json();
-            const _stdout = String(_chk.stdout || '').trim();
-            const _stderr = String(_chk.stderr || '').trim();
-            const _out = `${_stdout}\n${_stderr}`;
-            if (_out.includes('MISSING')) {
-              const _pkg = _qrRunBackend === 'vllm' ? 'vLLM' : 'SGLang';
-              const _hint = _qrRunBackend === 'vllm'
-                ? 'uv pip install -U vllm --torch-backend auto'
-                : "pip install -U 'sglang[all]'";
-              uiModule.showError(`Can't launch: ${_pkg} isn't installed${_qrHostStr ? ' on ' + _qrHostStr : ''}. Install it first:\n${_hint}`);
-              return;
-            }
-            // Version-floor check. _minBackendVersion returns null when this
-            // model has no known requirement — in which case any installed
-            // version passes.
-            const _minVer = _minBackendVersion(modelData.name, _qrRunBackend);
-            const _verMatch = _stdout.match(/(\d+\.\d+(?:\.\d+)?)/);
-            const _curVer = _verMatch ? _verMatch[1] : '';
-            if (_minVer && _curVer && _cmpSemver(_curVer, _minVer) < 0) {
-              const _pkg = _qrRunBackend === 'vllm' ? 'vLLM' : 'SGLang';
-              const _hint = _qrRunBackend === 'vllm'
-                ? 'uv pip install -U vllm --torch-backend auto'
-                : "pip install -U 'sglang[all]'";
-              uiModule.showError(`Can't launch: ${modelData.name} needs ${_pkg} ≥ ${_minVer}, but ${_curVer} is installed${_qrHostStr ? ' on ' + _qrHostStr : ''}. Upgrade:\n${_hint}`);
-              return;
-            }
-          }
-        } catch (_e) {
-          // Network/exec failed — fall through and let the launch try.
         }
       }
 
@@ -1866,31 +1887,29 @@ export function _expandModelRow(row, modelData) {
       const parser = _detectToolParser(modelData.name);
 
       const host = _envState.remoteHost || '';
-      const hostIp = host.includes('@') ? host.split('@').pop() : host;
       const port = _qrPort;
       const detected = _detectBackend(modelData);
       const runBackend = detected.backend || 'vllm';
 
       // Build serve command
+      const bindHost = _serveBindHost(host);
       let cmd = '';
       if (runBackend === 'sglang') {
-        cmd = `python3 -m sglang.launch_server --model-path ${modelData.name} --host 0.0.0.0 --port ${port}`;
+        cmd = `python3 -m sglang.launch_server --model-path ${modelData.name} --host ${bindHost} --port ${port}`;
         if (tp > 1) cmd += ` --tp ${tp}`;
         cmd += ` --context-length ${maxCtx}`;
         cmd += ` --mem-fraction-static ${gpuUtil}`;
         cmd += ' --trust-remote-code';
       } else if (runBackend === 'mlx_image') {
-        const bindHost = host ? '0.0.0.0' : '127.0.0.1';
         cmd = `python3 scripts/mlx_image_server.py --model ${_shellQuote(modelData.name)} --host ${bindHost} --port ${port} --steps 20`;
       } else if (runBackend === 'mlx') {
-        const bindHost = host ? '0.0.0.0' : '127.0.0.1';
         cmd = `python3 -m mlx_lm.server --model ${_shellQuote(modelData.name)} --host ${bindHost} --port ${port} --max-tokens ${maxCtx}`;
       } else if (runBackend === 'llamacpp') {
         const dir = `"$HOME/.cache/huggingface/hub/models--${modelData.name.replace(/\//g, '--')}/snapshots"`;
         const ggufPath = `$({ find ${dir} -name '*-00001-of-*.gguf' 2>/dev/null | sort; find ${dir} -name '*.gguf' 2>/dev/null | sort; } | head -1)`;
-        cmd = `llama-server --model "${ggufPath}" --host 0.0.0.0 --port ${port} -ngl 99 -c ${maxCtx} --flash-attn auto`;
+        cmd = `llama-server --model "${ggufPath}" --host ${bindHost} --port ${port} -c ${maxCtx} --flash-attn auto`;
       } else {
-        cmd = `vllm serve ${modelData.name} --host 0.0.0.0 --port ${port}`;
+        cmd = `vllm serve ${modelData.name} --host ${bindHost} --port ${port}`;
         cmd += ` --tensor-parallel-size ${tp}`;
         cmd += ` --max-model-len ${maxCtx}`;
         cmd += ` --gpu-memory-utilization ${gpuUtil}`;
@@ -1922,7 +1941,7 @@ export function _expandModelRow(row, modelData) {
         host,
         (_srv && _srv.port) || undefined,
         _envState.envPath || '',
-        modelData.name,
+        modelData,
       );
       if (!_ok) {
         quickRunBtn.disabled = false;
@@ -1939,10 +1958,11 @@ export function _expandModelRow(row, modelData) {
         hf_token: _envState.hfToken || undefined,
         gpus: _envState.gpus || cudaDevices || undefined,
         platform: _envState.platform || undefined,
+        runtime_adapter: modelData.runtime_adapter || undefined,
       };
 
       try {
-        const res = await fetch('/api/model/serve', {
+        const res = await _fetchHwfitWithTimeout('/api/model/serve', {
           method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -1950,7 +1970,7 @@ export function _expandModelRow(row, modelData) {
         const data = await res.json();
         if (data.ok) {
           const shortName = modelData.name.split('/').pop();
-          _addTask(data.session_id, shortName, 'serve', { _cmd: cmd, model: modelData.name, backend: runBackend, remote_host: host });
+          _addTask(data.session_id, shortName, 'serve', { _cmd: cmd, model: modelData.name, backend: runBackend, runtime_adapter: modelData.runtime_adapter || '', remote_host: host });
           _renderRunningTab();
           uiModule.showToast(`Launching ${shortName}...`);
           // Switch to Running tab
@@ -2001,21 +2021,22 @@ export function _expandModelRow(row, modelData) {
 const _HWFIT_ENGINE_GLYPHS = {
   '': '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="8" cy="6" r="2" fill="currentColor" stroke="none"></circle><circle cx="16" cy="12" r="2" fill="currentColor" stroke="none"></circle><circle cx="10" cy="18" r="2" fill="currentColor" stroke="none"></circle></svg>',
   vllm: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l7 16 7-16"></path><path d="M14 4l4 9 3-9"></path></svg>',
-  sglang: '<span aria-hidden="true" style="display:block;width:14px;height:14px;background:currentColor;-webkit-mask:url(/static/icons/sglang-mark.png) center/contain no-repeat;mask:url(/static/icons/sglang-mark.png) center/contain no-repeat;"></span>',
+  sglang: '',
   mlx: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18V6l4 7 4-7v12"></path><path d="M16 6v12"></path><path d="M20 6v12"></path></svg>',
   llamacpp: '<svg width="14" height="14" viewBox="0 0 600 600" fill="none" aria-hidden="true"><path d="M600 392L504.249 558L504.137 557.929C487.252 584.069 458.193 600 426.864 600H120L240 392H600Z" fill="currentColor"></path><path d="M240 392H0L199.602 46.0254C216.032 17.5463 246.411 0 279.29 0H466.154L240 392Z" fill="currentColor"></path></svg>',
-  ollama: '<span aria-hidden="true" style="display:block;width:14px;height:14px;background:currentColor;-webkit-mask:url(/static/icons/ollama-mark-crop.png) center/contain no-repeat;mask:url(/static/icons/ollama-mark-crop.png) center/contain no-repeat;"></span>',
+  ollama: '',
   diffusers: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"></path></svg>',
 };
 
 function _hwfitEngineGlyph(value) {
-  return _HWFIT_ENGINE_GLYPHS[value] || _HWFIT_ENGINE_GLYPHS[''];
+  return _HWFIT_ENGINE_GLYPHS[value] ?? _HWFIT_ENGINE_GLYPHS[''];
 }
 
 const _HWFIT_USECASE_GLYPHS = {
   general: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>',
   multimodal: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>',
   image_gen: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="M21 15l-5-5L5 21"></path></svg>',
+  trending: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>',
 };
 
 function _hwfitUsecaseGlyph(value) {
@@ -2086,12 +2107,18 @@ function _bindHwfitUsecasePicker(usecase) {
     setOpen(menu.hidden);
   });
   usecase.addEventListener('change', syncButton);
-  document.addEventListener('click', (ev) => {
+  const onDocumentClick = (ev) => {
     if (!wrap.contains(ev.target)) setOpen(false);
-  });
-  document.addEventListener('keydown', (ev) => {
+  };
+  const onDocumentKeydown = (ev) => {
     if (ev.key === 'Escape') setOpen(false);
-  });
+  };
+  document.addEventListener('click', onDocumentClick);
+  document.addEventListener('keydown', onDocumentKeydown);
+  wrap._cleanupUsecasePicker = () => {
+    document.removeEventListener('click', onDocumentClick);
+    document.removeEventListener('keydown', onDocumentKeydown);
+  };
   renderMenu();
 }
 
@@ -2150,12 +2177,18 @@ function _bindHwfitEnginePicker(engine) {
     setOpen(menu.hidden);
   });
   engine.addEventListener('change', syncButton);
-  document.addEventListener('click', (ev) => {
+  const onDocumentClick = (ev) => {
     if (!wrap.contains(ev.target)) setOpen(false);
-  });
-  document.addEventListener('keydown', (ev) => {
+  };
+  const onDocumentKeydown = (ev) => {
     if (ev.key === 'Escape') setOpen(false);
-  });
+  };
+  document.addEventListener('click', onDocumentClick);
+  document.addEventListener('keydown', onDocumentKeydown);
+  wrap._cleanupEnginePicker = () => {
+    document.removeEventListener('click', onDocumentClick);
+    document.removeEventListener('keydown', onDocumentKeydown);
+  };
   renderMenu();
 }
 
@@ -2166,24 +2199,35 @@ export function _hwfitInit() {
   const ctx = document.getElementById('hwfit-context');
   const ctxLabel = document.getElementById('hwfit-context-label');
   const search = document.getElementById('hwfit-search');
-  const remote = document.getElementById('hwfit-host');
   _syncCtxControl();
   if (uc) _bindHwfitUsecasePicker(uc);
-  if (uc) uc.addEventListener('change', () => _hwfitFetch());
-  if (sort) sort.addEventListener('change', () => _hwfitFetch());
-  if (qpref) qpref.addEventListener('change', () => _hwfitFetch());
+  if (uc && !uc.dataset.hwfitScanBound) {
+    uc.dataset.hwfitScanBound = '1';
+    uc.addEventListener('change', () => _hwfitFetch());
+  }
+  if (sort && !sort.dataset.hwfitScanBound) {
+    sort.dataset.hwfitScanBound = '1';
+    sort.addEventListener('change', _resortList);
+  }
+  if (qpref && !qpref.dataset.hwfitScanBound) {
+    qpref.dataset.hwfitScanBound = '1';
+    qpref.addEventListener('change', () => _hwfitFetch());
+  }
   // Engine filter is a pure client-side view filter over the already-fetched
   // list (HF + Ollama merged), so just re-render from cache.
   const engine = document.getElementById('hwfit-engine');
   if (engine) _bindHwfitEnginePicker(engine);
-  if (engine) engine.addEventListener('change', () => {
-    const list = document.getElementById('hwfit-list');
-    if (list && _hwfitCache && Array.isArray(_hwfitCache.models)) {
-      _hwfitRenderList(list, _applyEngineFilter(_hwfitCache.models));
-    } else {
-      _hwfitFetch();
-    }
-  });
+  if (engine && !engine.dataset.hwfitScanBound) {
+    engine.dataset.hwfitScanBound = '1';
+    engine.addEventListener('change', () => {
+      const list = document.getElementById('hwfit-list');
+      if (list && _hwfitCache && Array.isArray(_hwfitCache.models)) {
+        _hwfitRenderList(list, _applyEngineFilter(_hwfitCache.models));
+      } else {
+        _hwfitFetch();
+      }
+    });
+  }
   if (ctx && !ctx.dataset.bound) {
     ctx.dataset.bound = '1';
     ctx.addEventListener('input', () => {
@@ -2210,42 +2254,13 @@ export function _hwfitInit() {
       _hwfitFetch();
     });
   }
-  // Rescan — force a fresh hardware probe (bypasses the per-host cache).
-  const rescan = document.getElementById('hwfit-rescan');
-  if (rescan && !rescan.dataset.bound) {
-    rescan.dataset.bound = '1';
-    rescan.addEventListener('click', async () => {
-      if (rescan.dataset.scanning) return;   // ignore re-clicks mid-scan
-      rescan.dataset.scanning = '1';
-      const orig = rescan.innerHTML;
-      rescan.disabled = true;
-      rescan.style.opacity = '0.85';
-      // Swap the ↻ glyph for a live whirlpool so the click feels responsive
-      // during the (often slow) SSH hardware probe.
-      const wp = spinnerModule.createWhirlpool(12);
-      wp.element.style.marginRight = '4px';
-      wp.element.style.position = 'relative';
-      wp.element.style.top = '-2px';   // sit a touch higher, aligned with the label
-      rescan.innerHTML = '';
-      rescan.appendChild(wp.element);
-      rescan.appendChild(document.createTextNode('RESCAN'));
-      // Reset toggle state (no flicker — buttons stay until the fresh scan swaps them).
-      _resetGpuToggleState();
-      try {
-        await _hwfitFetch(true);
-      } finally {
-        try { wp.destroy(); } catch {}
-        rescan.innerHTML = orig;
-        rescan.disabled = false;
-        rescan.style.opacity = '';
-        delete rescan.dataset.scanning;
-      }
+  if (search && !search.dataset.hwfitScanBound) {
+    search.dataset.hwfitScanBound = '1';
+    search.addEventListener('input', () => {
+      clearTimeout(_hwfitDebounce);
+      _hwfitDebounce = setTimeout(() => _hwfitFetch(), 400);
     });
   }
-  if (search) search.addEventListener('input', () => {
-    clearTimeout(_hwfitDebounce);
-    _hwfitDebounce = setTimeout(() => _hwfitFetch(), 400);
-  });
   // HF token save is owned by cookbook.js (_wireTabEvents) — do not wire a
   // second change/input handler here. The old duplicate ran after cookbook.js
   // cleared the input on save and overwrote _envState.hfToken with "", so the
@@ -2300,7 +2315,7 @@ export function _hwfitInit() {
       const dirTags = entry.querySelectorAll('.cookbook-modeldir-tag');
       const modelDirs = [];
       dirTags.forEach(tag => {
-        const d = _normalizeCookbookModelDir(tag.dataset.dir || '');
+        const d = normalizeCookbookModelDir(tag.dataset.dir || '');
         if (d) modelDirs.push(d);
       });
       if (!modelDirs.length) modelDirs.push('~/.cache/huggingface/hub');
@@ -2347,7 +2362,7 @@ export function _hwfitInit() {
     setMsg('Testing SSH...');
     const t0 = Date.now();
     try {
-      const res = await fetch('/api/cookbook/test-ssh', {
+      const res = await _fetchHwfitWithTimeout('/api/cookbook/test-ssh', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host, ssh_port: port || undefined }),
@@ -2375,25 +2390,20 @@ export function _hwfitInit() {
     }
   }
 
-  function _singleQuote(value) {
-    return `'${String(value || '').replace(/'/g, `'\"'\"'`)}'`;
-  }
-
   function _serverKeyCommand(host, port, publicKey) {
-    const pf = port && port !== '22' ? `-p ${port} ` : '';
     const remote = [
-      `KEY=${_singleQuote(publicKey)}`,
+      `KEY=${shellQuote(publicKey)}`,
       'mkdir -p ~/.ssh',
       'chmod 700 ~/.ssh',
       'touch ~/.ssh/authorized_keys',
       '(grep -qxF "$KEY" ~/.ssh/authorized_keys || printf "%s\\n" "$KEY" >> ~/.ssh/authorized_keys)',
       'chmod 600 ~/.ssh/authorized_keys',
     ].join(' && ');
-    return `ssh -o StrictHostKeyChecking=accept-new ${pf}${host} ${_singleQuote(remote)}`;
+    return sshScript(host, remote, { port, options: '-o StrictHostKeyChecking=accept-new' });
   }
 
   async function _fetchCookbookSshKey(generate = false) {
-    const res = await fetch('/api/cookbook/ssh-key', {
+    const res = await _fetchHwfitWithTimeout('/api/cookbook/ssh-key', {
       method: generate ? 'POST' : 'GET',
       credentials: 'same-origin',
     });
@@ -2481,8 +2491,10 @@ export function _hwfitInit() {
       _defBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const key = _defBtn.dataset.srvKey || '';
-        // Toggle off if it's already the default; otherwise make it the default.
-        _envState.defaultServer = (_envState.defaultServer === key) ? '' : key;
+        // Match the model-directory selector: this is an exclusive choice,
+        // so clicking the active option keeps it selected rather than clearing
+        // the default and leaving Cookbook without a landing server.
+        _envState.defaultServer = key;
         _persistEnvState();
         document.querySelectorAll('.cookbook-srv-default').forEach(b => {
           const on = !!_envState.defaultServer && b.dataset.srvKey === _envState.defaultServer;
@@ -2648,7 +2660,7 @@ export function _hwfitInit() {
         const origText = setupBtn.textContent;
         setupBtn.textContent = 'Installing...';
         try {
-          const res = await fetch('/api/cookbook/setup', {
+          const res = await _fetchHwfitWithTimeout('/api/cookbook/setup', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ host, ssh_port: port || undefined }),

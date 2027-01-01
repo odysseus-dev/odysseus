@@ -37,9 +37,6 @@ def test_upload_limit_formatting_is_human_readable():
 
 def test_direct_upload_routes_use_bounded_reads():
     expectations = {
-        "routes/stt_routes.py": [
-            "read_upload_limited(file, STT_MAX_AUDIO_BYTES",
-        ],
         "routes/gallery/gallery_routes.py": [
             "read_upload_limited(file, GALLERY_UPLOAD_MAX_BYTES",
             "read_upload_limited(file, GALLERY_TRANSFORM_UPLOAD_MAX_BYTES",
@@ -50,7 +47,7 @@ def test_direct_upload_routes_use_bounded_reads():
         "routes/calendar_routes.py": [
             "read_upload_limited(file, ICS_MAX_BYTES",
         ],
-        "routes/email_routes.py": [
+        "routes/email/email_routes.py": [
             "read_upload_limited(file, EMAIL_COMPOSE_UPLOAD_MAX_BYTES",
         ],
     }

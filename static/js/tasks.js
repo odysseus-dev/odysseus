@@ -2,15 +2,22 @@
  * Tasks Module — scheduled recurring LLM prompts.
  */
 
-import uiModule from './ui.js';
-import markdownModule from './markdown.js';
+import uiModule from './ui.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
 import * as spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { sortModelIds } from './modelSort.js';
 import { ordinalSuffix } from './util/ordinal.js';
-import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
+import { escapeHtml as _escHtml } from './shared/domain/html.js';
+import {
+  bindMenuDismiss,
+  dismissOrRemove,
+  bindExpandedCardDismiss,
+  unbindExpandedCardDismiss,
+} from './escMenuStack.js';
 import { getSettings, invalidateSettings } from './appConfig.js';
+import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
 
 const API_BASE = window.location.origin;
 let _open = false;
@@ -23,6 +30,7 @@ let _clockInterval = null;
 let _taskFailurePending = false;
 let _taskCompletionPending = false;
 let _taskBulkDeleting = false;
+let _pendingFocusAction = null;
 
 const DAYS_OF_WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -42,7 +50,7 @@ function _setTaskCompletionPending(active) {
 
 async function _fetchTasks() {
   try {
-    const res = await fetch(`${API_BASE}/api/tasks`, { credentials: 'same-origin' });
+    const res = await fetch(`${API_BASE}/api/tasks?include_last_run=true`, { credentials: 'same-origin' });
     const data = await res.json();
     _tasks = data.tasks || [];
   } catch (e) {
@@ -50,6 +58,9 @@ async function _fetchTasks() {
     _tasks = [];
   }
   _tasksFetched = true;
+  const tabCount = document.getElementById('tasks-tab-count');
+  if (tabCount) tabCount.textContent = _tasks.length;
+  _renderPermissionNote();
 }
 
 async function _runFirstOpenOnboarding() {
@@ -100,8 +111,8 @@ async function _deleteTask(id) {
 }
 
 function _taskCardById(id) {
-  const safe = (window.CSS && CSS.escape) ? CSS.escape(String(id)) : String(id).replace(/"/g, '\\"');
-  return document.querySelector(`.task-card[data-id="${safe}"]`);
+  if (!window.CSS?.escape) return null;
+  return document.querySelector(`.task-card[data-id="${CSS.escape(String(id))}"]`);
 }
 
 function _animateTaskRemoval(ids) {
@@ -145,6 +156,17 @@ async function _resumeTask(id) {
     method: 'POST', credentials: 'same-origin',
   });
   if (!res.ok) throw new Error('Failed to resume task');
+}
+
+async function _allowTask({ id, permission_revision }) {
+  const res = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(id)}/allow`, {
+    headers: { 'If-Match': `"${permission_revision}"` },
+    method: 'POST', credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not allow the task');
+  }
 }
 
 async function _runNow(id, force = false) {
@@ -354,7 +376,7 @@ function _scheduleLabel(task) {
   }
   if (tt === 'webhook') return 'Webhook';
   const t = task.scheduled_time || '00:00';
-  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'}`;
+  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'} (${task.timezone || 'UTC'})`;
   if (task.schedule === 'once') {
     if (task.scheduled_date) {
       const d = new Date(task.scheduled_date);
@@ -362,7 +384,8 @@ function _scheduleLabel(task) {
     }
     return 'Once';
   }
-  const localTime = _utcTimeToLocal(t);
+  // A check-in keeps its time in the zone of its assistant, every other task in UTC.
+  const localTime = task.timezone ? `${t} (${task.timezone})` : _utcTimeToLocal(t);
   if (task.schedule === 'daily') return `Daily at ${localTime}`;
   if (task.schedule === 'weekly') {
     const day = DAYS_OF_WEEK[task.scheduled_day ?? 0];
@@ -472,7 +495,7 @@ function _taskIcon(task) {
   if (!path) {
     path = task.task_type === 'action' ? _TASK_ICONS._action_default : _TASK_ICONS._llm_default;
   }
-  return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.4;flex-shrink:0;position:relative;top:-4px;">${path}</svg>`;
+  return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.4;flex-shrink:0;">${path}</svg>`;
 }
 
 const _MODEL_BACKED_ACTIONS = new Set([
@@ -638,7 +661,7 @@ const _CATEGORY_MAP = {
 // top instead of scrolling off the bottom of the list. The remaining
 // order is preserved for backwards-compatibility with users who've
 // learned where things are.
-const _CATEGORY_ORDER = ['Cookbook', 'Other', 'Calendar', 'Email', 'Chats', 'Documents', 'Memory', 'Research', 'Skills', 'Assistant', 'System'];
+const _CATEGORY_ORDER = ['Calendar', 'Email', 'Chats', 'Documents', 'Memory', 'Research', 'Skills', 'Assistant', 'Cookbook', 'System', 'Other'];
 const _CATEGORY_ICONS = {
   Calendar:  '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
   Email:     '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
@@ -649,7 +672,7 @@ const _CATEGORY_ICONS = {
   Skills:    '<path d="M9 11l3 3L22 4"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v15H6.5A2.5 2.5 0 0 0 4 19.5z"/>',
   Assistant: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="10" r="3"/><path d="M7 18a5 5 0 0 1 10 0"/>',
   System:    '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
-  // Cookbook icon — matches the recipe-book glyph used on the sidebar.
+  // Cookbook icon matches the recipe-book glyph used on the sidebar.
   Cookbook:  '<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
   Other:     '<circle cx="12" cy="12" r="3"/>',
 };
@@ -658,8 +681,24 @@ function _categoryFor(task) {
   if (task.task_type === 'action' && task.action) {
     return _CATEGORY_MAP[task.action] || 'Other';
   }
-  // LLM tasks → Assistant if linked to a crew member, else Other
+  if (task.task_type === 'research') return 'Research';
+  // LLM tasks get a best-effort area from their title/prompt so custom
+  // "follow up on email" tasks don't all collapse into Other.
   if (task.task_type === 'llm' || !task.task_type) {
+    const text = `${task.name || ''} ${task.prompt || ''}`.toLowerCase();
+    const keywordCategories = [
+      ['Email', /\b(e-?mail|inbox|mail|newsletter|reply|draft)\b/],
+      ['Calendar', /\b(calendar|meeting|event|appointment)\b/],
+      ['Chats', /\b(chat|conversation|session|thread)\b/],
+      ['Documents', /\b(document|file|pdf|note)\b/],
+      ['Memory', /\b(memory|memories|remember)\b/],
+      ['Research', /\b(research|sources)\b/],
+      ['Skills', /\b(skill|skills)\b/],
+      ['Cookbook', /\b(cookbook|recipe|workflow)\b/],
+    ];
+    for (const [category, pattern] of keywordCategories) {
+      if (pattern.test(text)) return category;
+    }
     return task.crew_member_id ? 'Assistant' : 'Other';
   }
   return 'Other';
@@ -674,6 +713,16 @@ function _taskEnterSelect() {
   _taskUpdateBulkCount();
   _renderList();
 }
+function _taskEnterSelectWith(taskId) {
+  _taskSelectMode = true;
+  _taskSelected.clear();
+  _taskSelected.add(taskId);
+  document.getElementById('tasks-bulk-bar')?.classList.remove('hidden');
+  const selectButton = document.getElementById('tasks-select-btn');
+  if (selectButton) { selectButton.classList.add('active'); selectButton.textContent = 'Cancel'; }
+  _taskUpdateBulkCount();
+  _renderList();
+}
 function _taskExitSelect() {
   _taskSelectMode = false; _taskSelected.clear();
   document.getElementById('tasks-bulk-bar')?.classList.add('hidden');
@@ -682,10 +731,19 @@ function _taskExitSelect() {
   const sa = document.getElementById('tasks-select-all'); if (sa) sa.checked = false;
   _renderList();
 }
+function _taskIsShown(task) {
+  const q = _taskSearch.trim().toLowerCase();
+  if (_taskStatusFilter && String(task.status || '').toLowerCase() !== _taskStatusFilter) return false;
+  if (_taskFilter && _categoryFor(task) !== _taskFilter) return false;
+  if (_activeTaskGroup && _categoryFor(task) !== _activeTaskGroup) return false;
+  return !q || `${task.name} ${task.prompt || ''} ${task.action || ''}`.toLowerCase().includes(q);
+}
 function _taskToggleSelectAll() {
   const sa = document.getElementById('tasks-select-all');
   if (!sa) return;
-  if (sa.checked) _tasks.forEach(t => _taskSelected.add(t.id)); else _taskSelected.clear();
+  _taskSelected.clear();
+  // Only what is on the page: a task in another group must not be deleted unseen.
+  if (sa.checked) _tasks.filter(_taskIsShown).forEach(t => _taskSelected.add(t.id));
   _taskUpdateBulkCount();
   _renderList();
 }
@@ -758,6 +816,49 @@ async function _taskBulkDelete() {
   }
 }
 
+// Keep the filter chips on one swipeable row. Mouse users can drag the row
+// sideways; touch users get native horizontal scrolling.
+function _enableTaskChipDragScroll(bar) {
+  if (!bar || bar.dataset.dragScrollReady) return;
+  bar.dataset.dragScrollReady = '1';
+  let down = false, dragged = false, startX = 0, startLeft = 0, pointerId = 0;
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    down = true;
+    dragged = false;
+    startX = e.clientX;
+    startLeft = bar.scrollLeft;
+    pointerId = e.pointerId;
+    bar.classList.add('is-dragging');
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (!down || e.pointerId !== pointerId) return;
+    const dx = e.clientX - startX;
+    if (!dragged && Math.abs(dx) > 4) {
+      dragged = true;
+      bar.setPointerCapture?.(e.pointerId);
+    }
+    if (dragged) {
+      bar.scrollLeft = startLeft - dx;
+      e.preventDefault();
+    }
+  });
+  const end = (e) => {
+    if (!down) return;
+    down = false;
+    bar.classList.remove('is-dragging');
+    try { bar.releasePointerCapture?.(e.pointerId); } catch (_) {}
+    if (dragged) {
+      const blockClick = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+      bar.addEventListener('click', blockClick, { capture: true, once: true });
+      setTimeout(() => bar.removeEventListener('click', blockClick, true), 60);
+    }
+  };
+  bar.addEventListener('pointerup', end);
+  bar.addEventListener('pointercancel', end);
+  bar.addEventListener('pointerleave', () => { if (!dragged) end(); });
+}
+
 // Category filter chips (library-style tags) — solo-select: click one to
 // show only that category, click it again to clear. Hidden if ≤1 category.
 function _renderTaskChips() {
@@ -765,24 +866,144 @@ function _renderTaskChips() {
   if (!bar) return;
   const counts = {};
   for (const t of _tasks) { const c = _categoryFor(t); counts[c] = (counts[c] || 0) + 1; }
+  const _taskStatus = (t) => String(t?.status || '').toLowerCase();
+  const activeCount = _tasks.filter(t => _taskStatus(t) === 'active').length;
+  const pausedCount = _tasks.filter(t => _taskStatus(t) === 'paused').length;
   const cats = Object.keys(counts).sort((a, b) => {
     const ia = _CATEGORY_ORDER.indexOf(a), ib = _CATEGORY_ORDER.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
   });
   if (_taskFilter && !counts[_taskFilter]) _taskFilter = null;
+  if (_taskStatusFilter && !({ active: activeCount, paused: pausedCount })[_taskStatusFilter]) _taskStatusFilter = null;
   bar.innerHTML = '';
-  bar.style.display = cats.length > 1 ? 'flex' : 'none';
-  // Exact library style: .memory-cat-chip, an "all (N)" chip, then one per
-  // category with its count. Clicking "all" clears the filter.
-  const mkChip = (label, value, active) => {
+  bar.style.display = _tasks.length ? 'flex' : 'none';
+  // Integration-style filter pills: an "all (N)" chip, then one per category
+  // and active/paused with counts. Clicking "all" clears the filter.
+  const mkChip = (label, value, active, kind = 'category') => {
     const b = document.createElement('button');
-    b.className = 'memory-cat-chip' + (active ? ' active' : '');
+    b.className = 'intg-filter task-filter-chip' + (kind === 'status' ? ' task-status-filter-chip' : '') + (active ? ' active' : '');
     b.textContent = label;
-    b.addEventListener('click', () => { _taskFilter = value; _renderList(); });
+    b.addEventListener('click', () => {
+      if (kind === 'status') {
+        _taskStatusFilter = _taskStatusFilter === value ? null : value;
+        _taskFilter = null;
+      } else if (_activeTaskGroup) {
+        _activeTaskGroup = value || null;
+        _taskFilter = null;
+        _taskStatusFilter = null;
+        _renderList();
+        return;
+      } else {
+        _taskFilter = value;
+        _taskStatusFilter = null;
+      }
+      _renderList();
+    });
     bar.appendChild(b);
   };
-  mkChip(`all (${_tasks.length})`, null, !_taskFilter);
-  for (const c of cats) mkChip(`${c} (${counts[c]})`, c, _taskFilter === c);
+  mkChip(`all (${_tasks.length})`, null, !_taskFilter && !_taskStatusFilter && !_activeTaskGroup);
+  mkChip(`active (${activeCount})`, 'active', _taskStatusFilter === 'active', 'status');
+  mkChip(`paused (${pausedCount})`, 'paused', _taskStatusFilter === 'paused', 'status');
+  for (const c of cats) mkChip(`${c} (${counts[c]})`, c, _taskFilter === c || _activeTaskGroup === c);
+}
+
+const _needsPermission = (task) => !!task?.needs_permission;
+
+/** Tasks from an earlier version carry no permission, so nothing they do can run until their owner allows it. */
+function _renderPermissionNote() {
+  const note = document.getElementById('tasks-permission-note');
+  if (!note) return;
+  const waiting = _tasks.filter(_needsPermission);
+  note.hidden = !waiting.length;
+  note.textContent = '';
+  if (!waiting.length) return;
+  const text = document.createElement('p');
+  text.textContent = waiting.length === 1
+    ? 'One task was saved by an earlier version and needs your permission before it can run.'
+    : `${waiting.length} tasks were saved by an earlier version and need your permission before they can run.`;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'memory-toolbar-btn';
+  button.textContent = waiting.length === 1 ? 'Allow' : `Allow all ${waiting.length}`;
+  button.addEventListener('click', () => _reviewTasks(waiting, button));
+  note.append(text, button);
+}
+
+async function _reviewTasks(tasks, button) {
+  // Capture the same revisions for the dialog and the subsequent requests.
+  const approvals = tasks.map(({ id, permission_revision }) => ({ id, permission_revision }));
+  const lines = tasks.map(task => {
+    const target = task.output_target || 'session';
+    const recipient = target.startsWith('mcp__') ? ' (configured From address or task owner)'
+      : /^(email|email:(self)?(\|account=.*)?)$/.test(target) ? ' (configured From address or SMTP user)' : '';
+    const when = task.trigger_type === 'event'
+      ? `event ${task.trigger_event} every ${task.trigger_count ?? 1}`
+      : task.trigger_type === 'webhook' ? 'webhook'
+      : [task.schedule, task.cron_expression, task.scheduled_date, task.scheduled_time,
+         task.scheduled_day == null ? null : `day ${task.scheduled_day} (weekly starts Monday at 0)`,
+         task.schedule === 'once' ? 'UTC' : task.timezone || 'UTC']
+        .filter(Boolean).join(' ');
+    return [
+      `${task.name || 'Untitled task'} (${task.id})`,
+      `Operation: ${task.task_type || 'llm'} ${task.action || ''}`,
+      `Instructions: ${JSON.stringify(task.prompt || '')}`,
+      `Trigger: ${when}`,
+      `Delivery: ${target}${recipient}`,
+      task.session_id && `Chat: ${task.session_id}`,
+      task.then_task_id && `Next task: ${task.then_task_id}`,
+      task.model && `Model: ${task.model}`,
+      task.endpoint_url && `Endpoint: ${task.endpoint_url}`,
+      task.crew_member_id && `Crew member: ${task.crew_member_id}`,
+      task.character_id && `Character: ${task.character_id} (email results: ${!!task.email_results})`,
+      task.max_steps != null && `Step limit: ${task.max_steps}`,
+      `Notifications: ${task.notifications_enabled ? 'on' : 'off'}`,
+    ].filter(Boolean).join('\n');
+  });
+  const single = tasks.length === 1;
+  if (await uiModule.styledConfirm(lines.join('\n\n'), {
+    title: single ? 'Allow this task?' : `Allow ${tasks.length} tasks?`,
+    confirmText: single ? 'Allow' : 'Allow all', details: true,
+  })) await _doAllow(approvals, button);
+}
+
+async function _doAllow(approvals, button) {
+  if (button) button.disabled = true;
+  let allowed = 0;
+  let failure = null;
+  for (const approval of approvals) {
+    try { await _allowTask(approval); allowed += 1; } catch (e) { failure = e; }
+  }
+  await _fetchTasks();
+  if (_activeTab === 'tasks') _renderMainView();
+  if (failure) uiModule?.showError(allowed ? `${allowed} of ${approvals.length} tasks allowed. ${failure.message}` : failure.message);
+  else uiModule?.showToast(allowed === 1 ? 'Task allowed' : `${allowed} tasks allowed`);
+}
+
+function _renderCompletedTaskStatusShortcuts() {
+  const bar = document.getElementById('tasks-completed-status-chips');
+  if (!bar) return;
+  const statusOf = (t) => String(t?.status || '').toLowerCase();
+  const activeCount = _tasks.filter(t => statusOf(t) === 'active').length;
+  const pausedCount = _tasks.filter(t => statusOf(t) === 'paused').length;
+  if (!_tasks.length) {
+    bar.innerHTML = '';
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const mkShortcut = (label, value) => {
+    const b = document.createElement('button');
+    b.className = 'memory-cat-chip task-filter-chip task-status-filter-chip';
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      _taskStatusFilter = value;
+      _switchTab('tasks');
+    });
+    bar.appendChild(b);
+  };
+  bar.innerHTML = '';
+  mkShortcut(`active (${activeCount})`, 'active');
+  mkShortcut(`paused (${pausedCount})`, 'paused');
 }
 
 const _TASK_CACHE_LABELS = {
@@ -822,10 +1043,11 @@ function _renderList() {
 
   _renderTaskChips();
 
-  // Filter by the active category tag + search query, then flatten into one
-  // list (the tag chips replace the old per-category collapsible headers).
+  // Filter by the active category tag + search query, then either show the
+  // category gallery or a dedicated category page with its task list.
   const q = _taskSearch.trim().toLowerCase();
   const visible = _tasks.filter(t => {
+    if (_taskStatusFilter && String(t.status || '').toLowerCase() !== _taskStatusFilter) return false;
     if (_taskFilter && _categoryFor(t) !== _taskFilter) return false;
     if (q && !(`${t.name} ${t.prompt || ''} ${t.action || ''}`.toLowerCase().includes(q))) return false;
     return true;
@@ -843,29 +1065,138 @@ function _renderList() {
     if (ia !== ib) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
     return (a.name || '').localeCompare(b.name || '');
   });
-  if (visible.length === 0) {
-    list.innerHTML = '<div style="opacity:0.4;font-size:12px;text-align:center;padding:24px 0;">No matching tasks.</div>';
+  if (visible.length === 0 && !_activeTaskGroup) {
+    list.innerHTML = '<div class="intg-no-results">No matching tasks.</div>';
+    _tasksCascadeNext = false;
     return;
   }
 
-  for (const task of visible) {
+  const _groupKey = (task) => _categoryFor(task);
+  const _groupRank = (key) => {
+    const i = _CATEGORY_ORDER.indexOf(key);
+    return i === -1 ? _CATEGORY_ORDER.length : i;
+  };
+  let _taskListTarget = null;
+  let _tasksForPage = [];
+
+  if (_activeTaskGroup) {
+    const groupTasks = visible.filter(t => _groupKey(t) === _activeTaskGroup);
+    _tasksForPage = groupTasks;
+    const activeCount = groupTasks.filter(t => String(t.status || '').toLowerCase() === 'active').length;
+    const pausedCount = groupTasks.filter(t => String(t.status || '').toLowerCase() === 'paused').length;
+    const nextTask = groupTasks
+      .filter(t => t.status === 'active' && t.next_run)
+      .sort((a, b) => new Date(a.next_run) - new Date(b.next_run))[0];
+    const summary = [
+      activeCount ? `${activeCount} active` : '',
+      pausedCount ? `${pausedCount} paused` : '',
+      nextTask ? `Next ${_relativeTime(nextTask.next_run)}` : '',
+    ].filter(Boolean).join(' · ') || 'No active runs';
+    const iconPath = _CATEGORY_ICONS[_activeTaskGroup] || _CATEGORY_ICONS.Other;
+    const icon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${iconPath}</svg>`;
+    const page = document.createElement('div');
+    page.className = 'tasks-group-page';
+    page.dataset.taskGroup = _activeTaskGroup;
+    page.innerHTML = `
+      <div class="tasks-group-page-head">
+        <div class="tasks-group-page-title">
+          <span class="intg-logo task-group-logo">${icon}</span>
+          <div>
+            <div class="tasks-group-page-name">${_esc(_activeTaskGroup)}</div>
+            <div class="intg-cat">${groupTasks.length} task${groupTasks.length !== 1 ? 's' : ''}</div>
+          </div>
+        </div>
+        <button type="button" class="tasks-group-back" id="tasks-group-back" title="Back to all tasks" aria-label="Back to all tasks">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          All tasks
+        </button>
+      </div>
+      <div class="tasks-group-page-summary">${_esc(summary)}</div>
+    `;
+    const groupList = document.createElement('div');
+    groupList.className = 'tasks-group-page-list';
+    page.appendChild(groupList);
+    list.appendChild(page);
+    _taskListTarget = groupList;
+    page.querySelector('#tasks-group-back')?.addEventListener('click', () => {
+      _activeTaskGroup = null;
+      if (_taskSelectMode) _taskExitSelect();
+      else _renderList();
+    });
+    if (groupTasks.length === 0) {
+      groupList.innerHTML = '<div class="intg-no-results">No tasks in this group match the current filters.</div>';
+    }
+  } else {
+    const _groupKeys = [...new Set(visible.map(_groupKey))]
+      .sort((a, b) => _groupRank(a) - _groupRank(b) || a.localeCompare(b));
+    const _gallery = document.createElement('div');
+    _gallery.className = 'intg-grid tasks-group-grid';
+    list.appendChild(_gallery);
+    for (const key of _groupKeys) {
+      const groupTasks = visible.filter(t => _groupKey(t) === key);
+      const activeCount = groupTasks.filter(t => String(t.status || '').toLowerCase() === 'active').length;
+      const pausedCount = groupTasks.filter(t => String(t.status || '').toLowerCase() === 'paused').length;
+      const nextTask = groupTasks
+        .filter(t => t.status === 'active' && t.next_run)
+        .sort((a, b) => new Date(a.next_run) - new Date(b.next_run))[0];
+      const summary = [
+        activeCount ? `${activeCount} active` : '',
+        pausedCount ? `${pausedCount} paused` : '',
+        nextTask ? `Next ${_relativeTime(nextTask.next_run)}` : '',
+      ].filter(Boolean).join(' · ') || 'No active runs';
+      const statusTone = activeCount ? 'ok' : 'muted';
+      const statusLabel = activeCount ? 'Active' : pausedCount ? 'Paused' : 'Done';
+      const iconPath = _CATEGORY_ICONS[key] || _CATEGORY_ICONS.Other;
+      const icon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${iconPath}</svg>`;
+      const card = document.createElement('article');
+      card.className = 'intg-tile task-group-card';
+      card.dataset.taskGroup = key;
+      card.tabIndex = 0;
+      card.setAttribute('role', 'button');
+      card.innerHTML = `
+        <div class="intg-tile-top">
+          <span class="intg-logo task-group-logo">${icon}</span>
+          <div class="intg-tile-title">
+            <div class="intg-name">${_esc(key)}</div>
+            <div class="intg-cat">${groupTasks.length} task${groupTasks.length !== 1 ? 's' : ''}</div>
+          </div>
+        </div>
+        <div class="intg-summary">${_esc(summary)}</div>
+        <div class="intg-tile-foot">
+          <span class="intg-status intg-status-${statusTone}"><span class="intg-status-dot"></span>${statusLabel}</span>
+          <span class="intg-manage">View ›</span>
+        </div>
+      `;
+      const openGroup = () => {
+        _activeTaskGroup = key;
+        _taskFilter = null;
+        _renderList();
+      };
+      card.addEventListener('click', openGroup);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openGroup();
+        }
+      });
+      _gallery.appendChild(card);
+    }
+  }
+
+  for (const task of _tasksForPage) {
     const card = document.createElement('div');
-    card.className = 'memory-item task-card' + (task.status === 'paused' ? ' task-paused' : '');
+    card.className = 'memory-item task-card task-group-row' + (task.status === 'paused' ? ' task-paused' : '');
     card.dataset.id = task.id;
 
-    // Title row: icon + name (left); status pill + chevron/actions (right).
-    // The status pill replaces the old dot and doubles as pause/resume.
+    // Title row: icon + name + actions. Status and built-in details live in
+    // the meta line so the title gets the full tile width.
     const titleRow = document.createElement('div');
-    titleRow.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;';
-    const statusBadge = task.status === 'paused'
-      ? `<button type="button" class="task-status-badge task-state-badge task-paused-badge" data-task-status-action="resume" title="Paused - click to resume" style="position:relative;top:4px;"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><span class="task-state-label">paused</span></button>`
-      : task.status === 'active'
-        ? `<button type="button" class="task-status-badge task-state-badge task-active-badge" data-task-status-action="pause" title="Active - click to pause" style="position:relative;top:4px;"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 19 12 7 20 7 4"/></svg><span class="task-state-label">active</span></button>`
-        : '';
-    const builtinBadge = task.is_builtin
-      ? `<span class="task-builtin-badge${task.is_modified ? ' modified' : ''}" title="${task.is_modified ? 'Built-in task — edited from its default' : 'Built-in task'}">built-in${task.is_modified ? ' · edited' : ''}</span>`
+    titleRow.className = 'task-tile-title-row';
+    titleRow.style.cssText = 'display:flex;align-items:flex-start;gap:6px;cursor:pointer;';
+    const permissionBadge = _needsPermission(task)
+      ? '<span class="task-builtin-badge modified">needs permission</span>'
       : '';
-    titleRow.innerHTML = `${_taskIcon(task)}<span class="memory-item-title">${_esc(task.name)}</span>${_taskAiMark(task)}${builtinBadge}<span style="flex:1;"></span>${statusBadge}`;
+    titleRow.innerHTML = `${_taskIcon(task)}<span class="memory-item-title" title="${_escHtml(task.name)}">${_esc(task.name)}</span>${_taskAiMark(task)}${permissionBadge}<span style="flex:1;"></span>`;
 
     // ... menu button (hover to show)
     const actionsWrap = document.createElement('div');
@@ -873,8 +1204,6 @@ function _renderList() {
     const menuBtn = document.createElement('button');
     menuBtn.className = 'memory-item-btn';
     menuBtn.title = 'Actions';
-    menuBtn.style.position = 'relative';
-    menuBtn.style.top = '4px';
     menuBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -892,6 +1221,11 @@ function _renderList() {
       if (_taskClearCacheLabel(task)) {
         items.push({ label: 'Clear cache', icon: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/>', action: () => _doClearTaskCache(task.id, _taskClearCacheLabel(task)) });
       }
+      items.push({
+        label: 'Select',
+        icon: SELECT_MENU_ICON.replace(/^<svg[^>]*>|<\/svg>$/g, ''),
+        action: () => _taskEnterSelectWith(task.id),
+      });
       items.push({ label: 'Delete', icon: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>', action: () => _doDelete(task.id), danger: true });
       _showTaskDropdown(menuBtn, items);
     });
@@ -900,35 +1234,64 @@ function _renderList() {
 
     // Content area
     const content = document.createElement('div');
-    content.style.cssText = 'flex:1;min-width:0;position:relative;top:1px;';
+    content.className = 'task-tile-content';
+    content.style.cssText = 'flex:1;min-width:0;';
 
     content.appendChild(titleRow);
 
-    // Slim meta line (always visible): schedule · next · run count.
+    const categoryLine = document.createElement('div');
+    categoryLine.className = 'intg-cat task-tile-cat';
+    categoryLine.textContent = _categoryFor(task);
+    content.appendChild(categoryLine);
+
+    // Slim meta line (always visible): schedule · next · status · run count.
     const metaParts = [_scheduleLabel(task)];
     if (task.next_run && task.status === 'active') metaParts.push('Next: ' + _relativeTime(task.next_run));
     if (task.run_count > 0) metaParts.push(task.run_count + ' run' + (task.run_count !== 1 ? 's' : ''));
     const meta = document.createElement('div');
     meta.className = 'memory-item-meta';
-    meta.style.cssText = 'font-size:10px;opacity:0.4;margin-top:-1px;';
-    meta.textContent = metaParts.join(' · ');
-    content.appendChild(meta);
-
-    const statusPill = titleRow.querySelector('[data-task-status-action]');
-    if (statusPill) {
-      statusPill.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        if (statusPill.dataset.taskStatusAction === 'pause') await _doPause(task.id);
-        else await _doResume(task.id);
-      });
+    meta.style.cssText = 'font-size:10px;';
+    const statusKey = String(task.status || '').toLowerCase();
+    const statusLabel = ({ active: 'Active', paused: 'Paused', completed: 'Done' })[statusKey];
+    if (statusLabel) {
+      const tag = document.createElement('span');
+      tag.className = 'task-status-tag task-status-tag-' + statusKey;
+      tag.title = statusLabel;
+      tag.setAttribute('aria-label', statusLabel);
+      const dot = document.createElement('span');
+      dot.className = 'task-status-dot';
+      tag.appendChild(dot);
+      meta.appendChild(tag);
     }
+    if (task.is_builtin) {
+      if (meta.childNodes.length) meta.append(' · ');
+      const tag = document.createElement('span');
+      tag.className = 'task-builtin-tag';
+      tag.textContent = 'Built-in';
+      tag.title = 'Built-in task';
+      meta.appendChild(tag);
+    }
+    if (metaParts.length) {
+      if (meta.childNodes.length) meta.append(' · ');
+      meta.append(document.createTextNode(metaParts.join(' · ')));
+    }
+    content.appendChild(meta);
 
     // Expandable detail (revealed on click) — like the library doc/chat cards:
     // extra meta + last-run result + description.
     const detail = document.createElement('div');
+    detail.className = 'task-card-detail';
     detail.style.cssText = 'display:none;margin-top:7px;padding:8px 0 2px;border-top:1px solid var(--border);position:relative;';
     const detailActions = document.createElement('div');
     detailActions.style.cssText = 'display:flex;justify-content:flex-end;gap:6px;margin-top:7px;';
+    if (_needsPermission(task)) {
+      const allowBtn = document.createElement('button');
+      allowBtn.type = 'button';
+      allowBtn.className = 'memory-toolbar-btn task-detail-allow-btn';
+      allowBtn.textContent = 'Allow';
+      allowBtn.addEventListener('click', (e) => { e.stopPropagation(); _reviewTasks([task], allowBtn); });
+      detailActions.appendChild(allowBtn);
+    }
     if (task.status !== 'completed') {
       const runBtn = document.createElement('button');
       runBtn.className = 'memory-toolbar-btn task-detail-run-btn';
@@ -939,6 +1302,25 @@ function _renderList() {
         _doRunNow(task.id);
       });
       detailActions.appendChild(runBtn);
+
+      // A manually-triggered run can remain queued behind the interactive
+      // model stream. Offer the existing force-run backend path directly in
+      // the expanded task card so the user does not have to find the run in
+      // Activity first.
+      const waitingForIdle = /waiting\s+for\s+.*?to\s+be\s+idle|queued/i.test(
+        String(task.last_run_result || '')
+      );
+      if (waitingForIdle) {
+        const forceRunBtn = document.createElement('button');
+        forceRunBtn.className = 'memory-toolbar-btn task-detail-force-run-btn';
+        forceRunBtn.title = 'Run anyway, even while Odysseus is busy';
+        forceRunBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-1px;margin-right:4px;"><polygon points="6 4 20 12 6 20 6 4"/></svg>Run anyway';
+        forceRunBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          _doRunNow(task.id, true);
+        });
+        detailActions.appendChild(forceRunBtn);
+      }
     }
     const editBtn = document.createElement('button');
     editBtn.className = 'memory-toolbar-btn task-detail-edit-btn';
@@ -1005,10 +1387,11 @@ function _renderList() {
       titleRow.insertBefore(cb, titleRow.firstChild);
     }
 
-    // Title-row click: in select mode toggle the checkbox; otherwise expand.
-    titleRow.addEventListener('click', (e) => {
+    // Whole-tile click: in select mode toggle the checkbox; otherwise expand.
+    // Interactive controls and the expanded detail keep their own behavior.
+    content.addEventListener('click', (e) => {
       if (card._suppressNextClick) return;  // long-press just opened the menu
-      if (e.target.closest('.memory-item-actions')) return;
+      if (e.target.closest('.memory-item-actions, .task-card-detail, button, a, input, select, textarea')) return;
       if (_taskSelectMode) {
         if (e.target.classList.contains('memory-select-cb')) return;
         const cb = titleRow.querySelector('.memory-select-cb');
@@ -1018,13 +1401,22 @@ function _renderList() {
       const open = detail.style.display === 'none';
       detail.style.display = open ? '' : 'none';
       card.classList.toggle('expanded', open);
+      if (open) {
+        bindExpandedCardDismiss(card, () => {
+          unbindExpandedCardDismiss(card);
+          detail.style.display = 'none';
+          card.classList.remove('expanded');
+        }, 'expanded');
+      } else {
+        unbindExpandedCardDismiss(card);
+      }
     });
 
     // Long-press (mobile) opens the ⋮ actions menu.
     _attachTaskLongPress(card, menuBtn);
 
     card.appendChild(content);
-    list.appendChild(card);
+    _taskListTarget?.appendChild(card);
   }
   // Domino-in cascade on the first render-with-cards after opening — same
   // staggered entrance the gallery / document library uses. We consume the
@@ -1033,7 +1425,7 @@ function _renderList() {
   // hitting the early-return ALSO clears the flag, so creating a first task
   // afterwards won't replay the cascade — keeps the entrance scoped to the
   // very first render of the panel.
-  if (_tasksCascadeNext && list.children.length) {
+  if (_tasksCascadeNext && list.querySelector('.task-card')) {
     list.classList.remove('tasks-just-opened');
     void list.offsetWidth;  // force reflow so the class re-fires on re-add
     list.classList.add('tasks-just-opened');
@@ -1042,18 +1434,11 @@ function _renderList() {
   _tasksCascadeNext = false;
 }
 
-function _btn(label, onClick) {
-  const b = document.createElement('button');
-  b.className = 'task-btn';
-  b.textContent = label;
-  b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
-  return b;
-}
-
 function _esc(s) {
   const d = document.createElement('div');
   d.textContent = s;
-  return d.innerHTML;
+  // innerHTML leaves quotes alone, and callers use this inside attributes.
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 // Long-press a task card (mobile) to open its ⋮ actions menu. Hold 500ms;
@@ -1091,20 +1476,25 @@ function _showTaskDropdown(anchor, items) {
     else dismissOrRemove(d);
   });
   const dd = document.createElement('div');
-  dd.className = 'task-dropdown';
+  dd.className = 'dropdown session-dropdown-menu task-dropdown';
   dd._anchor = anchor;
-  dd.style.cssText = `position:fixed;z-index:${topPortalZ()};background:var(--panel);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,0.3);padding:4px;min-width:120px;`;
-  items.forEach(item => {
+  dd.style.cssText = `position:fixed;display:block;z-index:${topPortalZ()};`;
+  let addedActionDivider = false;
+  orderActionMenuItems(items).forEach((item, index, orderedItems) => {
+    if (!addedActionDivider && index > 0 && actionMenuRank(item) >= 700) {
+      const divider = document.createElement('div');
+      divider.className = 'dropdown-divider';
+      dd.appendChild(divider);
+      addedActionDivider = true;
+    }
     const btn = document.createElement('button');
-    btn.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:6px 10px;border:none;background:none;color:var(--fg);font-size:11px;font-family:inherit;cursor:pointer;border-radius:4px;transition:background 0.1s;';
-    if (item.danger) btn.style.color = 'var(--color-error)';
+    btn.className = 'dropdown-item-compact' + (item.danger ? ' dropdown-item-danger' : '');
+    btn.style.cssText = 'width:100%;border:none;background:none;font-family:inherit;text-align:left;';
     if (item.icon) {
       btn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.6;flex-shrink:0;">${item.icon}</svg><span>${item.label}</span>`;
     } else {
       btn.textContent = item.label;
     }
-    btn.addEventListener('mouseenter', () => { btn.style.background = 'color-mix(in srgb, var(--fg) 8%, transparent)'; });
-    btn.addEventListener('mouseleave', () => { btn.style.background = 'none'; });
     btn.addEventListener('click', (e) => { e.stopPropagation(); close(); item.action(); });
     dd.appendChild(btn);
   });
@@ -1191,7 +1581,6 @@ function _showPresetPicker() {
       _showForm(null, p.taskType, p.triggerType);
     });
   });
-  document.getElementById('task-preset-cancel')?.addEventListener('click', () => _renderMainView());
 
   // Describe a task in plain language → AI drafts the structured task + opens the form.
   const aiInput = document.getElementById('task-ai-input');
@@ -1247,9 +1636,9 @@ function _showForm(existing, initTaskType, initTriggerType) {
       </select>
       <div id="task-form-output-extra"></div>
 
-      <label class="task-form-label">Model <span style="opacity:0.5;font-weight:normal;font-size:10px;">(optional — overrides session default)</span></label>
+      <label class="task-form-label">Run with model <span style="opacity:0.5;font-weight:normal;font-size:10px;">(optional — uses Utility by default)</span></label>
       <select id="task-form-model" class="task-form-input">
-        <option value="">Use session default</option>
+        <option value="">Use Utility default</option>
       </select>
 
       <label class="task-form-label">Chain</label>
@@ -1381,7 +1770,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         </select>
         <div id="task-form-schedule-opts"></div>
         <div id="task-form-time-section">
-          <label class="task-form-label">Time</label>
+          <label class="task-form-label" id="task-form-time-label">Time</label>
           <div class="task-time-picker" id="task-form-time-wrap"></div>
         </div>
       `;
@@ -1390,10 +1779,15 @@ function _showForm(existing, initTaskType, initTriggerType) {
       let initH = 9, initM = 0;
       if (existing && existing.scheduled_time) {
         const [uh, um] = existing.scheduled_time.split(':').map(Number);
-        const d = new Date();
-        d.setUTCHours(uh, um, 0, 0);
-        initH = d.getHours();
-        initM = d.getMinutes();
+        if (existing.timezone && existing.schedule !== 'once') {
+          initH = uh;
+          initM = um;
+        } else {
+          const d = new Date();
+          d.setUTCHours(uh, um, 0, 0);
+          initH = d.getHours();
+          initM = d.getMinutes();
+        }
       }
       _buildTimePicker('task-form-time-wrap', initH, initM);
 
@@ -1405,6 +1799,9 @@ function _showForm(existing, initTaskType, initTriggerType) {
         const sched = schedSelect.value;
         const timeSection = document.getElementById('task-form-time-section');
         if (timeSection) timeSection.style.display = sched === 'cron' ? 'none' : '';
+        const timeLabel = document.getElementById('task-form-time-label');
+        // A one-off task has a full date, which the browser sends in UTC.
+        if (timeLabel) timeLabel.textContent = existing?.timezone && sched !== 'once' ? `Time (${existing.timezone})` : 'Time';
         if (sched === 'weekly') {
           const label = document.createElement('label');
           label.className = 'task-form-label';
@@ -1446,7 +1843,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         } else if (sched === 'cron') {
           const label = document.createElement('label');
           label.className = 'task-form-label';
-          label.textContent = 'Cron expression';
+          label.textContent = `Cron expression (${existing?.timezone || 'UTC'})`;
           schedOpts.appendChild(label);
           const inp = document.createElement('input');
           inp.type = 'text';
@@ -1584,7 +1981,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
 
   // Populate model dropdown from /api/models. Value is "endpoint_url::model"
   // so a single field encodes both the model name and which endpoint to call.
-  // Blank value (option 0) = inherit session default.
+  // Blank value (option 0) = inherit the background-task Utility/Default chain.
   fetch(`${API_BASE}/api/models`, { credentials: 'same-origin' })
     .then(r => r.json())
     .then(data => {
@@ -1750,7 +2147,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         payload.cron_expression = cronVal;
       } else {
         const timeVal = _getTimePickerValue('task-form-time-wrap');
-        payload.scheduled_time = _localTimeToUtc(timeVal);
+        payload.scheduled_time = existing?.timezone && payload.schedule !== 'once' ? timeVal : _localTimeToUtc(timeVal);
 
         const dayInput = document.getElementById('task-form-day');
         if (dayInput) payload.scheduled_day = parseInt(dayInput.value, 10);
@@ -1938,19 +2335,17 @@ async function _doClearTaskCache(id, label = 'cache') {
   }
 }
 
-async function _doToggleAll() {
-  // If any task is active → pause all. Else resume all paused tasks.
-  const hasActive = _tasks.some(t => t.status === 'active');
-  const targets = _tasks.filter(t => t.status === (hasActive ? 'active' : 'paused'));
+async function _doToggleAll(pause) {
+  const targets = _tasks.filter(t => t.status === (pause ? 'active' : 'paused'));
   if (targets.length === 0) {
-    if (uiModule) uiModule.showToast('No tasks to ' + (hasActive ? 'pause' : 'resume'));
+    if (uiModule) uiModule.showToast('No tasks to ' + (pause ? 'pause' : 'resume'));
     return;
   }
-  const verb = hasActive ? 'Pause' : 'Resume';
+  const verb = pause ? 'Pause' : 'Resume';
   let confirmed = true;
   if (uiModule?.styledConfirm) {
     confirmed = await uiModule.styledConfirm(
-      `${verb} all ${targets.length} ${hasActive ? 'active' : 'paused'} task(s)?`,
+      `${verb} all ${targets.length} ${pause ? 'active' : 'paused'} task(s)?`,
       { confirmText: verb + ' all' }
     );
   } else if (typeof confirm === 'function') {
@@ -1960,7 +2355,7 @@ async function _doToggleAll() {
   let ok = 0, fails = [];
   for (const t of targets) {
     try {
-      if (hasActive) await _pauseTask(t.id);
+      if (pause) await _pauseTask(t.id);
       else await _resumeTask(t.id);
       ok++;
     } catch (e) {
@@ -1976,26 +2371,27 @@ async function _doToggleAll() {
 }
 
 function _syncPauseAllButton() {
-  const btn = document.getElementById('tasks-pause-all-btn');
-  if (!btn) return;
-  const pauseIco = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-1px;margin-right:3px;"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
-  const playIco = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-1px;margin-right:3px;"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+  const toggle = document.getElementById('tasks-pause-all-btn');
+  const input = toggle?.querySelector('input');
+  if (!toggle || !input) return;
   const hasActive = _tasks.some(t => t.status === 'active');
   const hasPaused = _tasks.some(t => t.status === 'paused');
   if (hasActive) {
-    btn.innerHTML = pauseIco + 'Pause all';
-    btn.title = 'Pause every active task';
-    btn.style.opacity = '1';
-    btn.disabled = false;
+    // The switch is "tasks on": checked means at least one task is running.
+    input.checked = true;
+    input.disabled = false;
+    toggle.title = 'Tasks on — turn off to pause all active tasks';
+    toggle.setAttribute('aria-label', 'Tasks on. Turn off to pause all active tasks.');
   } else if (hasPaused) {
-    btn.innerHTML = playIco + 'Resume all';
-    btn.title = 'Resume every paused task';
-    btn.style.opacity = '1';
-    btn.disabled = false;
+    input.checked = false;
+    input.disabled = false;
+    toggle.title = 'Tasks paused — turn on to resume all paused tasks';
+    toggle.setAttribute('aria-label', 'Tasks paused. Turn on to resume all paused tasks.');
   } else {
-    btn.innerHTML = pauseIco + 'Pause all';
-    btn.style.opacity = '0.4';
-    btn.disabled = true;
+    input.checked = false;
+    input.disabled = true;
+    toggle.title = 'No active or paused tasks';
+    toggle.setAttribute('aria-label', 'No active or paused tasks');
   }
 }
 
@@ -2034,6 +2430,7 @@ function _runToActivityEntry(r) {
     ts: r.finished_at || r.started_at,
     status: r.status,
     model: r.model || '',
+    imagesAsLinks: r.images_as_links === true,
     endpointUrl: r.endpoint_url || '',
     sessionId: r.session_id || '',
     researchId: r.research_id || '',
@@ -2063,10 +2460,12 @@ async function _renderCompletedView() {
         <button class="memory-toolbar-btn" id="tasks-completed-refresh" title="Refresh" style="margin-left:auto;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><path d="M1 4v6h6"/><path d="M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>
       </div>
       <p class="memory-desc">Completed assistant/research outputs you can open in chat.</p>
+      <div id="tasks-completed-status-chips" class="tasks-activity-filters" style="display:none;gap:5px;flex-wrap:wrap;margin:0 0 8px;position:relative;top:-2px;"></div>
       <div id="tasks-completed-list" class="memory-list tasks-activity-list tasks-completed-list" style="flex:1;overflow:auto;font-size:13px;min-height:0;"></div>
     </div>
   `;
   document.getElementById('tasks-completed-refresh')?.addEventListener('click', _renderCompletedView);
+  _renderCompletedTaskStatusShortcuts();
   const list = document.getElementById('tasks-completed-list');
   list?.appendChild(spinnerModule.createLoadingRow('Loading…'));
   try {
@@ -2079,9 +2478,15 @@ async function _renderCompletedView() {
     _syncCompletedTabCount(finished.length);
     if (!list) return;
     if (finished.length === 0) {
+      if (_completedFallbackToTasksOnce) {
+        _completedFallbackToTasksOnce = false;
+        _switchTab('tasks');
+        return;
+      }
       list.innerHTML = '<div class="doclib-empty task-completed-empty">No completed task outputs yet.</div>';
       return;
     }
+    _completedFallbackToTasksOnce = false;
     list.innerHTML = finished.map(_renderCompletedPreviewEntry).join('');
     if (_completedHasMore) {
       list.insertAdjacentHTML('beforeend', `
@@ -2256,6 +2661,7 @@ let _activityLimit = 40;
 let _activityHasMore = false;
 let _completedLimit = 40;
 let _completedHasMore = false;
+let _completedFallbackToTasksOnce = false;
 
 function _syncCompletedTabCount(count) {
   const el = document.getElementById('tasks-completed-tab-count');
@@ -2367,14 +2773,26 @@ function _wireActivityRows(list) {
   // counter). No-op when there's nothing to tick.
   _startActivityTimers(list);
   list.querySelectorAll('.task-log-row').forEach(row => {
+    const toggleRow = () => {
+      const open = !row.classList.contains('expanded');
+      row.classList.toggle('expanded', open);
+      if (open) {
+        bindExpandedCardDismiss(row, () => {
+          unbindExpandedCardDismiss(row);
+          row.classList.remove('expanded');
+        }, 'expanded');
+      } else {
+        unbindExpandedCardDismiss(row);
+      }
+    };
     // Click anywhere on the row to toggle expand.
     // Buttons inside still get their own handlers via stopPropagation.
     if (!row.classList.contains('is-skipped')) {
-      row.addEventListener('click', () => row.classList.toggle('expanded'));
+      row.addEventListener('click', toggleRow);
     }
     row.querySelector('.task-log-row-toggle')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      row.classList.toggle('expanded');
+      toggleRow();
     });
     row.querySelector('.task-log-open-chat')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2448,12 +2866,18 @@ function _renderCompletedPreviewEntry(entry) {
     .trim();
   let body;
   try {
-    body = markdownModule.mdToHtml(cleaned);
+    body = markdownModule.withImagesAsLinks(entry.imagesAsLinks, () => markdownModule.mdToHtml(cleaned));
   } catch {
     body = _escHtml(cleaned);
   }
   const title = _escHtml(entry.taskName || 'Task');
   const time = `<span class="task-log-time" title="${_escHtml(tsAbs)}">${_escHtml(tsLabel)}</span>`;
+  const reportButton = entry.researchId
+    ? `<button class="doclib-chat-open-btn task-completed-report-btn" type="button" title="Open the visual research report">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            Visual Report
+          </button>`
+    : '';
   return `
     <div class="memory-item doclib-chat-row task-completed-preview-row" data-entry-idx="${entryIdx}">
       <div class="doclib-chat-header task-completed-preview-head">
@@ -2472,6 +2896,7 @@ function _renderCompletedPreviewEntry(entry) {
           </div>
         </div>
         <div class="doclib-chat-preview-actions">
+          ${reportButton}
           <button class="doclib-chat-copy-btn task-completed-copy-btn" type="button">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             Copy
@@ -2487,6 +2912,17 @@ function _renderCompletedPreviewEntry(entry) {
 }
 
 function _wireCompletedPreviewRows(list) {
+  list.querySelectorAll('.task-completed-report-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const row = btn.closest('.task-completed-preview-row');
+      const idx = parseInt(row?.dataset.entryIdx || '-1', 10);
+      const entry = _activityEntries[idx];
+      if (entry?.researchId) {
+        window.open(`${API_BASE}/api/research/report/${encodeURIComponent(entry.researchId)}`, '_blank');
+      }
+    });
+  });
   list.querySelectorAll('.task-completed-open-chat').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2680,7 +3116,8 @@ function _renderActivityEntry(entry, opts = {}) {
     resultHtml = '';
   } else {
     try {
-      resultHtml = markdownModule.processWithThinking(markdownModule.squashOutsideCode(entry.result || ''));
+      resultHtml = markdownModule.withImagesAsLinks(entry.imagesAsLinks,
+        () => markdownModule.processWithThinking(markdownModule.squashOutsideCode(entry.result || '')));
     } catch {
       resultHtml = `<pre style="white-space:pre-wrap;word-break:break-word;">${_escHtml(entry.result || '')}</pre>`;
     }
@@ -2749,7 +3186,17 @@ function _renderActivityEntry(entry, opts = {}) {
   if (hasResult && entry.taskId) {
     actionBtn += `<button class="task-log-run-again" type="button" title="Run this task again">
          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-         Run again
+       Run again
+       </button>`;
+  }
+  // Keep the bypass action in the same visible action strip as the other
+  // task controls. It is specifically for queued runs waiting on the model
+  // idle gate; completed rows retain the normal "Run again" action.
+  const waitingForIdle = /waiting\s+for\s+.*?to\s+be\s+idle/i.test(String(entry.result || ''));
+  if (entry.taskId && (_isRunning && entry.status === 'queued' || waitingForIdle)) {
+      actionBtn += `<button class="task-log-run-again task-log-force-run task-log-force-run-action" type="button" title="Run anyway, even while Odysseus is busy">
+         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+         Run anyway
        </button>`;
   }
   // Running rows replace the relative-time on the right with "Running NN" + a
@@ -2764,9 +3211,8 @@ function _renderActivityEntry(entry, opts = {}) {
     const stale = !isQueued && (Date.now() - startMs) > 30 * 60 * 1000;
     const label = isQueued ? 'Queued' : stale ? 'Still running' : 'Running';
     const elapsedInit = isQueued ? '' : `<span class="task-log-running-elapsed" data-since="${startMs}">${_fmtElapsed(Date.now() - startMs)}</span>`;
-    const forceBtn = isQueued && entry.taskId ? `<button class="task-log-force-run" type="button" title="Start now in parallel, bypassing the queue"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>Start now</span></button>` : '';
     const stopBtn = entry.taskId ? `<button class="task-log-stop" type="button" title="Stop this task"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>` : '';
-    rightHtml = `<span class="task-log-running-inline"><span class="task-log-running-label">${label}</span>${elapsedInit}<span data-spin-here="1"></span>${forceBtn}${stopBtn}</span>`;
+    rightHtml = `<span class="task-log-running-inline"><span class="task-log-running-label">${label}</span>${elapsedInit}<span data-spin-here="1"></span>${stopBtn}</span>`;
   } else {
     rightHtml = `<span class="task-log-time" title="${_escHtml(tsAbs)}">${_escHtml(tsLabel)}</span>`;
   }
@@ -2809,17 +3255,13 @@ function _renderActivityEntry(entry, opts = {}) {
   `;
 }
 
-function _escHtml(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
 // ---- Main view ----
 
 // Tasks list view state — search query + active category tag + select mode.
 let _taskSearch = '';
 let _taskFilter = null;
+let _taskStatusFilter = null;
+let _activeTaskGroup = null;
 let _taskSort = 'recent';
 let _taskSelectMode = false;
 const _taskSelected = new Set();
@@ -2869,53 +3311,119 @@ async function _aiDraftTask(inputEl, btnEl) {
   }
 }
 
+const _TASK_SORT_ICONS = {
+  recent: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>',
+  name: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6"></path></svg>',
+  status: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h4"></path></svg>',
+};
+
+function _enhanceTaskSortSelect(select) {
+  if (!select || select.dataset.enhanced === 'true') return;
+  select.dataset.enhanced = 'true';
+  const picker = document.createElement('div');
+  picker.className = 'email-filter-picker library-sort-picker tasks-sort-picker';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'email-filter-btn library-sort-btn';
+  button.setAttribute('aria-haspopup', 'listbox');
+  button.setAttribute('aria-expanded', 'false');
+  const menu = document.createElement('div');
+  menu.className = 'email-filter-menu library-sort-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.hidden = true;
+  const icon = value => _TASK_SORT_ICONS[value] || _TASK_SORT_ICONS.recent;
+  const render = () => {
+    const selected = select.options[select.selectedIndex] || select.options[0];
+    button.innerHTML = `<span class="email-filter-current"><span class="email-filter-icon">${icon(selected?.value)}</span><span class="email-filter-label"></span></span><svg class="email-filter-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
+    button.querySelector('.email-filter-label').textContent = selected?.textContent || 'Recent';
+    menu.replaceChildren(...Array.from(select.options, option => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'email-filter-item library-sort-item';
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(option.value === select.value));
+      item.innerHTML = `<span class="email-filter-item-icon">${icon(option.value)}</span><span class="email-filter-item-label"></span>`;
+      item.querySelector('.email-filter-item-label').textContent = option.textContent;
+      item.addEventListener('click', () => {
+        select.value = option.value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        menu.hidden = true;
+        button.setAttribute('aria-expanded', 'false');
+        render();
+      });
+      return item;
+    }));
+  };
+  button.addEventListener('click', () => {
+    const open = menu.hidden;
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+  });
+  select.addEventListener('change', render);
+  select.parentNode.insertBefore(picker, select);
+  picker.append(select, button, menu);
+  select.style.display = 'none';
+  render();
+}
+
 function _renderMainView() {
   const modal = document.getElementById('tasks-modal');
   if (!modal) return;
   const body = modal.querySelector('.modal-body');
   if (!body) return;
+  // A rebuilt page starts outside select mode, with the bar hidden.
+  _taskSelectMode = false;
+  _taskSelected.clear();
 
   body.innerHTML = `
-    <div class="admin-card" style="flex:1;display:flex;flex-direction:column;overflow:hidden;position:relative;top:-2px;">
-      <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:2px;">
-        <h2 style="margin:0;padding:0;line-height:1;position:relative;top:-4px;">Ongoing Tasks <span id="tasks-head-count" class="memory-count" style="font-size:0.6em;opacity:0.6;font-weight:normal"></span></h2>
-        <button class="memory-toolbar-btn" id="tasks-pause-all-btn" title="Pause all active tasks" style="margin-left:auto;">Pause all</button>
-      </div>
-      <p class="memory-desc" style="position:relative;top:-4px;">Scheduled prompts and actions that run automatically. Results appear in a dedicated session.</p>
-      <div class="memory-toolbar">
-        <div class="memory-category-filters" style="display:flex;align-items:center;gap:6px;">
-          <select class="memory-sort-select" id="tasks-sort" aria-label="Sort tasks" title="Sort tasks" style="position:relative;top:-4px;width:86px;font-size:11px;height:24px;">
-            <option value="recent">Recent</option>
-            <option value="name">A–Z</option>
-            <option value="status">Status</option>
-          </select>
-          <button class="memory-toolbar-btn" id="tasks-select-btn" title="Select tasks" style="position:relative;top:-7px;">Select</button>
+    <div class="admin-card tasks-gallery" style="flex:1;display:flex;flex-direction:column;overflow:hidden;position:relative;top:0;">
+      <div class="tasks-gallery-head">
+        <h2 style="margin:0;padding:0;line-height:1;position:relative;top:0;display:inline-flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent,var(--red));" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><path d="M9 16l2 2 4-4"></path></svg>Tasks <span id="tasks-head-count" class="memory-count" style="font-size:0.6em;opacity:0.6;font-weight:normal"></span></h2>
+        <div class="tasks-gallery-head-actions">
+          <label class="admin-switch tasks-pause-all-toggle" id="tasks-pause-all-btn" title="Pause every active task" aria-label="Pause every active task">
+            <input type="checkbox" id="tasks-pause-all-toggle" aria-label="Pause every active task">
+            <span class="admin-slider"></span>
+          </label>
+          <button class="memory-toolbar-btn tasks-add-btn" id="tasks-add-btn" title="Add task">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Add
+          </button>
         </div>
-        <input type="text" id="tasks-search" placeholder="Search tasks…" class="memory-search-input" value="${_esc(_taskSearch)}" style="position:relative;top:-4px;" />
       </div>
-      <div id="tasks-bulk-bar" class="memory-bulk-bar${_taskSelectMode ? '' : ' hidden'}" style="position:relative;top:-4px;">
+      <p class="memory-desc">Scheduled prompts and actions, grouped by area. Open a category to see its tasks.</p>
+      <div class="intg-gallery-toolbar tasks-gallery-toolbar">
+        <label class="intg-search" for="tasks-search">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="tasks-search" placeholder="Search tasks…" autocomplete="off" value="${_esc(_taskSearch)}" />
+        </label>
+        <div id="tasks-filter-chips" class="intg-filter-row"></div>
+      </div>
+      <div id="tasks-bulk-bar" class="memory-bulk-bar hidden">
         <label class="memory-bulk-check-all" style="position:relative;top:0px;"><input type="checkbox" id="tasks-select-all" /> All</label>
         <span id="tasks-selected-count">0 Selected</span>
         <button id="tasks-bulk-delete" class="memory-toolbar-btn danger" style="position:relative;top:-2px;" disabled><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Delete</button>
         <button id="tasks-bulk-cancel" class="memory-toolbar-btn" title="Cancel (Esc)" style="margin-left:4px;padding:3px 6px;position:relative;top:-2px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
-      <div id="tasks-filter-chips" class="tasks-activity-filters" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;position:relative;top:-4px;"></div>
-      <div id="tasks-list" class="memory-list" style="flex:1;gap:4px;position:relative;top:-4px;"></div>
+      <div id="tasks-list" class="tasks-gallery-list"></div>
     </div>
   `;
 
   const searchEl = document.getElementById('tasks-search');
   if (searchEl) searchEl.addEventListener('input', () => { _taskSearch = searchEl.value; _renderList(); });
 
-  const sortEl = document.getElementById('tasks-sort');
-  if (sortEl) { sortEl.value = _taskSort; sortEl.addEventListener('change', () => { _taskSort = sortEl.value; _renderList(); }); }
+  _enableTaskChipDragScroll(document.getElementById('tasks-filter-chips'));
 
-  const selectBtn = document.getElementById('tasks-select-btn');
-  if (selectBtn) {
-    selectBtn.classList.toggle('active', _taskSelectMode);
-    selectBtn.addEventListener('click', () => _taskSelectMode ? _taskExitSelect() : _taskEnterSelect());
-  }
-  document.getElementById('tasks-pause-all-btn')?.addEventListener('click', () => _doToggleAll());
+  document.getElementById('tasks-add-btn')?.addEventListener('click', () => _switchTab('new'));
+  document.getElementById('tasks-pause-all-toggle')?.addEventListener('change', async () => {
+    const input = document.getElementById('tasks-pause-all-toggle');
+    if (!input) return;
+    const pause = !input.checked;
+    input.disabled = true;
+    await _doToggleAll(pause);
+    // A cancelled confirmation does not rebuild the header, so restore the
+    // switch to the actual task state in that case.
+    if (document.getElementById('tasks-pause-all-toggle') === input) _syncPauseAllButton();
+  });
+
   document.getElementById('tasks-select-all')?.addEventListener('change', _taskToggleSelectAll);
   document.getElementById('tasks-bulk-cancel')?.addEventListener('click', _taskExitSelect);
   document.getElementById('tasks-bulk-delete')?.addEventListener('click', _taskBulkDelete);
@@ -2933,6 +3441,22 @@ function _renderMainView() {
 
 // ---- Modal ----
 
+let _pendingTaskDraft = null;
+
+export function openTaskDraft(draft = {}) {
+  const wasOpen = _open;
+  _pendingTaskDraft = { ...(draft || {}) };
+  openTasks();
+  if (wasOpen) {
+    const pending = _pendingTaskDraft;
+    _pendingTaskDraft = null;
+    requestAnimationFrame(() => {
+      if (!document.getElementById('tasks-modal')) return;
+      _showForm({ ...pending, id: null }, pending?.task_type || 'llm', pending?.trigger_type || 'schedule');
+    });
+  }
+}
+
 export function openTasks(focusId, opts) {
   startNotificationPolling();
   const o = opts || {};
@@ -2946,10 +3470,17 @@ export function openTasks(focusId, opts) {
     else if (openCompletedForNotification) _switchTab('completed');
     if (o.filter !== undefined) { _taskFilter = o.filter; _renderList(); }
     if (focusId) _focusTask(focusId);
+    if (o.focusAction !== undefined) {
+      const target = _tasks.find(t => t && t.action === o.focusAction);
+      if (target) _focusTask(target.id, { expand: true });
+      else _pendingFocusAction = o.focusAction;
+    }
     return;
   }
+  _activeTaskGroup = null;
   if (o.filter !== undefined) _taskFilter = o.filter;
   _pendingFocusTaskId = focusId || null;
+  _pendingFocusAction = o.focusAction || null;
   _open = true;
   _tasksCascadeNext = true;
   _viewingRuns = null;
@@ -2965,7 +3496,7 @@ export function openTasks(focusId, opts) {
       <div class="modal-header">
         <h4 style="position:relative;top:-2px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:6px"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3L2 6"/><path d="M22 6l-3-3"/></svg>Tasks</h4>
         <span style="flex:1"></span>
-        <button class="close-btn" id="tasks-close">✖</button>
+        <button class="close-btn" id="tasks-close" aria-label="Close">✖</button>
       </div>
       <div class="memory-tabs tasks-tabs" role="tablist">
         <button class="memory-tab tasks-tab active" data-tab="tasks" role="tab" aria-selected="true">
@@ -2985,6 +3516,7 @@ export function openTasks(focusId, opts) {
           Add
         </button>
       </div>
+      <div id="tasks-permission-note" class="tasks-permission-note" role="status" hidden></div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;overflow:hidden;"></div>
       <div class="tasks-clock" id="tasks-clock"></div>
     </div>
@@ -3054,14 +3586,27 @@ export function openTasks(focusId, opts) {
   // of an empty modal-body that fills in after the fetch resolves — that delay
   // was visible as a "flicker" right after opening.
   _activeTab = 'tasks';
+  _completedFallbackToTasksOnce = false;
   _switchTab(openActivityForFailure ? 'activity' : openCompletedForNotification ? 'completed' : 'tasks');
   _fetchTasks().then(() => {
     // Re-render so the list swaps the Loading row for real cards.
-    _renderList();
+    if (_activeTab === 'completed') _renderCompletedTaskStatusShortcuts();
+    else _renderList();
     _syncPauseAllButton();
     if (_pendingFocusTaskId) {
       _focusTask(_pendingFocusTaskId);
       _pendingFocusTaskId = null;
+    }
+    if (_pendingFocusAction) {
+      const target = _tasks.find(t => t && t.action === _pendingFocusAction);
+      if (target) _focusTask(target.id, { expand: true });
+      _pendingFocusAction = null;
+    }
+    if (_pendingTaskDraft) {
+      const pending = _pendingTaskDraft;
+      _pendingTaskDraft = null;
+      _showForm({ ...pending, id: null }, pending?.task_type || 'llm', pending?.trigger_type || 'schedule');
+      return;
     }
     _runFirstOpenOnboarding();
   });
@@ -3071,7 +3616,7 @@ let _pendingFocusTaskId = null;
 
 // Scroll to + briefly highlight a task card by id. Used by the chat
 // anchor-link delegate ([Name](#task-<id>)).
-function _focusTask(taskId) {
+function _focusTask(taskId, { expand = false } = {}) {
   if (!taskId) return;
   // Find the task card with this id and scroll-into-view + flash it. Backend
   // task IDs are UUIDs so the unescaped selector is safe in practice; if that
@@ -3079,6 +3624,18 @@ function _focusTask(taskId) {
   setTimeout(() => {
     const card = document.querySelector(`.task-card[data-id="${taskId}"], [data-id="${taskId}"]`);
     if (!card) return;
+    if (expand) {
+      const detail = card.querySelector('.task-card-detail');
+      if (detail) {
+        detail.style.display = '';
+        card.classList.add('expanded');
+        bindExpandedCardDismiss(card, () => {
+          unbindExpandedCardDismiss(card);
+          detail.style.display = 'none';
+          card.classList.remove('expanded');
+        }, 'expanded');
+      }
+    }
     card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     card.classList.add('task-card-flash');
     setTimeout(() => card.classList.remove('task-card-flash'), 2000);
@@ -3154,7 +3711,8 @@ async function _pollTaskNotifications() {
         if (!fired && uiModule) uiModule.showToast(title + ': ' + n.body.slice(0, 140), { duration: 7000 });
         continue;
       }
-      const msg = `Task ${ok ? 'finished' : 'failed'}: ${n.task_name}`;
+      const outcome = ok ? 'finished' : n.status === 'aborted' ? 'interrupted' : 'failed';
+      const msg = `Task ${outcome}: ${n.task_name}`;
       if (!uiModule) continue;
       if (ok) uiModule.showToast(msg, { duration: 5000 });
       else {
@@ -3176,13 +3734,6 @@ function startNotificationPolling() {
   _notifInterval = setInterval(_pollTaskNotifications, 30000);
 }
 
-function stopNotificationPolling() {
-  if (_notifInterval) {
-    clearInterval(_notifInterval);
-    _notifInterval = null;
-  }
-}
-
-const tasksModule = { openTasks, closeTasks, isTasksOpen, startNotificationPolling, stopNotificationPolling };
+const tasksModule = { openTasks, closeTasks, isTasksOpen, startNotificationPolling, };
 export default tasksModule;
 window.tasksModule = tasksModule;

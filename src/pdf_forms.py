@@ -25,6 +25,9 @@ _PYMUPDF_MISSING = (
     "`pip install -r requirements-optional.txt` (note: PyMuPDF is AGPL-3.0)."
 )
 
+# Reserved PDF appearance-state name for an unchecked checkbox.
+_PDF_OFF_STATE = "Off"
+
 
 def _require_fitz():
     """Raise a clear error if the optional PyMuPDF dependency is absent."""
@@ -106,7 +109,7 @@ def _infer_label(page: "fitz.Page", rect: "fitz.Rect", page_words: list) -> str:
             continue
         # Same line, to the left
         if abs((wy0 + wy1) / 2 - (rect.y0 + rect.y1) / 2) < line_tol and wx1 <= rect.x0 + 1:
-            candidates_left.append((rect.x0 - wx1, wx0, text))
+            candidates_left.append((rect.x0 - wx1, wx0, text, wy0, wy1))
         # Above, horizontally overlapping
         elif wy1 <= rect.y0 + 1 and not (wx1 < rect.x0 or wx0 > rect.x1):
             candidates_above.append((rect.y0 - wy1, wx0, text))
@@ -122,9 +125,18 @@ def _infer_label(page: "fitz.Page", rect: "fitz.Rect", page_words: list) -> str:
         same.sort(key=lambda c: c[1])
         return " ".join(c[2] for c in same).strip()
 
-    label = _join_nearest(candidates_left, gap_limit=200.0)
-    if label:
-        return label
+    candidates_left.sort(key=lambda c: c[0])
+    if candidates_left and candidates_left[0][0] <= 200.0:
+        label_words = [candidates_left[0]]
+        for cand in candidates_left[1:]:
+            line_top, line_bottom = label_words[0][3:5]
+            if not line_top < (cand[3] + cand[4]) / 2 < line_bottom:
+                continue
+            # Words of one label sit a space apart; a wider gap is another column.
+            if label_words[-1][1] - (rect.x0 - cand[0]) > cand[4] - cand[3]:
+                break
+            label_words.append(cand)
+        return " ".join(c[2] for c in reversed(label_words)).strip()
     return _join_nearest(candidates_above, gap_limit=40.0)
 
 
@@ -171,6 +183,8 @@ def extract_fields(path: str) -> list[dict[str, Any]]:
                     label = _infer_label(page, w.rect, words)
                 value = w.field_value if w.field_value is not None else ""
                 on_state = _widget_on_state(w) if wtype == "checkbox" else ""
+                if wtype == "checkbox" and value == _PDF_OFF_STATE:
+                    value = ""
 
                 if name not in grouped:
                     # AdobeSign-style signature placeholders are stored as
@@ -300,7 +314,7 @@ def stamp_annotations(
                     # baseline of a line box sits at fontsize × (lh + 0.6) / 2
                     # from the line-box top (half the leading above the glyph,
                     # half below, ascent ≈ 0.8 × fontsize).
-                    fontsize = 11.0
+                    fontsize = max(6.0, min(72.0, float(ann.get("font_size") or 11.0)))
                     # Stride between lines is tuned to match what the editor
                     # shows: the editor's textarea renders text larger than
                     # 11pt (cqh-based ≈ 1.5% of page-image height ≈ 17pt for
@@ -385,12 +399,12 @@ def fill_fields(source_path: str, output_path: str, values: dict[str, Any]) -> i
                     on_state = _widget_on_state(w)
                     if isinstance(new_value, bool):
                         # Single checkbox: bool semantics
-                        w.field_value = (on_state or "Yes") if new_value else "Off"
+                        w.field_value = (on_state or "Yes") if new_value else _PDF_OFF_STATE
                     else:
                         # Choice/radio group: only the widget whose on_state matches
                         # gets that on_state; the rest go Off.
                         chosen = "" if new_value is None else str(new_value).strip()
-                        w.field_value = on_state if on_state and on_state == chosen else "Off"
+                        w.field_value = on_state if on_state and on_state == chosen else _PDF_OFF_STATE
                 else:
                     w.field_value = "" if new_value is None else str(new_value)
                 w.update()

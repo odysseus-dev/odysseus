@@ -1,11 +1,14 @@
 # routes/memory_routes.py
 from fastapi import APIRouter, Form, HTTPException, Request, UploadFile, File
+from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Dict, Any, Optional, List
 import json
 import os
 import re
 import tempfile
 import time
+import uuid
 from datetime import datetime
 import logging
 
@@ -26,7 +29,9 @@ from core.session_manager import SessionManager
 from src.request_models import MemoryAddRequest
 from core.database import SessionLocal
 from src.llm_core import llm_call_async
-from services.memory.memory_extractor import audit_memories
+from services.memory.remember import index_id, remember
+from services.memory.tidy import ask_model, tidy_memories
+from src.memory import SharedMemoryId, drop_memory, only_memory, rewrite_memory
 from src.auth_helpers import get_current_user, require_user
 from src.endpoint_resolver import resolve_endpoint
 from src.task_endpoint import resolve_task_endpoint
@@ -35,20 +40,14 @@ from src.upload_limits import read_upload_limited, MEMORY_IMPORT_MAX_BYTES
 logger = logging.getLogger(__name__)
 
 
-def _load_for_update(memory_manager) -> List[Dict[str, Any]]:
-    """Load the whole store for a read-modify-write cycle.
-
-    A transient read failure must not look like an empty store: the caller
-    would append to ``[]`` and save that back, atomically destroying every
-    existing memory (issue #5673). Surface it as a 503 and change nothing.
-    """
+@contextmanager
+def _store_errors():
+    """A store that cannot be read is an error to report. Nothing was changed (issue #5673)."""
     try:
-        return memory_manager.load_all_for_update()
-    except MemoryStoreUnreadable as e:
-        logger.error("Refusing to rewrite the memory store: %s", e)
-        raise HTTPException(
-            503, "Memory store is temporarily unreadable — no changes were made."
-        )
+        yield
+    except MemoryStoreUnreadable as error:
+        logger.error("Refusing to rewrite the memory store: %s", error)
+        raise HTTPException(503, "Memory store is temporarily unreadable. Nothing was changed.") from error
 
 
 def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionManager, memory_vector=None):
@@ -70,17 +69,40 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         if user is not None and getattr(session_obj, "owner", None) != user:
             raise HTTPException(404, "Session not found")
 
-    def _verify_memory_owner(memory: dict, user: Optional[str]):
-        """Raise 404 if user doesn't own this memory.
+    def _change_id(request: Request, memory_id: str, change: Callable[[list, list], Any], *, index: bool = True):
+        """Apply ``change(entries, own)``, where ``own`` are the caller's memories with this id.
 
-        SECURITY: strict ownership — previously `mem_owner and mem_owner != user`
-        allowed any user to read/edit/delete memories with an empty/null owner
-        field, which leaked legacy data across the multi-user deploy.
+        Another account can have the same id. Its memories are never in ``own``.
         """
-        if user is None:
-            return  # Auth disabled
-        if memory.get("owner") != user:
-            raise HTTPException(404, "Memory not found")
+        user = _owner(request)
+
+        def apply(entries):
+            own = [e for e in entries if isinstance(e, dict) and e.get("id") == memory_id
+                   and (user is None or e.get("owner") == user)]
+            if not own:
+                raise HTTPException(404, f"Memory item {memory_id} not found")
+            return change(entries, own)
+
+        with _store_errors():
+            result = memory_manager.change(apply)
+        if index:
+            index_id(memory_vector, memory_manager, memory_id)
+        return result
+
+    def change_one(request: Request, memory_id: str, edit: Optional[Callable[[dict], None]], **options) -> dict:
+        """Edit one of the caller's memories in the store, or delete it if ``edit`` is None."""
+        def change(entries, own):
+            try:
+                entry = only_memory(own)
+            except SharedMemoryId as error:
+                raise HTTPException(409, str(error)) from error
+            if edit is None:
+                drop_memory(entries, entry)
+            else:
+                edit(entry)
+            return entry
+
+        return _change_id(request, memory_id, change, **options)
 
     @router.post("/debug")
     def debug_memory_relevance(request: Request, query: str = Form(...)):
@@ -118,10 +140,6 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         text = (memory_data.text or "").strip()
         if not text:
             raise HTTPException(400, "empty memory")
-        user_mem = memory_manager.load(owner=user)
-        if memory_manager.find_duplicates(text, user_mem):
-            return {"ok": True, "count": len(user_mem), "message": "Memory already exists"}
-
         if memory_data.session_id:
             try:
                 session_obj = session_manager.get_session(memory_data.session_id)
@@ -129,22 +147,18 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                 raise HTTPException(404, "Session not found")
             _assert_session_owner(session_obj, user)
 
-        new_entry = memory_manager.add_entry(text, memory_data.source, memory_data.category, owner=user)
-        if memory_data.session_id:
-            new_entry["session_id"] = memory_data.session_id
-        all_mem = _load_for_update(memory_manager)
-        all_mem.append(new_entry)
-        memory_manager.save(all_mem)
-        # Sync vector index
-        if memory_vector and memory_vector.healthy:
-            memory_vector.add(new_entry["id"], text)
-        try:
-            from src.event_bus import fire_event
-            fire_event("memory_added", user)
-        except Exception:
-            logger.debug("memory_added event dispatch failed", exc_info=True)
-        return {"ok": True, "count": len([m for m in all_mem if m.get("owner") == user])}
+        with _store_errors():
+            kept = remember(memory_manager, memory_vector, text, owner=user, category=memory_data.category,
+                            source=memory_data.source, chat=memory_data.session_id)
+        answer = {"ok": True, "count": len(memory_manager.load(owner=user)), "outcome": kept.outcome,
+                  "id": kept.entry["id"]}
+        if kept.outcome == "known":
+            answer["message"] = "Memory already exists"
+        elif kept.outcome == "changed":
+            answer["earlier"] = kept.earlier
+        return answer
 
+    @router.get("/", include_in_schema=False)
     @router.get("")
     def api_get_memory(request: Request):
         """Return all memory entries with their metadata."""
@@ -261,6 +275,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             sess.endpoint_url, sess.model, sess.headers, owner=_owner(request)
         )
 
+        from src.utility_effort import effort_for_call
+
         try:
             suggestion_text = await llm_call_async(
                 t_url,
@@ -269,6 +285,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                 temperature=0.2,
                 max_tokens=500,
                 headers=t_headers,
+                reasoning_effort=effort_for_call(t_url, t_model, _owner(request), sess),
             )
             try:
                 suggestions = json.loads(suggestion_text)
@@ -287,7 +304,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
 
     @router.post("/audit")
     async def api_audit_memories(request: Request, session: str = Form(None)):
-        """Deduplicate and consolidate memories via LLM.
+        """Merge memories that say the same thing, with the help of a model.
 
         Uses task/utility/default settings through the shared resolver, with
         the active session as fallback when no task or utility model is set.
@@ -313,26 +330,17 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         if not endpoint_url or not model:
             raise HTTPException(400, "No default model configured — set one in Settings")
 
-        result = await audit_memories(
-            memory_manager,
-            memory_vector,
-            endpoint_url,
-            model,
-            headers,
-            owner=user,
-        )
-
-        if "error" in result and "before" not in result:
-            raise HTTPException(502, f"Audit failed: {result['error']}")
+        with _store_errors():
+            result = await tidy_memories(
+                memory_manager, memory_vector, ask_model([(endpoint_url, model, headers)], user), owner=user)
+        if "error" in result and not result["merged"]:
+            raise HTTPException(502, "The model gave no usable answer. Your memories are unchanged.")
 
         return {
-            "ok": "error" not in result,
+            "ok": "error" not in result and not result.get("incomplete"),
             "before": result.get("before", 0),
             "after": result.get("after", 0),
-            "removed": result.get("before", 0) - result.get("after", 0),
-            # True when the audit skipped the LLM because nothing changed
-            # since the last tidy. Frontend already says "Already clean"
-            # for removed==0, so this is here for future use / debugging.
+            "removed": len(result["merged"]),
             "already_tidy": bool(result.get("already_tidy")),
         }
 
@@ -349,6 +357,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         endpoint_url = None
         model = None
         headers = {}
+        sess = None
 
         user = _owner(request)
 
@@ -453,6 +462,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             "Return ONLY valid JSON, no markdown fences."
         )
 
+        from src.utility_effort import effort_for_call
+
         try:
             raw = await llm_call_async(
                 endpoint_url,
@@ -464,6 +475,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                 temperature=0.2,
                 max_tokens=2000,
                 headers=headers,
+                reasoning_effort=effort_for_call(endpoint_url, model, user, sess),
             )
 
             # Parse JSON
@@ -499,21 +511,36 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             logger.error(f"Memory import extraction failed: {e}")
             raise HTTPException(502, f"LLM extraction failed: {str(e)}")
 
-    @router.post("/{memory_id}/pin")
+    # ASGI has already decoded escaped slashes in legacy identifiers.
+    @router.post("/{memory_id:path}/pin")
     def pin_memory(request: Request, memory_id: str, pinned: bool = Form(True)):
         """Pin or unpin a memory. Pinned memories are always included in context."""
-        user = _owner(request)
-        all_mem = _load_for_update(memory_manager)
-        for i, memory in enumerate(all_mem):
-            if memory["id"] == memory_id:
-                _verify_memory_owner(memory, user)
-                all_mem[i]["pinned"] = pinned
-                memory_manager.save(all_mem)
-                return {"ok": True, "pinned": pinned}
-        raise HTTPException(404, f"Memory item {memory_id} not found")
+        def pin(entry):
+            entry["pinned"] = pinned
+
+        change_one(request, memory_id, pin, index=False)
+        return {"ok": True, "pinned": pinned}
+
+    @router.post("/{memory_id:path}/separate")
+    def separate_memories(request: Request, memory_id: str):
+        """Give each of the caller's memories that share this id an id of its own.
+
+        Only on request, because an id is what other records refer to. The
+        first keeps it. Nothing else changes, and memories of other accounts
+        are not touched. Asking again changes nothing.
+        """
+        def separate(_entries, own):
+            for entry in own[1:]:
+                entry["id"] = str(uuid.uuid4())
+            return [dict(entry) for entry in own]
+
+        first, *others = _change_id(request, memory_id, separate)
+        for entry in others:
+            index_id(memory_vector, memory_manager, entry["id"])
+        return {"ok": True, "separated": len(others), "ids": [first["id"], *(entry["id"] for entry in others)]}
 
     # Wildcard routes MUST come last — otherwise they swallow /import, /search, etc.
-    @router.get("/{memory_id}")
+    @router.get("/{memory_id:path}")
     def get_memory_item(request: Request, memory_id: str):
         """Get a specific memory item by ID."""
         user = _owner(request)
@@ -524,45 +551,34 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
 
         raise HTTPException(404, "Memory not found")
 
-    @router.put("/{memory_id}")
+    @router.put("/{memory_id:path}")
     def update_memory(request: Request, memory_id: str, text: str = Form(...), category: str = Form(None)):
         """Update an existing memory item with new text and optional category."""
-        user = _owner(request)
-        all_mem = _load_for_update(memory_manager)
-        for i, memory in enumerate(all_mem):
-            if memory["id"] == memory_id:
-                _verify_memory_owner(memory, user)
-                all_mem[i]["text"] = text.strip()
-                if category:
-                    all_mem[i]["category"] = category
-                all_mem[i]["timestamp"] = int(time.time())
+        if not text.strip():
+            raise HTTPException(400, "empty memory")
+        change_one(request, memory_id, lambda entry: rewrite_memory(
+            entry, text, reason="edited", category=category))
+        return {"ok": True, "message": "Memory updated successfully"}
 
-                memory_manager.save(all_mem)
-                # Sync vector index (remove old, add updated)
-                if memory_vector and memory_vector.healthy:
-                    memory_vector.remove(memory_id)
-                    memory_vector.add(memory_id, text.strip())
-                return {"ok": True, "message": "Memory updated successfully"}
+    @router.post("/{memory_id:path}/restore")
+    def restore_memory(request: Request, memory_id: str, position: int = Form(...), text: str = Form(...)):
+        """Bring back an earlier text of a memory. The present one moves to its history."""
+        def restore(entry):
+            history = entry.get("history") or []
+            if not 0 <= position < len(history) or history[position].get("text") != text:
+                raise HTTPException(409, "This memory has changed. Open it again.")
+            history.pop(position)
+            rewrite_memory(entry, text, reason="restored")
 
-        raise HTTPException(404, f"Memory item {memory_id} not found")
+        entry = change_one(request, memory_id, restore)
+        return {"ok": True, "memory": entry}
 
+    # The scoped integration resolves the original route by its literal path.
+    @router.delete("/{memory_id:path}", include_in_schema=False)
     @router.delete("/{memory_id}")
     def delete_memory(request: Request, memory_id: str):
         """Delete a memory item by its ID."""
-        user = _owner(request)
-        all_mem = _load_for_update(memory_manager)
-
-        # Find and verify ownership before deleting
-        target = next((m for m in all_mem if m["id"] == memory_id), None)
-        if not target:
-            raise HTTPException(404, f"Memory item {memory_id} not found")
-        _verify_memory_owner(target, user)
-
-        all_mem = [m for m in all_mem if m["id"] != memory_id]
-        memory_manager.save(all_mem)
-        # Sync vector index
-        if memory_vector and memory_vector.healthy:
-            memory_vector.remove(memory_id)
+        change_one(request, memory_id, None)
         return {"ok": True, "message": "Memory deleted successfully"}
 
     return router

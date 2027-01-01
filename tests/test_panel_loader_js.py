@@ -152,7 +152,7 @@ def test_the_gallery_is_registered():
 # ── The gallery stays off the critical path ───────────────────────────────
 # gallery.js had *two* eager entry points — a <script type="module"> tag in
 # index.html and a static `import` in app.js — and re-adding either one puts
-# 145 KB back on every page load without breaking anything visible. Nothing
+# 166 KB back on every page load without breaking anything visible. Nothing
 # else would catch that, so pin both.
 
 _INDEX_HTML = _REPO / "static" / "index.html"
@@ -181,10 +181,46 @@ def test_gallery_is_not_statically_imported_by_app_js():
 
 
 def test_gallery_is_precached_for_offline_use():
-    assert "/static/js/gallery.js" in _panel_precache_entries(), (
+    assert _gallery_url() in _panel_precache_entries(), (
         "gallery.js loads lazily, so without a PANEL_PRECACHE entry the panel "
         "opens online and dies offline"
     )
+
+
+def _gallery_url() -> str:
+    panels = (_JS_DIR / "panels.js").read_text(encoding="utf-8")
+    entry = re.search(r"import\(['\"]\./(gallery\.js(?:\?[^'\"]+)?)['\"]\)", panels)
+    assert entry, "panels.js must lazily import gallery.js"
+    return f"/static/js/{entry.group(1)}"
+
+
+def test_app_js_loads_the_gallery_at_startup_only_for_an_unfinished_edit():
+    key = re.search(
+        r"const ACTIVE_EDITOR_SESSION_KEY = '([^']+)'",
+        (_JS_DIR / "gallery.js").read_text(encoding="utf-8"),
+    ).group(1)
+    app = _APP_JS.read_text(encoding="utf-8")
+    start = app.index("let hasUnfinishedEdit = false;")
+    block = app[start : app.index("\n  }\n", app.index("if (hasUnfinishedEdit)", start)) + 4]
+    js = textwrap.dedent(
+        f"""
+        const run = (stored) => {{
+          const loaded = [];
+          const sessionStorage = {{ getItem: (k) => {{
+            if (stored === 'blocked') throw new Error('denied');
+            return stored[k] ?? null;
+          }} }};
+          const loadPanel = (name) => {{ loaded.push(name); return Promise.resolve(); }};
+          new Function('sessionStorage', 'loadPanel', 'uiModule', {json.dumps(block)})(
+            sessionStorage, loadPanel, null);
+          return loaded;
+        }};
+        console.log(JSON.stringify([
+          run({{}}), run({{ {json.dumps(key)}: '{{"draftId":"d1"}}' }}), run('blocked'),
+        ]));
+        """
+    )
+    assert json.loads(_run(js)) == [[], ["gallery"], []]
 
 
 # ── Offline coverage ──────────────────────────────────────────────────────
@@ -206,7 +242,10 @@ _STATIC_IMPORT = re.compile(
 def _editor_module_graph() -> set[str]:
     """Every module statically reachable from galleryEditor.js, as '<path>[?query]'."""
     seen: set[str] = set()
-    stack = ["galleryEditor.js"]
+    panels = (_JS_DIR / "panels.js").read_text(encoding="utf-8")
+    entry = re.search(r"import\(['\"]\./(galleryEditor\.js(?:\?[^'\"]+)?)['\"]\)", panels)
+    assert entry, "panels.js must lazily import galleryEditor.js"
+    stack = [entry.group(1)]
     while stack:
         current = stack.pop()
         if current in seen:

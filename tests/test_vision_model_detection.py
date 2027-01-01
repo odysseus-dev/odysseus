@@ -14,6 +14,7 @@ def test_recognizes_local_and_hosted_vision_models():
         "moondream", "moondream:latest",
         "llama3.2-vision:11b", "granite3.2-vision",
         "qwen2.5-vl:7b", "qwen2.5vl", "internvl2.5", "cogvlm",
+        "Qwen3.5-9B", "qwen3_5-9b", "qwen35-9b-base-native",
         # already worked, keep them working
         "llava", "llava:7b", "bakllava", "minicpm-v",
         "gpt-4o", "claude-sonnet-4", "gemini-2.0-flash", "pixtral-12b",
@@ -45,4 +46,11 @@ def test_recognizes_multimodal_families_without_vision_in_name():
 def test_new_keywords_do_not_overmatch_text_models():
     # The added families must not flag their text-only siblings.
     for name in ["gemma2:9b", "gemma:7b", "llama3.3", "mistral-small", "phi-3-mini"]:
+        assert not is_vision_model(name), f"{name!r} should not be flagged as vision"
+
+
+def test_recognizes_current_hosted_generations():
+    for name in ["gpt-5.6-sol", "openai/gpt-6-luna", "gpt-10.1", "claude-fable-5-2"]:
+        assert is_vision_model(name), f"{name!r} should be detected as vision-capable"
+    for name in ["gpt-4", "gpt-3.5-turbo", "gpt-oss:20b", "gpt-5.3-codex-spark"]:
         assert not is_vision_model(name), f"{name!r} should not be flagged as vision"

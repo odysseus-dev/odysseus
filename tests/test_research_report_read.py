@@ -14,26 +14,26 @@ These tests pin both halves:
    web_fetching the HTML report.
 """
 import json
-from pathlib import Path
 
 import pytest
 
 from src.tool_implementations import do_manage_research
 from src.agent_loop import TOOL_SECTIONS
 
-_DATA_DIR = Path("data/deep_research")
-
 
 @pytest.fixture
-def saved_report():
-    _DATA_DIR.mkdir(parents=True, exist_ok=True)
+def saved_report(tmp_path, monkeypatch):
+    from src.tools import research
+
+    monkeypatch.setattr(research, "DEEP_RESEARCH_DIR", str(tmp_path))
     rid = "rp-testreport1363"
-    path = _DATA_DIR / f"{rid}.json"
+    path = tmp_path / f"{rid}.json"
     path.write_text(json.dumps({
         "query": "trending blender video ideas",
         "result": "## Findings\nShort-form Geometry Nodes tutorials are trending.",
         "sources": [{"title": "Example", "url": "https://example.com"}],
         "completed_at": 123,
+        "owner": "test-user",
     }), encoding="utf-8")
     try:
         yield rid
@@ -42,7 +42,7 @@ def saved_report():
 
 
 async def test_manage_research_read_returns_report_text(saved_report):
-    res = await do_manage_research(json.dumps({"action": "read", "id": saved_report}))
+    res = await do_manage_research(json.dumps({"action": "read", "id": saved_report}), owner="test-user")
     out = res.get("output", "")
     # The agent must get the actual report body (not HTML, not an error).
     assert "Geometry Nodes tutorials are trending" in out
@@ -53,7 +53,7 @@ async def test_manage_research_read_returns_report_text(saved_report):
 async def test_panel_launched_rp_id_is_valid_for_read(saved_report):
     # rp-* ids (panel-launched research) contain a hyphen; the read path's id
     # guard must accept them, not reject them as invalid.
-    res = await do_manage_research(json.dumps({"action": "read", "id": saved_report}))
+    res = await do_manage_research(json.dumps({"action": "read", "id": saved_report}), owner="test-user")
     assert "error" not in res, res
 
 

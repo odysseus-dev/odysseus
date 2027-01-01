@@ -8,6 +8,7 @@ Provides token estimation for context usage tracking.
 import ipaddress
 import logging
 import sys
+import time
 from typing import Dict, List, Optional, Tuple
 
 from urllib.parse import urlparse
@@ -111,10 +112,22 @@ REQUEST_TIMEOUT = 5
 # Substring matching — use the shortest unique prefix so variants get caught.
 KNOWN_CONTEXT_WINDOWS = {
     # --- Anthropic ---
-    'claude-sonnet-4-5': 200000,
-    'claude-sonnet-4-6': 200000,
-    'claude-sonnet-4': 200000,
+    'claude-fable-5-2': 1000000,
+    'claude-fable-5': 1000000,
+    'claude-mythos-5-2': 1000000,
+    'claude-mythos-5': 1000000,
+    'claude-opus-5-6': 1000000,
+    'claude-opus-5-5': 1000000,
+    'claude-opus-5': 1000000,
+    'claude-opus-4-8': 1000000,
+    'claude-opus-4-7': 1000000,
+    'claude-opus-4-6': 1000000,
+    'claude-opus-4-5': 200000,
     'claude-opus-4': 200000,
+    'claude-sonnet-5': 1000000,
+    'claude-sonnet-4-6': 1000000,
+    'claude-sonnet-4': 200000,
+    'claude-haiku-5-5': 1000000,
     'claude-haiku-4': 200000,
     'claude-haiku-3-5': 200000,
     'claude-3-5-sonnet': 200000,
@@ -124,7 +137,25 @@ KNOWN_CONTEXT_WINDOWS = {
     'claude-3-haiku': 200000,
 
     # --- OpenAI ---
+    'gpt-6-astra': 1050000,
+    'gpt-6.2-astra': 1050000,
+    'gpt-6.3-astra': 1050000,
+    'gpt-6-sol': 1050000,
+    'gpt-6.1-sol': 1050000,
+    'gpt-6.2-sol': 1050000,
+    'gpt-6.1-terra': 1050000,
+    'gpt-6-luna': 1050000,
+    'gpt-5.6-sol': 1050000,
+    'gpt-5.6-terra': 1050000,
+    'gpt-5.6-luna': 1050000,
+    'gpt-5.5': 1050000,
+    'gpt-5.4': 1050000,
+    'gpt-5.4-mini': 400000,
+    'gpt-5.4-nano': 400000,
+    'gpt-5.2': 400000,
     'gpt-5': 400000,
+    'gpt-5-mini': 400000,
+    'gpt-5-nano': 400000,
     'gpt-4.1': 1047576,
     'gpt-4.1-mini': 1047576,
     'gpt-4.1-nano': 1047576,
@@ -147,6 +178,11 @@ KNOWN_CONTEXT_WINDOWS = {
     'deepseek-r1': 64000,
     'deepseek-v3': 64000,
     'deepseek-v2': 64000,
+    'deepseek-v4': 64000,
+    # Provider aliases used by configured Odysseus endpoints may omit the
+    # generation name. Keep them out of the unknown/small-model fallback,
+    # which otherwise trims multi-turn tool history to ~1K tokens.
+    'deepseek-flash': 64000,
 
     # --- Google ---
     'gemini-2.5-pro': 1048576,
@@ -236,6 +272,11 @@ KNOWN_CONTEXT_WINDOWS = {
 # Cache
 # ---------------------------------------------------------------------------
 _context_cache: Dict[Tuple[str, str], Tuple[int, bool]] = {}
+# A local server can restart with another window under the same model name, and a
+# server that did not answer may answer later. Those results are kept only long
+# enough to serve the lookups of one chat turn.
+_RECENT_CONTEXT_SECONDS = 5.0
+_recent_context_cache: Dict[Tuple[str, str], Tuple[float, Tuple[int, bool]]] = {}
 
 
 def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool]:
@@ -250,15 +291,29 @@ def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool
     cache_key = (endpoint_url, model)
     if not is_local and cache_key in _context_cache:
         return _context_cache[cache_key]
+    recent = _recent_context_cache.get(cache_key)
+    if recent and time.monotonic() - recent[0] < _RECENT_CONTEXT_SECONDS:
+        return recent[1]
 
     ctx, known = _query_context_length(endpoint_url, model)
-    # Only cache non-default values to allow retry on next request.
-    # Local endpoints can restart with a different --max-model-len while keeping
-    # the same model id, so always re-query them instead of serving stale cache.
     if not is_local and (ctx != DEFAULT_CONTEXT or configured_kind in ("api", "proxy")):
         _context_cache[cache_key] = (ctx, known)
+    else:
+        if len(_recent_context_cache) > 256:
+            _recent_context_cache.clear()
+        _recent_context_cache[cache_key] = (time.monotonic(), (ctx, known))
     logger.info(f"Context length for {model}: {ctx}")
     return ctx, known
+
+
+def _configured_context_window(endpoint_url: str, model: str) -> Optional[int]:
+    """Admin-set Ollama ``num_ctx`` for this model, if any (Settings → Added Models).
+
+    Checked outside the discovery cache so a saved value applies on the next call.
+    Imported lazily: this module sits below ``src.model_customization``.
+    """
+    from src.model_customization import context_window_override
+    return context_window_override(endpoint_url, model)
 
 
 def get_context_length(endpoint_url: str, model: str) -> int:
@@ -267,7 +322,14 @@ def get_context_length(endpoint_url: str, model: str) -> int:
     Queries /v1/models on the endpoint and looks for context_length
     or context_window fields. Caches result per (endpoint, model).
     Falls back to DEFAULT_CONTEXT if unavailable.
+
+    This waits for the network. Async code has to call it through
+    ``asyncio.to_thread``, or a model server that does not answer stops every
+    other request.
     """
+    override = _configured_context_window(endpoint_url, model)
+    if override:
+        return override
     return _get_context_length_cached(endpoint_url, model)[0]
 
 
@@ -277,6 +339,9 @@ def get_context_length_known(endpoint_url: str, model: str) -> Tuple[int, bool]:
     DEFAULT_CONTEXT fallback. Callers that *scale* a budget off the window must not
     trust an unknown value — a fallback 128K isn't proof the model holds 128K
     (review on #4122)."""
+    override = _configured_context_window(endpoint_url, model)
+    if override:
+        return override, True
     return _get_context_length_cached(endpoint_url, model)
 
 
@@ -298,22 +363,9 @@ def budget_context_for_model(endpoint_url: str, model: str, *, fallback: int = 0
 
 
 def _lookup_known(model: str) -> Optional[int]:
-    """Check known context windows by substring match.
-
-    Picks the LONGEST matching key so a short key never shadows a more specific
-    one. Without this, 'o1' (200k) precedes 'o1-mini' (128k) in the table and a
-    first-match return would report o1-mini's window as 200k.
-    """
-    name = model.lower()
-    basename = name.split("/")[-1] if "/" in name else name
-    basename = basename.split(":")[0]  # strip :free, :extended etc.
-    best_key: Optional[str] = None
-    best_ctx: Optional[int] = None
-    for key, ctx in KNOWN_CONTEXT_WINDOWS.items():
-        if key in basename or key in name:
-            if best_key is None or len(key) > len(best_key):
-                best_key, best_ctx = key, ctx
-    return best_ctx
+    """The known context window whose name is the longest one found in ``model``."""
+    from src.model_pricing import match_model_key
+    return KNOWN_CONTEXT_WINDOWS.get(match_model_key(model, KNOWN_CONTEXT_WINDOWS))
 
 
 def _model_ctx_from_entry(m: dict) -> Optional[int]:
@@ -419,8 +471,8 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
 
     # Try llama.cpp /slots endpoint first — reports actual serving context
     if is_local_endpoint(endpoint_url):
+        base = endpoint_url.split("/v1")[0] if "/v1" in endpoint_url else endpoint_url.rsplit("/", 1)[0]
         try:
-            base = endpoint_url.split("/v1")[0] if "/v1" in endpoint_url else endpoint_url.rsplit("/", 1)[0]
             r = httpx.get(f"{base}/slots", timeout=REQUEST_TIMEOUT)
             if r.is_success:
                 slots = r.json()
@@ -429,6 +481,24 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
                     if n_ctx and isinstance(n_ctx, int) and n_ctx > 0:
                         logger.info(f"llama.cpp /slots reports n_ctx={n_ctx} for {model}")
                         return n_ctx, True
+        except (httpx.TimeoutException, httpx.ConnectError) as e:
+            # The other addresses are on the same server.
+            logger.info(f"No answer from {base} about the context window of {model}: {type(e).__name__}")
+            return (known, True) if known else (DEFAULT_CONTEXT, False)
+        except Exception:
+            pass
+        # llama-server only exposes /slots when started with --slots. Its
+        # /props endpoint still reports the active serving context, and is the
+        # authoritative value for single-slot servers.
+        try:
+            r = httpx.get(f"{base}/props", timeout=REQUEST_TIMEOUT)
+            if r.is_success:
+                props = r.json()
+                generation = props.get("default_generation_settings") if isinstance(props, dict) else None
+                n_ctx = generation.get("n_ctx") if isinstance(generation, dict) else None
+                if n_ctx and isinstance(n_ctx, (int, float)) and n_ctx > 0:
+                    logger.info(f"llama.cpp /props reports n_ctx={int(n_ctx)} for {model}")
+                    return int(n_ctx), True
         except Exception:
             pass
 
@@ -443,11 +513,11 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
             return known, True
         return DEFAULT_CONTEXT, False
 
-    from src.endpoint_resolver import build_models_url
+    from src.endpoint_resolver import build_models_url, get_from_model_server
 
     models_url = build_models_url(endpoint_url)
     try:
-        r = httpx.get(models_url, timeout=REQUEST_TIMEOUT)
+        r = get_from_model_server(models_url, timeout=REQUEST_TIMEOUT)
         if r.is_success:
             data = r.json()
             models_list = data.get("data") or []
@@ -480,11 +550,29 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
     return DEFAULT_CONTEXT, False
 
 
+def estimate_text_tokens(value: object) -> int:
+    """Estimate tokens for one text value without undercounting Unicode."""
+
+    text = value if isinstance(value, str) else str(value or "")
+    dense = 0
+    for char in text:
+        if ord(char) > 127:
+            dense += 1
+    return dense + int((len(text) - dense) * 0.3)
+
+
+# Private alias retained for callers/tests that imported the helper while it was
+# internal. New code should use the public name so every context-shaping path
+# shares the same Unicode-aware estimate.
+_estimate_text_tokens = estimate_text_tokens
+
+
 def estimate_tokens(messages: List[Dict]) -> int:
     """Rough token estimate for a list of messages.
 
-    Uses chars * 0.3 which is closer to real BPE tokenizer output
-    than the commonly-cited chars/4 (which underestimates by ~20-30%).
+    Uses chars * 0.3 for Latin-heavy text and approximately one token per CJK
+    character. A single global character ratio severely undercounts CJK input
+    and can prevent context compaction from running before provider rejection.
     Also adds ~4 tokens per message for role/formatting overhead, and counts
     assistant tool_calls (name + arguments) — a tool-only turn carries
     content=None with the real payload in tool_calls, so ignoring them made the
@@ -494,13 +582,18 @@ def estimate_tokens(messages: List[Dict]) -> int:
     total = 0
     for msg in messages:
         total += 4  # per-message overhead (role, separators)
+        # Some adapters require reasoning on prior assistant tool calls.
+        # Budget what the request actually retains, without exposing it.
+        reasoning = msg.get("reasoning_content")
+        if isinstance(reasoning, str):
+            total += estimate_text_tokens(reasoning)
         content = msg.get("content", "")
         if isinstance(content, str):
-            total += int(len(content) * 0.3)
+            total += estimate_text_tokens(content)
         elif isinstance(content, list):
             for item in content:
                 if isinstance(item, dict) and item.get("type") == "text":
-                    total += int(len(item.get("text", "")) * 0.3)
+                    total += estimate_text_tokens(item.get("text", ""))
         # Tool calls carry real payload too: a tool-only assistant turn is stored
         # with content=None and the actual args (e.g. a create_document body) in
         # tool_calls[].function.arguments. Ignoring them made large tool arguments
@@ -516,5 +609,5 @@ def estimate_tokens(messages: List[Dict]) -> int:
                 if not isinstance(args, str):
                     args = str(args)  # some shapes store arguments as a dict
                 total += 4  # per tool-call overhead (id, type, wrapper)
-                total += int((len(str(name)) + len(args)) * 0.3)
+                total += estimate_text_tokens(str(name) + args)
     return total

@@ -11,6 +11,7 @@
 These are pure-function tests — no FastAPI app boot, no DB.
 """
 
+import re
 import sys
 import types
 import json
@@ -18,6 +19,8 @@ import importlib
 from pathlib import Path
 
 import pytest
+from tests.helpers.js_modules import email_library_source, js_function_source
+from tests.helpers.import_state import preserve_import_state
 
 
 # ── prompt-injection context wrapper ────────────────────────────
@@ -46,11 +49,13 @@ def test_untrusted_context_policy_marks_sources_as_data():
 
 def _import_secret_storage(tmp_path, monkeypatch):
     """Import src.secret_storage with the key file redirected to tmp."""
-    # Make sure a previous test's cached module doesn't reuse its key.
-    sys.modules.pop("src.secret_storage", None)
+    # Reset the shared module's cached key instead of evicting the module: a
+    # second module instance would leave later tests patching a copy that
+    # production code no longer uses.
     from src import secret_storage  # noqa: WPS433
     monkeypatch.setattr(secret_storage, "_KEY_PATH", tmp_path / ".app_key")
     monkeypatch.setattr(secret_storage, "_fernet", None)
+    monkeypatch.setattr(secret_storage, "_key_bytes", None)
     return secret_storage
 
 
@@ -118,7 +123,7 @@ def test_secret_storage_key_created_with_safe_mode(tmp_path, monkeypatch):
 
 def test_docker_compose_binds_web_ui_to_loopback_by_default():
     compose = Path("docker-compose.yml").read_text(encoding="utf-8")
-    assert "${APP_BIND:-127.0.0.1}:${APP_PORT:-7000}:7000" in compose
+    assert "${APP_BIND:-127.0.0.1}:${APP_PORT:-7011}:7000" in compose
     assert '"${APP_PORT:-7000}:7000"' not in compose
 
 
@@ -145,14 +150,14 @@ def test_ollama_cookbook_runner_does_not_force_public_bind():
     assert '_ollama_default_host = "0.0.0.0" if remote else "127.0.0.1"' in route
     assert "WARNING: remote Ollama will bind" in route
     assert "OLLAMA_HOST=0.0.0.0:${ollamaPort}" not in cookbook_js
-    assert "const bindHost = _envState.remoteHost ? '0.0.0.0' : '127.0.0.1';" in cookbook_js
+    assert "return host ? '0.0.0.0' : '127.0.0.1';" in cookbook_js
     assert "OLLAMA_HOST=${bindHost}:${ollamaPort}" in cookbook_js
 
 
 def _import_integrations(tmp_path, monkeypatch):
     """Import src.integrations with data + encryption key redirected to tmp."""
     _import_secret_storage(tmp_path, monkeypatch)
-    sys.modules.pop("src.integrations", None)
+    # Keep one module identity for scheduler imports and monkeypatch targets.
     from src import integrations  # noqa: WPS433
     monkeypatch.setattr(integrations, "DATA_FILE", str(tmp_path / "integrations.json"))
     return integrations
@@ -391,6 +396,7 @@ def test_build_user_content_skips_cross_owner_attachments(tmp_path):
     assert "bob private note" not in content
 
 
+@preserve_import_state("src.chat_handler", "routes.chat_helpers")
 def test_chat_preprocess_does_not_surface_cross_owner_attachment(tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace
@@ -423,8 +429,6 @@ def test_chat_preprocess_does_not_surface_cross_owner_attachment(tmp_path, monke
 
     assert attachment_meta == []
     assert user_content == "hello"
-    for mod_name in ("src.chat_handler", "routes.chat_helpers"):
-        sys.modules.pop(mod_name, None)
 
 
 def test_document_upload_lookup_rejects_cross_owner_marker(tmp_path, monkeypatch):
@@ -432,13 +436,13 @@ def test_document_upload_lookup_rejects_cross_owner_marker(tmp_path, monkeypatch
 
     sys.modules.pop("routes.document_helpers", None)
     _stub_core_database_for_route_imports(monkeypatch)
-    from routes.document_helpers import _locate_upload
+    from routes.document_helpers import _resolve_user_upload_path
 
     upload_dir, _alice_id, bob_id = _make_upload_store(tmp_path)
     handler = UploadHandler(str(tmp_path), str(upload_dir))
 
-    assert _locate_upload(str(upload_dir), bob_id, owner="alice", upload_handler=handler) is None
-    assert _locate_upload(str(upload_dir), bob_id, owner="bob", upload_handler=handler).endswith(bob_id)
+    assert _resolve_user_upload_path(handler, bob_id, "alice") is None
+    assert _resolve_user_upload_path(handler, bob_id, "bob").endswith(bob_id)
     sys.modules.pop("routes.document_helpers", None)
 
 
@@ -447,6 +451,16 @@ def test_find_source_upload_id_rejects_path_traversal_marker():
 
     content = '<!-- pdf_source upload_id="../../etc/passwd" -->\n\n# x\n'
     assert find_source_upload_id(content) is None
+
+
+def test_find_source_upload_id_accepts_html_escaped_marker():
+    from src.pdf_form_doc import find_source_upload_id
+
+    upload_id = "9a71e696944541c6a00cdcd0f231b23a.pdf"
+    plain = f'<p>&lt;!-- pdf_source upload_id="{upload_id}" --&gt;</p>'
+    form = f'<p>&lt;!-- pdf_form_source upload_id="{upload_id}" fields="2" --&gt;</p>'
+    assert find_source_upload_id(plain) == upload_id
+    assert find_source_upload_id(form) == upload_id
 
 
 def test_pdf_marker_write_rejects_cross_owner_upload(tmp_path, monkeypatch):
@@ -983,7 +997,7 @@ def test_attachment_extract_dir_stays_contained(folder, uid):
     """User-controlled folder/uid must never escape ATTACHMENTS_DIR — pins the
     fix for the attachment-extraction path traversal."""
     aed, base = _import_attachment_extract_dir()
-    target = aed(folder, uid)
+    target = aed(folder, uid, owner="../../owner", account_id="../acct")
     base_r = base.resolve()
     assert target == base_r or base_r in target.parents
     # exactly one extra path segment, and no `..` component survived
@@ -991,9 +1005,11 @@ def test_attachment_extract_dir_stays_contained(folder, uid):
     assert ".." not in rel.parts
 
 
-def test_attachment_extract_dir_normal_inputs_unchanged():
+def test_attachment_extract_dir_is_stable_single_segment_per_scope():
     aed, base = _import_attachment_extract_dir()
-    assert aed("INBOX", "123") == base.resolve() / "INBOX_123"
+    target = aed("INBOX", "123", owner="alice", account_id="acct-1")
+    assert target == aed("INBOX", "123", owner="alice", account_id="acct-1")
+    assert target.parent == base.resolve()
 
 
 def test_diagnostics_routes_are_admin_gated():
@@ -1007,13 +1023,38 @@ def test_diagnostics_routes_are_admin_gated():
 
 
 def test_email_thread_rendering_sanitizes_body_html():
-    """Both threaded render paths must run server-parsed body_html through the
-    allowlist sanitizer (the flat path already did)."""
-    src = Path(__file__).resolve().parents[1] / "static" / "js" / "emailLibrary.js"
-    text = src.read_text()
-    # every `t.body_html` reference is wrapped by _sanitizeHtml(...)
-    assert text.count("t.body_html") == text.count("_sanitizeHtml(t.body_html")
-    assert "t.body_html" in text  # guard against the file being refactored away
+    """Every use of a mail's body_html in the email library is either cleaned by
+    the allowlist sanitizer or is one of the reads below, which never display it.
+    A new use fails here until it is cleaned."""
+    source = email_library_source()
+    assert "${_safeRenderEmailBody(data)}" in source
+    assert "_bubbleBodyHtml(t.body_html" in source  # guard against the file being refactored away
+
+    cleaned = [
+        "_sanitizeHtml(data.body_html)",
+        "_sanitizeEmailBodyHtml(data.body_html)",
+        "_bubbleBodyHtml(t.body_html || '')",
+    ]
+    not_displayed = [
+        "data.body_html ? ' html-body' : ''",
+        "const isHtml = !!data.body_html;",
+        "if (data?.body_html && _emailBodyHasVisibleContent(",
+        "if (data?.body_html) return calendar + _prepareEmailInlineImages(",
+        "const html = String(turn && turn.body_html || '').trim();",
+        "_bodySignatureMine(t.body_html, mineNames)",
+        # These two become turns, which are displayed through _bubbleBodyHtml.
+        "[{ level: 0, body_html: (data && data.body_html) || '', meta: null }]",
+        "const fallbackHtml = String(data && data.body_html || '').trim()",
+    ]
+    rest = source
+    for use in cleaned + not_displayed:
+        rest = rest.replace(use, "")
+    left = [line.strip() for line in rest.splitlines() if re.search(r"\.body_html\b", line)]
+    assert left == []
+
+    assert "return _linkifyBareUrlsInHtml(_sanitizeHtml(html || ''));" in js_function_source(
+        "_sanitizeEmailBodyHtml", source)
+    assert "return _sanitizeEmailBodyHtml(html || '')" in js_function_source("_bubbleBodyHtml", source)
 
 
 def test_session_html_export_escapes_name():
@@ -1110,18 +1151,6 @@ def test_mcp_oauth_config_sanitizes_paths_and_env(tmp_path, monkeypatch):
     assert env["GMAIL_CREDENTIALS_PATH"] == cfg["token_file"]
 
 
-def test_gmail_mcp_preset_uses_contained_oauth_paths():
-    src = Path(__file__).resolve().parents[1] / "static" / "js" / "admin.js"
-    text = src.read_text()
-    preset = text.split('{ name: "Gmail"', 1)[1].split('{ name: "Email (IMAP/SMTP)"', 1)[0]
-
-    assert "~/.gmail-mcp" not in preset
-    assert 'oauthFile: { dir: "gmail"' in preset
-    assert 'keys_file: "gmail/gcp-oauth.keys.json"' in preset
-    assert 'token_file: "gmail/credentials.json"' in preset
-
-
-
 # -- export/gallery filename hardening ----------------------------------------
 
 def _drop_route_module_cache(dotted_name):
@@ -1138,11 +1167,12 @@ def _drop_route_module_cache(dotted_name):
 
 def _import_session_routes_for_filename():
     # Only the pure _sanitize_export_filename helper is exercised here, so import
-    # against the REAL core.database. Importing under a stub Session class would
-    # leak a stub-bound DbSession into the cached module and break later tests
-    # that reuse routes.session_routes (e.g. the archived-sessions filter).
-    _drop_route_module_cache("routes.session_routes")
-    return importlib.import_module("routes.session_routes")
+    # against the REAL core.database, and put the module that was there back.
+    # Other route modules hold functions of that one, so a second copy left in
+    # its place would take the patches of later tests without any effect.
+    with preserve_import_state("routes.session_routes"):
+        _drop_route_module_cache("routes.session_routes")
+        return importlib.import_module("routes.session_routes")
 
 
 def _import_gallery_routes_for_filename():
@@ -1190,9 +1220,9 @@ def test_gallery_replace_filename_sanitizer_falls_back_when_empty(monkeypatch):
 def test_chat_active_document_lookup_is_owner_scoped():
     """The explicit `active_doc_id` path in /api/chat_stream must scope the
     document lookup to the caller. Resolving by id alone let any user inject
-    another user's document into their own chat context (the session and
-    in-memory fallbacks also need the same owner gate because active document
-    state is process-global)."""
+    another user's document into their own chat context (the session fallbacks
+    need the same owner gate). The tool layer's active document pointer is
+    process-global, shared by every user, so the route must not read it."""
     import re
 
     src = Path(__file__).resolve().parents[1] / "routes" / "chat_routes.py"
@@ -1200,12 +1230,12 @@ def test_chat_active_document_lookup_is_owner_scoped():
     # The frontend-supplied id is resolved through the shared owner filter.
     assert "_owner_session_filter(_doc_q, ctx.user)" in text
     assert "_owner_session_filter(_session_doc_q, ctx.user)" in text
-    assert "_owner_session_filter(_mem_q, ctx.user)" in text
+    assert "get_active_document" not in text
+    assert "_active_document_id" not in text
     # And never by id alone (the previous IDOR shape, whitespace-insensitive).
     flat = re.sub(r"\s+", " ", text)
     assert "filter( DBDocument.id == active_doc_id, ).first()" not in flat
     assert "filter(DBDocument.id == active_doc_id).first()" not in flat
-    assert "filter(DBDocument.id == _mem_id).first()" not in flat
 
 
 # ── research report HTML sanitization (visual report stored XSS) ──

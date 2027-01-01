@@ -1,20 +1,24 @@
 """cookbook_helpers.py — validators + small helpers shared by the cookbook routes.
 Extracted from cookbook_routes.py; the routes module imports the symbols it needs."""
 
+import base64
 import json
 import logging
 import ntpath
 import os
 import posixpath
 import re
+import secrets
 import shlex
+import shutil
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from routes._validators import validate_remote_host, validate_ssh_port
-from core.platform_compat import _ssh_exec_argv
+from routes.cookbook_output import HF_PARTIAL_BLOB_HELPER
+from core.platform_compat import _scp_exec_argv, _ssh_exec_argv
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +102,8 @@ def load_stored_hf_token(*, state_path: Path | str | None = None) -> str:
     token = ""
     if path.exists():
         try:
-            state = json.loads(path.read_text(encoding="utf-8"))
+            from core.optional_json import read_optional_json
+            state = read_optional_json(path, store="cookbook")
             env = state.get("env") if isinstance(state, dict) else {}
             if isinstance(env, dict) and env.get("hfToken"):
                 from src.secret_storage import decrypt
@@ -292,7 +297,8 @@ def _venv_safe_local_pip_install_cmd(cmd: str, *, local: bool, in_venv: bool) ->
     """
     if not local or not in_venv:
         return cmd
-    if "pip install" not in (cmd or ""):
+    from src.realesrgan_wheel_builder import is_pip_install_command
+    if not cmd or not is_pip_install_command(cmd):
         return cmd
     try:
         parts = shlex.split(cmd)
@@ -376,8 +382,15 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
     """Build the standalone Python scanner used by /api/model/cached.
     Allows for an additional HuggingFace cache path to be scanned (i.e. Windows HF cache for local WSL envs.)
     """
+    kv_cache_source = (Path(__file__).resolve().parents[1] / "services/hwfit/kv_cache.py").read_text(encoding="utf-8")
     lines = [
         "import json, os, re, shutil, subprocess, urllib.request",
+        "kv_cache = {}",
+        f"exec(compile({kv_cache_source!r}, 'kv_cache', 'exec'), kv_cache)",
+        "def layout_of(folder):",
+        "    try: return kv_cache['layout_from_folder'](folder)",
+        "    except Exception: return {}",
+        *HF_PARTIAL_BLOB_HELPER.splitlines(),
         "models = []",
         "seen = set()",
         "BLOCKED_ROOTS = ('/sys', '/proc', '/dev', '/run', '/var/run')",
@@ -395,6 +408,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "def gguf_role(name):",
         "    n = name.lower()",
         "    if n.startswith('mmproj') or 'mmproj' in n: return 'projector'",
+        "    if re.search(r'(?:^|[-_.])(?:lora|adapter)(?:[-_.]|$)', n): return 'adapter'",
         "    return 'model'",
         "def gguf_quant(name):",
         "    m = re.search(r'(?i)(UD-)?(IQ[0-9]_[A-Z0-9_]+|Q[0-9](?:_[A-Z0-9]+)+|BF16|F16|FP16|F32|Q8_0)', name)",
@@ -425,19 +439,40 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "    files.extend(split_groups.values())",
         "    files.sort(key=lambda f: (f.get('role') != 'model', f.get('rel_path', '')))",
         "    return files",
-        "def scan_hf(cache):",
+        "def bundled_adapters(base):",
+        "    # A base model folder may carry its LoRA adapter in a direct subfolder.",
+        "    if not os.path.isfile(os.path.join(base, 'config.json')): return []",
+        "    out = []",
+        "    for name in sorted(os.listdir(base)):",
+        "        sub = os.path.join(base, name)",
+        "        if not os.path.isdir(sub) or not safe_path(sub): continue",
+        "        if not os.path.isfile(os.path.join(sub, 'adapter_config.json')): continue",
+        "        if any(os.path.isfile(os.path.join(sub, w)) for w in ('adapter_model.safetensors', 'adapters.safetensors')): out.append(os.path.abspath(sub))",
+        "    return out",
+        "def router_dir(base):",
+        "    # Ajax ships its tool router next to the model, in router/. The router's own repo has it at the top.",
+        "    for sub in (os.path.join(base, 'router'), base):",
+        "        if safe_path(sub) and os.path.isfile(os.path.join(sub, 'ajax-router', 'adapter_model.safetensors')): return os.path.abspath(sub)",
+        "    return ''",
+        "def scan_hf(cache, hub_dir=''):",
         "    if not os.path.isdir(cache): return",
         "    for d in sorted(os.listdir(cache)):",
         "        if not d.startswith('models--'): continue",
         "        rid = d.replace('models--','').replace('--','/')",
-        "        if rid in seen: continue",
+        "        if rid in seen:",
+        "            # An empty leftover in one cache must not hide the real download in another.",
+        "            empty = [m for m in models if m['repo_id'] == rid and m['size_bytes'] < 2 ** 20 and not m['has_incomplete']]",
+        "            if not hub_dir or not empty: continue",
+        "            models.remove(empty[0])",
         "        seen.add(rid)",
         "        blobs = os.path.join(cache, d, 'blobs')",
         "        sz, nf, ic = 0, 0, False",
         "        if os.path.isdir(blobs):",
         "            for f in os.scandir(blobs):",
+        "                if f.name.endswith('.incomplete'):",
+        "                    if not is_partial_blob(f.path): continue",
+        "                    ic = True",
         "                if f.is_file(): nf += 1; sz += f.stat().st_size",
-        "                if f.name.endswith('.incomplete'): ic = True",
         "        snap = os.path.join(cache, d, 'snapshots')",
         "        def snapshot_size():",
         "            total, count, incomplete = 0, 0, False",
@@ -464,7 +499,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "            sz2, nf2, ic2 = snapshot_size()",
         "            sz, nf, ic = sz2, nf2, ic or ic2",
         "        is_video = bool(re.search(r'(?i)(^|/)Lightricks/LTX-|(^|/)LTX[-_/]|video|text-to-video|image-to-video', rid))",
-        "        is_diffusion = is_video; is_adapter = bool(re.search(r'(?i)(lora|adapter|peft|qlora|control[-_]?lora|diffusion[-_]?lora)', rid)); gguf_files = []",
+        "        is_diffusion = is_video; is_adapter = bool(re.search(r'(?i)(lora|adapter|peft|qlora|control[-_]?lora|diffusion[-_]?lora)', rid)); gguf_files = []; layout = {}; bundled = []; router = ''",
         "        if os.path.isdir(snap):",
         "            for sd in os.listdir(snap):",
         "                sf = os.path.join(snap, sd)",
@@ -477,8 +512,11 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                        if _lfn.endswith('.safetensors') and re.search(r'(?i)(ltx|video|upscaler)', _lfn): is_video = True; is_diffusion = True",
         "                        if _lfn in ('adapter_config.json','adapter_model.safetensors','pytorch_lora_weights.safetensors') or 'lora' in _lfn:",
         "                            is_adapter = True",
+        "                bundled += bundled_adapters(sf); router = router or router_dir(sf)",
         "                for f in collect_ggufs(sf): f['rel_path'] = sd + '/' + f['rel_path']; gguf_files.append(f)",
-        "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
+        "                layout = layout or layout_of(sf)",
+        "        if bundled or any(f['role'] == 'model' for f in gguf_files): is_adapter = False",
+        "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'layout':layout,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files,'bundled_adapters':bundled,'router_dir':router,'hub_dir':hub_dir})",
         "def hf_cache_paths():",
         "    candidates = []",
         "    def add(p):",
@@ -489,7 +527,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "    hf_home = os.environ.get('HF_HOME')",
         "    if hf_home: add(os.path.join(hf_home, 'hub'))",
         "    add('~/.cache/huggingface/hub')",
-        "    # Docker images mount ./data/huggingface at /app/.cache/huggingface.",
+        "    # Docker Compose mounts the model cache at /app/.cache/huggingface.",
         "    # When HOME is /root, expanduser() misses that persisted cache.",
         "    add('/app/.cache/huggingface/hub')",
         f"    add({add_hf_cache!r})" if add_hf_cache else "",
@@ -507,8 +545,12 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "def scan_dir(p):",
         "    p = normalize_model_dir(p)",
         "    if not os.path.isdir(p) or not safe_path(p): return",
+        "    # Downloads sent to this folder land in <folder>/hub, in the Hugging Face cache layout.",
+        "    hub = os.path.join(p, 'hub')",
+        "    has_hub = safe_path(hub) and os.path.isdir(hub) and any(d.startswith('models--') for d in os.listdir(hub))",
+        "    if has_hub: scan_hf(hub, os.path.abspath(hub))",
         "    for d in sorted(os.listdir(p)):",
-        "        if d.startswith('.'): continue",
+        "        if d.startswith('.') or (has_hub and d == 'hub'): continue",
         "        if d.startswith('models--'): continue",
         "        fp = os.path.join(p, d)",
         "        if not os.path.isdir(fp) or os.path.islink(fp) or not safe_path(fp): continue",
@@ -521,7 +563,8 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                if fn in ('adapter_config.json','adapter_model.safetensors','pytorch_lora_weights.safetensors') or 'lora' in fn.lower(): is_adapter = True",
         "            if is_model: break",
         "        if not is_model: continue",
-        "        gguf_files = collect_ggufs(fp)",
+        "        gguf_files = collect_ggufs(fp); bundled = bundled_adapters(fp); router = router_dir(fp)",
+        "        if bundled or any(f['role'] == 'model' for f in gguf_files): is_adapter = False",
         "        seen.add(d)",
         "        sz, nf = 0, 0",
         "        for dp, _, fns in safe_walk(fp):",
@@ -529,7 +572,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                try: nf += 1; sz += os.path.getsize(os.path.join(dp, fn))",
         "                except Exception: pass",
         "        is_diff = os.path.exists(os.path.join(fp, 'model_index.json'))",
-        "        models.append({'repo_id':d,'size_bytes':sz,'nb_files':nf,'has_incomplete':False,'path':p,'is_local_dir':True,'is_diffusion':is_diff,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
+        "        models.append({'repo_id':d,'size_bytes':sz,'nb_files':nf,'has_incomplete':False,'path':p,'layout':layout_of(fp),'is_local_dir':True,'is_diffusion':is_diff,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files,'bundled_adapters':bundled,'router_dir':router})",
         "def parse_size(num, unit):",
         "    try: n = float(num)",
         "    except Exception: return 0",
@@ -581,11 +624,15 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
     return "\n".join(lines) + "\n"
 
 
+# PowerShell closes a single-quoted string on any of these, not only on '.
+_PS_SINGLE_QUOTE_CHARS = "'\u2018\u2019\u201a\u201b"
+
+
 def _ps_squote(v: str) -> str:
     """Escape a value for PowerShell single-quoted string interpolation.
     Belt-and-suspenders on top of _validate_token's regex — if the regex
     is ever loosened, this still keeps the heredoc shell-safe."""
-    return v.replace("'", "''")
+    return "".join(ch * 2 if ch in _PS_SINGLE_QUOTE_CHARS else ch for ch in v)
 
 
 def _bash_squote(v: str) -> str:
@@ -621,18 +668,33 @@ _SERVE_CMD_ALLOWLIST = {
 #   [ -f "$MODEL_FILE" ]; } || { echo "ERROR…"; exit 1; } && <serve> || <serve>
 # That legitimately needs $(...)/&&/||, so we recognise this exact shape and
 # validate the serve binaries it guards rather than rejecting it wholesale.
-_GGUF_PRELUDE_RE = re.compile(
-    r'^MODEL_FILE=\$\([^\n]*?\)\s*&&\s*\{[^{}]*\}\s*\|\|\s*\{[^{}]*\}\s*&&\s*'
+_SAFE_SUBSHELL_SQ_TEXT = r"[^'\n\r;&|`$()<>]+"
+_SAFE_SUBSHELL_SQ_PATH = r"[^'\n\r;&|`$()<>-][^'\n\r;&|`$()<>]*"
+_SAFE_SUBSHELL_DQ_HOME_PATH = r'"\$HOME/[^"\n\r;&|`$()<>\\]*"'
+_SAFE_SUBSHELL_UNQUOTED_PATH = r"[A-Za-z0-9._/~][A-Za-z0-9._/~:-]*"
+_SAFE_SUBSHELL_PATH_ARG = (
+    rf"(?:'{_SAFE_SUBSHELL_SQ_PATH}'|{_SAFE_SUBSHELL_DQ_HOME_PATH}|{_SAFE_SUBSHELL_UNQUOTED_PATH})"
 )
-_SAFE_SUBSHELL_TEXT = r"[^'\n;&|`$()<>]+"
-_SAFE_SUBSHELL_DQ_HOME_PATH = r'"\$HOME/[^"\n;&|`()<>]*"'
 _SAFE_PRINTF_SUBSHELL_RE = re.compile(
-    rf"^\$\(printf[ \t]+%s[ \t]+(?:'{_SAFE_SUBSHELL_TEXT}'|\$\{{HOME\}}'/{_SAFE_SUBSHELL_TEXT}')\)$"
+    rf"^\$\(printf[ \t]+%s[ \t]+(?:'{_SAFE_SUBSHELL_SQ_TEXT}'|\$\{{HOME\}}'/{_SAFE_SUBSHELL_SQ_TEXT}')\)$"
 )
 _SAFE_FIND_MMPROJ_SUBSHELL_RE = re.compile(
-    rf"^\$\(find[ \t]+(?:'{_SAFE_SUBSHELL_TEXT}'|{_SAFE_SUBSHELL_DQ_HOME_PATH}|{_SAFE_SUBSHELL_TEXT})"
+    rf"^\$\(find[ \t]+{_SAFE_SUBSHELL_PATH_ARG}"
     r"[ \t]+-iname[ \t]+'mmproj\*\.gguf'"
     r"(?:[ \t]+2>/dev/null)?[ \t]*\|[ \t]*sort[ \t]*\|[ \t]*head[ \t]+-1\)$"
+)
+_SAFE_GGUF_FIND_BRANCH = (
+    rf"find[ \t]+{_SAFE_SUBSHELL_PATH_ARG}"
+    r"[ \t]+-name[ \t]+'(?:\*-00001-of-\*\.gguf|\*\.gguf)'"
+    r"(?:[ \t]+2>/dev/null)?[ \t]*\|[ \t]*sort"
+)
+_SAFE_GGUF_FIND_SUBSHELL_RE = re.compile(
+    rf"^\$\(\{{[ \t]*{_SAFE_GGUF_FIND_BRANCH}(?:[ \t]*;[ \t]*{_SAFE_GGUF_FIND_BRANCH})*[ \t]*;[ \t]*\}}[ \t]*\|[ \t]*head[ \t]+-1\)$"
+)
+_GGUF_PRELUDE_RE = re.compile(
+    r'^MODEL_FILE=(?P<assign>\$\([^()\n\r]*\))[ \t]*&&[ \t]*'
+    r'\{[ \t]*\[[ \t]+-n[ \t]+"\$MODEL_FILE"[ \t]+\][ \t]*&&[ \t]*\[[ \t]+-f[ \t]+"\$MODEL_FILE"[ \t]+\][ \t]*;[ \t]*\}[ \t]*'
+    r'\|\|[ \t]*\{[ \t]*echo[ \t]+"[^"\n\r$`\\;|&<>]+"[ \t]*;[ \t]*exit[ \t]+1[ \t]*;[ \t]*\}[ \t]*&&[ \t]*'
 )
 _OLLAMA_HOST_ASSIGNMENT_RE = re.compile(r"(?:^|\s)OLLAMA_HOST=([^\s]+)")
 _OLLAMA_BIND_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$|^([^:]+):(\d+)$")
@@ -714,6 +776,84 @@ def _normalize_llama_cpp_python_cache_types(cmd: str | None) -> str | None:
     return _LLAMA_CPP_PYTHON_TYPE_FLAG_RE.sub(repl, cmd)
 
 
+_DISALLOWED_SERVE_ENV_VARS = frozenset({
+    "BASH_ENV",
+    "DYLD_INSERT_LIBRARIES",
+    "LD_AUDIT",
+    "LD_PRELOAD",
+    "NODE_OPTIONS",
+    "PYTHONHOME",
+    "PYTHONINSPECT",
+    "PYTHONSTARTUP",
+})
+
+# Characters that make bash do more than run one plain argv: operators,
+# redirections, subshells, line breaks and brace expansion.
+_UNQUOTED_SHELL_SYNTAX_CHARS = frozenset(";|&<>()`\n\r{}")
+
+_PYTHON_VALUE_SHORT_FLAGS = frozenset({"W", "X", "Q"})
+_PYTHON_VALUE_LONG_FLAGS = frozenset({"--check-hash-based-pycs"})
+
+_NODE_DISALLOWED_SHORT_FLAGS = frozenset({"e", "p", "i", "r"})
+_NODE_VALUE_SHORT_FLAGS = frozenset({"C"})
+_NODE_DISALLOWED_LONG_FLAGS = frozenset({
+    "eval",
+    "print",
+    "interactive",
+    "require",
+    "import",
+    "loader",
+    "experimental-loader",
+    "run",
+    # The inspector accepts arbitrary code from whoever reaches its port.
+    "inspect",
+    "inspect-brk",
+    "inspect-wait",
+})
+_NODE_VALUE_LONG_FLAGS = frozenset({
+    "allow-fs-read",
+    "allow-fs-write",
+    "build-snapshot-config",
+    "conditions",
+    "cpu-prof-dir",
+    "cpu-prof-interval",
+    "cpu-prof-name",
+    "diagnostic-dir",
+    "disable-proto",
+    "disable-warning",
+    "dns-result-order",
+    "env-file",
+    "env-file-if-exists",
+    "experimental-config-file",
+    "experimental-package-map",
+    "experimental-sea-config",
+    "heap-prof-dir",
+    "heap-prof-interval",
+    "heap-prof-name",
+    "heapsnapshot-signal",
+    "icu-data-dir",
+    "input-type",
+    "inspect-port",
+    "max-http-header-size",
+    "max-old-space-size",
+    "openssl-config",
+    "policy-integrity",
+    "redirect-warnings",
+    "report-dir",
+    "report-directory",
+    "report-filename",
+    "report-signal",
+    "title",
+    "tls-cipher-list",
+    "use-largepages",
+    "v8-pool-size",
+    "watch-path",
+})
+
+_NPX_VALUE_SHORT_FLAGS = frozenset({"p", "w"})
+_NPX_VALUE_LONG_FLAGS = frozenset({"package", "workspace"})
+
+
 def _check_serve_binary(seg: str) -> None:
     """Validate that a single command segment starts with an allowlisted binary
     (after skipping leading env-var assignments like `CUDA_VISIBLE_DEVICES=0`)."""
@@ -723,25 +863,559 @@ def _check_serve_binary(seg: str) -> None:
         raise HTTPException(400, "Invalid cmd — could not parse")
     if not tokens:
         return
-    env_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-    first = next((t for t in tokens if not env_re.match(t)), "")
+    env_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
+    idx = 0
+    while idx < len(tokens):
+        env_match = env_re.match(tokens[idx])
+        if not env_match:
+            break
+        if env_match.group(1).upper() in _DISALLOWED_SERVE_ENV_VARS:
+            raise HTTPException(400, f"Environment variable '{env_match.group(1)}' is not allowed in cmd")
+        idx += 1
+    first = tokens[idx] if idx < len(tokens) else ""
     base = os.path.basename(first)
+    # The vLLM/SGLang Dependencies recipes install with `uv pip install …
+    # --torch-backend auto`. Allow uv for that subcommand only, not `uv run`.
+    if base == "uv" and tokens[idx + 1:idx + 3] == ["pip", "install"]:
+        return
     if base not in _SERVE_CMD_ALLOWLIST:
         raise HTTPException(
             400,
             f"cmd binary '{base or '(empty)'}' is not allowed. Must start with one of: "
             f"{', '.join(sorted(_SERVE_CMD_ALLOWLIST))}",
         )
+    if base in {"python", "python3"}:
+        _reject_inline_python_exec(tokens[idx + 1:])
+    elif base == "node":
+        _reject_inline_node_exec(tokens[idx + 1:])
+    elif base == "npx":
+        _reject_inline_npx_exec(tokens[idx + 1:])
+
+
+def _reject_interpreter_arg_expansion(tok: str, interpreter: str) -> None:
+    """Reject `$` in an argv token the interpreter parses as an option or script.
+
+    shlex keeps `$X-c`, `"${X}-c"` and `$'-c'` as literal text that does not
+    start with `-`, so the option parsers below would take them for a script
+    path. bash expands them to `-c` before the interpreter runs.
+    """
+    if "$" in tok:
+        raise HTTPException(400, f"Shell expansion in {interpreter} options is not allowed in cmd")
+
+
+def _reject_inline_python_exec(args: list[str]) -> None:
+    """Reject python -c / stdin inline code execution using CPython's option grammar.
+
+    Preserves legitimate module launches (`-m`, `-um`, `-u -m`), script paths,
+    and warning/implementation flags (`-W`, `-X`, `-Q`) without false-positiving
+    on module/script arguments such as `python3 -m llama_cpp.server -c 8192`.
+    """
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        _reject_interpreter_arg_expansion(tok, "python")
+        if tok == "--":
+            if i + 1 >= len(args):
+                raise HTTPException(400, "Inline python execution is not allowed in cmd")
+            _reject_interpreter_arg_expansion(args[i + 1], "python")
+            break
+        if tok == "-":
+            raise HTTPException(400, "Inline python execution is not allowed in cmd")
+        if not tok.startswith("-"):
+            break
+        if tok.startswith("--"):
+            opt_name = tok.split("=", 1)[0]
+            if opt_name == "--command":
+                raise HTTPException(400, "Inline python execution is not allowed in cmd")
+            if opt_name in _PYTHON_VALUE_LONG_FLAGS and "=" not in tok and i + 1 < len(args):
+                i += 2
+                continue
+            i += 1
+            continue
+
+        # Parse CPython short-option cluster character-by-character:
+        # `-m` terminates interpreter option parsing (remainder or next arg is module);
+        # `-c` terminates option parsing and executes inline code (must be rejected);
+        # `-W`/`-X`/`-Q` consume the remainder of the cluster or the next argv token.
+        cluster = tok[1:]
+        consumed_next = False
+        terminates_options = False
+        for pos, ch in enumerate(cluster):
+            if ch == "c":
+                raise HTTPException(400, "Inline python execution is not allowed in cmd")
+            if ch == "m":
+                terminates_options = True
+                break
+            if ch in _PYTHON_VALUE_SHORT_FLAGS:
+                if pos + 1 >= len(cluster) and i + 1 < len(args):
+                    consumed_next = True
+                break
+        if terminates_options:
+            break
+        i += 2 if consumed_next else 1
+
+
+def _reject_inline_node_exec(args: list[str]) -> None:
+    """Reject node inline code execution and preload flags using Node's option grammar.
+
+    Blocks `-e`/`--eval`, `-p`/`--print`, `-i`/`--interactive`, `-r`/`--require`,
+    `--import`, `--loader`, `--experimental-loader`, `--run`, stdin `-`, and
+    bundled short-flag combinations such as `-pe`, `-ep`, `-ce`, `-ip`, while
+    preserving legitimate `node [options] script.js [script-args]` launches.
+    """
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        _reject_interpreter_arg_expansion(tok, "node")
+        if tok == "--":
+            if i + 1 >= len(args):
+                raise HTTPException(400, "Inline node execution is not allowed in cmd")
+            _reject_interpreter_arg_expansion(args[i + 1], "node")
+            break
+        if tok == "-":
+            raise HTTPException(400, "Inline node execution is not allowed in cmd")
+        if not tok.startswith("-"):
+            break
+        if tok.startswith("--"):
+            raw_name = tok[2:].split("=", 1)[0]
+            norm_name = raw_name.replace("_", "-")
+            if norm_name in _NODE_DISALLOWED_LONG_FLAGS:
+                raise HTTPException(400, "Inline node execution is not allowed in cmd")
+            if norm_name in _NODE_VALUE_LONG_FLAGS and "=" not in tok and i + 1 < len(args):
+                i += 2
+                continue
+            i += 1
+            continue
+
+        cluster = tok[1:]
+        consumed_next = False
+        for pos, ch in enumerate(cluster):
+            if ch in _NODE_DISALLOWED_SHORT_FLAGS:
+                raise HTTPException(400, "Inline node execution is not allowed in cmd")
+            if ch in _NODE_VALUE_SHORT_FLAGS:
+                if pos + 1 >= len(cluster) and i + 1 < len(args):
+                    consumed_next = True
+                break
+        i += 2 if consumed_next else 1
+
+
+def _reject_inline_npx_exec(args: list[str]) -> None:
+    """Reject npx inline shell evaluation (`-c` / `--call`, including bundled short flags)."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        _reject_interpreter_arg_expansion(tok, "npx")
+        if tok == "--":
+            rest = args[i + 1:]
+            if rest:
+                _reject_interpreter_arg_expansion(rest[0], "npx")
+                sub_base = os.path.basename(rest[0])
+                if sub_base in {"python", "python3"}:
+                    _reject_inline_python_exec(rest[1:])
+                elif sub_base == "node":
+                    _reject_inline_node_exec(rest[1:])
+            break
+        if not tok.startswith("-") or tok == "-":
+            sub_base = os.path.basename(tok)
+            if sub_base in {"python", "python3"}:
+                _reject_inline_python_exec(args[i + 1:])
+            elif sub_base == "node":
+                _reject_inline_node_exec(args[i + 1:])
+            break
+        if tok.startswith("--"):
+            norm_name = tok[2:].split("=", 1)[0].replace("_", "-")
+            if norm_name == "call":
+                raise HTTPException(400, "Inline npx execution is not allowed in cmd")
+            if norm_name in _NPX_VALUE_LONG_FLAGS and "=" not in tok and i + 1 < len(args):
+                i += 2
+                continue
+            i += 1
+            continue
+
+        cluster = tok[1:]
+        consumed_next = False
+        for pos, ch in enumerate(cluster):
+            if ch == "c":
+                raise HTTPException(400, "Inline npx execution is not allowed in cmd")
+            if ch in _NPX_VALUE_SHORT_FLAGS:
+                if pos + 1 >= len(cluster) and i + 1 < len(args):
+                    consumed_next = True
+                break
+        i += 2 if consumed_next else 1
+
+
+def _has_unquoted_shell_operator(text: str) -> bool:
+    """Return True if text contains unquoted shell operators/redirections or subshells.
+
+    Unquoted `{`/`}` count too: bash brace expansion rewrites the argv after
+    shlex has parsed it, so `python3 {-c,code}` reaches python as `-c code`.
+    """
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+                i += 1
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and text[i + 1] == "("):
+                return True
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "$" and text.startswith("${", i):
+            ref = _serve_var_ref(text, i)
+            if ref and ref[0] in _SERVE_PATH_VARIABLES:
+                i = ref[2]
+                continue
+        if ch in _UNQUOTED_SHELL_SYNTAX_CHARS:
+            return True
+        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+            return True
+        i += 1
+    return False
 
 
 def _is_safe_serve_subshell(subshell: str) -> bool:
     return bool(
         _SAFE_PRINTF_SUBSHELL_RE.fullmatch(subshell)
         or _SAFE_FIND_MMPROJ_SUBSHELL_RE.fullmatch(subshell)
+        or _SAFE_GGUF_FIND_SUBSHELL_RE.fullmatch(subshell)
     )
 
 
-def _validate_serve_cmd(v: str | None) -> str | None:
+def _is_safe_gguf_prelude_assign(subshell: str) -> bool:
+    return bool(
+        _SAFE_PRINTF_SUBSHELL_RE.fullmatch(subshell)
+        or _SAFE_GGUF_FIND_SUBSHELL_RE.fullmatch(subshell)
+    )
+
+
+def _validate_single_serve_invocation(cmd: str) -> None:
+    def _replace_safe_subshell(match: re.Match[str]) -> str:
+        subshell = match.group(0)
+        return "/placeholder/safe/path" if _is_safe_serve_subshell(subshell) else subshell
+
+    cleaned_v = re.sub(r"\$\([^()]*\)", _replace_safe_subshell, cmd)
+    if "$(" in cleaned_v or _has_unquoted_shell_operator(cleaned_v):
+        raise HTTPException(400, "Invalid characters in cmd")
+    _check_serve_binary(cmd)
+
+
+# Only target-side path references used by the existing Cookbook launchers.
+# Never substitute arbitrary environment variables (which may contain secrets).
+_SERVE_PATH_VARIABLES = frozenset({"HOME", "MODEL_FILE"})
+_SERVE_VAR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SERVE_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _serve_var_ref(text: str, i: int) -> tuple[str, str, int] | None:
+    """Match `$NAME` or `${NAME}` at `text[i]`: (name, source text, end index)."""
+    if text.startswith("${", i):
+        m = _SERVE_VAR_NAME_RE.match(text, i + 2)
+        if m and text.startswith("}", m.end()):
+            return m.group(0), text[i:m.end() + 1], m.end() + 1
+        return None
+    m = _SERVE_VAR_NAME_RE.match(text, i + 1)
+    if m:
+        return m.group(0), text[i:m.end()], m.end()
+    return None
+
+
+# Windows targets still use the POSIX Cookbook input grammar. Never
+# silently consume a path separator as a shell escape.
+_WINDOWS_SERVE_PATH_ERROR = (
+    "Invalid Windows path in cmd; single-quote the path or use forward slashes"
+)
+
+
+def _lex_serve_words(text: str, *, windows_paths: bool = False) -> list[list[tuple[str, str, str]]]:
+    """Split one validated invocation into POSIX words of (kind, value, source) parts.
+
+    Quoting follows shlex in POSIX mode, so the words' source text equals the
+    argv the validator checked. Kinds: "lit" literal text, "var" a `$NAME` or
+    `${NAME}` written unquoted or in double quotes, and "home" an unquoted `~`
+    that starts a word and precedes `/` or the word's end.
+    """
+    words: list[list[tuple[str, str, str]]] = []
+    parts: list[tuple[str, str, str]] = []
+    lit: list[str] = []
+    in_word = False
+    word_start = 0
+    state = ""
+    i, n = 0, len(text)
+
+    def flush() -> None:
+        if lit:
+            value = "".join(lit)
+            parts.append(("lit", value, value))
+            lit.clear()
+
+    while i < n:
+        ch = text[i]
+        if state == "'":
+            if ch == "'":
+                state = ""
+            else:
+                lit.append(ch)
+            i += 1
+            continue
+        if state == '"':
+            if ch == "\\":
+                if i + 1 >= n:
+                    raise ValueError("No closing quotation")
+                nxt = text[i + 1]
+                if windows_paths and nxt == "\\":
+                    raise HTTPException(400, _WINDOWS_SERVE_PATH_ERROR)
+                if nxt not in '"\\':
+                    lit.append(ch)
+                lit.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                state = ""
+                i += 1
+                continue
+            ref = _serve_var_ref(text, i) if ch == "$" else None
+            if ref:
+                flush()
+                if ref[0] not in _SERVE_PATH_VARIABLES:
+                    raise HTTPException(400, "Unsupported environment reference in cmd; only HOME and MODEL_FILE are supported")
+                parts.append(("var", ref[0], ref[1]))
+                i = ref[2]
+                continue
+            lit.append(ch)
+            i += 1
+            continue
+        if ch in " \t\r\n":
+            if in_word:
+                flush()
+                words.append(parts)
+                parts = []
+                in_word = False
+            i += 1
+            continue
+        if not in_word:
+            in_word = True
+            word_start = i
+        if ch == "\\":
+            if i + 1 >= n:
+                raise ValueError("No escaped character")
+            # Explicit POSIX quote escapes are unambiguous. Other unquoted
+            # backslashes are rejected for Windows targets.
+            if windows_paths and text[i + 1] not in "'\"":
+                raise HTTPException(400, _WINDOWS_SERVE_PATH_ERROR)
+            lit.append(text[i + 1])
+            i += 2
+            continue
+        if ch in "'\"":
+            state = ch
+            i += 1
+            continue
+        if (
+            ch == "~"
+            and (i == word_start or (not parts and _SERVE_ENV_ASSIGN_RE.fullmatch(text[word_start:i])))
+            and (i + 1 >= n or text[i + 1] in "/ \t\r\n")
+        ):
+            flush()
+            parts.append(("home", "~", "~"))
+            i += 1
+            continue
+        ref = _serve_var_ref(text, i) if ch == "$" else None
+        if ref:
+            flush()
+            if ref[0] not in _SERVE_PATH_VARIABLES:
+                raise HTTPException(400, "Unsupported environment reference in cmd; only HOME and MODEL_FILE are supported")
+            parts.append(("var", ref[0], ref[1]))
+            i = ref[2]
+            continue
+        lit.append(ch)
+        i += 1
+    if state:
+        raise ValueError("No closing quotation")
+    if in_word:
+        flush()
+        words.append(parts)
+    return words
+
+
+def _checked_serve_words(cmd: str, *, windows_paths: bool = False):
+    """Lex one invocation and prove its words match the argv shlex produces.
+
+    Allowlisted path subshells are held out as opaque literal sentinels first.
+    Returns the words, the held subshells and the sentinel pattern. Any mismatch
+    between this lexer and shlex is refused rather than rendered.
+    """
+    subshells: list[str] = []
+    sentinel = f"odysseus{secrets.token_hex(8)}subshell"
+    sentinel_re = re.compile(rf"{sentinel}(\d+)x")
+
+    def _hold_subshell(match: re.Match[str]) -> str:
+        subshell = match.group(0)
+        if not _is_safe_serve_subshell(subshell):
+            raise HTTPException(400, "Invalid characters in cmd")
+        subshells.append(subshell)
+        return f"{sentinel}{len(subshells) - 1}x"
+
+    held = re.sub(r"\$\([^()]*\)", _hold_subshell, cmd)
+    try:
+        words = _lex_serve_words(held, windows_paths=windows_paths)
+        checked = shlex.split(held)
+    except ValueError:
+        raise HTTPException(400, "Invalid cmd — could not parse")
+    if ["".join(source for _, _, source in word) for word in words] != checked:
+        raise HTTPException(400, "Invalid cmd — could not parse")
+    return words, subshells, sentinel_re
+
+
+def _split_serve_assignments(words):
+    """Yield (name, value parts) for leading `NAME=` words, then (None, parts)."""
+    assignments = True
+    for word in words:
+        first_kind, first_value, _ = word[0] if word else ("lit", "", "")
+        m = _SERVE_ENV_ASSIGN_RE.match(first_value) if first_kind == "lit" else None
+        if assignments and m:
+            name = m.group(0)[:-1]
+            rest = first_value[len(name) + 1:]
+            value_parts = ([("lit", rest, rest)] if rest else []) + list(word[1:])
+            yield name, value_parts
+            continue
+        assignments = False
+        yield None, list(word)
+
+
+def _powershell_serve_statement(cmd: str) -> str:
+    """Render a validated POSIX serve command as one literal PowerShell call.
+
+    The remote Windows runner is a .ps1 script, and PowerShell reads POSIX
+    quoting differently (a backslash does not escape `"`), so the validated
+    text is never embedded as is. Leading `NAME=value` words become
+    `$env:NAME` assignments and the invocation becomes `& 'binary' 'arg' ...`
+    with single-quoted literals. `$HOME`/`~` map to PowerShell's `$HOME`, other
+    references to `$env:NAME`. Cookbook writes a downloaded file's path as
+    `"$(printf %s path)"`, which is that path; other subshells are refused.
+    """
+    def _printed_path(match: re.Match[str]) -> str:
+        return match.group(2) if _is_safe_serve_subshell(match.group(1)) else match.group(0)
+
+    cmd = re.sub(r'(?<!\S)"(\$\(printf %s ([^()]*)\))"(?!\S)', _printed_path, cmd)
+    words, subshells, _ = _checked_serve_words(cmd)
+    if subshells:
+        raise HTTPException(400, "Shell substitutions in cmd are not supported on Windows hosts")
+
+    def _literal(value: str) -> str:
+        return "'" + _ps_squote(value) + "'"
+
+    def _expr(parts) -> str:
+        pieces = []
+        for kind, value, _ in parts:
+            if kind == "home" or (kind == "var" and value == "HOME"):
+                pieces.append("$HOME")
+            elif kind == "var":
+                pieces.append(f"$env:{value}")
+            else:
+                pieces.append(_literal(value))
+        if not pieces:
+            return "''"
+        if len(pieces) == 1:
+            return pieces[0]
+        return "('' + " + " + ".join(pieces) + ")"
+
+    statements: list[str] = []
+    call: list[str] = []
+    for name, parts in _split_serve_assignments(words):
+        if name is not None:
+            statements.append(f"$env:{name} = {_expr(parts)}")
+        else:
+            call.append(_expr(parts))
+    if not call:
+        raise HTTPException(400, "Invalid cmd — no command to run")
+    statements.append("& " + " ".join(call))
+    return "; ".join(statements)
+
+
+def _canonical_serve_invocation(
+    cmd: str, *, windows_paths: bool = False, allow_target_expansion: bool = True,
+) -> str:
+    """Re-render a validated invocation so bash runs exactly the checked argv.
+
+    The runner hands the command to bash (`eval` or a script line), whose
+    grammar differs from the POSIX rules the validator applies: `$'...'`
+    quoting, `${ cmd; }` substitution (bash 5.3), unquoted globs and
+    comments all re-split or rewrite text that validated as data. Every word
+    is therefore re-quoted. The only expansions kept are those the launcher
+    contract uses: `$NAME`/`${NAME}` references written unquoted or in double
+    quotes, a leading unquoted `~`, and the allowlisted `$(printf ...)` /
+    `$(find ...)` path subshells, each emitted inside double quotes so its
+    result stays one argument.
+    """
+    words, subshells, sentinel_re = _checked_serve_words(cmd, windows_paths=windows_paths)
+    assignments_and_args = list(_split_serve_assignments(words))
+    if not allow_target_expansion and (
+        subshells or any(kind != "lit" for _, parts in assignments_and_args for kind, _, _ in parts)
+    ):
+        raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
+
+    def _render_literal(value: str) -> str:
+        out = []
+        pos = 0
+        for m in sentinel_re.finditer(value):
+            if m.start() > pos:
+                out.append(shlex.quote(value[pos:m.start()]))
+            out.append(f'"{subshells[int(m.group(1))]}"')
+            pos = m.end()
+        if pos < len(value):
+            out.append(shlex.quote(value[pos:]))
+        return "".join(out)
+
+    def _render_parts(parts: list[tuple[str, str, str]]) -> str:
+        out = []
+        for kind, value, _ in parts:
+            if kind == "home":
+                out.append('"${HOME}"')
+            elif kind == "var":
+                out.append(f'"${{{value}}}"')
+            else:
+                out.append(_render_literal(value))
+        return "".join(out) or "''"
+
+    rendered: list[str] = []
+    for name, parts in assignments_and_args:
+        if name is not None:
+            rendered.append(f"{name}=" + (_render_parts(parts) if parts else "''"))
+        else:
+            rendered.append(_render_parts(parts))
+    return " ".join(rendered)
+
+
+_LATE_BOUND_SERVE_PATH_ERROR = (
+    "Delegated serve cmd requires explicit literal paths; target-side environment "
+    "references, tilde expansion and model discovery cannot be bound to exact approval. "
+    "Resolve the path first and submit a new explicit command."
+)
+
+
+def _validate_serve_cmd(
+    v: str | None, *, windows_paths: bool = False, allow_target_expansion: bool = True,
+) -> str | None:
     """Reject serve commands that aren't in the allowlist or contain shell metachars.
 
     `req.cmd` is dropped verbatim into a bash/PowerShell wrapper script and
@@ -759,34 +1433,35 @@ def _validate_serve_cmd(v: str | None) -> str | None:
     # `\` — that's a safe shell/shlex continuation, so the command stays ONE
     # logical invocation and the leading-token allowlist below still governs.
     v = re.sub(r"\\[ \t]*\r?\n[ \t]*", " ", v).strip()
+    # A break that lost its line would join the next option into one word.
+    v = re.sub(r"(^|\s)\\(?=\s)", r"\1", v)
     # Backticks and raw newlines are never legitimate here.
     if any(c in v for c in ("`", "\n", "\r")):
         raise HTTPException(400, "Invalid characters in cmd")
 
-    # Known GGUF launcher prelude → validate the serve invocation(s) it guards.
+    # Known GGUF launcher prelude: strictly validate both the MODEL_FILE
+    # subshell expression and every guarded serve invocation.
     m = _GGUF_PRELUDE_RE.match(v)
     if m:
+        if not allow_target_expansion:
+            raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
+        if not _is_safe_gguf_prelude_assign(m.group("assign")):
+            raise HTTPException(400, "Invalid MODEL_FILE expression in cmd")
         rest = v[m.end():]
-        # rest is `[ENV=…] python3 -m llama_cpp.server … || [ENV=…] llama-server …`
-        for part in rest.split("||"):
-            _check_serve_binary(part.strip())
-        return v
+        # rest is `[ENV=...] python3 -m llama_cpp.server ... || [ENV=...] llama-server ...`
+        parts = [part.strip() for part in rest.split("||")]
+        if not parts or any(not part for part in parts):
+            raise HTTPException(400, "Invalid serve command after GGUF prelude")
+        for part in parts:
+            _validate_single_serve_invocation(part)
+        return v[:m.end()] + " || ".join(_canonical_serve_invocation(part, windows_paths=windows_paths) for part in parts)
 
-    # Otherwise: a single invocation — no shell metacharacters allowed. Replace
-    # only the exact command substitutions emitted by the Cookbook UI:
-    # $(printf %s 'safe-path') and the mmproj lookup
-    # $(find <path> -iname 'mmproj*.gguf' 2>/dev/null | sort | head -1).
-    def _replace_safe_subshell(match: re.Match[str]) -> str:
-        subshell = match.group(0)
-        return "/placeholder/safe/path" if _is_safe_serve_subshell(subshell) else subshell
-
-    cleaned_v = re.sub(r"\$\([^()]*\)", _replace_safe_subshell, v)
-
-    # (`$(` was the original intent; bare `$` is fine for shell-safe paths.)
-    if any(c in cleaned_v for c in (";", "&&", "||", "$(")):
-        raise HTTPException(400, "Invalid characters in cmd")
-    _check_serve_binary(v)
-    return v
+    # Otherwise: a single invocation — no shell metacharacters allowed. The
+    # returned text is the canonical rendering the runner executes.
+    _validate_single_serve_invocation(v)
+    return _canonical_serve_invocation(
+        v, windows_paths=windows_paths, allow_target_expansion=allow_target_expansion,
+    )
 
 
 def _append_serve_preflight_exit_lines(runner_lines: list[str], *, keep_shell_open: bool) -> None:
@@ -805,6 +1480,163 @@ def _append_serve_preflight_exit_lines(runner_lines: list[str], *, keep_shell_op
     else:
         runner_lines.append('  exit "$ODYSSEUS_PREFLIGHT_EXIT"')
     runner_lines.append('fi')
+
+
+WINGET_LLAMA_CPP = (
+    "winget {action} --id ggml.llamacpp -e --silent --disable-interactivity "
+    "--accept-source-agreements --accept-package-agreements"
+)
+WINGET_MISSING_HINT = (
+    "ERROR: llama.cpp is not installed, and winget, which installs it, is missing. Get App Installer from the "
+    "Microsoft Store, then launch again. Or put llama-server.exe on PATH yourself: https://github.com/ggml-org/llama.cpp/releases"
+)
+
+
+LLAMA_CPP_PYTHON_MISSING = (
+    "ERROR: this saved launch uses the llama-cpp-python package, which is not installed here. "
+    "Open the model in Launch and start it again to use llama-server instead."
+)
+
+
+def runs_llama_cpp_python(cmd: str) -> bool:
+    """A launch saved before Windows moved to llama-server: it needs the Python package and nothing else."""
+    return "llama_cpp.server" in (cmd or "") and "llama-server" not in cmd
+
+
+def _append_llama_cpp_python_check_lines(runner_lines: list[str]) -> None:
+    runner_lines.extend([
+        'if ! python -c "import llama_cpp.server" >/dev/null 2>&1; then',
+        f'  echo "{LLAMA_CPP_PYTHON_MISSING}"',
+        '  ODYSSEUS_PREFLIGHT_EXIT=127',
+        'fi',
+    ])
+
+
+def _llama_cpp_python_check_ps_lines() -> list[str]:
+    return [
+        'try { python -c "import llama_cpp.server" 2>$null } catch { $global:LASTEXITCODE = 1 }',
+        'if ($LASTEXITCODE -ne 0) {',
+        f'  Write-Host "{LLAMA_CPP_PYTHON_MISSING}"',
+        '  Write-Host "=== Process exited with code 127 ==="',
+        '  exit 127',
+        '}',
+    ]
+
+
+def windows_llama_server() -> str:
+    """llama-server on this Windows PC, also when winget installed it after Odysseus started."""
+    found = shutil.which("llama-server")
+    if found or not os.environ.get("LOCALAPPDATA"):
+        return found or ""
+    winget = Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet"
+    places = [winget / "Links" / "llama-server.exe", *sorted(winget.glob("Packages/ggml.llamacpp*/llama-server.exe"))]
+    return next((str(path) for path in places if path.is_file()), "")
+
+
+def _append_windows_llama_setup_lines(runner_lines: list[str], *, install_only: bool = False) -> None:
+    """Git Bash lines that put llama-server on PATH, installing the official Windows build when it is missing."""
+    install = WINGET_LLAMA_CPP.format(action="install")
+    runner_lines.extend([
+        '_ody_winget="$(cygpath -u "${LOCALAPPDATA:-}" 2>/dev/null)/Microsoft/WinGet"',
+        '_ody_find_llama() { command -v llama-server >/dev/null 2>&1 && return 0; for _ody_dir in "$_ody_winget"/Packages/ggml.llamacpp* "$_ody_winget/Links"; do',
+        '  if [ -f "$_ody_dir/llama-server.exe" ]; then export PATH="$_ody_dir:$PATH"; fi; done; command -v llama-server >/dev/null 2>&1; }',
+        'if ! _ody_find_llama; then',
+        '  if command -v winget >/dev/null 2>&1; then',
+        '    echo "[odysseus] Installing llama.cpp for Windows. This happens once."',
+        f'    {install} < /dev/null',
+        '  fi',
+        '  if ! _ody_find_llama; then',
+        '    if command -v winget >/dev/null 2>&1; then echo "ERROR: llama.cpp could not be installed, see the lines above."',
+        f"    else echo '{WINGET_MISSING_HINT}'; fi",
+        '    ODYSSEUS_PREFLIGHT_EXIT=127',
+        '  fi',
+    ])
+    if install_only:
+        runner_lines.extend(['else', f'  {WINGET_LLAMA_CPP.format(action="upgrade")} < /dev/null || true'])
+    runner_lines.append('fi')
+
+
+def _windows_llama_setup_ps_lines(*, install_only: bool = False) -> list[str]:
+    """The same for the PowerShell runner of a Windows server."""
+    lines = [
+        '$winget = "$env:LOCALAPPDATA\\Microsoft\\WinGet"',
+        'function Find-Llama { if (Get-Command llama-server -ErrorAction SilentlyContinue) { return $true }; Get-Item "$winget\\Links", "$winget\\Packages\\ggml.llamacpp*" -ErrorAction SilentlyContinue | '
+        'Where-Object { Test-Path "$($_.FullName)\\llama-server.exe" } | ForEach-Object { $env:PATH = "$($_.FullName);$env:PATH" }; '
+        '[bool](Get-Command llama-server -ErrorAction SilentlyContinue) }',
+        'if (-not (Find-Llama)) {',
+        '  if (Get-Command winget -ErrorAction SilentlyContinue) {',
+        '    Write-Host "[odysseus] Installing llama.cpp for Windows. This happens once."',
+        f'    {WINGET_LLAMA_CPP.format(action="install")}',
+        '  }',
+        '  if (-not (Find-Llama)) {',
+        '    if (Get-Command winget -ErrorAction SilentlyContinue) { Write-Host "ERROR: llama.cpp could not be installed, see the lines above." }',
+        f"    else {{ Write-Host '{WINGET_MISSING_HINT}' }}",
+        '    Write-Host "=== Process exited with code 127 ==="',
+        '    exit 127',
+        '  }',
+    ]
+    if install_only:
+        lines += ['} else {', f'  {WINGET_LLAMA_CPP.format(action="upgrade")}', '  $global:LASTEXITCODE = 0']
+    return lines + ['}']
+
+
+# Before a configured environment is activated: forget the one Odysseus was started from.
+FORGET_ACTIVE_ENVIRONMENT = "unset VIRTUAL_ENV CONDA_PREFIX CONDA_SHLVL CONDA_DEFAULT_ENV"
+# After it: conda turns `base` on first, which stays active when the configured name does not exist.
+FORGET_ON_FAILED_ACTIVATION = " || unset VIRTUAL_ENV CONDA_PREFIX"
+ENVIRONMENT_NOT_FOUND = (
+    "ERROR: the Python environment set for this server could not be activated. "
+    "Correct or clear its path in Cookbook, then launch again."
+)
+
+
+def _append_engine_setup_lines(runner_lines: list[str], *, label: str, folder: str, module: str, spec: str, nvidia: bool, configured_env: bool = False) -> None:
+    """Install a missing Python engine before a launch, into its own folder so it cannot break anything else.
+
+    A server with a configured environment gets it there instead, and nothing is installed when
+    that one is missing. Any other active environment is not ours to change: it can be the one
+    Odysseus itself runs in. Python 3.12 has wheels for every engine.
+    """
+    unsupported = (
+        f"ERROR: {label} needs an NVIDIA graphics card, and none was found here. "
+        "Choose llama.cpp as the engine and a GGUF version of the model instead."
+    )
+    runner_lines.extend([
+        f'_ody_engine="$HOME/.local/share/odysseus/engines/{folder}"',
+        '_ody_env="${VIRTUAL_ENV:-${CONDA_PREFIX:-}}"' if configured_env else '_ody_env=""',
+        'if [ -z "$_ody_env" ] && [ -x "$_ody_engine/bin/python3" ] && [ -f "$_ody_engine/.ready" ]; then export PATH="$_ody_engine/bin:$PATH"; fi',
+        f'if ! command -v {folder} >/dev/null 2>&1 && ! python3 -c "import {module}" >/dev/null 2>&1; then',
+    ])
+    if nvidia:
+        runner_lines.extend([
+            '  if ! nvidia-smi -L 2>/dev/null | grep -q "GPU "; then',
+            f'    echo "{unsupported}"',
+            '    ODYSSEUS_PREFLIGHT_EXIT=127',
+            '  elif [ -n "$_ody_env" ]; then',
+        ])
+    else:
+        runner_lines.append('  if [ -n "$_ody_env" ]; then')
+    runner_lines.extend([
+        f'    echo "[odysseus] Installing {label} in $_ody_env. This happens once and can take several minutes."',
+        f'    python3 -m pip install "{spec}"',
+        '  else',
+        *([f'    echo "{ENVIRONMENT_NOT_FOUND}"', '    ODYSSEUS_PREFLIGHT_EXIT=127', '  fi', 'fi'] if configured_env else []),
+    ])
+    if configured_env:
+        return
+    runner_lines.extend([
+        f'    echo "[odysseus] Installing {label} in $_ody_engine. This happens once and can take several minutes."',
+        # The tool router installs at the same time and shares large downloads; uv gives up on the other after 5 minutes.
+        '    export UV_LOCK_TIMEOUT="${UV_LOCK_TIMEOUT:-7200}"',
+        '    _ody_uv="$HOME/.local/share/odysseus/engines/uv"',
+        '    { [ -x "$_ody_uv/bin/uv" ] || { python3 -m venv "$_ody_uv" && "$_ody_uv/bin/python" -m pip install -q uv; }; } \\',
+        '      && "$_ody_uv/bin/uv" venv --quiet --clear --seed --python 3.12 "$_ody_engine" \\',
+        f'      && "$_ody_uv/bin/uv" pip install --prerelease=allow --python "$_ody_engine/bin/python3" "{spec}" \\',
+        '      && touch "$_ody_engine/.ready" && export PATH="$_ody_engine/bin:$PATH" && hash -r \\',
+        f'      && if [ -x "$_ody_engine/bin/{folder}" ] && [ ! -e "$HOME/.local/bin/{folder}" ]; then mkdir -p "$HOME/.local/bin"; ln -sf "$_ody_engine/bin/{folder}" "$HOME/.local/bin/{folder}"; fi',
+        '  fi',
+        'fi',
+    ])
 
 
 def _append_vllm_linux_preflight_lines(runner_lines: list[str]) -> None:
@@ -843,6 +1675,15 @@ def _append_serve_exit_code_lines(
         runner_lines.append('exit "$ODYSSEUS_CMD_EXIT"')
 
 
+def append_llama_cpp_clone_line(runner_lines: list[str]) -> None:
+    """Fetch the llama.cpp source unless it is already there.
+
+    The Docker image creates an empty ~/llama.cpp because its home folder is not
+    writable, and git clones into an empty folder.
+    """
+    runner_lines.append('    (cd ~ && { [ -f llama.cpp/CMakeLists.txt ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp llama.cpp; })')
+
+
 def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     """Append Linux llama.cpp build lines that prefer ROCm/HIP when available.
 
@@ -850,55 +1691,17 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     to hard-wire CUDA on Linux. That made ROCm hosts attempt a CUDA configure and
     fail with "CUDA Toolkit not found" instead of building with HIP.
     """
-    # Try a prebuilt binary from llama.cpp's GitHub releases FIRST — no
-    # cmake/build-essential/git/CUDA-headers needed at all. The from-source
-    # build below stays as a fallback (custom flags, esoteric arch, no
-    # internet, etc). 30 seconds vs 5+ minutes of compile, and removes
-    # every OS-package dep from the launch path. Sets _odysseus_have_prebuilt=1
-    # on success; the existing build-tier if/elif chain below is gated on
-    # that variable so we never compile twice or shadow the prebuilt symlink.
+    # An official build takes seconds and needs no compiler, git or CUDA toolkit.
+    # Compiling below remains for machines it does not cover.
     runner_lines.append('    _odysseus_have_prebuilt=""')
-    runner_lines.append('    _odysseus_arch="$(uname -m)"')
-    runner_lines.append('    _odysseus_prebuilt_url=""')
-    runner_lines.append('    if command -v curl >/dev/null 2>&1 && [ "$_odysseus_arch" = "x86_64" ]; then')
-    runner_lines.append('      _odysseus_pat=""')
-    runner_lines.append('      _odysseus_has_nv_inline() { command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L 2>/dev/null | grep -q "GPU "; }')
-    runner_lines.append('      _odysseus_has_vk_inline() { ldconfig -p 2>/dev/null | grep -q "libvulkan\\.so" || command -v vulkaninfo >/dev/null 2>&1 || [ -e /usr/lib/x86_64-linux-gnu/libvulkan.so.1 ]; }')
-    runner_lines.append('      _odysseus_has_vkdev_inline() { ls /dev/dri/renderD* >/dev/null 2>&1 || (lspci 2>/dev/null | grep -Ei \'VGA|3D|Display\' | grep -Eiq \'AMD|ATI|Radeon\'); }')
-    runner_lines.append('      if _odysseus_has_nv_inline; then')
-    runner_lines.append('        _odysseus_pat="ubuntu.*cuda"')
-    runner_lines.append('      elif _odysseus_has_vkdev_inline && _odysseus_has_vk_inline; then')
-    runner_lines.append('        _odysseus_pat="ubuntu.*vulkan"')
-    runner_lines.append('      else')
-    runner_lines.append('        _odysseus_pat="ubuntu-x64\\\\.zip"')
-    runner_lines.append('      fi')
-    runner_lines.append('      _odysseus_prebuilt_url="$(curl -fsSL --max-time 15 https://api.github.com/repos/ggml-org/llama.cpp/releases/latest 2>/dev/null | grep \'"browser_download_url"\' | cut -d\'"\' -f4 | grep -iE "$_odysseus_pat" | grep -iv "arm\\|aarch64" | head -1)"')
-    runner_lines.append('    fi')
-    # Accept any of unzip / bsdtar / python3 -m zipfile as the extractor.
-    # python3 is essentially always present on modern Linux, so this lets
-    # the prebuilt path work on minimal Ubuntu installs that lack `unzip`.
-    runner_lines.append('    if [ -n "$_odysseus_prebuilt_url" ] && (command -v unzip >/dev/null 2>&1 || command -v bsdtar >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1); then')
-    runner_lines.append('      echo "[odysseus] Found prebuilt llama-server: $_odysseus_prebuilt_url"')
-    runner_lines.append('      mkdir -p ~/bin "$HOME/.cache/odysseus/llama-cpp-prebuilt" && cd "$HOME/.cache/odysseus/llama-cpp-prebuilt"')
-    runner_lines.append('      rm -f llama-cpp.zip')
-    runner_lines.append('      if curl -fsSL --max-time 120 "$_odysseus_prebuilt_url" -o llama-cpp.zip && [ -s llama-cpp.zip ]; then')
-    runner_lines.append('        rm -rf build && mkdir -p build')
-    runner_lines.append('        if command -v unzip >/dev/null 2>&1; then unzip -qq -o llama-cpp.zip -d build; elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf llama-cpp.zip -C build; else python3 -c "import zipfile; zipfile.ZipFile(\\"llama-cpp.zip\\").extractall(\\"build\\")"; fi')
-    runner_lines.append('        _odysseus_extracted="$(find build -type f -name llama-server 2>/dev/null | head -1)"')
-    runner_lines.append('        if [ -n "$_odysseus_extracted" ]; then')
-    runner_lines.append('          chmod +x "$_odysseus_extracted"')
-    runner_lines.append('          ln -sf "$_odysseus_extracted" ~/bin/llama-server')
-    runner_lines.append('          _odysseus_libdir="$(dirname "$_odysseus_extracted")"')
-    runner_lines.append('          mkdir -p ~/.config && echo "export LD_LIBRARY_PATH=\\"$_odysseus_libdir:\\${LD_LIBRARY_PATH:-}\\"" > ~/.config/odysseus-llama-cpp-env')
-    runner_lines.append('          _odysseus_have_prebuilt=1')
-    runner_lines.append('          echo "[odysseus] Prebuilt llama-server installed at $_odysseus_extracted"')
-    runner_lines.append('        fi')
-    runner_lines.append('      fi')
-    runner_lines.append('      [ -z "$_odysseus_have_prebuilt" ] && echo "[odysseus] Prebuilt download/extract failed — falling back to from-source build."')
-    runner_lines.append('    elif [ -z "$_odysseus_prebuilt_url" ]; then')
-    runner_lines.append('      echo "[odysseus] No matching prebuilt llama-server for this host (arch=$_odysseus_arch) — will build from source."')
+    runner_lines.append('    if command -v python3 >/dev/null 2>&1; then')
+    runner_lines.append("      python3 - <<'_ODY_PREBUILT_EOF' && _odysseus_have_prebuilt=1")
+    runner_lines.extend(
+        (Path(__file__).resolve().parents[1] / "services/cookbook/llama_prebuilt.py").read_text(encoding="utf-8").splitlines())
+    runner_lines.append('_ODY_PREBUILT_EOF')
     runner_lines.append('    fi')
     runner_lines.append('  if [ -z "$_odysseus_have_prebuilt" ]; then')
+    runner_lines.append('    echo "[odysseus] Compiling llama-server from source (one-time, may take a few minutes)..."')
     # Detect pip-installed nvcc (from vLLM/nvidia CUDA wheels) and put it on PATH
     # so cmake's CUDA configure can find it — BUT only when actual NVIDIA
     # hardware is present. On AMD/Intel hosts the pip nvcc is a misleading
@@ -965,7 +1768,7 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     runner_lines.append('      echo "Alternative: install a native llama-server on PATH, then relaunch."')
     runner_lines.append('      ODYSSEUS_PREFLIGHT_EXIT=127')
     runner_lines.append('    fi')
-    runner_lines.append('    cd ~/llama.cpp')
+    append_llama_cpp_clone_line(runner_lines)
     runner_lines.append('    _odysseus_has_vulkan() {')
     runner_lines.append('      ldconfig -p 2>/dev/null | grep -q \'libvulkan\\.so\' && return 0')
     runner_lines.append('      [ -e /usr/lib/libvulkan.so.1 ] && return 0')
@@ -983,7 +1786,11 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     # installed (e.g. Strix Halo) and on any vendor's discrete GPU, but
     # it's ~30-40% slower than native HIP/CUDA for LLM inference — only
     # pick it when no native toolchain is present.
-    runner_lines.append('    if command -v hipconfig &>/dev/null || [ -d /opt/rocm ] || [ -n "$ROCM_PATH" ] || [ -n "$HIP_PATH" ]; then')
+    # Without the checkout, "rm -rf build" below would run in the home folder.
+    runner_lines.append('    if ! cd ~/llama.cpp 2>/dev/null; then')
+    runner_lines.append('      echo "ERROR: the llama.cpp source could not be downloaded, so llama-server cannot be compiled."')
+    runner_lines.append('      ODYSSEUS_PREFLIGHT_EXIT=127')
+    runner_lines.append('    elif command -v hipconfig &>/dev/null || [ -x /opt/rocm/bin/hipconfig ] || [ -x "$ROCM_PATH/bin/hipconfig" ] || [ -x "$HIP_PATH/bin/hipconfig" ]; then')
     runner_lines.append('      rm -rf build')
     runner_lines.append('      if command -v hipconfig &>/dev/null; then')
     runner_lines.append('        export HIPCXX="${HIPCXX:-$(hipconfig -l)/clang}"')
@@ -1030,12 +1837,205 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     runner_lines.append('  fi  # end _odysseus_have_prebuilt guard')
 
 
+ODYSSEUS_LLAMA_SHIM_MARKER = "# Auto-generated by Odysseus Cookbook: a `llama-server` lookalike"
+
+
+def _append_llama_server_resolution_definition_lines(runner_lines: list[str]) -> None:
+    """Define the helper shell function that discovers, reconciles and prioritizes llama-server."""
+    marker = f"'{_bash_squote(ODYSSEUS_LLAMA_SHIM_MARKER)}'"
+    runner_lines.append('_odysseus_resolve_llama_server() {')
+    runner_lines.append('  _odysseus_llama_bin=""')
+    runner_lines.append(f'  local _marker={marker}')
+    runner_lines.append('  local _saved_ifs="$IFS"')
+    runner_lines.append("  IFS=':'")
+    runner_lines.append('  local -a _parts')
+    runner_lines.append('  read -r -a _parts <<< "$PATH"')
+    runner_lines.append('  IFS="$_saved_ifs"')
+    runner_lines.append('  local _dir _cand')
+    runner_lines.append('  for _dir in "${_parts[@]}"; do')
+    runner_lines.append('    [ -n "$_dir" ] || continue')
+    runner_lines.append('    _cand="$_dir/llama-server"')
+    runner_lines.append('    [ -x "$_cand" ] || continue')
+    runner_lines.append('    if [ -f "$_cand" ] && [ ! -L "$_cand" ] && grep -Fxq "$_marker" "$_cand" 2>/dev/null; then')
+    runner_lines.append('      continue')
+    runner_lines.append('    fi')
+    runner_lines.append('    if "$_cand" --version >/dev/null 2>&1; then')
+    runner_lines.append('      _odysseus_llama_bin="$_cand"')
+    runner_lines.append('      break')
+    runner_lines.append('    fi')
+    runner_lines.append('  done')
+    runner_lines.append('  if [ -f "$HOME/bin/llama-server" ] && [ ! -L "$HOME/bin/llama-server" ] && grep -Fxq "$_marker" "$HOME/bin/llama-server" 2>/dev/null; then')
+    runner_lines.append('    if [ -n "$_odysseus_llama_bin" ]; then')
+    runner_lines.append('      echo "[odysseus] Native llama-server detected — retiring Odysseus compatibility shim in ~/bin"')
+    runner_lines.append('      rm -f "$HOME/bin/llama-server"')
+    runner_lines.append('      hash -r')
+    runner_lines.append('    elif python3 -c "import llama_cpp.server" 2>/dev/null; then')
+    runner_lines.append('      _odysseus_llama_bin="$HOME/bin/llama-server"')
+    runner_lines.append('    else')
+    runner_lines.append('      echo "[odysseus] Removing stale Odysseus llama-server shim (python3 -m llama_cpp.server unavailable)"')
+    runner_lines.append('      rm -f "$HOME/bin/llama-server"')
+    runner_lines.append('      hash -r')
+    runner_lines.append('    fi')
+    runner_lines.append('  fi')
+    runner_lines.append('  if [ -n "$_odysseus_llama_bin" ]; then')
+    runner_lines.append('    local _cand_dir')
+    runner_lines.append('    _cand_dir="$(dirname "$_odysseus_llama_bin")"')
+    runner_lines.append('    if [ "${PATH%%:*}" != "$_cand_dir" ]; then')
+    runner_lines.append('      export PATH="$_cand_dir:$PATH"')
+    runner_lines.append('    fi')
+    runner_lines.append('    hash -r')
+    runner_lines.append('    return 0')
+    runner_lines.append('  fi')
+    runner_lines.append('  return 1')
+    runner_lines.append('}')
+
+
+def _append_llama_server_shim_definition_lines(runner_lines: list[str]) -> None:
+    """Define the helper shell function that generates the Odysseus compatibility shim."""
+    _append_llama_server_resolution_definition_lines(runner_lines)
+    marker = f"'{_bash_squote(ODYSSEUS_LLAMA_SHIM_MARKER)}'"
+    runner_lines.append('_odysseus_create_llama_shim() {')
+    runner_lines.append('  local _target="$HOME/bin/llama-server"')
+    runner_lines.append(f'  local _marker={marker}')
+    runner_lines.append('  if [ -e "$_target" ] || [ -L "$_target" ]; then')
+    runner_lines.append('    if [ -f "$_target" ] && [ ! -L "$_target" ] && grep -Fxq "$_marker" "$_target" 2>/dev/null; then')
+    runner_lines.append('      : # existing Odysseus shim — safe to replace')
+    runner_lines.append('    else')
+    runner_lines.append('      echo "[odysseus] WARNING: $_target already exists and is not an Odysseus-managed shim; leaving untouched." >&2')
+    runner_lines.append('      return 1')
+    runner_lines.append('    fi')
+    runner_lines.append('  fi')
+    runner_lines.append('  mkdir -p "$HOME/bin" || return 1')
+    runner_lines.append('  local _tmp')
+    runner_lines.append('  _tmp="$(mktemp "$HOME/bin/.llama-server.odysseus.tmp.XXXXXX")" || {')
+    runner_lines.append('    echo "[odysseus] ERROR: unable to create secure temporary llama-server shim in $HOME/bin" >&2')
+    runner_lines.append('    return 1')
+    runner_lines.append('  }')
+    runner_lines.append("  if ! cat > \"$_tmp\" <<'_ODY_LLAMA_SHIM_EOF'")
+    runner_lines.append('#!/usr/bin/env bash')
+    runner_lines.append(ODYSSEUS_LLAMA_SHIM_MARKER)
+    runner_lines.append('# that translates the native CLI to `python -m llama_cpp.server`.')
+    runner_lines.append('# Lets cookbook-generated launch commands run unchanged on hosts')
+    runner_lines.append('# where only the pip llama-cpp-python package is installed.')
+    runner_lines.append('ARGS=()')
+    runner_lines.append('while [ $# -gt 0 ]; do')
+    runner_lines.append('  case "$1" in')
+    runner_lines.append('    -ngl|--gpu-layers|--n-gpu-layers) ARGS+=(--n_gpu_layers "$2"); shift 2 ;;')
+    runner_lines.append('    -c|--ctx-size) ARGS+=(--n_ctx "$2"); shift 2 ;;')
+    runner_lines.append('    -b|--batch-size) ARGS+=(--n_batch "$2"); shift 2 ;;')
+    runner_lines.append('    -ub|--ubatch-size) shift 2 ;;  # llama-cpp-python has no separate ubatch')
+    runner_lines.append('    --flash-attn) ARGS+=(--flash_attn true); shift 2 ;;')
+    runner_lines.append('    --cache-type-k) ARGS+=(--type_k "$2"); shift 2 ;;')
+    runner_lines.append('    --cache-type-v) ARGS+=(--type_v "$2"); shift 2 ;;')
+    runner_lines.append('    --n-cpu-moe) ARGS+=(--n_cpu_moe "$2"); shift 2 ;;')
+    runner_lines.append('    --mmproj) ARGS+=(--clip_model_path "$2"); shift 2 ;;')
+    runner_lines.append('    --image-max-tokens) shift 2 ;;  # native-only')
+    runner_lines.append('    --alias) ARGS+=(--model_alias "$2"); shift 2 ;;')
+    runner_lines.append('    --no-mmap) ARGS+=(--no_mmap true); shift ;;')
+    runner_lines.append('    --no-warmup) shift ;;  # native-only')
+    runner_lines.append('    --chat-template) ARGS+=(--chat_format "$2"); shift 2 ;;')
+    runner_lines.append('    --fit|--split-mode|--tensor-split|--main-gpu|--parallel|--slot-save-path) shift 2 ;;  # native-only')
+    runner_lines.append('    --mlock) ARGS+=(--use_mlock true); shift ;;')
+    runner_lines.append('    *) ARGS+=("$1"); shift ;;')
+    runner_lines.append('  esac')
+    runner_lines.append('done')
+    runner_lines.append('exec python3 -m llama_cpp.server "${ARGS[@]}"')
+    runner_lines.append('_ODY_LLAMA_SHIM_EOF')
+    runner_lines.append('  then')
+    runner_lines.append('    rm -f -- "$_tmp"')
+    runner_lines.append('    return 1')
+    runner_lines.append('  fi')
+    runner_lines.append('  chmod +x "$_tmp" || { rm -f -- "$_tmp"; return 1; }')
+    runner_lines.append('  mv -f -- "$_tmp" "$_target" || { rm -f -- "$_tmp"; return 1; }')
+    runner_lines.append('  hash -r')
+    runner_lines.append('  echo "[odysseus] Created llama-server shim → python -m llama_cpp.server (no native binary needed)"')
+    runner_lines.append('}')
+
+
+def append_llama_gpu_layer_lines(runner_lines: list[str], cmd: str) -> None:
+    """Let llama.cpp choose how many layers go on the GPU, unless the command says so.
+
+    Builds from before ``--fit``, and the Python fallback server, do not choose.
+    Some of them stay on the CPU when they are not told, so they get all layers.
+    """
+    if "llama-server" not in cmd or re.search(r"\s(?:-ngl|--gpu-layers|--n-gpu-layers)[\s=]", cmd):
+        return
+    runner_lines += [
+        # llama.cpp keeps 1 GiB free by default. Cookbook's own estimate already
+        # leaves room, so a model that just fits stays on the GPU.
+        'export LLAMA_ARG_FIT_TARGET="${LLAMA_ARG_FIT_TARGET:-512}"',
+        "if ! llama-server --help 2>&1 | grep -q -e '--fit'; then",
+        '  llama-server() { command llama-server "$@" -ngl 99; }',
+        "fi",
+    ]
+
+
+def _append_llama_server_shim_reconciliation_lines(runner_lines: list[str]) -> None:
+    """Reconcile an existing ~/bin/llama-server if it is owned by Odysseus Cookbook.
+
+    Invariants:
+    - Never touch an arbitrary user-owned executable or symlink.
+    - If ~/bin/llama-server is an Odysseus generated shim:
+        - If a native llama-server is present and healthy elsewhere on PATH, remove the shim
+          so the native binary is used.
+        - If python3 -m llama_cpp.server is unavailable, remove the stale shim
+          and hash -r so the fallback/build path is triggered.
+        - If no healthy native server exists and llama_cpp.server is working, preserve it.
+    - If a healthy native candidate exists on PATH (even later in PATH), prioritize it and
+      ensure the launched executable is the validated candidate.
+    """
+    runner_lines.append('[ -r ~/.config/odysseus-llama-cpp-env ] && . ~/.config/odysseus-llama-cpp-env')
+    runner_lines.append('if ! declare -F _odysseus_resolve_llama_server >/dev/null 2>&1; then')
+    _append_llama_server_resolution_definition_lines(runner_lines)
+    runner_lines.append('fi')
+    runner_lines.append('_odysseus_resolve_llama_server || true')
+
+
+def _append_llama_server_mtp_check_lines(runner_lines: list[str]) -> None:
+    """Stop with a clear message: a llama-server without MTP cannot load a model file that has it."""
+    runner_lines.extend([
+        'if ! llama-server --help 2>&1 | grep -q draft-mtp; then',
+        '  echo "ERROR: this llama-server is too old for this model. Update llama.cpp on this machine, then launch again."',
+        '  echo "Found: $(command -v llama-server)"',
+        '  echo',
+        '  echo "=== Process exited with code 1 ==="',
+        '  exec bash -i',
+        'fi',
+    ])
+
+
+def _append_llama_server_finalization_lines(runner_lines: list[str], platform_hint: str = "") -> None:
+    """Reconcile post-install launcher availability and enforce fail-closed invariant.
+
+    Guarantees that if python3 -m llama_cpp.server is usable but the `llama-server`
+    command is unresolvable, the compatibility launcher is created. If no usable
+    launcher exists after all build/install attempts, sets ODYSSEUS_PREFLIGHT_EXIT=127.
+    """
+    err_msg = (
+        f"ERROR: llama.cpp serving is not available on {platform_hint} after install attempts."
+        if platform_hint
+        else "ERROR: llama.cpp serving is not available after install/build attempts."
+    )
+    runner_lines.append('if ! declare -F _odysseus_resolve_llama_server >/dev/null 2>&1; then')
+    _append_llama_server_resolution_definition_lines(runner_lines)
+    runner_lines.append('fi')
+    runner_lines.append('if [ -z "$_odysseus_llama_bin" ] && python3 -c "import llama_cpp.server" 2>/dev/null; then')
+    runner_lines.append('  _odysseus_create_llama_shim')
+    runner_lines.append('  _odysseus_resolve_llama_server || true')
+    runner_lines.append('fi')
+    runner_lines.append('if [ -z "$_odysseus_llama_bin" ]; then')
+    runner_lines.append(f'  echo "{err_msg}"')
+    runner_lines.append('  ODYSSEUS_PREFLIGHT_EXIT=127')
+    runner_lines.append('fi')
+
+
 def _llama_cpp_rebuild_cmd(update_source: bool = False) -> str:
     """Shell command that clears the Cookbook-managed llama.cpp build.
 
-    Removes the cached ``llama-server`` symlink and the ``~/llama.cpp/build*``
-    directory so the next llama.cpp serve recompiles from source, picking up a
-    CUDA or HIP toolchain if one is now available. The serve bootstrap only
+    Removes the cached ``llama-server`` symlink, the downloaded official build and
+    the ``~/llama.cpp/build*`` directory. The next llama.cpp serve then installs the
+    newest official build, or recompiles from source, picking up a CUDA or HIP
+    toolchain if one is now available. The serve bootstrap only
     builds when ``llama-server`` is missing from PATH, so without this an
     existing CPU-only build is reused forever. When ``update_source`` is true,
     the command also fast-forwards the Cookbook-managed ``~/llama.cpp`` checkout
@@ -1056,10 +2056,10 @@ def _llama_cpp_rebuild_cmd(update_source: bool = False) -> str:
         'mkdir -p "$HOME/bin" && '
         f'{update_cmd}'
         'rm -f "$HOME/bin/llama-server" && '
-        'rm -rf "$HOME/llama.cpp/build" "$HOME/llama.cpp/build-vulkan" && '
+        'rm -rf "$HOME/llama.cpp/build" "$HOME/llama.cpp/build-vulkan" "$HOME/.local/share/odysseus/llama-cpp" && '
         'echo "[odysseus] Cleared the cached llama.cpp build. '
-        'Re-launch the serve task to rebuild llama-server from source '
-        '(Vulkan, HIP, or CUDA will be used if a matching toolchain is now available)."'
+        'Re-launch the serve task to install the newest official build, or to compile it '
+        'if none suits this machine (Vulkan, HIP, or CUDA will be used if a matching toolchain is now available)."'
     )
 
 
@@ -1067,13 +2067,15 @@ class ModelDownloadRequest(BaseModel):
     repo_id: str
     backend: str | None = None  # "hf" (default) or "ollama"
     include: str | None = None  # glob pattern e.g. "*Q4_K_M*"
+    exclude: str | None = None  # glob pattern of files to leave out, e.g. "*Q8_0.gguf"
     hf_token: str | None = None
     env_prefix: str | None = None  # e.g. "source ~/venv/bin/activate"
     remote_host: str | None = None  # e.g. "gpu-box" — run download on this host via SSH
     ssh_port: str | None = None    # e.g. "8022" for Termux
     platform: str | None = None    # "linux", "termux", or "windows"
     local_dir: str | None = None   # base dir to download into (a per-model subfolder is created under it); None = default HF cache
-    disable_hf_transfer: bool = False  # skip the Rust hf_transfer downloader — slower but far more reliable on large files (used by retries)
+    disable_hf_transfer: bool = False  # careful mode, used by retries and large files: fewer files at a time
+    disable_xet: bool = False  # plain HTTP instead of Xet, for connections where Xet stalls
 
 
 class ServeRequest(BaseModel):
@@ -1085,12 +2087,19 @@ class ServeRequest(BaseModel):
     hf_token: str | None = None
     gpus: str | None = None
     platform: str | None = None    # "linux", "termux", or "windows"
+    # Optional explicit image runtime adapter. "auto" preserves compatibility
+    # with older callers; catalog-backed launches can set this without relying
+    # on model-name heuristics in the generated runner.
+    runtime_adapter: str | None = None
+    # Name the user gave this launch; shown in Cookbook and in the chat's model list.
+    launch_name: str | None = Field(default=None, max_length=80)
 
 
 def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
-    """Parse a tmux snapshot of a serve task into structured phase info.
+    """Parse the output of a serve task into structured phase info.
 
-    Single source of truth for serve task status detection. Returns:
+    Mirrors ``_parseServePhase`` in static/js/cookbook/domain/running/servePhase.js.
+    Both run the cases in tests/fixtures/serve_phase_cases.json. Returns:
         { "phase": str, "status": "ready"|"running"|"", "tps": float|None,
           "reqs": int|None, "pct": int|None }
     """
@@ -1098,11 +2107,18 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     if task_type != "serve" or not snapshot:
         return {}
     # Strip newlines so tmux line-wrapping doesn't break regex matching
+    snapshot = re.split(_LLAMA_CPP_IN_PLACE_RE, snapshot)[-1]
     flat = re.sub(r'\s+', ' ', snapshot)
+    # Cookbook only checked this model: the Ollama container keeps serving it.
+    if re.search(r'Ollama sidecar model is available', flat, re.I):
+        return {"phase": "ready", "status": "ready"}
+    # Whatever it said before, a server that exited is not up.
+    if re.search(r'=== Process exited with code', flat, re.I):
+        return {}
 
     load_matches = re.findall(r'Loading safetensors.*?(\d+)%', flat)
     # Prefer "Downloading (incomplete total...)" (real aggregate bytes) over
-    # "Fetching N files" (whole-file count, lags with hf_transfer's chunked pulls).
+    # "Fetching N files" (whole-file count, lags while several chunks load).
     downloading_matches = re.findall(r'Downloading.*?(\d+)%', flat)
     fetching_matches = re.findall(r'Fetching.*?(\d+)%', flat)
     dl_matches = downloading_matches if downloading_matches else fetching_matches
@@ -1131,6 +2147,37 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     # HTTP access logs (e.g. GET /v1/models 200 OK) mean the server is up and serving
     if re.search(r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*\d{3}', flat):
         return {"phase": "idle", "status": "ready"}
+    # llama.cpp logs "slot" lines for each request, and its speed while it writes.
+    if " slot " in flat or "all slots are idle" in flat:
+        speeds = list(re.finditer(r'\btg = ([\d.]+) t/s', flat))
+        if speeds and speeds[-1].start() > flat.rfind(" slot release:"):
+            speed = speeds[-1].group(1)
+            return {"phase": f"{speed} tok/s", "status": "ready", "tps": float(speed)}
+        return {"phase": "idle", "status": "ready"}
+    if re.search(r'\blistening on https?://', flat, re.I):
+        return {"phase": "ready", "status": "ready"}
+    if re.search(r'load_model: loading model', flat, re.I):
+        return {"phase": "loading model", "status": "running"}
+    built = re.findall(r'\[\s*(\d{1,3})%\]\s*(?:Building|Linking)', flat, re.I)
+    if built:
+        pct = min(100, int(built[-1]))
+        return {"phase": f"building llama.cpp {pct}%", "status": "running", "pct": pct}
+    if (re.search(r'Native llama-server not found|building from source', flat, re.I)
+            and not re.search(r'Installed the official llama\.cpp build|Using the llama\.cpp build', flat, re.I)):
+        if re.search(r"Cloning into ['\"]?llama\.cpp", flat, re.I) and not re.search(r'Receiving objects:\s*100%', flat, re.I):
+            return {"phase": "cloning llama.cpp", "status": "running"}
+        if re.search(r'Configuring incomplete|CMake Error', flat, re.I):
+            return {}
+        if re.search(r'CMAKE_BUILD_TYPE|Detecting CXX|Found Threads|Including CPU backend'
+                     r'|CUDA nvcc found|building llama-server', flat, re.I):
+            return {"phase": "configuring llama.cpp", "status": "running"}
+        if re.search(r'from source', flat, re.I):
+            return {"phase": "building llama.cpp", "status": "running"}
+        fetched = re.findall(r'\[odysseus\] +(\d{1,3})%', flat)
+        if not fetched:
+            return {"phase": "installing llama.cpp", "status": "running"}
+        pct = int(fetched[-1])
+        return {"phase": f"installing llama.cpp {pct}%", "status": "running", "pct": pct}
     if "Loading weights took" in flat:
         return {"phase": "initializing", "status": "running"}
     # "GPU KV cache" alone (during allocation) — not "GPU KV cache usage" (runtime log)
@@ -1142,7 +2189,41 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     if dl_matches:
         pct = int(dl_matches[-1])
         return {"phase": f"downloading {pct}%", "status": "running", "pct": pct}
+    setup = [m for m in re.finditer(r"\[odysseus\] (?:Installing (\S+)|Found prebuilt llama-server|Downloading (?:cudart-)?llama-)", snapshot)]
+    if setup and not re.search(_MODEL_LOADING_RE, snapshot[setup[-1].end():]):
+        return {"phase": f"installing {setup[-1].group(1) or 'llama.cpp'}", "status": "running"}
+    if re.search(_MODEL_LOADING_RE, snapshot):
+        return {"phase": "loading model", "status": "running"}
     return {}
+
+
+# First lines llama-server writes while it reads the model.
+_MODEL_LOADING_RE = r"load_model:|llama_model_loader|llama_adapter_lora|build_info:"
+# Once llama.cpp is in place, the lines about getting it no longer describe the server.
+_LLAMA_CPP_IN_PLACE_RE = r"Installed\s+the\s+official\s+llama\.cpp\s+build|Using\s+the\s+llama\.cpp\s+build"
+
+
+def powershell_command(script: str) -> str:
+    """A command line that runs `script` unchanged, whichever shell SSH hands it to."""
+    return "powershell -NoProfile -EncodedCommand " + base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def windows_launch_command(session_id: str, runner: str) -> str:
+    """Start a runner script on a Windows server so that it outlives the SSH connection.
+
+    Windows ends what an SSH connection started once it closes; WMI starts the
+    script outside of it.
+    """
+    return powershell_command(
+        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; "
+        "$sd = Join-Path $env:TEMP 'odysseus-sessions'; New-Item -ItemType Directory -Force -Path $sd | Out-Null; "
+        f"$log = Join-Path $sd '{session_id}'; $runner = Join-Path $HOME '{runner}'; "
+        "$line = 'cmd /d /s /c \"powershell -NoProfile -ExecutionPolicy Bypass -File \"' + $runner + '\" > \"' + $log + '.log\" 2>&1\"'; "
+        "$started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+        "-Arguments @{ CommandLine = $line; CurrentDirectory = $HOME }; "
+        "if ($started.ReturnValue -ne 0) { [Console]::Error.WriteLine('Windows could not start it, error ' + $started.ReturnValue); exit 1 }; "
+        "$started.ProcessId | Out-File -Encoding ascii ($log + '.pid')"
+    )
 
 
 def _ssh(host, cmd, port=None):
@@ -1151,7 +2232,16 @@ def _ssh(host, cmd, port=None):
     return f"ssh {pf}{host} '{cmd}'"
 
 
-def _safe_env_prefix(ep: str | None) -> str | None:
+def _decode_powershell_quoted_path(path: str) -> str | None:
+    if len(path) < 2 or not (path.startswith("'") and path.endswith("'")):
+        return None
+    quoted = path[1:-1]
+    if "'" in quoted.replace("''", ""):
+        return None
+    return quoted.replace("''", "'")
+
+
+def _safe_env_prefix(ep: str | None, *, allow_target_expansion: bool = True) -> str | None:
     """Rewrite a `source <path>` env_prefix so it no-ops if the path is missing.
     Prevents `line N: <path>: No such file or directory` errors when a serve
     task is launched against a host that doesn't have the expected venv.
@@ -1161,10 +2251,17 @@ def _safe_env_prefix(ep: str | None) -> str | None:
     if not ep:
         return ep
     import shlex
-    try:
-        parts = shlex.split(ep, posix=True)
-    except ValueError:
-        raise HTTPException(400, "Invalid env_prefix")
+    # PowerShell path prefixes on the wire use doubled ASCII apostrophes.
+    # Decode those before the common path checks. shlex would drop them.
+    prefix = ep.strip()
+    ps_path = _decode_powershell_quoted_path(prefix[1:].lstrip()) if prefix.startswith("&") else None
+    if ps_path is not None:
+        parts = ["&", ps_path]
+    else:
+        try:
+            parts = shlex.split(ep, posix=True)
+        except ValueError:
+            raise HTTPException(400, "Invalid env_prefix")
     if len(parts) != 2 or parts[0] not in {"source", "."}:
         # Bash conda activation emitted by the frontend:
         #   eval "$(conda shell.bash hook)" && conda activate ENV
@@ -1189,12 +2286,19 @@ def _safe_env_prefix(ep: str | None) -> str | None:
             path = parts[1]
             if any(c in path for c in "\r\n;&|`$<>"):
                 raise HTTPException(400, "Invalid env_prefix")
-            return "& '" + path.replace("'", "''") + "'"
+            # Same delegated rule as `source`: the local Git Bash runner turns
+            # a leading `~` into the target's $HOME, which approval did not seal.
+            if not allow_target_expansion and (path == "~" or path.startswith(("~/", "~\\"))):
+                raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
+            return "& '" + _ps_squote(path) + "'"
 
         raise HTTPException(400, "Invalid env_prefix")
     path = parts[1]
     if any(c in path for c in "\r\n;&|`$<>"):
         raise HTTPException(400, "Invalid env_prefix")
+    # The target's HOME is not sealed by an exact delegated approval.
+    if not allow_target_expansion and (path == "~" or path.startswith("~/")):
+        raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
     # Replace a leading "~/" with "$HOME/" so it survives quoting
     if path.startswith("~/"):
         path = "$HOME/" + path[2:]
@@ -1217,12 +2321,9 @@ def _local_windows_bash_env_prefix(ep: str | None) -> str | None:
     if not raw_path:
         return ep
     if raw_path.startswith("'"):
-        if len(raw_path) < 2 or not raw_path.endswith("'"):
+        path = _decode_powershell_quoted_path(raw_path)
+        if path is None:
             return ep
-        quoted_path = raw_path[1:-1]
-        if "'" in quoted_path.replace("''", ""):
-            return ep
-        path = quoted_path.replace("''", "'")
     else:
         path = raw_path.rstrip()
         if "'" in path or '"' in path:
@@ -1239,16 +2340,6 @@ def _local_windows_bash_env_prefix(ep: str | None) -> str | None:
     return "source " + shlex.quote(bash_path)
 
 
-def _ssh_ps(host, script_path, port=None):
-    """Build SSH command to run a PowerShell script on a Windows remote."""
-    pf = f"-p {port} " if port and port != "22" else ""
-    return f'ssh {pf}{host} "powershell -ExecutionPolicy Bypass -File {script_path}"'
-
-
-# Windows session dir — stored in user's temp on the remote
-WIN_SESSION_DIR = "$env:TEMP\\\\odysseus-sessions"
-
-
 def _diagnose_serve_output(text: str) -> dict | None:
     """Server-side mirror of the Cookbook UI's common serve diagnoses.
 
@@ -1261,11 +2352,24 @@ def _diagnose_serve_output(text: str) -> dict | None:
     tail = text[-6000:]
     patterns = [
         (
+            r"\bKilled\b[^\n]*(?:llama-server|vllm|mlx|python)|exited with code 137\b",
+            "This computer ran out of memory and stopped the model. Close other programs or lower the context, then launch again.",
+            [],
+        ),
+        (
             r"No available memory for the cache blocks|Available KV cache memory:.*-",
             "No GPU memory left for KV cache after loading model.",
             [
                 {"label": "retry with GPU memory utilization 0.95", "op": "replace", "flag": "--gpu-memory-utilization", "value": "0.95"},
                 {"label": "retry with context 2048", "op": "replace", "flag": "--max-model-len", "value": "2048"},
+            ],
+        ),
+        (
+            r"(?:failed|unable) to allocate (?:compute|(?:CUDA|Vulkan|ROCm|SYCL|MTL|Metal)\w*) |ggml_vulkan: Device memory allocation",
+            "The model and its context do not fit in GPU memory.",
+            [
+                {"label": "retry with the GPU layers that fit", "op": "remove", "flag": "-ngl"},
+                {"label": "retry with context 4096", "op": "replace", "flag": "-c", "value": "4096"},
             ],
         ),
         (
@@ -1322,6 +2426,20 @@ def _diagnose_serve_output(text: str) -> dict | None:
             r"Address already in use|bind.*address.*in use",
             "Port is already in use.",
             [{"label": "retry on port 8001", "op": "replace", "flag": "--port", "value": "8001"}],
+        ),
+        (
+            # PyPI torch/vLLM wheels now target CUDA 13, which needs driver 580+.
+            # torch: "The NVIDIA driver on your system is too old (found version 12080)";
+            # vLLM kernels: "CUDA driver version is insufficient for CUDA runtime version".
+            r"NVIDIA driver on your system is too old|CUDA driver version is insufficient",
+            "The installed PyTorch/vLLM build needs a newer NVIDIA driver than this server has.",
+            [
+                {
+                    "label": "install builds for the driver's CUDA version, e.g. vLLM's +cu129 wheel from its GitHub release with uv pip install … --torch-backend cu129",
+                    "op": "manual",
+                },
+                {"label": "or update the NVIDIA driver (CUDA 13 builds need driver 580 or newer)", "op": "manual"},
+            ],
         ),
         (
             r"No CUDA GPUs are available|no GPU.*found|CUDA_VISIBLE_DEVICES.*invalid",
@@ -1436,7 +2554,7 @@ def _diagnose_serve_output(text: str) -> dict | None:
         if re.search(pattern, tail, re.I):
             return {"message": message, "suggestions": suggestions}
     if re.search(r"Traceback \(most recent call last\)", tail, re.I) and not re.search(
-        r"Application startup complete|GET /v1/|Uvicorn running on", tail, re.I
+        r"Application startup complete|GET /v1/|Uvicorn running on|listening on https?://", tail, re.I
     ):
         return {
             "message": "Python traceback detected during serve startup.",
@@ -1472,9 +2590,91 @@ async def run_ssh_command_async(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(input=stdin_data), timeout=timeout
+        comm = proc.communicate(input=stdin_data) if stdin_data is not None else proc.communicate()
+        stdout, stderr = await asyncio.wait_for(comm, timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        raise
+    return proc.returncode or 0, stdout, stderr
+
+
+async def run_scp_async(
+    local_path: str | Path,
+    remote: str,
+    remote_path: str,
+    ssh_port: str | None = None,
+    *,
+    timeout: float = 60.0,
+    connect_timeout: int | None = None,
+    strict_host_key_checking: bool | None = None,
+) -> tuple[int, bytes, bytes]:
+    """Copy a local file to a remote host via scp using an argv list (no shell)."""
+    import asyncio
+    proc = await asyncio.create_subprocess_exec(
+        *_scp_exec_argv(
+            local_path,
+            remote,
+            remote_path,
+            ssh_port,
+            connect_timeout=connect_timeout,
+            strict_host_key_checking=strict_host_key_checking,
+        ),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        raise
+    return proc.returncode or 0, stdout, stderr
+
+
+async def run_local_tmux_launch_async(
+    session_id: str,
+    script_path: str | Path,
+    *,
+    timeout: float = 30.0,
+) -> tuple[int, bytes, bytes]:
+    """Create a detached local tmux session running *script_path* without a shell."""
+    import asyncio
+    if not _SESSION_ID_RE.fullmatch(str(session_id or "")):
+        raise ValueError("Invalid tmux session id")
+    script_str = os.fspath(script_path)
+    if not script_str or "\x00" in script_str or "\n" in script_str or "\r" in script_str:
+        raise ValueError("Invalid tmux script path")
+    # Best-effort history-limit bump, matching the previous shell snippet.
+    try:
+        opt_proc = await asyncio.create_subprocess_exec(
+            "tmux",
+            "set-option",
+            "-g",
+            "history-limit",
+            "100000",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
         )
+        await asyncio.wait_for(opt_proc.wait(), timeout=5.0)
+    except Exception:
+        pass
+    # Pass multiple argv tokens ("bash", script_str) after "--" so tmux executes
+    # bash directly via execvp instead of passing a single command string to $SHELL -c.
+    proc = await asyncio.create_subprocess_exec(
+        "tmux",
+        "new-session",
+        "-d",
+        "-s",
+        session_id,
+        "--",
+        "bash",
+        script_str,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         proc.kill()
         await proc.communicate()

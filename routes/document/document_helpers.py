@@ -3,7 +3,6 @@
 """Document routes — CRUD for living documents with version history."""
 
 import logging
-import os
 import re
 from typing import Any, Dict, Optional
 
@@ -13,6 +12,7 @@ from pydantic import BaseModel
 from core.database import Document, DocumentVersion
 from core.database import Session as DbSession
 from src.auth_helpers import _auth_disabled
+from src.path_confinement import is_inside
 from src.upload_handler import UploadHandler
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,18 @@ class DocumentCreate(BaseModel):
     language: Optional[str] = None
     content: str = ""
 
+class ReviewedDocumentRevision(BaseModel):
+    doc_id: str
+    session_id: Optional[str]
+    version: int
+    digest: str
+    # Compare the actual visible draft as well as the saved review. A human
+    # may have edited locally without creating a new server version yet.
+    draft: str
+
+
 class DocumentUpdate(BaseModel):
+    reviewed_revision: Optional[ReviewedDocumentRevision] = None
     content: str
     summary: Optional[str] = None
     force_version: bool = False
@@ -35,6 +46,8 @@ class DocumentPatch(BaseModel):
     title: Optional[str] = None
     language: Optional[str] = None
     session_id: Optional[str] = None  # link/unlink document to a session
+    if_untitled: Optional[bool] = False
+    expected_title: Optional[str] = None
 
 
 # ---- Helpers ----
@@ -136,12 +149,7 @@ _PDF_RENDER_SCALE = 2.0
 
 
 def _upload_path_inside(upload_dir: str, path: str) -> bool:
-    base = os.path.realpath(upload_dir)
-    p = os.path.realpath(path)
-    try:
-        return os.path.commonpath([base, p]) == base
-    except Exception:
-        return False
+    return is_inside(upload_dir, path)
 
 
 def _resolve_user_upload_path(
@@ -166,22 +174,6 @@ def _resolve_user_upload_path(
         logger.warning("Upload path outside upload directory: %s", path)
         return None
     return path
-
-
-def _locate_upload(
-    upload_dir: str,
-    file_id: str,
-    owner: Optional[str] = None,
-    auth_manager=None,
-    upload_handler: Any = None,
-):
-    """Find an upload by its filename ID via UploadHandler.resolve_upload."""
-    if upload_handler is None:
-        from src.upload_handler import UploadHandler
-
-        base_dir = os.path.dirname(os.path.abspath(upload_dir))
-        upload_handler = UploadHandler(base_dir, upload_dir)
-    return _resolve_user_upload_path(upload_handler, file_id, owner, auth_manager)
 
 
 def _assert_pdf_marker_upload_owned(

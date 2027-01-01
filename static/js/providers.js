@@ -3,6 +3,10 @@
 // All SVGs use viewBox="0 0 24 24" fill="currentColor"
 
 const _PROVIDERS = [
+  // Ajax — Odysseus's own model; first, so names like Ajax-9B-GGUF never match another vendor
+  [/\bajax/i,
+    '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.84 4.66L7.45 7.51L12 5.43L16.55 7.51L20.16 4.66L12 0.5ZM22.24 7.07L17.97 9.92L17.97 16.05L22.24 12.44ZM1.76 7.07L1.76 17.7L12 23.5L18.95 19.78L15.45 17.04L12 19.12L6.14 15.61L6.14 9.92ZM11.29 8.5L8.11 15.29L10.85 15.29L12.11 12.44L13.37 15.29L16 15.29L12.82 8.5Z"/></svg>'],
+
   // Ollama
   [/ollama|:11434/i,
     '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5c-3.1 0-5.65 2.43-5.86 5.48A6.62 6.62 0 0 0 3 13.62C3 18 6.8 21.5 12 21.5s9-3.5 9-7.88a6.62 6.62 0 0 0-3.14-5.64C17.65 4.93 15.1 2.5 12 2.5Zm-2.7 8.25a1.15 1.15 0 1 1 0 2.3 1.15 1.15 0 0 1 0-2.3Zm5.4 0a1.15 1.15 0 1 1 0 2.3 1.15 1.15 0 0 1 0-2.3Zm-5.15 5.15c.75.7 1.55 1.04 2.45 1.04s1.7-.34 2.45-1.04c.26-.24.66-.23.9.03.24.26.23.66-.03.9-.98.91-2.08 1.37-3.32 1.37s-2.34-.46-3.32-1.37a.64.64 0 0 1-.03-.9.64.64 0 0 1 .9-.03Z"/></svg>'],
@@ -87,6 +91,9 @@ const _PROVIDERS = [
   // NVIDIA / Nemotron (official Simple Icons)
   [/nvidia|nemotron/i,
     '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.948 8.798v-1.43a6.7 6.7 0 0 1 .424-.018c3.922-.124 6.493 3.374 6.493 3.374s-2.774 3.851-5.75 3.851c-.398 0-.787-.062-1.158-.185v-4.346c1.528.185 1.837.857 2.747 2.385l2.04-1.714s-1.492-1.952-4-1.952a6.016 6.016 0 0 0-.796.035m0-4.735v2.138l.424-.027c5.45-.185 9.01 4.47 9.01 4.47s-4.08 4.964-8.33 4.964c-.37 0-.733-.035-1.095-.097v1.325c.3.035.61.062.91.062 3.957 0 6.82-2.023 9.593-4.408.459.371 2.34 1.263 2.73 1.652-2.633 2.208-8.772 3.984-12.253 3.984-.335 0-.653-.018-.971-.053v1.864H24V4.063zm0 10.326v1.131c-3.657-.654-4.673-4.46-4.673-4.46s1.758-1.944 4.673-2.262v1.237H8.94c-1.528-.186-2.73 1.245-2.73 1.245s.68 2.412 2.739 3.11M2.456 10.9s2.164-3.197 6.5-3.533V6.201C4.153 6.59 0 10.653 0 10.653s2.35 6.802 8.948 7.42v-1.237c-4.84-.6-6.492-5.936-6.492-5.936z"/></svg>'],
+  // Featherless AI (feather icon)
+  [/featherless/i,
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/></svg>'],
 ];
 
 // Returns an SVG string for the given model ID, or null if no match
@@ -107,6 +114,7 @@ export function providerLogo(modelId) {
 const _ENDPOINT_LABELS = [
   [/(^|\.)githubcopilot\.com$/i, "GitHub Copilot"],
   [/(^|\.)chatgpt\.com$/i, "ChatGPT Subscription"],
+  [/(^|\.)featherless\.ai$/i, "Featherless.ai"],
   [/(^|\.)openrouter\.ai$/i, "OpenRouter"],
   [/(^|\.)anthropic\.com$/i, "Anthropic"],
   [/(^|\.)openai\.com$/i, "OpenAI"],
@@ -120,6 +128,7 @@ const _ENDPOINT_LABELS = [
   [/(^|\.)perplexity\.ai$/i, "Perplexity"],
   [/(^|\.)nvidia\.com$/i, "NVIDIA"],
   [/(^|\.)x\.ai$/i, "xAI"],
+  [/(^|\.)conifer\.build$/i, "Conifer"],
 ];
 
 /**
@@ -149,6 +158,8 @@ export function providerLabel(endpointUrl) {
   if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(host)) {
     return "Local";
   }
+  // Shared-address space used by local overlay networks such as Tailscale.
+  if (/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return "Local";
   for (const [re, label] of _ENDPOINT_LABELS) {
     if (re.test(host)) return label;
   }
@@ -160,6 +171,48 @@ export function providerLabel(endpointUrl) {
 // Tests host + port + path so loopback servers (e.g. Ollama on
 // localhost:11434) still match by port. Falls back to null when nothing
 // recognises the URL, so callers can render a neutral placeholder.
+
+const _PROVIDER_BILLING = [
+  [/(^|\.)openai\.com$/i, "https://platform.openai.com/settings/organization/billing/overview"],
+  [/(^|\.)chatgpt\.com$/i, "https://chatgpt.com/#settings/Subscription"],
+  [/(^|\.)anthropic\.com$/i, "https://console.anthropic.com/settings/billing"],
+  [/(^|\.)openrouter\.ai$/i, "https://openrouter.ai/settings/credits"],
+  [/(^|\.)(generativelanguage|aiplatform)\.googleapis\.com$/i, "https://aistudio.google.com/app/apikey"],
+  [/(^|\.)bedrock[\w.-]*\.amazonaws\.com$/i, "https://console.aws.amazon.com/billing/home"],
+  [/(^|\.)deepseek\.com$/i, "https://platform.deepseek.com/top_up"],
+  [/(^|\.)mistral\.ai$/i, "https://console.mistral.ai/billing"],
+  [/(^|\.)groq\.com$/i, "https://console.groq.com/settings/billing"],
+  [/(^|\.)together\.(ai|xyz)$/i, "https://api.together.xyz/settings/billing"],
+  [/(^|\.)fireworks\.ai$/i, "https://fireworks.ai/account/billing"],
+  [/(^|\.)perplexity\.ai$/i, "https://www.perplexity.ai/settings/api"],
+  [/(^|\.)x\.ai$/i, "https://console.x.ai/"],
+  [/(^|\.)featherless\.ai$/i, "https://featherless.ai/account"],
+  [/(^|\.)nvidia\.com$/i, "https://build.nvidia.com/"],
+  [/(^|\.)githubcopilot\.com$/i, "https://github.com/settings/copilot"],
+];
+
+function _isLocalHost(host) {
+  return /^(localhost|127\.|0\.0\.0\.0|::1)/.test(host)
+    || host.endsWith(".local")
+    || /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+    || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
+}
+
+/** Billing or API-management page for the provider behind an endpoint URL. */
+export function providerBillingUrl(endpointUrl) {
+  if (!endpointUrl || typeof endpointUrl !== "string") return "";
+  let u;
+  try { u = new URL(endpointUrl); } catch (_) { return ""; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+  const host = u.hostname.toLowerCase();
+  if (_isLocalHost(host)) return "";
+  for (const [re, url] of _PROVIDER_BILLING) {
+    if (re.test(host)) return url;
+  }
+  return `${u.protocol}//${host.replace(/^api\./i, "")}/`;
+}
+
+
 export function providerLogoFromUrl(url) {
   if (!url) return null;
   let host = '', port = '', path = '';
@@ -183,4 +236,4 @@ export function providerLogoFromUrl(url) {
   return null;
 }
 
-export default { providerLogo, providerLabel, providerLogoFromUrl };
+export default { providerLogo, providerLabel, providerLogoFromUrl, providerBillingUrl };

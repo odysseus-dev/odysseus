@@ -1,0 +1,43 @@
+name: Sealed file portability
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/sealed-file-portability.yml
+      - src/agent_runtime/identity.py
+      - src/agent_runtime/resource_binding.py
+      - src/agent_runtime/resources.py
+      - src/agent_tools/filesystem_tools.py
+      - src/agent_tools/web_tools.py
+      - src/path_confinement.py
+      - src/tool_execution.py
+      - tests/test_sealed_file_portability.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sealed-file-portability-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portability:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # core.auth needs bcrypt and pyotp during collection so pytest can
+      # register the database engine for disposal before removing its files.
+      - run: >-
+          python -m pip install --only-binary=:all:
+          pytest pytest-asyncio httpx sqlalchemy fastapi cryptography bcrypt pyotp
+      - run: python -m pytest -v -rs tests/test_sealed_file_portability.py

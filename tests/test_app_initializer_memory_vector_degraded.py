@@ -43,6 +43,28 @@ def _neutralize_collaborators(monkeypatch):
     monkeypatch.setattr(app_init, "create_directories", lambda: None)
 
 
+def test_empty_index_uses_guarded_repair_and_can_retry_after_read_failure(monkeypatch, tmp_path):
+    from src.memory import MemoryManager
+    from tests.test_memory_tidy import _Lane, _store
+
+    _neutralize_collaborators(monkeypatch)
+    manager = MemoryManager(str(tmp_path))
+    lane = _Lane({})
+    vector = _store(tmp_path, lane)
+    monkeypatch.setattr(vector, "count", lambda: len(lane.documents))
+    monkeypatch.setattr(app_init, "MemoryManager", lambda *_: manager)
+    monkeypatch.setattr(memory_vector_mod, "MemoryVectorStore", lambda *a, **k: vector)
+    path = tmp_path / "memory.json"
+    path.write_text("{", encoding="utf-8")
+    assert app_init.initialize_managers(str(tmp_path))["memory_vector"] is vector
+    assert path.read_text(encoding="utf-8") == "{" and lane.documents == {}
+
+    manager.save([{"id": "m", "text": "first"}, {"id": "m", "text": "second"},
+                  {"id": "n", "text": "third"}])
+    assert app_init.initialize_managers(str(tmp_path))["memory_vector"] is vector
+    assert lane.documents == {"n": "third"}
+
+
 def test_failed_memory_vector_init_is_kept_not_discarded(monkeypatch, tmp_path):
     _neutralize_collaborators(monkeypatch)
     # initialize_managers does `from src.memory_vector import MemoryVectorStore`

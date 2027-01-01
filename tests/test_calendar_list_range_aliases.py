@@ -79,6 +79,39 @@ async def test_list_events_honors_range_aliases(start_key, end_key):
     assert summaries == ["Late June planning"]
     assert "between 2126-06-01 and 2126-07-01" in res["response"]
 
+
+async def test_list_events_query_filters_when_explicit_range_is_present():
+    from src.tool_implementations import do_manage_calendar
+
+    owner = "calendar-query-" + uuid.uuid4().hex[:8]
+    marker = "ODY-EVAL-CALENDAR-" + uuid.uuid4().hex[:8]
+
+    matching = await do_manage_calendar(json.dumps({
+        "action": "create_event",
+        "summary": marker,
+        "dtstart": "2126-06-25T10:00:00Z",
+        "description": "temporary fixture",
+    }), owner=owner)
+    assert matching.get("exit_code", 0) == 0, matching
+
+    nonmatching = await do_manage_calendar(json.dumps({
+        "action": "create_event",
+        "summary": "Different fixture",
+        "dtstart": "2126-06-25T12:00:00Z",
+    }), owner=owner)
+    assert nonmatching.get("exit_code", 0) == 0, nonmatching
+
+    listed = await do_manage_calendar(json.dumps({
+        "action": "list_events",
+        "start": "2126-06-01",
+        "end": "2126-07-01",
+        "query": marker,
+    }), owner=owner)
+
+    assert listed.get("exit_code", 0) == 0, listed
+    assert [event["summary"] for event in listed["events"]] == [marker]
+
+
 async def test_list_events_rejects_partial_loose_range():
     from src.tool_implementations import do_manage_calendar
 
@@ -104,3 +137,17 @@ async def test_list_events_rejects_partial_loose_range():
     assert res2.get("exit_code", 1) == 1, res2
     assert "list_events needs explicit start/end" in res2.get("error", "")
 
+
+async def test_a_date_as_the_query_does_not_hide_the_events_of_that_day():
+    from src.tool_implementations import do_manage_calendar
+
+    owner = "calendar-date-query-" + uuid.uuid4().hex[:8]
+    await do_manage_calendar(json.dumps({
+        "action": "create_event", "summary": "Dentist", "dtstart": "2126-06-25T10:00:00Z"}), owner=owner)
+    day = {"action": "list_events", "start": "2126-06-25T00:00:00", "end": "2126-06-25T23:59:59"}
+
+    listed = await do_manage_calendar(json.dumps({**day, "query": "2126-06-25"}), owner=owner)
+    assert [event["summary"] for event in listed["events"]] == ["Dentist"]
+
+    missed = await do_manage_calendar(json.dumps({**day, "query": "lunch"}), owner=owner)
+    assert missed["events"] == [] and "1 other event(s)" in missed["response"]

@@ -1,6 +1,6 @@
 # Cookbook And Hardware Fit
 
-Last updated: dev@e71f8ce | 2026-08-25
+Last updated: dev@86b886c | 2026-10-15
 
 ## Scope
 
@@ -40,7 +40,7 @@ Access policy is split by surface:
 
 - download/setup/SSH key/cache scan/serve/GPU/kill/state/task-status are admin/internal-tool surfaces;
 - `/api/cookbook/hf-latest` is authenticated-user gated;
-- HW Fit routes are authenticated read/probe routes through normal middleware, not admin-only operations;
+- HW Fit routes carry a router-wide admin dependency because host/model-path probes can use server SSH/filesystem authority;
 - bearer API tokens do not satisfy Cookbook admin gates.
 
 Runtime behavior:
@@ -57,7 +57,7 @@ Runtime behavior:
 - Hugging Face download/setup paths can detect and persist encrypted HF tokens for later Cookbook/agent use;
 - local and remote model paths can contain spaces or non-ASCII characters when helper validation/quoting accepts them;
 - task status handles tmux, remote Windows logs, local Windows PID/log files, HF cache completion checks, stale browser-state download guards, pip dependency-install success sentinels, exit-code wrappers, serve diagnosis snapshots, and scheduled serve lifecycle hooks;
-- scheduled serve lifecycle stop attempts only persist `status=stopped`, clear `_scheduledStopAtMs`, and delete auto-registered endpoints for sessions whose tmux/remote stop command succeeded or were already gone; failed stop attempts are logged without marking unrelated expired serves as stopped.
+- every server and download that the app starts is noted in `cookbook_started.json` right after its launch, with the pid and start token of its session (local) or its host and generated session name (remote). `src/cookbook_serve_lifecycle.py` owns these notes. A scheduled serve with `end_after_min` adds its end time to the note. Stopping ends exactly that process tree, removes the registered endpoint and marks the task `stopped`; a scheduled stop asks a host that does not answer again every minute. A stop whose note disappears meanwhile, through the cleanup or a second stop, still completes; a note of a newer launch ends it. Notes of ended local processes are removed, those of remote sessions after 30 days. After a successful stop, cleanup retains only the endpoint reference and launch timestamp until conditional removal finishes. A failed cleanup retries without process authority. The saved tasks in `cookbook_state.json` never decide what is stopped. Active lists unresolved legacy deadlines for manual verification.
 
 `routes.cookbook_helpers` owns validation and command construction:
 
@@ -130,7 +130,7 @@ Runtime behavior:
 
 - Linux, Windows/PowerShell, macOS, Docker, NVIDIA, AMD, Apple Silicon, and CPU-only systems have different command paths.
 - Remote hosts are accessed through SSH helpers; Cookbook host/port/path inputs must be validated before command construction.
-- HW Fit remote host/port query values currently do not share all Cookbook route-level validation before SSH probing.
+- HW Fit detection targets use shared host/port validation before remote probing; the router-wide admin gate still owns admission.
 - Missing local tools or failed installs should surface command/output/error detail where possible.
 - GPU overlays remain optional and do not break CPU-only deployments.
 - Docker GPU overlays pass host devices/env; they do not install CUDA/ROCm engines by themselves.
@@ -151,14 +151,18 @@ Runtime behavior:
 HW Fit model scoring depends on bundled `services/hwfit/data/hf_models.json`,
 bundled `services/hwfit/data/mlx_community_models.json`, runtime dynamic caches
 under `DATA_DIR/hwfit/`, catalog normalization, and assumptions about model
-formats and quantization. `scripts/add_hwfit_models.py` updates the static HF
-catalog.
+formats and quantization. The two bundled lists are intentionally empty.
+`scripts/add_hwfit_models.py`, `scripts/backfill_model_release_dates.py`, and
+`scripts/import_from_vllm_recipes.py` maintain user data at
+`DATA_DIR/hwfit/hf_models.json`; they do not populate repository snapshots.
 
 Hugging Face latest lookup and HW Fit dynamic refresh use external Hub metadata
 and can degrade to empty, unknown-size, partial, or malformed-result behavior.
 `refresh_catalog=1` refreshes API-backed collection caches for MLX community
 and selected HF organization collections, with a 24-hour freshness guard and
-bundled JSON fallbacks when the network/cache is unavailable. HW Fit tolerates
+an empty offline state when no runtime catalog/cache is available. Use the
+Cookbook Rescan control while online to populate recommendations.
+See [catalog data policy](../services/hwfit/data/README.md). HW Fit tolerates
 non-numeric `gpu_count` values from callers. Model normalization also treats
 non-string `parameter_count` and quantization fields as unknown rather than
 calling string methods and aborting the ranking pass. Catalog drift and dynamic
@@ -176,6 +180,8 @@ Kill-pid guardrails:
 - validated remote host/port;
 - frontend confirmation for TERM/KILL cleanup.
 
+A model server that Cookbook starts on this computer listens on `127.0.0.1`. When the launch goes to another host, it listens on `0.0.0.0` there, because Odysseus has to reach it over the network (`_serveBindHost` in `static/js/cookbook.js`; Ollama gets the same default on the server). A local start inside the Docker container is reached inside the same container. The command stays editable, so an operator can add `--host 0.0.0.0`; commands that were saved before keep the address they had.
+
 Shell-bound Cookbook inputs must pass helper validation before command construction. HF tokens, Cookbook state secrets, and endpoint API keys must remain encrypted or masked and must not be written back to clients in raw form. Host Docker socket access must stay opt-in and clearly distinguished from merely having a Docker CLI in the container.
 
 ## Testing Coverage
@@ -183,6 +189,18 @@ Shell-bound Cookbook inputs must pass helper validation before command construct
 Existing coverage is strongest for helper validation/quoting, SSH host validation, pip fallback and dependency-completion regressions, cached scan scripts, serve profile computation, scheduled serve lifecycle state persistence, hardware detection/ranking across AMD/NVIDIA/macOS/manual/container modes, MLX/Metal ranking and request-model pinning, manual backend simulation, Docker GPU compose overlays, Cookbook CLI state, package detection, Windows venv/path/task helpers, non-numeric GPU counts, non-string model catalog fields, and selected frontend progress regressions.
 
 Route-level auth/security and degraded-return coverage is thinner for Cookbook admin routes, shell dependency routes, `/api/cookbook/hf-latest`, state/status edge cases, HW Fit routes, frontend JS behavior, and helper scripts such as `hf_download.py`, `add_hwfit_models.py`, and `diffusion_server.py`.
+
+## Native Control And Adapter Contracts
+
+`routes/cookbook_routes.py` gates native download/serve producers even when scoped wrappers call them directly. Local tools use a one-use admitted operation/backend/body capability from `src.agent_runtime.local_model_control`; fallback administration uses the shell admin gate. Kill-PID, SSH-key and state mutation do not inherit that model capability. Remote operations retain separate validation and admin requirements.
+
+Cached-model scans pass request-owned script bytes over subprocess stdin instead of sharing `scan_cache.py`; cancellation/timeout terminates that request's scanner. Image serving accepts a shell-safe explicit `runtime_adapter`, passes it as `ODYSSEUS_MLX_IMAGE_ADAPTER`, and retains `auto` detection with dependency preflights. HW Fit ranking carries image dependency-package metadata; native AWQ rows no longer require multiple GPUs on otherwise supported accelerator platforms.
+
+## Native Process And Catalog Limits
+
+A model server or download that the agent or a scheduled task starts is recorded by `services/cookbook/task_records.py`, so that Cookbook > Active shows it and the user can stop it. The record is for display and grants no control. The agent reads a task log through the read-only `GET /api/cookbook/tasks/{session_id}/log`. `stop_served_model` and `cancel_download` always ask for approval and stop only a session with a note; any other session name is refused with `resource_identity_denied` before anything is scanned or killed, and the user can stop it under Cookbook > Active; native model capabilities admit only the exact owner/request/backend/body and consume once. Scheduled native serving requires the sealed capability, while remote/operator HTTP flows retain their distinct validation. Procfs discovery returns empty when procfs is unavailable and cannot prove absence or authorize survivor reclamation. Shared process cleanup freezes known descendants, checks start tokens and observes death; uncertain identity is retained, with unavoidable signal/observation races rather than guaranteed portable teardown.
+
+Image collection refresh has a short in-memory and longer disk cache; network failure can preserve stale model data rather than force an empty catalog. Latest lookup and organization prefilters use external metadata and heuristic first-party/format/parameter sizing; fit estimates (including a 90-percent VRAM budget) are recommendations, not measured serving acceptance. Bundled HF/MLX inventories remain empty in final source, and generated inventory inspection is separate from consumer/schema review.
 
 ## Current Gaps
 

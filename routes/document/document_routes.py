@@ -2,17 +2,24 @@
 
 import uuid
 import logging
+import os
+import re
+import asyncio
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, File, Form
+from fastapi.responses import HTMLResponse
 
 from sqlalchemy import case, func, or_
 from core.database import SessionLocal, Document, DocumentVersion
 from core.database import Session as DbSession
 from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
-from src.upload_handler import reserve_upload_references
+from src.rate_limiter import extract_client_ip
+from src.session_search import _escape_like
+from src.upload_handler import extract_internal_upload_ids, reserve_upload_ids, reserve_upload_references
+from src.upload_limits import EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -71,27 +78,122 @@ from routes.document_helpers import (
     DocumentCreate, DocumentUpdate, DocumentPatch,
     _doc_to_dict, _version_to_dict,
     _verify_doc_owner, _owner_session_filter,
-    _slug, _resolve_user_upload_path, _assert_pdf_marker_upload_owned, _derive_title,
+    _slug, _resolve_user_upload_path, _upload_path_inside,
+    _assert_pdf_marker_upload_owned, _derive_title,
     _PDF_RENDER_SCALE,
 )
+
+
+def _source_email_reply_headers(imap, decode_header, quote_folder, *, account_id,
+                                owner, folder, uid, fallback_message_id=""):
+    """Reply context for a source email: sender, original To/Cc/Date,
+    Re: subject and threading headers. Empty fields when the fetch fails."""
+    import email as _email_mod
+    import email.utils  # noqa: F401  (registers email.utils)
+
+    out = {
+        "to": "", "to_name": "", "orig_to": "", "orig_cc": "", "orig_date": "",
+        "subject": "", "in_reply_to": fallback_message_id,
+        "references": fallback_message_id,
+    }
+    if not imap or not uid:
+        return out
+    try:
+        with imap(account_id, owner=owner) as conn:
+            conn.select(quote_folder(folder), readonly=True)
+            # The stored value is an IMAP UID, not a sequence number.
+            status, data = conn.uid("FETCH", str(uid), "(BODY.PEEK[HEADER])")
+        raw_hdr = next(
+            (part[1] for part in (data or []) if isinstance(part, tuple) and len(part) > 1),
+            None,
+        )
+        if status != "OK" or not raw_hdr:
+            return out
+        m = _email_mod.message_from_bytes(raw_hdr)
+        sender = decode_header(m.get("From", ""))
+        from_name, from_addr = _email_mod.utils.parseaddr(sender)
+        out["to"] = from_addr or sender
+        out["to_name"] = from_name
+        out["orig_to"] = decode_header(m.get("To", "") or "")
+        out["orig_cc"] = decode_header(m.get("Cc", "") or "")
+        out["orig_date"] = (m.get("Date") or "").strip()
+        subject = decode_header(m.get("Subject", "") or "")
+        if subject and not subject.lower().startswith("re:"):
+            subject = "Re: " + subject
+        out["subject"] = subject
+        msg_refs = (m.get("References") or "").strip()
+        msg_id = (m.get("Message-ID") or "").strip() or fallback_message_id
+        out["in_reply_to"] = msg_id
+        out["references"] = f"{msg_refs} {msg_id}".strip() if msg_refs else msg_id
+    except Exception as e:
+        logger.warning(f"prepare-signed-reply header fetch failed: {e}")
+    return out
 
 
 def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     router = APIRouter(tags=["documents"])
 
-    def _reserve_document_uploads(user: Optional[str], content: str) -> None:
-        missing_id = reserve_upload_references(upload_handler, user, content)
+    def _reserve_document_uploads(db, user: Optional[str], content: str, allow_unindexed_pdf_id: Optional[str] = None) -> None:
+        if allow_unindexed_pdf_id:
+            upload_ids = extract_internal_upload_ids(content)
+            upload_ids.discard(allow_unindexed_pdf_id)
+            missing_id = reserve_upload_ids(upload_handler, user, upload_ids, db=db)
+        else:
+            missing_id = reserve_upload_references(upload_handler, user, content, db=db)
         if missing_id:
             raise HTTPException(
                 409,
                 f"Referenced upload is no longer available: {missing_id}",
             )
 
+    def _unchanged_unindexed_pdf_id(existing_content: str, incoming_content: str) -> Optional[str]:
+        if upload_handler is None:
+            return None
+        from src.pdf_form_doc import find_source_upload_id
+
+        previous_id = find_source_upload_id(existing_content or "")
+        incoming_id = find_source_upload_id(incoming_content or "")
+        if not incoming_id or incoming_id != previous_id:
+            return None
+        get_info = getattr(upload_handler, "get_upload_info", None)
+        find_path = getattr(upload_handler, "_find_upload_path", None)
+        if not callable(get_info) or not callable(find_path):
+            return None
+        if get_info(incoming_id) is not None:
+            return None
+        candidate = find_path(incoming_id)
+        upload_dir = getattr(upload_handler, "upload_dir", None)
+        if candidate and upload_dir and _upload_path_inside(upload_dir, candidate):
+            return incoming_id
+        return None
+
     def _locate_current_user_upload(request: Request, upload_id: str, user: Optional[str]):
         if upload_handler is None:
             return None
         auth_manager = getattr(getattr(request.app, "state", None), "auth_manager", None)
-        return _resolve_user_upload_path(upload_handler, upload_id, user, auth_manager)
+        path = _resolve_user_upload_path(upload_handler, upload_id, user, auth_manager)
+        if path or not user:
+            return path
+        # Documents can outlive their uploads.json row (legacy imports kept the
+        # file on disk but lost the index entry). The caller has already
+        # verified document ownership, so an unindexed file under the upload
+        # root is still safe to render for this owner. Never fall back when the
+        # upload is indexed (and owned by another user).
+        get_info = getattr(upload_handler, "get_upload_info", None)
+        if callable(get_info) and get_info(upload_id) is not None:
+            return None
+        find_path = getattr(upload_handler, "_find_upload_path", None)
+        if not callable(find_path):
+            return None
+        candidate = find_path(upload_id)
+        upload_dir = getattr(upload_handler, "upload_dir", None)
+        if candidate and upload_dir and _upload_path_inside(upload_dir, candidate):
+            logger.warning(
+                "Using unindexed upload %s referenced by an owned document",
+                upload_id,
+            )
+            return candidate
+        return None
 
     def _load_pdf_viewer_fitz():
         from src.pdf_runtime import load_pymupdf_for_pdf_viewer
@@ -133,7 +235,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if _looks_like_email_document(req.content, req.title):
                 language = "email"
 
-            _reserve_document_uploads(user, req.content)
+            _reserve_document_uploads(db, user, req.content)
             _assert_pdf_marker_upload_owned(request, req.content, user, upload_handler)
 
             # Reply drafts are keyed to the source email. If a UI/tool path tries
@@ -231,6 +333,13 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         with a `pdf_source` marker so the viewer renders the pages without
         overlays.
         """
+        from src.auth_helpers import require_privilege
+        from src.upload_reference_guard import run_upload_lifecycle
+
+        user = require_privilege(request, "can_use_documents")
+        return await run_upload_lifecycle(request, user, upload_handler, _import_pdf_sync, request, file, session_id, user)
+
+    def _import_pdf_sync(request, file, session_id, user):
         from src.pdf_forms import has_form_fields, extract_fields
         from src.pdf_form_doc import (
             save_field_sidecar,
@@ -239,9 +348,6 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         )
         from src.document_processor import _process_pdf, strip_pdf_content_marker
         import os
-
-        from src.auth_helpers import require_privilege
-        user = require_privilege(request, "can_use_documents")
 
         # session_id is optional — a library import isn't tied to a chat. When
         # given, validate it; otherwise the PDF becomes a session-less library
@@ -256,7 +362,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if upload_handler is None:
             raise HTTPException(500, "Upload handler not configured")
 
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = extract_client_ip(request)
         try:
             meta = upload_handler.save_upload(file, client_ip, owner=user)
         except HTTPException:
@@ -318,6 +424,195 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             return _doc_to_dict(doc)
         finally:
             db.close()
+
+    # ---- POST /api/documents/import-docx ----
+    @router.post("/api/documents/import-docx")
+    async def import_docx(
+        request: Request,
+        file: UploadFile = File(...),
+        session_id: Optional[str] = Form(None),
+    ) -> Dict[str, Any]:
+        """Import a Word document while preserving its original DOCX upload.
+
+        The extracted Markdown remains available to the agent/editor, while
+        the source marker lets the document viewer render a faithful white
+        paper preview through Mammoth.
+        """
+        from src.auth_helpers import require_privilege
+        from src.upload_reference_guard import run_upload_lifecycle
+
+        user = require_privilege(request, "can_use_documents")
+        return await run_upload_lifecycle(request, user, upload_handler, _import_docx_sync, request, file, session_id, user)
+
+    def _import_docx_sync(request, file, session_id, user):
+        from src.markitdown_runtime import convert_to_markdown
+        from src.office_doc import create_office_document
+
+        if session_id:
+            db = SessionLocal()
+            try:
+                _get_session_or_404(db, session_id, user)
+            finally:
+                db.close()
+        if upload_handler is None:
+            raise HTTPException(500, "Upload handler not configured")
+
+        client_ip = extract_client_ip(request)
+        try:
+            meta = upload_handler.save_upload(file, client_ip, owner=user)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error("DOCX import save_upload failed: %s", exc)
+            raise HTTPException(500, f"Upload failed: {exc}") from exc
+
+        upload_id = meta["id"]
+        path = _locate_current_user_upload(request, upload_id, user)
+        if not path:
+            raise HTTPException(500, "Saved DOCX could not be located")
+        try:
+            extracted = convert_to_markdown(path) or ""
+        except Exception as exc:
+            logger.warning("DOCX text extraction failed for %s: %s", path, exc)
+            extracted = ""
+        if not extracted.strip():
+            raise HTTPException(422, "Could not extract readable text from this DOCX")
+
+        title = os.path.splitext(meta.get("original_name") or meta.get("name") or upload_id)[0]
+        content = f'<!-- docx_source upload_id="{upload_id}" -->\n{extracted}'
+        doc_id = create_office_document(
+            session_id=session_id,
+            upload_id=upload_id,
+            title=title,
+            body_text=content,
+            language="docx",
+            owner=user,
+        )
+        if not doc_id:
+            raise HTTPException(500, "Failed to create DOCX document")
+
+        db = SessionLocal()
+        try:
+            doc = db.query(Document).filter(Document.id == doc_id).first()
+            if not doc:
+                raise HTTPException(500, "Created DOCX document not found")
+            if not doc.owner and user:
+                doc.owner = user
+                db.commit()
+                db.refresh(doc)
+            return _doc_to_dict(doc)
+        finally:
+            db.close()
+
+    @router.get("/api/document/{doc_id}/render-docx")
+    async def render_docx(doc_id: str, request: Request) -> Dict[str, Any]:
+        """Return a sanitized-by-client DOCX-to-HTML preview fragment."""
+        from src.auth_helpers import require_privilege
+
+        user = require_privilege(request, "can_use_documents")
+        db = SessionLocal()
+        try:
+            doc = db.query(Document).filter(Document.id == doc_id).first()
+            if not doc:
+                raise HTTPException(404, "Document not found")
+            _verify_doc_owner(db, doc, user)
+            match = re.search(r'<!--\s*docx_source\s+upload_id="([^"]+)"\s*-->', doc.current_content or "")
+            if not match:
+                raise HTTPException(400, "Document has no DOCX source")
+            path = _locate_current_user_upload(request, match.group(1), user)
+            if not path:
+                raise HTTPException(404, "Original DOCX upload is no longer available")
+            try:
+                import mammoth
+                result = await asyncio.to_thread(mammoth.convert_to_html, str(path))
+            except ImportError as exc:
+                raise HTTPException(503, "DOCX preview needs the Mammoth document dependency") from exc
+            except Exception as exc:
+                logger.warning("DOCX preview failed for %s: %s", doc_id, exc)
+                raise HTTPException(422, "Could not render this DOCX preview") from exc
+            return {"html": result.value or "", "messages": [str(m) for m in (result.messages or [])]}
+        finally:
+            db.close()
+
+    @router.get("/api/document/{doc_id}/convert-original/{target}")
+    async def convert_original_document(doc_id: str, target: str, request: Request):
+        """Convert the preserved DOCX/PDF upload directly with LibreOffice.
+
+        The extracted Markdown is for search and AI context only. It must not
+        be used as an intermediate for format conversion because that loses
+        the original document's layout, tables, and page breaks.
+        """
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from fastapi.responses import Response
+        from src.auth_helpers import require_privilege
+        from src.pdf_form_doc import find_source_upload_id
+
+        if target not in {"pdf", "docx"}:
+            raise HTTPException(400, "Unsupported conversion target")
+
+        user = require_privilege(request, "can_use_documents")
+        db = SessionLocal()
+        try:
+            doc = db.query(Document).filter(Document.id == doc_id).first()
+            if not doc:
+                raise HTTPException(404, "Document not found")
+            _verify_doc_owner(db, doc, user)
+            content = doc.current_content or ""
+            match = re.search(
+                r'<!--\s*(?:docx|pdf(?:_form)?)_source\s+upload_id="([^"\s]+)"\s*-->',
+                content,
+                re.IGNORECASE,
+            )
+            upload_id = find_source_upload_id(content) or (match.group(1) if match else None)
+            if not upload_id:
+                raise HTTPException(400, "This document has no preserved original file")
+        finally:
+            db.close()
+
+        source = _locate_current_user_upload(request, upload_id, user)
+        if not source:
+            raise HTTPException(404, "Original upload not found")
+        source = Path(source)
+        source_ext = source.suffix.lower()
+        if target == "pdf" and source_ext != ".docx":
+            raise HTTPException(400, "Only DOCX documents can be converted to PDF")
+        if target == "docx" and source_ext != ".pdf":
+            raise HTTPException(400, "Only PDF documents can be converted to DOCX")
+
+        soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        if not soffice:
+            raise HTTPException(503, "Direct conversion requires LibreOffice/soffice on the Odysseus host")
+
+        def convert():
+            # Keep cleanup in the worker too: request cancellation must not
+            # delete files while LibreOffice is still writing them.
+            with tempfile.TemporaryDirectory(prefix="odysseus-document-convert-") as temp:
+                tmp_dir = Path(temp)
+                try:
+                    proc = subprocess.run(
+                        [soffice, f"-env:UserInstallation={(tmp_dir / 'profile').as_uri()}",
+                         "--headless", "--convert-to", target, "--outdir", str(tmp_dir), str(source)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True, timeout=120, check=False,
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    raise HTTPException(504, "Document conversion timed out") from exc
+                output = tmp_dir / f"{source.stem}.{target}"
+                if proc.returncode != 0 or not output.exists() or output.stat().st_size == 0:
+                    raise HTTPException(502, "LibreOffice could not convert the original file")
+                return output.read_bytes()
+
+        payload = await asyncio.to_thread(convert)
+
+        media = "application/pdf" if target == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        return Response(
+            content=payload,
+            media_type=media,
+            headers={"Content-Disposition": f'attachment; filename="{source.stem}.{target}"'},
+        )
 
     # ---- GET /api/documents/library ----
     @router.get("/api/documents/library")
@@ -383,9 +678,10 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             # match docs containing both words regardless of position/order.
             if search:
                 for tok in search.split():
-                    term = f"%{tok}%"
+                    term = f"%{_escape_like(tok)}%"
                     q = q.filter(
-                        Document.title.ilike(term) | Document.current_content.ilike(term)
+                        Document.title.ilike(term, escape="\\")
+                        | Document.current_content.ilike(term, escape="\\")
                     )
 
             # Language filter. "pdf" is a display language derived from the
@@ -479,6 +775,32 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         finally:
             db.close()
 
+    # ---- GET /api/document/{doc_id}/visual-report ----
+    @router.get("/api/document/{doc_id}/visual-report", response_class=HTMLResponse)
+    async def document_visual_report(request: Request, doc_id: str) -> HTMLResponse:
+        """Render a Markdown document with the same standalone report UI used by Deep Research."""
+        user = get_current_user(request)
+        db = SessionLocal()
+        try:
+            doc = db.query(Document).filter(Document.id == doc_id).first()
+            if not doc:
+                raise HTTPException(404, "Document not found")
+            _verify_doc_owner(db, doc, user)
+            if (doc.language or "").lower() != "markdown":
+                raise HTTPException(400, "Visual reports are available for Markdown documents")
+
+            from src.visual_report import generate_visual_report
+
+            html_content = generate_visual_report(
+                question=doc.title or "Document",
+                report_markdown=doc.current_content or "",
+                sources=[],
+                stats={},
+            )
+            return HTMLResponse(content=html_content)
+        finally:
+            db.close()
+
     # ---- POST /api/document/{doc_id}/archive — soft-archive / restore ----
     @router.post("/api/document/{doc_id}/archive")
     async def archive_document(request: Request, doc_id: str, archived: bool = Query(True)) -> Dict[str, Any]:
@@ -567,15 +889,17 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         except Exception as e:
             logger.warning("Failed to parse export request body, defaulting to empty", exc_info=e)
             data = {}
-        ids = data.get("ids") or []
+        ids = data.get("ids") if isinstance(data, dict) else None
         if not ids:
             raise HTTPException(400, "No documents specified")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise HTTPException(400, "ids must be a list of document ids")
         _ext = {
             "javascript": ".js", "python": ".py", "html": ".html", "css": ".css",
             "markdown": ".md", "json": ".json", "yaml": ".yml", "bash": ".sh",
             "sql": ".sql", "rust": ".rs", "go": ".go", "java": ".java", "c": ".c",
             "cpp": ".cpp", "typescript": ".ts", "ruby": ".rb", "php": ".php",
-            "text": ".txt", "xml": ".xml", "toml": ".toml", "ini": ".ini",
+            "text": ".txt", "email": ".eml", "xml": ".xml", "toml": ".toml", "ini": ".ini",
         }
         db = SessionLocal()
         try:
@@ -596,13 +920,19 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     ext = _ext.get(doc.language or "text", ".txt")
                     base = (doc.title or "document").strip() or "document"
                     base = re.sub(r"[^\w\-. ]+", "", base)[:60].strip() or doc.id
-                    name = base if "." in base else base + ext
+                    has_ext = base.lower().endswith(ext)
+                    stem = base[:-len(ext)] if has_ext else base
+                    suffix = base[-len(ext):] if has_ext else ext
+                    name = stem + suffix
                     i = 1
                     while name in used:
-                        name = f"{base}-{i}" + ("" if "." in base else ext)
+                        name = f"{stem}-{i}{suffix}"
                         i += 1
                     used.add(name)
-                    zf.writestr(name, doc.current_content or "")
+                    content = doc.current_content or ""
+                    if (doc.language or "").lower() == "email":
+                        content = re.sub(r"\r?\n---\r?\n", "\r\n\r\n", content, count=1)
+                    zf.writestr(name, content)
                     wrote += 1
             if not wrote:
                 raise HTTPException(404, "No documents found")
@@ -630,8 +960,18 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 raise HTTPException(404, "Document not found")
             _verify_doc_owner(db, doc, user)
 
+            if (review := req.reviewed_revision) is not None:
+                from src.tool_approvals import document_content_digest
+
+                if (not doc.is_active or review.doc_id != doc.id or review.session_id != doc.session_id
+                        or review.version != doc.version_count or review.draft != doc.current_content
+                        or review.digest != document_content_digest(doc.current_content)):
+                    raise HTTPException(409, "Suggestions are stale. Review the current document again.")
+
             incoming_content = req.content
-            from src.agent_tools.document_tools import _coerce_email_document_content, _looks_like_email_document
+            from src.agent_tools.document_tools import (
+                _coerce_email_document_content, _looks_like_email_document, update_document_if_current,
+            )
             is_email_doc = (
                 (doc.language or "").lower() == "email"
                 or _looks_like_email_document(doc.current_content or "", doc.title or "")
@@ -639,15 +979,16 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             )
             if is_email_doc:
                 incoming_content = _coerce_email_document_content(doc.current_content or "", req.content)
-                doc.language = "email"
 
             # Skip if content is identical unless the caller explicitly wants
             # a checkpoint version from the current editor state.
             if doc.current_content == incoming_content and not req.force_version:
                 return _doc_to_dict(doc)
 
-            _reserve_document_uploads(user, incoming_content)
-            _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
+            allow_unindexed_pdf_id = _unchanged_unindexed_pdf_id(doc.current_content, incoming_content)
+            _reserve_document_uploads(db, user, incoming_content, allow_unindexed_pdf_id=allow_unindexed_pdf_id)
+            if not allow_unindexed_pdf_id:
+                _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
 
             # Check if we can coalesce with the latest version
             latest_ver = db.query(DocumentVersion).filter(
@@ -669,8 +1010,9 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                         latest_ver.summary = req.summary
                     coalesced = True
 
+            new_ver = doc.version_count
             if not coalesced:
-                new_ver = doc.version_count + 1
+                new_ver += 1
                 ver = DocumentVersion(
                     id=str(uuid.uuid4()),
                     document_id=doc_id,
@@ -679,13 +1021,21 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     summary=req.summary or "Manual edit",
                     source="user",
                 )
-                doc.version_count = new_ver
                 db.add(ver)
 
-            doc.current_content = incoming_content
-            db.commit()
+            if not update_document_if_current(
+                db, doc, content=incoming_content, version=new_ver,
+                language="email" if is_email_doc else doc.language,
+            ):
+                raise HTTPException(409, "Document changed. Reload the current revision before saving.")
+            # Snapshot this transaction's response, not a later writer's state.
             db.refresh(doc)
-            return _doc_to_dict(doc)
+            result = _doc_to_dict(doc)
+            if review:
+                result['reviewed_revision'] = {'doc_id': doc_id, 'session_id': doc.session_id,
+                                               'version': new_ver, 'digest': document_content_digest(incoming_content)}
+            db.commit()
+            return result
         except HTTPException:
             raise
         except Exception as e:
@@ -705,7 +1055,52 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 raise HTTPException(404, "Document not found")
             _verify_doc_owner(db, doc, user)
             if req.title is not None:
-                doc.title = req.title
+                normalized_title = req.title.strip()
+                if req.if_untitled:
+                    updated = (
+                        db.query(Document)
+                        .filter(
+                            Document.id == doc_id,
+                            or_(
+                                Document.title == "Untitled",
+                                Document.title.is_(None),
+                                Document.title == "",
+                            ),
+                        )
+                        .update({"title": normalized_title}, synchronize_session=False)
+                    )
+                    if updated == 0:
+                        raise HTTPException(409, "Document title condition not met: document is not untitled")
+                    doc.title = normalized_title
+                elif req.expected_title is not None:
+                    expected_val = req.expected_title.strip()
+                    if expected_val in ("Untitled", "", None):
+                        updated = (
+                            db.query(Document)
+                            .filter(
+                                Document.id == doc_id,
+                                or_(
+                                    Document.title == "Untitled",
+                                    Document.title.is_(None),
+                                    Document.title == "",
+                                ),
+                            )
+                            .update({"title": normalized_title}, synchronize_session=False)
+                        )
+                    else:
+                        updated = (
+                            db.query(Document)
+                            .filter(
+                                Document.id == doc_id,
+                                Document.title == req.expected_title,
+                            )
+                            .update({"title": normalized_title}, synchronize_session=False)
+                        )
+                    if updated == 0:
+                        raise HTTPException(409, f"Document title condition not met: expected {req.expected_title!r}")
+                    doc.title = normalized_title
+                else:
+                    doc.title = normalized_title
             if req.language is not None:
                 doc.language = req.language
             if req.session_id is not None:
@@ -968,7 +1363,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     async def ai_tidy_documents(request: Request) -> Dict[str, Any]:
         """Use AI to judge if documents are junk/test/accidental, then delete them.
         Caches verdicts so previously-reviewed docs are skipped."""
-        from src.task_endpoint import resolve_task_endpoint
+        from src.task_endpoint import resolve_task_endpoint, task_llm_call_async
         from src.endpoint_resolver import resolve_endpoint
         from src.llm_core import llm_call_async
 
@@ -1011,13 +1406,13 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 + "\n".join(doc_list)
             )
 
-            response = await llm_call_async(
-                url, model,
+            response = await task_llm_call_async(
                 [{"role": "system", "content": "You classify documents as junk or keep. Respond only with a JSON array."},
                  {"role": "user", "content": prompt}],
+                fallback_url=url, fallback_model=model, fallback_headers=headers,
+                owner=user or None,
                 temperature=0.1,
                 max_tokens=200,
-                headers=headers,
                 timeout=30,
             )
 
@@ -1241,8 +1636,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         propose annotation values for each, given a free-form user instruction.
 
         Returns a list of annotations: [{page, x, y, w, h, value}] where x/y/w/h
-        are page-percentages (0–100) — same coordinate system as the freeform
-        annotations the frontend already renders.
+        are page-percentages (0-100), matching the frontend freeform annotations.
         """
         import base64
         import json
@@ -1293,6 +1687,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         )
 
         all_annotations = []
+        answered = 0
         pdf_doc = fitz.open(pdf_path)
         try:
             for page_index in range(pdf_doc.page_count):
@@ -1341,6 +1736,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     continue
                 if not isinstance(parsed, list):
                     continue
+                answered += 1
                 for item in parsed:
                     if not isinstance(item, dict):
                         continue
@@ -1372,6 +1768,8 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         finally:
             pdf_doc.close()
 
+        if not answered:
+            raise HTTPException(502, "The vision model did not return a usable answer for any page")
         return {"annotations": all_annotations}
 
     # ---- GET /api/document/{doc_id}/render-pdf ----
@@ -1625,7 +2023,6 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         import tempfile
         import shutil
         import uuid as _uuid
-        import email as _email_mod
         from src.pdf_form_doc import (
             find_source_upload_id, parse_markdown_to_values,
             load_field_sidecar, parse_markdown_annotations,
@@ -1734,6 +2131,10 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
 
             # 2) Move/copy into COMPOSE_UPLOADS_DIR with the token format
             #    `<uuid>_<original_name>` that /api/email/send expects.
+            if os.path.getsize(out_path) > EMAIL_COMPOSE_UPLOAD_MAX_BYTES:
+                for _p in _to_unlink:
+                    _Path(_p).unlink(missing_ok=True)
+                raise HTTPException(413, "The signed PDF is too large to attach to an email")
             filename = _slug(doc.title or "signed") + "_signed.pdf"
             token = f"{_uuid.uuid4().hex}_{filename}"
             dest = _COMPOSE_DIR / token
@@ -1758,32 +2159,14 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 _decode_header = lambda x: x or ""
                 _q = lambda x: x or ""
 
-            to_addr = ""
-            from_name = ""
-            subject = ""
-            in_reply_to = doc.source_email_message_id or ""
-            references = in_reply_to
-            if _imap:
-                try:
-                    with _imap(doc.source_email_account_id or None) as conn:
-                        conn.select(_q(doc.source_email_folder), readonly=True)
-                        status, data = conn.fetch(doc.source_email_uid.encode(), "(RFC822.HEADER)")
-                    if status == "OK" and data and data[0]:
-                        raw_hdr = data[0][1]
-                        m = _email_mod.message_from_bytes(raw_hdr)
-                        sender = _decode_header(m.get("From", ""))
-                        from_name, to_addr = _email_mod.utils.parseaddr(sender)
-                        if not to_addr:
-                            to_addr = sender
-                        subject = _decode_header(m.get("Subject", "") or "")
-                        if subject and not subject.lower().startswith("re:"):
-                            subject = "Re: " + subject
-                        msg_refs = (m.get("References") or "").strip()
-                        msg_in_reply = (m.get("Message-ID") or "").strip() or in_reply_to
-                        in_reply_to = msg_in_reply
-                        references = (msg_refs + " " + msg_in_reply).strip() if msg_refs else msg_in_reply
-                except Exception as e:
-                    logger.warning(f"prepare-signed-reply header fetch failed: {e}")
+            hdr = _source_email_reply_headers(
+                _imap, _decode_header, _q,
+                account_id=doc.source_email_account_id or None,
+                owner=user or "",
+                folder=doc.source_email_folder,
+                uid=doc.source_email_uid,
+                fallback_message_id=doc.source_email_message_id or "",
+            )
 
             return {
                 "ok": True,
@@ -1793,11 +2176,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     "size": dest.stat().st_size,
                 },
                 "reply": {
-                    "to": to_addr,
-                    "to_name": from_name,
-                    "subject": subject,
-                    "in_reply_to": in_reply_to,
-                    "references": references,
+                    **hdr,
                     "account_id": doc.source_email_account_id or None,
                     "source_uid": doc.source_email_uid,
                     "source_folder": doc.source_email_folder,

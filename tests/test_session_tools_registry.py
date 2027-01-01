@@ -10,9 +10,11 @@ legacy dispatch_ai_tool elif.
 """
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import src.ai_interaction as ai_interaction
 import src.database as database
+from core.models import ChatMessage
 from src.agent_tools import TOOL_HANDLERS
 from src.agent_tools import session_tools as st
 
@@ -79,10 +81,41 @@ def test_create_session_reaches_uuid_and_creates(monkeypatch):
     assert created.get("name") == "My Chat"  # the uuid-minted id reached the manager
 
 
-def test_manage_session_fork_reaches_uuid(monkeypatch):
-    # Regression for the missing `import uuid`: the fork action also mints a new
-    # session id and must not NameError. Mocks the DB query layer so the fork
-    # branch reaches the uuid call without a real sessions table.
+def test_create_session_inherits_current_working_runtime_for_same_model(monkeypatch):
+    source = type("Source", (), {
+        "owner": "alice",
+        "model": "moonshotai/kimi-k3",
+        "endpoint_url": "https://working.example/v1/chat/completions",
+        "headers": {"Authorization": "Bearer runtime-key"},
+    })()
+    created = {}
+    created_session = type("Created", (), {})()
+
+    class FakeMgr:
+        def get_session(self, sid):
+            return source if sid == "parent" else created_session
+
+        def create_session(self, **kw):
+            created.update(kw)
+
+    monkeypatch.setattr(ai_interaction, "_session_manager", FakeMgr())
+    monkeypatch.setattr(st, "_resolve_model", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("same-model child must not re-resolve a stored endpoint")
+    ))
+
+    result = asyncio.run(st.CreateSessionTool().execute(
+        "Relay\nmoonshotai/kimi-k3",
+        {"owner": "alice", "session_id": "parent"},
+    ))
+
+    assert result["endpoint_url"] == source.endpoint_url
+    assert created["endpoint_url"] == source.endpoint_url
+    assert created_session.headers == source.headers
+
+
+def test_manage_session_fork_copies_messages_with_their_record(monkeypatch):
+    # The names of the tools and of the outside text in a message must not get
+    # lost on the way. Mocks the DB query layer, so no sessions table is needed.
     class FakeDbSession:
         id = "id"
         owner = "owner"
@@ -108,22 +141,31 @@ def test_manage_session_fork_reaches_uuid(monkeypatch):
         name = "Orig"
         endpoint_url = "http://x"
         model = "m"
+        history = [ChatMessage("user", "question"),
+                   ChatMessage("assistant", "answer", {"context_sources": ["web page: https://news.example/a"]}),
+                   ChatMessage("user", "later")]
 
-        def get_context_messages(self):
-            return []
+    created, copied = {}, []
 
-    created = {}
+    def add_message(message):
+        copied.append((message.role, message.content, dict(message.metadata or {})))
+        if message.metadata:
+            message.metadata["_db_id"] = "new"  # as storing the message does
 
     class FakeMgr:
         def get_session(self, sid):
-            return Src() if sid == "abc" else type("S", (), {"add_message": lambda self, m: None})()
+            return Src() if sid == "abc" else SimpleNamespace(add_message=add_message)
 
         def create_session(self, **kw):
             created.update(kw)
 
     monkeypatch.setattr(ai_interaction, "_session_manager", FakeMgr())
-    res = asyncio.run(st.ManageSessionTool().execute('{"action":"fork","session_id":"abc"}', {"owner": "owner"}))
+    res = asyncio.run(st.ManageSessionTool().execute(
+        '{"action":"fork","session_id":"abc","value":"2"}', {"owner": "owner"}))
     assert res.get("action") == "fork"
+    assert copied == [("user", "question", {}),
+                      ("assistant", "answer", {"context_sources": ["web page: https://news.example/a"]})]
+    assert "_db_id" not in Src.history[1].metadata  # the original stays as it is
     assert isinstance(res.get("session_id"), str) and res["session_id"]
     assert created.get("name") == "Fork: Orig"  # uuid-minted new session was created
 
@@ -161,6 +203,11 @@ class _FakeMgr:
         return self._s.get(sid)
 
 
+class _RaisingFakeMgr:
+    def get_session(self, sid):
+        raise KeyError(f"Session {sid} not found")
+
+
 def test_send_to_session_blocks_null_owner_for_authenticated_caller(monkeypatch):
     # An authenticated caller must not reach a null-owner (legacy / auth-was-off)
     # session: list_sessions and manage_session already hide those, so this path
@@ -184,6 +231,14 @@ def test_send_to_session_blocks_null_owner_for_authenticated_caller(monkeypatch)
     # auth disabled (no owner): single-user still reaches the null-owner session
     r3 = asyncio.run(st.send_to_session("nsid\nhello", owner=None))
     assert r3.get("offline_transcript") is True
+
+
+def test_send_to_session_missing_session_returns_error_instead_of_raising(monkeypatch):
+    monkeypatch.setattr(st, "get_session_manager", lambda: _RaisingFakeMgr())
+
+    result = asyncio.run(st.send_to_session("search\nfind traffic monitor emails", owner="alice"))
+
+    assert result == {"error": "Session 'search' not found"}
 
 
 def test_dispatched_via_registry_not_dispatch_ai_tool():

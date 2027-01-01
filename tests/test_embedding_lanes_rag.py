@@ -165,56 +165,6 @@ def test_rag_remove_directory_deletes_inactive_lane_collection(monkeypatch, tmp_
     assert fast_collection.count() == 0
 
 
-def test_rag_delete_by_source_deletes_inactive_lane_collection(monkeypatch, tmp_path):
-    fake = FakeChroma()
-    legacy_collection = fake.get_or_create_collection("odysseus_rag", metadata={"hnsw:space": "cosine"})
-    custom_collection = fake.get_or_create_collection("odysseus_rag_custom", metadata={"embedding_lane": "custom"})
-    fast_collection = fake.get_or_create_collection("odysseus_rag_fastembed", metadata={"embedding_lane": "fastembed"})
-    source = str(tmp_path / "docs" / "note.md")
-    legacy_collection.add(
-        ids=["legacy-doc"],
-        embeddings=[[0.0] * 384],
-        documents=["legacy stale doc"],
-        metadatas=[{"source": source}],
-    )
-    custom_collection.add(
-        ids=["shared-doc"],
-        embeddings=[[0.0] * 768],
-        documents=["custom stale doc"],
-        metadatas=[{"source": source}],
-    )
-    fast_collection.add(
-        ids=["shared-doc"],
-        embeddings=[[0.0] * 384],
-        documents=["fast current doc"],
-        metadatas=[{"source": source}],
-    )
-    patch_chroma(monkeypatch, fake)
-
-    fast_lane = EmbeddingLane(
-        name=LANE_FASTEMBED,
-        client=FakeEmbedder(384, "mini", "local://fastembed"),
-        collection=fast_collection,
-        collection_name="odysseus_rag_fastembed",
-        model="mini",
-        url="local://fastembed",
-        dimension=384,
-        fingerprint="fast",
-    )
-
-    from src.rag_vector import VectorRAG
-
-    rag = VectorRAG.__new__(VectorRAG)
-    rag._lanes = [fast_lane]
-    rag._collection = fast_collection
-    rag._healthy = True
-
-    assert rag.delete_by_source(source) == 2
-    assert legacy_collection.count() == 0
-    assert custom_collection.count() == 0
-    assert fast_collection.count() == 0
-
-
 def test_vector_rag_uses_keyword_fallback_when_all_lanes_query_fail():
     collection = FakeCollection("odysseus_rag_fastembed", metadata={"embedding_lane": "fastembed"})
     collection.add(

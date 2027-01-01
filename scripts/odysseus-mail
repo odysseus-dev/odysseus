@@ -2,7 +2,7 @@
 """odysseus-mail — Unix-style command-line wrapper around the email
 backend that powers the web UI.
 
-Calls the same helpers `routes/email_helpers.py` exports, so a request
+Calls the same helpers `routes/email/email_helpers.py` exports, so a request
 issued from the shell hits IMAP/SMTP through the same connection pool
 and the same parsing pipeline as the HTTP routes. State is shared via
 `data/app.db` and `data/.app_key` (passwords decrypt automatically).
@@ -43,7 +43,7 @@ import logging
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Anchor the path so the script works when invoked from anywhere.
@@ -127,7 +127,7 @@ def _recipient_list(to: str, cc: str = "", bcc: str = "") -> list[str]:
 def cmd_list(args) -> None:
     """List recent messages in a folder. Output: array of {uid, date,
     from_addr, from_name, subject, is_read, is_answered}."""
-    with _imap(args.account) as conn:
+    with _imap(args.account, owner=args.owner or "") as conn:
         st, _ = conn.select(_q(args.folder), readonly=True)
         if st != "OK":
             fail(f"select {args.folder!r} failed: {st}")
@@ -136,7 +136,7 @@ def cmd_list(args) -> None:
             emit([], args)
             return
         all_uids = data[0].split()
-        # Newest first, limit
+        # Keep a bounded arrival batch; order its decoded rows by Date below.
         uids = list(reversed(all_uids))[: args.limit]
         out = []
         for uid in uids:
@@ -165,10 +165,15 @@ def cmd_list(args) -> None:
                 sender_name, sender_addr = parseaddr(sender)
                 date_raw = msg.get("Date", "")
                 try:
-                    iso = parsedate_to_datetime(date_raw).isoformat() if date_raw else ""
+                    parsed_date = parsedate_to_datetime(date_raw) if date_raw else None
+                    iso = parsed_date.isoformat() if parsed_date else ""
+                    if parsed_date is not None and parsed_date.tzinfo is None:
+                        parsed_date = parsed_date.replace(tzinfo=timezone.utc)
+                    date_epoch = parsed_date.timestamp() if parsed_date else float("-inf")
                 except Exception:
                     iso = ""
-                out.append({
+                    date_epoch = float("-inf")
+                out.append((date_epoch, {
                     "uid": uid.decode(),
                     "date": iso,
                     "from_addr": sender_addr,
@@ -176,10 +181,11 @@ def cmd_list(args) -> None:
                     "subject": subject,
                     "is_read": "\\Seen" in flags,
                     "is_answered": "\\Answered" in flags,
-                })
+                }))
             except Exception as e:
                 sys.stderr.write(f"warn: skipping uid {uid!r}: {e}\n")
-        emit(out, args)
+        out.sort(key=lambda item: item[0], reverse=True)
+        emit([row for _, row in out], args)
 
 
 # ─── read ────────────────────────────────────────────────────────────
@@ -187,7 +193,7 @@ def cmd_list(args) -> None:
 def cmd_read(args) -> None:
     """Fetch one message. Output: {uid, headers, body_text, body_html?,
     attachments}."""
-    with _imap(args.account) as conn:
+    with _imap(args.account, owner=args.owner or "") as conn:
         st, _ = conn.select(_q(args.folder), readonly=True)
         if st != "OK":
             fail(f"select {args.folder!r} failed: {st}")
@@ -219,7 +225,7 @@ def cmd_read(args) -> None:
 
 def cmd_folders(args) -> None:
     """List IMAP folders on the account. Output: array of folder names."""
-    with _imap(args.account) as conn:
+    with _imap(args.account, owner=args.owner or "") as conn:
         st, folders = conn.list()
         if st != "OK":
             fail("LIST failed")
@@ -239,7 +245,14 @@ def cmd_accounts(args) -> None:
     of {id, name, is_default, enabled, imap_host, smtp_host, from_address}."""
     db = SessionLocal()
     try:
-        rows = db.query(EmailAccount).order_by(
+        from sqlalchemy import func
+        from src.owner_identity import auth_disabled
+        query = db.query(EmailAccount)
+        if args.owner:
+            query = query.filter(func.lower(func.trim(EmailAccount.owner)) == args.owner.strip().lower())
+        elif not auth_disabled():
+            fail("Specify --owner when authentication is enabled")
+        rows = query.order_by(
             EmailAccount.is_default.desc(),
             EmailAccount.created_at.asc(),
         ).all()
@@ -294,6 +307,7 @@ def cmd_poll_summary(args) -> None:
 def cmd_send(args) -> None:
     """Send a message via SMTP. Body is read from stdin."""
     import smtplib
+    import ssl
     from email.mime.text import MIMEText
     from email.mime.multipart import MIMEMultipart
 
@@ -301,7 +315,7 @@ def cmd_send(args) -> None:
     if not body and not args.allow_empty:
         fail("body is empty (pipe content into stdin, or pass --allow-empty)")
 
-    cfg = _get_email_config(args.account)
+    cfg = _get_email_config(args.account, owner=args.owner or "")
     if not (cfg.get("smtp_host") and cfg.get("smtp_user") and cfg.get("smtp_password")):
         fail(
             f"SMTP not configured for account {cfg.get('account_name', '<default>')!r}; "
@@ -329,7 +343,12 @@ def cmd_send(args) -> None:
         }, args)
         return
 
-    with smtplib.SMTP_SSL(cfg["smtp_host"], int(cfg["smtp_port"] or 465)) as smtp:
+    tls_context = ssl.create_default_context()
+    with smtplib.SMTP_SSL(
+        cfg["smtp_host"],
+        int(cfg["smtp_port"] or 465),
+        context=tls_context,
+    ) as smtp:
         smtp.login(cfg["smtp_user"], cfg["smtp_password"])
         smtp.sendmail(cfg["from_address"], recipients, outer.as_string())
     emit({"ok": True, "from": cfg["from_address"], "recipients": recipients}, args)
@@ -343,6 +362,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # subcommand name, which matches how most Unix CLIs work.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--account", help="Account ID (default: configured default)")
+    common.add_argument("--owner", help="Explicit mailbox owner when authentication is enabled")
     common.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
 
     p = argparse.ArgumentParser(

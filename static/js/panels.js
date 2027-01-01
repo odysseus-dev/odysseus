@@ -15,8 +15,8 @@
  */
 
 const LOADERS = {
-  editor: () => import('./galleryEditor.js'),
-  gallery: () => import('./gallery.js'),
+  editor: () => import('./galleryEditor.js?v=20261231release104'),
+  gallery: () => import('./gallery.js?v=20261231release104'),
 };
 
 /**

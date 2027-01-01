@@ -7,7 +7,7 @@ out of ``src.ai_interaction`` so dispatch flows through the registry instead of
 the elif chain / dispatch_ai_tool in tool_execution.py.
 
 Shared helpers that still live in ``src.ai_interaction`` and are used by tools
-not yet migrated (``_resolve_model``, ``AI_CHAT_TIMEOUT``) are imported lazily
+not yet migrated (``_resolve_allowed_model``, ``AI_CHAT_TIMEOUT``) are imported lazily
 inside the functions to avoid an import cycle at module load.
 """
 import asyncio
@@ -34,7 +34,7 @@ async def chat_with_model(content: str, session_id: Optional[str] = None, owner:
       Line 1: model_name (or model_name@endpoint_name)
       Line 2+: the message to send
     """
-    from src.ai_interaction import _resolve_model, AI_CHAT_TIMEOUT
+    from src.ai_interaction import _resolve_allowed_model, AI_CHAT_TIMEOUT
     from src.llm_core import llm_call_async
 
     lines = content.strip().split("\n", 1)
@@ -47,9 +47,9 @@ async def chat_with_model(content: str, session_id: Optional[str] = None, owner:
         return {"error": "No message provided (line 2+ is the message)"}
 
     try:
-        url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+        url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": str(e), "exit_code": 1}
 
     try:
         response = await llm_call_async(
@@ -77,7 +77,7 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
       Line 1: model_name (or 'auto')
       Line 2+: the problem description
     """
-    from src.ai_interaction import _resolve_model, AI_CHAT_TIMEOUT
+    from src.ai_interaction import _resolve_allowed_model, AI_CHAT_TIMEOUT
     from src.llm_core import llm_call_async
     from src.settings import get_setting
 
@@ -91,12 +91,12 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
     if model_spec.lower() in ("auto", ""):
         model_spec = get_setting("teacher_model", "")
         if not model_spec:
-            return {"error": "No teacher model configured. Specify a model name or set teacher_model in settings."}
+            return {"error": "No teacher model is chosen. Name a model, or choose one in Settings under AI Defaults."}
 
     try:
-        url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+        url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": str(e), "exit_code": 1}
 
     try:
         response = await llm_call_async(
@@ -127,11 +127,73 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
     import json
     import httpx
     from src.database import SessionLocal, ModelEndpoint
-    from src.llm_core import _detect_provider, ANTHROPIC_MODELS
+    from src.llm_core import _detect_provider, list_model_ids
     from src.auth_helpers import owner_filter
     from src.endpoint_resolver import resolve_endpoint_runtime, build_headers, build_models_url
 
     keyword = content.strip().lower() if content.strip() else None
+
+    # ``list_models`` historically treated every filter as a literal model-ID
+    # substring. For recommendation terms that produced an empty catalog even
+    # though Odysseus already has a hardware detector and fit ranker. Preserve
+    # the catalog behavior for real model/provider filters, but give these
+    # semantic filters their expected read-only meaning.
+    if keyword in {
+        "recommended", "recommendation", "recommendations",
+        "compatible", "hardware", "hardware fit", "best fit",
+    }:
+        from src.tool_security import owner_is_admin_or_single_user
+        if not owner_is_admin_or_single_user(owner):
+            return {
+                "error": "Hardware fit recommendations require admin privileges.",
+                "exit_code": 1,
+            }
+        from src.tools.system import do_app_api
+        fit_result = await do_app_api(json.dumps({
+            "action": "call",
+            "method": "GET",
+            "path": "/api/hwfit/models",
+            "query": {"fit_only": "true", "limit": 5, "sort": "fit"},
+        }), owner=owner)
+        payload = fit_result.get("json") if isinstance(fit_result, dict) else None
+        system = payload.get("system") if isinstance(payload, dict) else None
+        models = payload.get("models") if isinstance(payload, dict) else None
+        if isinstance(system, dict) and isinstance(models, list):
+            gpu = system.get("gpu_name") or "No GPU detected"
+            vram = system.get("gpu_vram_gb")
+            count = system.get("gpu_count")
+            backend = system.get("backend") or "unknown"
+            lines = [
+                "Detected hardware:",
+                f"- GPU: {gpu}; count={count}; total VRAM={vram} GB; backend={backend}",
+                f"- CPU: {system.get('cpu_name') or 'unknown'}; RAM={system.get('total_ram_gb')} GB",
+                "Ranked compatible models:",
+            ]
+            compact_models = []
+            for model_row in models[:5]:
+                if not isinstance(model_row, dict):
+                    continue
+                compact = {
+                    key: model_row.get(key)
+                    for key in (
+                        "name", "parameter_count", "quant", "required_gb",
+                        "fit_level", "run_mode", "speed_tps", "score", "context",
+                    )
+                }
+                compact_models.append(compact)
+                lines.append(
+                    "- {name}: params={parameter_count}, quant={quant}, required={required_gb} GB, "
+                    "fit={fit_level}, mode={run_mode}, speed={speed_tps} tok/s, score={score}, context={context}".format(
+                        **compact
+                    )
+                )
+            return {
+                "output": "\n".join(lines),
+                "system": system,
+                "models": compact_models,
+                "exit_code": 0,
+            }
+        return fit_result
 
     db = SessionLocal()
     try:
@@ -155,7 +217,7 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
 
             model_ids = []
             if provider == "anthropic":
-                model_ids = list(ANTHROPIC_MODELS)
+                model_ids = list_model_ids(base, owner=owner, endpoint_id=ep.id)
             else:
                 try:
                     models_url = build_models_url(base)
@@ -177,6 +239,11 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
 
             if keyword:
                 model_ids = [m for m in model_ids if keyword in m.lower() or keyword in (ep.name or "").lower()]
+
+            from src.model_policy import allowed_models_for_owner, is_model_allowed
+            allowed = allowed_models_for_owner(owner)
+            if allowed is not None:
+                model_ids = [m for m in model_ids if is_model_allowed(m, allowed)]
 
             if model_ids:
                 result_lines.append(f"\n**{ep.name or base}** ({provider}):")

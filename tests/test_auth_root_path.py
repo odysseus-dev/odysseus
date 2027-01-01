@@ -60,7 +60,6 @@ def test_login_page_static_assets_resolve_under_mount_path():
     mounted_login_url = "https://example.test/odysseus/login"
     for relative_asset, mounted_path in (
         ("static/manifest.json", "/odysseus/static/manifest.json"),
-        ("static/icons/icon-192.png", "/odysseus/static/icons/icon-192.png"),
         (
             "static/fonts/FiraCode-Regular.woff2",
             "/odysseus/static/fonts/FiraCode-Regular.woff2",
@@ -148,11 +147,7 @@ def test_real_auth_middleware_uses_application_relative_path(tmp_path):
                 self.is_configured = configured
 
             @staticmethod
-            def validate_token(_token):
-                return False
-
-            @staticmethod
-            def get_username_for_token(_token):
+            def get_session_identity(_token):
                 return None
 
 

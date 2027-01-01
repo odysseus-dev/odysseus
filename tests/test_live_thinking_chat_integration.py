@@ -74,7 +74,7 @@ def test_terminal_paths_use_one_authoritative_rich_round_render():
 
     agent_path = _between(
         "} else if (json.type === 'agent_step') {",
-        "} else if (json.type === 'budget_exceeded') {",
+        "} else if (json.type === 'teacher_takeover') {",
     )
     assert "_endLiveThinkingSection({ rich: false });" in agent_path
     assert agent_path.count("_finalizeRoundRender();") == 1
@@ -134,6 +134,31 @@ def test_terminal_paths_use_one_authoritative_rich_round_render():
     assert "processWithThinking" not in recovery_path
 
 
+def test_final_response_skips_duplicate_end_of_stream_render():
+    final_response_path = _between(
+        "if (json.type === 'final_response') {",
+        "if (json.delta) {",
+    )
+    assert "terminalFinalResponseRendered = true;" in final_response_path
+
+    post_loop = _between(
+        "// --- Final render (skip if stream was ever backgrounded or currently in background) ---",
+        "} // end if (!_isBgFinal)",
+    )
+    assert "if (!terminalFinalResponseRendered && !_turnRendering.isVisible(roundHolder.querySelector('.body'), _terminalAnswerHtml(roundText, roundHolder.querySelector('.body')))) _renderStream();" in post_loop
+    assert "const finalDisplay = terminalFinalResponseRendered ? '' : _streamDisplayText" in post_loop
+
+
+def test_only_rich_completed_turns_reload_saved_canonical_assistant_row():
+    assert "if (_canonicalTerminalSaved && _savedAssistantMessageId && !_pendingContinue)" not in _CHAT
+    assert "if (!_pendingContinue)" in _CHAT
+    assert "if (!streamSessionId || !_savedAssistantMessageId) return false;" in _CHAT
+    assert "String(msg.metadata?._db_id || '') === _savedAssistantMessageId" in _CHAT
+    assert "const _needsCanonicalTurnRebuild" in _CHAT
+    assert "lastToolThread" in _CHAT
+    assert "_streamTurnMarker.remove();" in _CHAT
+
+
 def test_detach_synchronously_cancels_delayed_view_work():
     registration = _between("_activeStreams.set(streamSessionId", "_syncForegroundStreamGlobals();")
     assert "cancelViewWork: () => _cancelLiveThinkingWork()" in registration
@@ -143,3 +168,35 @@ def test_detach_synchronously_cancels_delayed_view_work():
     background = "_backgroundStreams.set(sessionId"
     assert cancel in detach
     assert detach.index(cancel) < detach.index(background)
+
+
+def test_terminal_render_preserves_closed_live_thinking():
+    assert "function _rememberTerminalThinking(" in _CHAT
+    terminal_html = _between(
+        "function _terminalAnswerHtml(",
+        "function _renderTerminalAnswer(",
+    )
+    assert "_terminalThinkingText" in terminal_html
+    assert "'<think' + (elapsed" in terminal_html
+    assert "processWithThinking" in terminal_html
+
+    final_response = _between(
+        "if (json.type === 'final_response') {",
+        "if (json.delta) {",
+    )
+    assert final_response.index("_rememberTerminalThinking") < final_response.index(
+        "_renderTerminalAnswer"
+    )
+    assert "saved.metadata?.thinking || null" in _CHAT
+    assert "saved.metadata?.thinking_time || null" in _CHAT
+
+
+def test_live_thinking_header_never_contains_reasoning_text():
+    commit = _between(
+        "function _commitLiveThinkingText(",
+        "function _ensureLiveThinkingThrottle(",
+    )
+    assert "_liveThinkHeader.textContent = 'Thinking\\u2026';" in commit
+    assert "preview" not in commit
+    assert "'Thinking\u2026 ' +" not in commit
+    assert "isThinking" in commit

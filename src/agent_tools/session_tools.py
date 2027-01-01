@@ -14,7 +14,7 @@ import logging
 import uuid
 from typing import Dict, Optional
 
-from src.ai_interaction import get_session_manager, _resolve_model, AI_CHAT_TIMEOUT
+from src.ai_interaction import get_session_manager, _require_allowed, _resolve_model, AI_CHAT_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -24,28 +24,42 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
 
     Content format:
       Line 1: session name
-      Line 2: model_name (or model_name@endpoint_name)
+      Line 2: model_name (or model_name@endpoint_name); the current chat's model when left out
     """
     _session_manager = get_session_manager()
     if not _session_manager:
         return {"error": "Session manager not available"}
 
     lines = content.strip().split("\n")
-    if len(lines) < 2:
-        return {"error": "Need 2 lines: session name, then model spec"}
-
     name = lines[0].strip()
-    model_spec = lines[1].strip()
+    model_spec = lines[1].strip() if len(lines) > 1 else ""
 
     if not name:
         return {"error": "Session name cannot be empty"}
 
-    try:
-        url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
-    except ValueError as e:
-        return {"error": str(e)}
+    source = _session_manager.get_session(session_id) if session_id else None
+    source_owner_ok = not owner or (source and getattr(source, "owner", None) == owner)
+    source_model = str(getattr(source, "model", "") or "") if source_owner_ok else ""
+    if not model_spec and not source_model:
+        return {"error": "Name a model for the new chat"}
+    if source_model and (not model_spec or source_model.lower() == model_spec.lower()):
+        # A child chat using the current model should inherit the exact working
+        # runtime. Re-resolving through stored endpoints can select a stale key
+        # even while the parent request is successfully using an override.
+        url = str(getattr(source, "endpoint_url", "") or "")
+        model = source_model
+        headers = dict(getattr(source, "headers", None) or {})
+    else:
+        try:
+            url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+        except ValueError as e:
+            return {"error": str(e)}
 
     sid = str(uuid.uuid4())[:8]
+    try:
+        await asyncio.to_thread(_require_allowed, model, owner)
+    except ValueError as e:
+        return {"error": str(e)}
     try:
         _session_manager.create_session(
             session_id=sid,
@@ -54,18 +68,22 @@ async def create_session(content: str, session_id: Optional[str] = None, owner: 
             model=model,
             rag=False,
             owner=owner,
+            headers=headers,
         )
-        # Store headers on session for future calls
+        # Keep lightweight/fake managers and the live cache in sync with the
+        # atomically persisted runtime. The DB value remains authoritative on
+        # later metadata refreshes.
         sess = _session_manager.get_session(sid)
-        if sess and headers:
-            sess.headers = headers
+        if sess is not None:
+            sess.headers = dict(headers or {})
         try:
             from src.event_bus import fire_event
             fire_event("session_created", owner)
         except Exception:
             logger.debug("session_created event dispatch failed", exc_info=True)
 
-        return {"session_id": sid, "name": name, "model": model, "endpoint_url": url}
+        return {"session_id": sid, "name": name, "model": model, "endpoint_url": url, "exit_code": 0,
+                "response": f"Created the new chat [{name}](#{sid}). It is ready; do not create it again."}
     except Exception as e:
         logger.error(f"create_session failed: {e}")
         return {"error": f"Failed to create session: {e}"}
@@ -142,7 +160,7 @@ async def list_sessions(content: str, session_id: Optional[str] = None, owner: O
             safe_name = (sess.name or "Untitled").replace("[", "\\[").replace("]", "\\]")
             msg_count = getattr(sess, "message_count", 0) or 0
             model = getattr(sess, "model", "unknown")
-            marker = " ← most recent" if i == 0 else ""
+            marker = " ← current chat" if sid == session_id else (" ← most recent" if i == 0 else "")
             lines.append(f"- **[{safe_name}](#session-{sid})** (id: `{sid}`, model: {model}, {msg_count} msgs, last active {_rel(ts)}){marker}")
 
         if not lines:
@@ -152,6 +170,7 @@ async def list_sessions(content: str, session_id: Optional[str] = None, owner: O
             "results": (
                 f"Found {len(rows)} session(s), sorted most-recent first:\n"
                 + "\n".join(lines)
+                + "\nFor the previous/last chat, exclude the row marked current chat. Use the exact returned ID, not an alias. If the target is ambiguous, ask using chat titles before changing anything."
                 + "\n\nAssistant: when replying to the user, preserve the chat-title markdown links exactly as shown, e.g. `[Chat](#session-id)`. Do not rewrite this as a plain, non-clickable table."
             )
         }
@@ -180,7 +199,13 @@ async def send_to_session(content: str, session_id: Optional[str] = None, owner:
     target_sid = lines[0].strip()
     message = lines[1].strip()
 
-    sess = _session_manager.get_session(target_sid)
+    try:
+        sess = _session_manager.get_session(target_sid)
+    except KeyError:
+        return {"error": f"Session '{target_sid}' not found"}
+    except Exception as e:
+        logger.warning("send_to_session failed to load session %s: %s", target_sid, e)
+        return {"error": f"Session '{target_sid}' could not be loaded"}
     if not sess:
         return {"error": f"Session '{target_sid}' not found"}
 
@@ -217,6 +242,10 @@ async def send_to_session(content: str, session_id: Optional[str] = None, owner:
                 ),
                 "offline_transcript": True,
             }
+        try:
+            await asyncio.to_thread(_require_allowed, model, owner)
+        except ValueError as e:
+            return {"error": str(e)}
         context.append({"role": "user", "content": message})
 
         response = await llm_call_async(
@@ -383,6 +412,8 @@ async def manage_session(content: str, session_id: Optional[str] = None, owner: 
                 ok = _session_manager.delete_session(target_sid)
                 if not ok:
                     return {"error": f"Session '{target_sid}' was not deleted because it no longer exists."}
+                from routes.chat_helpers import remove_session_sft_trace_rows
+                remove_session_sft_trace_rows(owner, target_sid)
                 return {"action": "delete", "session_id": target_sid,
                         "results": f"Session '{db_sess.name or target_sid}' deleted"}
             except Exception as e:
@@ -442,14 +473,14 @@ async def manage_session(content: str, session_id: Optional[str] = None, owner: 
                 rag=False,
                 owner=owner,
             )
-            # Copy messages
-            history = source.get_context_messages()
-            if keep_count > 0:
-                history = history[:keep_count]
+            # Each message keeps its record of tools and sources, as in the page's fork.
+            history = source.history[:keep_count] if keep_count > 0 else list(source.history)
             from core.models import ChatMessage as InMemoryMsg
             new_sess = _session_manager.get_session(new_sid)
             for msg in history:
-                new_sess.add_message(InMemoryMsg(msg["role"], msg["content"]))
+                # Saving the copy writes its own id into this dict.
+                metadata = dict(msg.metadata) if isinstance(msg.metadata, dict) else None
+                new_sess.add_message(InMemoryMsg(msg.role, msg.content, metadata))
             try:
                 from src.event_bus import fire_event
                 fire_event("session_created", owner)

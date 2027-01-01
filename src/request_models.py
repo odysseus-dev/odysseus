@@ -1,37 +1,25 @@
-from pydantic import BaseModel, Field, field_validator
-from typing import Optional, List, Dict, Any
-from datetime import datetime
+from pydantic import BaseModel, Field
+from typing import Optional, List
 
 
 # Request Models
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=50000, description="Chat message")
     session: str = Field(..., description="Session ID")
+    incognito: bool = Field(default=False, description="Incognito requires /api/chat_stream")
     attachments: Optional[List[str]] = Field(default=[], description="Attachment IDs")
     use_web: Optional[bool] = Field(default=False, description="Enable web search")
     use_research: Optional[bool] = Field(default=False, description="Enable deep research")
     time_filter: Optional[str] = Field(default=None, description="Time filter for search")
     preset_id: Optional[str] = Field(default=None, description="Preset identifier")
     selected_endpoint_id: Optional[str] = Field(default=None, description="Selected model endpoint ID")
+    reasoning_effort: Optional[str] = Field(default=None, description="Reasoning effort override")
     
-    @field_validator('message')
-    @classmethod
-    def clean_message(cls, v):
-        return v.strip()
+
     
-    @field_validator('time_filter')
-    @classmethod
-    def validate_time_filter(cls, v):
-        if v is not None and v not in ['day', 'week', 'month', 'year']:
-            return None  # Just set to None if invalid rather than raising error
-        return v
 
 
-class SessionCreateRequest(BaseModel):
-    name: Optional[str] = Field(default="", max_length=200, description="Session name")
-    endpoint_url: str = Field(..., description="LLM endpoint URL")
-    model: Optional[str] = Field(default="", description="Model ID")
-    rag: Optional[bool] = Field(default=False, description="Enable RAG")
+
 
 
 class MemoryAddRequest(BaseModel):
@@ -40,17 +28,8 @@ class MemoryAddRequest(BaseModel):
     source: str = Field(default="user", description="Memory source")
     session_id: Optional[str] = Field(default=None, description="Associated session ID")
 
-    @field_validator('category')
-    @classmethod
-    def validate_category(cls, v):
-        if v not in ['fact', 'contact', 'task', 'preference', 'identity', 'project', 'goal']:
-            return 'fact'  # Default to 'fact' if invalid
-        return v
 
 
-class MemoryUpdateRequest(BaseModel):
-    text: str = Field(..., min_length=1, max_length=5000, description="Updated memory text")
-    category: Optional[str] = Field(default=None, pattern="^(fact|contact|task|preference|identity|project|goal)$", description="Memory category")
 
 
 class PresetUpdateRequest(BaseModel):
@@ -63,6 +42,10 @@ class PresetUpdateRequest(BaseModel):
     enabled: bool = Field(
         True,
         description="Whether this character is active"
+    )
+    show_persona_name: bool = Field(
+        True,
+        description="Whether to show the persona name in the chat UI"
     )
     temperature: float = Field(
         1.0,
@@ -91,6 +74,22 @@ class PresetUpdateRequest(BaseModel):
         max_length=5000,
         description="Text to append to each outgoing user message"
     )
+    thinking_mode: str = Field(
+        "",
+        pattern="^(|on|off)$",
+        description="Thinking override: empty uses the model default"
+    )
+    persona_memory: str = Field(
+        "",
+        max_length=6000,
+        description="Auto-maintained continuity notes for this persona"
+    )
+    persona_memory_schema: str = Field(
+        "general",
+        max_length=40,
+        pattern="^(general|health)$",
+        description="Schema used by persona memory extraction"
+    )
 
 
 class DirectoryRequest(BaseModel):
@@ -103,21 +102,7 @@ class DirectoryRequest(BaseModel):
     )
 
 
-# Response Models
-class ErrorResponse(BaseModel):
-    error: str = Field(..., description="Error code")
-    message: str = Field(..., description="Error message")
-    details: Optional[Dict[str, Any]] = Field(default=None, description="Additional error details")
 
-
-class UploadResponse(BaseModel):
-    id: str = Field(..., description="File ID")
-    name: str = Field(..., description="Sanitized filename")
-    mime: str = Field(..., description="MIME type")
-    size: int = Field(..., description="File size in bytes")
-    hash: str = Field(..., description="SHA-256 hash")
-    uploaded_at: datetime = Field(..., description="Upload timestamp")
-    is_duplicate: bool = Field(default=False, description="Whether file is a duplicate")
 
 
 class SessionResponse(BaseModel):
@@ -126,12 +111,5 @@ class SessionResponse(BaseModel):
     model: str = Field(..., description="Model being used")
     rag: bool = Field(default=False, description="RAG enabled")
     archived: bool = Field(default=False, description="Whether session is archived")
-
-
-class MemoryResponse(BaseModel):
-    id: str = Field(..., description="Memory ID")
-    text: str = Field(..., description="Memory text")
-    category: str = Field(..., description="Memory category")
-    source: str = Field(..., description="Memory source")
-    timestamp: int = Field(..., description="Unix timestamp")
-    session_id: Optional[str] = Field(default=None, description="Associated session")
+    cwd: Optional[str] = Field(default=None, description="Persisted workspace cwd")
+    is_incognito: bool = Field(default=False, description="Whether session is ephemeral incognito")

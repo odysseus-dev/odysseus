@@ -1,14 +1,15 @@
 // Memory Management Functions
 // This module handles all memory-related operations
 
-import uiModule from './ui.js';
+import uiModule from './ui.js?v=20261231release104';
+import { formatRecentAge } from './shared/domain/relativeTime.js';
 import sessionModule from './sessions.js';
 import spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { snapModalToZone } from './tileManager.js';
+import { snapModalToZone } from './tileManager.js?v=20260910responsivebounds1';
 import { topPortalZ } from './toolWindowZOrder.js';
-
-var escapeHtml = uiModule.esc;
+import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
+import { bindMenuDismiss } from './escMenuStack.js';
 
 let memories = [];
 let activeCategory = 'all';
@@ -16,6 +17,7 @@ let sortOrder = 'newest';
 let selectMode = false;
 let selectedIds = new Set();
 let memoriesLoading = false;
+let activeMemoryModalMode = 'memory';
 
 
 const MEMORY_CATEGORIES = ['fact', 'identity', 'preference', 'contact', 'project', 'goal', 'task'];
@@ -66,12 +68,21 @@ function _initMemorySortPicker() {
     </button>
   `).join('');
 
-  const close = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+  let unregister = () => {};
+  const close = () => {
+    menu.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    unregister();
+    unregister = () => {};
+  };
   const open  = () => { menu.hidden = false; btn.setAttribute('aria-expanded', 'true'); };
 
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (menu.hidden) open(); else close();
+    if (menu.hidden) {
+      open();
+      unregister = bindMenuDismiss(menu, close, e => picker.contains(e.target));
+    } else close();
   });
   menu.addEventListener('click', (e) => {
     const item = e.target.closest('.memory-sort-item');
@@ -84,13 +95,6 @@ function _initMemorySortPicker() {
   document.addEventListener('click', (e) => {
     if (!menu.hidden && !picker.contains(e.target)) close();
   });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !menu.hidden) {
-      e.stopPropagation();
-      close();
-    }
-  }, { capture: true });
-
   _renderMemorySortPickerCurrent();
 }
 
@@ -145,9 +149,8 @@ function _wireMemoryDrag() {
 function relativeTime(timestamp) {
   const now = Math.floor(Date.now() / 1000);
   const diff = now - timestamp;
-  if (diff < 60) return 'just now';
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  const recent = formatRecentAge(diff);
+  if (recent !== null) return recent;
   if (diff < 604800) return `${Math.floor(diff / 86400)}d ago`;
   if (diff < 2592000) return `${Math.floor(diff / 604800)}w ago`;
   if (diff < 31536000) return `${Math.floor(diff / 2592000)}mo ago`;
@@ -158,22 +161,33 @@ function buildCategoryChips() {
   const container = document.getElementById('memory-category-filters');
   if (!container) return;
 
+  const cats = new Set(memories.map(m => m.category || 'fact'));
+  if (activeCategory !== 'all' && !cats.has(activeCategory)) activeCategory = 'all';
+
   // Hide the chip row entirely when there are no memories — no point showing
   // an "all" chip with nothing to filter.
   if (!memories.length) { container.innerHTML = ''; return; }
 
-  const cats = new Set(memories.map(m => m.category || 'fact'));
   const sorted = ['all', ...Array.from(cats).sort()];
+  const counts = memories.reduce((result, memory) => {
+    const category = memory.category || 'fact';
+    result[category] = (result[category] || 0) + 1;
+    return result;
+  }, {});
 
   container.innerHTML = '';
   sorted.forEach(cat => {
     const btn = document.createElement('button');
-    btn.className = 'memory-cat-chip' + (cat === activeCategory ? ' active' : '');
+    btn.className = 'skills-summary-chip memory-filter-chip' + (cat === activeCategory ? ' active' : '');
     btn.dataset.cat = cat;
-    btn.textContent = cat;
+    const label = document.createElement('span');
+    label.textContent = cat === 'all' ? 'All' : cat;
+    const count = document.createElement('strong');
+    count.textContent = String(cat === 'all' ? memories.length : counts[cat] || 0);
+    btn.replaceChildren(label, count);
     btn.addEventListener('click', () => {
       activeCategory = cat;
-      container.querySelectorAll('.memory-cat-chip').forEach(b => b.classList.remove('active'));
+      container.querySelectorAll('[data-cat]').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       renderMemoryList();
       updateMemoryCount();
@@ -194,7 +208,6 @@ async function syncToggles() {
   await syncPrefToggle('auto-skills-toggle', 'auto_skills', 'Auto-extract skills enabled', 'Auto-extract skills disabled', false);
   await syncPrefToggle('auto-approve-skills-toggle', 'auto_approve_skills', 'Auto-approve skills enabled', 'Auto-approve skills disabled', false);
   await syncPrefSlider('skill-confidence-slider', 'skill_min_confidence', 'skill-confidence-label', 0.85);
-  await syncPrefNumber('skill-max-input', 'skill_max_injected', 3);
 
   // Reflect the header toggle into the sidebar dim + modal body opacity.
   const headerToggle = document.getElementById('memory-enabled-header-toggle');
@@ -215,7 +228,10 @@ async function syncToggles() {
   const skillsToggle = document.getElementById('skills-enabled-header-toggle');
   if (skillsToggle) {
     const skillsPanel = document.querySelector('[data-memory-panel="skills"]');
-    const applyDim = () => { if (skillsPanel) skillsPanel.style.opacity = skillsToggle.checked ? '' : '0.3'; };
+    const applyDim = () => {
+      if (skillsPanel) skillsPanel.style.opacity = skillsToggle.checked ? '' : '0.3';
+      reflectSkillsToggleInSidebar(skillsToggle.checked);
+    };
     applyDim();
     if (!skillsToggle.dataset.boundUx) {
       skillsToggle.dataset.boundUx = '1';
@@ -224,9 +240,96 @@ async function syncToggles() {
   }
 }
 
+function _applyMemoryModalMode(mode) {
+  activeMemoryModalMode = mode === 'skills' ? 'skills' : 'memory';
+  const modal = document.getElementById('memory-modal');
+  if (!modal) return;
+  modal.dataset.memoryMode = activeMemoryModalMode;
+  modal.setAttribute('aria-label', activeMemoryModalMode === 'skills' ? 'Skills' : 'Memory');
+  const titleText = document.getElementById('memory-modal-title-text');
+  if (titleText) titleText.textContent = activeMemoryModalMode === 'skills' ? 'Skills' : 'Memory';
+  modal.querySelectorAll('[data-memory-scope]').forEach(el => {
+    const scope = el.dataset.memoryScope;
+    const scopedOut = !!scope && scope !== activeMemoryModalMode;
+    el.hidden = scopedOut;
+    el.classList.toggle('hidden', scopedOut);
+    el.setAttribute('aria-hidden', scopedOut ? 'true' : 'false');
+  });
+}
+
+export function openMemoryModal(tabName = 'browse') {
+  const modal = document.getElementById('memory-modal');
+  if (!modal) return;
+  const mode = tabName === 'skills' ? 'skills' : 'memory';
+  _applyMemoryModalMode(mode);
+  modal.classList.remove('hidden', 'modal-minimized');
+  modal.style.display = '';
+  if (renderMemoryList) renderMemoryList();
+  if (updateMemoryCount) updateMemoryCount();
+  const target = mode === 'skills' ? 'skills' : 'browse';
+  const tab = document.querySelector(`.memory-tab[data-memory-tab="${target}"]`);
+  if (tab) {
+    tab.click();
+  } else if (target === 'skills') {
+    import('./skills.js?v=20270101simplemenu2').then(m => {
+      if (m.loadSkills) m.loadSkills(true);
+      else if (m.default?.loadSkills) m.default.loadSkills(true);
+    });
+  }
+  if (mode === 'memory') return loadMemories();
+}
+
+function _decodeMemoryAnchorId(memoryId) {
+  try { return decodeURIComponent(String(memoryId || '').replace(/\+/g, ' ')).trim(); }
+  catch (_) { return String(memoryId || '').trim(); }
+}
+
+function _resetMemoryDeepLinkFilters() {
+  activeCategory = 'all';
+  const search = document.getElementById('memory-search');
+  if (search && search.value) search.value = '';
+  document.querySelectorAll('#memory-category-filters [data-cat]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.cat === 'all');
+  });
+}
+
+// Open the memory panel and focus the memory referenced by a chat tool link.
+// Memory search output may expose a shortened id, so prefix matching is
+// intentional here.
+export async function openMemory(memoryId, attempt = 0) {
+  _resetMemoryDeepLinkFilters();
+  await openMemoryModal('browse');
+  if (renderMemoryList) renderMemoryList();
+  const wanted = _decodeMemoryAnchorId(memoryId);
+  if (!wanted) return;
+  const item = Array.from(document.querySelectorAll('.memory-item[data-memory-id]'))
+    .find(el => String(el.dataset.memoryId || '') === wanted)
+    || Array.from(document.querySelectorAll('.memory-item[data-memory-id]'))
+      .find(el => String(el.dataset.memoryId || '').startsWith(wanted));
+  if (!item) {
+    if (attempt < 12) setTimeout(() => openMemory(wanted, attempt + 1), 120);
+    return;
+  }
+  item.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+  item.classList.add('memory-item-focus');
+  setTimeout(() => item.classList.remove('memory-item-focus'), 2200);
+}
+
 function reflectMemoryToggleInSidebar(enabled) {
-  const btn = document.getElementById('tool-memory-btn');
-  if (btn) btn.classList.toggle('tool-disabled', !enabled);
+  document.body.classList.toggle('memory-disabled', !enabled);
+  if (!enabled) document.getElementById('synapse-canvas')?.remove();
+  window.dispatchEvent(new CustomEvent('memory-visual-state', { detail: { enabled } }));
+  ['tool-memory-btn', 'rail-memory'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.toggle('tool-disabled', !enabled);
+  });
+}
+
+function reflectSkillsToggleInSidebar(enabled) {
+  ['tool-skills-btn', 'rail-skills'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.toggle('tool-disabled', !enabled);
+  });
 }
 
 function syncToggleDim(toggle) {
@@ -278,48 +381,6 @@ async function syncPrefSlider(elementId, prefKey, labelId, defaultVal) {
         });
         if (!res.ok) { showError('Failed to save preference'); return; }
         showToast(pref === 0 ? 'Skill confidence: All' : `Skill confidence ≥ ${Math.round(pref * 100)}%`);
-      } catch (e) {
-        console.error(`Failed to save ${prefKey} pref:`, e);
-        showError('Failed to save preference');
-      }
-    });
-  }
-}
-
-/** Load/save an integer-valued pref backed by a <input type="number">. */
-async function syncPrefNumber(elementId, prefKey, defaultVal) {
-  const input = document.getElementById(elementId);
-  if (!input) return;
-  const clamp = (raw) => {
-    let v = parseInt(raw, 10);
-    if (isNaN(v)) v = defaultVal;
-    const lo = Number(input.min), hi = Number(input.max);
-    if (!isNaN(lo)) v = Math.max(lo, v);
-    if (!isNaN(hi)) v = Math.min(hi, v);
-    return v;
-  };
-  try {
-    const res = await fetch(`${window.location.origin}/api/prefs/${prefKey}`);
-    if (res.ok) {
-      const data = await res.json();
-      input.value = String((data.value === undefined || data.value === null) ? defaultVal : clamp(data.value));
-    }
-  } catch (e) {
-    console.error(`Failed to load ${prefKey} pref:`, e);
-  }
-  if (!input.dataset.bound) {
-    input.dataset.bound = '1';
-    input.addEventListener('change', async () => {
-      const v = clamp(input.value);
-      input.value = String(v);
-      try {
-        const res = await fetch(`${window.location.origin}/api/prefs/${prefKey}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: v })
-        });
-        if (!res.ok) { showError('Failed to save preference'); return; }
-        showToast(v === 0 ? 'No skills injected' : `Max injected skills: ${v}`);
       } catch (e) {
         console.error(`Failed to save ${prefKey} pref:`, e);
         showError('Failed to save preference');
@@ -416,7 +477,7 @@ export async function loadMemories() {
 
 // ---- Bulk select mode ----
 
-const _SELECT_BTN_DOT_SVG = '<svg class="memory-select-btn-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:3px;"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>';
+const _SELECT_BTN_DOT_SVG = '<svg class="memory-select-btn-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:3px;"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="11" r="3" fill="currentColor" stroke="none"/></svg>';
 const _SELECT_BTN_X_SVG = '<svg class="memory-select-btn-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="vertical-align:-2px;margin-right:3px;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 
 function enterSelectMode() {
@@ -475,6 +536,10 @@ function toggleSelectAll() {
 
 async function bulkDelete() {
   if (selectedIds.size === 0) return;
+  if (await separateFirst(selectedIds)) {
+    exitSelectMode();
+    return;
+  }
   const count = selectedIds.size;
   if (!await uiModule.styledConfirm(`Delete ${count} ${count === 1 ? 'memory' : 'memories'}?`, { confirmText: 'Delete', danger: true })) return;
 
@@ -482,7 +547,7 @@ async function bulkDelete() {
   const deletedIds = [];
   for (const id of selectedIds) {
     try {
-      const res = await fetch(`${window.location.origin}/api/memory/${id}`, { method: 'DELETE' });
+      const res = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
         deleted++;
         deletedIds.push(id);
@@ -496,6 +561,77 @@ async function bulkDelete() {
   exitSelectMode();
   await loadMemories();
   showToast(`Deleted ${deleted} ${deleted === 1 ? 'memory' : 'memories'}`);
+}
+
+// ---- Memories that share an id ----
+
+// Restoring an older backup could store two memories under one id. The server
+// refuses to guess which one a change is meant for, so each gets its own first.
+const sharesId = (id) => memories.filter(memory => memory.id === id).length > 1;
+
+/** Offer to separate such memories. Returns true if the change has to wait for that. */
+async function separateFirst(ids) {
+  const shared = [...new Set(ids)].filter(sharesId);
+  if (!shared.length) return false;
+  if (!await uiModule.styledConfirm('Several memories were stored under one ID, so this change could reach the wrong one. Give each its own ID? The memories stay as they are.', { confirmText: 'Separate' })) return true;
+  try {
+    for (const id of shared) {
+      const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}/separate`, { method: 'POST' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    }
+    showToast('Separated. Each memory can be changed now.');
+  } catch (error) {
+    console.error('Failed to separate memories:', error);
+    showError('Failed to separate the memories');
+  }
+  await loadMemories();
+  return true;
+}
+
+// ---- Earlier versions ----
+
+const HISTORY_REASONS = { changed: 'until', edited: 'edited', merged: 'merged', restored: 'replaced' };
+
+function earlierVersions(memory) {
+  const details = document.createElement('details');
+  details.className = 'memory-history';
+  const summary = document.createElement('summary');
+  summary.textContent = memory.history.length === 1 ? 'Earlier version' : `${memory.history.length} earlier versions`;
+  details.appendChild(summary);
+
+  memory.history.forEach((earlier, position) => {
+    const row = document.createElement('div');
+    row.className = 'memory-history-row';
+    const text = document.createElement('span');
+    text.textContent = earlier.text;
+    const when = document.createElement('span');
+    when.className = 'memory-item-time';
+    when.textContent = `${HISTORY_REASONS[earlier.reason] || 'until'} ${new Date(earlier.until * 1000).toLocaleDateString()}`;
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.className = 'memory-item-btn';
+    restore.textContent = 'restore';
+    restore.setAttribute('aria-label', `Restore "${earlier.text}"`);
+    restore.addEventListener('click', () => restoreVersion(memory.id, position, earlier.text));
+    row.append(text, when, restore);
+    details.insertBefore(row, summary.nextSibling); // newest first
+  });
+  return details;
+}
+
+async function restoreVersion(memoryId, position, text) {
+  if (await separateFirst([memoryId])) return;
+  try {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(memoryId)}/restore`, {
+      method: 'POST',
+      body: new URLSearchParams({ position, text }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || 'Restore failed');
+    showToast('Memory restored');
+  } catch (error) {
+    showError(error.message);
+  }
+  await loadMemories();
 }
 
 // ---- Tidy (audit) ----
@@ -532,6 +668,11 @@ export async function tidyMemories() {
     }
 
     const data = await res.json();
+    if (data.ok === false) {
+      await loadMemories();
+      showToast(`Merged ${data.removed} memories. Tidy is incomplete. Review the list and try again.`);
+      return;
+    }
     if ((data.removed || 0) === 0) {
       if (tidySpinner) tidySpinner.destroy();
       if (tidyBtn) { tidyBtn.disabled = false; tidyBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-1px;margin-right:2px;color:var(--accent, var(--red));"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg> Tidy'; }
@@ -567,10 +708,10 @@ export async function tidyMemories() {
     renderMemoryList();
     updateMemoryCount();
 
-    showToast(`Tidied: ${data.removed} removed (${data.before} \u2192 ${data.after})`);
+    showToast(`Merged ${data.removed} (${data.before} \u2192 ${data.after} memories)`);
   } catch (error) {
     console.error('Tidy failed:', error);
-    showError('Tidy failed — check console');
+    showError(error.message || 'Tidy failed');
   } finally {
     if (tidySpinner) tidySpinner.destroy();
     if (tidyBtn) {
@@ -797,6 +938,7 @@ export function renderMemoryList() {
 
     content.appendChild(textSpan);
     content.appendChild(meta);
+    if (memory.history?.length && !selectMode) content.appendChild(earlierVersions(memory));
 
     if (memory.pinned) item.classList.add('memory-pinned');
 
@@ -819,7 +961,7 @@ export function renderMemoryList() {
       menuBtn.title = 'Actions';
 
       const dropdown = document.createElement('div');
-      dropdown.className = 'memory-item-dropdown';
+      dropdown.className = 'dropdown session-dropdown-menu memory-item-dropdown';
 
       // Pin / Unpin — bookmark icon matches the chat-session "Favorite" SVG.
       // Filled when pinned, outlined when not.
@@ -834,19 +976,19 @@ export function renderMemoryList() {
 
       const editItem = document.createElement('div');
       editItem.className = 'dropdown-item-compact';
-      editItem.textContent = '✎ Edit';
+      editItem.innerHTML = '<span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></span><span>Edit</span>';
       editItem.addEventListener('click', () => { dropdown.style.display = 'none'; startInlineEdit(item, memory); });
 
       const deleteItem = document.createElement('div');
-      deleteItem.className = 'dropdown-item-compact memory-dropdown-delete';
-      deleteItem.textContent = '✕ Delete';
+      deleteItem.className = 'dropdown-item-compact dropdown-item-danger';
+      deleteItem.innerHTML = '<span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></span><span>Delete</span>';
       deleteItem.addEventListener('click', () => { dropdown.style.display = 'none'; deleteMemory(memory.id); });
 
       // Select — enters bulk-select mode and pre-selects this memory. Same
       // pattern as the email/documents/skills Select item.
       const selectItem = document.createElement('div');
       selectItem.className = 'dropdown-item-compact';
-      selectItem.innerHTML = '<span class="dropdown-icon"><span style="font-size:16px;line-height:1;">●</span></span><span>Select</span>';
+      selectItem.innerHTML = `<span class="dropdown-icon">${SELECT_MENU_ICON}</span><span>Select</span>`;
       selectItem.addEventListener('click', (e) => {
         e.stopPropagation();
         if (dropdown.parentNode) dropdown.remove();
@@ -861,25 +1003,48 @@ export function renderMemoryList() {
       // dismisses cleanly.
       const cancelItem = document.createElement('div');
       cancelItem.className = 'dropdown-item-compact dropdown-cancel-mobile';
-      cancelItem.textContent = '✕ Cancel';
+      cancelItem.innerHTML = '<span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></span><span>Cancel</span>';
       cancelItem.addEventListener('click', (e) => { e.stopPropagation(); if (dropdown.parentNode) dropdown.remove(); });
 
-      dropdown.appendChild(pinItem);
-      dropdown.appendChild(selectItem);
-      dropdown.appendChild(editItem);
-      dropdown.appendChild(deleteItem);
-      dropdown.appendChild(cancelItem);
+      const orderedMenuItems = orderActionMenuItems([
+        { label: 'Edit', node: editItem },
+        { label: 'Select', node: selectItem },
+        { label: memory.pinned ? 'Unpin' : 'Pin', node: pinItem },
+        { label: 'Delete', node: deleteItem },
+        { label: 'Cancel', node: cancelItem },
+      ]);
+      let addedActionDivider = false;
+      orderedMenuItems.forEach((entry, index) => {
+        if (!addedActionDivider && index > 0 && actionMenuRank(entry) >= 700) {
+          const divider = document.createElement('div');
+          divider.className = 'dropdown-divider';
+          dropdown.appendChild(divider);
+          addedActionDivider = true;
+        }
+        dropdown.appendChild(entry.node);
+      });
 
       menuBtn.addEventListener('click', (e) => {
         e.stopPropagation();
+        const openForButton = [...document.querySelectorAll('.memory-item-dropdown')]
+          .find(menu => menu._anchor === menuBtn);
+        if (openForButton) {
+          if (typeof openForButton._dismiss === 'function') openForButton._dismiss();
+          else openForButton.remove();
+          return;
+        }
         // Close any other open dropdowns
-        document.querySelectorAll('.memory-item-dropdown').forEach(d => d.remove());
+        document.querySelectorAll('.memory-item-dropdown').forEach(d => {
+          if (typeof d._dismiss === 'function') d._dismiss();
+          else d.remove();
+        });
+        dropdown._anchor = menuBtn;
         const rect = menuBtn.getBoundingClientRect();
         dropdown.style.position = 'fixed';
-        dropdown.style.top = rect.bottom + 2 + 'px';
+        dropdown.style.top = rect.bottom + 4 + 'px';
         dropdown.style.right = (window.innerWidth - rect.right) + 'px';
         dropdown.style.left = 'auto';
-        // Portaled to <body>, so it must outrank the Brain modal it belongs to.
+        // Portaled to <body>, so it must outrank the Memory modal it belongs to.
         // Tool modals get a monotonically increasing z-index from modalManager's
         // bring-to-front counter, which climbs unbounded over a long session —
         // once it passed the old hardcoded 10001 the menu rendered behind the
@@ -892,7 +1057,7 @@ export function renderMemoryList() {
         // bottom, clamp the left edge, cap height as a last resort.
         const dr = dropdown.getBoundingClientRect();
         if (dr.bottom > window.innerHeight - 6) {
-          dropdown.style.top = Math.max(6, rect.top - dr.height - 2) + 'px';
+          dropdown.style.top = Math.max(6, rect.top - dr.height - 4) + 'px';
         }
         if (dr.left < 6) {
           dropdown.style.right = Math.max(6, window.innerWidth - 6 - dr.width) + 'px';
@@ -972,8 +1137,17 @@ export function renderMemoryList() {
         item.addEventListener('pointercancel', _lpCancel);
       }
 
-      // Close dropdown on outside click
-      document.addEventListener('click', () => { if (dropdown.parentNode) dropdown.remove(); }, { once: false });
+      // Close dropdown on an outside click. Delay registration so the opening
+      // tap cannot immediately close its own menu.
+      const closeDropdown = () => {
+        document.removeEventListener('click', onOutsideClick, true);
+        if (dropdown.parentNode) dropdown.remove();
+      };
+      const onOutsideClick = (event) => {
+        if (!dropdown.contains(event.target) && !menuBtn.contains(event.target)) closeDropdown();
+      };
+      dropdown._dismiss = closeDropdown;
+      setTimeout(() => document.addEventListener('click', onOutsideClick, true), 0);
     }
 
     memoryList.appendChild(item);
@@ -984,6 +1158,10 @@ export function renderMemoryList() {
 // ---- Inline edit with category picker ----
 
 function startInlineEdit(item, memory) {
+  if (sharesId(memory.id)) {
+    separateFirst([memory.id]);
+    return;
+  }
   item.innerHTML = '';
   item.className = 'memory-item memory-item-editing';
 
@@ -1056,7 +1234,7 @@ async function saveInlineEdit(id, newText, newCategory) {
     const params = new URLSearchParams({ text: newText });
     if (newCategory) params.append('category', newCategory);
 
-    const response = await fetch(`${window.location.origin}/api/memory/${id}`, {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: params
     });
@@ -1126,9 +1304,11 @@ export async function addNewMemory() {
     });
 
     if (response.ok) {
+      const { outcome, earlier } = await response.json();
       input.value = '';
       await loadMemories();
-      showToast('Memory added');
+      showToast(outcome === 'known' ? 'Already in memory'
+        : outcome === 'changed' ? `Memory updated. Before: ${earlier}` : 'Memory added');
     } else {
       const errorData = await response.json();
       console.error('Server error details:', errorData);
@@ -1140,19 +1320,10 @@ export async function addNewMemory() {
   }
 }
 
-export async function editMemory(id) {
-  const memory = memories.find(m => m.id === id);
-  if (!memory) return;
-
-  const newText = prompt('Edit memory:', memory.text);
-  if (!newText || newText === memory.text) return;
-
-  await saveInlineEdit(id, newText);
-}
-
 async function togglePin(id, pinned) {
+  if (await separateFirst([id])) return;
   try {
-    const res = await fetch(`${window.location.origin}/api/memory/${id}/pin`, {
+    const res = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}/pin`, {
       method: 'POST',
       body: new URLSearchParams({ pinned: pinned.toString() })
     });
@@ -1160,7 +1331,11 @@ async function togglePin(id, pinned) {
       const mem = memories.find(m => m.id === id);
       if (mem) mem.pinned = pinned;
       renderMemoryList();
-      showToast(pinned ? 'Pinned — always in context' : 'Unpinned — RAG only');
+      showToast(
+        pinned
+          ? 'Pinned — core identity is always included; others when relevant'
+          : 'Unpinned — included when relevant'
+      );
     }
   } catch (e) {
     console.error('Failed to toggle pin:', e);
@@ -1170,12 +1345,12 @@ async function togglePin(id, pinned) {
 
 export async function deleteMemory(id) {
   const memory = memories.find(m => m.id === id);
-  if (!memory) return;
+  if (!memory || await separateFirst([id])) return;
 
   if (!await uiModule.styledConfirm(`Delete this memory?\n"${memory.text}"`, { confirmText: 'Delete', danger: true })) return;
 
   try {
-    const response = await fetch(`${window.location.origin}/api/memory/${id}`, {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}`, {
       method: 'DELETE'
     });
 
@@ -1189,76 +1364,6 @@ export async function deleteMemory(id) {
   } catch (error) {
     showError('Failed to delete memory');
   }
-}
-
-export async function extractMemory(sessionId) {
-  const res = await fetch(`${window.location.origin}/api/memory/extract`, {
-    method: 'POST',
-    body: new URLSearchParams({ session: sessionId })
-  });
-  if (!res.ok) {
-    showError('Failed to extract memory suggestions');
-    return;
-  }
-  const data = await res.json();
-  const suggestions = data.suggestions || [];
-
-  const modal = document.getElementById('memory-modal');
-  const body = document.getElementById('memory-suggestions-body');
-  if (!body) {
-    console.error('memory-suggestions-body element not found');
-    return;
-  }
-
-  body.innerHTML = '';
-  body.classList.remove('hidden');
-
-  const memList = document.getElementById('memory-list');
-  if (memList) memList.classList.add('hidden');
-
-  if (suggestions.length === 0) {
-    body.innerHTML = '<div class="memory-empty">No useful information detected.</div>';
-  } else {
-    const header = document.createElement('div');
-    header.className = 'memory-suggestions-header';
-    header.innerHTML = '<span>Suggested memories</span>';
-    const backBtn = document.createElement('button');
-    backBtn.className = 'memory-item-btn';
-    backBtn.textContent = 'back';
-    backBtn.addEventListener('click', () => {
-      body.classList.add('hidden');
-      body.innerHTML = '';
-      if (memList) memList.classList.remove('hidden');
-    });
-    header.appendChild(backBtn);
-    body.appendChild(header);
-
-    suggestions.forEach(s => {
-      const div = document.createElement('div');
-      div.className = 'memory-suggestion-item';
-      const txt = document.createElement('span');
-      txt.className = 'memory-item-text';
-      txt.textContent = s;
-      const btn = document.createElement('button');
-      btn.className = 'memory-item-btn save';
-      btn.textContent = 'save';
-      btn.addEventListener('click', async () => {
-        await fetch(`${window.location.origin}/api/memory/add`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: s })
-        });
-        btn.disabled = true;
-        btn.textContent = 'saved';
-        showToast('Saved to memory');
-      });
-      div.appendChild(txt);
-      div.appendChild(btn);
-      body.appendChild(div);
-    });
-  }
-
-  modal.classList.remove('hidden');
 }
 
 // ---- Export ----
@@ -1442,8 +1547,7 @@ async function handleImportFile(file) {
       });
     }
 
-    modal.classList.remove('hidden');
-    document.querySelector('.memory-tab[data-memory-tab="browse"]')?.click();
+    openMemoryModal('browse');
   } catch (error) {
     console.error('Import failed:', error);
     showError('Import failed — ' + error.message);
@@ -1470,6 +1574,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Memory modal tabs
   document.querySelectorAll('.memory-tab[data-memory-tab]').forEach(tab => {
     tab.addEventListener('click', () => {
+      if (tab.hidden || tab.classList.contains('hidden')) return;
       const target = tab.dataset.memoryTab;
       document.querySelectorAll('.memory-tab').forEach(t => t.classList.toggle('active', t === tab));
       document.querySelectorAll('.memory-tab-panel[data-memory-panel]').forEach(p => {
@@ -1477,7 +1582,7 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       // Lazy-load skills tab (cascade=true → play the domino-in entrance)
       if (target === 'skills') {
-        import('./skills.js').then(m => { if (m.loadSkills) m.loadSkills(true); else if (m.default?.loadSkills) m.default.loadSkills(true); });
+        import('./skills.js?v=20270101simplemenu2').then(m => { if (m.loadSkills) m.loadSkills(true); else if (m.default?.loadSkills) m.default.loadSkills(true); });
       }
     });
   });
@@ -1537,13 +1642,13 @@ const memoryModule = {
   renderMemoryList,
   updateMemoryCount,
   addNewMemory,
-  editMemory,
   deleteMemory,
-  extractMemory,
   buildCategoryChips,
   tidyMemories,
   importMemories,
-  exportMemories
+  exportMemories,
+  openMemoryModal,
+  openMemory
 };
 
 export default memoryModule;

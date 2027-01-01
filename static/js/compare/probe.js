@@ -1,7 +1,6 @@
 // compare/probe.js — model probe/check system
 import state from './state.js';
-import { WAVE_FRAMES } from './icons.js';
-import uiModule from '../ui.js';
+import uiModule from '../ui.js?v=20261231release104';
 import spinnerModule from '../spinner.js';
 
 function _clearProbeWaves() {

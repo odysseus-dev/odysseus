@@ -14,6 +14,7 @@ import {
   _TALON_WROTE, _TALON_FROM, _TALON_SENT, _TALON_ORIG_RE,
   _SIG_BLOAT_MIN_CHARS,
 } from './utils.js';
+import { _htmlToPlainText } from '../document/domain/documentKinds.js';
 
 // No leading icon on the signature fold — the user explicitly does not
 // want a star/emoji-style glyph in this header.
@@ -25,7 +26,8 @@ export const _QUOTE_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill
 function _esc(text) {
   const div = document.createElement('div');
   div.textContent = text || '';
-  return div.innerHTML;
+  // innerHTML leaves quotes alone, and callers use this inside attributes.
+  return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 // Looks like a signature / corporate disclaimer rather than a quoted email.
@@ -34,7 +36,7 @@ function _esc(text) {
 // hit → signature.
 export function _looksLikeSignature(html) {
   if (!html) return false;
-  const txt = String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const txt = _htmlToPlainText(html).replace(/\s+/g, ' ').trim();
   if (!txt) return false;
   let score = 0;
   const SIG_TELLS = [
@@ -134,14 +136,7 @@ export function _foldSummary(label, iconSvg, meta) {
 // "Jane Doe · Mon, Apr 18, 2026 at 9:31 AM" or `''`.
 export function _extractQuoteMeta(html) {
   if (typeof html !== 'string' || !html) return '';
-  const txt = html
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
+  const txt = _htmlToPlainText(html)
     .replace(/\s+/g, ' ')
     .slice(0, 1500);
 
@@ -187,8 +182,7 @@ export function _peelSigNameLine(htmlAfterClosing) {
   let nameConsumed = false;
   let mm;
   while ((mm = breakRe.exec(htmlAfterClosing)) !== null) {
-    const seg = htmlAfterClosing.slice(cursor, mm.index)
-      .replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim();
+    const seg = _htmlToPlainText(htmlAfterClosing.slice(cursor, mm.index)).trim();
     if (seg.length > 0) {
       const looksBloat = /[@]|tel\.?:|mobile:|phone:|www\.|https?:\/\/|sent from|^\+?\d[\d \-().]{6,}$/i.test(seg);
       if (looksBloat) {
@@ -211,17 +205,12 @@ export function _peelSigNameLine(htmlAfterClosing) {
   return { preBloat: htmlAfterClosing, bloat: '' };
 }
 
-export function _isBloatedSig(htmlFragment) {
+export function _isBloatedSig(htmlFragment, minChars = _SIG_BLOAT_MIN_CHARS) {
   if (!htmlFragment) return false;
-  const plain = htmlFragment
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+  const plain = _htmlToPlainText(htmlFragment)
     .replace(/\s+/g, ' ')
     .trim();
-  return plain.length >= _SIG_BLOAT_MIN_CHARS;
+  return plain.length >= minChars;
 }
 
 // Try folding using a per-sender cached signature (built by the
@@ -274,6 +263,10 @@ export function _tryFoldHintSig(html, hintSig) {
   const before = html.slice(0, htmlStart);
   const sigSection = html.slice(htmlStart);
   if (!_isBloatedSig(sigSection)) return null;
+  const sigPlain = sigSection.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (_looksLikeEmailChrome(sigPlain)) return null;
+  if (_hasTrackingImage(sigSection)) return null;
+  if (sigPlain.length < 40 && sigSection.length > 500) return null;
   return before + '<details class="email-sig-fold">'
     + _foldSummary('Signature', _SIG_ICON)
     + sigSection + '</details>';
@@ -282,15 +275,57 @@ export function _tryFoldHintSig(html, hintSig) {
 // Top-level signature fold — runs through several detection strategies
 // in priority order. Returns the original html unchanged when no
 // strategy fires.
-export function _foldSignature(html, hintSig) {
+function _hasTrackingImage(html) {
+  return /<img[^>]+(?:tracking|beacon|pixel|mailtrack|nylas|\/o\/)/i.test(html);
+}
+
+function _looksLikeEmailChrome(text) {
+  return /remote image blocked|image blocked|tracking pixel|view (?:this email )?in (?:your )?browser|unsubscribe/i.test(text);
+}
+
+function _looksLikeContactSig(text) {
+  return /@|https?:\/\/|www\.|\b(?:tel|phone|mobile|cell|office)\s*[:.]|\+?\d[\d ()\-]{7,}\d|\b(?:street|st\.|avenue|ave\.|road|rd\.|suite|floor)\b/i.test(text);
+}
+
+export function _foldSignature(html, hintSig, opts = {}) {
   if (!html || typeof html !== 'string') return html;
   if (html.length > 80000) return html;
   if (hintSig) {
     const wrapped = _tryFoldHintSig(html, hintSig);
     if (wrapped !== null) return wrapped;
   }
+  const minSigChars = Number(opts.minSigChars) || _SIG_BLOAT_MIN_CHARS;
+  // Explicit signature containers keep the exact element and leave any
+  // text after it (e.g. a one-line reply) outside the fold.
+  try {
+    const doc = new DOMParser().parseFromString(`<div id="__sigroot">${html}</div>`, 'text/html');
+    const root = doc.getElementById('__sigroot');
+    const sig = root && root.querySelector(
+      '.gmail_signature, [data-smartmail="gmail_signature"], #Signature, #signature, #divRplyFwdMsg'
+    );
+    if (sig) {
+      const plain = (sig.textContent || '').replace(/\s+/g, ' ').trim();
+      if (plain.length >= 2 && !_looksLikeEmailChrome(plain)
+          && !_hasTrackingImage(sig.innerHTML)
+          && !(plain.length < 40 && sig.innerHTML.length > 500)
+          && (plain.length <= 200 || _looksLikeSignature(sig.innerHTML) || _looksLikeContactSig(plain))) {
+        const det = doc.createElement('details');
+        det.className = 'email-sig-fold';
+        det.innerHTML = _foldSummary('Signature', _SIG_ICON);
+        sig.parentNode.insertBefore(det, sig);
+        det.appendChild(sig);
+        return root.innerHTML;
+      }
+    }
+  } catch (_) { /* fall through to heuristics */ }
+
   const wrap = (before, marker, rest) => {
-    if (!_isBloatedSig(rest)) return html;
+    if (!_isBloatedSig(rest, minSigChars)) return html;
+    const plain = rest.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (plain.length < 2 || _looksLikeEmailChrome(plain)) return html;
+    if (_hasTrackingImage(rest)) return html;
+    if (plain.length < 40 && rest.length > 500) return html;
+    if (plain.length > 800 && !_looksLikeSignature(rest) && !_looksLikeContactSig(plain)) return html;
     return before + (marker || '') + '<details class="email-sig-fold">'
       + _foldSummary('Signature', _SIG_ICON) + rest + '</details>';
   };
@@ -309,18 +344,27 @@ export function _foldSignature(html, hintSig) {
   }
 
   const blockBoundary = '(?:<br\\s*/?>|<\\/p>|<\\/div>|<\\/li>|<p[^>]*>|<div[^>]*>|<span[^>]*>|\\n)';
-  const closings = '(?:Best regards|Best wishes|Kind regards|Yours truly|Yours sincerely|Yours faithfully|Best,|Best\\s|Cheers,|Cheers\\s|Thanks,|Thanks\\s|Thank you,|Regards,|Regards\\s|Sincerely[, ]|Warm regards|Many thanks|Talk soon|Take care)';
-  m = html.match(new RegExp(`(${blockBoundary})\\s*(${closings})([\\s\\S]+)$`, 'i'));
+  const closings = '(?:Best regards|Best wishes|Kind regards|Yours truly|Yours sincerely|Yours faithfully|Best|Cheers|Thanks|Thank you|Regards|Sincerely|Warm regards|Many thanks|Talk soon|Take care)';
+  // Require punctuation or a line break after the closing, otherwise prose
+  // like "Thanks for the update" is mistaken for a signature.
+  m = html.match(new RegExp(`(${blockBoundary})\\s*(${closings})(?:\\s*[,!.]\\s*|\\s*(?=<br\\s*/?>|<\\/p>|<\\/div>|<\\/li>|\\n|$))([\\s\\S]+)$`, 'i'));
   if (m) {
     const idx = html.lastIndexOf(m[0]);
     const boundary = m[1];
     const closing = m[2];
     const after = m[3];
     const { preBloat, bloat } = _peelSigNameLine(after);
-    if (!_isBloatedSig(bloat)) return html;
-    return html.slice(0, idx) + boundary + closing + preBloat
+    const signature = closing + preBloat + bloat;
+    if (!_isBloatedSig(signature, minSigChars)) return html;
+    const plain = signature.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (plain.length < 2 || _looksLikeEmailChrome(plain)) return html;
+    if (_hasTrackingImage(signature)) return html;
+    if (plain.length < 40 && signature.length > 500) return html;
+    if (/^(?:Best|Cheers|Thanks|Thank you)$/i.test(String(closing).trim()) && plain.length > 80) return html;
+    if (plain.length > 200 && !_looksLikeSignature(signature) && !_looksLikeContactSig(plain)) return html;
+    return html.slice(0, idx) + boundary
       + '<details class="email-sig-fold">' + _foldSummary('Signature', _SIG_ICON)
-      + bloat + '</details>';
+      + signature + '</details>';
   }
 
   m = html.match(new RegExp(`(${blockBoundary})\\s*((?:Sent from my (?:iPhone|iPad|Android|Galaxy|Pixel|phone|mobile)|Get Outlook for (?:iOS|Android))[\\s\\S]*)$`, 'i'));
@@ -329,7 +373,7 @@ export function _foldSignature(html, hintSig) {
     return wrap(html.slice(0, idx), m[1], m[2]);
   }
 
-  m = html.match(new RegExp(`(${blockBoundary})\\s*((?:CONFIDENTIALITY NOTICE|DISCLAIMER|This e-?mail (?:is confidential|may contain confidential)|The information (?:contained )?in this e-?mail|This message and any attachments)[\\s\\S]*)$`, 'i'));
+  m = html.match(new RegExp(`(${blockBoundary})\\s*(?:_{3,}\\s*(?:<br\\s*/?>)?\\s*)?((?:CONFIDENTIALITY NOTICE|DISCLAIMER|This e-?mail (?:is confidential|may contain confidential)|The information (?:contained )?in this (?:e-?mail|communication|message)|This message and any attachments)[\\s\\S]*)$`, 'i'));
   if (m) {
     const idx = html.lastIndexOf(m[0]);
     return wrap(html.slice(0, idx), m[1], m[2]);

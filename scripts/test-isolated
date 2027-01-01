@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Run maintained Linux regression suites with private loopback and no host egress.
+set -euo pipefail
+
+if (($# == 0)); then
+    echo "Usage: scripts/test-isolated COMMAND [ARGS...]" >&2
+    exit 2
+fi
+
+if ((UID == 0)); then
+    echo "Invoke the regression runner as a non-root user." >&2
+    exit 1
+fi
+
+test_environment=()
+for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_EXPORT TEST_WHEELHOUSE; do
+    if [[ -v $name ]]; then
+        test_environment+=("$name=${!name}")
+    fi
+done
+
+# The root helper only sets up disposable namespaces. Keeping the original
+# user namespace lets tests exercise the real unprivileged bubblewrap path.
+exec sudo -n -- /usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /bin/bash -ec '
+    /usr/sbin/ip link set up dev lo
+    /usr/bin/mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+    /usr/bin/mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+    uid=$1 gid=$2
+    shift 2
+    exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs \
+        /usr/bin/env -i -- PYTHON_DOTENV_DISABLED=1 "$@"
+' sh "$UID" "$(/usr/bin/id -g)" "${test_environment[@]}" "$@"

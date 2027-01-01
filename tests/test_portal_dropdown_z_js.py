@@ -16,6 +16,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from tests.helpers.stylesheets import app_css
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,10 +101,31 @@ def test_late_routed_dropdowns_use_top_portal_z(rel):
     assert "topPortalZ()" in src, f"{rel} must call topPortalZ() for its dropdown z"
 
 
-@pytest.mark.parametrize("rel", ["static/js/tasks.js", "static/js/skills.js", "static/style.css"])
+@pytest.mark.parametrize("rel", ["static/js/tasks.js", "static/js/skills.js", "app-css"])
 def test_no_hardcoded_portal_z_literals_remain(rel):
-    src = (ROOT / rel).read_text()
+    # "app-css" is the whole cascade: a moved rule must not escape this check
+    # by landing in a stylesheet this list does not name.
+    src = app_css() if rel == "app-css" else (ROOT / rel).read_text()
     # Match the exact 100000/100002 these dropdowns used; the trailing-digit
     # guard avoids false-matching an unrelated 1000000 elsewhere.
     hits = re.findall(r"z-index:\s*10000[02](?!\d)", src)
     assert not hits, f"{rel} still has hardcoded portal z: {hits}"
+
+
+def test_editor_model_menu_opens_above_a_raised_editor():
+    source = (ROOT / "static/js/editor/modelMenu.js").read_text(encoding="utf-8")
+    assert "import { topPortalZ } from '../toolWindowZOrder.js';" in source
+    assert "panel.style.zIndex = String(Math.max(10060, topPortalZ()));" in source
+
+
+def test_editor_floating_layers_follow_the_editor_window():
+    css = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
+    block = css.split("/* Everything the editor floats on <body>.", 1)[1]
+    for name in (
+        ".ge-layer-thumb", ".ge-layer-lock-menu", ".ge-layers-merge-menu", ".ge-add-layer-menu",
+        ".ge-swatch-menu", ".ge-fx-menu", ".ge-adj-popup", "#ge-history-panel", ".ge-float-window",
+        ".ge-sam-overlay", ".ge-pcrop-overlay", ".ge-command-palette", "#ge-shortcuts-popover",
+    ):
+        assert name in block, name
+    layers = [int(z) for z in re.findall(r"calc\((\d+) \+ var\(--ge-lift, 0\)\)", block)]
+    assert layers and min(layers) >= 9999 and max(layers) <= 10030
