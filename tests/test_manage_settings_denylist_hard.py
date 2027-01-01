@@ -158,6 +158,46 @@ def test_tools_api_requires_human_admin_for_policy_changes(store, monkeypatch, i
         assert store["disabled_tools"] == []
 
 
+@pytest.mark.parametrize("tool, off, link, button", [
+    ("search", ["web_search", "web_fetch"], True, "Web search"),
+    ("web_search", [], False, "Web search"),
+    ("browser", [], False, "Web search"),
+    ("shell", ["bash"], True, "Shell access"),
+    ("shell", [], False, "Shell access"),
+    ("memory", ["manage_memory"], True, None),
+    ("calendar", ["bash"], False, None),
+    ("research", [], False, None),
+])
+def test_toggle_tool_on_changes_nothing_and_says_where(store, tool, off, link, button):
+    store["disabled_tools"] = list(off)
+    result = _call({"action": "toggle_tool", "tool": tool, "state": "on"})
+    text = result.get("error") or result["response"]
+    assert store["disabled_tools"] == off
+    assert "nothing was changed" in text.lower()
+    assert ("(#settings-tools--builtin-tools)" in text) is link
+    assert (f"{button} button at the message box" in text) if button else "button" not in text
+    # A refusal, except when there is nothing to turn on.
+    assert result["exit_code"] == (1 if link or button else 0)
+
+
+@pytest.mark.parametrize("state", [{}, {"state": ""}, {"state": "enable"}, {"state": None}])
+def test_toggle_tool_needs_a_state(store, state):
+    before = list(store["disabled_tools"])
+    result = _call({"action": "toggle_tool", "tool": "calendar", **state})
+    assert result["exit_code"] == 1 and "state is required" in result["error"], result
+    assert store["disabled_tools"] == before
+
+
+@pytest.mark.parametrize("call", [
+    {"action": "toggle_tool", "state": "off"}, {"action": "toggle_tool", "state": " OFF "}, {"action": "disable_tool"},
+])
+def test_a_tool_can_still_be_turned_off(store, call):
+    before = list(store["disabled_tools"])
+    result = _call({**call, "tool": "calendar"})
+    assert result["exit_code"] == 0, result
+    assert store["disabled_tools"] == before + ["manage_calendar"]
+
+
 def test_schema_no_longer_advertises_enable_tool():
     import src.agent_tools  # noqa: F401  (resolves the schema import cycle)
     from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
@@ -168,7 +208,10 @@ def test_schema_no_longer_advertises_enable_tool():
     )
     actions = schema["parameters"]["properties"]["action"]["enum"]
     assert "enable_tool" not in actions
-    assert "disable_tool" in actions and "list_tools" in actions
+    assert "toggle_tool" in actions and "list_tools" in actions
+    # With only "disable_tool" on offer, "turn on web search" turned it off.
+    assert "disable_tool" not in actions
+    assert schema["parameters"]["properties"]["state"]["enum"] == ["on", "off"]
     assert "enable_tool" not in schema["description"]
 
 

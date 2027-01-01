@@ -737,20 +737,22 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
                     f"{f' (requested: {tool_name})' if tool_name else ''}. "
                     "Disabled tools are an admin policy: ask the user to turn the tool "
                     "back on in Settings > Agent Tools. You can still disable tools "
-                    "(disable_tool) or list the current state (list_tools)."
+                    "(toggle_tool) or list the current state (list_tools)."
                 ),
                 "exit_code": 1,
             }
 
-        elif action in ("disable_tool", "list_tools"):
+        elif action in ("toggle_tool", "disable_tool", "list_tools"):
             # Tool-toggle actions. These edit settings.json:disabled_tools
             # (the global list read on every chat request) rather than
             # prefs.json. Friendly aliases accepted: "shell" -> "bash",
             # "search" -> "web_search", "browser" -> browser tools,
             # "documents" -> the document tool set, "memory" ->
-            # manage_memory, etc. Only disable_tool mutates: see the
+            # manage_memory, etc. Only turning a tool off mutates: see the
             # enable_tool branch above for why the agent can never widen
-            # the denylist.
+            # the denylist. disable_tool is toggle_tool with state "off". It is
+            # no longer offered: without a way to say "on", models answered
+            # "turn on web search" with disable_tool.
             from src.settings import get_setting, save_settings, load_settings
             _ALIASES = {
                 "shell": ["bash"],
@@ -795,6 +797,27 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             if not tool_name:
                 return {"error": "tool name required (e.g. 'shell', 'search', 'bash')", "exit_code": 1}
             targets = _ALIASES.get(tool_name, [tool_name])
+
+            state = "off" if action == "disable_tool" else str(args.get("state") or "").strip().lower()
+            if state not in ("on", "off"):
+                return {"error": "state is required: 'on' or 'off', whichever the user asked for", "exit_code": 1}
+            if state == "on":
+                button = None if tool_name == "research" else {
+                    "web_search": "Web search", "builtin_browser": "Web search", "bash": "Shell access",
+                }.get(targets[0])
+                if set(targets) & set(get_setting("disabled_tools", []) or []):
+                    where = (f"Nothing was changed, only the user can turn a tool on. {tool_name} is turned off "
+                             "for every chat. Tell the user to turn it on here, and include this link exactly: "
+                             "[Open Built-in Tools](#settings-tools--builtin-tools)")
+                    if button:
+                        where += f" In each chat the {button} button at the message box has to be on too."
+                elif button:
+                    where = ("Not possible from chat, nothing was changed. The user turns it on with the "
+                             f"{button} button at the message box. Tell them to press it.")
+                else:
+                    return {"response": f"Nothing was changed: {tool_name} is not turned off in Settings.",
+                            "exit_code": 0}
+                return {"error": where, "exit_code": 1}
 
             from src.settings import held_native_authority_enabled
 
