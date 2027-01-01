@@ -450,6 +450,7 @@ STAGED_EMAIL = 'Draft staged for approval'
 _EMAIL_RESULTS = (
     (STAGED_EMAIL, 'staged'),
     ('Created Odysseus email draft', 'draft'), ('Created Odysseus reply draft', 'draft'),
+    ('Generated AI reply and created Odysseus compose draft', 'draft'),
     ('Sent email to', 'sent'), ('Replied to UID', 'sent'),
 )
 
@@ -468,16 +469,91 @@ def _stored_result(content):
         return {'stdout': content}
 
 
+@dataclass(frozen=True)
+class WaitingEmail:
+    """The email the chat wrote last, while it is still the user's to send."""
+    state: str = ''  # "staged" for approval, or an open "draft"
+    drafts: tuple = ()  # document IDs
+    words: frozenset = frozenset()  # of its recipient and subject
+
+    def __bool__(self):
+        return bool(self.state)
+
+
+def _words(text):
+    return set(re.findall(r"[^\W_]+", str(text or '').casefold().replace('’', "'").replace("'", '')))
+
+
 def waiting_email(session):
-    """Whether the last email this chat wrote is still the user's to send: ``staged``, ``draft`` or nothing."""
-    state = ''
+    """What the last turn that wrote an email left for the user to send, if anything."""
+    waiting = WaitingEmail()
     for item in getattr(session, 'history', None) or ():
         metadata = item.get('metadata') if isinstance(item, dict) else getattr(item, 'metadata', None)
         turn = metadata.get('clean_v3_turn') if isinstance(metadata, dict) else None
+        state, drafts, words = '', [], set()
         for message in turn if isinstance(turn, list) else ():
-            if isinstance(message, dict) and message.get('role') == 'tool':
-                state = written_email(_stored_result(message.get('content'))) or state
-    return '' if state == 'sent' else state
+            if not isinstance(message, dict):
+                continue
+            for call in message.get('tool_calls') or ():
+                function = call.get('function') or {}
+                if canonical_tool(function.get('name') or '') in {'send_email', 'draft_email'}:
+                    args = _stored_result(function.get('arguments'))
+                    if isinstance(args, dict):
+                        words |= _words(str(args.get('to') or '').split('@')[0]) | _words(args.get('subject'))
+            result = _stored_result(message.get('content')) if message.get('role') == 'tool' else None
+            if written := written_email(result):
+                state = written
+                drafts += re.findall(r'\(#document-([\w-]+)\)', str(result.get('stdout') or result.get('output')))
+        if state:
+            waiting = WaitingEmail('' if state == 'sent' else state, tuple(dict.fromkeys(drafts)), frozenset(words))
+    return waiting
+
+
+_SEND_WORDS = frozenset(
+    'send sent sending deliver delivered arrive arrived approve approved resend envoie envoyer envoyez schick sende senden '
+    'envía envia enviar manda'.split())
+_AGREE_WORDS = frozenset(
+    'yes yeah yep yup sure ok okay go ahead do try retry again now proceed continue confirm confirmed please oui ja si sí'.split())
+_SEND_FILLERS = frozenset(
+    'it its them both all that this those these the email emails mail mails message messages draft drafts reply replies '
+    'to for him her i you we they he she my your is was has have had did does do not isnt wasnt hasnt havent didnt dont doesnt '
+    'never no yet still get got gotten received receive why when then just really already can could would will should '
+    'want need needs be been urgent important asap immediately right away straight anyway so and but with by thanks thank '
+    'use using out off le la les lo moi maintenant jetzt ahora es sie bitte'.split())
+_ANOTHER_WAY = re.compile(
+    r'\b(?:(?:some|an)\s*other\s+way|differently|(?:an?|the|your)?\s*(?:python\s+)?script|python|bash|(?:the\s+)?api|tools?)\b', re.I)
+
+
+def only_asks_to_send(user_text, session, waiting):
+    """Whether this message is about nothing but sending the waiting email, such as "it hasn't arrived, send it now".
+
+    Every word has to fit, so a new recipient, a change or another task never counts.
+    """
+    words = _words(_ANOTHER_WAY.sub(' ', str(user_text or '')))
+    another_way = bool(_ANOTHER_WAY.search(str(user_text or '')))
+    if not waiting or not (words or another_way) or words - _SEND_WORDS - _AGREE_WORDS - _SEND_FILLERS - waiting.words:
+        return False
+    if words & _SEND_WORDS:
+        return True
+    answer = next((str(content or '') for role, content in (
+        (item.get('role'), item.get('content')) if isinstance(item, dict) else
+        (getattr(item, 'role', None), getattr(item, 'content', None))
+        for item in reversed(getattr(session, 'history', None) or ())) if role == 'assistant'), '').strip()
+    # "Yes" and "try again" mean what the last answer was about, or the question it ended with.
+    about = re.split(r'(?<=[.!?])\s+', answer)[-1] if answer.endswith('?') else answer
+    return bool((words & _AGREE_WORDS or another_way or 'get' in words or 'got' in words)
+                and re.search(r'\b(?:send|sent|approv\w*|waiting)\b', about, re.I))
+
+
+def waiting_email_answer(waiting):
+    """The app's own answer to a request to send an email that only the user can send."""
+    if waiting.state == 'draft':
+        links = [f'[{"the draft" if len(waiting.drafts) == 1 else f"draft {number}"}](#document-{document})'
+                 for number, document in enumerate(waiting.drafts, 1)]
+        return ('I have not sent it, because "confirm before sending" is on. To send it yourself, open '
+                + (' and '.join(links) or 'the draft') + ' in Odysseus and press Send.')
+    return ('I have not sent it. The email is waiting for your approval, because "confirm before sending" is on. '
+            'It goes out once you approve it.')
 
 
 def bind_email_change(name, args, *, user_text='', previous_answer='', observations=(), reader=None,

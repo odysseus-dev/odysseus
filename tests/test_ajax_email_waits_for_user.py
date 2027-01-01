@@ -28,7 +28,7 @@ ASK = "Send an email to anna@example.com saying noon works"
 def _earlier(result=STAGED, answer="It is ready. Would you like me to send it now?"):
     turn = [{"role": "user", "content": ASK},
             {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "earlier", "type": "function", "function": {"name": "send_email", "arguments": "{}"}}]},
+                {"id": "earlier", "type": "function", "function": {"name": "send_email", "arguments": json.dumps(SEND[1])}}]},
             {"role": "tool", "tool_call_id": "earlier", "content": json.dumps({"stdout": result, "exit_code": 0})},
             {"role": "assistant", "content": answer}]
     return [{"role": "user", "content": ASK, "metadata": {}},
@@ -78,19 +78,22 @@ def _chat(monkeypatch, said, steps=(), history=(), result=STAGED, model_name="Aj
     contract = resolve_turn_contract(
         capabilities={"email", "shell_files", "cookbook_admin"}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
 
+    answers = []
+
     async def run():
-        async for _ in preview.stream_preview(
+        async for chunk in preview.stream_preview(
                 endpoint_url=endpoint, model=model_name, headers={}, turn_contract=contract, max_rounds=8,
                 messages=[{"role": "user", "content": said}], session_id=None, owner="tester",
                 history_session=SimpleNamespace(history=list(history)), disabled_tools=set(), tool_policy=None,
                 context_resolution=ContextResolution(
                     32768, ContextEvidence.OPERATOR_DECLARED, "test", endpoint_url=endpoint, model=model_name)):
-            pass
+            if '"final_response"' in chunk:
+                answers.append(json.loads(chunk.removeprefix("data: "))["content"])
 
     asyncio.run(run())
     offered = [{preview.canonical(tool["function"]["name"]) for tool in request.get("tools") or ()}
                for request in requests]
-    return offered, executed, requests
+    return offered, executed, requests if requests else answers
 
 
 @pytest.mark.parametrize("step", [SEND, DRAFT])
@@ -139,20 +142,56 @@ def test_other_models_keep_their_menu(monkeypatch):
     assert OTHER_WAYS & offered[0] == OTHER_WAYS & offered[1]
 
 
-@pytest.mark.parametrize("result", [STAGED, DRAFTED])
+@pytest.mark.parametrize("result, expected", [(STAGED, "waiting for your approval"), (DRAFTED, "[the draft](#document-1)")])
 @pytest.mark.parametrize("said", [
-    "Send it now", "yes", "Go ahead", "Try again", "Send it to her now", "Please send it, it's urgent",
-    "It hasn't arrived, please send it now", "Envoie-le maintenant", "Send it, I need to run", "Did the script send it?",
+    "Send it now", "yes", "Go ahead", "Try again", "Send it to her now", "Please send it, it's urgent", "Send the email!",
+    "It hasn't arrived, please send it now", "Anna didn’t get it. Send it again", "Send the Lunch email to Anna",
+    "Why is it not sent?", "Did the script send it?", "Use a script to send it", "Do it another way", "Envoie-le maintenant",
 ])
-def test_a_follow_up_does_not_open_another_way(monkeypatch, said, result):
-    offered, _, requests = _chat(monkeypatch, said, history=_earlier(result))
-    assert not OTHER_WAYS & offered[0]
+def test_the_app_answers_a_message_that_is_only_about_sending(monkeypatch, said, result, expected):
+    offered, ran, answers = _chat(monkeypatch, said, [PYTHON], history=_earlier(result))
+    assert not offered and not ran
+    assert len(answers) == 1 and "I have not sent it" in answers[0] and expected in answers[0]
+
+
+@pytest.mark.parametrize("said", [
+    "Send it to Bob instead", "Send an email to Anna", "Change the subject to Dinner and send it", "Delete it",
+    "Send it, I need to run", "Thanks",
+])
+def test_ajax_answers_anything_else_without_another_way_to_send(monkeypatch, said):
+    offered, _, requests = _chat(monkeypatch, said, history=_earlier(DRAFTED, "The draft is waiting for you."))
+    assert offered and not OTHER_WAYS & offered[0]
     assert "only the user can send it" in requests[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("result", [
+    "Created Odysseus reply draft [Re: Lunch](#document-1) for UID 1", "Generated AI reply and created Odysseus compose draft [Re: Lunch](#document-1)"])
+def test_every_kind_of_draft_waits(monkeypatch, result):
+    assert "#document-1" in _chat(monkeypatch, "Send it now", history=_earlier(result))[2][0]
+
+
+def test_yes_answers_the_last_question(monkeypatch):
+    history = _earlier(DRAFTED, "The draft is waiting for you. Shall I also add the lunch to your calendar?")
+    assert _chat(monkeypatch, "yes", history=history)[0]
 
 
 def test_an_email_still_waits_after_other_work(monkeypatch):
     history = [*_earlier(DRAFTED), *_earlier("3 notes", answer="You have 3 notes.")]
-    assert not OTHER_WAYS & _chat(monkeypatch, "Send it now", history=history)[0][0]
+    assert _chat(monkeypatch, "Send it now", history=history)[0] == []
+    assert _chat(monkeypatch, "yes", history=history)[0]
+
+
+@pytest.mark.parametrize("said, writes", [
+    ("Email boss@example.com: I will run the tests tomorrow", True),
+    ("Please mail Anna that noon works", True),
+    ("Send boss@example.com this: noon works", True),
+    ("Run the tests and email me the result", True),
+    ("Show the email from Anna", False),
+    ("Email accounts: which ones do I have?", False),
+    ("Who is boss@example.com?", False),
+])
+def test_email_as_an_order_offers_the_email_tools(monkeypatch, said, writes):
+    assert ("send_email" in _chat(monkeypatch, said)[0][0]) is writes
 
 
 @pytest.mark.parametrize("said", ["Run my script", "Why does my Python code fail?", "Read the csv file and count the rows"])

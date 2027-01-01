@@ -5254,12 +5254,19 @@ def without_email_write_schemas(offered):
     ]
 
 
+# "Email anna@example.com: noon works", "mail Anna that ...": the word itself is the order.
+_EMAIL_AS_ORDER = re.compile(
+    r"(?:^|[.;,!?\n]|\b(?:[Aa]nd|[Tt]hen|[Pp]lease|[Yy]ou|[Tt]o)\b)\s*(?:[Ee]-?)?[Mm]ail\s+"
+    r"(?:[^\s@]+@[\w-]+\.\w|(?:him|her|them|me|us|my|our|the)\s+\w|[A-Z][\w'’-]*\b)")
+
+
 def email_writing_turn(direct_user_text, *, active_document=None,
                        active_email=None, required_tools=()):
     """Whether this turn is actually writing an email, not merely allowed to."""
     text = str(direct_user_text or '').strip().casefold()
-    mentions_email = bool(re.search(r'\b(e-?mails?|mails?|inbox|gmail)\b', text))
-    requests_write = bool(re.search(
+    orders_email = bool(_EMAIL_AS_ORDER.search(str(direct_user_text or '')))
+    mentions_email = orders_email or bool(re.search(r'\b(e-?mails?|mails?|inbox|gmail)\b|[^\s@]@[\w-]+\.\w', text))
+    requests_write = orders_email or bool(re.search(
         r'\b(write|draft|compose|reply|respond|forward|send)\b', text))
     required = {canonical(str(name or '')) for name in (required_tools or ())}
     active_draft = bool(
@@ -6871,14 +6878,19 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         active_email=active_email,
         required_tools=getattr(turn_contract, 'required', ()) or (),
     )
-    from src.email_targets import waiting_email, written_email
+    from src.email_targets import only_asks_to_send, waiting_email, waiting_email_answer, written_email
     from src.settings import get_setting
-    email_waits = waiting_email(history_session) if is_ajax_model(model) else ''
-    email_waited_before = bool(email_waits)
     confirm_emails = bool(get_setting('agent_email_confirm', True))
+    waiting = waiting_email(history_session) if is_ajax_model(model) else None
+    email_waits = waiting.state if waiting else ''
+    email_waited_before = bool(email_waits)
+    user_sends = email_waits == 'staged' or bool(email_waits and confirm_emails)
+    # Nothing is left to do for such a message, so the app answers it and no tool can go looking for another way.
+    waiting_answer = (waiting_email_answer(waiting) if user_sends and not uploaded_files
+                      and only_asks_to_send(direct_user_text, history_session, waiting) else '')
     if email_waits:
         history[0]['content'] += waiting_email_note(email_waits, confirm_emails)
-    if not email_drafting and not router_picked_email() and not (email_waits == 'draft' and not confirm_emails):
+    if not email_drafting and not router_picked_email() and not (email_waits and not user_sends):
         offered = without_email_write_schemas(offered)
     if email_drafting and not native_workspace_enabled:
         from src.email_task_intent import EMAIL_COMPOSITION_GUIDANCE, email_style_context, email_composition_schemas
@@ -7367,6 +7379,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if intent_scope_failed:
                     break
                 if round_number > round_limit and not emergency_completion_round:
+                    break
+                if waiting_answer and not warming_up.get():
+                    history.append({'role': 'assistant', 'content': waiting_answer})
+                    yield event({'type': 'final_response', 'content': waiting_answer})
                     break
                 if active_editor_target and successful_write and agent_runs.should_finish(session_id):
                     answer = (
