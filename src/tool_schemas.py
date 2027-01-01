@@ -8,7 +8,6 @@ Extracted from agent_tools.py to keep schema definitions separate from
 tool parsing / execution logic.
 """
 
-import os
 import json
 import logging
 import re
@@ -18,7 +17,7 @@ from typing import Any, Optional
 from src.tool_capabilities import qualified_native_capability
 from src.tool_types import ToolBlock, TOOL_TAGS
 from src.tool_parsing import StrictJSONContractError, _TOOL_NAME_MAP, _strict_json_loads
-from src.tool_security import BUILTIN_EMAIL_TOOLS
+from src.tool_security import BUILTIN_EMAIL_TOOLS, legacy_private_browser_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -2073,7 +2072,7 @@ FUNCTION_TOOL_SCHEMAS = [
     },
 ]
 
-if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() not in {"", "0", "false", "no", "off"}:
+if legacy_private_browser_enabled():
     # Restored pre-Wave-3 private_browser (see src.tool_execution._legacy_private_browser).
     from src.private_browser_legacy_schema import PRIVATE_BROWSER_SCHEMA as _PB_LEGACY
 

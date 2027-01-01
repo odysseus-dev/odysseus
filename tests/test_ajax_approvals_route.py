@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 
 sys.modules['fastembed'] = MagicMock()
 SCRIPTS, RESULTS = {}, {}
+BROWSER_SCHEMAS, PAGE_CALLS = {}, []
 
 
 class Model(BaseHTTPRequestHandler):
@@ -36,6 +37,9 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        for tool in body.get('tools') or []:
+            if tool['function']['name'] == 'private_browser':
+                BROWSER_SCHEMAS.setdefault(body['model'], tool['function'])
         script = SCRIPTS.get(body['model'], [])
         step = script.pop(0) if body.get('tools') and script else 'Finished.'
         if isinstance(step, str):
@@ -67,6 +71,7 @@ from src.settings import load_settings, save_settings
 
 
 async def page(operation, transport, **_kwargs):
+    PAGE_CALLS.append(_kwargs['session_id'])
     return 'private_browser: open', {'output': 'PAGE TEXT', 'exit_code': 0, 'url': 'https://example.com'}
 
 
@@ -147,6 +152,9 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
                 **base, **fill(extra[0] if extra else {}, name), 'message': message.replace('NAME', name)}), name)
             steps.append(step)
         result = {'steps': steps}
+        if label == 'browser':
+            result['schema'] = BROWSER_SCHEMAS.get(model)
+            result['calls'] = PAGE_CALLS.count(sid)
         if card and card.get('approval_id'):
             history = (await client.get(f'/api/history/{sid}')).json()
             saved = [event['ask_user'] for message in history['history']
@@ -187,6 +195,11 @@ async def with_login(client):
     created = await alice.post('/api/tokens', data={'name': 'probe', 'scopes': 'chat'})
     assert created.status_code == 200, created.text
     token.headers['Authorization'] = 'Bearer ' + created.json()['token']
+
+    if os.environ.get('PROBE_BROWSER_ONLY'):
+        settings(full_access=True, guard=False)
+        await case('browser', alice, 'alice', [(LOOK, [BROWSE])])
+        return
 
     settings(full_access=True, guard=True)
     await case('page then write', alice, 'alice', [(LOOK + ', then write the file NAME.txt', [BROWSE, WRITE])],
@@ -256,22 +269,39 @@ Path(os.environ['PROBE_RESULT']).write_text(json.dumps(RESULTS), encoding='utf-8
 '''
 
 
-def _probe(tmp_path_factory, *, login):
+def _probe(tmp_path_factory, *, login, browser="1", browser_only=False):
     base = tmp_path_factory.mktemp("ajax-approvals")
     data, workspace, result = base / "data", base / "workspace", base / "result.json"
     data.mkdir()
     workspace.mkdir()
     environment = {
-        **{name: value for name, value in os.environ.items() if name != "ODYSSEUS_SPEC_ROUTER_URL"},
+        **{name: value for name, value in os.environ.items()
+           if name not in {"ODYSSEUS_SPEC_ROUTER_URL", "ODYSSEUS_PRIVATE_BROWSER_LEGACY", "PROBE_BROWSER_ONLY"}},
         "ODYSSEUS_DATA_DIR": str(data), "DATABASE_URL": "sqlite:///" + (data / "app.db").as_posix(),
         "AUTH_ENABLED": "true" if login else "false", "LOCALHOST_BYPASS": "false", "CHROMADB_PORT": "59999",
         "AGENT_BROWSER_BIN": "stand-in", "PROBE_WORKSPACE": str(workspace), "PROBE_RESULT": str(result),
         "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8",
     }
+    if browser is not None:
+        environment["ODYSSEUS_PRIVATE_BROWSER_LEGACY"] = browser
+    if browser_only:
+        environment["PROBE_BROWSER_ONLY"] = "1"
     run = subprocess.run([sys.executable, "-B", "-c", PROBE], env=environment, cwd=ROOT,
                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     assert run.returncode == 0, run.stdout[-1500:] + run.stderr[-4000:]
     return json.loads(result.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("value", [None, "0", "1"], ids=["unset", "off", "on"])
+def test_private_browser_is_opt_in_on_both_engines(tmp_path_factory, value):
+    results = _probe(tmp_path_factory, login=True, browser=value, browser_only=True)["browser"]
+    for model in MODELS:
+        result = results[model]
+        assert result["steps"][0]["own_engine"] is (model == "Ajax")
+        assert result["calls"] == (1 if value == "1" else 0), model
+        schema = result["schema"]
+        assert ("commands" in schema["parameters"]["properties"]) is (value == "1")
+        assert ("metadata only" in schema["description"]) is (value != "1")
 
 
 @pytest.fixture(scope="module")
