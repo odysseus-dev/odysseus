@@ -25,17 +25,72 @@ if __name__ == "__main__":
 
 # Define a dummy NullWriter to suppress standard stream crashes (isatty etc.) in GUI mode
 class NullWriter:
+    _devnull = None
+
     def write(self, text):
         pass
     def flush(self):
         pass
     def isatty(self):
         return False
+    def fileno(self):
+        # Child processes, such as MCP servers, get this stream as their stderr.
+        if NullWriter._devnull is None:
+            NullWriter._devnull = open(os.devnull, "w")
+        return NullWriter._devnull.fileno()
 
 if sys.stdout is None:
     sys.stdout = NullWriter()
 if sys.stderr is None:
     sys.stderr = NullWriter()
+
+
+def run_as_python(args):
+    """Run ``args`` the way ``python <args>`` would.
+
+    In the frozen build ``sys.executable`` is this program, so code that starts
+    ``[sys.executable, script]`` (built-in MCP servers, the Python tool) would
+    otherwise open another copy of the whole app.
+    """
+    import runpy
+    import traceback
+
+    args = list(args)
+    isolated = False
+    while args and args[0].startswith("-") and args[0] not in ("-c", "-m"):
+        flag = args.pop(0)
+        isolated = isolated or flag == "-I"
+        if flag in ("-X", "-W") and args:
+            args.pop(0)
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    try:
+        if not args:
+            raise SystemExit("Interactive Python is not available in the packaged app.")
+        if args[0] in ("-c", "-m"):
+            if len(args) < 2:
+                raise SystemExit(f"Argument expected for the {args[0]} option")
+            mode, target = args[:2]
+            sys.argv = [mode, *args[2:]]
+            if mode == "-c":
+                exec(compile(target, "<string>", "exec"), {"__name__": "__main__"})
+            else:
+                runpy.run_module(target, run_name="__main__", alter_sys=True)
+        else:
+            sys.argv = args
+            if not isolated:
+                sys.path.insert(0, os.path.dirname(os.path.abspath(args[0])))
+            runpy.run_path(args[0], run_name="__main__")
+    except Exception:
+        # Left uncaught, this would open an error dialog in the windowed build.
+        traceback.print_exc()
+        raise SystemExit(1)
+
+
+if __name__ == "__main__" and getattr(sys, 'frozen', False) and len(sys.argv) > 1:
+    run_as_python(sys.argv[1:])
+    sys.exit(0)
 
 
 splash_root = None

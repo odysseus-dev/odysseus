@@ -70,7 +70,20 @@ $dataArgs = @(
     "--add-data", "mcp_servers;mcp_servers",
     "--add-data", "services/hwfit/data;services/hwfit/data",
     "--add-data", "config;config",
-    "--add-data", ".env.example;.env.example"
+    "--add-data", ".env.example;.env.example",
+    # Modules below are also read or started as files at runtime.
+    "--add-data", "HARNESS_VERSION;.",
+    "--add-data", "resources;resources",
+    "--add-data", "integrations;integrations",
+    "--add-data", "routes/cookbook/package_probe.py;routes/cookbook",
+    "--add-data", "services/cookbook/llama_prebuilt.py;services/cookbook",
+    "--add-data", "services/hwfit/kv_cache.py;services/hwfit",
+    "--add-data", "src/containment_worker.py;src",
+    "--add-data", "src/landlock_launcher.py;src",
+    "--add-data", "src/live_browser_stealth.js;src",
+    "--add-data", "src/realesrgan_wheel_builder.py;src",
+    # Only imported by the bundled mcp_servers scripts, which PyInstaller does not scan.
+    "--hidden-import", "src.email_attachment_text"
 )
 
 & $pyExe -m PyInstaller --noconfirm --clean --onedir --noconsole --icon=static/icon.ico --name Odysseus @dataArgs launcher.py

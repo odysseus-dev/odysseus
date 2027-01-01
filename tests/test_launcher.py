@@ -1,11 +1,14 @@
 # tests/test_launcher.py
 import sys
 import os
+import subprocess
 from pathlib import Path
 from unittest import mock
 import pytest
 
 from launcher import NullWriter, create_tray_image, on_open_browser, on_exit, open_browser
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_frozen_multiprocessing_bootstrap_precedes_gui_and_app_imports():
@@ -15,6 +18,53 @@ def test_frozen_multiprocessing_bootstrap_precedes_gui_and_app_imports():
     splash = source.index("if getattr(sys, 'frozen', False):")
     app_import = source.index("from app import app")
     assert freeze < splash < app_import
+
+
+def test_frozen_child_scripts_run_before_gui_and_app_imports():
+    source = (ROOT / "launcher.py").read_text(encoding="utf-8")
+
+    dispatch = source.index("run_as_python(sys.argv[1:])")
+    assert dispatch < source.index("import tkinter as tk") < source.index("from app import app")
+
+
+def _run_as_python(*args):
+    code = "import sys, launcher; launcher.run_as_python(sys.argv[1:])"
+    return subprocess.run(
+        [sys.executable, "-c", code, *args], cwd=ROOT, capture_output=True, encoding="utf-8", timeout=60,
+    )
+
+
+def test_run_as_python_script_gets_arguments_and_its_own_folder(tmp_path):
+    (tmp_path / "sibling_helper.py").write_text("VALUE = 'sibling'", encoding="utf-8")
+    script = tmp_path / "child.py"
+    script.write_text(
+        "import sys, sibling_helper\n"
+        "if __name__ == '__main__':\n"
+        "    print(sibling_helper.VALUE, sys.argv[1:], '\u043f\u0440\u0438\u0432\u0435\u0442')\n",
+        encoding="utf-8",
+    )
+    result = _run_as_python(str(script), "--flag", "x")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "sibling ['--flag', 'x'] \u043f\u0440\u0438\u0432\u0435\u0442"
+
+
+def test_run_as_python_accepts_interpreter_flags_before_code():
+    result = _run_as_python("-I", "-X", "utf8", "-c", "import sys; print(sys.argv); sys.exit(7)", "arg")
+    assert result.returncode == 7
+    assert result.stdout.strip() == "['-c', 'arg']"
+
+
+def test_run_as_python_reports_errors_on_stderr():
+    result = _run_as_python("-c", "raise ValueError('boom')")
+    assert result.returncode == 1
+    assert "ValueError: boom" in result.stderr
+
+
+def test_null_writer_can_be_a_child_process_stream():
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; print('x', file=sys.stderr)"], stderr=NullWriter(), timeout=60,
+    )
+    assert result.returncode == 0
 
 
 def test_null_writer():
