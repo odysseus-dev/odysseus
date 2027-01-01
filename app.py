@@ -1295,7 +1295,7 @@ async def get_debug_info(request: Request):
     key_fields = {
         "brave": "brave_api_key", "google_pse": "google_pse_key", "tavily": "tavily_api_key",
         "serper": "serper_api_key", "you_com": "ydc_api_key",
-        "keenable": "keenable_api_key", "exa": "exa_api_key",
+        "keenable": "keenable_api_key", "exa": "exa_api_key", "parallel": "parallel_api_key",
     }
     legacy = bool(str(s.get("search_api_key") or "").strip())
     keys = {p: bool(str(s.get(f) or "").strip()) or (legacy and p not in OPTIONAL_KEY_PROVIDERS) for p, f in key_fields.items()}

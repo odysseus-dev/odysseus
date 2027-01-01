@@ -1,4 +1,4 @@
-"""Web search through the hosted MCP servers of Keenable and Exa.
+"""Web search through the hosted MCP servers of Keenable, Exa and Parallel.
 
 Each server answers a bare JSON-RPC ``tools/call`` POST, with no handshake and no
 transport session, so this needs neither the ``mcp`` SDK nor a server registered
@@ -12,6 +12,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from textwrap import shorten
 from typing import List, Optional
+from uuid import uuid4
 
 import httpx
 
@@ -36,6 +37,11 @@ _KEENABLE_URL = "https://api.keenable.ai/mcp"
 # The tool Exa lists by default has no date or SafeSearch setting and answers in
 # prose. This one has both and answers in JSON, but has to be asked for by name.
 _EXA_URL = "https://mcp.exa.ai/mcp?tools=web_search_advanced_exa"
+_PARALLEL_URL = "https://search.parallel.ai/mcp"
+
+# Parallel asks a client to make up one id and keep it: it meters the free tier
+# by it. This one lasts as long as the process and says nothing about who asks.
+_PARALLEL_SESSION_ID = uuid4().hex
 
 _WINDOW_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}
 
@@ -222,3 +228,33 @@ def exa_search(query: str, count: Optional[int] = None, time_filter: Optional[st
     return _search(
         "exa", _EXA_URL, "web_search_advanced_exa", arguments, headers, "highlights", "publishedDate",
     )
+
+
+# ── Parallel ──
+
+def parallel_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
+    """Search using Parallel. Works without a key; PARALLEL_API_KEY is optional.
+
+    Its tool takes no number of results (it sends ten), no date and no
+    SafeSearch setting.
+    """
+    if not query or not query.strip():
+        return []
+    windowed = time_filter in _WINDOW_DAYS
+    arguments = {
+        "objective": f"{query}. Only pages published in the past {time_filter}." if windowed else query,
+        "search_queries": [query],
+        "session_id": _PARALLEL_SESSION_ID,
+    }
+    headers = {}
+    api_key = _get_provider_key("parallel")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    results = _search(
+        "parallel", _PARALLEL_URL, "web_search", arguments, headers, "excerpts", "publish_date",
+    )
+    if windowed:
+        # The objective favours recent pages without holding Parallel to them.
+        start = _window_start(time_filter)
+        results = [hit for hit in results if not hit["age"] or hit["age"] >= start]
+    return results[:_clamp_count(count, 10)]

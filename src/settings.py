@@ -103,7 +103,8 @@ DEFAULT_SETTINGS = {
     #     You.com       safesearch=off/moderate/strict
     #     Keenable      moderation=moderate/strict (omitted for "off")
     #     Exa           moderation=true (omitted for "off"; no middle tier)
-    # Providers NOT touched: Tavily (no SafeSearch knob; filters at index time)
+    # Providers NOT touched: Tavily (no SafeSearch knob; filters at index time),
+    # Parallel (no SafeSearch knob)
     # and any custom backend reached via search_url — they keep whatever the
     # backend itself decides, so operators stay in control of self-hosted /
     # niche search instances.
@@ -120,6 +121,7 @@ DEFAULT_SETTINGS = {
     "ydc_api_key": "",
     "keenable_api_key": "",
     "exa_api_key": "",
+    "parallel_api_key": "",
     "research_endpoint_id": "",
     "research_model": "",
     "research_search_provider": "",
