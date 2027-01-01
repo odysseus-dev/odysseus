@@ -70,6 +70,12 @@ def _repeats(task) -> bool:
             and getattr(task, "schedule", None) not in (None, "once"))
 
 
+# "Remind me every Monday to water the plants" is about watering the plants.
+_TYPED_REMINDER = re.compile(
+    r"(?:please )?(?:remind (?:me|us)|send (?:me|us) a reminder)\b[^.!?,;]{0,60}?\b(?:to|that) (?P<about>[^.!?;]+)[.!]?",
+    re.I)
+
+
 def _due_prompt(task) -> str:
     """The task's prompt, saying that its time has come.
 
@@ -78,6 +84,11 @@ def _due_prompt(task) -> str:
     """
     if not _repeats(task):
         return task.prompt
+    from src.agent_runtime.authority import _task_request
+    reminder = _TYPED_REMINDER.fullmatch(" ".join(_task_request(task.prompt or "").split()))
+    if reminder:
+        from src.reminder_text import reminder_task_prompt
+        return reminder_task_prompt(reminder["about"].strip())
     return f"{task.prompt}\n\n(This is already scheduled. Give me this time's message.)"
 
 

@@ -1995,6 +1995,7 @@ def match_one_off_task(args, user_text):
     if args.get('action') != 'create':
         return
     text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    from src.reminder_text import REMINDER_TASK, reminder_task_prompt
     asks = re.search(r'\bremind\s+(?:me|us)\b', text, re.I)
     if (asks and prompt and not _REPEATS.search(text) and not re.search(r'\bwhen(?:ever)?\b', text, re.I)
             and not _LEAD_TIME.search(text) and _delayed_start(text) is not None):
@@ -2005,10 +2006,8 @@ def match_one_off_task(args, user_text):
         args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
     reminder = (asks and args.get('task_type') in (None, '', 'llm') and prompt
                 and args.get('output_target') in (None, '', 'session', 'notification', 'reminder'))
-    if reminder and not prompt.startswith(_REMINDER_TASK):
-        args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
-                          'Write the reminder to them in one short line. Do not do it for them and do not set another '
-                          'reminder. Look something up only when the reminder asks for information.')
+    if reminder and not prompt.startswith(REMINDER_TASK):
+        args['prompt'] = reminder_task_prompt(prompt)
         args['output_target'] = 'notification'
     if args.get('trigger_type') not in (None, '', 'schedule'):
         return
@@ -2032,8 +2031,6 @@ def match_one_off_task(args, user_text):
 
 _ASKS_FOR_INFORMATION = re.compile(
     r'\b(?:what|which|how|who|whether|weather|news|summary|summari[sz]e|(?:send|show|tell|give)\s+me)\b', re.I)
-# Read on its own when the task runs, "Check the oven" looks like an order to do it.
-_REMINDER_TASK = 'It is time to remind the user of this:'
 
 
 def _single_moment(args, text):
