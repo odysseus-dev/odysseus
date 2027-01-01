@@ -1263,6 +1263,7 @@ class TaskScheduler:
             # previous llm/research run's model. The executors set it once the
             # model is resolved.
             self._last_run_model = None
+            skipped = ""
             from src.interactive_gate import bypass_foreground_gate, clear_foreground_gate_bypass
             if gate_foreground:
                 self._interruptible[asyncio.current_task()] = task.owner
@@ -1289,6 +1290,9 @@ class TaskScheduler:
                         outcome = result.outcome if isinstance(result, RunText) else None
                         actual_model = outcome.actual_model if outcome is not None else None
                         run.status = outcome.scheduler_status if outcome is not None else "success"
+                        skipped = outcome.skipped_steps if outcome is not None else ""
+                        if skipped:
+                            result = RunText(f"{result}\n\n_{skipped}_", outcome)
                         run.result = str(result)
                         # Retain the gate's reason and unverified distinction in
                         # the existing log column without changing run statuses.
@@ -1431,7 +1435,8 @@ class TaskScheduler:
                 self._log_to_assistant(db, task, run.result or "[success]")
 
             # Task chaining — trigger the next task on success
-            if run.status == "success" and task.then_task_id and not getattr(self, '_stopping', False):
+            if (run.status == "success" and not skipped and task.then_task_id
+                    and not getattr(self, '_stopping', False)):
                 chain_id = task.then_task_id
                 chain_task = db.query(ScheduledTask).filter(ScheduledTask.id == chain_id).first()
                 if not chain_task or chain_task.owner != task.owner:
