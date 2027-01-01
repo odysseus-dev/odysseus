@@ -4054,8 +4054,8 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["mark_read", "mark_unread", "archive", "delete", "junk"],
-                        "description": "What to do to every selected message.",
+                        "enum": ["mark_read", "mark_unread", "archive", "unarchive", "delete", "junk"],
+                        "description": "What to do to every selected message. unarchive puts archived emails back in the inbox (folder=Archive).",
                     },
                     "uids": {
                         "type": "array",
@@ -4179,6 +4179,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     return result
 
 
+_UNARCHIVE_HELP = (
+    "it is not in {folder}. An archived email gets a new UID. "
+    "Use list_emails with folder=Archive, then unarchive with that UID and folder=Archive.")
 _UNMARKED_FAILURE = re.compile(
     r"(?:Failed to |No matching UIDs |Unknown (?:bulk|email state) action|Unknown tool"
     r"|(?:Unsubscribe|Unblock sender|Block sender|Spam scan|Unsubscribe scan|Bulk \w*) failed\b)")
@@ -4775,15 +4778,13 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 ok = _unarchive_email(uid, folder, account=acct)
                 if ok:
                     return [TextContent(type="text", text=f"Moved UID {uid} back to the inbox")]
-                return [TextContent(type="text", text=(
-                    f"Failed to unarchive UID {uid}: it is not in {folder}. An archived email gets a new UID. "
-                    "Use list_emails with folder=Archive, then unarchive with that UID and folder=Archive."))]
+                return [TextContent(type="text", text=f"Failed to unarchive UID {uid}: {_UNARCHIVE_HELP.format(folder=folder)}")]
             return [TextContent(type="text", text=f"Unknown email state action: {action!r}")]
 
         elif name == "bulk_email":
             _clear_email_list_cache()
             action = arguments.get("action", "")
-            folder = arguments.get("folder", "INBOX")
+            folder = arguments.get("folder") or ("Archive" if action == "unarchive" else "INBOX")
             all_unread = bool(arguments.get("all_unread", False))
             uids = arguments.get("uids") or []
             if all_unread:
@@ -4808,6 +4809,9 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     cfg = _load_config(acct)
                     changed_n = _bulk_move(uids, folder, cfg["archive_folder"], account=acct, role="archive", subjects=subjects)
                     verb = "archived"
+                elif action == "unarchive":
+                    changed_n = _bulk_move(uids, folder, "INBOX", account=acct, role="inbox", subjects=subjects)
+                    verb = "moved back to the inbox"
                 elif action == "junk":
                     cfg = _load_config(acct)
                     junk_folder = cfg.get("junk_folder") or "Junk"
@@ -4823,11 +4827,13 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                         changed_n = _bulk_move(uids, folder, cfg["trash_folder"], account=acct, role="trash", subjects=subjects)
                         verb = "moved to Trash"
                 else:
-                    return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/delete/junk.")]
+                    return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/unarchive/delete/junk.")]
             except _MissingMailFolder:
                 raise
             except Exception as e:
                 return [TextContent(type="text", text=f"Bulk {action} failed after partial work: {e}")]
+            if changed_n <= 0 and action == "unarchive":
+                return [TextContent(type="text", text=f"Failed to unarchive: {_UNARCHIVE_HELP.format(folder=folder)}")]
             if changed_n <= 0:
                 return [TextContent(type="text", text=f"No matching UIDs found in {folder}; 0 of {requested_n} email(s) {verb}.")]
             if requested_n and changed_n == 0:
