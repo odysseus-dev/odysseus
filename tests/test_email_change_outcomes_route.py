@@ -206,7 +206,11 @@ def played(tmp_path_factory):
 def test_the_chat_says_what_happened_to_the_mail(played, change, outcome, model):
     turn = played[f"{change} {outcome}"][model]
     fact = OUTCOMES[change, outcome][1]
-    assert turn["shown"] == [fact] and turn["saved"] == fact
+    if model == "Ajax":
+        # Ajax's words stay. The result follows unless everything went as Ajax says.
+        assert turn["saved"] == ("Done." if outcome == "done" else f"Done.\n\n{fact}")
+    else:
+        assert turn["shown"] == [fact] and turn["saved"] == fact
     # Nothing asks the model to make the change again.
     assert turn["calls"] == [CHANGES[change][2][0].removeprefix("mcp__email__")]
 
@@ -221,18 +225,20 @@ def test_a_draft_before_the_send(played, model):
 def test_nothing_more_is_sent_after_an_unknown_send(played, model):
     turn = played["draft, unknown"][model]
     assert turn["calls"] == ["draft_email", "send_email"]
-    assert OUTCOMES["send", "unknown"][1] in turn["saved"] and "couldn't" not in turn["saved"]
-    assert "try again" not in turn["saved"]
+    assert turn["saved"].endswith(OUTCOMES["send", "unknown"][1])
+    if model != "Ajax":
+        assert "couldn't" not in turn["saved"] and "try again" not in turn["saved"]
     # The model learns why, and is not asked to correct the call and retry.
     assert "may already have arrived" in turn["told"][-1] and "Check its arguments" not in " ".join(turn["told"])
 
 
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("claim", FALSE_CLAIMS)
-def test_a_draft_is_never_called_sent(played, claim, model):
+def test_a_false_sent_claim_gets_the_result(played, claim, model):
     turn = played[claim][model]
     assert turn["calls"] == ["draft_email"]
-    assert turn["saved"] == "A draft to bob@example.com was saved. It has not been sent."
+    fact = "A draft to bob@example.com was saved. It has not been sent."
+    assert turn["saved"] == (f"{claim}\n\n{fact}" if model == "Ajax" else fact)
 
 
 def test_both_engines_were_used(played):

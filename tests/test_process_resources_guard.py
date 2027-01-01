@@ -194,3 +194,104 @@ def test_a_workspace_in_the_data_folder_is_not_its_own_alias(tmp_path, project):
     os.link(data / "deep" / "er" / "state.json", workspace / "state")
     with pytest.raises(ResourceIdentityError):
         guard_launch_workspace(FilesystemRoot.seal(str(workspace), owner="alice"))
+
+
+@pytest.fixture
+def inspected(monkeypatch):
+    """Files that the guard reads one by one."""
+    paths, lstat = [], os.lstat
+
+    def recorded(path, **options):
+        paths.append(str(path))
+        return lstat(path, **options)
+
+    monkeypatch.setattr(os, "lstat", recorded)
+    return paths
+
+
+def _fill(folder, count=200):
+    for number in range(count):
+        (folder / f"{number}.txt").write_text("x", encoding="utf-8")
+
+
+def test_files_of_a_large_workspace_are_not_read_one_by_one(project, inspected):
+    data, workspace, guard = project
+    _fill(workspace)
+    guard()
+    assert str(data / "deep" / "er" / "state.json") in inspected
+    assert not [path for path in inspected if path.endswith(".txt")]
+
+
+def test_a_small_workspace_does_not_pay_for_a_large_data_folder(project, inspected):
+    data, workspace, guard = project
+    (workspace / "only.txt").write_text("x", encoding="utf-8")
+    _fill(data)
+    guard()
+    assert [path for path in inspected if path.endswith(".txt")] == [str(workspace / "only.txt")]
+
+
+@pytest.mark.parametrize("count", [0, 1, 60])
+def test_a_large_data_folder_is_not_listed_past_the_workspace_size(project, monkeypatch, count):
+    data, workspace, guard = project
+    _fill(workspace, count)
+    for number in range(300):
+        (data / str(number)).mkdir()
+        (data / str(number) / "state.json").write_text("{}", encoding="utf-8")
+    listed, scandir = [], os.scandir
+
+    def recorded(path="."):
+        listed.append(str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", recorded)
+    guard()
+    # One file per folder, besides the data folder itself and the two of the fixture.
+    assert len([path for path in listed if path.startswith(str(data))]) <= count + 3
+
+
+def test_a_file_deleted_during_the_scan_does_not_stop_commands(project, monkeypatch):
+    from src.agent_runtime import process_resources
+
+    data, workspace, guard = project
+    gone = workspace / "gone.txt"
+
+    def deleted_meanwhile(*args, **options):
+        gone.unlink()
+        return True
+
+    monkeypatch.setattr(process_resources, "_state_has_second_names", deleted_meanwhile)
+    gone.write_text("x", encoding="utf-8")
+    guard()
+    gone.write_text("x", encoding="utf-8")
+    os.link(data / "app.db", workspace / "x")
+    with pytest.raises(ResourceIdentityError, match="aliases server control state"):
+        guard()
+
+
+def test_hardlinks_in_a_large_workspace_are_still_compared(tmp_path, project):
+    data, workspace, guard = project
+    _fill(workspace)
+    os.link(workspace / "0.txt", tmp_path / "package-store")
+    guard()
+    state = data / "deep" / "er" / "state.json"
+    os.link(state, tmp_path / "backup")
+    guard()
+    os.link(state, workspace / "node_modules" / "x")
+    with pytest.raises(ResourceIdentityError, match="aliases server control state"):
+        guard()
+
+
+def test_state_that_cannot_be_listed_does_not_rule_out_an_alias(project, monkeypatch):
+    data, workspace, guard = project
+    _fill(workspace)
+    os.link(data / "app.db", workspace / "x")
+    scandir = os.scandir
+
+    def unreadable(path="."):
+        if str(path) == str(data / "deep"):
+            raise PermissionError(path)
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", unreadable)
+    with pytest.raises(ResourceIdentityError):
+        guard()

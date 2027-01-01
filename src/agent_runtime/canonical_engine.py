@@ -347,10 +347,20 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
             normalized_name, args = normalize_native_function_args(name, args)
             if not denial_only:
                 schema = offered.get(normalized_name, schema)
+        parameters = schema.get('parameters') or {'type': 'object'}
         try:
-            jsonschema.validate(args, schema.get('parameters') or {'type': 'object'})
+            jsonschema.validate(args, parameters)
         except jsonschema.ValidationError as exc:
-            raise RunValidationError(_argument_diagnostic(exc)) from exc
+            diagnostic = _argument_diagnostic(exc)
+            # Name them all at once. A model that corrects one at a time runs out of tries.
+            errors = jsonschema.validators.validator_for(parameters)(parameters).iter_errors(args)
+            refused = {error.absolute_path[0] for error in errors
+                       if len(error.absolute_path) == 1 and error.instance is None}
+            nulls = [field for field in parameters.get('properties') or {} if field in refused]
+            if len(nulls) > 1:
+                diagnostic += (f". These fields cannot be null: {', '.join(nulls)}. "
+                               "Give each one a value, or leave it out if it is optional")
+            raise RunValidationError(diagnostic) from exc
         if (note_body_required and name == "manage_notes" and not denial_only
                 and args.get("action") in {"add", "update"}
                 # The request's body belongs to one call. A call that carries its

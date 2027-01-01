@@ -21,7 +21,7 @@ from mcp_servers import email_server
 from src import clean_agent_preview as preview
 from src.agent_evidence import CompletionRequirements, CompletionStatus
 from src.agent_runtime import effect_adapters as adapters
-from src.agent_runtime.completion import _ledger, completion_answer
+from src.agent_runtime.completion import _ajax_answer, _ledger, completion_answer
 from src.agent_runtime.effect_log import EffectLog
 from src.agent_runtime.journal import ActionJournal
 from src.agent_runtime.remote_resources import BoundBackendOperation
@@ -47,8 +47,8 @@ MAYBE_SENT = ("It is not known whether the email to bob@example.com was sent. Ch
               "because sending it again could deliver it twice.")
 
 
-def answer(tmp_path, monkeypatch, steps, text, *, asked=True):
-    """The checked answer of a turn in which these mail calls ran."""
+def answer(tmp_path, monkeypatch, steps, text, *, asked=True, ajax=False):
+    """The checked answer of a turn in which these mail calls ran. Ajax's own words are kept."""
     journal = ActionJournal()
     journal.effects = EffectLog(journal.run_id, directory=tmp_path / "fx")
     for (tool, arguments), report in steps:
@@ -68,7 +68,28 @@ def answer(tmp_path, monkeypatch, steps, text, *, asked=True):
     ledger = _ledger(journal, CompletionRequirements(action_requested=asked))
     decision = ledger.evaluate()
     assert decision.status is CompletionStatus.UNVERIFIED
-    return completion_answer(text, ledger, decision)
+    shown = completion_answer(text, ledger, decision)
+    return _ajax_answer(text, ledger, shown[1]) if ajax else shown
+
+
+PART = "Done — 2 email(s) moved to Trash. 1 of the 3 requested were not in INBOX and were not changed."
+
+
+@pytest.mark.parametrize("step, text, line", [
+    ((DELETE_TWO, TRASHED), "Done.", ""),
+    ((DELETE_TWO, TRASHED), "I deleted both emails.", ""),
+    ((SEND_BOB, SENT), "I told Bob that you will be late.", ""),
+    ((DRAFT_BOB, DRAFTED), "The draft is ready for you to review.", ""),
+    ((DELETE_TWO, TRASHED), "No changes were made.", "2 emails were moved to Trash."),
+    ((DELETE_TWO, PART), "All three emails were deleted.", "2 of 3 emails were moved to Trash. The rest was not changed."),
+    ((DRAFT_BOB, DRAFTED), "Email sent to Bob.", "A draft to bob@example.com was saved. It has not been sent."),
+    ((SEND_BOB, "Error: The email was not sent: refused"), "Email sent to Bob.", "The email to bob@example.com was not sent."),
+    ((SEND_BOB, TimeoutError("timed out")), "It couldn't be sent. Shall I try again?", MAYBE_SENT),
+    ((SEND_BOB, TimeoutError("timed out")), MAYBE_SENT, ""),
+])
+def test_ajax_keeps_its_words_and_the_result_follows(tmp_path, monkeypatch, step, text, line):
+    shown = answer(tmp_path, monkeypatch, [step], text, ajax=True)
+    assert shown == (f"{text}\n\n{line}" if line else text)
 
 
 @pytest.mark.parametrize("claim", ["Done.", "All done!", "I {verb} the email.", "No changes were made."])
