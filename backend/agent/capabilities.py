@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 import json
 import re
 
+from src.email_targets import named_accounts
 from src.turn_contract import canonical_tool
 from src.tool_capabilities import (
     ToolEffect, capabilities_for_action,
@@ -462,6 +463,9 @@ def requested_email_changes(text, history=()):
     """
     text = normalize_request_text(text).strip()
     if explicitly_read_only_request(text):
+        return {}
+    if len(named_accounts(text)) > 1:
+        # A call does not say which part of the request it belongs to.
         return {}
     about_mail = _history_is_about_mail(text, history)
     found, asks, rest = set(), False, text

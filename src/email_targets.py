@@ -254,6 +254,13 @@ def _describe(row):
         f' from {json.dumps(sender, ensure_ascii=False)}' if sender else '')
 
 
+def named_accounts(text):
+    """The accounts a request names as "in my ... account", each once."""
+    names = (' '.join(_ANY_ACCOUNT.sub(' ', name).split())
+             for name in _ACCOUNT_IN_REQUEST.findall(str(text or '').replace('\u2019', "'")))
+    return list({name.casefold(): name for name in names if name}.values())
+
+
 class EmailTargets:
     """Where this conversation has shown each email UID."""
 
@@ -298,9 +305,7 @@ class EmailTargets:
     def outside_named_account(self, args, user_text):
         """An error when the user named an account and the change is for another one."""
         account = str(args.get('account') or '').strip()
-        names = [' '.join(_ANY_ACCOUNT.sub(' ', name).split())
-                 for name in _ACCOUNT_IN_REQUEST.findall(str(user_text or '').replace('\u2019', "'"))]
-        names = [name for name in names if name]
+        names = named_accounts(user_text)
         if not account or not names:
             return None
         chosen = self._named_account(account)

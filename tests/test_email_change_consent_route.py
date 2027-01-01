@@ -191,6 +191,8 @@ STILL_ASKS = {
     "a bare yes after an order that ran": [
         ("Delete the emails from Weekly Deals", [SEARCH, DELETE, "Deleted. Shall I look up your bank statement?"]),
         ("Sure", [SEARCH, BULK_DELETE])],
+    "two accounts": [("Find the emails from Anna in my Work account and delete the emails from Weekly Deals in my "
+                      "Fixture account", [SEARCH, DELETE])],
     "a summary": [("Send me an email summary", [LIST, UNASKED["send"]])],
     "a forbidden change": [("Never search and delete my emails", [SEARCH, DELETE])],
     "ask me first": [("Ask me first, then delete those emails", [SEARCH, DELETE])],
@@ -336,6 +338,7 @@ DELETES, ARCHIVES = {"delete_email", "bulk_email"}, {"archive_email", "bulk_emai
     ("Delete the emails from Weekly Deals in my Fixture account", DELETES),
     ("Find the emails from Weekly Deals in my Fixture account and delete them", DELETES),
     ("Archive all emails in my work email account", ARCHIVES),
+    ("Find the emails from Bob in my Work account, then delete the emails from Bob in my work account", DELETES),
     ("Move the emails from Bob in my Work account to the trash", DELETES),
     ("Send that email to Trash", DELETES),
     ("Send the emails from Weekly Deals to Trash", DELETES),
@@ -396,6 +399,9 @@ def test_those_points_at_mail_only_after_the_user_named_mail(text, tools):
     "Remove the email in my GitHub account",
     "Remove the email from my GitHub account",
     "Delete my email account",
+    "Find the emails from Anna in my Work account and delete the emails from Weekly Deals in my Fixture account",
+    "Delete the emails from Weekly Deals in my Fixture account and find the emails from Anna in my Work account",
+    "Archive the emails from Anna in my Work account and delete the emails from Bob in my Fixture account",
     "Delete the emails from Bob in my notes in my Work account",
     "Delete the emails from Bob unless they are in my Work account",
     "Delete those files in my Work account",
