@@ -13,7 +13,7 @@ from routes import chat_helpers
 from routes.search import search_routes
 from services.search import images as search_images
 from services.search import url_guard
-from src import outbound_fetch
+from src import local_server, outbound_fetch
 
 
 class _FakeResponse:
@@ -27,6 +27,18 @@ class _FakeResponse:
 
     def json(self):
         return self._payload
+
+
+@pytest.fixture(autouse=True)
+def available_server(monkeypatch):
+    monkeypatch.setattr(local_server, "answers", lambda url: True)
+
+
+def test_image_search_skips_unavailable_local_server(monkeypatch):
+    monkeypatch.setattr(search_images, "_get_search_instance", lambda: "http://localhost:8080")
+    monkeypatch.setattr(local_server, "answers", lambda url: False)
+    monkeypatch.setattr(search_images, "safe_httpx_request", lambda *a, **kw: pytest.fail("sent request"))
+    assert search_images.image_search("mountains") == []
 
 
 def test_image_search_normalizes_rows_and_uses_safe_httpx_request(monkeypatch):
