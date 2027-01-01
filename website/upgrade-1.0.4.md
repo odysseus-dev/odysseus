@@ -151,4 +151,4 @@ Do not point 1.0.3 at a `data/` directory that 1.0.4 has already migrated. Alway
    From 1.0.4 on, a task can have its own time zone. 1.0.3 ignores it and reads the time as UTC, so a task set to 9:00 in New York runs at 9:00 UTC.
    - **If you restored your 1.0.3 backup,** the tasks are back as they were before the upgrade. Tasks you created or changed in 1.0.4 are not in it. If you add them again in 1.0.3, check the next run that the **Tasks** view shows.
    - **If 1.0.3 runs on data that 1.0.4 has used,** for example because you had no backup, check the time of every task you created or gave a new time in 1.0.4, and correct it in the **Tasks** view.
-   - **If you later update that data again,** check the next run of these tasks once more. The first one can still be at the wrong time.
+   - **If you later update that data again,** set the time of every task you corrected in 1.0.3 again in the **Tasks** view. The newer version reads it in the task's own time zone, so a time you corrected to 14:00 UTC becomes 14:00 in New York. For a task you did not correct, only the first run can still be at the wrong time.
