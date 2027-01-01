@@ -93,6 +93,17 @@ def _user_day(moment: datetime) -> str:
         return moment.date().isoformat()
 
 
+def _is_blank_placeholder(value) -> bool:
+    """True for values a small model fills in to mean "not provided"."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, dict):
+        return all(_is_blank_placeholder(v) for v in value.values())
+    return False
+
+
 def _normalize_local_event_times(args: dict) -> dict:
     args = dict(args)
     split_local_time_text(args)
@@ -100,6 +111,9 @@ def _normalize_local_event_times(args: dict) -> dict:
         if field not in args:
             continue
         value = args[field]
+        if _is_blank_placeholder(value):
+            del args[field]
+            continue
         if not isinstance(value, dict):
             raise ValueError(f'{field} must contain date and time fields')
         day, clock = value.get('date'), value.get('time')
