@@ -861,7 +861,7 @@ def _truncate_text_to_token_budget(text: str, token_budget: int) -> str:
         return text
 
     notice = (
-        "\n\n[Notice: the pasted message was too large for this model's context "
+        "\n\n[Notice: this text was too large for this model's context "
         "window, so Odysseus kept the beginning and end.]"
     )
     # Binary replacement characters and dense scripts can approach one token
@@ -1011,11 +1011,18 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
             ("[Conversation summary", "Conversation Summary")
         )
 
-    _primers = [m for m in system_msgs if _is_research_primer(m)]
     _summaries = [m for m in system_msgs if _is_compaction_summary(m)]
     _non_essential = [
         m for m in system_msgs
         if not _is_research_primer(m) and not _is_compaction_summary(m)
+    ]
+    # A report that does not fit next to the question is shortened, with some room left for other turns.
+    question = [m for m in convo_msgs if _is_direct_user_message(m)][-1:]
+    room = budget - _text_tokens(_non_essential[:1] + _summaries + question)
+    report_limit = max(64, min(room, budget // 4), room - budget // 4)
+    _primers = [
+        m if _text_tokens([m]) <= room else _truncate_message_to_token_budget(m, report_limit)
+        for m in system_msgs if _is_research_primer(m)
     ]
     # The base prompt and the conversation summary are the minimum state
     # needed to continue a task. Summaries used to be classified as ordinary
@@ -1050,7 +1057,7 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
         return _sanitize_tool_messages(result + protected_msgs + convo_msgs)
 
     # Still too big — truncate the first system message (but keep more than 500 chars)
-    if essential_system:
+    if essential_system and not _is_research_primer(essential_system[0]):
         sys_text = essential_system[0].get("content", "")
         if len(sys_text) > 2000:
             truncated_system = dict(essential_system[0])

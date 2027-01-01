@@ -73,7 +73,7 @@ class TestTrimForContext:
         trimmed = trim_for_context(messages, context_length=1024, reserve_tokens=256)
 
         assert trimmed[-1]["role"] == "user"
-        assert "pasted message was too large" in trimmed[-1]["content"]
+        assert "this text was too large" in trimmed[-1]["content"]
         assert estimate_tokens(trimmed) <= 768
 
     def test_dense_unicode_tool_arguments_use_shared_estimator(self):
@@ -148,7 +148,7 @@ class TestTrimForContext:
         user_msgs = [m for m in trimmed if m.get("role") == "user"]
         assert len(user_msgs) == 1
         content = user_msgs[0]["content"]
-        assert "pasted message was too large" in content
+        assert "this text was too large" in content
         assert content.startswith("A")
         assert len(content) < len(huge)
 
@@ -161,7 +161,7 @@ class TestTrimForContext:
         trimmed = trim_for_context(messages, context_length=2048, reserve_tokens=512)
 
         assert trimmed[-1]["role"] == "user"
-        assert "pasted message was too large" in trimmed[-1]["content"]
+        assert "this text was too large" in trimmed[-1]["content"]
         assert "old-0" not in "\n".join(str(m.get("content", "")) for m in trimmed)
 
     def test_keeps_latest_user_request_before_bulky_tool_outputs(self):
