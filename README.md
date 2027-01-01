@@ -30,6 +30,8 @@
 
 ## Quick Start
 
+### With Docker
+
 You need Docker.
 
 ```bash
@@ -41,39 +43,33 @@ docker compose up -d --build
 
 Open `http://localhost:7011` when the containers are healthy and create your account.
 
-For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
+### Without Docker
 
-`dev` is the default branch and gets changes first. Use [`main`](https://github.com/odysseus-dev/odysseus/tree/main) for the more curated version.
+On Windows and macOS, this is the better choice for running models on your own computer.
 
-### Run locally (without Docker)
-
-From the cloned `odysseus` directory, use the launcher for your platform:
-
-**Windows** (Python 3.11+):
+**Windows:** install [Python 3.11.5+](https://www.python.org/downloads/) and [Git for Windows](https://git-scm.com/download/win), then run this in PowerShell:
 
 ```powershell
+git clone -b main https://github.com/odysseus-dev/odysseus.git
+cd odysseus
 powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1
 ```
 
-**macOS**:
+**macOS:** install [Homebrew](https://brew.sh), then run this in Terminal:
 
 ```bash
+git clone -b main https://github.com/odysseus-dev/odysseus.git
+cd odysseus
 ./start-macos.sh
 ```
 
-The launchers create a virtual environment, install dependencies, run setup, and start the server. Open the URL printed in the terminal (Windows defaults to `http://localhost:7000`; macOS defaults to `http://localhost:7860`).
+The first start takes a few minutes. Your browser then opens `http://localhost:7000` on Windows or `http://localhost:7860` on macOS, where you create your account.
 
-**Manual Linux / macOS** (Python 3.11+):
+### More options
 
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-python setup.py
-python -m uvicorn app:app --host 127.0.0.1 --port 7000
-```
+For Linux without Docker, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
 
-For the manual path, open `http://localhost:7000`. Use the admin credentials from setup; if setup generates a temporary password, it prints it in the terminal. Cookbook background jobs also require `tmux`, and vector memory/RAG require a reachable ChromaDB server. See the [native setup instructions](website/setup.md#native-linux--macos) and [Windows notes](website/setup.md#native-windows) for platform details.
+`dev` is the default branch and gets changes first. Use [`main`](https://github.com/odysseus-dev/odysseus/tree/main) for the more curated version.
 
 ## What You Get
 

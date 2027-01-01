@@ -60,7 +60,8 @@ Browse current tags at <https://github.com/odysseus-dev/odysseus/pkgs/container/
 Open `http://localhost:7011` when the containers are healthy and create your
 account in the browser. Docker Compose binds the web UI to `127.0.0.1` on host
 port `7011` by default (container port `7000`). If `7011` is taken, set
-`APP_PORT=7012` in `.env` and recreate the container. Set `APP_BIND=0.0.0.0`
+`APP_PORT=7012` in `.env` and recreate the container. If `8080` is taken, SearXNG
+cannot start: set `SEARXNG_HOST_PORT=8081` the same way. Set `APP_BIND=0.0.0.0`
 only when you intentionally want LAN/reverse-proxy access.
 
 > **On Apple Silicon (M-series) Macs:** Docker can't reach the Metal GPU, so
@@ -175,7 +176,8 @@ COMPOSE_FILE=docker-compose.yml:docker/host-workspace.yml
 ODYSSEUS_HOST_WORKSPACE_DIR=/Users/you/Projects
 ```
 
-On Windows, put `;` instead of `:` between the two files. New chats then start in
+When you run Docker from Windows, put `;` instead of `:` between the two files;
+inside WSL2, keep `:`. New chats then start in
 that folder, and the agent can read, change and delete everything in it. If
 `COMPOSE_FILE` is already set, add `docker/host-workspace.yml` to the end of it.
 Commands still run inside the container: for an agent that uses your computer's
@@ -232,6 +234,16 @@ scripts/check-docker-gpu.sh --enable-nvidia-overlay
 # Full assisted setup — install toolkit, then enable overlay if passthrough works:
 scripts/check-docker-gpu.sh --install-nvidia-toolkit --enable-nvidia-overlay
 ```
+
+**Separator in `COMPOSE_FILE`.** When you run `docker compose` from Windows
+(PowerShell or Git Bash), put `;` between the files. Inside WSL2 or on Linux, use
+`:`, as in the examples on this page. From Git Bash, `--enable-nvidia-overlay`
+writes `:` and `docker compose` then fails, so correct the line in `.env`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml;docker/gpu.nvidia.yml
+```
+
 #### Arch Linux NVIDIA Docker notes
 
 On Arch Linux, verify the host NVIDIA driver and Docker GPU passthrough before enabling the Odysseus NVIDIA overlay.
@@ -423,6 +435,13 @@ macOS.
 
 ### Native Windows
 
+**Requirements:** install these first.
+
+- [Python 3.11.5+](https://www.python.org/downloads/).
+- [Git for Windows](https://git-scm.com/download/win). The commands below use it to
+  get Odysseus, Cookbook needs it to download and launch models, including Ajax, and
+  it provides the agent's Bash tool.
+
 **One-command launcher** (creates the venv, installs deps, runs setup, starts the
 server; safe to re-run):
 
@@ -460,12 +479,6 @@ The manual `uvicorn` command takes the same address as `--host 0.0.0.0`. Bind
 outside loopback only for a trusted LAN/VPN such as Tailscale: keep
 `AUTH_ENABLED=true` and do not expose the port directly to the public internet.
 
-**Requirements:** Python 3.11.5+. The core app (chat, agent, memory, documents,
-email, calendar, deep research) runs fully native. For full **Cookbook** background
-model downloads, also install
-[Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
-It also provides the agent's Bash tool.
-
 **No sandbox on native Windows and macOS:** in a signed-in administrator's chat, the
 agent's Bash and Python run as your own user and can reach all your files, including
 Odysseus's own data and logins. To turn them off, use **Settings > Agent Tools > Agent >
@@ -475,8 +488,7 @@ The launcher also starts a local ChromaDB for memory and document search and ope
 your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
 Local GPU *serving* of vLLM/SGLang needs Linux/WSL2. On native Windows, Cookbook
 can download and serve local GGUF models (including Ajax) directly with
-llama.cpp (Cookbook installs `llama-server` automatically on first launch). It
-needs Git for Windows both to download and to launch models. You can also use
+llama.cpp (Cookbook installs `llama-server` automatically on first launch). You can also use
 [Ollama](https://ollama.com/download) and point Odysseus at
 `http://localhost:11434/v1` in Settings.
 
@@ -557,6 +569,10 @@ automatically alongside Ajax (its first start downloads a 1.7 GB helper model
 and registers it for you). Without an NVIDIA GPU or Apple Silicon, Router
 defaults to **Off** because it would be too slow, and Odysseus selects tools
 itself.
+
+On native Windows, Router runs on the processor even with an NVIDIA GPU. In our
+test it answered too slowly to be used, so Odysseus selected the tools itself. You
+can set **Router** to **Off** before you click **Launch**.
 
 ### 3. Versions and hardware
 
