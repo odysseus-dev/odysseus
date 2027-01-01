@@ -207,9 +207,11 @@ def _ajax_router_address(cmd: str, remote: str | None) -> str:
 def _register_ajax_router(cmd: str, remote: str | None) -> str:
     """Save the address of the Ajax Router launched by `cmd` and return it."""
     from src.settings import load_settings, save_settings
+    from src.spec_router import end_pause
 
     url = _ajax_router_address(cmd, remote)
     save_settings({**load_settings(), "ajax_router_url": url})
+    end_pause()
     return url
 
 

@@ -382,6 +382,72 @@ def test_a_router_that_is_too_slow_is_left_alone(monkeypatch):
     assert router.enabled()
 
 
+@pytest.fixture
+def starting_router(monkeypatch, tmp_path):
+    """A saved router that refuses connections until `up` is set."""
+    from types import SimpleNamespace
+
+    import httpx
+    import src.settings as settings
+    import src.spec_router as router
+
+    state = SimpleNamespace(up=False, calls=0, router=router)
+
+    def reply(request):
+        state.calls += 1
+        if not state.up:
+            raise httpx.ConnectError("refused", request=request)
+        question, = json.loads(request.content)["questions"]
+        answer = {"tool": {"choice": "t1", "probabilities": {"t1": 0.9}},
+                  "thinking": {"choice": "direct", "probabilities": {"direct": 0.9}}}[question]
+        return httpx.Response(200, json={"answers": {question: answer}})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(router.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(reply), **kw))
+    for name in ("URL", "MODEL", "TIMEOUT", "MIN_CONF"):
+        monkeypatch.delenv(f"ODYSSEUS_SPEC_ROUTER_{name}", raising=False)
+    monkeypatch.delenv("ODYSSEUS_SPEC_THINK_ROUTER", raising=False)
+    monkeypatch.setattr(router, "_slow_answers", 0)
+    monkeypatch.setattr(router, "_paused_until", 0.0)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", str(tmp_path / "settings.json"))
+    settings._invalidate_caches()
+    settings.save_settings({**settings.load_settings(), "ajax_router_url": "http://127.0.0.1:8766"})
+    yield state
+    settings._invalidate_caches()
+
+
+async def _ask_both_routers(router, warm_up=False):
+    from src.first_prompt_warm_up import warming_up
+
+    warming_up.set(warm_up)
+    tools = [{"type": "function", "function": {"name": "web_search"}}]
+    picked = await router.spec_route_tools_async("weather?", tools, return_decision=True)
+    return picked, await router.route_thinking_async("weather?")
+
+
+def test_a_warm_up_before_the_router_is_up_does_not_pause_it(starting_router):
+    import asyncio
+
+    for _ in range(2):
+        assert asyncio.run(_ask_both_routers(starting_router.router, warm_up=True)) == ((set(), False), None)
+    assert starting_router.calls == 4 and not starting_router.router.paused()
+    starting_router.up = True
+    picked, thinking = asyncio.run(_ask_both_routers(starting_router.router))
+    assert picked == ({"web_search"}, True) and thinking["think"] is False
+
+
+def test_a_message_before_the_router_is_up_pauses_it_only_until_it_answers(starting_router):
+    import asyncio
+    from routes.cookbook_routes import _register_ajax_router
+
+    asyncio.run(_ask_both_routers(starting_router.router))
+    assert starting_router.router.paused()
+    starting_router.up = True
+    _register_ajax_router(ROUTER_CMD, None)
+    picked, thinking = asyncio.run(_ask_both_routers(starting_router.router))
+    assert picked == ({"web_search"}, True) and thinking["think"] is False
+
+
 @pytest.mark.parametrize("has_weights", [True, False])
 def test_mlx_starts_without_mtp_when_the_download_has_no_mtp_weights(tmp_path, has_weights):
     import runpy

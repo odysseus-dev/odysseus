@@ -120,7 +120,7 @@ def _most_recent_owned_document(db, Document, owner: Optional[str], active_only:
     return q.order_by(Document.updated_at.desc()).first()
 
 
-def update_document_if_current(db, document, *, content, version, language):
+def update_document_if_current(db, document, *, content, version, language, title=None):
     """Update the selected row only if its observed revision is still current."""
     from core.database import Document
 
@@ -137,10 +137,11 @@ def update_document_if_current(db, document, *, content, version, language):
             Document.current_content: content,
             Document.version_count: version,
             Document.language: language,
+            **({Document.title: title} if title else {}),
         }, synchronize_session=False) == 1
 
 
-def _commit_editor_version(db, document, version, *, language):
+def _commit_editor_version(db, document, version, *, language, title=None):
     """Publish the row, version history and (only after commit) a receipt binding.
 
     Standalone and cross-session document tools retain normal persistence. They
@@ -158,7 +159,8 @@ def _commit_editor_version(db, document, version, *, language):
             and bound.document_id == document.id and document.session_id == bound.thread_id):
         before = EditorRevision.from_document(document, owner=bound.owner, session_id=bound.thread_id)
         before.require(bound)
-    if not update_document_if_current(db, document, content=version.content, version=version.version_number, language=language):
+    if not update_document_if_current(
+            db, document, content=version.content, version=version.version_number, language=language, title=title):
         return False
     db.add(version)
     if before is not None:
@@ -175,6 +177,33 @@ def _commit_editor_version(db, document, version, *, language):
     if before is not None:
         action._editor_commit = commit
     return True
+
+
+def _rename_document(db, doc, title):
+    import uuid
+    from src.database import DocumentVersion
+
+    version = DocumentVersion(
+        id=str(uuid.uuid4()),
+        document_id=doc.id,
+        version_number=doc.version_count + 1,
+        content=doc.current_content or "",
+        summary=f"Renamed by {_active_model or 'AI'}",
+        source="ai",
+    )
+    doc_id, language = doc.id, doc.language
+    if not _commit_editor_version(db, doc, version, language=language, title=title):
+        return _document_revision_conflict()
+    return {
+        "action": "edit",
+        "doc_id": doc_id,
+        "title": title,
+        "language": language,
+        "content": version.content,
+        "version": version.version_number,
+        "applied": 1,
+        "skipped": 0,
+    }
 
 
 def _document_revision_conflict():
@@ -356,6 +385,14 @@ def _coerce_email_document_content(existing: str, incoming: str) -> str:
     if old_history and not incoming_history:
         body = (body.strip() + "\n\n" + old_history).strip()
     return header.rstrip() + "\n---\n" + body
+
+def split_title_block(content: str) -> tuple:
+    """Return the new title and the remaining edit blocks."""
+    match = re.match(r'\s*<<<TITLE>>>[ \t]*\r?\n?(.*?)\r?\n?<<<END>>>[ \t]*\r?\n?', content or '', re.DOTALL)
+    if not match:
+        return None, content
+    return ' '.join(match.group(1).split())[:200] or None, content[match.end():]
+
 
 def parse_edit_blocks(content: str) -> list:
     """Parse canonical or compact FIND/REPLACE edit blocks."""
@@ -778,6 +815,8 @@ class UpdateDocumentTool:
         import uuid
         from src.database import SessionLocal, Document, DocumentVersion
 
+        new_title, content = split_title_block(content)
+
         target_id = ctx.get("doc_id", None) or _active_document_id
         owner = ctx.get("owner")
 
@@ -807,11 +846,15 @@ class UpdateDocumentTool:
             if version_error:
                 return version_error
 
+            if new_title and not content.strip():
+                return _rename_document(db, doc, new_title)
             is_email_doc = doc.language == "email" or _looks_like_email_document(doc.current_content or "", doc.title or "")
             new_content = _coerce_email_document_content(doc.current_content or "", content) if is_email_doc else content.strip()
             language = "email" if is_email_doc else doc.language
 
             if new_content == (doc.current_content or ""):
+                if new_title:
+                    return _rename_document(db, doc, new_title)
                 return {
                     "error": "No update applied — replacement content is unchanged",
                     "exit_code": 1,
@@ -842,13 +885,13 @@ class UpdateDocumentTool:
                 summary=f"Updated by {_active_model or 'AI'}",
                 source="ai",
             )
-            if not _commit_editor_version(db, doc, ver, language=language):
+            if not _commit_editor_version(db, doc, ver, language=language, title=new_title):
                 return _document_revision_conflict()
 
             return {
                 "action": "update",
                 "doc_id": target_id,
-                "title": doc.title,
+                "title": new_title or doc.title,
                 "language": doc.language,
                 "content": new_content,
                 "version": new_ver,
@@ -953,8 +996,11 @@ class EditDocumentTool:
         target_id = ctx.get("doc_id", None) or _active_document_id
         owner = ctx.get("owner")
 
+        new_title, content = split_title_block(content)
         edits = parse_edit_blocks(content)
-        if not edits:
+        if new_title:
+            edits = [edit for edit in edits if edit["find"] != edit["replace"]]
+        if not edits and not new_title:
             return {"error": "No valid <<<FIND>>>...<<<REPLACE>>>...<<<END>>> blocks found"}
 
         db = SessionLocal()
@@ -984,6 +1030,9 @@ class EditDocumentTool:
             version_error = _approved_document_version_error(doc, ctx)
             if version_error:
                 return version_error
+
+            if not edits:
+                return _rename_document(db, doc, new_title)
 
             is_email_doc = doc.language == "email" or _looks_like_email_document(doc.current_content or "", doc.title or "")
             blank_find_edits = [e for e in edits if not (e.get("find") or "").strip()]
@@ -1129,13 +1178,13 @@ class EditDocumentTool:
                     summary=f"Edited by {_active_model or 'AI'} ({applied} edit(s))",
                     source="ai",
                 )
-                if not _commit_editor_version(db, doc, ver, language=doc.language):
+                if not _commit_editor_version(db, doc, ver, language=doc.language, title=new_title):
                     return _document_revision_conflict()
 
                 result = {
                     "action": "edit",
                     "doc_id": target_id,
-                    "title": doc.title,
+                    "title": new_title or doc.title,
                     "language": doc.language,
                     "content": updated_content,
                     "version": new_ver,

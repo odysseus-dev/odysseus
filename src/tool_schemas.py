@@ -786,7 +786,8 @@ FUNCTION_TOOL_SCHEMAS = [
                             "required": ["find", "replace"]
                         }
                     },
-                    "more": {"type": "boolean", "description": "Set true when more affected passages remain for a following edit batch."}
+                    "more": {"type": "boolean", "description": "Set true when more affected passages remain for a following edit batch."},
+                    "title": {"type": "string", "description": "New document title. Only to rename the document; the text stays the same without edits."}
                 },
                 "required": []
             }
@@ -827,7 +828,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "content": {"type": "string", "description": "Complete new document content"}
+                    "content": {"type": "string", "description": "Complete new document content"},
+                    "title": {"type": "string", "description": "New document title. To only rename, leave content empty."}
                 },
                 "required": ["content"]
             }
@@ -2206,6 +2208,13 @@ def _repair_truncated_readonly_inspect_args(
     return None
 
 
+def _with_document_title(args, content):
+    title = args.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return content
+    return f"<<<TITLE>>>\n{' '.join(title.split())}\n<<<END>>>\n{content}"
+
+
 def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock]:
     """Convert a native function call into a ToolBlock for the existing execution pipeline."""
     tool_type = _TOOL_NAME_MAP.get(name, name)
@@ -2441,6 +2450,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
                     f'<<<FIND>>>\n{edit.get("find", "")}\n<<<{marker}>>>\n{edit.get("replace", "")}\n<<<END>>>'
                 )
             content = "\n".join(blocks)
+        content = _with_document_title(args, content)
     elif tool_type == "suggest_document":
         blocks = []
         suggestions = args.get("suggestions", [])
@@ -2454,7 +2464,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
             )
         content = "\n".join(blocks)
     elif tool_type == "update_document":
-        content = args.get("content", "")
+        content = _with_document_title(args, args.get("content", ""))
     elif tool_type == "search_chats":
         content = args.get("query", "")
     elif tool_type == "chat_with_model":

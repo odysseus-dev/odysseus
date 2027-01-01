@@ -1770,7 +1770,8 @@ from src.agent_runtime.authority import (
     bind_request_authority,
 )
 from src.agent_runtime.process_resources import (
-    active_process_operation, bind_process_operation, needs_process_binding, resolve_process_operation,
+    active_process_operation, bind_process_operation, guard_process_launch, needs_process_binding,
+    resolve_process_operation,
 )
 from src.browser_identity import (
     native_browser, parse_operation as parse_browser_operation, SESSION_ACTIONS, PAGE_FAILURE,
@@ -2336,6 +2337,7 @@ async def execute_tool_block(
     from core.account_operations import AccountBusy, admitted_account_operation
 
     try:
+        await guard_process_launch(process_operation)
         backend_operation.validate(client_runtime_context)
         if process_operation is not None and approval_claimed:
             process_operation = replace(process_operation, exact_approval=exact_approval)
@@ -2347,7 +2349,8 @@ async def execute_tool_block(
         with (admitted_account_operation(authority.owner),
               bind_request_authority(authority), bind_resource_operation(resource_operation),
               bind_backend_operation(backend_operation), bind_owned_operation(owned_operation),
-              bind_process_operation(process_operation), bind_browser_operation(browser_operation),
+              bind_process_operation(process_operation, workspace_guarded=True),
+              bind_browser_operation(browser_operation),
               network_isolation(isolate_network)):
             if not authority.owner_is_current():
                 raise AccountBusy("The account for this operation is no longer active.")
