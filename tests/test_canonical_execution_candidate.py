@@ -708,20 +708,24 @@ async def test_two_cloud_sessions_keep_separate_authority_and_journals(monkeypat
 
 
 @pytest.mark.parametrize('entry', ['main', 'wrapped'])
-async def test_unsupported_spec_cohort_is_refused_before_helper_inference(monkeypatch, security_admin, entry):
+async def test_spec_mode_without_a_contract_runs_unrouted_with_the_ordinary_offer(monkeypatch, security_admin, entry):
     from src import spec_router
     from src.agent_runtime import model_tool_surface
     async def forbidden(*args, **kwargs):
-        pytest.fail('legacy helper inference ran before candidate preflight')
+        pytest.fail('the router ran without an admitted contract')
     monkeypatch.setattr(spec_router, 'spec_route_tools_async', forbidden)
-    monkeypatch.setattr(model_tool_surface, '_configured_model_tool_surface_raw', lambda *a, **k: 'spec')
-    requests = script(monkeypatch, [])
-    options = request(security_admin, entry)
-    options['turn_contract'] = None
-    chunks, _ = await run(options, entry)
-    assert not requests
-    assert any('Spec routing without an admitted contract' in chunk for chunk in chunks)
-    assert DONE not in chunks
+    offers = {}
+    for mode in ('full', 'spec'):
+        monkeypatch.setattr(model_tool_surface, '_configured_model_tool_surface_raw', lambda *a, **k: mode)
+        requests = script(monkeypatch, [frames(answer='A short story.')])
+        options = request(security_admin, entry)
+        options['messages'] = [{'role': 'user', 'content': 'Tell me a short story.'}]
+        options['turn_contract'] = None
+        chunks, _ = await run(options, entry)
+        assert len(requests) == 1, chunks
+        assert chunks.count(DONE) == 1
+        offers[mode] = {item['function']['name'] for item in requests[0][0]['tools'] or ()}
+    assert offers['spec'] == offers['full']
 
 
 @pytest.mark.parametrize('entry', ['main', 'wrapped'])

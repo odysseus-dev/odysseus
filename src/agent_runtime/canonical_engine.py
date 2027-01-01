@@ -665,14 +665,15 @@ async def stream_execution(options, profile):
                                       'completion checks are not supported. No action was performed.'})
                 yield 'data: [DONE]\n\n'
                 return
-            if options.get('turn_contract') is None:
-                raise RunValidationError('Spec routing without an admitted contract is unavailable')
+            # Skill tests, scheduled tasks and job follow-ups carry no contract, so
+            # there is no offer to route. They run as they do for any other model.
+            spec_surface = options.get('turn_contract') is not None
         hook = runtime_hooks.current_runtime_hook(invocation, role='OWNER')
         if hook is not None:
             if hook.abi_version != '1':
                 raise RunValidationError('Unsupported runtime hook ABI')
             hook.require_owner(invocation)
-            if spec_surface:
+            if tool_mode == 'spec':
                 raise RunValidationError('Spec routing is outside the held native cohort')
             if options.get('defer_context_shaping'):
                 raise RunValidationError('Deferred shaping is outside the held native cohort')
