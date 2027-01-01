@@ -455,9 +455,21 @@ async def do_manage_calendar(
             if end_dt <= start_dt:
                 end_dt = start_dt + timedelta(days=1)
 
+            # An all-day event has dates and no time zone. Compare it with the dates as they were written.
+            def as_written(raw):
+                return datetime.fromisoformat(parse_due_for_user(str(raw))).replace(tzinfo=None)
+
+            day_start = as_written(start_raw) if start_raw else start_dt
+            day_end = as_written(end_raw) if end_raw else day_start + (end_dt - start_dt)
+            # The end is not in the range, so a range that ends at midnight ends on the day before.
+            moment = timedelta(microseconds=1)
+            first_day_ends = datetime.combine(day_start, datetime.max.time())
+            last_day_ends = datetime.combine(max(day_end, day_start + moment) - moment, datetime.max.time())
+
             q = _event_query().filter(
-                CalendarEvent.dtstart < end_dt,
-                or_(CalendarEvent.dtend > start_dt, CalendarEvent.rrule != ""),
+                CalendarEvent.dtstart < max(end_dt, last_day_ends),
+                or_(CalendarEvent.dtend >= min(start_dt, datetime.combine(day_start, datetime.min.time())),
+                    CalendarEvent.rrule != ""),
                 CalendarEvent.status != "cancelled",
             )
             calendar_filter = args.get("calendar")
@@ -466,9 +478,17 @@ async def do_manage_calendar(
                     (CalendarEvent.calendar_id == calendar_filter) |
                     (CalendarCal.name == calendar_filter)
                 )
-            # A repeating event is stored once. Work out its dates as the Calendar does.
-            found = [_expand_rrule(ev, start_dt, end_dt, db=db, owner=owner) for ev in q.all()
-                     if (ev.rrule or "").strip() or ev.dtend > start_dt]
+            found = []
+            for ev in q.all():
+                start, end = start_dt, end_dt
+                if ev.all_day:
+                    # The end of an all-day event is the day after it, or the same day if it came from the Calendar form.
+                    start, end = first_day_ends, last_day_ends
+                    if ev.dtend.date() <= ev.dtstart.date():
+                        start -= min(timedelta(days=1), start - datetime.min)
+                if (ev.rrule or "").strip() or (ev.dtstart < end and ev.dtend > start):
+                    # A repeating event is stored once. Work out its dates as the Calendar does.
+                    found.append(_expand_rrule(ev, start, end, db=db, owner=owner))
             in_range = sum(map(len, found))
             if query_raw:
                 needle = str(query_raw).strip().lower()

@@ -959,8 +959,8 @@ def _expand_rrule(
     # Expand from start - duration so multi-day / overnight occurrences
     # that start before the window but end inside it are captured
     # (matching non-recurring overlap semantics: dtstart < end AND
-    # dtend > start).
-    expand_start = start - duration
+    # dtend > start). Nothing can start before year 1.
+    expand_start = start - min(duration, start - datetime.min)
     results = []
     truncated = False
     base = _event_to_dict(ev, db=db, owner=owner)
