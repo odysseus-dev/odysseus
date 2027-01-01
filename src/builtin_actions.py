@@ -2079,7 +2079,8 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                 if not due:
                     continue
                 # Inside the due window?
-                if abs((due - now).total_seconds()) > window.total_seconds():
+                # The scan runs every minute, so a reminder rings at most half a minute early.
+                if not -window <= due - now <= _td(seconds=30):
                     continue
                 # Recently pinged? Skip.
                 last = cache.get(n.id)

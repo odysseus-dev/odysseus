@@ -1874,6 +1874,7 @@ def split_local_times(name, args, user_text=''):
         split_local_time_text(args)
         match_named_weekday(args, user_text)
         match_named_day(args, user_text, 'local_start', 'local_end')
+        match_later_today(args, user_text, 'local_start', 'local_end')
         match_relative_start(args, user_text)
     elif tool == 'manage_tasks':
         match_one_off_task(args, user_text)
@@ -1944,7 +1945,17 @@ def match_one_off_task(args, user_text):
     if (args.get('action') != 'create' or args.get('trigger_type') not in (None, '', 'schedule')
             or any(args.get(key) for key in ('weekdays', 'cron_expression', 'day_of_month'))):
         return
+    if args.get('task_type') == 'action' and not args.get('action_name') and args.get('prompt'):
+        args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
+    if args.get('scheduled_date') and not args.get('schedule'):
+        args['schedule'] = 'once'
     text = str(user_text or '')
+    if args.get('task_type') in (None, '', 'llm') and args.get('prompt') and re.search(r'\bremind\s+(?:me|us)\b', text, re.I):
+        # Read on its own when the task runs, "Check the oven" looks like an order to do it.
+        args['prompt'] = (f'It is time to remind the user of this: {args["prompt"]}\n'
+                          'Write the reminder to them in one short line. Do not do it for them and do not set another '
+                          'reminder. Look something up only when the reminder asks for information.')
+        args.setdefault('output_target', 'notification')
     if not _REPEATS.search(text) and args.get('schedule') in (None, '', 'daily'):
         clock = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', str(args.get('scheduled_time') or ''))
         if _delayed_start(text) is not None and not _LEAD_TIME.search(text):
@@ -1968,6 +1979,34 @@ def match_one_off_task(args, user_text):
     if start is not None:
         args['scheduled_date'] = f'{start:%Y-%m-%dT%H:%M}'
     match_named_day(args, user_text, 'scheduled_date')
+    match_later_today(args, user_text, 'scheduled_date')
+
+
+def match_later_today(args, user_text, *keys):
+    """"Remind me at 9pm" means today while 9pm is still to come. Small models take the next day."""
+    text = str(user_text or '')
+    if (args.get('action') not in ('create', 'create_event') or not re.search(r'\bremind\s+me\s+at\b', text, re.I)
+            or any(rule.search(text) for rule in (_NAMED_DAY, _WEEKDAY, _WRITTEN_DATE, _REPEATS))
+            or re.search(r'\b(?:next|following|day|week|month)\b', text, re.I)):
+        return
+    from src.user_time import now_user_local
+    now = now_user_local().replace(tzinfo=None)
+    first = args.get(keys[0])
+    start = f"{first.get('date')}T{first.get('time')}" if isinstance(first, dict) else str(first or '')
+    try:
+        start = datetime.fromisoformat(start).replace(tzinfo=None)
+    except ValueError:
+        return
+    if start.date() != now.date() + timedelta(days=1) or start - timedelta(days=1) <= now:
+        return
+    for key in keys:
+        value = args.get(key)
+        written = str(value.get('date') if isinstance(value, dict) else value or '')
+        try:
+            moved = (date.fromisoformat(written[:10]) - timedelta(days=1)).isoformat()
+        except ValueError:
+            continue
+        args[key] = {**value, 'date': moved} if isinstance(value, dict) else moved + written[10:]
 
 
 def match_relative_start(args, user_text):

@@ -59,6 +59,9 @@ def test_calendar_event_moves_with_its_end():
 def test_a_reminder_for_one_moment_does_not_run_every_day(text, given, saved):
     args = {"action": "create", "prompt": "Call", **given}
     preview.split_local_times("manage_tasks", args, text)
+    if "emind me" in text:
+        assert "remind the user of this: Call\n" in args.pop("prompt") and args.pop("output_target") == "notification"
+        args["prompt"] = "Call"
     assert args == {"action": "create", "prompt": "Call", "schedule": "once", "scheduled_date": saved, "timezone": "UTC"}
 
 
@@ -76,3 +79,36 @@ def test_other_tasks_keep_their_schedule(text, given):
     preview.split_local_times("manage_tasks", args, text)
     args.pop("timezone", None)
     assert args == {"action": "create", **given}
+
+
+@pytest.mark.parametrize("text, day, saved", [
+    ("Remind me at 9pm to lock the door", 2, 1),
+    ("Remind me at 9pm to lock the door", 1, 1),
+    ("Remind me at 9pm to lock the door", 4, 4),
+    ("Remind me at 9pm tomorrow to lock the door", 2, 2),
+    ("Remind me at 9pm on Saturday to lock the door", 2, 2),
+    ("Remind me at 9pm the next day to lock the door", 2, 2),
+    ("Put dinner at 9pm in my calendar", 2, 2),
+])
+def test_a_time_still_to_come_is_today(text, day, saved):
+    event = {"action": "create_event", "local_start": {"date": f"2027-01-0{day}", "time": "21:00"},
+             "local_end": {"date": f"2027-01-0{day}", "time": "22:00"}}
+    preview.split_local_times("manage_calendar", event, text)
+    assert [event[key]["date"] for key in ("local_start", "local_end")] == [f"2027-01-0{saved}"] * 2
+    task = {"action": "create", "scheduled_date": f"2027-01-0{day}T21:00"}
+    preview.split_local_times("manage_tasks", task, text)
+    assert (task["schedule"], task["scheduled_date"]) == ("once", f"2027-01-0{saved}T21:00")
+
+
+def test_a_passed_time_stays_tomorrow():
+    event = {"action": "create_event", "local_start": {"date": "2027-01-02", "time": "09:00"}}
+    preview.split_local_times("manage_calendar", event, "Remind me at 9 to call")
+    assert event["local_start"]["date"] == "2027-01-02"
+
+
+@pytest.mark.parametrize("given, used", [
+    ({"prompt": "Call the bank"}, "llm"), ({}, "action"), ({"prompt": "x", "action_name": "ssh_command"}, "action")])
+def test_an_action_without_a_name_is_a_request_in_words(given, used):
+    args = {"action": "create", "task_type": "action", "schedule": "daily", **given}
+    preview.split_local_times("manage_tasks", args, "Every day call the bank")
+    assert args["task_type"] == used
