@@ -1945,10 +1945,16 @@ def match_one_off_task(args, user_text):
     if args.get('action') != 'create':
         return
     text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    asks = re.search(r'\bremind\s+(?:me|us)\b', text, re.I)
+    if (asks and prompt and not _REPEATS.search(text) and not re.search(r'\bwhen(?:ever)?\b', text, re.I)
+            and not _LEAD_TIME.search(text) and _delayed_start(text) is not None):
+        # "In 2 minutes" is a time. Small models also send "when a message is sent" or a cleanup action for it.
+        for key in ('trigger_type', 'trigger_event', 'trigger_count', 'task_type', 'action_name', 'output_target'):
+            args.pop(key, None)
     if args.get('task_type') == 'action' and not args.get('action_name') and prompt:
         args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
-    reminder = (args.get('task_type') in (None, '', 'llm') and prompt and not args.get('output_target')
-                and re.search(r'\bremind\s+(?:me|us)\b', text, re.I))
+    reminder = (asks and args.get('task_type') in (None, '', 'llm') and prompt
+                and args.get('output_target') in (None, '', 'session', 'notification', 'reminder'))
     if reminder and not prompt.startswith(_REMINDER_TASK):
         args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
                           'Write the reminder to them in one short line. Do not do it for them and do not set another '
