@@ -384,8 +384,9 @@ function _scheduleLabel(task) {
     }
     return 'Once';
   }
-  // A check-in keeps its time in the zone of its assistant, every other task in UTC.
-  const localTime = task.timezone ? `${t} (${task.timezone})` : _utcTimeToLocal(t);
+  // Without a zone the time is in UTC.
+  const localTime = task.timezone === _browserZone() ? t
+    : task.timezone ? `${t} (${task.timezone})` : _utcTimeToLocal(t);
   if (task.schedule === 'daily') return `Daily at ${localTime}`;
   if (task.schedule === 'weekly') {
     const day = DAYS_OF_WEEK[task.scheduled_day ?? 0];
@@ -397,6 +398,10 @@ function _scheduleLabel(task) {
     return `Monthly on ${d}${suffix} at ${localTime}`;
   }
   return task.schedule || '—';
+}
+
+function _browserZone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
 function _utcTimeToLocal(hhmm) {
@@ -1843,7 +1848,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         } else if (sched === 'cron') {
           const label = document.createElement('label');
           label.className = 'task-form-label';
-          label.textContent = `Cron expression (${existing?.timezone || 'UTC'})`;
+          label.textContent = `Cron expression (${existing?.timezone || (existing?.id ? 'UTC' : _browserZone())})`;
           schedOpts.appendChild(label);
           const inp = document.createElement('input');
           inp.type = 'text';
@@ -2137,6 +2142,9 @@ function _showForm(existing, initTaskType, initTriggerType) {
     if (triggerType === 'schedule') {
       const schedSelect = document.getElementById('task-form-schedule');
       payload.schedule = schedSelect?.value || 'daily';
+      // The day and the time are the user's own. A saved cron expression or built-in job stays in UTC.
+      const staysUtc = existing?.id && (payload.schedule === 'cron' || payload.task_type === 'action');
+      if (!existing?.timezone && !staysUtc) payload.timezone = _browserZone();
 
       if (payload.schedule === 'cron') {
         const cronVal = document.getElementById('task-form-cron')?.value?.trim();
@@ -2147,7 +2155,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
         payload.cron_expression = cronVal;
       } else {
         const timeVal = _getTimePickerValue('task-form-time-wrap');
-        payload.scheduled_time = existing?.timezone && payload.schedule !== 'once' ? timeVal : _localTimeToUtc(timeVal);
+        payload.scheduled_time = (existing?.timezone || payload.timezone) && payload.schedule !== 'once' ? timeVal : _localTimeToUtc(timeVal);
 
         const dayInput = document.getElementById('task-form-day');
         if (dayInput) payload.scheduled_day = parseInt(dayInput.value, 10);
@@ -2170,6 +2178,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
       payload.trigger_count = parseInt(countInput?.value || '5', 10);
     }
     // webhook: no extra fields needed, token is auto-generated server-side
+    if (triggerType !== 'schedule' && !existing?.timezone) payload.timezone = _browserZone();
 
     try {
       // Edit only when we have a real existing task (has an id). A draft
