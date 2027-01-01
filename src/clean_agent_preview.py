@@ -446,7 +446,7 @@ def preview_tool_result_text(result, tool, args):
                            if result.get('partial') or editor_batch_continues(tool, args) else
                            'Suggestions are queued for review.',
         }
-    if (canonical(tool) == 'manage_calendar' and isinstance(result.get('response'), str) and not result.get('output')
+    if (canonical(tool) in {'manage_calendar', 'manage_tasks'} and isinstance(result.get('response'), str) and not result.get('output')
             and ('events' in result or result.get('dtstart'))):
         from src.tools.calendar import calendar_result_for_model
         output = calendar_result_for_model(result)
@@ -1905,12 +1905,13 @@ def split_local_times(name, args, user_text=''):
         split_local_time_text(args)
         match_named_weekday(args, user_text)
         match_named_day(args, user_text, 'local_start', 'local_end')
+        match_later_today(args, user_text, 'local_start', 'local_end')
         match_relative_start(args, user_text)
-    elif tool == 'manage_tasks' and any(args.get(key) for key in LOCAL_TASK_TIMES):
-        from src.user_time import get_user_tz_name
-        if get_user_tz_name():
-            args['timezone'] = get_user_tz_name()
+    elif tool == 'manage_tasks':
         match_one_off_task(args, user_text)
+        from src.user_time import get_user_tz_name
+        if get_user_tz_name() and any(args.get(key) for key in LOCAL_TASK_TIMES):
+            args['timezone'] = get_user_tz_name()
 
 
 _COUNT = r'(\d{1,3}|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|half\s+an)'
@@ -1965,28 +1966,114 @@ def match_named_day(args, user_text, *keys):
             args[key] = {**value, 'date': moved} if isinstance(value, dict) else moved + str(value)[10:]
 
 
+_REPEATS = re.compile(
+    r'\b(?:every|each|daily|weekly|monthly|yearly|hourly|nightly|weekdays|weekends|repeat\w*|recurring|'
+    r'(?:morning|evening|night|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s)\b', re.I)
+
+
 def match_one_off_task(args, user_text):
-    """Save "in 20 minutes" and a full date in scheduled_time as a task that runs once."""
-    if args.get('action') != 'create' or any(args.get(key) for key in ('weekdays', 'cron_expression', 'day_of_month')):
+    """Save a reminder for one moment as a task that runs once. A task without a schedule runs every day."""
+    if args.get('action') != 'create':
+        return
+    text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    asks = re.search(r'\bremind\s+(?:me|us)\b', text, re.I)
+    if (asks and prompt and not _REPEATS.search(text) and not re.search(r'\bwhen(?:ever)?\b', text, re.I)
+            and not _LEAD_TIME.search(text) and _delayed_start(text) is not None):
+        # "In 2 minutes" is a time. Small models also send "when a message is sent" or a cleanup action for it.
+        for key in ('trigger_type', 'trigger_event', 'trigger_count', 'task_type', 'action_name', 'output_target'):
+            args.pop(key, None)
+    if args.get('task_type') == 'action' and not args.get('action_name') and prompt:
+        args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
+    reminder = (asks and args.get('task_type') in (None, '', 'llm') and prompt
+                and args.get('output_target') in (None, '', 'session', 'notification', 'reminder'))
+    if reminder and not prompt.startswith(_REMINDER_TASK):
+        args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
+                          'Write the reminder to them in one short line. Do not do it for them and do not set another '
+                          'reminder. Look something up only when the reminder asks for information.')
+        args['output_target'] = 'notification'
+    if args.get('trigger_type') not in (None, '', 'schedule'):
         return
     if re.match(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d', str(args.get('scheduled_time') or '')):
-        clock = args.pop('scheduled_time')
-        args.setdefault('scheduled_date', clock)
+        args.setdefault('scheduled_date', args.pop('scheduled_time'))
         args['schedule'] = 'once'
-    if args.get('schedule') != 'once':
-        return
-    start = None if _LEAD_TIME.search(str(user_text or '')) else _delayed_start(str(user_text or ''))
+    if args.get('scheduled_date') and not args.get('schedule'):
+        args['schedule'] = 'once'
+    start = None if _REPEATS.search(text) else _single_moment(args, text)
     if start is not None:
-        args['scheduled_date'] = f'{start:%Y-%m-%dT%H:%M}'
-    match_named_day(args, user_text, 'scheduled_date')
+        for key in ('weekdays', 'cron_expression', 'day_of_month', 'scheduled_day', 'scheduled_time'):
+            args.pop(key, None)
+        args.update(schedule='once', scheduled_date=f'{start:%Y-%m-%dT%H:%M}')
+    if args.get('schedule') == 'once':
+        match_named_day(args, user_text, 'scheduled_date')
+        match_later_today(args, user_text, 'scheduled_date')
+        if reminder and args.get('scheduled_date') and not _ASKS_FOR_INFORMATION.search(text):
+            # The calendar rings on time. A task waits for the model, and a chat can put it off.
+            args.update(prompt=prompt, output_target='reminder')
+
+
+_ASKS_FOR_INFORMATION = re.compile(
+    r'\b(?:what|which|how|who|whether|weather|news|summary|summari[sz]e|(?:send|show|tell|give)\s+me)\b', re.I)
+# Read on its own when the task runs, "Check the oven" looks like an order to do it.
+_REMINDER_TASK = 'It is time to remind the user of this:'
+
+
+def _single_moment(args, text):
+    """The one time a request without "every" or "daily" means, or None when its fields already say it."""
+    from src.user_time import now_user_local
+    if not _LEAD_TIME.search(text) and (start := _delayed_start(text)) is not None:
+        return start
+    clock = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', str(args.get('scheduled_time') or ''))
+    weekdays = {day.lower()[:3] for day in _WEEKDAY.findall(text)}
+    asked = re.search(r'\bremind\b', text, re.I) or _NAMED_DAY.search(text)
+    if clock is None or args.get('scheduled_date') or len(weekdays) > 1 or not asked or _MONTH_DAY.search(text):
+        return None
+    now = now_user_local().replace(tzinfo=None)
+    start = now.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
+    start += timedelta(days=start <= now)
+    if weekdays:
+        wanted = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun').index(weekdays.pop())
+        start += timedelta(days=(wanted - start.weekday()) % 7)
+    return start
+
+
+def match_later_today(args, user_text, *keys):
+    """"Remind me at 9pm" means today while 9pm is still to come. Small models take the next day."""
+    text = str(user_text or '')
+    if (args.get('action') not in ('create', 'create_event') or not re.search(r'\bremind\s+me\s+at\b', text, re.I)
+            or any(rule.search(text) for rule in (_NAMED_DAY, _WEEKDAY, _WRITTEN_DATE, _REPEATS))
+            or re.search(r'\b(?:next|following|day|week|month)\b', text, re.I)):
+        return
+    from src.user_time import now_user_local
+    now = now_user_local().replace(tzinfo=None)
+    first = args.get(keys[0])
+    start = f"{first.get('date')}T{first.get('time')}" if isinstance(first, dict) else str(first or '')
+    try:
+        start = datetime.fromisoformat(start).replace(tzinfo=None)
+    except ValueError:
+        return
+    if start.date() != now.date() + timedelta(days=1) or start - timedelta(days=1) <= now:
+        return
+    for key in keys:
+        value = args.get(key)
+        written = str(value.get('date') if isinstance(value, dict) else value or '')
+        try:
+            moved = (date.fromisoformat(written[:10]) - timedelta(days=1)).isoformat()
+        except ValueError:
+            continue
+        args[key] = {**value, 'date': moved} if isinstance(value, dict) else moved + written[10:]
 
 
 def match_relative_start(args, user_text):
     """Set the start of "in 20 minutes" from the clock, and remind at that time unless told otherwise."""
     text = str(user_text or '')
-    if args.get('action') != 'create_event' or _LEAD_TIME.search(text):
+    # In the same turn a small model can "correct" the time it has just set.
+    corrects = (args.get('action') == 'update_event' and args.get('local_start')
+                and re.search(r'\bremind\s+(?:me|us)\b', text, re.I))
+    if (args.get('action') != 'create_event' and not corrects) or _LEAD_TIME.search(text):
         return
     start = _delayed_start(text)
+    if corrects and start is None:
+        return
     if start is not None:
         for key in ('dtstart', 'dtend', 'local_end', 'timezone', 'all_day'):
             args.pop(key, None)
@@ -1995,6 +2082,9 @@ def match_relative_start(args, user_text):
         args['reminder_minutes'] = 0
 
 
+_MONTH_DAY = re.compile(
+    r'\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,4}[/-]\d{1,2}\b|'
+    r'\b(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\b(?:next|in)\s+(?:\w+\s+)?(?:week|month|day|year)s?\b', re.I)
 _WEEKDAY = re.compile(r'\b(mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b', re.I)
 _WRITTEN_DATE = re.compile(
     r'\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,4}[/-]\d{1,2}\b|\b(?:today|tomorrow|tonight|yesterday)\b|'
