@@ -45,7 +45,7 @@ from .providers import (
     _get_provider_key,
     _get_result_count,
 )
-from .mcp_providers import keenable_search
+from .mcp_providers import exa_search, keenable_search
 from .content import (
     fetch_webpage_content,
     extract_key_points,
@@ -126,6 +126,8 @@ def _call_provider(provider_name: str, query: str, count: int, time_filter: str 
         return you_com_search(query, count, time_filter)
     elif provider_name == "keenable":
         return keenable_search(query, count, time_filter)
+    elif provider_name == "exa":
+        return exa_search(query, count, time_filter)
     return []
 
 

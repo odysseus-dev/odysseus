@@ -28,13 +28,14 @@ PROVIDER_INFO = {
     # Keyless by default (free agent search); optional YDC_API_KEY upgrades
     # to the keyed Search API. needs_key stays False so fresh installs work.
     "you_com":  ("You.com",           False, False),
-    # Keyless through its hosted MCP server (see mcp_providers.py).
+    # Keyless through their hosted MCP servers (see mcp_providers.py).
     "keenable": ("Keenable",          False, False),
+    "exa":      ("Exa",               False, False),
     "disabled": ("Disabled",          False, False),
 }
 
 # Providers that work without a key and use one only when it is added.
-OPTIONAL_KEY_PROVIDERS = frozenset({"you_com", "keenable"})
+OPTIONAL_KEY_PROVIDERS = frozenset({"you_com", "keenable", "exa"})
 
 
 # ── Settings helpers ──
@@ -74,6 +75,7 @@ def _get_provider_key(provider: str) -> str:
         "serper": "serper_api_key",
         "you_com": "ydc_api_key",
         "keenable": "keenable_api_key",
+        "exa": "exa_api_key",
     }
     field = key_map.get(provider, "")
     if field:
@@ -95,6 +97,7 @@ def _get_provider_key(provider: str) -> str:
         "serper": ("SERPER_API_KEY",),
         "you_com": ("YDC_API_KEY",),
         "keenable": ("KEENABLE_API_KEY",),
+        "exa": ("EXA_API_KEY",),
     }
     for env_name in env_map.get(provider, ()):
         value = (os.environ.get(env_name) or "").strip()
@@ -167,6 +170,8 @@ def _safesearch_for(provider: str) -> Optional[str]:
         return level
     if provider == "keenable":
         return None if level == "off" else level
+    if provider == "exa":
+        return None if level == "off" else "on"
     return None
 
 

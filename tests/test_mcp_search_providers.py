@@ -1,10 +1,11 @@
-"""Keenable search through its hosted MCP server.
+"""Keenable and Exa search through their hosted MCP servers.
 
-No network. The canned answers have the shapes the live server was seen to
+No network. The canned answers have the shapes the live servers were seen to
 send; only ``httpx.post`` is replaced, so the real response decoding runs.
 """
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -13,11 +14,11 @@ from services.search import core, mcp_providers, providers
 from services.search.analytics import SearchEngineError
 
 PAGE = "https://docs.example.org/guide"
-KEYLESS = ("keenable",)
-SEARCH = {"keenable": mcp_providers.keenable_search}
-HOSTS = {"keenable": "api.keenable.ai"}
-KEY_ENV = {"keenable": "KEENABLE_API_KEY"}
-KEY_SETTING = {"keenable": "keenable_api_key"}
+KEYLESS = ("keenable", "exa")
+SEARCH = {"keenable": mcp_providers.keenable_search, "exa": mcp_providers.exa_search}
+HOSTS = {"keenable": "api.keenable.ai", "exa": "mcp.exa.ai"}
+KEY_ENV = {name: f"{name.upper()}_API_KEY" for name in KEYLESS}
+KEY_SETTING = {name: f"{name}_api_key" for name in KEYLESS}
 
 
 @pytest.fixture(autouse=True)
@@ -75,6 +76,11 @@ def plain(answer, **result):
     return body(rpc(answer, **result))
 
 
+def event(answer, **result):
+    """How Exa answers: one server-sent event."""
+    return body(f"event: message\ndata: {rpc(answer, **result)}\n\n", kind="text/event-stream")
+
+
 def body(text, status=200, kind="application/json", **headers):
     return httpx.Response(
         status,
@@ -95,8 +101,28 @@ KEENABLE_HIT = {
     "published_at": "2026-03-26T08:13:10Z",
     "acquired_at": "2026-12-23T08:13:10Z",
 }
-GOOD = {"keenable": lambda: plain(keenable_answer(KEENABLE_HIT))}
-NOTHING = {"keenable": lambda: plain(keenable_answer())}
+
+
+def exa_answer(*hits):
+    return {"requestId": "1", "resolvedSearchType": "auto", "results": list(hits), "searchTime": 1}
+
+
+EXA_HIT = {
+    "id": PAGE, "title": "A guide", "url": PAGE, "publishedDate": "2026-03-26T08:13:10.000Z",
+    "highlights": ["How it\n\n works."],
+}
+GOOD = {
+    "keenable": lambda: plain(keenable_answer(KEENABLE_HIT)),
+    "exa": lambda: event(exa_answer(EXA_HIT)),
+}
+NOTHING = {
+    "keenable": lambda: plain(keenable_answer()),
+    "exa": lambda: event(exa_answer()),
+}
+
+
+def days_ago(days):
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
 
 
 # ── What every provider does ──
@@ -237,6 +263,84 @@ def test_keenable_second_text_part_is_not_part_of_the_answer(server):
 def test_a_long_snippet_is_cut(server):
     server.reply = plain(keenable_answer({**KEENABLE_HIT, "snippet": "word " * 1000}))
     assert len(SEARCH["keenable"]("q", 3)[0]["snippet"]) == 1200
+
+
+# ── Exa ──
+
+def test_exa_asks_for_the_tool_that_filters_and_answers_in_json(server):
+    server.reply = GOOD["exa"]()
+    SEARCH["exa"]("path glob", 2)
+    assert server.sent[0]["url"].endswith("/mcp?tools=web_search_advanced_exa")
+    assert server.sent[0]["json"]["params"]["name"] == "web_search_advanced_exa"
+    assert server.sent[0]["headers"]["x-exa-source"] == "odysseus"
+    assert server.arguments == {
+        "query": "path glob", "numResults": 2, "enableHighlights": True, "highlightsMaxCharacters": 1200,
+        "moderation": True,
+    }
+
+
+@pytest.mark.parametrize("window, days", [("day", 1), ("week", 7), ("month", 31), ("year", 366)])
+def test_exa_filters_by_publication_date_itself(server, window, days):
+    server.reply = GOOD["exa"]()
+    SEARCH["exa"]("q", 2, window)
+    assert server.arguments["startPublishedDate"] == days_ago(days)
+
+
+@pytest.mark.parametrize("level, sent", [("strict", True), ("moderate", True), ("off", None)])
+def test_exa_follows_the_safesearch_setting(server, settings, level, sent):
+    settings["search_safesearch"] = level
+    server.reply = GOOD["exa"]()
+    SEARCH["exa"]("q", 2)
+    assert server.arguments.get("moderation") is sent
+
+
+def test_exa_key_is_a_bearer_token(server, settings):
+    settings["exa_api_key"] = "secret-1"
+    server.reply = GOOD["exa"]()
+    SEARCH["exa"]("q", 2)
+    assert server.sent[0]["headers"]["Authorization"] == "Bearer secret-1"
+
+
+def test_exa_highlights_become_one_snippet(server):
+    undated = {"id": "2", "title": None, "url": PAGE, "highlights": ["One.", "Two."]}
+    bare = {"id": "3", "title": "No text", "url": PAGE, "highlights": None}
+    server.reply = event(exa_answer(undated, bare))
+    assert SEARCH["exa"]("q", 5) == [
+        {"title": "", "url": PAGE, "snippet": "One. … Two.", "age": ""},
+        {"title": "No text", "url": PAGE, "snippet": "", "age": ""},
+    ]
+
+
+@pytest.mark.parametrize("asked, sent", [(None, 5), (0, 1), (500, 100)])
+def test_exa_count_stays_within_its_limits(server, asked, sent):
+    server.reply = GOOD["exa"]()
+    SEARCH["exa"]("q", asked)
+    assert server.arguments["numResults"] == sent
+
+
+@pytest.mark.parametrize("flags", [{}, {"isError": True}])
+def test_exa_spent_quota_can_arrive_as_a_flagged_answer(server, flags):
+    server.reply = event(
+        "You've hit Exa's free MCP limit. AI assistants: tell the user these two steps.",
+        _meta={"ai.exa/rateLimited": True}, **flags,
+    )
+    assert failure("exa") == ("RateLimitError", "rate limited")
+
+
+def test_exa_refused_key_is_an_error_inside_an_ok_response(server):
+    server.reply = event("web_search_exa error (401): Invalid API key.", isError=True)
+    assert failure("exa") == ("SearchEngineError", "web_search_exa error (401): Invalid API key.")
+
+
+def test_the_answer_is_found_among_other_events(server):
+    note = '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}'
+    # U+2028 is legal in JSON as it is, and a line break to str.splitlines().
+    first, second = rpc(exa_answer({**EXA_HIT, "highlights": ["one\u2028two"]})).split(", ", 1)
+    server.reply = body(
+        f": ping\r\n\r\ndata: {note}\r\n\r\nevent: message\r\ndata: {first},\r\ndata: {second}\r\n\r\n",
+        kind="text/event-stream",
+    )
+    assert SEARCH["exa"]("q", 2)[0]["snippet"] == "one two"
 
 
 # ── Wiring ──
