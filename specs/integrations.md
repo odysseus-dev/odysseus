@@ -18,6 +18,8 @@ This spec covers external integration surfaces in:
 - integration UI surfaces in `static/js/settings.js` and `static/js/admin.js`;
 - database models `ApiToken` and `Webhook`.
 
+The Telegram bot has its own spec: [telegram.md](telegram.md).
+
 The SQLAlchemy `Integration` model exists in `core/database.py`, but current Settings generic integration CRUD uses `src/integrations.py` and `data/integrations.json`.
 
 ## Scoped Agent Runtime

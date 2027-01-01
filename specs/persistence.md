@@ -94,6 +94,7 @@ Current JSON/local stores include:
 - `data/auth.json` for users, password hashes, TOTP, privileges, and auth settings;
 - `data/sessions.json` for persisted browser session tokens;
 - `data/settings.json`, user preferences, feature flags, integration settings, and `data/embedding_endpoint.json`;
+- `data/telegram.json` for the encrypted Telegram bot token, account links and update position (see [telegram.md](telegram.md));
 - presets, API key manager state, memory/skills state, upload metadata, personal docs indexes, research JSON, background jobs, contacts/vault JSON, and task/cookbook auxiliary state.
 
 Cookbook state lives under the shared `DATA_DIR` path through the `COOKBOOK_STATE_FILE` constant. Search cache/analytics, FastEmbed cache fallback, uploads, generated media, logs, and auxiliary SQLite stores also resolve from shared data-dir constants and must work with source, Docker, and frozen data-dir defaults.
