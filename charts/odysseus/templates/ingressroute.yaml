@@ -1,0 +1,93 @@
+{{- if .Values.ingressRoute.enabled -}}
+{{- $ir := .Values.ingressRoute -}}
+{{- $fullName := include "odysseus.fullname" . -}}
+{{- $svc := include "odysseus.app.fullname" . -}}
+{{- $port := .Values.odysseus.service.port -}}
+{{- $hosts := $ir.hosts -}}
+{{- if not $hosts -}}
+{{- fail "ingressRoute.hosts must contain at least one host when ingressRoute.enabled is true" -}}
+{{- end -}}
+{{- $hostMatchers := list -}}
+{{- range $hosts -}}
+{{- $hostMatchers = append $hostMatchers (printf "Host(`%s`)" .) -}}
+{{- end -}}
+{{- $match := printf "(%s)" (join " || " $hostMatchers) -}}
+{{- with $ir.pathPrefix -}}
+{{- $match = printf "%s && PathPrefix(`%s`)" $match . -}}
+{{- end -}}
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: odysseus
+    {{- with $ir.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $ir.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  entryPoints:
+    {{- range $ir.entryPoints }}
+    - {{ . | quote }}
+    {{- end }}
+  routes:
+    - match: {{ $match | quote }}
+      kind: Rule
+      {{- with $ir.middlewares }}
+      middlewares:
+        {{- range . }}
+        - name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+      services:
+        - name: {{ $svc }}
+          port: {{ $port }}
+  {{- if $ir.tls }}
+  tls:
+    secretName: {{ include "odysseus.tlsSecretName" . }}
+  {{- end }}
+{{- if $ir.redirect.enabled }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ include "odysseus.redirectMiddlewareName" . }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: odysseus
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: {{ $ir.redirect.permanent }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ printf "%s-redirect" $fullName | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: odysseus
+    {{- with $ir.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $ir.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  entryPoints:
+    - {{ $ir.redirect.entryPoint | quote }}
+  routes:
+    - match: {{ $match | quote }}
+      kind: Rule
+      middlewares:
+        - name: {{ include "odysseus.redirectMiddlewareName" . }}
+      services:
+        - name: {{ $svc }}
+          port: {{ $port }}
+{{- end }}
+{{- end }}

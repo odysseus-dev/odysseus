@@ -1,0 +1,35 @@
+apiVersion: v2
+name: odysseus
+description: >-
+  Odysseus AI assistant with its SearXNG, ChromaDB, and ntfy sidecars,
+  Traefik IngressRoute, and cert-manager certificates for a single
+  Kubernetes namespace.
+type: application
+
+# Chart version. Bump on any chart change.
+version: 0.3.0
+# Application version this chart was validated against. The default image tag
+# remains latest (see values.yaml) — pin odysseus.image.tag or digest in
+# production.
+appVersion: "1.0.7"
+
+keywords:
+  - odysseus
+  - llm
+  - ai-assistant
+  - searxng
+  - chromadb
+  - traefik
+  - cert-manager
+
+home: https://github.com/odysseus-dev/odysseus
+sources:
+  - https://github.com/odysseus-dev/odysseus
+
+dependencies:
+  # Installs cert-manager when cert-manager.enabled is true. Set it to false
+  # when the cluster already has a cert-manager release.
+  - name: cert-manager
+    version: "v1.22.0"
+    repository: https://charts.jetstack.io
+    condition: cert-manager.enabled

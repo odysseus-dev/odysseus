@@ -1,0 +1,22 @@
+{{- range $kind := list "data" "logs" }}
+{{- $pvc := index $.Values.odysseus.persistence $kind }}
+{{- if and $pvc.enabled (not $pvc.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "odysseus.app.fullname" $ }}-{{ $kind }}
+  labels:
+    {{- include "odysseus.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: odysseus
+spec:
+  accessModes:
+    - {{ $pvc.accessMode }}
+  resources:
+    requests:
+      storage: {{ $pvc.size }}
+  {{- with $pvc.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+{{- end }}
+{{- end }}

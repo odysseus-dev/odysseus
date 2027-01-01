@@ -1,0 +1,21 @@
+{{- $config := deepCopy .Values.odysseus.config -}}
+{{- if .Values.searxng.enabled -}}
+{{- $_ := set $config "SEARXNG_INSTANCE" (printf "http://%s:%d" (include "odysseus.searxng.fullname" .) (int .Values.searxng.service.port)) -}}
+{{- end -}}
+{{- if .Values.chromadb.enabled -}}
+{{- $_ := set $config "CHROMADB_HOST" (include "odysseus.chromadb.fullname" .) -}}
+{{- $_ := set $config "CHROMADB_PORT" (printf "%d" (int .Values.chromadb.service.port)) -}}
+{{- end -}}
+{{- $_ := set $config "PUID" (printf "%d" (int .Values.odysseus.puid)) -}}
+{{- $_ := set $config "PGID" (printf "%d" (int .Values.odysseus.pgid)) -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "odysseus.app.fullname" . }}-config
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: odysseus
+data:
+{{- range $k, $v := $config }}
+  {{ $k }}: {{ $v | quote }}
+{{- end }}

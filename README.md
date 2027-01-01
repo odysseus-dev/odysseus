@@ -88,6 +88,30 @@ docker compose up -d --build
 
 Open `http://localhost:7011` when the containers are healthy and create your account.
 
+### Kubernetes (Helm)
+
+A Helm chart lives in [`charts/odysseus`](charts/odysseus). It deploys Odysseus with
+ChromaDB, SearXNG, and ntfy into a single namespace, bundles cert-manager as a
+Helm dependency, and uses Traefik `IngressRoute` + cert-manager `Certificate`
+resources for HTTPS (with optional Let's Encrypt `ClusterIssuer`).
+
+```bash
+helm repo add jetstack https://charts.jetstack.io
+helm dependency build charts/odysseus
+helm upgrade --install ody charts/odysseus \
+  --namespace odysseus --create-namespace \
+  --set odysseus.secrets.ODYSSEUS_ADMIN_PASSWORD=<password> \
+  --set ingressRoute.enabled=true \
+  --set 'ingressRoute.hosts[0]=odysseus.example.com' \
+  --set letsencrypt.createClusterIssuer=true \
+  --set letsencrypt.email=you@example.com
+```
+
+Set `cert-manager.enabled=false` when the cluster already has cert-manager, or
+point `certificate.issuerRef.name` at an existing issuer. See the
+[chart README](charts/odysseus/README.md) and the
+[setup guide](website/setup.md#kubernetes-helm) for all values and TLS options.
+
 For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
 
 `dev` is the default branch and gets changes first. Use [`main`](https://github.com/odysseus-dev/odysseus/tree/main) for the more curated version.
