@@ -898,7 +898,12 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_AJAX_JEV_": ("Agent loop and tool execution", INTERNAL, "Prefix for per-job decision adapter opt-ins; each job is disabled by default."),
     "ODYSSEUS_AJAX_JEV_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Timeout in seconds for a decision adapter request."),
     "ODYSSEUS_AJAX_JEV_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional decision adapter service."),
-    "ODYSSEUS_PRIVATE_BROWSER_LEGACY": ("Agent loop and tool execution", INTERNAL, "Lets the agent control the private browser for a signed-in admin with Full Access; set to 0 to turn it off."),
+    "ODYSSEUS_PRIVATE_BROWSER_LEGACY": (
+        "Agent loop and tool execution", USER,
+        "Off by default. Set `ODYSSEUS_PRIVATE_BROWSER_LEGACY=1` and restart Odysseus to let the agent "
+        "control the private browser in a signed-in administrator's live chat with Full Access. "
+        "For Docker Compose, put the setting in `.env` and run `docker compose up -d odysseus`.",
+    ),
     "ODYSSEUS_SPEC_IMAGES": ("Search", INTERNAL, "Set to 0, false, no or off to disable image results under web-search answers."),
     "ODYSSEUS_SPEC_IMAGE_COUNT": ("Search", INTERNAL, "How many image results to show under a web-search answer."),
     "ODYSSEUS_SPEC_BROWSER_FALLBACK": ("Agent loop and tool execution", INTERNAL, "Optional browser routing fallback: mcp, web, or 0 to disable."),

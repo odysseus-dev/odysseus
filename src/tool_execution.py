@@ -28,6 +28,7 @@ from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
 from src.tool_security import (
     BUILTIN_EMAIL_TOOLS,
     email_tool_policy_names,
+    legacy_private_browser_enabled,
     owner_is_admin_or_single_user,
     trusted_full_access,
 )
@@ -1625,10 +1626,6 @@ def _agent_subprocess_env() -> dict:
     return base
 
 
-def _legacy_private_browser_enabled() -> bool:
-    return os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() not in {"", "0", "false", "no", "off"}
-
-
 def _owner_is_present(owner, authority, security_context) -> bool:
     """A signed-in admin with full access, chatting live: no API token, no scheduled run."""
     return (isinstance(security_context, ToolRunSecurityContext)
@@ -2013,7 +2010,7 @@ async def execute_tool_block(
             "exit_code": 1, "blocked": True, "failure_kind": "durable_dispatch_unavailable",
         }
 
-    if (operation.tool == "private_browser" and _legacy_private_browser_enabled()
+    if (operation.tool == "private_browser" and legacy_private_browser_enabled()
             and hook is None and _owner_is_present(owner, authority, security_context)):
         # The page commands bind no sealed page, so only the owner's own live
         # chat may use them, and the outside-content gate decides here.

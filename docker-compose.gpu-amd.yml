@@ -39,6 +39,7 @@ services:
     environment:
       - ODYSSEUS_COMPOSE_SPLIT_STORAGE=1
       - ODYSSEUS_BROWSER_MCP_CACHE=/app/.local/playwright-mcp-cache
+      - ODYSSEUS_PRIVATE_BROWSER_LEGACY=${ODYSSEUS_PRIVATE_BROWSER_LEGACY:-0}
       - LLM_HOST=${LLM_HOST:-localhost}
       - LLM_HOSTS=${LLM_HOSTS:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}

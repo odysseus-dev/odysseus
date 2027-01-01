@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -303,6 +304,11 @@ def signed_in_admin(owner: Optional[str]) -> bool:
 def trusted_full_access(owner: Optional[str]) -> bool:
     """Only a signed-in administrator can use the Full Access switch."""
     return signed_in_admin(owner) and _full_access_setting_enabled()
+
+
+def legacy_private_browser_enabled() -> bool:
+    """Whether the operator opted in to private browser page actions."""
+    return os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:

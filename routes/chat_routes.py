@@ -382,10 +382,9 @@ _CLEAN_V3_ENDPOINT_ALIASES = frozenset({"cleanv3", "preheret"})
 def _private_browser_service_available(owner: str | None = None, *, delegated: bool = False) -> bool:
     """Whether this person's chat can execute real private-browser page actions."""
     from src import browser_tool
-    from src.tool_execution import _legacy_private_browser_enabled
-    from src.tool_security import trusted_full_access
+    from src.tool_security import legacy_private_browser_enabled, trusted_full_access
 
-    if delegated or not _legacy_private_browser_enabled() or not trusted_full_access(owner):
+    if delegated or not legacy_private_browser_enabled() or not trusted_full_access(owner):
         return False
     # The browser tool falls back to npx when the program is not installed.
     return bool(browser_tool.find() or shutil.which("npx"))

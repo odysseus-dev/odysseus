@@ -17,7 +17,7 @@ OPEN = '{"action":"open","url":"https://example.com"}'
 
 @pytest.fixture
 def browser(monkeypatch):
-    monkeypatch.delenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY', raising=False)
+    monkeypatch.setenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY', '1')
     monkeypatch.setenv('AGENT_BROWSER_BIN', '/usr/local/bin/agent-browser')
     for module in (tool_execution, tool_security):
         monkeypatch.setattr(module, 'trusted_full_access', lambda owner: owner == 'admin')
@@ -37,7 +37,7 @@ async def _run(owner='admin', *, live=True, inherited=False, **context):
 
 
 @pytest.mark.asyncio
-async def test_the_owner_can_control_the_browser_without_a_hidden_setting(browser):
+async def test_the_owner_can_control_the_browser_when_enabled(browser):
     assert chat_routes._private_browser_service_available('admin')
     assert (await _run())['exit_code'] == 0
     browser.assert_awaited_once()
@@ -54,9 +54,12 @@ async def test_nobody_else_can(browser, case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('value', ['', '0', 'off'])
-async def test_it_can_be_turned_off(browser, monkeypatch, value):
-    monkeypatch.setenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY', value)
+@pytest.mark.parametrize('value', [None, '', '0', 'off', 'invalid'])
+async def test_page_actions_require_opt_in(browser, monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY')
+    else:
+        monkeypatch.setenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY', value)
     assert not chat_routes._private_browser_service_available('admin')
     assert (await _run())['failure_kind'] == 'browser_page_authority_unavailable'
     browser.assert_not_awaited()

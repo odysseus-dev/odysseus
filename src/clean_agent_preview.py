@@ -70,7 +70,7 @@ from src.model_profiles import (
     uses_odysseus_progressive_thinking,
 )
 from src.containment import COMMANDS_OFF_HELP
-from src.tool_security import TOOL_OFF_HELP, turned_off_tool_help
+from src.tool_security import TOOL_OFF_HELP, legacy_private_browser_enabled, turned_off_tool_help
 
 ENDPOINT_ID = 'cleanv3'
 MODE = COMPACT_PREVIEW_MODE
@@ -3504,9 +3504,7 @@ def compact_schemas(schemas, *, model=None):
             if isinstance(properties.get('code'), dict):
                 properties['code']['description'] = 'Valid Python source code to execute once.'
         elif function.get('name') == 'private_browser':
-            if os.getenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY', '1').strip().lower() in {
-                '0', 'false', 'no', 'off',
-            }:
+            if not legacy_private_browser_enabled():
                 function['description'] = (
                     'Registered session_info metadata only. Page/document reads and effects are '
                     'unavailable because the producer cannot atomically bind a captured page. '
