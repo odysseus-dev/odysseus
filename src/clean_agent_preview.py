@@ -6473,10 +6473,10 @@ def page_text_is_enough(name, args, result):
     """
     if canonical(name) != 'private_browser' or args.get('action') not in ('open', 'goto', 'navigate', 'click', 'fill', 'press', 'snapshot'):
         return False
-    from src.browser_observation import compact_browser_observation
+    from src.browser_observation import SHORTENED, compact_browser_observation
     page = compact_browser_observation({key: value for key, value in result.items() if key != 'images'})
     words = re.findall(r'"([^"]+)"', page)
-    return sum(map(len, words)) >= 200
+    return SHORTENED not in page and sum(map(len, words)) >= 200
 
 
 def bounded_visual_result_blocks(result, *, max_images=3):
@@ -10303,12 +10303,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # record_tool_execution keeps just the latest screenshot in
                     # saved metadata so multi-step browsing does not balloon a
                     # session with one base64 page image per interaction.
-                    visual_blocks = (
-                        [] if page_text_is_enough(name, args, result)
-                        else bounded_visual_result_blocks(result, max_images=3))
+                    visual_blocks = bounded_visual_result_blocks(result, max_images=3)
                     if visual_blocks:
                         tool_event['screenshot'] = visual_blocks[0]['image_url']['url']
-                        round_visual_blocks.extend(visual_blocks)
+                        if not page_text_is_enough(name, args, result):
+                            round_visual_blocks.extend(visual_blocks)
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
                     history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
