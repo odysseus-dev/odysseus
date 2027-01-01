@@ -3978,7 +3978,8 @@ async def list_tools() -> list[Tool]:
             name="manage_email_state",
             description=(
                 "Compact reversible email state manager. Use for favorite/unfavorite, "
-                "unarchive, read/unread, list blocked senders, and unblock. Common "
+                "unarchive (puts an archived email back in the inbox; find its new UID in the Archive folder first), "
+                "read/unread, list blocked senders, and unblock. Common "
                 "one-way actions still have dedicated tools: archive_email, delete_email, "
                 "block_sender, bulk_email."
             ),
@@ -4725,7 +4726,11 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as undone")]
             if action == "unarchive":
                 ok = _unarchive_email(uid, folder, account=acct)
-                return [TextContent(type="text", text=f"{'Unarchived' if ok else 'Failed to unarchive'} UID {uid}")]
+                if ok:
+                    return [TextContent(type="text", text=f"Moved UID {uid} back to the inbox")]
+                return [TextContent(type="text", text=(
+                    f"Failed to unarchive UID {uid}: it is not in {folder}. An archived email gets a new UID. "
+                    "Use list_emails with folder=Archive, then unarchive with that UID and folder=Archive."))]
             return [TextContent(type="text", text=f"Unknown email state action: {action!r}")]
 
         elif name == "bulk_email":
