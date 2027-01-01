@@ -49,3 +49,13 @@ async def test_the_model_reads_one_time(module, tool):
     result = await _remind(f"user-{uuid.uuid4().hex}", local_start={"date": "2030-01-01", "time": "21:56"})
     text = str(module.preview_tool_result_text(result, tool, {"action": "create"}))
     assert "21:56" in text and "12:56" not in text
+
+
+@pytest.mark.parametrize("minutes, rings", [(0, "21:56"), (15, "21:41")])
+async def test_the_model_reads_when_the_reminder_rings(minutes, rings):
+    from src.tools.calendar import calendar_result_for_model
+    result = await _remind(f"user-{uuid.uuid4().hex}", local_start={"date": "2030-01-01", "time": "21:56"},
+                           reminder_minutes=minutes)
+    shown = calendar_result_for_model(result)
+    assert shown["reminder"].startswith(f"Rings Tuesday 2030-01-01 {rings}, ") and "reminder_minutes" not in shown
+    assert ("no earlier notification" in shown["reminder"]) is (minutes == 0)

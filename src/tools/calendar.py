@@ -61,6 +61,13 @@ def calendar_result_for_model(result: Dict) -> Dict:
         for key in ("all_day", "has_reminder", "reminder_minutes", "reminder_skipped_reason", "duplicate"):
             if result.get(key) is not None:
                 output[key] = result[key]
+        if result.get("has_reminder") and result.get("reminder_minutes") is not None and not result.get("all_day"):
+            # Ajax told the user "15 minutes before" for a reminder with 0 minutes. It repeats a plain sentence.
+            minutes = output.pop("reminder_minutes")
+            rings = datetime.fromisoformat(_user_clock(result["dtstart"])) - timedelta(minutes=minutes)
+            when = f"{minutes} minutes before it starts" if minutes else "exactly when it starts, with no earlier notification"
+            output["reminder"] = f"Rings {rings:%A %Y-%m-%d %H:%M}, {when}."
+            output["response"] = output["response"].replace(f" with reminder {_before(minutes)}", "")
     return output
 
 
