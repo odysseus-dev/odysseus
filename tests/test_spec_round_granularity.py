@@ -246,8 +246,10 @@ def test_ajax_is_told_the_date_where_the_user_is(monkeypatch):
                 assert preview.today_line(late_evening_utc).startswith(f"Today is {today} ")
         set_user_timezone("Asia/Tokyo", 540)
         line = preview.today_line(late_evening_utc)
-        assert line.startswith("Today is Friday 2027-01-01 for the user (time zone Asia/Tokyo). The next days, from tomorrow: Saturday 2027-01-02, ")
-        assert "Monday 2027-01-04" in line and line.endswith("Friday 2027-01-08.")
+        assert line.startswith("Today is Friday 2027-01-01 for the user (time zone Asia/Tokyo). ")
+        # Ajax took a day that only stood in the list for the wrong one.
+        assert "Tomorrow is Saturday 2027-01-02. The day after tomorrow is Sunday 2027-01-03. After that: Monday 2027-01-04, " in line
+        assert line.endswith("Friday 2027-01-08.")
     finally:
         clear_user_time_context()
         monkeypatch.undo()
