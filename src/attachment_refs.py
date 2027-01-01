@@ -12,8 +12,11 @@ import re
 from typing import Any, Iterable
 
 
+# The header may carry parameters (``;charset=utf-8``) before ``;base64`` and
+# the scheme/marker casing may vary; an empty mediatype (``data:;base64,``)
+# is still a data URL whose payload must not be persisted.
 DATA_URL_RE = re.compile(
-    r"data:[^;,\s\"']+;base64,[A-Za-z0-9+/=]+",
+    r"data:[^\s\"']*?;base64,[A-Za-z0-9+/=_-]+",
     re.IGNORECASE,
 )
 
@@ -29,7 +32,7 @@ MEDIA_BLOCK_TYPES = {
 
 def strip_inline_data_urls(text: str) -> str:
     """Replace inline data URLs with a compact marker."""
-    if not isinstance(text, str) or ";base64," not in text:
+    if not isinstance(text, str) or ";base64," not in text.lower():
         return text
     return DATA_URL_RE.sub("[inline media omitted from persisted history]", text)
 
@@ -75,16 +78,22 @@ def attachment_refs_from_metadata(metadata: dict[str, Any] | None) -> list[dict[
     return refs
 
 
+def _single_line(value: Any) -> str:
+    """Collapse whitespace so a field cannot forge another persisted line."""
+    return " ".join(str(value).split())
+
+
 def _ref_line(ref: dict[str, Any]) -> str:
-    parts = [f"Attachment: {ref.get('name') or ref.get('attachment_id') or 'upload'}"]
+    name = _single_line(ref.get("name") or ref.get("attachment_id") or "upload")
+    parts = [f"Attachment: {name}"]
     if ref.get("attachment_id"):
-        parts.append(f"id={ref['attachment_id']}")
+        parts.append(f"id={_single_line(ref['attachment_id'])}")
     if ref.get("mime"):
-        parts.append(f"mime={ref['mime']}")
+        parts.append(f"mime={_single_line(ref['mime'])}")
     if ref.get("size"):
         parts.append(f"size={ref['size']} bytes")
     if ref.get("checksum_sha256"):
-        parts.append(f"sha256={ref['checksum_sha256']}")
+        parts.append(f"sha256={_single_line(ref['checksum_sha256'])}")
     line = "[" + " | ".join(parts) + "]"
     if ref.get("vision"):
         line += f"\n[Attachment description: {str(ref['vision']).strip()}]"
