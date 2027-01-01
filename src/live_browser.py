@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -55,7 +57,10 @@ from src.remote_blocklist import fetch_blocklist, normalize_blocklist_url
 from src.settings import get_setting
 from src.url_safety import check_outbound_url
 
-SESSION_NAME = "odysseus-live"
+# Two installs of one user share the folder agent-browser keeps its sessions in.
+SESSION_NAME = f"odysseus-live-{hashlib.sha256(str(Path(DATA_DIR).resolve()).encode()).hexdigest()[:8]}"
+_PROFILE_LOCKED_RE = re.compile(r"ProcessSingleton|profile (?:directory|appears to be in use)", re.I)
+_PROFILE_IN_USE = "The browser did not close properly last time and still holds its profile. Close it or restart Odysseus, then press Enter in the address bar to try again."
 _POPUP_OPEN_RE = re.compile(r"A JavaScript \w+ dialog is blocking the page: |dialog dismiss` to resolve it|dialog dismiss`, then retry `")
 # Anchored at the end: the page chooses the text before it.
 _POPUP_RETRY_RE = re.compile(r", then retry `[\w-]+`\.\s*\Z")
@@ -304,6 +309,28 @@ def _release_stale_profile_lock() -> None:
     for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
         with contextlib.suppress(OSError):
             (PROFILE_DIR / name).unlink()
+
+
+def _stop_forgotten_browser() -> bool:
+    """Stop a browser that still holds our profile although nothing controls it any more."""
+    try:
+        host, _, pid = os.readlink(PROFILE_DIR / "SingletonLock").rpartition("-")
+    except OSError:
+        return False
+    if host != socket.gethostname() or not pid.isdigit() or int(pid) <= 1:
+        return False
+    found = subprocess.run(["ps", "-ww", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5)
+    if f"--user-data-dir={PROFILE_DIR} " not in f"{found.stdout.strip()} ":
+        return False
+    for sent, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid), sent)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not _process_alive(int(pid)):
+                return True
+            time.sleep(0.1)
+    return False
 
 
 class LiveBrowser:
@@ -615,6 +642,17 @@ class LiveBrowser:
             raise LiveBrowserError("The browser stream is not available")
         await ws.send_str(json.dumps(payload))
 
+    async def _launch(self, target: str) -> None:
+        try:
+            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+        except LiveBrowserError as exc:
+            if not _PROFILE_LOCKED_RE.search(str(exc)):
+                raise
+            if not await asyncio.to_thread(_stop_forgotten_browser):
+                raise LiveBrowserError(_PROFILE_IN_USE) from exc
+            logger.info("Stopped a forgotten browser that held the live browser profile")
+            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+
     async def _open_task(self, target: str) -> None:
         await asyncio.to_thread(_release_stale_profile_lock)
         self._error = ""
@@ -635,14 +673,14 @@ class LiveBrowser:
             try:
                 # The first command also starts Chrome, which can take longer
                 # than the short limit of a route command.
-                await self._run("open", "about:blank", timeout=_OPEN_TIMEOUT)
+                await self._launch("about:blank")
                 async with self._lock:
                     self._adult_block_installed = frozenset()
                     await self._sync_adult_block_locked()
             except Exception as exc:
                 logger.warning(f"Live browser block route preload failed: {exc}")
         try:
-            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+            await self._launch(target)
         except Exception as exc:
             logger.warning(f"Live browser open failed: {exc}")
             self._error = f"The browser could not open: {exc}"

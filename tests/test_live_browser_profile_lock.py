@@ -1,5 +1,8 @@
 import os
 import socket
+import subprocess
+import sys
+import threading
 
 import pytest
 
@@ -53,3 +56,37 @@ def test_lock_of_this_computer_and_missing_lock_are_left_alone(profile, monkeypa
     lock(socket.gethostname())
     live_browser._release_stale_profile_lock()
     assert _left(path) == list(NAMES)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Chrome locks a profile with links on macOS and Linux only.")
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_forgotten_browser_is_stopped_but_no_other_process(profile, ours):
+    path, lock = profile
+    folder = path if ours else path / "another"
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", f"--user-data-dir={folder}"])
+    threading.Thread(target=process.wait, daemon=True).start()  # so that it does not stay as a zombie
+    try:
+        lock(socket.gethostname(), process.pid)
+        assert live_browser._stop_forgotten_browser() is ours
+        assert live_browser._process_alive(process.pid) is not ours
+    finally:
+        process.kill()
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+async def test_a_locked_profile_is_freed_and_opened_once_more(monkeypatch, stopped):
+    browser, calls = live_browser.LiveBrowser(), []
+
+    async def run(*args, **_kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise live_browser.LiveBrowserError("Failed to create a ProcessSingleton for your profile directory. Broken pipe (32)")
+
+    monkeypatch.setattr(browser, "_run", run)
+    monkeypatch.setattr(live_browser, "_stop_forgotten_browser", lambda: stopped)
+    if stopped:
+        await browser._launch("https://example.com")
+    else:
+        with pytest.raises(live_browser.LiveBrowserError, match="restart Odysseus"):
+            await browser._launch("https://example.com")
+    assert len(calls) == (2 if stopped else 1)
