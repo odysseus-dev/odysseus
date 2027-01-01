@@ -6466,6 +6466,19 @@ def web_fetch_observation_is_boilerplate(raw):
     return max(counts.values(), default=0) >= 3 and repeated / len(shingles) >= 0.25
 
 
+def page_text_is_enough(name, args, result):
+    """Leave out the automatic picture of a page that reads well as text.
+
+    Some servers read the whole chat again in every round once it holds a picture.
+    """
+    if canonical(name) != 'private_browser' or args.get('action') not in ('open', 'goto', 'navigate', 'click', 'fill', 'press', 'snapshot'):
+        return False
+    from src.browser_observation import SHORTENED, compact_browser_observation
+    page = compact_browser_observation({key: value for key, value in result.items() if key != 'images'})
+    words = re.findall(r'"([^"]+)"', page)
+    return SHORTENED not in page and sum(map(len, words)) >= 200
+
+
 def bounded_visual_result_blocks(result, *, max_images=3):
     """Return all inline tool pixels packed within the model image limit."""
     images = result.get('images') if isinstance(result, dict) else None
@@ -10293,7 +10306,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     visual_blocks = bounded_visual_result_blocks(result, max_images=3)
                     if visual_blocks:
                         tool_event['screenshot'] = visual_blocks[0]['image_url']['url']
-                        round_visual_blocks.extend(visual_blocks)
+                        if not page_text_is_enough(name, args, result):
+                            round_visual_blocks.extend(visual_blocks)
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
                     history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})

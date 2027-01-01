@@ -1093,7 +1093,8 @@ class PrivateBrowserTool:
                 combined = f"[stderr]\n{err_text}\n\n{combined}".strip()
         fill_error = ""
         empty_observation = (proc.returncode or 0) == 0 and self._empty_dom_observation(out)
-        observe_state_change = action in {"open", "fill", "press"} and model_choice
+        # The page comes back with the action: asking for it separately costs the model a whole round.
+        observe_state_change = action in {"open", "fill", "press"}
         failed_interaction = action in {"click", "fill"} and (proc.returncode or 0) != 0
         if empty_observation or failed_interaction or ((action == "click" or observe_state_change) and (proc.returncode or 0) == 0):
             # A click can navigate, replace the DOM, or open a modal. Return
