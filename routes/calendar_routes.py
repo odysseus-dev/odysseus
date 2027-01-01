@@ -760,7 +760,13 @@ def _delete_calendar_reminders_for_event(db, owner: str, ev: CalendarEvent) -> i
     return len(notes)
 
 
-def _create_calendar_reminder_for_event(db, owner: str, ev: CalendarEvent, minutes_before: int) -> dict:
+def _create_calendar_reminder_for_event(
+    db, owner: str, ev: CalendarEvent, minutes_before: int, sent_start: str | None = None,
+) -> dict:
+    """Add the reminder note of an event. Its text names the start on the user's clock.
+
+    *sent_start* is the start as the calendar page sent it, with the user's UTC offset.
+    """
     if not owner or not ev or not ev.dtstart:
         return {"note_id": None, "skipped_reason": "missing event"}
     minutes_before = max(0, int(minutes_before))
@@ -776,7 +782,11 @@ def _create_calendar_reminder_for_event(db, owner: str, ev: CalendarEvent, minut
 
     summary = (ev.summary or "(no title)").strip() or "(no title)"
     location = (ev.location or "").strip()
-    start_fmt = start.strftime("%a %b %d") if ev.all_day else start.strftime("%a %b %d %H:%M")
+    shown = start
+    if getattr(ev, "is_utc", False) and not ev.all_day:
+        sent_zone = _parse_dt(sent_start, preserve_timezone=True).tzinfo if sent_start else None
+        shown = start.replace(tzinfo=timezone.utc).astimezone(sent_zone or user_timezone())
+    start_fmt = shown.strftime("%a %b %d") if ev.all_day else shown.strftime("%a %b %d %H:%M")
     loc = f" @ {location}" if location else ""
     due_date = remind_at.isoformat() + ("Z" if getattr(ev, "is_utc", False) and not ev.all_day else "")
     note = Note(
@@ -959,8 +969,8 @@ def _expand_rrule(
     # Expand from start - duration so multi-day / overnight occurrences
     # that start before the window but end inside it are captured
     # (matching non-recurring overlap semantics: dtstart < end AND
-    # dtend > start).
-    expand_start = start - duration
+    # dtend > start). Nothing can start before year 1.
+    expand_start = start - min(duration, start - datetime.min)
     results = []
     truncated = False
     base = _event_to_dict(ev, db=db, owner=owner)
@@ -1522,7 +1532,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             db.add(ev)
             reminder = None
             if data.reminder_minutes is not None:
-                reminder = _create_calendar_reminder_for_event(db, owner, ev, data.reminder_minutes)
+                reminder = _create_calendar_reminder_for_event(
+                    db, owner, ev, data.reminder_minutes, data.dtstart)
             db.commit()
             db.refresh(ev)
             if cal.source == "caldav":
@@ -1594,7 +1605,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             if "reminder_minutes" in reminder_fields:
                 _delete_calendar_reminders_for_event(db, owner, ev)
                 if data.reminder_minutes is not None:
-                    reminder = _create_calendar_reminder_for_event(db, owner, ev, data.reminder_minutes)
+                    reminder = _create_calendar_reminder_for_event(
+                        db, owner, ev, data.reminder_minutes, data.dtstart)
             is_caldav = ev.calendar and ev.calendar.source == "caldav"
             if is_caldav:
                 ev.caldav_sync_pending = "update"

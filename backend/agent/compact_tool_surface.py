@@ -197,6 +197,12 @@ def compact_schemas(schemas, *, model=None, dependencies=None):
                 edits['maxItems'] = 12
                 parameters['properties'] = {'edits': edits, 'more': properties['more']}
                 parameters['required'] = ['edits']
+                if 'title' in properties:
+                    properties['title']['description'] = (
+                        'New document title. To rename the document, send only this. The title is not part of the text.'
+                    )
+                    parameters['properties']['title'] = properties['title']
+                    parameters['required'] = []
         elif function.get('name') == 'suggest_document':
             function['description'] = (
                 'Propose inline improvements to the active document without applying them. '

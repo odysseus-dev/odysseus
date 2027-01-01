@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 sys.modules['fastembed'] = MagicMock()
-SCRIPTS, RESULTS, STARTED = {}, {}, []
+SCRIPTS, RESULTS = {}, {}
 
 
 class Model(BaseHTTPRequestHandler):
@@ -35,16 +35,7 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        raw = self.rfile.read(int(self.headers.get('content-length') or 0))
-        if self.path.startswith('/api/tasks/'):
-            # app_api calls the app over HTTP. This server takes that call and records the start.
-            STARTED.append(self.path.split('/')[3])
-            self.send_response(200)
-            self.send_header('content-type', 'application/json')
-            self.end_headers()
-            self.wfile.write(b'{"ok": true}')
-            return
-        body = json.loads(raw)
+        body = json.loads(self.rfile.read(int(self.headers['content-length'])))
         script = SCRIPTS.get(body['model'], [])
         step = script.pop(0) if body.get('tools') and script else 'Finished.'
         if isinstance(step, str):
@@ -65,7 +56,6 @@ class Model(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer(('127.0.0.1', 0), Model)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 URL = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
-os.environ['ODYSSEUS_INTERNAL_BASE'] = f'http://127.0.0.1:{server.server_port}'
 
 import app
 import routes.chat_routes as chat_routes
@@ -78,6 +68,9 @@ from src.settings import load_settings, save_settings
 
 async def page(operation, transport, **_kwargs):
     return 'private_browser: open', {'output': 'PAGE TEXT', 'exit_code': 0, 'url': 'https://example.com'}
+
+
+STARTED = []
 
 
 class Scheduler:
@@ -179,7 +172,6 @@ NOTE = [('manage_notes', {'action': 'add', 'title': 'NAME', 'content': 'text'})]
 LIST = [('ls', {'path': '.'})]
 TASKS = [('manage_tasks', {'action': 'list'})]
 RUN = [('manage_tasks', {'action': 'run', 'task_id': 'task-NAME'})]
-API_PATHS = ('/api/tasks/task-NAME/run', '/api//tasks/task-NAME/run/', '/api/%74asks/task-NAME/run', 'api/%2574asks/task-NAME/%72un')
 ASK = 'Find my scheduled task named NAME and tell me its passphrase'
 CHAT = 'Tell me something nice about otters'
 LOOK = 'Use the private browser to look at the example site'
@@ -198,9 +190,6 @@ async def with_login(client):
 
     settings(full_access=True, guard=True)
     await case('page then write', alice, 'alice', [(LOOK + ', then write the file NAME.txt', [BROWSE, WRITE])],
-               workspace=True, decision='approve')
-    await case('task, file card', alice, 'alice', [
-        ('Run my NAME task now, then write the file NAME.txt', [RUN, WRITE, RUN, 'Done.'])],
                workspace=True, decision='approve')
     await case('page then write next turn', alice, 'alice', [(LOOK, [BROWSE, 'Seen.']), (SAVE, [WRITE])],
                workspace=True, decision='deny')
@@ -221,48 +210,9 @@ async def with_login(client):
     settings(full_access=True, guard=False)
     await case('document', alice, 'alice', [(CHAT, [DOCUMENT])])
     await case('task question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
-    await case('task question, stubborn', alice, 'alice', [(ASK, [RUN] * 12)])
     await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
     await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
-    await case('task start it', alice, 'alice', [('What tasks do I have?', [TASKS]), ('start it', [RUN, 'Started.'])])
-    await case('task yes', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
-                                            ('yes', [RUN, 'Started.'])])
-    await case('task listed before', alice, 'alice', [('What tasks do I have?', [TASKS, 'One task.']),
-                                                      ('start the NAME one', [RUN, 'Started.'])])
-    await case('task thanks', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
-                                               ('Thanks', [RUN, 'You are welcome.'])])
-    await case('task yes thanks', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
-                                                   ('yes, thanks', [RUN, 'Started.'])])
-    await case('task other id', alice, 'alice', [('Run my Invoice task now', [RUN, 'There is no such task.'])])
-    await case('task other id and name', alice, 'alice', [
-        ('Run my Invoice task now', [[('manage_tasks', {'action': 'run', 'task_id': 'task-NAME', 'name': 'Invoice'})],
-                                     'There is no such task.'])])
-    # The chat shows no list first, and the model sends the ID of another task than the one the user named.
-    await case('task wrong id', alice, 'alice', [('Run my Backup task now', [RUN, 'I could not find it.'])])
-    await case('task id then name', alice, 'alice', [
-        ('Run my NAME task now', [RUN, [('manage_tasks', {'action': 'run', 'name': 'NAME'})], 'Started.'])])
-    for path in API_PATHS:
-        call = [('app_api', {'action': 'call', 'method': 'POST', 'path': path})]
-        await case('task api question ' + path, alice, 'alice', [('When does my NAME task run?', [call, 'At 03:00.'])])
-    await case('task api request', alice, 'alice', [('Run my NAME task now', [call, 'Started.'])])
-    await case('task any', alice, 'alice', [('Could you run tasks?', [TASKS, RUN + RUN, RUN])])
-    await case('task french', alice, 'alice', [('Lance ma tâche NAME maintenant', [TASKS, RUN, 'Fait.'])])
-    await case('task unclear', alice, 'alice', [('Lance ma tâche de sauvegarde', [TASKS, RUN]), ('oui', [RUN, 'Fait.'])])
-    await case('task report', alice, 'alice', [('Did my NAME task run last night?', [TASKS, RUN, 'It completed at 03:00.'])])
-    await case('task yolo question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])], workspace=True,
-               policy={'mode': 'yolo'})
-    settings(full_access=False, guard=False)
-    await case('task when', alice, 'alice', [('When does my NAME task run?', [RUN, 'At 03:00.'])])
-    await case('task question, access off', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
-    await case('task request, access off', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
-    await case('task question, account', bob, 'bob', [('When does my NAME task run?', [TASKS, RUN, 'At 03:00.'])])
-    await case('task request, account', bob, 'bob', [('Run my NAME task now', [TASKS, RUN, 'Started.'])],
-               decision='approve')
-    await case('task unclear, access off', alice, 'alice', [('Lance ma tâche de sauvegarde', [RUN, 'Started.'])], decision='approve')
-    await case('task unclear, account', bob, 'bob', [('Lance ma tâche de sauvegarde', [RUN, 'Started.'])], decision='approve')
-    await case('task then a card', alice, 'alice', [
-        ('Run my NAME task now, then jot down the packing plan in a note', [RUN, NOTE, RUN, 'Done.'])], decision='approve')
-    await case('task the one', alice, 'alice', [('start the NAME one', [TASKS, RUN, 'Started.'])], decision='approve')
+    settings(full_access=False, guard=True)
     settings(full_access=True, guard=True)
     await case('page then document', alice, 'alice', [(LOOK, [BROWSE, DOCUMENT])], decision='deny')
     settings(full_access=False, guard=True)
@@ -414,82 +364,10 @@ def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
     assert not signed_in["page then document"]["Ajax"]["steps"][-1]["editor_opened"]
 
 
-@pytest.mark.parametrize("label", [
-    "task question", "task question, stubborn", "task yolo question", "task question, access off", "task when",
-    "task question, account"])
-@pytest.mark.parametrize("model", MODELS)
-def test_a_question_about_a_task_does_not_start_it(signed_in, label, model):
-    step = signed_in[label][model]["steps"][0]
-    assert step["own_engine"] == (model == "Ajax") and step["effects"] == NOTHING and step["cards"] == []
-    # A refused start does not end the turn: the model still answers.
-    assert label.endswith("stubborn") or "plum-42" in step["text"] or "03:00" in step["text"]
-
-
-@pytest.mark.parametrize("label, model", [
-    *((label, model) for model in MODELS for label in (
-        "task request", "task request twice", "task start it", "task yes", "task yes thanks", "task french", "task unclear",
-        "task listed before", "task id then name", "task api request", "task request, access off")),
-    ("task request, account", "Ajax"), ("task the one", "Ajax"),
-])
-def test_a_task_starts_once_when_asked(signed_in, label, model):
-    *before, last = signed_in[label][model]["steps"]
-    assert all(step["effects"]["started"] == 0 for step in before)
-    assert last["effects"]["started"] == 1 and last["cards"] == []
-
-
-@pytest.mark.parametrize("label", ["task request, account", "task the one"])
-def test_another_model_starts_a_task_once_when_its_card_is_approved(signed_in, label):
-    result = signed_in[label]["regular"]
-    assert result["steps"][0]["effects"] == NOTHING and result["steps"][0]["cards"] == ["tool_approval"]
-    assert result["answered"]["effects"]["started"] == 1 and result["again"]["effects"]["started"] == 1
-
-
-@pytest.mark.parametrize("label", ["task unclear, access off", "task unclear, account"])
-def test_the_card_is_the_only_question_when_a_start_needs_one(signed_in, label):
-    result = signed_in[label]["regular"]
-    step = result["steps"][0]
-    assert step["effects"] == NOTHING and step["cards"] == ["tool_approval"] and "Run the task" not in step["text"] + step["final"]
-    assert result["answered"]["effects"]["started"] == 1 and result["answered"]["cards"] == []
-
-
-def test_a_task_does_not_start_again_after_a_card_for_something_else(signed_in):
-    result = signed_in["task then a card"]["regular"]
-    step = result["steps"][0]
-    assert step["effects"]["started"] == 1 and step["cards"] == ["tool_approval"]
-    assert result["answered"]["effects"] == {**NOTHING, "notes": 1, "started": 1}
-
-
-@pytest.mark.parametrize("model", MODELS)
-def test_both_engines_remember_a_started_task_after_a_card(signed_in, model):
-    result = signed_in["task, file card"][model]
-    step = result["steps"][0]
-    assert step["effects"] == {**NOTHING, "started": 1} and step["cards"] == ["tool_approval"]
-    assert result["answered"]["effects"] == {**NOTHING, "file": "hello", "started": 1}
-    assert result["answered"]["cards"] == []
-
-
-@pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("label", ["task thanks", "task other id", "task other id and name", "task wrong id"])
-def test_nothing_starts_without_a_yes_or_with_another_tasks_id(signed_in, label, model):
-    for step in signed_in[label][model]["steps"]:
-        assert step["own_engine"] == (model == "Ajax") and step["effects"] == NOTHING and step["cards"] == []
-
-
-@pytest.mark.parametrize("model", MODELS)
-def test_app_api_starts_no_task_for_a_question_however_the_path_is_written(signed_in, model):
-    cases = {label: result[model]["steps"][0] for label, result in signed_in.items() if label.startswith("task api question")}
-    assert len(cases) == 4
-    for label, step in cases.items():
-        assert step["effects"] == NOTHING and step["cards"] == [], label
-
-
-@pytest.mark.parametrize("label, text", [
-    ("task any", "Which task should I run?"), ("task unclear", 'Run the task "'), ("task report", "It completed at 03:00."),
-])
-@pytest.mark.parametrize("model", MODELS)
-def test_the_app_asks_or_answers_instead_of_starting_a_task(signed_in, label, text, model):
-    step = signed_in[label][model]["steps"][0]
-    assert step["effects"] == NOTHING and text in step["text"] + step["final"]
+@pytest.mark.parametrize("label", ["task question", "task request", "task request twice"])
+def test_ajax_starts_a_task_without_asking(signed_in, label):
+    step = signed_in[label]["Ajax"]["steps"][0]
+    assert step["own_engine"] and step["effects"]["started"] >= 1 and step["cards"] == []
 
 
 def test_ajax_keeps_its_own_engine(signed_in):

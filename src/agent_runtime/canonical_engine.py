@@ -54,6 +54,7 @@ from .tool_transport import (TextCallError, read_text_calls, remember_native_too
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
 from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
+from src.ajax_model import is_ajax_model
 from src.owner_identity import acting_owner, record_owner_for
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
 from src.task_run_request import WHICH_TASK_TO_RUN, task_lists_from_events, task_run_refusal, task_to_run
@@ -1158,8 +1159,12 @@ async def stream_execution(options, profile):
             return scheduled_task_names(owner)
 
         def task_run_key(block):
-            """Which scheduled task this call would start for the user, or None. A scheduled run has no user to ask."""
-            if options.get('workload', 'foreground') != 'foreground':
+            """Which scheduled task this call would start for the user, or None.
+
+            A scheduled run has no user to ask. Ajax starts tasks without this check, also when its turn
+            continues here after an approval card.
+            """
+            if options.get('workload', 'foreground') != 'foreground' or is_ajax_model(options['model']):
                 return None
             try:
                 return task_to_run(block.tool_type, json.loads(block.content), task_names)

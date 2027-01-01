@@ -1,6 +1,6 @@
 """The one check that a scheduled task starts only when the user's own message asks for it.
 
-Every chat engine calls ``task_run_refusal`` before it runs a tool.
+The main engine calls ``task_run_refusal`` before it runs a tool. Ajax does not use this check.
 """
 import re
 

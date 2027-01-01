@@ -1055,6 +1055,16 @@ def _routing_email_scope(message: str) -> str:
     return stripped[:base_off + use_m.start()] + use_m.group('boundary') + 'Use the email mailbox.'
 
 
+_MCP_AS_MEANS = re.compile(
+    r"\b(?<!to )(?:us(?:e|ing)|with|via|through)\s+(?:[\w'.&-]+\s+){0,5}?mcp(?:\s+(?:servers?|connections?|tools?))?\b", re.I)
+
+
+def uses_mcp_for_a_task(text: str) -> bool:
+    """"Use the Harbor MCP tools to check ..." is a task, not a question about the tools."""
+    rest, found = _MCP_AS_MEANS.subn(" ", text)
+    return bool(found) and not re.search(r"\b(?:tools?|mcp)\b", rest, re.I)
+
+
 def selected_tools_for_request(message: str) -> frozenset[str] | None:
     """Narrow only a complete, explicit operation; None retains family scope."""
     return _selected_tools_for_text(message if isinstance(message, str) else str(message or ""))
@@ -1521,6 +1531,7 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
         return frozenset({"web_search"})
     if (
         re.search(r"\bmcp\b", text, re.I)
+        and not uses_mcp_for_a_task(text)
         and re.search(r"\b(?:servers?|connections?|tools?)\b", text, re.I)
         and re.search(
             r"\b(?:what|which|wich|show|list|check|connected|configured|hooked\s+up|"
@@ -2081,7 +2092,8 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
             (r"\b(?:api|access)\s+tokens?\b", "manage_tokens"),
             (r"\bwebh(?:ooks?|oks?)\b", "manage_webhooks"),
         )
-        matched_admin = [tool for target, tool in admin_targets if re.search(target, text, re.I)]
+        matched_admin = [tool for target, tool in admin_targets if re.search(target, text, re.I)
+                         and not (tool == "manage_mcp" and uses_mcp_for_a_task(text))]
         if len(matched_admin) == 1:
             return frozenset(matched_admin)
     session_noun = r"(?:chats?|sessions?|conversations?)"
@@ -3780,13 +3792,14 @@ def _required_read_operation_for_request(
         return RequiredReadOperation("manage_documents", {"action": "list"}, maximum)
     if (
         re.search(r"\bmcp\b", text, re.I)
+        and not uses_mcp_for_a_task(text)
         and re.search(r"\btools?\b", text, re.I)
         and re.search(r"\b(?:what|which|wich|show|list|check|available|expose[ds]?)\b", text, re.I)
         and not re.search(r"\b(?:add|delete|remove|enable|disable|reconnect|change)\b", text, re.I)
     ):
         return RequiredReadOperation("manage_mcp", {"action": "list_tools"}, maximum)
     tool_inventory_clauses = re.split(r"[\n.!?;]+", text)
-    if any(
+    if not uses_mcp_for_a_task(text) and any(
         re.search(r"\b(?:agent\s+)?tools?\b", clause, re.I)
         and re.search(
             r"\b(?:disabled|enabled|available|unavailable|toggles?|"

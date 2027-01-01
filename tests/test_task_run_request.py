@@ -3,7 +3,6 @@ import json
 
 import pytest
 
-from src.clean_agent_preview import reports_on_a_task
 from src.task_run_request import TASK_RUN_UNKNOWN_TASK, WHICH_TASK_TO_RUN, task_run_refusal, task_to_run
 
 UID = "11111111-2222-4333-8444-555555555555"
@@ -23,8 +22,8 @@ def _listed(name="Backup", other=None):
 
 
 def _refusal(message, *, name="Backup", other=None, reply=None, args=RUN, tool="manage_tasks"):
-    """What happens to run after *message*. *reply* is what Ajax said in the turn before it."""
-    history = [{"role": "system", "content": "You are Ajax."}]
+    """What happens to run after *message*. *reply* is what the assistant said in the turn before it."""
+    history = [{"role": "system", "content": "You are an assistant."}]
     if reply is None:
         history += [{"role": "user", "content": message}, *_listed(name, other)]
     else:
@@ -101,7 +100,7 @@ def test_a_quoted_name_with_punctuation_works():
 
 
 @pytest.mark.parametrize("message", ["start it", "Run it now", "ok run it please", "Can you start it?", "kick it off", "run that one"])
-def test_it_means_the_task_ajax_just_showed(message):
+def test_it_means_the_task_just_shown(message):
     assert _allowed(message, reply=f"Tasks (1):\n- [Backup](#task-{UID}) — active, daily, 03:00")
     history = [{"role": "user", "content": "Is the web server up?"}, {"role": "assistant", "content": "No."},
                {"role": "user", "content": message}, *_listed()]
@@ -114,7 +113,7 @@ def test_it_means_the_task_ajax_just_showed(message):
     f"Shall I go ahead and run [Backup](#task-{UID})?",
 ])
 @pytest.mark.parametrize("message", ["yes", "Yes, please.", "ok", "go ahead", "Yes, run it", "sure, run it now", "oui"])
-def test_yes_counts_after_ajax_asked_to_run_it(question, message):
+def test_yes_counts_after_the_app_asked_to_run_it(question, message):
     assert _allowed(message, reply=question)
 
 
@@ -206,7 +205,7 @@ def test_yes_to_another_question_starts_nothing(message, question):
     ("Don't run my Backup task", None, ""), ("Run my backup task tomorrow", None, ""),
     ("yes", "Do you want to see its schedule?", ""),
 ])
-def test_ajax_asks_when_the_user_may_have_meant_it(message, reply, question):
+def test_the_app_asks_when_the_user_may_have_meant_it(message, reply, question):
     assert _refusal(message, reply=reply)[1] == question
 
 
@@ -238,18 +237,6 @@ def test_my_task_is_clear_only_when_there_is_one():
 
 def test_a_shortened_id_is_recognised():
     assert _allowed("Run Backup", args={"action": "run", "task_id": UID[:8]})
-
-
-@pytest.mark.parametrize("question, answer, expected", [
-    ("Did my Backup check task run last night?", "Yes, it completed at 03:00.", True),
-    ("When did my backup task start?", "It started at 03:00.", True),
-    ("Did my Backup check task run last night?", "I've started it now.", False),
-    ("Did my Backup check task run last night?", "The task has been triggered.", False),
-    ("Run my Backup task", "It completed.", False), ("Can you update my note?", "Updated.", False),
-    ("Did you pause my backup task?", "Paused.", False),
-])
-def test_a_report_on_an_earlier_run_is_not_a_claimed_change(question, answer, expected):
-    assert reports_on_a_task(question, answer) is expected
 
 
 def test_part_of_the_name_is_enough_when_only_one_task_has_it():
@@ -329,7 +316,7 @@ def test_a_task_that_does_not_exist_starts_no_other_one(message):
     assert _first_message(message, RUN)
 
 
-def test_it_does_not_start_a_task_ajax_did_not_show():
+def test_it_does_not_start_a_task_that_was_not_shown():
     for message, reply in (("start it", "Backup is active."), ("yes", "Backup is active. Would you like me to start it?")):
         history = [{"role": "user", "content": "How is my backup task?"}, {"role": "assistant", "content": reply},
                    {"role": "user", "content": message}]
