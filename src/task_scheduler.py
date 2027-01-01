@@ -303,7 +303,10 @@ def compute_next_run(schedule: str, scheduled_time: str,
 
 
 def _resolve_task_timezone(db, task) -> str | None:
-    """Look up the IANA timezone name for a task via its linked CrewMember, if any."""
+    """The IANA zone of a task's schedule: its own, or that of its linked CrewMember. None means UTC."""
+    own = getattr(task, "timezone", None)
+    if isinstance(own, str) and own:
+        return own
     if not getattr(task, "crew_member_id", None):
         return None
     try:
@@ -383,8 +386,18 @@ def _digest_windows(now):
     ]
 
 
-def _checkin_calendar_events(db, owner, start, end):
+def _local_event_start(ev, tz=None):
+    """When an event starts on the clock of ``tz``. Timed events are stored in UTC, all-day ones as a plain date."""
+    if tz is None or ev.all_day or not ev.is_utc:
+        return ev.dtstart
+    return ev.dtstart.replace(tzinfo=timezone.utc).astimezone(tz).replace(tzinfo=None)
+
+
+def _checkin_calendar_events(db, owner, start, end, tz=None):
     """Calendar events in [start, end) for ONE owner, for the check-in digest.
+
+    ``start`` and ``end`` are on the clock of ``tz``. An all-day event counts
+    from midnight, so today's are still listed later in the day.
 
     Ownership lives on CalendarCal.owner; events inherit it via calendar_id.
     The digest query had no owner scope, so it pulled EVERY user's events into
@@ -392,18 +405,25 @@ def _checkin_calendar_events(db, owner, start, end):
     by joining CalendarCal, mirroring routes/calendar_routes.list_events.
     """
     from core.database import CalendarEvent as _CE, CalendarCal as _CC
-    return (
+    margin = timedelta(days=1)
+    events = (
         db.query(_CE)
         .join(_CC, _CE.calendar_id == _CC.id)
         .filter(
             _CC.owner == owner,
-            _CE.dtstart >= start,
-            _CE.dtstart < end,
+            _CE.dtstart >= start - margin,
+            _CE.dtstart < end + margin,
             _CE.status != "cancelled",
         )
-        .order_by(_CE.dtstart)
         .all()
     )
+    days = [moment.replace(hour=0, minute=0, second=0, microsecond=0) for moment in (start, end)]
+    found = []
+    for ev in events:
+        first, last = days if ev.all_day else (start, end)
+        if first <= _local_event_start(ev, tz) < last:
+            found.append(ev)
+    return sorted(found, key=lambda ev: _local_event_start(ev, tz))
 
 
 def _normalize_chat_endpoint(url: str) -> str:
@@ -1729,7 +1749,7 @@ class TaskScheduler:
                     # Strip timezone for naive DB comparison
                     _s = start.replace(tzinfo=None) if start.tzinfo else start
                     _e = end.replace(tzinfo=None) if end.tzinfo else end
-                    evs = _checkin_calendar_events(_db, task.owner, _s, _e)
+                    evs = _checkin_calendar_events(_db, task.owner, _s, _e, now.tzinfo)
                     if not evs:
                         continue
                     # Group by importance for richer output
@@ -1744,7 +1764,7 @@ class TaskScheduler:
                             continue
                         marker = {"critical": "[!!]", "high": "[!]", "normal": "  ", "low": " ·"}[tier]
                         for ev in items:
-                            t = ev.dtstart.strftime("%a %b %d %H:%M")
+                            t = _local_event_start(ev, now.tzinfo).strftime("%a %b %d" if ev.all_day else "%a %b %d %H:%M")
                             tag = f" ({ev.event_type})" if ev.event_type else ""
                             loc = f" @ {ev.location}" if ev.location else ""
                             lines.append(f"{marker} {t} — {ev.summary}{tag}{loc}")

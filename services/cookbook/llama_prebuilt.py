@@ -185,13 +185,20 @@ def install(variant: str, arch: str, releases: list, root: str) -> str | None:
     return os.path.join(final, "llama-server")
 
 
+def has_rocm_compiler() -> bool:
+    """ROCm's runtime alone also creates /opt/rocm, but cannot compile anything."""
+    roots = ("/opt/rocm", os.environ.get("ROCM_PATH"), os.environ.get("HIP_PATH"))
+    return bool(shutil.which("hipconfig")) or any(
+        os.access(os.path.join(root, "bin", "hipconfig"), os.X_OK) for root in roots if root)
+
+
 def main(home: str | None = None) -> int:
     home = home or os.path.expanduser("~")
     arch = ARCHITECTURES.get(platform.machine().lower())
     if platform.system() != "Linux" or arch is None:
         say(f"llama.cpp publishes no build for {platform.system()} {platform.machine()}.")
         return 1
-    if shutil.which("hipconfig") or os.path.isdir("/opt/rocm") or os.environ.get("ROCM_PATH") or os.environ.get("HIP_PATH"):
+    if has_rocm_compiler():
         say("ROCm is installed, so llama-server will be compiled for it.")
         return 1
 

@@ -93,6 +93,13 @@ NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
 }
 
 
+# Tools that only ever touch the calling account's own records. Every signed-in
+# account may use them. Without an account (and for API tokens) they stay blocked,
+# because an empty owner would read everybody's rows. Contacts are not here: all
+# accounts share one address book.
+ACCOUNT_TOOLS = frozenset(BUILTIN_EMAIL_TOOLS | {"manage_calendar", "manage_tasks", "manage_memory"})
+
+
 # Plan mode: the agent may investigate but must not mutate anything. Only these
 # read-only/inspection tools stay enabled; everything else (writes, sends,
 # manage_*, model serving, MCP, etc.) is blocked. Allowlist rather than blocklist
@@ -252,6 +259,33 @@ def is_public_blocked_tool(tool_name: Optional[str]) -> bool:
     return tool_name in NON_ADMIN_BLOCKED_TOOLS or tool_name.startswith("mcp__")
 
 
+def _is_existing_account(owner: Optional[str]) -> bool:
+    try:
+        from core.auth import AuthManager
+        from src.owner_identity import RESERVED_AUTH_USERNAMES, owner_key
+
+        account = owner_key(owner)
+        if not account or account in RESERVED_AUTH_USERNAMES:
+            return False
+        # None for an account that does not exist or is being deleted.
+        return AuthManager().get_user_created_stamp(account) is not None
+    except Exception as exc:
+        logger.warning("Unable to look up an account: %s", exc)
+        return False
+
+
+def is_own_account_tool(tool_name: Optional[str], owner: Optional[str]) -> bool:
+    """True when this account may use the tool for its own records."""
+    return (isinstance(tool_name, str) and tool_name.removeprefix("mcp__email__") in ACCOUNT_TOOLS
+            and (tool_name in ACCOUNT_TOOLS or tool_name.removeprefix("mcp__email__") in BUILTIN_EMAIL_TOOLS)
+            and _is_existing_account(owner))
+
+
+def is_tool_blocked_for_owner(tool_name: Optional[str], owner: Optional[str]) -> bool:
+    return (is_public_blocked_tool(tool_name) and not owner_is_admin_or_single_user(owner)
+            and not is_own_account_tool(tool_name, owner))
+
+
 def owner_is_admin_or_single_user(owner: Optional[str]) -> bool:
     """Return True for admins, or in intentional single-user mode.
 
@@ -311,7 +345,7 @@ def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:
     """Tools to hide/disable for this owner under public-user policy."""
     if owner_is_admin_or_single_user(owner):
         return set()
-    return set(NON_ADMIN_BLOCKED_TOOLS)
+    return set(NON_ADMIN_BLOCKED_TOOLS - ACCOUNT_TOOLS if _is_existing_account(owner) else NON_ADMIN_BLOCKED_TOOLS)
 
 
 TOOL_OFF_HELP = (

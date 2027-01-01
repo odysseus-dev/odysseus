@@ -9,7 +9,7 @@ import Storage from './storage.js';
 import uiModule from './ui.js?v=20261231release104';
 import sessionModule from './sessions.js';
 import modelsModule from './models.js';
-import chatRenderer from './chatRenderer.js?v=20261231release104';
+import chatRenderer from './chatRenderer.js?v=20270101simplemenu2';
 import spinnerModule from './spinner.js';
 import themeModule from './theme.js?v=20261231release104';
 import documentModule from './document.js?v=20261231release104';
@@ -19,7 +19,7 @@ import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20261231release104';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
 import { getSettings } from './appConfig.js';
-import markdownModule from './markdown.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
 import { _htmlToPlainText } from './document/domain/documentKinds.js';
 import {
   COOKBOOK_TOUR,

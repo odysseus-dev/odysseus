@@ -1687,7 +1687,10 @@ class UploadHandler:
         if file_size > self.max_upload_size:
             raise HTTPException(
                 status_code=400,
-                detail=f"File size exceeds {format_byte_limit(self.max_upload_size)} limit"
+                detail=(
+                    f"File size exceeds {format_byte_limit(self.max_upload_size)} limit. "
+                    "To allow larger files, set ODYSSEUS_CHAT_UPLOAD_MAX_BYTES (in bytes) and restart Odysseus."
+                )
             )
         
         # Get original filename and sanitize it

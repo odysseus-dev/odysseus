@@ -25,6 +25,7 @@ let bookmarksPanel = null;
 let bookmarksList = null;
 let loadingEl = null;
 let blockedEl = null;
+let installing = false;
 let lbSpinner = null;
 let soundBtn = null;
 let audioStarted = false;
@@ -1124,7 +1125,8 @@ async function refresh() {
 function applyStatus(data) {
   const wasRunning = running;
   running = !!data?.running;
-  setBlockedNotice(data?.blocked ? String(data.blocked_message || 'Adult and gambling sites are blocked. You can turn this off in Settings → Browser.') : '');
+  setBlockedNotice(data?.blocked ? String(data.blocked_message || 'Adult and gambling sites are blocked. You can turn this off in Settings → Browser.') : String(data?.error || ''));
+  installing = !!data?.installing;
   if (running) {
     if (data.url && document.activeElement !== urlInput) {
       urlInput.value = data.url === 'about:blank' ? '' : data.url;
@@ -1457,8 +1459,11 @@ function connectStream() {
     stream = null;
     if (!running) return;
     setStatus(everLive ? 'Reconnecting…' : 'Starting…', false);
-    setLoading(everLive ? 'Reconnecting…' : 'Starting private browser…');
-    setTimeout(() => { if (running && !stream) connectStream(); }, 900);
+    setLoading(everLive ? 'Reconnecting…' : installing ? 'Downloading the browser, first time only…' : 'Starting private browser…');
+    setTimeout(() => {
+      // A hidden panel does not poll the status, so it would retry a closed browser forever.
+      if (running && !stream && !overlay?.classList.contains('hidden')) connectStream();
+    }, 900);
   };
 }
 

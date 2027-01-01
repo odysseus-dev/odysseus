@@ -147,7 +147,9 @@ def _chat_stream_endpoint(
     endpoint_url="https://selected.example/v1",
     session_model="selected-model",
     session_history=(),
+    session_incognito=False,
     attachment_meta=(),
+    research_handler=None,
 ):
     def add_message(message):
         captured.setdefault("added_messages", []).append(message)
@@ -159,6 +161,7 @@ def _chat_stream_endpoint(
         headers={"Authorization": "Bearer selected"},
         name="test",
         history=list(session_history),
+        is_incognito=session_incognito,
         add_message=add_message,
     )
     def append_stream_message(session, message, _identity):
@@ -212,6 +215,10 @@ def _chat_stream_endpoint(
         yield "data: [DONE]\n\n"
 
     async def fake_agent_stream(endpoint_url, model, messages, **kwargs):
+        if capture_context:
+            captured["agent_history"] = kwargs["history_session"].history
+            captured["tool_policy"] = kwargs["tool_policy"]
+            captured["contract"] = kwargs.get("turn_contract")
         captured["agent"] = {
             "primary": (endpoint_url, model, kwargs.get("headers")),
             "fallbacks": kwargs.get("fallbacks"),
@@ -297,7 +304,7 @@ def _chat_stream_endpoint(
         SimpleNamespace(),
         SimpleNamespace(),
         SimpleNamespace(),
-        SimpleNamespace(),
+        research_handler or SimpleNamespace(),
         SimpleNamespace(),
     )
     return next(route.endpoint for route in router.routes if route.path == "/api/chat_stream")
@@ -509,6 +516,27 @@ async def test_chat_stream_normal_reply_retires_pending_action_but_keeps_taint(
     assert "exact_approval" not in captured
     assert captured["agent_external_untrusted_context_seen"] is True
     assert chat_routes.tool_approval_store.peek(pending.approval_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "agent"])
+async def test_questions_before_research_are_asked_without_tools(monkeypatch, mode):
+    captured, modes = {}, []
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, mode, captured,
+        research_handler=SimpleNamespace(_get_session_json=lambda _session_id: None),
+    )
+    monkeypatch.setattr(chat_routes, "set_session_mode", lambda _session_id, value, **_kwargs: modes.append(value))
+    request = _RouteRequest(mode)
+    request._form.update({"use_research": "true", "compare_mode": ""})
+
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+
+    assert "chat" in captured
+    assert "agent" not in captured
+    assert modes[-1] == "research_pending"
 
 
 @pytest.mark.asyncio
@@ -1326,6 +1354,7 @@ def _chat_endpoint(
     monkeypatch,
     *,
     owner="alice",
+    session_incognito=False,
     endpoint_url="https://selected.example/v1",
     model="selected-model",
 ):
@@ -1335,6 +1364,7 @@ def _chat_endpoint(
         model=model,
         headers={"Authorization": "Bearer selected"},
         history=[],
+        is_incognito=session_incognito,
         add_message=saved.append,
     )
     session_manager = SimpleNamespace(
@@ -2524,3 +2554,54 @@ async def test_agent_stream_attributes_model_response_reference_to_round(monkeyp
     ])
     _, events = await run(request(security_admin, "main"))
     assert [item for item in events if item.get("type") == "model_response_ref"] == [{**ref, "round": 2}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored,requested", [(True, False), (False, True)])
+async def test_nonstream_rejects_incognito_before_context(monkeypatch, stored, requested):
+    endpoint, saved = _chat_endpoint(monkeypatch, session_incognito=stored)
+    monkeypatch.setattr(chat_routes, "build_chat_context", lambda *a, **kw: pytest.fail("built context"))
+    with pytest.raises(HTTPException) as error:
+        await endpoint(_RouteRequest("chat"), ChatRequest(
+            message="hello", session="session-1", incognito=requested,
+        ))
+    assert error.value.status_code == 400
+    assert "/api/chat_stream" in error.value.detail
+    assert not saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False])
+async def test_agent_uses_only_ephemeral_incognito_history(monkeypatch, stored):
+    captured = {}
+    endpoint = _chat_stream_endpoint(
+        monkeypatch, "agent", captured, capture_context=True, session_incognito=stored,
+        session_history=[{"role": "user", "content": "regular conversation"}],
+    )
+    monkeypatch.setattr(chat_helpers, "_INCOGNITO_CONTEXTS", {})
+    chat_helpers._append_incognito_message("session-1", "user", "Remember ticket A7")
+    chat_helpers._append_incognito_message("session-1", "assistant", "OK")
+    request = _RouteRequest("agent")
+    request._form["incognito"] = "false" if stored else "true"
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+    assert captured["build_context"]["incognito"] is True
+    assert [m["content"] for m in captured["agent_history"]] == ["Remember ticket A7", "OK"]
+    assert not captured.get("added_messages")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message,blocked", [("Hi!", True), ("Sup", True), ("Hi, search for tulips", False)])
+async def test_ajax_greeting_tool_policy(monkeypatch, message, blocked):
+    captured = {}
+    endpoint = _chat_stream_endpoint(monkeypatch, "agent", captured, session_model="Ajax", capture_context=True)
+    request = _RouteRequest("agent")
+    request._form.update(message=message, compare_mode="false")
+    monkeypatch.setattr(chat_routes, "coerce_message_and_session", lambda *a, **kw: (message, "session-1"))
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+    assert captured["tool_policy"].block_all_tool_calls is blocked
+    if blocked:
+        assert not captured["contract"].offered

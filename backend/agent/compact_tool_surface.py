@@ -197,6 +197,12 @@ def compact_schemas(schemas, *, model=None, dependencies=None):
                 edits['maxItems'] = 12
                 parameters['properties'] = {'edits': edits, 'more': properties['more']}
                 parameters['required'] = ['edits']
+                if 'title' in properties:
+                    properties['title']['description'] = (
+                        'New document title. To rename the document, send only this. The title is not part of the text.'
+                    )
+                    parameters['properties']['title'] = properties['title']
+                    parameters['required'] = []
         elif function.get('name') == 'suggest_document':
             function['description'] = (
                 'Propose inline improvements to the active document without applying them. '
@@ -497,7 +503,9 @@ SAFE_UI_TOOLS = frozenset({'ui_control'})
 BROKERED_JOB_TOOLS = frozenset({'trigger_research'})
 
 CONTRACT_REQUIRED_TOOLS = frozenset({
-    'send_email', 'reply_to_email',
+    'send_email', 'reply_to_email', 'ai_draft_email_reply',
+    'delete_email', 'archive_email', 'mark_email_read', 'bulk_email',
+    'unsubscribe_email', 'block_sender',
     'create_session', 'send_to_session', 'manage_session',
     'chat_with_model', 'pipeline',
     'serve_preset', 'stop_served_model',

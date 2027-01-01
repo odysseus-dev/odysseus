@@ -56,6 +56,7 @@ class LoginRequest(BaseModel):
 class SetupRequest(BaseModel):
     username: str
     password: str
+    simple_menu: bool = False
 
 
 class SignupRequest(BaseModel):
@@ -169,6 +170,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         ok = await asyncio.to_thread(auth_manager.setup, body.username, body.password)
         if not ok:
             raise HTTPException(500, "Setup failed")
+        if body.simple_menu:
+            try:
+                from routes.prefs_routes import _update_off_loop
+                await _update_off_loop(body.username.strip().lower(), {"starting_menu": "simple"})
+            except Exception:
+                logger.warning("Could not save the starting menu for the first account", exc_info=True)
         return {"ok": True, "message": "Admin account created"}
 
     @router.post("/signup")

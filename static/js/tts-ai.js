@@ -2,7 +2,7 @@
 // AI Text-to-Speech Module — supports server TTS and browser Web Speech API
 
 import { getSettings } from './appConfig.js';
-import { extractThinkingBlocks } from './markdown.js?v=20261231release104';
+import { extractThinkingBlocks } from './markdown.js?v=20261231release104a';
 import spinnerModule from './spinner.js';
 
 // Tokens are cleaned of punctuation for matching only. The visible span keeps

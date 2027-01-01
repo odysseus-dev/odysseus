@@ -1,0 +1,163 @@
+"""Ajax answers a question about a listed item; only a plain list request ends with the list."""
+import asyncio
+import json
+from contextlib import asynccontextmanager
+
+import pytest
+
+from src import clean_agent_preview as preview
+from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
+from src.tool_policy import ToolPolicy
+from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+from src.turn_contract import resolve_turn_contract
+
+ENDPOINT = "http://model.invalid/v1/chat/completions"
+UID = "11111111-2222-4333-8444-555555555555"
+TASK = {"name": "Backup", "id": UID, "status": "active", "details": "active, daily, 03:00"}
+# kind: capability, tool, list call, its result, the call that opens the item, its result, question, plain request
+KINDS = {
+    "calendar": (
+        "calendar", "manage_calendar", {"action": "list_events"},
+        {"response": "Found 1 event(s) between 2027-01-04 and 2027-01-11:\n"
+                     f"- 2027-01-05 (all day): [Dentist](#event-{UID}) (Personal)\n"
+                     "    Bring the blue insurance card"},
+        None, None,
+        "What do I need to bring to my dentist appointment this week?", "What's on my calendar this week?"),
+    "notes": (
+        "notes", "manage_notes", {"action": "list"},
+        {"results": f"- [{UID}] **Router**"},
+        {"action": "view", "id": UID}, {"response": "The wifi password is plum-42"},
+        "What is the wifi password in my Router note?", "Show my notes"),
+    "documents": (
+        "documents", "manage_documents", {"action": "list"},
+        {"response": "Found 1 document(s), sorted most-recent first. Click a title to open:\n"
+                     f"- [Garage notes](#document-{UID}) — text, 26 chars, updated just now"},
+        {"action": "read", "document_id": UID}, {"response": "The door code is 4471"},
+        "What is the door code in my Garage notes document?", "List my documents"),
+    "memory": (
+        "memory", "manage_memory", {"action": "list"},
+        {"results": "Found 1 memory entries:\n\n- [fact] `11111111` — My sister is called Ana"},
+        None, None,
+        "What is my sister's name according to my memories?", "Show my memories"),
+    "tasks": (
+        "tasks", "manage_tasks", {"action": "list"},
+        {"response": f"Found 1 tasks:\n1. Backup ({UID}) — active, daily, 03:00", "task_rows": [TASK]},
+        None, None,
+        "What does my Backup task do?", "What tasks do I have?"),
+    "skills": (
+        "skills", "manage_skills", {"action": "list"},
+        {"response": "## Published\n- **pdf-forms** (office): Fill PDF forms"},
+        {"action": "view", "name": "pdf-forms"}, {"response": "Open the form, then fill each field"},
+        "How does my pdf-forms skill fill a form?", "Show my skills"),
+}
+
+
+def _turn(monkeypatch, kind, message, *, max_rounds=8):
+    """Run the real engine loop with a scripted model and scripted tool results."""
+    capability, tool, list_args, listed, open_args, opened, _question, _plain = KINDS[kind]
+    script = [(list_args, listed)] + ([(open_args, opened)] if open_args else [])
+    requests, ran = [], []
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        step = len(requests)
+        requests.append(request)
+        if step < len(script) and request.get("tools"):
+            delta = {"tool_calls": [{"index": 0, "id": f"call{step}", "type": "function", "function": {
+                "name": tool, "arguments": json.dumps(script[step][0])}}]}
+        else:
+            delta = {"content": "MODEL ANSWER"}
+
+        class Response:
+            status_code = 200
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]})
+                yield "data: " + json.dumps({"choices": [{
+                    "index": 0, "delta": {}, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]})
+                yield "data: [DONE]"
+
+        yield Response()
+
+    async def execute(block, *args, **kwargs):
+        arguments, result = script[len(ran)]
+        assert arguments["action"] in block.content
+        ran.append(arguments["action"])
+        return tool, {**result, "exit_code": 0}
+
+    monkeypatch.setattr(preview, "preview_model_response", model)
+    monkeypatch.setattr(preview, "execute_tool_block", execute)
+    contract = resolve_turn_contract(
+        capabilities={capability}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
+
+    async def run():
+        return [chunk async for chunk in preview.stream_preview(
+            endpoint_url=ENDPOINT, model="Ajax",
+            messages=[{"role": "user", "content": message}], headers={}, turn_contract=contract,
+            session_id=None, owner="tester", disabled_tools=set(), tool_policy=None, max_rounds=max_rounds,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test", endpoint_url=ENDPOINT, model="Ajax"))]
+
+    text = ""
+    for chunk in asyncio.run(run()):
+        if chunk.startswith("data: {"):
+            data = json.loads(chunk[6:])
+            if data.get("type") == "final_response":
+                text = data["content"]
+            elif isinstance(data.get("delta"), str) and not data.get("thinking"):
+                text += data["delta"]
+    return text, requests, ran
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_question_is_answered_by_the_model(monkeypatch, kind):
+    text, requests, ran = _turn(monkeypatch, kind, KINDS[kind][6])
+    opens_item = KINDS[kind][4]
+    assert text == "MODEL ANSWER"
+    assert ran == [KINDS[kind][2]["action"]] + ([opens_item["action"]] if opens_item else [])
+    # The step after the list still has the tool that opens the item.
+    assert KINDS[kind][1] in {tool["function"]["name"] for tool in requests[1]["tools"]}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_plain_list_request_ends_with_the_linked_list(monkeypatch, kind):
+    text, requests, ran = _turn(monkeypatch, kind, KINDS[kind][7])
+    assert len(requests) == 1 and len(ran) == 1
+    assert "MODEL ANSWER" not in text and "could not read" not in text
+    assert "](#" in text
+
+
+def test_without_a_step_left_the_reply_says_the_item_was_not_read(monkeypatch):
+    text, requests, _ran = _turn(monkeypatch, "documents", KINDS["documents"][6], max_rounds=1)
+    assert len(requests) == 1
+    assert "could not read it" in text and f"[Garage notes](#document-{UID})" in text
+
+
+@pytest.mark.parametrize("message", [
+    "show my documents", "List all my docs please", "can you show me my notes?", "my tasks", "show my 3 latest documents",
+    "which tasks are paused?", "show my active tasks", "What is in my calendar on January 14, 2027?",
+    "what's on my agenda tomorrow morning?", "show my upcoming events", "what meetings do I have on Friday?",
+    "what do you remember about me?", "Hey, list my skills", "list my notes, 5 titles max",
+    "What are my notes?", "What's my notes?", "what are my documents?", "What are my tasks?", "what are my skills?",
+    "what are my memories?", "What's my schedule this week?", "whats my agenda today", "what are my upcoming events?",
+])
+def test_plain_list_requests(message):
+    assert preview.plain_list_request(message)
+
+
+@pytest.mark.parametrize("message", [
+    "What's on my calendar this week and what do I need to bring?",
+    "What's on my calendar this week? Do I need to bring anything?",
+    "Show my documents and tell me which one is about cars", "what's in my shopping list note?",
+    "Show my tasks, which one runs first?", "which of my tasks runs most often?", "when do my tasks run?",
+    "what do you remember about my sister?", "show my newest note", "list my notes that mention milk",
+    "list my notes, then delete the oldest", "find my Garage notes document", "when is my next appointment?",
+    "summarize my documents", "how many documents do I have?", "the second one", "", None,
+    "What are my notes about?", "What are my notes about the garage?", "What are my tasks for the garage project?",
+    "What's my schedule this week and what should I bring?", "What's my door code?", "What are skills?",
+])
+def test_anything_else_goes_back_to_the_model(message):
+    assert not preview.plain_list_request(message)

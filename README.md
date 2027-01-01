@@ -2,12 +2,15 @@
   <img src="assets/branding/odysseus-wordmark.png" alt="Odysseus" width="248">
 </p>
 
+<h1 align="center">Private, optimized, fast AI on your own computer</h1>
+
 <p align="center">
-  A self-hosted AI workspace for chat, agents, web browsing, research, documents, photo editing, email, notes, calendar, and local model workflows.
+  Run local models, easy and uncompromised.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#what-you-get">What You Get</a> ·
   <a href="website/setup.md">Setup Guide</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="ROADMAP.md">Roadmap</a>
@@ -21,57 +24,9 @@
   <img src="assets/branding/odysseus-browser.jpg" alt="Odysseus interface">
 </p>
 
----
-
-## Features
-
-<table>
-<tr>
-<td width="50%" valign="top">
-  <img src="assets/branding/feature-cookbook.webp" alt="Cookbook in Odysseus"><br>
-  <strong>Cookbook</strong><br>
-  Find, download and serve models all in one place.
-</td>
-<td width="50%" valign="top">
-  <img src="assets/branding/feature-browser.webp" alt="Browser in Odysseus"><br>
-  <strong>Browser</strong><br>
-  Use a browser or let your agent take over live.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-  <img src="assets/branding/feature-photostop.webp" alt="Photostop in Odysseus"><br>
-  <strong>Photostop</strong><br>
-  Edit photos with layers and masks, or let AI do the retouching.
-</td>
-<td width="50%" valign="top">
-  <img src="assets/branding/feature-email.webp" alt="Email in Odysseus"><br>
-  <strong>Email</strong><br>
-  Write your emails, and sort, organize and summarize your inbox.
-</td>
-</tr>
-</table>
-
-**Also included**
-
-- **Chat and agents:** local or API models, with tools, MCP, files, shell, skills and memory.
-- **Deep Research:** searches the web, reads the sources and writes a report.
-- **Compare:** test models side by side without seeing which is which.
-- **Documents:** a writing-first editor with AI edits and suggestions.
-- **Notes:** checklists and reminders, with sharing and version history.
-- **Calendar and tasks:** CalDAV sync, reminders and scheduled agents.
-- **And more:** image gallery, themes, web search, presets and 2FA.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/ajax-logo.png">
-  <img src="assets/branding/ajax-logo-dark.png" alt="Ajax" width="170">
-</picture>
-
-### Your own model, built for Odysseus
-
-A 9B model we fine-tuned for agent work in Odysseus: searching, reading files and using tools. It runs on your own hardware, with versions for NVIDIA GPUs, Apple Silicon and llama.cpp.
-
-Download and start Ajax directly in Odysseus! It can also use the Ajax Router, a small helper model that picks the right tool at each step.
+- **Your choice of model.** Run one on your own computer, or connect an API.
+- **Your data stays with you.** Chats, notes and files are stored on your machine. With a local model, your messages to it stay there too.
+- **Fast.** Optimized for local models, with tested settings already filled in for Ajax.
 
 ## Quick Start
 
@@ -89,6 +44,61 @@ Open `http://localhost:7011` when the containers are healthy and create your acc
 For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
 
 `dev` is the default branch and gets changes first. Use [`main`](https://github.com/odysseus-dev/odysseus/tree/main) for the more curated version.
+
+## What You Get
+
+<table>
+<tr>
+<td width="33%" valign="top">
+  <img src="assets/branding/feature-cookbook.webp" alt="Cookbook in Odysseus"><br>
+  <strong>Cookbook</strong><br>
+  See which models your computer can run, then download and start one.
+</td>
+<td width="33%" valign="top">
+  <img src="assets/branding/feature-browser.webp" alt="Browser in Odysseus"><br>
+  <strong>Browser</strong><br>
+  Browse yourself, or let the AI take over while you watch.
+</td>
+<td width="33%" valign="top">
+  <img src="assets/branding/feature-email.webp" alt="Email in Odysseus"><br>
+  <strong>Email</strong><br>
+  Let the agent help handle your inbox. It writes the draft, you press send.
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
+  <img src="assets/branding/feature-documents.webp" alt="The agent rewriting a paragraph in the document editor"><br>
+  <strong>Document editor</strong><br>
+  Ask for a change and watch the AI edit your text, or write it yourself.
+</td>
+<td width="33%" valign="top">
+  <img src="assets/branding/feature-search.webp" alt="A web search through SearXNG in Odysseus"><br>
+  <strong>Private search</strong><br>
+  Search the web through your own SearXNG. It comes built in, with no account or API key.
+</td>
+<td width="33%" valign="top">
+  <img src="assets/branding/feature-ajax.webp" alt="Ajax"><br>
+  <strong>Ajax</strong><br>
+  Our own 9B model, trained for Odysseus. Start it from Cookbook. <a href="website/setup.md#run-ajax">How to run Ajax</a>
+</td>
+</tr>
+</table>
+
+<details>
+<summary><strong>Everything else, if you want it</strong></summary>
+
+- **Chat and agents:** local or API models, with tools, MCP, files, shell, skills and memory.
+- **Deep Research:** searches the web, reads the sources and writes a report.
+- **Compare:** test models side by side without seeing which is which.
+- **Documents:** a writing-first editor with AI edits and suggestions.
+- **Photostop:** edit photos with layers and masks, or let AI do the retouching.
+- **Notes:** checklists and reminders, with sharing and version history.
+- **Calendar and tasks:** CalDAV sync, reminders and scheduled agents.
+- **And more:** image gallery, themes, web search, presets and 2FA.
+
+Don't need something? Hide it in **Settings → Appearance**.
+
+</details>
 
 ## Contributing
 

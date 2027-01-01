@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -21,7 +22,7 @@ from time import perf_counter
 import jsonschema
 
 from . import runtime_hooks
-from .canonical_errors import RunValidationError
+from .canonical_errors import RunValidationError, SelectionReviewError
 from .canonical_history import gate_timeline, retained_history_provenance, validate_raw_history
 from .canonical_provider import (
     CANDIDATE_ROUND_FRAMING_ERRORS,
@@ -280,13 +281,15 @@ _NOTE_CHANGES_WITHOUT_BODY = frozenset({
 
 def validate_batch(round_result, schemas, dispatched_ids, *, external_names=frozenset(),
                    required_read=None, round_number=1, denial_inventory=(), denial_authority=None,
-                   note_body_required=False, withheld=frozenset()):
+                   note_body_required=False, withheld=frozenset(), bind_email=None):
     """All or nothing, before conversion can repair/coerce malformed arguments."""
     from src.tool_parsing import _strict_json_loads
     from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args, unsupported_field_error
     from src.tool_types import ToolBlock
+    from src.email_targets import SelectionReview
     from .authority import ExactOperation, is_same_read
 
+    reviews = []
     offered = {s['function']['name']: s['function'] for s in schemas}
     denial_schemas = {s['function']['name']: s['function'] for s in denial_inventory}
     calls = copy.deepcopy(round_result.calls)
@@ -299,7 +302,8 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
                    'arguments': json.dumps(call['arguments'], allow_nan=False)}
                   for index, call in enumerate(written)]
     elif not calls:
-        raise RunValidationError('Empty native tool batch')
+        raise RunValidationError(
+            'A tool call could not be read, so nothing was run. Send one complete call at a time')
     validated, ids, operations = [], set(), set()
     for call in calls:
         if not isinstance(call, dict):
@@ -343,10 +347,20 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
             normalized_name, args = normalize_native_function_args(name, args)
             if not denial_only:
                 schema = offered.get(normalized_name, schema)
+        parameters = schema.get('parameters') or {'type': 'object'}
         try:
-            jsonschema.validate(args, schema.get('parameters') or {'type': 'object'})
+            jsonschema.validate(args, parameters)
         except jsonschema.ValidationError as exc:
-            raise RunValidationError(_argument_diagnostic(exc)) from exc
+            diagnostic = _argument_diagnostic(exc)
+            # Name them all at once. A model that corrects one at a time runs out of tries.
+            errors = jsonschema.validators.validator_for(parameters)(parameters).iter_errors(args)
+            refused = {error.absolute_path[0] for error in errors
+                       if len(error.absolute_path) == 1 and error.instance is None}
+            nulls = [field for field in parameters.get('properties') or {} if field in refused]
+            if len(nulls) > 1:
+                diagnostic += (f". These fields cannot be null: {', '.join(nulls)}. "
+                               "Give each one a value, or leave it out if it is optional")
+            raise RunValidationError(diagnostic) from exc
         if (note_body_required and name == "manage_notes" and not denial_only
                 and args.get("action") in {"add", "update"}
                 # The request's body belongs to one call. A call that carries its
@@ -361,6 +375,15 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
                 raise RunValidationError(
                     "manage_notes was not run. Supply the requested note body in content. "
                     "For an update, keep the existing id and revision. Do not create a second note.")
+        if bind_email is not None and not denial_only:
+            bound_args, diagnostic = bind_email(name, args)
+            if isinstance(diagnostic, SelectionReview):
+                reviews.append(diagnostic)
+            elif diagnostic:
+                raise RunValidationError(diagnostic)
+            if bound_args != args:
+                args = bound_args
+                raw = json.dumps(args, ensure_ascii=False, allow_nan=False)
         normalized_raw = json.dumps(args, ensure_ascii=False, allow_nan=False)
         block = (ToolBlock(name, raw) if name in external_names
                  else function_call_to_tool_block(name, normalized_raw))
@@ -393,6 +416,8 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         operations.add(operation_key)
         validated.append((call, block))
         ids.add(call_id)
+    if reviews:
+        raise SelectionReviewError(reviews)
     return validated
 
 
@@ -410,6 +435,8 @@ def _selection_name(name):
 _DEFERRED_NOTICE = ('Not run: an earlier operation in this batch is waiting for exact user approval. '
                     'After that decision this operation is checked again under current policy and '
                     'needs its own approval when required.')
+# Questions about a selection per turn that do not count as invalid calls.
+_MAX_SELECTION_REVIEWS = 6
 # Failures of approved operations in a row that the model may answer per logical turn.
 _MAX_APPROVED_FAILURE_RECOVERIES = 2
 
@@ -1188,6 +1215,27 @@ async def stream_execution(options, profile):
                 next_editor_revision = commit.after
                 editor_saved = True
 
+        reviewed_selections = []
+
+        def bind_email(name, args, reviewed=reviewed_selections):
+            """Hold an email change to the account and folder its message was shown in."""
+            from src.email_targets import (
+                CHANGE_TOOLS, bind_email_change, observations_from_events,
+                observations_from_messages, observations_from_session,
+            )
+
+            if canonical_tool(name) not in CHANGE_TOOLS:
+                return args, None
+            previous_answer = next((
+                message['content'] for message in reversed(raw_history)
+                if message.get('role') == 'assistant' and isinstance(message.get('content'), str)
+                and message['content'].strip()), '')
+            return bind_email_change(
+                name, args, user_text=last_user, previous_answer=previous_answer, reviewed=reviewed,
+                observations=[*observations_from_messages(raw_history),
+                              *observations_from_session(options.get('history_session')),
+                              *observations_from_events(state.tool_events, state.rounds)])
+
         previous_failed_batch = ()
         repeated_failure = False
         consecutive_invalid_batches = 0
@@ -1419,6 +1467,8 @@ async def stream_execution(options, profile):
                                 frozenset(), external_names=frozenset(external),
                                 required_read=getattr(contract, 'required_read_operation', None),
                                 round_number=0, denial_inventory=denial_inventory,
+                                # Checked when its batch was accepted, before the card.
+                                bind_email=functools.partial(bind_email, reviewed=None),
                                 denial_authority=effective_authority.restrict(disabled_tools=native_denials))
                         except ValueError as exc:
                             message = f'Tool call validation error: {_validation_message(exc)}. The operation was not run.'
@@ -1559,6 +1609,7 @@ async def stream_execution(options, profile):
                         reasoning_effort=options.get('reasoning_effort'),
                         round_id=round_id, hook=hook,
                         d13_submission=submission,
+                        _report_unreadable_calls=hook is None and d13 is None,
                         fallback_candidates=route_fallbacks,
                         fallback_statuses=options.get('fallback_statuses') if route_fallbacks else None,
                         candidate_route_descriptors=route_descriptors,
@@ -1659,10 +1710,11 @@ async def stream_execution(options, profile):
                                            external_names=frozenset(external),
                                            required_read=getattr(contract, 'required_read_operation', None),
                                            round_number=state.rounds, denial_inventory=denial_inventory,
+                                           bind_email=bind_email,
                                            denial_authority=effective_authority.restrict(
                                                disabled_tools=native_denials))
                 except ValueError as exc:
-                    if hook is not None or not (result.calls or tries_a_text_call(result.text or '')):
+                    if hook is not None or not (result.native_seen or tries_a_text_call(result.text or '')):
                         raise
                     state.transition(Phase.EXECUTING)
                     err_msg = _validation_message(exc)
@@ -1683,12 +1735,16 @@ async def stream_execution(options, profile):
                             True, state.rounds, round_reasoning=result.reasoning,
                         )
                     else:
-                        history.append({'role': 'assistant', 'content': result.text or ''})
+                        if result.text.strip():
+                            history.append({'role': 'assistant', 'content': result.text})
                         history.append({
-                            'role': 'user',
+                            'role': 'user', '_agent_injected': True, '_harness_control': True,
                             'content': f'Tool call validation error: {err_msg}. Use only offered tools with valid JSON arguments.',
                         })
-                    consecutive_invalid_batches += 1
+                    if isinstance(exc, SelectionReviewError) and len(reviewed_selections) < _MAX_SELECTION_REVIEWS:
+                        reviewed_selections.extend(exc.selections)
+                    else:
+                        consecutive_invalid_batches += 1
                     call_rejected = True
                     if consecutive_invalid_batches >= 2:
                         recovering_answer = AnswerRecovery.TOOL_FAILURE

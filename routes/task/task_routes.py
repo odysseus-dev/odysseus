@@ -288,7 +288,7 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
         "schedule": t.schedule,
         "scheduled_time": t.scheduled_time,
         # The zone of scheduled_time, scheduled_day and cron_expression. None means UTC.
-        "timezone": _resolve_task_timezone(object_session(t), t) if getattr(t, "crew_member_id", None) else None,
+        "timezone": _resolve_task_timezone(object_session(t), t),
         "scheduled_day": t.scheduled_day,
         "scheduled_date": t.scheduled_date.isoformat() + "Z" if t.scheduled_date else None,
         "cron_expression": t.cron_expression,

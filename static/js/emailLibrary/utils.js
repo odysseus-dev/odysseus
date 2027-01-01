@@ -226,6 +226,13 @@ function _sanitizeHtmlOnce(html) {
     'svg, math, base, meta, noscript, frame, frameset, applet, portal, template'
   ).forEach(el => el.remove());
 
+  // The reader still edits the cleaned HTML as text. With no comments and no
+  // angle brackets inside attributes, such an edit cannot turn text into a tag.
+  const comments = doc.createTreeWalker(doc, 128 /* SHOW_COMMENT */);
+  const dropped = [];
+  while (comments.nextNode()) dropped.push(comments.currentNode);
+  dropped.forEach(node => node.remove());
+
   const URL_ATTRS = ['href', 'src', 'xlink:href', 'srcset', 'action', 'formaction', 'background', 'poster', 'data'];
   // A mail's button may not submit the app's forms or open its popovers.
   const STRIP_ATTRS = new Set([
@@ -255,6 +262,7 @@ function _sanitizeHtmlOnce(html) {
         el.removeAttribute(attr.name);
         continue;
       }
+      if (/[<>]/.test(attr.value)) el.setAttribute(attr.name, attr.value.replace(/[<>]/g, ''));
     }
     el.removeAttribute('color');
     const bgcolor = el.getAttribute('bgcolor');

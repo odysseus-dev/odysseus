@@ -371,7 +371,8 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
         mcp = get_mcp_manager()
         if not mcp:
             return {"response": "No MCP manager", "tools": [], "exit_code": 0}
-        tools = mcp.get_all_tools()
+        wanted = str(args.get("server_id") or "").strip()
+        tools = [t for t in mcp.get_all_tools() if not wanted or t["server_id"] == wanted]
         items = [{"name": t["name"], "server": t["server_name"],
                   "description": t.get("description", "")[:100]} for t in tools]
         return {"response": f"{len(items)} MCP tools available", "tools": items, "exit_code": 0}

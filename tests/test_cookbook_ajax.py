@@ -235,6 +235,19 @@ def test_panel_builds_the_ajax_mlx_command(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+@pytest.mark.parametrize("backend, on", [("cuda", True), ("rocm", True), ("vulkan", False), ("cpu_x86", False)])
+def test_router_is_on_by_default_where_it_is_fast(tmp_path, backend, on):
+    _vllm_folder(tmp_path, "Ajax-9B-GPTQ-Int4", router=True)
+    models = [{**m, "status": "ready", "size": "12 GB"} for m in _scan(tmp_path).values()]
+    proc = subprocess.run(
+        ["node", "--input-type=module", "--eval", PANEL], cwd=ROOT, capture_output=True, text=True, timeout=40,
+        env={**os.environ, "TEST_MODELS": json.dumps(models), "TEST_GPU": backend},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout)["Ajax-9B-GPTQ-Int4"]["router"] is on
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
 @pytest.mark.parametrize("router, launched", [
     ("stopped", ["Ajax-MLX-4bit", "Ajax-Router"]), ("running", ["Ajax-MLX-4bit"]), ("off", ["Ajax-MLX-4bit"]),
 ])
@@ -367,6 +380,72 @@ def test_a_router_that_is_too_slow_is_left_alone(monkeypatch):
     assert len(calls) == 2 and router.paused()
     monkeypatch.setattr(router, "_paused_until", 0.0)
     assert router.enabled()
+
+
+@pytest.fixture
+def starting_router(monkeypatch, tmp_path):
+    """A saved router that refuses connections until `up` is set."""
+    from types import SimpleNamespace
+
+    import httpx
+    import src.settings as settings
+    import src.spec_router as router
+
+    state = SimpleNamespace(up=False, calls=0, router=router)
+
+    def reply(request):
+        state.calls += 1
+        if not state.up:
+            raise httpx.ConnectError("refused", request=request)
+        question, = json.loads(request.content)["questions"]
+        answer = {"tool": {"choice": "t1", "probabilities": {"t1": 0.9}},
+                  "thinking": {"choice": "direct", "probabilities": {"direct": 0.9}}}[question]
+        return httpx.Response(200, json={"answers": {question: answer}})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(router.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(reply), **kw))
+    for name in ("URL", "MODEL", "TIMEOUT", "MIN_CONF"):
+        monkeypatch.delenv(f"ODYSSEUS_SPEC_ROUTER_{name}", raising=False)
+    monkeypatch.delenv("ODYSSEUS_SPEC_THINK_ROUTER", raising=False)
+    monkeypatch.setattr(router, "_slow_answers", 0)
+    monkeypatch.setattr(router, "_paused_until", 0.0)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", str(tmp_path / "settings.json"))
+    settings._invalidate_caches()
+    settings.save_settings({**settings.load_settings(), "ajax_router_url": "http://127.0.0.1:8766"})
+    yield state
+    settings._invalidate_caches()
+
+
+async def _ask_both_routers(router, warm_up=False):
+    from src.first_prompt_warm_up import warming_up
+
+    warming_up.set(warm_up)
+    tools = [{"type": "function", "function": {"name": "web_search"}}]
+    picked = await router.spec_route_tools_async("weather?", tools, return_decision=True)
+    return picked, await router.route_thinking_async("weather?")
+
+
+def test_a_warm_up_before_the_router_is_up_does_not_pause_it(starting_router):
+    import asyncio
+
+    for _ in range(2):
+        assert asyncio.run(_ask_both_routers(starting_router.router, warm_up=True)) == ((set(), False), None)
+    assert starting_router.calls == 4 and not starting_router.router.paused()
+    starting_router.up = True
+    picked, thinking = asyncio.run(_ask_both_routers(starting_router.router))
+    assert picked == ({"web_search"}, True) and thinking["think"] is False
+
+
+def test_a_message_before_the_router_is_up_pauses_it_only_until_it_answers(starting_router):
+    import asyncio
+    from routes.cookbook_routes import _register_ajax_router
+
+    asyncio.run(_ask_both_routers(starting_router.router))
+    assert starting_router.router.paused()
+    starting_router.up = True
+    _register_ajax_router(ROUTER_CMD, None)
+    picked, thinking = asyncio.run(_ask_both_routers(starting_router.router))
+    assert picked == ({"web_search"}, True) and thinking["think"] is False
 
 
 @pytest.mark.parametrize("has_weights", [True, False])
@@ -592,12 +671,45 @@ def test_started_router_is_used_without_any_setting(monkeypatch, tmp_path, remot
 
 @pytest.mark.parametrize("text, ok", [("uv 0.12.19 (x)", True), ("uv 0.14.0", True), ("uv 0.12.5", False), ("", False)])
 def test_router_installer_checks_uv(text, ok):
+    assert _router_installer().uv_is_new_enough(text) is ok
+
+
+def _router_installer():
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("ajax_router_server_test", ROOT / "scripts" / "ajax_router_server.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.uv_is_new_enough(text) is ok
+    return module
+
+
+@pytest.mark.parametrize("nvidia, rocm, amd", [(False, True, True), (True, True, False), (False, False, False)])
+def test_router_installs_the_amd_pytorch_only_on_amd(monkeypatch, tmp_path, nvidia, rocm, amd):
+    router = _router_installer()
+    commands = []
+    monkeypatch.setattr(router, "find_uv", lambda home: "uv")
+    monkeypatch.setattr(router, "run", lambda *cmd, cwd=None: commands.append([str(part) for part in cmd]))
+    monkeypatch.setattr(router.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(router.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(router.shutil, "which", lambda name: name if name == "git" or nvidia else None)
+    monkeypatch.setattr(router.os, "access", lambda path, mode: path == "/dev/kfd" and rocm)
+    code = tmp_path / f"server-{router.SERVER_COMMIT[:8]}"
+    code.mkdir()
+    (code / "uv.lock").write_text(
+        "".join(f'name = "{name}"\n' for name in ("numpy", "nvidia-cublas", "cuda-toolkit", "torch", "torchvision")),
+        encoding="utf-8")
+
+    router.install(tmp_path)
+
+    sync = next(cmd for cmd in commands if cmd[:2] == ["uv", "sync"])
+    skipped = [sync[i + 1] for i, part in enumerate(sync) if part == "--no-install-package"]
+    torch = [cmd for cmd in commands if cmd[:3] == ["uv", "pip", "install"]]
+    assert skipped == (["nvidia-cublas", "cuda-toolkit", "torch", "torchvision"] if amd else [])
+    assert ("cuda" in sync) is nvidia and ("--inexact" in sync) is amd
+    assert len(torch) == amd
+    if amd:  # never the environment Odysseus itself runs in
+        assert torch[0][torch[0].index("--python") + 1].startswith(str(code))
+        assert set(router.AMD_TORCH) <= set(torch[0])
 
 
 def _hub_repo(tmp_path, repo, files, hub="home/hub"):

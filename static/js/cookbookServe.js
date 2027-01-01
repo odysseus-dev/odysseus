@@ -7,7 +7,7 @@
 import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
-import { modelColor } from './chatRenderer.js?v=20261231release104';
+import { modelColor } from './chatRenderer.js?v=20270101simplemenu2';
 import {
   bindMenuDismiss,
   dismissOrRemove,
@@ -1535,11 +1535,12 @@ function _rerenderCachedModels() {
       const _ctxValue = _isMiniMaxMSeries && ['20000', '32768'].includes(String(_ctxSavedValue)) ? _ctxDefault : _ctxSavedValue;
       panelHtml += `<label class="hwfit-context-label">${_l('Context','Max tokens per request. Set from the scanned hardware and the model limit; type a number to override, Auto to go back.')}<span class="hwfit-context-control"><input type="text" class="hwfit-sf" data-field="ctx" value="${esc(_ctxValue)}" /><button type="button" class="hwfit-context-calc-btn cookbook-btn" title="Calculate and use suggested context from scanned hardware">Auto</button></span><span class="hwfit-auto-ctx-note"></span></label>`;
       if (_isAjax && m.router_dir) {
-        // Without an NVIDIA card or Apple silicon the router needs seconds per step; the built-in tool selection is better there.
-        const _routerFast = _routerRunning || ['cuda', 'metal', ''].includes(String(_hwSystem?.backend || '').toLowerCase());
+        // On the processor alone the router needs seconds per step; the built-in tool selection is better there. The AMD engine is for Linux.
+        const _routerFast = _routerRunning || ['cuda', 'metal', ''].includes(String(_hwSystem?.backend || '').toLowerCase())
+          || (_hwSystem?.backend === 'rocm' && _selectedServeTarget(null).platform !== 'windows');
         const _routerOn = _routerFast && !!svm('ajax_router', true);
         const _routerBtn = (on, text) => `<button type="button" class="mode-toggle-btn${on === _routerOn ? ' active' : ''}" data-router-on="${on ? '1' : ''}" aria-pressed="${on === _routerOn}" style="flex:1;"><span style="position:relative;top:-7px;">${text}</span></button>`;
-        panelHtml += `<label class="hwfit-router-label">${_l('Router','The small model that picks tools for Ajax. Launch starts it with Ajax unless it is already running. Its first start downloads a 1.7 GB model. Off by default where it would be too slow (no NVIDIA card or Apple silicon): Odysseus then picks the tools itself.')}<div class="mode-toggle${_routerOn ? ' mode-right' : ''}" data-router-toggle style="display:flex;width:100px;height:32px;position:relative;top:2px;">${_routerBtn(false, 'Off')}${_routerBtn(true, 'On')}</div><input type="checkbox" class="hwfit-sf" data-field="ajax_router" style="display:none;"${_routerOn ? ' checked' : ''} /></label>`;
+        panelHtml += `<label class="hwfit-router-label">${_l('Router','The small model that picks tools for Ajax. Launch starts it with Ajax unless it is already running. Its first start downloads a 1.7 GB model and its engine (about 6 GB with an AMD card). Off by default where it would be too slow (no supported graphics card): Odysseus then picks the tools itself.')}<div class="mode-toggle${_routerOn ? ' mode-right' : ''}" data-router-toggle style="display:flex;width:100px;height:32px;position:relative;top:2px;">${_routerBtn(false, 'Off')}${_routerBtn(true, 'On')}</div><input type="checkbox" class="hwfit-sf" data-field="ajax_router" style="display:none;"${_routerOn ? ' checked' : ''} /></label>`;
       }
       if (_isAjax) {
         const _mtpHelp = engine => _l('MTP', engine === 'vllm'

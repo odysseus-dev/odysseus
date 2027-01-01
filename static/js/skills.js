@@ -5,6 +5,7 @@
 // content), publish/draft toggle, delete, and "run as slash" via the
 // /<skill-name> path.
 
+import { renderEmailApproval } from './emailApproval.js';
 import uiModule from './ui.js?v=20261231release104';
 import * as spinnerModule from './spinner.js';
 import {
@@ -1249,11 +1250,12 @@ function _renderTestLog(logEl, verdictEl, job, card, name) {
     question.textContent = approval.question || 'Allow this exact action once?';
     box.appendChild(question);
     if (approval.action) {
+      if (approval.action.email) box.appendChild(renderEmailApproval(approval.action));
       const action = document.createElement('pre');
       action.className = 'skill-test-out';
       action.textContent = [
         approval.action.tool || 'tool',
-        approval.action.content || '',
+        approval.action.email ? '' : approval.action.content || '',
         Array.isArray(approval.action.effects)
           ? `Effects: ${approval.action.effects.join(', ')}`
           : '',

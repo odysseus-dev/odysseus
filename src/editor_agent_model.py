@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from src.model_customization import apply_sampling
+from src.tls_overrides import llm_verify
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +196,7 @@ async def _post_chat(
     # Admin per-model sampling (Settings → Added Models); keeps the 0.2 temperature.
     apply_sampling(payload, _chat_url(base), model)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=llm_verify()) as client:
             resp = await client.post(_chat_url(base), json=payload, headers=headers or {})
             if resp.status_code != 200:
                 logger.debug("Editor agent chat returned HTTP %s", resp.status_code)
@@ -219,7 +220,7 @@ async def _served_models(base: str, timeout: float = 3.0) -> set:
         return cached
     ids: set = set()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=llm_verify()) as client:
             resp = await client.get(base.rstrip("/") + "/models")
             if resp.status_code == 200:
                 ids = {
@@ -709,7 +710,7 @@ _PROBE: Dict[str, bool] = {}
 
 def probe_models(base: str, timeout: float = 3.0) -> bool:
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, verify=llm_verify()) as client:
             resp = client.get(str(base).rstrip("/") + "/models")
             return resp.status_code == 200
     except Exception:

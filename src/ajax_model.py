@@ -12,6 +12,17 @@ TEMPERATURE = 1.0
 TOP_P = 0.95
 
 
+# vLLM lists the model it loaded beside its adapter; Cookbook serves it under this name.
+WITHOUT_ADAPTER = "ajax-without-adapter"
+
+
+def hide_bare_model(names: list) -> list:
+    """Drop Ajax without its adapter when the real one is served beside it."""
+    if any(is_ajax_model(name) and name != WITHOUT_ADAPTER for name in names):
+        return [name for name in names if name != WITHOUT_ADAPTER]
+    return names
+
+
 def is_ajax_model(model: Any) -> bool:
     """True for Ajax in any packaging ("Ajax", "org/Ajax-GGUF", "/models/ajax-base-4bit")."""
     leaf = str(model or "").rstrip("/").split("/")[-1]

@@ -36,7 +36,7 @@ def _permits_search(monkeypatch, *, setting, trusted=True, allow_full_access=Tru
 def test_shipped_safeguard_defaults():
     assert DEFAULT_SETTINGS["preview_full_access"] is True
     assert DEFAULT_SETTINGS["external_untrusted_context_gate"] is False
-    assert DEFAULT_SETTINGS["agent_unsandboxed_commands"] is False
+    assert DEFAULT_SETTINGS["agent_unsandboxed_commands"] is True
     assert DEFAULT_SETTINGS["followup_suggestions"] is True
 
 

@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -38,7 +40,8 @@ def _require_aiohttp():
             "Live browser streaming requires the 'aiohttp' package. Reinstall requirements.txt to enable it."
         ) from exc
 
-from src import browser_lifecycle, local_server
+from core.platform_compat import sanitized_subprocess_env
+from src import browser_lifecycle, browser_tool, local_server
 from src.adult_sites import (
     ADULT_BLOCK_MESSAGE,
     CUSTOM_BLOCK_MESSAGE,
@@ -54,13 +57,18 @@ from src.remote_blocklist import fetch_blocklist, normalize_blocklist_url
 from src.settings import get_setting
 from src.url_safety import check_outbound_url
 
-SESSION_NAME = "odysseus-live"
+# Two installs of one user share the folder agent-browser keeps its sessions in.
+SESSION_NAME = f"odysseus-live-{hashlib.sha256(str(Path(DATA_DIR).resolve()).encode()).hexdigest()[:8]}"
+_PROFILE_LOCKED_RE = re.compile(r"ProcessSingleton|profile (?:directory|appears to be in use)", re.I)
+_PROFILE_IN_USE = "The browser did not close properly last time and still holds its profile. Close it or restart Odysseus, then press Enter in the address bar to try again."
 _POPUP_OPEN_RE = re.compile(r"A JavaScript \w+ dialog is blocking the page: |dialog dismiss` to resolve it|dialog dismiss`, then retry `")
 # Anchored at the end: the page chooses the text before it.
 _POPUP_RETRY_RE = re.compile(r", then retry `[\w-]+`\.\s*\Z")
 PROFILE_DIR = Path(DATA_DIR) / "live_browser" / "profile"
 _TIMEOUT = 90
 _OPEN_TIMEOUT = 45
+# A chat counts as browsing for this many seconds after its last browser step.
+_CHAT_BROWSING_FOR = 120
 _STREAM_TIMEOUT = 12
 AUDIO_SINK = "odybrowser"
 AUDIO_MONITOR = f"{AUDIO_SINK}.monitor"
@@ -75,6 +83,18 @@ _AUTOMATION_FLAG = "--disable-blink-features=AutomationControlled"
 _WEBRTC_FLAG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 logger = logging.getLogger(__name__)
 
+_AUDIO_ENV_KEYS = ("PULSE_SERVER", "PULSE_RUNTIME_PATH", "PULSE_CLIENTCONFIG")
+_BROWSER_ENV_KEYS = (
+    "AGENT_BROWSER_EXECUTABLE_PATH", "AGENT_BROWSER_SOCKET_DIR",
+    "AGENT_BROWSER_ARGS", "AGENT_BROWSER_INIT_SCRIPTS", "AGENT_BROWSER_USER_AGENT",
+    "AGENT_BROWSER_STREAM_QUALITY", "AGENT_BROWSER_STREAM_MAX_WIDTH",
+    "AGENT_BROWSER_STREAM_MAX_HEIGHT", "AGENT_BROWSER_IDLE_TIMEOUT_MS",
+)
+
+
+def audio_subprocess_env() -> dict[str, str]:
+    return sanitized_subprocess_env(extra_allow=_AUDIO_ENV_KEYS)
+
 
 def _ensure_audio_sink() -> None:
     """Best-effort null sink so browser audio can be captured separately."""
@@ -84,7 +104,7 @@ def _ensure_audio_sink() -> None:
     try:
         listed = subprocess.run(
             [pactl, "list", "short", "sinks"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=5, env=audio_subprocess_env(),
         )
         names = {line.split("\t")[1] for line in (listed.stdout or "").splitlines() if "\t" in line}
         if AUDIO_SINK in names:
@@ -92,7 +112,7 @@ def _ensure_audio_sink() -> None:
         subprocess.run(
             [pactl, "load-module", "module-null-sink", f"sink_name={AUDIO_SINK}",
              f"sink_properties=device.description={AUDIO_SINK}"],
-            capture_output=True, timeout=8,
+            capture_output=True, timeout=8, env=audio_subprocess_env(),
         )
     except Exception as exc:
         logger.debug(f"Live browser audio sink unavailable: {exc}")
@@ -142,16 +162,9 @@ class LiveBrowserError(RuntimeError):
 
 
 def _binary() -> str:
-    configured = os.getenv("AGENT_BROWSER_BIN")
-    if configured:
-        return configured
-    found = shutil.which("agent-browser")
+    found = browser_tool.find()
     if found:
         return found
-    # The service PATH does not always include the operator's local bin.
-    fallback = Path.home() / ".local" / "bin" / "agent-browser"
-    if fallback.is_file():
-        return str(fallback)
     raise LiveBrowserError("agent-browser is not installed")
 
 
@@ -300,6 +313,28 @@ def _release_stale_profile_lock() -> None:
             (PROFILE_DIR / name).unlink()
 
 
+def _stop_forgotten_browser() -> bool:
+    """Stop a browser that still holds our profile although nothing controls it any more."""
+    try:
+        host, _, pid = os.readlink(PROFILE_DIR / "SingletonLock").rpartition("-")
+    except OSError:
+        return False
+    if host != socket.gethostname() or not pid.isdigit() or int(pid) <= 1:
+        return False
+    found = subprocess.run(["ps", "-ww", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5)
+    if f"--user-data-dir={PROFILE_DIR} " not in f"{found.stdout.strip()} ":
+        return False
+    for sent, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid), sent)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not _process_alive(int(pid)):
+                return True
+            time.sleep(0.1)
+    return False
+
+
 class LiveBrowser:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
@@ -307,6 +342,7 @@ class LiveBrowser:
         self._port: int | None = None
         self._url = ""
         self._task: asyncio.Task | None = None
+        self._error = ""
         self._http: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._reader: asyncio.Task | None = None
@@ -325,6 +361,9 @@ class LiveBrowser:
         self._home_url = ""
         self._clear_on_close = False
         self._proxy: LiveBrowserProxy | None = None
+        self._chat = ""
+        self._chat_used = 0.0
+        self._chat_tabs: dict[str, str] = {}
 
     async def _ensure_proxy(self) -> None:
         if self._proxy is not None:
@@ -339,7 +378,7 @@ class LiveBrowser:
 
     def command_env(self) -> dict[str, str]:
         """Environment used for every command against the live browser session."""
-        env = dict(os.environ)
+        env = sanitized_subprocess_env(extra_allow=_AUDIO_ENV_KEYS + _BROWSER_ENV_KEYS)
         # Pin every CLI call to this daemon. Relying only on --session/--profile
         # flags lets a stale daemon with the same session name win the lookup.
         env["AGENT_BROWSER_SESSION"] = SESSION_NAME
@@ -608,8 +647,26 @@ class LiveBrowser:
             raise LiveBrowserError("The browser stream is not available")
         await ws.send_str(json.dumps(payload))
 
+    async def _launch(self, target: str) -> None:
+        try:
+            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+        except LiveBrowserError as exc:
+            if not _PROFILE_LOCKED_RE.search(str(exc)):
+                raise
+            if not await asyncio.to_thread(_stop_forgotten_browser):
+                raise LiveBrowserError(_PROFILE_IN_USE) from exc
+            logger.info("Stopped a forgotten browser that held the live browser profile")
+            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+
     async def _open_task(self, target: str) -> None:
         await asyncio.to_thread(_release_stale_profile_lock)
+        self._error = ""
+        try:
+            await browser_tool.ensure()
+        except (RuntimeError, OSError) as exc:
+            logger.warning(f"Live browser could not be installed: {exc}")
+            self._error = f"The browser could not be downloaded: {exc}. Check the internet connection of the computer running Odysseus, then press Enter in the address bar to try again."
+            return
         await self._ensure_proxy()
         try:
             await self.ensure_custom_blocklist()
@@ -621,16 +678,17 @@ class LiveBrowser:
             try:
                 # The first command also starts Chrome, which can take longer
                 # than the short limit of a route command.
-                await self._run("open", "about:blank", timeout=_OPEN_TIMEOUT)
+                await self._launch("about:blank")
                 async with self._lock:
                     self._adult_block_installed = frozenset()
                     await self._sync_adult_block_locked()
             except Exception as exc:
                 logger.warning(f"Live browser block route preload failed: {exc}")
         try:
-            await self._run("open", target, timeout=_OPEN_TIMEOUT)
+            await self._launch(target)
         except Exception as exc:
             logger.warning(f"Live browser open failed: {exc}")
+            self._error = f"The browser could not open: {exc}"
         try:
             port = await self._stream_port()
             if not port:
@@ -916,6 +974,37 @@ class LiveBrowser:
             self._task = asyncio.create_task(self._open_task(target))
             return {"running": True, "starting": True, "url": target}
 
+    async def use_tab_of_chat(self, chat: str | None, opens_page: bool) -> None:
+        """Give chats that browse at the same time a tab each. Hold ``lock`` while calling this.
+
+        A single chat keeps to the tab that is open, so it sees the page the user is looking at.
+        """
+        chat = str(chat or "")
+        busy = bool(self._chat) and time.monotonic() - self._chat_used < _CHAT_BROWSING_FOR
+        previous, self._chat, self._chat_used = self._chat, chat, time.monotonic()
+        if not chat or not previous or chat == previous:
+            return
+        known = self._chat_tabs.get(chat)
+        if not known and not (busy and opens_page):
+            return
+        try:
+            result = await self._run("tab", "list", "--json", timeout=_STREAM_TIMEOUT)
+            tabs = [tab for tab in (result.get("data") or {}).get("tabs") or [] if isinstance(tab, dict)]
+            active = next((str(tab.get("tabId") or "") for tab in tabs if tab.get("active")), "")
+            open_tabs = {str(tab.get("tabId") or "") for tab in tabs}
+            self._chat_tabs = {key: tab for key, tab in self._chat_tabs.items() if tab in open_tabs}
+            if active:
+                self._chat_tabs[previous] = active
+            if known and known in open_tabs:
+                if known != active:
+                    await self._run("tab", known, timeout=_STREAM_TIMEOUT)
+                    # A tab change drops the element refs; the same page gets the same ones again.
+                    await self._run("snapshot", timeout=_STREAM_TIMEOUT)
+            elif busy and opens_page:
+                await self._run("tab", "new", "about:blank", timeout=_OPEN_TIMEOUT)
+        except LiveBrowserError as exc:
+            logger.debug("Could not change the browser tab: %s", exc)
+
     async def tabs(self) -> dict[str, Any]:
         """Return the browser's open tabs and which one is active."""
         async with self._lock:
@@ -997,9 +1086,10 @@ class LiveBrowser:
     async def status(self) -> dict[str, Any]:
         task = self._task
         if task is not None and not task.done():
-            return {"running": True, "starting": True, "url": self._url, "default_url": self._start_url()}
+            return {"running": True, "starting": True, "installing": browser_tool.is_installing(),
+                    "url": self._url, "default_url": self._start_url()}
         if not self._port:
-            return {"running": False, "url": "", "default_url": self._start_url()}
+            return {"running": False, "url": "", "default_url": self._start_url(), "error": self._error}
         # Trust the discovered port; probing the CLI here can block behind a
         # slow page load and make the panel look stopped.
         return {"running": True, "url": self._url, "port": self._port, "default_url": self._start_url()}

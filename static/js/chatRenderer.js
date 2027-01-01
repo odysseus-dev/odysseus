@@ -1,10 +1,11 @@
 // static/js/chatRenderer.js
 // Extracted from chat.js — message rendering, sources, images, metrics
 
+import { renderEmailApproval } from './emailApproval.js';
 import uiModule from './ui.js?v=20261231release104';
-import markdownModule from './markdown.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
 import { generatedImageResult } from './generatedImageResult.js';
-import { svgifyEmoji } from './markdown.js?v=20261231release104';
+import { svgifyEmoji } from './markdown.js?v=20261231release104a';
 import { addAITTSButton } from './tts-ai.js?v=20261231release104';
 import { providerLogo, providerLabel } from './providers.js';
 import spinnerModule from './spinner.js';
@@ -2210,7 +2211,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'skill') {
-    import('./skills.js?v=20261231release104').then(mod => {
+    import('./skills.js?v=20270101simplemenu2').then(mod => {
       const open = mod.openSkill || (mod.default && mod.default.openSkill);
       if (open) open(id);
     }).catch(() => {});
@@ -3410,6 +3411,7 @@ export function renderAskUserCard(payload, options) {
   card.setAttribute('aria-labelledby', question.id);
 
   if (isToolApproval && aq.action) {
+    if (aq.action.email) card.appendChild(renderEmailApproval(aq.action));
     const action = document.createElement('div');
     action.className = 'ask-user-option-desc';
     const source = aq.action.mcp_source;
@@ -3423,7 +3425,7 @@ export function renderAskUserCard(payload, options) {
       send.text ? `${send.file ? 'Caption' : 'Message'}:\n${send.text}` : '',
     ] : [
       source ? `${source.tool} (MCP server: ${source.server})` : aq.action.tool || 'tool',
-      aq.action.content || '',
+      aq.action.email ? '' : aq.action.content || '',
       source ? 'Odysseus cannot check what this tool does.' : '',
       effects ? `Effects: ${effects}` : '',
       aq.action.workspace ? `Workspace: ${aq.action.workspace}` : '',

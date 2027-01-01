@@ -34,6 +34,7 @@ from src.tool_security import (
 from src.tool_capabilities import (
     ToolRunSecurityContext,
     blocked_tool_result,
+    call_needs_admin,
     qualified_native_capability,
     tool_needs_admin,
 )
@@ -1626,7 +1627,24 @@ def _agent_subprocess_env() -> dict:
 
 
 def _legacy_private_browser_enabled() -> bool:
-    return os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}
+    return os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() not in {"", "0", "false", "no", "off"}
+
+
+def _owner_is_present(owner, authority, security_context) -> bool:
+    """A signed-in admin with full access, chatting live: no API token, no scheduled run."""
+    return (isinstance(security_context, ToolRunSecurityContext)
+            and not security_context.delegated_credential and not security_context.unattended
+            and isinstance(authority, RequestAuthority)
+            and authority.live_owner_chat and not authority.inherited
+            and trusted_full_access(owner))
+
+
+def _opens_a_page(content) -> bool:
+    try:
+        args = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        return False
+    return isinstance(args, dict) and str(args.get("action") or "").lower() in {"open", "goto", "navigate", "search"}
 
 
 async def _legacy_private_browser(operation, transport, *, progress_cb=None, session_id=None, owner=None):
@@ -1650,6 +1668,7 @@ async def _legacy_private_browser(operation, transport, *, progress_cb=None, ses
     try:
         if shared:
             async with live_browser.lock:
+                await live_browser.use_tab_of_chat(session_id, _opens_a_page(operation.input))
                 result = await PrivateBrowserTool().execute(operation.input, ctx)
         else:
             result = await PrivateBrowserTool().execute(operation.input, ctx)
@@ -1760,7 +1779,8 @@ from src.agent_runtime.authority import (
     bind_request_authority,
 )
 from src.agent_runtime.process_resources import (
-    active_process_operation, bind_process_operation, needs_process_binding, resolve_process_operation,
+    active_process_operation, bind_process_operation, guard_process_launch, needs_process_binding,
+    resolve_process_operation,
 )
 from src.browser_identity import (
     native_browser, parse_operation as parse_browser_operation, SESSION_ACTIONS, PAGE_FAILURE,
@@ -2004,14 +2024,20 @@ async def execute_tool_block(
             "exit_code": 1, "blocked": True, "failure_kind": "durable_dispatch_unavailable",
         }
 
-    if operation.tool == "private_browser" and _legacy_private_browser_enabled():
-        # The legacy process cannot establish the sealed browser/page identity
-        # required by the current runtime. Never execute it ahead of resource
-        # binding and the untrusted-context approval gate, even when opted in.
-        return f"{transport}: UNSUPPORTED", {
-            **page_unavailable(),
-            "error": "Legacy browser transport cannot establish the required browser authority.",
-        }
+    if (operation.tool == "private_browser" and _legacy_private_browser_enabled()
+            and hook is None and _owner_is_present(owner, authority, security_context)):
+        # The page commands bind no sealed page, so only the owner's own live
+        # chat may use them, and the outside-content gate decides here.
+        with bind_request_authority(authority):
+            decision = security_context.decision_for(operation.tool, operation.input)
+        if not decision.allowed or decision.isolate_network:
+            return blocked_tool_result(
+                transport, decision.reason or "This execution policy does not allow the browser.")
+        output = await _legacy_private_browser(
+            operation, transport, progress_cb=progress_cb, session_id=session_id, owner=owner)
+        # Like every other tool below: the page is outside content for the next call.
+        security_context.observe_tool_result(operation.tool, output[1], operation.input)
+        return output
     if operation.tool == "private_browser":
         try:
             _, browser_args = parse_browser_operation(operation.input)
@@ -2320,6 +2346,7 @@ async def execute_tool_block(
     from core.account_operations import AccountBusy, admitted_account_operation
 
     try:
+        await guard_process_launch(process_operation)
         backend_operation.validate(client_runtime_context)
         if process_operation is not None and approval_claimed:
             process_operation = replace(process_operation, exact_approval=exact_approval)
@@ -2332,7 +2359,8 @@ async def execute_tool_block(
         with (admitted_account_operation(authority.owner),
               bind_request_authority(authority), bind_resource_operation(resource_operation),
               bind_backend_operation(backend_operation), bind_owned_operation(owned_operation),
-              bind_process_operation(process_operation), bind_browser_operation(browser_operation),
+              bind_process_operation(process_operation, workspace_guarded=True),
+              bind_browser_operation(browser_operation),
               network_isolation(isolate_network),
               confirmed_send(exact_approval.pending if approval_claimed else None)):
             if not authority.owner_is_current():
@@ -2553,7 +2581,7 @@ async def _execute_tool_block_impl(
     # container). User-disabled, guide-only, and admin-tool gates above still
     # win; only the deployment-local public restriction is inapplicable.
     if (
-        tool_needs_admin(tool, content)
+        call_needs_admin(tool, content, owner)
         and not _owner_is_admin(owner)
         and not bridge_owns_tool
     ):
@@ -2861,8 +2889,7 @@ async def _execute_tool_block_impl(
         result = await dispatched(do_vault_unlock(content, owner=owner))
     elif tool in BUILTIN_EMAIL_TOOLS:
         # Bare email tool name from fenced-block models (e.g. Ollama) — route to MCP email server.
-        # Non-admin owners never reach here: BUILTIN_EMAIL_TOOLS ⊆ NON_ADMIN_BLOCKED_TOOLS,
-        # so tool_needs_admin() above already rejected them.
+        # The server only sees the accounts of the owner passed below.
         mcp = get_mcp_manager()
         qualified = f"mcp__email__{tool}"
         desc = f"email: {tool}"

@@ -1782,6 +1782,9 @@ async def _startup_event():
     _startup_tasks.append(asyncio.create_task(
         asyncio.to_thread(whatsapp_service.resume, whatsapp_owner_check(auth_manager))))
 
+    from src.browser_tool import ensure_at_startup
+    _startup_tasks.append(asyncio.create_task(ensure_at_startup()))
+
     logger.info("Application startup complete")
 
 def _begin_runtime_shutdown(application=None):

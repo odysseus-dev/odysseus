@@ -1,8 +1,8 @@
 // Inline compare: ask a second model the same turn, as a real chat bubble.
 import sessionModule from './sessions.js';
 import uiModule from './ui.js?v=20261231release104';
-import markdownModule from './markdown.js?v=20261231release104';
-import chatRenderer from './chatRenderer.js?v=20261231release104';
+import markdownModule from './markdown.js?v=20261231release104a';
+import chatRenderer from './chatRenderer.js?v=20270101simplemenu2';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
 import { SESSION_ENDED_EVENT } from './authStatus.js';

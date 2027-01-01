@@ -19,6 +19,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 import asyncio
 import urllib.request
@@ -27,6 +28,8 @@ from contextvars import ContextVar
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 import httpx
+
+from src.first_prompt_warm_up import warming_up
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +72,8 @@ def tool_line(schema: Dict[str, Any]) -> str:
     fn = _fn(schema)
     name = str(fn.get("name") or "")
     props = ((fn.get("parameters") or {}).get("properties") or {})
-    if os.getenv("ODYSSEUS_SPEC_TOOL_FORMAT", "").strip().lower() == "names":
-        return name + "(" + ", ".join(props) + ")"  # names + parameters only (spec_v1n adapters are trained on this)
+    if os.getenv("ODYSSEUS_SPEC_TOOL_FORMAT", "names").strip().lower() == "names":
+        return name + "(" + ", ".join(props) + ")"  # the Ajax Router is trained on names and parameters only
     desc = " ".join(str(fn.get("description") or "").split())
     if len(desc) > 220:
         desc = desc[:217] + "..."
@@ -141,6 +144,8 @@ def _note_answer(error: Optional[BaseException] = None) -> None:
     if error is None:
         _slow_answers = 0
         return
+    if warming_up.get():
+        return  # Cookbook starts the router and the model together; the router is often not up yet.
     if not isinstance(error, (OSError, httpx.TransportError)) or isinstance(error, urllib.error.HTTPError):
         return
     _slow_answers += 1
@@ -149,6 +154,13 @@ def _note_answer(error: Optional[BaseException] = None) -> None:
         _paused_until = time.monotonic() + _PAUSE_SECONDS
         logger.warning("Router did not answer in time; using the built-in tool selection for %d minutes",
                        _PAUSE_SECONDS // 60)
+
+
+def end_pause() -> None:
+    """Ask the router again: one was just started and answers."""
+    global _slow_answers, _paused_until
+    _slow_answers = 0
+    _paused_until = 0.0
 
 
 def enabled() -> bool:
@@ -551,6 +563,52 @@ async def route_thinking_async(user_message: str) -> Optional[Dict[str, Any]]:
         _note_answer(exc)
         logger.warning("spec think router failed (%s); falling back to rule-based thinking", exc)
         return None
+
+
+# ---- Web search is off: can the model answer this by itself? ------------------------------------------------
+_MEMORY_QUESTION = {
+    "type": "choice",
+    "instructions": "Can a well-read person answer this correctly without looking anything up today?",
+    "criteria": {
+        "person": "No, it is about who holds an office, a job or a title now, or how old someone is.",
+        "news": ("No, the answer keeps changing: news, scores, weather, prices, schedules, opening hours, rankings, "
+                 "latest versions, or what a web page says."),
+        "known": ("Yes: history, geography, where a place is, science, the meaning of a word, how something works, "
+                  "a calculation, a translation, advice or writing."),
+    },
+}
+# "Who is the pope?", "How old is she?": the router is often sure, but the model names whoever it once learned about.
+_PERSON_NOW = re.compile(r"\bhow old (?:is|are)\b|\bwho(?:['\u2019]s|\s+(?:is|are|runs|owns|leads))\b", re.I)
+
+
+async def can_answer_from_memory_async(
+    user_message: str,
+    messages: Optional[Iterable[Dict[str, Any]]] = None,
+) -> bool:
+    """Ask the router whether the model can answer this without looking anything up. False when it cannot say."""
+    url = router_url()
+    if not enabled() or not (user_message or "").strip() or _PERSON_NOW.search(user_message):
+        return False
+    # Only what was really said. The skill list and other context the app adds would change the answer.
+    chat = [m for m in messages or [] if isinstance(m, dict) and (m.get("metadata") or {}).get("trusted") is not False]
+    req = {
+        "model": router_model(),
+        "state": {"agent": _AGENT, "conversation": _conversation(chat), "user_message": _shortened(user_message)},
+        "questions": {"memory": _MEMORY_QUESTION},
+    }
+    try:
+        timeout = float(os.getenv("ODYSSEUS_SPEC_ROUTER_TIMEOUT", "3.0"))
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(url + "/v1/systemone", json=req, timeout=timeout)
+            resp.raise_for_status()
+            p = float(resp.json()["answers"]["memory"]["probabilities"]["known"])
+        _note_answer()
+        logger.info("Spec router p_known=%.3f", p)
+        return p >= 0.55
+    except Exception as exc:
+        _note_answer(exc)
+        logger.warning("Spec router could not say whether this can be answered from memory (%s)", type(exc).__name__)
+        return False
 
 
 # ---- Ajax Spec driver: the router picks every step --------------------------------------------------------

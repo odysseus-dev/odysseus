@@ -911,6 +911,41 @@ def creation_container_tool(message: str) -> str | None:
     return 'manage_tasks' if re.match(r'(?:task|automation|scheduled)', container) else 'manage_notes'
 
 
+_WEB_SEARCH_CLAUSE = re.compile(
+    r"^\s*" + _REQUEST_PREFIX + r"(?:search|look\s+up|find|check)\b"
+    r"(?=[^\n]*\b(?:online|the\s+(?:web|internet))(?:\s+(?:for|about|to)\b|\s*(?:[,:.]|$)))",
+    re.I,
+)
+_CREATE_RECORD_CLAUSE = re.compile(
+    r"^\s*" + _REQUEST_PREFIX + r"(?:create|write|draft|make)\s+"
+    r"(?:(?:me|a|an|the|new|short|brief|quick|simple|detailed|summary|report)\s+){0,5}"
+    r"(?P<record>documents?|docs?|notes?)\b",
+    re.I,
+)
+
+
+def web_search_then_create_families(message: str) -> frozenset[str]:
+    """Families for an explicit web search followed by a new document or note.
+
+    Each half is a complete operation. Capability and exact-tool selection both
+    ask this first, so neither can narrow the turn to a different half.
+    """
+    text = _normalize_request_lead(message)
+    if lead := _CONVERSATIONAL_ACTION_LEAD.fullmatch(text):
+        text = lead["request"]
+    search, *rest = re.split(
+        r"[;\n]|[.!?]\s+|\b(?:and|then)\s+(?=" + _ACTION_REQUEST + r")", text, flags=re.I)
+    if not _WEB_SEARCH_CLAUSE.match(search) or names_personal_store(search):
+        return frozenset()
+    records = [match["record"].lower() for clause in rest
+               if (match := _CREATE_RECORD_CLAUSE.match(clause))]
+    if not records:
+        return frozenset()
+    return frozenset({"search_browser"}) | {
+        "notes" if record.startswith("note") else "documents" for record in records
+    }
+
+
 def standalone_code_request(message: str) -> bool:
     """Recognize a new code artifact, leaving explicit filesystem work alone."""
     text = _normalize_request_lead(message)
@@ -1020,6 +1055,16 @@ def _routing_email_scope(message: str) -> str:
     return stripped[:base_off + use_m.start()] + use_m.group('boundary') + 'Use the email mailbox.'
 
 
+_MCP_AS_MEANS = re.compile(
+    r"\b(?<!to )(?:us(?:e|ing)|with|via|through)\s+(?:[\w'.&-]+\s+){0,5}?mcp(?:\s+(?:servers?|connections?|tools?))?\b", re.I)
+
+
+def uses_mcp_for_a_task(text: str) -> bool:
+    """"Use the Harbor MCP tools to check ..." is a task, not a question about the tools."""
+    rest, found = _MCP_AS_MEANS.subn(" ", text)
+    return bool(found) and not re.search(r"\b(?:tools?|mcp)\b", rest, re.I)
+
+
 def selected_tools_for_request(message: str) -> frozenset[str] | None:
     """Narrow only a complete, explicit operation; None retains family scope."""
     return _selected_tools_for_text(message if isinstance(message, str) else str(message or ""))
@@ -1074,6 +1119,9 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
         return image_tools
     if standalone_code_request(text):
         return frozenset({'create_document'})
+    if web_search_then_create_families(text):
+        # Two operations: keep family scope instead of one exact tool.
+        return None
     if re.search(r"(?<![A-Za-z0-9_])private_browser(?![A-Za-z0-9_])", raw_text, re.I):
         return frozenset({"private_browser"})
     if (re.search(
@@ -1483,6 +1531,7 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
         return frozenset({"web_search"})
     if (
         re.search(r"\bmcp\b", text, re.I)
+        and not uses_mcp_for_a_task(text)
         and re.search(r"\b(?:servers?|connections?|tools?)\b", text, re.I)
         and re.search(
             r"\b(?:what|which|wich|show|list|check|connected|configured|hooked\s+up|"
@@ -2043,7 +2092,8 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
             (r"\b(?:api|access)\s+tokens?\b", "manage_tokens"),
             (r"\bwebh(?:ooks?|oks?)\b", "manage_webhooks"),
         )
-        matched_admin = [tool for target, tool in admin_targets if re.search(target, text, re.I)]
+        matched_admin = [tool for target, tool in admin_targets if re.search(target, text, re.I)
+                         and not (tool == "manage_mcp" and uses_mcp_for_a_task(text))]
         if len(matched_admin) == 1:
             return frozenset(matched_admin)
     session_noun = r"(?:chats?|sessions?|conversations?)"
@@ -3742,13 +3792,14 @@ def _required_read_operation_for_request(
         return RequiredReadOperation("manage_documents", {"action": "list"}, maximum)
     if (
         re.search(r"\bmcp\b", text, re.I)
+        and not uses_mcp_for_a_task(text)
         and re.search(r"\btools?\b", text, re.I)
         and re.search(r"\b(?:what|which|wich|show|list|check|available|expose[ds]?)\b", text, re.I)
         and not re.search(r"\b(?:add|delete|remove|enable|disable|reconnect|change)\b", text, re.I)
     ):
         return RequiredReadOperation("manage_mcp", {"action": "list_tools"}, maximum)
     tool_inventory_clauses = re.split(r"[\n.!?;]+", text)
-    if any(
+    if not uses_mcp_for_a_task(text) and any(
         re.search(r"\b(?:agent\s+)?tools?\b", clause, re.I)
         and re.search(
             r"\b(?:disabled|enabled|available|unavailable|toggles?|"
@@ -4949,6 +5000,8 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
         return frozenset({'image_generation'} | ({'documents'} if 'update_document' in image_tools else set()))
     if standalone_code_request(raw_text):
         return frozenset({'documents'})
+    if search_and_create := web_search_then_create_families(raw_text):
+        return search_and_create
     repeated_subject = _subject_tokens(text) & _immediate_prior_user_subject_tokens(history)
     scope_text = " ".join(
         token for token in re.findall(r"[\w'-]+", text)

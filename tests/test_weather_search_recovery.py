@@ -41,6 +41,38 @@ def test_weather_tool_returns_timestamped_forecast(monkeypatch):
     assert data["source"].startswith("https://api.open-meteo.com/v1/forecast?")
 
 
+def test_weather_without_a_place_uses_the_time_zone_city(monkeypatch):
+    from src.agent_tools import weather_tools
+    from src.clean_agent_preview import PREVIEW_TOOLS
+    from src.user_time import clear_user_time_context, set_user_timezone
+    assert "get_weather" in PREVIEW_TOOLS
+    asked = []
+
+    def fake_get(url):
+        asked.append(url)
+        if "geocoding-api" in url:
+            return {"results": [{"name": "New York", "latitude": 40.7, "longitude": -74}]}
+        return {"current": {"time": "2027-01-01T05:00", "weather_code": 3},
+                "daily": {"time": ["2027-01-01"], "weather_code": [61]}}
+
+    monkeypatch.setattr(weather_tools, "_get_json", fake_get)
+    try:
+        set_user_timezone("America/New_York")
+        for place in ("home", "here", "my location", "user's city", "current_location"):
+            asyncio.run(WeatherTool().execute(json.dumps({"location": place}), {}))
+            assert "name=New+York" in asked[-2], place
+        for place in ("Mexico City", "Homer", "Local, Italy"):
+            asyncio.run(WeatherTool().execute(json.dumps({"location": place}), {}))
+            assert "New+York" not in asked[-2], place
+        data = json.loads(asyncio.run(WeatherTool().execute("{}", {}))["output"])
+        assert "name=New+York" in asked[0] and "guess from their time zone" in data["note"]
+        assert data["current"]["weather"] == "cloudy" and data["daily"] == [{"day": "Friday 2027-01-01", "weather": "light rain"}]
+        clear_user_time_context()
+        assert "Ask which city" in asyncio.run(WeatherTool().execute("{}", {}))["error"]
+    finally:
+        clear_user_time_context()
+
+
 def test_empty_dated_search_retries_without_filter(monkeypatch):
     calls = []
 

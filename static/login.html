@@ -497,7 +497,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
-          body: JSON.stringify({ username, password })
+          body: JSON.stringify(mode === 'setup' ? { username, password, simple_menu: true } : { username, password })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Account creation failed');

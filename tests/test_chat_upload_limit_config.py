@@ -49,4 +49,5 @@ def test_upload_handler_uses_configured_chat_limit(monkeypatch, tmp_path):
         handler.save_upload(_upload("too-large.txt", b"abcde"), client_ip="127.0.0.1")
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == "File size exceeds 4 bytes limit"
+    assert exc.value.detail.startswith("File size exceeds 4 bytes limit")
+    assert "ODYSSEUS_CHAT_UPLOAD_MAX_BYTES" in exc.value.detail

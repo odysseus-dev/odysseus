@@ -18,7 +18,7 @@ from typing import Any, Optional
 from src.tool_capabilities import qualified_native_capability
 from src.tool_types import ToolBlock, TOOL_TAGS
 from src.tool_parsing import StrictJSONContractError, _TOOL_NAME_MAP, _strict_json_loads
-from src.tool_security import BUILTIN_EMAIL_TOOLS
+from src.tool_security import BUILTIN_EMAIL_TOOLS, PLAN_MODE_READONLY_TOOLS
 from src.whatsapp.agent import TOOL_SCHEMAS as WHATSAPP_TOOL_SCHEMAS
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,6 @@ _BINARY_VISUAL_MEDIA_SUFFIXES = {
 
 _REQUIRED_NATIVE_TOOL_ARGS = {
     "web_search": ("query", "queries"),
-    "get_weather": ("location",),
     "web_fetch": ("url", "urls"),
     "pdf_extract": ("url", "path"),
     "private_browser": ("action",),
@@ -69,6 +68,12 @@ def _repair_function_arg_aliases(tool_type: str, args: dict[str, Any]) -> dict[s
                           "update": "update_event", "delete": "delete_event"}.get(action, action)
     elif tool_type == "manage_notes" and action == "create":
         args["action"] = "add"
+    elif tool_type == "manage_memory" and isinstance(action, str):
+        args["action"] = {"create": "add", "save": "add", "remember": "add", "update": "edit",
+                          "remove": "delete", "forget": "delete"}.get(action, action)
+        for alias in ("id", "uid"):
+            if alias in args and not args.get("memory_id"):
+                args["memory_id"] = args.pop(alias)
     elif tool_type == "update_plan" and "steps" in args:
         steps = args.pop("steps")
         if not isinstance(steps, list) or not steps:
@@ -186,6 +191,11 @@ def _schema_properties_for_tool(name: str, tool_type: str) -> dict[str, dict[str
     return {}
 
 
+# Not "search" and "find": a null there can be the thing to look for, and without it
+# the search returns everything.
+_LOOKUPS = frozenset({"list", "get", "read", "view"})
+
+
 def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[str, Any]) -> dict[str, Any]:
     """Coerce transport-rendered scalar strings back to schema types.
 
@@ -219,6 +229,12 @@ def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[st
     properties = _schema_properties_for_tool(name, tool_type)
     if not properties:
         return args
+    tool = _schema_name_for_tool(name, tool_type)
+    verb = str(args.get("action") or tool).split("_")[0]
+    if verb in _LOOKUPS or tool in PLAN_MODE_READONLY_TOOLS:
+        # Some models fill every field they do not need with null. Other calls stay
+        # refused: there a default could do something that the model did not mean.
+        args = {key: value for key, value in args.items() if value is not None}
     for key, spec in properties.items():
         value = args.get(key)
         if not isinstance(spec, dict):
@@ -430,8 +446,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "description": "Get current conditions and a three-day forecast for a location from Open-Meteo. No API key. Prefer this over web_search for weather questions.",
             "parameters": {
                 "type": "object",
-                "properties": {"location": {"type": "string", "description": "City or place, optionally with region/country"}},
-                "required": ["location"]
+                "properties": {"location": {"type": "string", "description": "City or place the user named, optionally with region/country. Leave out when they named none: the user's own area is used."}},
+                "required": []
             }
         }
     },
@@ -512,7 +528,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "duration": {"type": "string", "description": "Optional range length from start, in seconds or a compact duration such as 2m30s. Prefer explicit start/end when exact absolute boundaries matter; ignored when end is supplied."},
                     "frames": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Number of video observations. Requests up to 8 return individual frames; denser requests up to 64 preserve the chosen strategy and are packed into bounded timestamped contact sheets. A uniform request above 8 is normalized to overview."},
                     "sampling": {"type": "string", "enum": ["uniform", "scene", "motion", "overview"], "description": "Video frame strategy. uniform covers the timeline evenly; scene finds visual cuts; motion ranks visually active moments; overview packs uniform observations into timestamped row-major contact sheets for coarse navigation. Any strategy requesting more than 8 observations uses contact-sheet transport. Refine candidate intervals afterward for event verification."},
-                    "max_dimension": {"type": "integer", "minimum": 256, "maximum": 1024, "description": "Optional maximum width/height of transient preview images sent to the model; default 512. Increase to 768 or 1024 only for small visual details. Saved exports keep source quality."},
+                    "max_dimension": {"type": "integer", "minimum": 256, "maximum": 1024, "description": "Optional maximum width/height of transient preview images sent to the model; default 768. Increase to 1024 only for small visual details. Saved exports keep source quality."},
                     "query": {"type": "string", "description": "Label describing what to inspect in the returned visuals; it does not search for or filter video events"},
                     "page": {"type": "integer", "minimum": 1, "description": "For PDF only, optional first 1-based page to render"},
                     "pages": {"oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": True, "items": {"type": "integer", "minimum": 1}}], "description": "For PDF only, either the number of consecutive/relevant pages to return (default 2, maximum 4) or an ordered list of up to 12 exact 1-based page numbers"},
@@ -782,7 +798,8 @@ FUNCTION_TOOL_SCHEMAS = [
                             "required": ["find", "replace"]
                         }
                     },
-                    "more": {"type": "boolean", "description": "Set true when more affected passages remain for a following edit batch."}
+                    "more": {"type": "boolean", "description": "Set true when more affected passages remain for a following edit batch."},
+                    "title": {"type": "string", "description": "New document title. Only to rename the document; the text stays the same without edits."}
                 },
                 "required": []
             }
@@ -823,7 +840,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "content": {"type": "string", "description": "Complete new document content"}
+                    "content": {"type": "string", "description": "Complete new document content"},
+                    "title": {"type": "string", "description": "New document title. To only rename, leave content empty."}
                 },
                 "required": ["content"]
             }
@@ -1109,6 +1127,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "day_of_month": {"type": "integer", "minimum": 1, "maximum": 31,
                                      "description": "Day of month for a monthly task. For weekly tasks use weekdays instead."},
                     "scheduled_date": {"type": "string", "description": "ISO datetime for one-off tasks when schedule is 'once', e.g. 2026-08-23T14:30:00Z."},
+                    "timezone": {"type": "string", "description": "IANA zone, e.g. Europe/Paris. With it, every time in this call is that zone's clock time and must not be converted to UTC."},
                     "trigger_event": {"type": "string", "enum": ["session_created", "message_sent", "document_created", "memory_added", "research_completed", "email_received", "skill_added"],
                                       "description": "Event name (for trigger_type=event)"},
                     "trigger_count": {"type": "integer", "description": "Fire every N events (for trigger_type=event)"},
@@ -1542,7 +1561,7 @@ FUNCTION_TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["call", "endpoints"], "description": "'call' to hit an endpoint, 'endpoints' to list what's available"},
-                    "path": {"type": "string", "description": "Endpoint path starting with /api/ (e.g. '/api/cookbook/gpus', '/api/gallery/list', '/api/calendar/events')"},
+                    "path": {"type": "string", "description": "Endpoint path starting with /api/ (e.g. '/api/cookbook/gpus', '/api/gallery/library', '/api/calendar/events')"},
                     "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "HTTP method (default GET)"},
                     "body": {"type": "object", "description": "JSON request body for POST/PUT/PATCH"},
                     "query": {"type": "object", "description": "Querystring params as a key-value object"},
@@ -1573,11 +1592,11 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "edit_image",
-            "description": "Edit an existing gallery image, preserving it as the source. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Pass reference_image_ids when the user supplies additional images to combine (for example a garment reference plus a person photo). Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
+            "description": "Edit an existing gallery image, preserving it as the source. Gallery images are not workspace files; do not search the disk for them. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Pass reference_image_ids when the user supplies additional images to combine (for example a garment reference plus a person photo). Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload"},
+                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload. Without an ID: words that describe the picture, such as 'cat'"},
                     "action": {"type": "string", "enum": ["prompt", "upscale", "rembg"], "description": "Edit action"},
                     "prompt": {"type": "string", "description": "For action=prompt: requested changes, preserving the rest of the source image"},
                     "scale": {"type": "number", "description": "For upscale: scale factor (default 2)"},
@@ -1954,7 +1973,7 @@ FUNCTION_TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["mark_read", "mark_unread", "archive", "delete", "junk"], "description": "Bulk action to perform"},
+                    "action": {"type": "string", "enum": ["mark_read", "mark_unread", "archive", "unarchive", "delete", "junk"], "description": "Bulk action to perform. unarchive puts archived emails back in the inbox (folder=Archive)"},
                     "uids": {"type": "array", "items": {"type": "string"}, "description": "UIDs from the latest list_emails result"},
                     "all_unread": {"type": "boolean", "description": "Operate on all unread messages in folder instead of explicit UIDs"},
                     "folder": {"type": "string", "description": "IMAP folder (default: INBOX)"},
@@ -2068,7 +2087,7 @@ FUNCTION_TOOL_SCHEMAS = [
     },
 ]
 
-if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}:
+if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() not in {"", "0", "false", "no", "off"}:
     # Restored pre-Wave-3 private_browser (see src.tool_execution._legacy_private_browser).
     from src.private_browser_legacy_schema import PRIVATE_BROWSER_SCHEMA as _PB_LEGACY
 
@@ -2201,6 +2220,13 @@ def _repair_truncated_readonly_inspect_args(
             return None
         return repaired
     return None
+
+
+def _with_document_title(args, content):
+    title = args.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return content
+    return f"<<<TITLE>>>\n{' '.join(title.split())}\n<<<END>>>\n{content}"
 
 
 def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock]:
@@ -2438,6 +2464,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
                     f'<<<FIND>>>\n{edit.get("find", "")}\n<<<{marker}>>>\n{edit.get("replace", "")}\n<<<END>>>'
                 )
             content = "\n".join(blocks)
+        content = _with_document_title(args, content)
     elif tool_type == "suggest_document":
         blocks = []
         suggestions = args.get("suggestions", [])
@@ -2451,7 +2478,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
             )
         content = "\n".join(blocks)
     elif tool_type == "update_document":
-        content = args.get("content", "")
+        content = _with_document_title(args, args.get("content", ""))
     elif tool_type == "search_chats":
         content = args.get("query", "")
     elif tool_type == "chat_with_model":

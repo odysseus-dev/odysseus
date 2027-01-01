@@ -288,7 +288,10 @@ async def test_existing_write_only_destination_does_not_require_read(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_publication_reports_partial_effect_if_target_parent_moves(tmp_path, monkeypatch):
+@pytest.mark.parametrize("named", [False, True])
+async def test_publication_reports_partial_effect_if_target_parent_moves(tmp_path, monkeypatch, named):
+    if named:
+        monkeypatch.delattr(os, "O_TMPFILE", raising=False)
     monkeypatch.setattr("src.tool_execution._owner_is_admin", lambda owner: True)
     workspace = tmp_path / "workspace"
     parent = workspace / "destination"
@@ -315,6 +318,7 @@ async def test_publication_reports_partial_effect_if_target_parent_moves(tmp_pat
     )
     assert result["exit_code"] == 1
     assert result["mutation_attempted"] is True
+    assert list(moved.iterdir()) == [moved / target.name]
     assert (moved / target.name).read_text() == "staged content"
     assert sentinel.read_text() == "outside sentinel"
 

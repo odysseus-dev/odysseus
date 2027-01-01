@@ -1790,7 +1790,7 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     runner_lines.append('    if ! cd ~/llama.cpp 2>/dev/null; then')
     runner_lines.append('      echo "ERROR: the llama.cpp source could not be downloaded, so llama-server cannot be compiled."')
     runner_lines.append('      ODYSSEUS_PREFLIGHT_EXIT=127')
-    runner_lines.append('    elif command -v hipconfig &>/dev/null || [ -d /opt/rocm ] || [ -n "$ROCM_PATH" ] || [ -n "$HIP_PATH" ]; then')
+    runner_lines.append('    elif command -v hipconfig &>/dev/null || [ -x /opt/rocm/bin/hipconfig ] || [ -x "$ROCM_PATH/bin/hipconfig" ] || [ -x "$HIP_PATH/bin/hipconfig" ]; then')
     runner_lines.append('      rm -rf build')
     runner_lines.append('      if command -v hipconfig &>/dev/null; then')
     runner_lines.append('        export HIPCXX="${HIPCXX:-$(hipconfig -l)/clang}"')

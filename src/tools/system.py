@@ -281,18 +281,61 @@ def _skill_dump(sk) -> Dict:
 # Task management tool
 # ---------------------------------------------------------------------------
 
-def _task_date_utc(value):
-    """Parse the advertised one-off ISO datetime into the DB's naive UTC."""
-    from datetime import datetime, timezone
+def _task_zone(name):
+    """The named IANA zone for a task's times, or None when they are in UTC."""
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(str(name))
+    except Exception as exc:
+        raise ValueError(f"Unknown timezone {name!r}; use an IANA name such as Europe/Paris") from exc
+
+
+def _next_run_text(next_run, zone):
+    """When the task runs next, as the user reads the clock."""
+    from datetime import timezone
+    if not next_run:
+        return ""
+    if not zone:
+        return f". Next run: {next_run.isoformat()}Z"
+    local = next_run.replace(tzinfo=timezone.utc).astimezone(zone)
+    return f". Next run: {local:%A %Y-%m-%d %H:%M} ({zone.key})"
+
+
+def _task_date_utc(value, zone=None):
+    """Parse the one-off ISO datetime into the DB's naive UTC. With a zone it is that zone's clock time."""
+    from datetime import datetime, timedelta, timezone
     if not isinstance(value, str) or not value.strip():
         raise ValueError("scheduled_date is required for a one-off task")
     try:
         parsed = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
     except ValueError as exc:
         raise ValueError("scheduled_date must be an ISO datetime") from exc
+    if zone is not None and parsed.utcoffset() in (None, timedelta(0)):
+        parsed = parsed.replace(tzinfo=zone)
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     return parsed
+
+
+def _crosses_midnight(task, zone):
+    """Whether a UTC schedule that names days falls on other days in this zone."""
+    from datetime import datetime, timezone
+    fields = (task.cron_expression or '').split() if task.schedule == 'cron' else []
+    if task.schedule == 'cron':
+        if len(fields) != 5 or fields[2:] == ['*', '*', '*']:
+            return False
+        if not (fields[0].isdigit() and fields[1].isdigit()):
+            return True
+        hour, minute = int(fields[1]), int(fields[0])
+    elif task.schedule in ('weekly', 'monthly'):
+        hour, minute = (int(part) for part in (task.scheduled_time or '09:00').split(':')[:2])
+    else:
+        return False
+    utc = datetime.now(timezone.utc).replace(hour=hour, minute=minute)
+    return utc.astimezone(zone).date() != utc.date()
+
 
 def _task_structured_schedule(args, fallback_time=None):
     """Translate unambiguous day fields into the scheduler's legacy format."""
@@ -454,6 +497,18 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     ScheduledTask.prompt.contains(query_filter),
                 ))
             tasks = q.order_by(ScheduledTask.created_at.desc()).all()
+            if not tasks and query_filter and not name_filter:
+                # "jokes" or "tells jokes" should still find "Daily joke".
+                words = {word.removesuffix("s") for word in re.findall(r"\w{3,}", query_filter.lower())} - {"task"}
+                every = db.query(ScheduledTask)
+                if owner:
+                    every = every.filter(ScheduledTask.owner == owner)
+                if status_filter:
+                    every = every.filter(ScheduledTask.status == status_filter)
+                tasks = [
+                    task for task in every.order_by(ScheduledTask.created_at.desc()).all()
+                    if any(word in f"{task.name} {task.prompt}".lower() for word in words)
+                ]
             if not tasks:
                 suffix = f" matching '{name_filter or query_filter}'" if (name_filter or query_filter) else ""
                 return {"response": f"No scheduled tasks found{suffix}.", "exit_code": 0}
@@ -481,6 +536,17 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 lines.append(f"{idx}. {t.name} ({t.id}) — {detail}")
             return {"response": "\n".join(lines), "task_rows": task_rows, "exit_code": 0}
 
+        elif action == "create" and args.get("output_target") == "reminder" and args.get("scheduled_date"):
+            from src.tools.calendar import do_manage_calendar
+            day, _, clock = str(args["scheduled_date"]).partition("T")
+            # "Remind me in 3 minutes to feed the cat" is about feeding the cat.
+            about = re.sub(r"^\s*(?:please\s+)?remind\s+(?:me|us)\b.*?\bto\s+(?=\S)", "",
+                           str(args.get("name") or args.get("prompt") or "Reminder"), flags=re.I | re.S).rstrip(" .")
+            return await do_manage_calendar(json.dumps({
+                "action": "create_event", "summary": about[:1].upper() + about[1:],
+                "local_start": {"date": day, "time": clock[:5]}, "reminder_minutes": 0,
+            }), owner=owner)
+
         elif action == "create":
             args = _task_structured_schedule(args)
             task_type = args.get("task_type", "llm")
@@ -497,16 +563,18 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             # Compute next_run for schedule triggers
             next_run = None
             scheduled_date = None
+            zone = _task_zone(args.get("timezone"))
             if trigger_type == "schedule":
                 schedule = args.get("schedule", "daily")
                 if args.get('scheduled_date') and schedule != 'once':
                     raise ValueError('scheduled_date is only for schedule=once; use day_of_month and scheduled_time for monthly tasks, or weekdays and scheduled_time for weekly tasks')
                 if schedule == "once":
-                    scheduled_date = _task_date_utc(args.get("scheduled_date"))
+                    scheduled_date = _task_date_utc(args.get("scheduled_date"), zone)
                 next_run = compute_next_run(
                     schedule, args.get("scheduled_time", "09:00"),
                     args.get("scheduled_day"), scheduled_date,
                     cron_expression=args.get("cron_expression"),
+                    tz_name=zone.key if zone else None,
                 )
                 if schedule == "once" and next_run is None:
                     return {"error": "scheduled_date must be in the future", "exit_code": 1}
@@ -530,6 +598,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 action=args.get("action_name"),
                 schedule=args.get("schedule", "daily") if trigger_type == "schedule" else None,
                 scheduled_time=args.get("scheduled_time", "09:00") if trigger_type == "schedule" else None,
+                timezone=zone.key if zone and trigger_type == "schedule" and args.get("schedule") != "once" else None,
                 scheduled_day=args.get("scheduled_day"),
                 scheduled_date=scheduled_date,
                 cron_expression=args.get("cron_expression") if trigger_type == "schedule" else None,
@@ -543,7 +612,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             )
             db.add(task)
             db.commit()
-            return {"response": f"Created task '{name}' (id: {task_id})", "task_id": task_id, "exit_code": 0}
+            return {"response": f"Created task '{name}' (id: {task_id}){_next_run_text(next_run, zone)}", "task_id": task_id, "exit_code": 0}
 
         elif action == "edit":
             task, error = _task_by_id_or_exact_name("edit")
@@ -565,6 +634,17 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if denied:
                 return denied
 
+            asked_zone = _task_zone(args.get("timezone"))
+            retimed = any(args.get(field) is not None for field in (
+                "schedule", "scheduled_time", "weekdays", "day_of_month", "scheduled_day", "cron_expression"))
+            if (asked_zone and retimed and (args.get("schedule") or task.schedule) != "once"
+                    and not _resolve_task_timezone(db, task)):
+                named_days = any(args.get(field) is not None for field in (
+                    "weekdays", "day_of_month", "scheduled_day", "cron_expression"))
+                if not named_days and args.get("schedule") in (None, task.schedule) and _crosses_midnight(task, asked_zone):
+                    raise ValueError("This task's days are stored in UTC. Supply its weekdays or day_of_month "
+                                     "together with the new scheduled_time")
+                task.timezone = asked_zone.key
             if 'weekdays' in args or 'day_of_month' in args:
                 clock = task.scheduled_time
                 if task.schedule == 'cron':
@@ -581,7 +661,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 try:
                     clock = datetime.strptime(args['scheduled_time'], '%H:%M')
                 except (TypeError, ValueError) as exc:
-                    raise ValueError('scheduled_time must be HH:MM UTC') from exc
+                    raise ValueError('scheduled_time must be HH:MM') from exc
                 fields = (task.cron_expression or '').split()
                 if len(fields) != 5:
                     raise ValueError('Supply cron_expression to retime a schedule without a five-field cron expression')
@@ -624,7 +704,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if "scheduled_date" in args:
                 if args.get('scheduled_date') and task.schedule != 'once':
                     raise ValueError('scheduled_date is only for schedule=once; use day_of_month and scheduled_time for monthly tasks, or weekdays and scheduled_time for weekly tasks')
-                task.scheduled_date = _task_date_utc(args["scheduled_date"])
+                task.scheduled_date = _task_date_utc(args["scheduled_date"], asked_zone)
                 changed.append("scheduled_date")
                 schedule_changed = True
 
@@ -645,9 +725,14 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
 
             db.commit()
             answer = f"Updated task '{task.name}': {', '.join(changed)}"
-            if zone and task.schedule != "once" and task.next_run:
+            if asked_zone and schedule_changed:
+                answer += _next_run_text(task.next_run, asked_zone)
+            elif zone and task.schedule != "once" and task.next_run:
                 # The model may have converted to UTC, as it does for other tasks.
                 answer += f". Its schedule is in {zone} time, not UTC. Next run: {task.next_run.isoformat()}Z"
+            elif not schedule_changed and task.schedule and task.next_run:
+                shown = _task_zone(_resolve_task_timezone(db, task))
+                answer += f". The schedule was not changed{_next_run_text(task.next_run, shown)}"
             return {"response": answer, "exit_code": 0}
 
         elif action == "delete":
@@ -799,6 +884,12 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     ("DELETE", "/api/mcp/servers"),
     ("POST",   "/api/mcp/oauth"),
     ("GET",    "/api/mcp/oauth"),  # the callback GET runs the same code exchange
+    # The mail tools check whether the user asked for the change.
+    ("POST",   "/api/email"),
+    ("PUT",    "/api/email"),
+    ("PATCH",  "/api/email"),
+    ("DELETE", "/api/email"),
+    ("POST",   "/api/codex/emails"),
     ("GET",    "/api/email/accounts"),  # owner-filtered in tool context; use list_email_accounts MCP tool
     ("POST",   "/api/cookbook/state"),   # whole-file overwrite — agent must use serve_preset/serve_model instead
     ("DELETE", "/api/cookbook/state"),
@@ -970,6 +1061,8 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": "Tool policy cannot be replaced from chat. Re-enable tools in Settings > Agent Tools; use manage_settings to list or disable them.", "exit_code": 1}
         if _matches_app_api_prefix(path_lower, "/api/mcp/servers") or _matches_app_api_prefix(path_lower, "/api/mcp/oauth"):
             return {"error": "MCP server and tool policy cannot be changed from chat. Ask the user to change it in Settings > Integrations.", "exit_code": 1}
+        if method != "GET" and any(_matches_app_api_prefix(path_lower, p) for p in ("/api/email", "/api/codex/emails")):
+            return {"error": f"Don't {method} {path} via app_api - use the email tools, such as `send_email`, `archive_email`, `delete_email` or `bulk_email`.", "exit_code": 1}
         if "/api/email/accounts" in path_lower:
             return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
         if "/api/cookbook/packages/install" in path_lower:
