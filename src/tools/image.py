@@ -18,6 +18,38 @@ from src.owner_identity import auth_disabled
 from src.tools._common import _parse_tool_args
 
 
+def _gallery_choices(db, words: str, owner: Optional[str]) -> str:
+    """Name the gallery images that fit *words*, so the next call can use a real ID."""
+    from core.database import GalleryImage
+
+    if not owner and not auth_disabled():
+        return "Image not found"
+    images = db.query(GalleryImage).filter(GalleryImage.is_active == True)  # noqa: E712
+    if owner:
+        images = images.filter(GalleryImage.owner == owner)
+    images = images.order_by(GalleryImage.created_at.desc()).limit(500).all()
+    if not images:
+        return "The gallery is empty. Ask the user to upload the picture in the chat or the gallery."
+
+    wanted = set(re.findall(r"\w{3,}", words.lower()))
+
+    def score(image):
+        text = " ".join(filter(None, (image.prompt, image.caption, image.tags, image.ai_tags, image.filename))).lower()
+        return len(wanted & set(re.findall(r"\w{3,}", text)))
+
+    matches = sorted((image for image in images if score(image)), key=score, reverse=True)
+    lines = [
+        f"- image_id {image.id}: {' '.join((image.prompt or image.caption or image.ai_tags or image.filename).split())[:120]}"
+        for image in (matches or images)[:8]
+    ]
+    intro = (
+        "No image has that ID. These gallery images match. Call edit_image again with the right image_id:"
+        if matches else
+        "No gallery image matches. Ask the user which one they mean. The newest images are:"
+    )
+    return "\n".join([intro, *lines])
+
+
 async def do_edit_image(
     content: str,
     owner: Optional[str] = None,
@@ -183,7 +215,7 @@ async def do_edit_image(
             q = q.filter(False)
         source = q.first()
         if not source:
-            return {"error": "Image not found", "exit_code": 1}
+            return {"error": _gallery_choices(db, str(image_id), owner), "exit_code": 1}
 
         root = Path(GENERATED_IMAGES_DIR).resolve()
         source_name = Path(str(source.filename or "")).name

@@ -3288,6 +3288,8 @@ def compact_schemas(schemas, *, model=None):
         elif function.get('name') == 'edit_image':
             function['description'] = (
                 'Edit the previous image using its image_id from the tool result, or the supplied odysseus://attachment/ID for an upload. '
+                'For a picture in the gallery, put words that describe it in image_id, such as cat: the result lists the '
+                'matching IDs. Gallery pictures are not workspace files; do not search the disk for them. '
                 'For adding objects or changing the scene, use action=prompt and prompt=the requested change. '
                 'Sends the actual source image to the configured image model, preserving the rest. '
                 'Use generate_image only for a new independent image, not edits. '
