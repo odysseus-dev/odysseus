@@ -42,7 +42,7 @@ from src.tool_schemas import (
     normalized_native_function_argument_error,
 )
 from src.tool_types import ToolBlock
-from src.email_targets import SelectionReview
+from src.email_targets import SelectionReview, stored_email_results
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
 from src.text_scanning import iter_prefixed_token_matches
@@ -4297,7 +4297,7 @@ def email_identifier_error(name, args, *, user_text='', history=()):
     return None
 
 
-def email_change_target(name, args, *, user_text='', history=(), turn_start=None, reviewed=()):
+def email_change_target(name, args, *, user_text='', history=(), turn_start=None, reviewed=(), stored=()):
     """Bind an email change to the account and folder its message was shown in."""
     from src.email_targets import bind_email_change, observations_from_messages
 
@@ -4312,7 +4312,7 @@ def email_change_target(name, args, *, user_text='', history=(), turn_start=None
         and message['content'].strip()), '')
     return bind_email_change(
         name, args, user_text=user_text, previous_answer=previous_answer, reader=reader, reviewed=reviewed,
-        observations=observations_from_messages(history, turn_start))
+        observations=[*observations_from_messages(stored), *observations_from_messages(history, turn_start)])
 
 
 def _latest_successful_tool_arguments(history, tool_name):
@@ -6891,6 +6891,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     add_clock(history)
     initial_length = len(history)
     reviewed_selections = []
+    stored_emails = stored_email_results(history_session)
     round_reviews = []
     security = ToolRunSecurityContext(
         external_untrusted_context_seen=bool(external_untrusted_context_seen),
@@ -8905,12 +8906,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         semantic_error = semantic_error or email_identifier_error(
                             preflight_name, preflight_args,
-                            user_text=direct_user_text, history=history,
+                            user_text=direct_user_text, history=[*stored_emails, *history],
                         )
                         if not semantic_error:
                             preflight_args, semantic_error = email_change_target(
                                 preflight_name, preflight_args, user_text=direct_user_text,
                                 history=history, turn_start=initial_length, reviewed=reviewed_selections,
+                                stored=stored_emails,
                             )
                         semantic_error = semantic_error or youtube_reference_error(
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
@@ -9024,6 +9026,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         args, email_target_error = email_change_target(
                             name, args, user_text=direct_user_text,
                             history=history, turn_start=initial_length, reviewed=reviewed_selections,
+                            stored=stored_emails,
                         )
                         # Dispatch the same canonical arguments that policy and
                         # schema validation inspected, including preview-only
@@ -9123,7 +9126,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             turn_contract, name, successful_required_tools,
                         )
                         semantic_error = semantic_error or email_identifier_error(
-                            name, args, user_text=direct_user_text, history=history,
+                            name, args, user_text=direct_user_text, history=[*stored_emails, *history],
                         ) or email_target_error
                         if semantic_error and semantic_error is email_target_error and isinstance(
                                 email_target_error, SelectionReview):

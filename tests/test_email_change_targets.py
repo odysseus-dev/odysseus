@@ -444,6 +444,36 @@ async def test_other_models_check_a_selection_once_for_all_calls(monkeypatch, ot
     assert all(call["uids"] != ["5", "6"] for call in proposed)
 
 
+def test_emails_shown_in_a_long_earlier_turn_can_still_be_changed():
+    """The model gets such a turn without its tool results, but its answer named the UIDs."""
+    from types import SimpleNamespace
+
+    from src.email_targets import stored_email_results
+
+    found = rows(("Deals", "9", "INBOX", HOME), ("Offer", "8", "INBOX", HOME))
+    bodies = [message for i in range(4) for message in exchange(
+        "read_email", {"uid": "9"}, "**UID:** 9\n**Account:** Home (me@home.example)\n\n---\n\n" + "x" * 3000,
+        call_id=f"read{i}")]
+    turn = [*exchange("search_emails", {"query": "deals"}, found), *bodies,
+            *exchange("read_email", {"uid": "4"}, "Error: UID: 4 not found", failed=True, call_id="2"),
+            *exchange("manage_notes", {}, "1. **x**\n   UID: 3\n   Folder: INBOX\n   Account: " + HOME, call_id="3"),
+            {"role": "assistant", "content": "Found 2 emails: UID 9 and UID 8."}]
+    session = SimpleNamespace(history=[
+        {"role": "user", "content": "Find the deals emails"},
+        {"role": "assistant", "content": "Found 2 emails: UID 9 and UID 8.", "metadata": {"clean_v3_turn": turn}}])
+    history = preview.conversation(session, [{"role": "user", "content": "Delete those emails"}], owner="tester")
+    assert not any(message.get("role") == "tool" for message in history)
+    stored = stored_email_results(session)
+    call = {"action": "delete", "uids": ["9", "8"]}
+    assert preview.email_identifier_error("bulk_email", call, history=[*stored, *history]) is None
+    args, error = preview.email_change_target("bulk_email", call, user_text="Delete those emails", history=history,
+                                              turn_start=len(history), stored=stored)
+    assert error is None and (args["account"], args["folder"]) == (HOME, "INBOX")
+    for never_shown in ("4", "3"):
+        assert preview.email_identifier_error("delete_email", {"uid": never_shown}, history=[*stored, *history])
+    assert stored_email_results(None) == []
+
+
 def test_a_shortened_result_does_not_join_two_emails():
     cut = "1. **A**\n   UID: 5\n[... 900 characters omitted ...]\n   Folder: INBOX\n   Account: " + HOME
     assert "UID 5" in ajax("delete_email", {"uid": "5"}, history=exchange("list_emails", {}, cut))[1]

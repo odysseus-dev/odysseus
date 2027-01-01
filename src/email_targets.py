@@ -188,6 +188,30 @@ def observations_from_events(events, current_round=None):
     return found
 
 
+def stored_email_results(session):
+    """The mail lookups of earlier answers, complete and as native messages.
+
+    Long earlier turns reach the model without their tool results. What they
+    showed still decides which email a UID means.
+    """
+    found = []
+    for item in getattr(session, 'history', None) or ():
+        metadata = item.get('metadata') if isinstance(item, dict) else getattr(item, 'metadata', None)
+        turn = metadata.get('clean_v3_turn') if isinstance(metadata, dict) else None
+        lookups = set()
+        for message in turn if isinstance(turn, list) else ():
+            if not isinstance(message, dict):
+                continue
+            calls = [call for call in message.get('tool_calls') or ()
+                     if canonical_tool((call.get('function') or {}).get('name') or '') in _READ_TOOLS]
+            if calls:
+                lookups.update(call.get('id') for call in calls)
+                found.append({'role': 'assistant', 'content': None, 'tool_calls': calls})
+            elif message.get('role') == 'tool' and message.get('tool_call_id') in lookups:
+                found.append(message)
+    return found
+
+
 def observations_from_session(session):
     """Tool events stored on the earlier answers of a chat."""
     found = []
