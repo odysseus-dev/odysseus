@@ -6,6 +6,7 @@ FP8 safetensors repos — must be filtered out on Windows so the Cookbook does
 not recommend models the user cannot actually serve.
 """
 
+import os
 from contextvars import ContextVar
 
 import pytest
@@ -105,6 +106,24 @@ def test_remote_windows_probe_uses_encoded_command(monkeypatch):
     assert len(calls) == 1
     assert "EncodedCommand" in calls[0]
     assert '-Command "' not in calls[0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in for Windows is a shell script")
+@pytest.mark.parametrize("host, program", [("user@winpc", "ssh"), (None, "pwsh")])
+def test_a_message_in_the_code_page_of_windows_keeps_the_answer(tmp_path, monkeypatch, host, program):
+    """German PowerShell prepares its modules "f\\x81r" the first use. That byte is not UTF-8."""
+    from services.hwfit import hardware
+
+    windows = tmp_path / program
+    windows.write_text(r"""#!/bin/sh
+printf 'Module werden f\201r erstmalige Verwendung vorbereitet.' >&2
+echo '{"ram_gb":32,"avail_gb":15,"cpu_name":"Test CPU","cpu_cores":16,"arch":9}'
+""")
+    windows.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setattr(hardware, "_scan", ContextVar("scan", default=hardware.Scan(host=host)))
+    found = hardware._detect_windows()
+    assert found and (found["total_ram_gb"], found["cpu_name"]) == (32, "Test CPU")
 
 
 def test_probe_remote_platform_detects_windows(monkeypatch):

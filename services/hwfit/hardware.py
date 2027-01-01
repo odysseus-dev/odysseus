@@ -62,7 +62,7 @@ def _run(cmd):
                 reuse_connection=True,
             )
         else:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=10)
         if r.returncode == 0:
             return r.stdout.strip()
     except Exception:

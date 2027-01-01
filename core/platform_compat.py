@@ -569,4 +569,6 @@ def run_ssh_command(
         timeout=timeout,
         capture_output=True,
         text=text,
+        # Windows writes in the code page of its language: one "ü" in a message must not lose the whole answer.
+        errors="replace" if text else None,
     )
