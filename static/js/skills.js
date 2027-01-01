@@ -1301,6 +1301,7 @@ function _renderTestLog(logEl, verdictEl, job, card, name) {
   if (job.status === 'running') add('…running (you can close this — it keeps going)', 'skill-test-meta');
   logEl.scrollTop = logEl.scrollHeight;
   if (job.status === 'done' && job.verdict) _renderTestVerdict(verdictEl, job.verdict, card, name);
+  else if (job.status === 'error' || job.status === 'cancelled') _renderTestRetry(verdictEl, card, name);
   else if (verdictEl) verdictEl.innerHTML = '';
 }
 
@@ -1456,6 +1457,16 @@ function _applyVerdictToHeader(card, verdict) {
   // longer added — the pill carries the verdict glyph now. Remove a stale
   // one in case the card was rendered by an earlier build.
   card.querySelectorAll('.skill-verified').forEach(n => n.remove());
+}
+
+// A run that stopped early has no verdict, and Test only reopens its result.
+function _renderTestRetry(el, card, name) {
+  if (!el) return;
+  el.innerHTML =
+    '<div class="doclib-card-expanded-actions skill-eval-actions-wrap">' +
+      '<button class="doclib-card-text-btn doclib-card-action-btn" data-act="retry" title="Run the test again">Retry</button>' +
+    '</div>';
+  el.querySelector('[data-act="retry"]').addEventListener('click', (e) => { e.stopPropagation(); _testSkill(card, name, true); });
 }
 
 function _renderTestVerdict(el, v, card, name) {
