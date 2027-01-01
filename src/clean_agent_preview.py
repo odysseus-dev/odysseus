@@ -1862,6 +1862,9 @@ def fit_argument_types(args, schema):
     """Read a value in the type the tool takes when its meaning is clear, instead of refusing the whole call."""
     for key, rule in (schema['function']['parameters'].get('properties') or {}).items():
         value, wanted = args.get(key), rule.get('type')
+        if key == 'action' and isinstance(value, str) and 'press' in rule.get('enum', ()) and value not in rule['enum']:
+            if re.sub(r'[\s_-]', '', value).lower() in ('key', 'presskey', 'keypress', 'keyboard'):
+                args[key] = 'press'
         if wanted == 'string' and type(value) is int:
             args[key] = str(value)
         if not isinstance(value, str):
