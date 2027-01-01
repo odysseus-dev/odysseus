@@ -4,6 +4,7 @@ import re
 THEME_PRESETS = ('dark', 'light', 'midnight', 'cyberpunk', 'retrowave', 'forest',
                  'ocean', 'ume', 'terminal', 'organs', 'gpt', 'claude', 'cute',
                  'eclipse', 'porcelain', 'arcade', 'blueprint', 'monolith', 'yoyo')
+DEFAULT_THEME = 'dark'  # DEFAULT_THEME in static/js/theme.js
 
 BACKGROUND_PATTERNS = ('none', 'dots', 'synapse', 'rain', 'constellations',
                        'perlin-flow', 'petals', 'sparkles', 'embers',

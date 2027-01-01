@@ -90,13 +90,21 @@ def test_the_default_theme_is_applied_without_asking_the_model(monkeypatch):
     assert requests == []
 
 
-@pytest.mark.parametrize("model_name", ["Ajax", "other-model"])
-def test_reading_the_theme_first_does_not_end_a_change(monkeypatch, model_name):
-    theme, output, requests = _turn(monkeypatch, "I want the normal dark look back, change the theme", [
-        {"action": "get_theme"}, {"action": "set_theme", "name": "default"}], model_name=model_name)
+@pytest.mark.parametrize("model_name, message", [
+    ("Ajax", "I don't like this, put the normal theme back"),
+    ("other-model", "I don't like this, put the normal theme back"),
+    ("Ajax", "Can I have the default theme back?"),
+    ("Ajax", "default theme please"),
+    ("Ajax", "Change my current theme to the normal one"),
+    ("Ajax", "Remets le thème par défaut"),
+])
+def test_reading_the_theme_first_does_not_end_a_change(monkeypatch, model_name, message):
+    theme, output, requests = _turn(monkeypatch, message, [
+        {"action": "get_theme"}, {"action": "set_theme", "name": "dark"}], model_name=model_name)
     assert theme == "dark"
-    assert "Current theme: ocean." not in output
     assert len(requests) == 2
+    # The model reads which theme is the default instead of guessing it.
+    assert "The default theme is dark." in json.dumps(requests[1]["messages"])
 
 
 def test_a_question_about_the_theme_still_ends_with_the_answer(monkeypatch):

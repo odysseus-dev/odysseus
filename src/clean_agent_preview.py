@@ -1318,8 +1318,9 @@ _DEFAULT_THEME_REQUEST = re.compile(
     r"(?:\s+(?:please|again|for\s+me|now))*[\s.!?]*",
     re.I,
 )
+_THEME_QUESTION = re.compile(r"\b(?:which|what|current|active)\b", re.I)
 _THEME_CHANGE_WORDS = re.compile(
-    r"\b(?:go|switch|change|revert|return|use|set|apply|restore|reset|put|bring|make|undo|create|want)\b", re.I,
+    r"\b(?:go|switch|change|revert|return|use|set|apply|restore|reset|put|bring|make|undo|create|want|like|back)\b", re.I,
 )
 
 
@@ -1370,8 +1371,9 @@ def ui_panel_terminal_response(raw, *, args=None, user_text=''):
     if action == 'create_theme' and confirmed == 'create_theme':
         theme = str(result.get('theme_name') or command.get('name') or command.get('value') or '').strip()
         return f'{theme.replace("_", " ").title()} theme was created and applied.' if theme else ''
-    # Reading the theme is only the first step when the user asked to change it.
+    # Unless the user only asks which theme is on, reading it can be the first step of a change.
     if (action == 'get_theme' and result.get('theme_known') is True
+            and _THEME_QUESTION.search(str(user_text or ''))
             and not _THEME_CHANGE_WORDS.search(str(user_text or ''))):
         theme = str(result.get('current_theme') or '').strip()
         return f'Current theme: {theme}.' if theme else ''

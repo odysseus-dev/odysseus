@@ -100,13 +100,10 @@ export function handleUIControl(uiData) {
         var colors = tm.THEMES[themeName] || customThemes[themeName] || uiData.colors;
         if (colors) {
           tm.applyColors(colors);
-          tm.save(themeName, colors);
-          var grid = document.getElementById('themeGrid');
-          if (grid) {
-            grid.querySelectorAll('.theme-swatch').forEach(function(s) { s.classList.remove('active'); });
-            var sw = grid.querySelector('[data-theme="' + themeName + '"]');
-            if (sw) sw.classList.add('active');
-          }
+          // A custom theme keeps its background settings next to its colors.
+          tm.save(themeName, colors, tm.THEMES[themeName] ? undefined : colors);
+          // As after a reload: also apply the background and update the Theme window.
+          if (tm.initThemeUI) tm.initThemeUI();
         }
       }
 

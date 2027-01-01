@@ -576,7 +576,7 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         # We pass the name; the frontend looks it up from presets + custom themes.
         # Also check user's custom themes stored in prefs.
         # Must match the THEMES keys in static/js/theme.js.
-        from src.theme_palette import THEME_PRESETS
+        from src.theme_palette import THEME_PRESETS, DEFAULT_THEME
         known_presets = THEME_PRESETS
         custom_themes = {}
         try:
@@ -588,7 +588,7 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         if theme_name not in all_known:
             theme_name = theme_name.removeprefix('the-').removesuffix('-theme')
         if theme_name in ('default', 'original', 'standard') and theme_name not in all_known:
-            theme_name = 'dark'  # DEFAULT_THEME in static/js/theme.js
+            theme_name = DEFAULT_THEME
         if theme_name not in all_known:
             custom_label = f" | Custom: {', '.join(sorted(custom_themes.keys()))}" if custom_themes else ""
             return {"error": f"Unknown theme '{theme_name}'. Available: {', '.join(sorted(known_presets))}{custom_label}"}
@@ -877,7 +877,7 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         return result
 
     elif action == "get_theme":
-        from src.theme_palette import BACKGROUND_PATTERNS, THEME_PRESETS
+        from src.theme_palette import BACKGROUND_PATTERNS, DEFAULT_THEME, THEME_PRESETS
         prefs = {}
         try:
             from routes.prefs_routes import _load_for_user
@@ -891,12 +891,13 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         name = str(saved.get("name") or "").strip() if isinstance(saved, dict) else ""
         if not name:
             return {
-                "results": "The current client theme has not been synchronized to the server.",
+                "results": "The current client theme has not been synchronized to the server. "
+                           f"The default theme is {DEFAULT_THEME}.",
                 "theme_known": False,
                 **available,
             }
         return {
-            "results": f"Current theme: {name}",
+            "results": f"Current theme: {name}. The default theme is {DEFAULT_THEME}.",
             "current_theme": name,
             "theme_known": True,
             'colors': saved.get('colors'),
