@@ -66,7 +66,7 @@ def _rpc_reply(response: httpx.Response) -> dict:
             "\n".join(line[5:] for line in event.split("\n") if line.startswith("data:"))
             for event in events
         ]
-    for message in filter(None, messages):
+    for message in filter(str.strip, messages):
         reply = json.loads(message)
         if "result" in reply or "error" in reply:
             return reply
@@ -120,16 +120,20 @@ def _call_tool(url: str, tool: str, arguments: dict, headers: dict) -> str:
 
 # ── Results ──
 
-def _result(title, url, text, published) -> dict:
-    """One search hit in the shape every provider returns."""
+def _result(hit, text_field: str, date_field: str) -> Optional[dict]:
+    """One search hit in the shape every provider returns, or None if it links nowhere."""
+    url = hit.get("url") if isinstance(hit, dict) else None
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+        return None
+    text = hit.get(text_field)
     if isinstance(text, list):
-        text = " … ".join(text)
-    date = re.match(r"\d{4}-\d{2}-\d{2}", published or "")
+        text = " … ".join(part for part in text if isinstance(part, str))
+    date = re.match(r"\d{4}-\d{2}-\d{2}", str(hit.get(date_field) or ""))
     return {
-        "title": " ".join((title or "").split()),
-        "url": url or "",
+        "title": " ".join(str(hit.get("title") or "").split()),
+        "url": url,
         # Whole passages of a page, Markdown included: one line, like other snippets.
-        "snippet": " ".join((text or "").split())[:_SNIPPET_CHARS],
+        "snippet": " ".join(str(text or "").split())[:_SNIPPET_CHARS],
         "age": date[0] if date else "",
     }
 
@@ -155,10 +159,8 @@ def _search(
     """Ask one server. Every failure is a SearchEngineError that says what went wrong."""
     try:
         hits = json.loads(_call_tool(url, tool, arguments, headers))["results"]
-        results = [
-            _result(hit.get("title"), hit.get("url"), hit.get(text_field), hit.get(date_field))
-            for hit in hits
-        ]
+        if not isinstance(hits, list):
+            raise ParseError("unreadable answer")
     except SearchEngineError as e:
         # The server's own words, which can repeat the key it was sent.
         api_key = _get_provider_key(provider)
@@ -166,7 +168,7 @@ def _search(
         raise type(e)(shorten(reason, 300, placeholder="…")) from None
     except Exception as e:
         raise ParseError(f"unreadable answer ({type(e).__name__})") from e
-    results = [hit for hit in results if hit["url"].startswith(("https://", "http://"))]
+    results = list(filter(None, (_result(hit, text_field, date_field) for hit in hits)))
     logger.info("%s returned %d results", PROVIDER_INFO[provider][0], len(results))
     return results
 

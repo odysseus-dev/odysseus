@@ -128,6 +128,11 @@ def parallel_answer(*hits):
 PARALLEL_HIT = {
     "url": PAGE, "title": "A guide", "publish_date": "2026-03-26", "excerpts": ["How it\n\n works."],
 }
+ANSWER = {
+    "keenable": (keenable_answer, KEENABLE_HIT),
+    "exa": (exa_answer, EXA_HIT),
+    "parallel": (parallel_answer, PARALLEL_HIT),
+}
 GOOD = {
     "keenable": lambda: plain(keenable_answer(KEENABLE_HIT)),
     "exa": lambda: event(exa_answer(EXA_HIT)),
@@ -178,6 +183,23 @@ def test_no_results_is_empty_and_not_a_failure(server, name):
 
 
 @pytest.mark.parametrize("name", KEYLESS)
+def test_a_bad_hit_does_not_lose_the_others(server, name):
+    text_field = {"keenable": "snippet", "exa": "highlights", "parallel": "excerpts"}[name]
+    answer, good = ANSWER[name]
+    server.reply = event(answer(
+        None, "text", {}, {**good, "url": None}, {**good, "url": 7}, {**good, "url": "javascript:alert(1)"},
+        {"url": PAGE, "title": None, text_field: None},
+        {"url": PAGE, "title": 404, text_field: [None, "One.", 2, "Two."]},
+        good,
+    ))
+    assert SEARCH[name]("q", 9) == [
+        {"title": "", "url": PAGE, "snippet": "", "age": ""},
+        {"title": "404", "url": PAGE, "snippet": "One. … Two.", "age": ""},
+        {"title": "A guide", "url": PAGE, "snippet": "How it works.", "age": "2026-03-26"},
+    ]
+
+
+@pytest.mark.parametrize("name", KEYLESS)
 @pytest.mark.parametrize("reply, kind, reason", [
     (body("", 429, retry_after="48073"), "RateLimitError", "rate limited, retry in 48073s"),
     (body('{"error": "requires_auth", "message": "Malformed API key."}', 401),
@@ -189,6 +211,8 @@ def test_no_results_is_empty_and_not_a_failure(server, name):
     (body("<html>"), "ParseError", "unreadable answer (JSONDecodeError)"),
     (body("[1, 2]"), "ParseError", "unreadable answer"),
     (body("event: ping\n\n", kind="text/event-stream"), "ParseError", "unreadable answer"),
+    (body(rpc({"results": None})), "ParseError", "unreadable answer"),
+    (body(rpc({"results": {"web": []}})), "ParseError", "unreadable answer"),
     (httpx.ReadTimeout("timed out"), "NetworkError", "connection failed (ReadTimeout)"),
 ])
 def test_a_failure_says_what_went_wrong(server, name, reply, kind, reason):
@@ -261,15 +285,6 @@ def test_keenable_spent_quota_is_a_rate_limit(server):
         isError=True,
     )
     assert failure("keenable") == ("RateLimitError", "rate limited, retry in 1520s")
-
-
-def test_keenable_hit_without_a_usable_link_does_not_lose_the_others(server):
-    server.reply = plain(keenable_answer(
-        {**KEENABLE_HIT, "url": None},
-        {**KEENABLE_HIT, "url": "javascript:alert(1)"},
-        {**KEENABLE_HIT, "title": None, "snippet": None, "published_at": None},
-    ))
-    assert SEARCH["keenable"]("q", 3) == [{"title": "", "url": PAGE, "snippet": "", "age": ""}]
 
 
 def test_keenable_second_text_part_is_not_part_of_the_answer(server):
@@ -354,9 +369,10 @@ def test_exa_refused_key_is_an_error_inside_an_ok_response(server):
 def test_the_answer_is_found_among_other_events(server):
     note = '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}'
     # U+2028 is legal in JSON as it is, and a line break to str.splitlines().
+    # The event with an id and no data is how an MCP stream offers to be resumed.
     first, second = rpc(exa_answer({**EXA_HIT, "highlights": ["one\u2028two"]})).split(", ", 1)
     server.reply = body(
-        f": ping\r\n\r\ndata: {note}\r\n\r\nevent: message\r\ndata: {first},\r\ndata: {second}\r\n\r\n",
+        f": ping\r\n\r\nid: 1\r\ndata: \r\n\r\ndata: {note}\r\n\r\nevent: message\r\ndata: {first},\r\ndata: {second}\r\n\r\n",
         kind="text/event-stream",
     )
     assert SEARCH["exa"]("q", 2)[0]["snippet"] == "one two"
