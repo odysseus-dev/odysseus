@@ -22,7 +22,7 @@ export function renderConnect({ status, view, session }) {
     return box;
   }
   box.append(
-    el('p', { text: 'Odysseus connects through an unofficial library. WhatsApp does not support this and may restrict or ban your account.' }),
+    el('p', { text: 'Odysseus connects through an unofficial library. This breaks the WhatsApp terms of service, and WhatsApp can restrict or ban your account.' }),
     el('p', { text: 'Your messages are stored on this Odysseus server. The assistant can read them and write drafts. It sends a message only after you confirm it.' }),
     button('I understand, connect', () => session.connect(), {
       className: 'confirm-btn confirm-btn-primary', 'data-key': 'connect',

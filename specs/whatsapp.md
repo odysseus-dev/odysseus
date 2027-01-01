@@ -11,7 +11,7 @@ This spec covers the optional WhatsApp feature in:
 - `routes/whatsapp_routes.py`, mounted at `/api/whatsapp`;
 - `frontend/src/features/whatsapp/`, `static/js/whatsapp.js`, `static/js/settings/whatsapp.js`, `static/css/18-whatsapp.css`.
 
-Baileys is an unofficial library. WhatsApp may restrict or ban an account that uses it, and the window says so before a person connects.
+Baileys is an unofficial library. Linking an account to it breaks the WhatsApp terms of service, and WhatsApp can restrict or ban that account (https://faq.whatsapp.com/1217634902127718). The window and the administrator setting say so before a person connects.
 
 ## Turning It On
 
@@ -47,6 +47,8 @@ Tools are offered only while the feature is on and the user has a linked account
 ## Tests
 
 Automated tests use `tests/helpers/fake_whatsapp_bridge.py` and never a real account: `tests/test_whatsapp_accounts.py`, `tests/test_whatsapp_agent.py`, `tests/test_whatsapp_bridge_js.py`.
+
+To try the window by hand without WhatsApp, run `python -m tests.helpers.whatsapp_mock_app`. It uses the same stand-in and its own data folder.
 
 ## Current Gaps
 
