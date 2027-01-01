@@ -34,6 +34,7 @@ from src.tls_overrides import llm_verify
 from src.ajax_loop import command_has_mutation_effect, workspace_artifact_is_usable
 from core.models import Session
 from src.agent_runtime.authority import active_request_authority
+from src.agent_runtime.journal import note_refused_call
 from src.agent_runtime.runtime_selection import unattended_native_runtime
 from src.tool_capabilities import ToolEffect, ToolRunSecurityContext, capabilities_for_action
 from src.tool_execution import execute_tool_block
@@ -10468,6 +10469,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'content': result.get('content', ''),
                             'version': result.get('version', 1),
                         })
+                    if not execution_attempted:
+                        note_refused_call(actual_tool, args if isinstance(args, dict) else arguments,
+                                          result.get('error') or '')
                     tool_event = {'type': 'tool_output', 'tool': actual_tool, 'command': arguments,
                                   'output': output,
                                   'exit_code': result.get('exit_code', 1 if failed else 0),

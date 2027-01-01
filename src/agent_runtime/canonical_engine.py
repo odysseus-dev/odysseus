@@ -41,7 +41,7 @@ from .canonical_results import (
 from .durability.contracts import Conflict, DurabilityError
 from .invocation import current_invocation
 from .runtime_selection import NATIVE_WORKSPACE_TOOLS, native_workspace_runtime, unattended_native_runtime
-from .journal import execute_action
+from .journal import execute_action, note_refused_call
 from .provider_error import parse_provider_failure
 from .provider_stream import UsageAccumulator, parse_usage_observation
 from .reminder import CALL_REMINDER, after_reminder, announces_a_call
@@ -1472,6 +1472,7 @@ async def stream_execution(options, profile):
                                 denial_authority=effective_authority.restrict(disabled_tools=native_denials))
                         except ValueError as exc:
                             message = f'Tool call validation error: {_validation_message(exc)}. The operation was not run.'
+                            note_refused_call(deferred_call.get('name'), deferred_call.get('arguments'), message)
                             entries.append(_not_run_entry(deferred_call, message))
                             yield event({'type': 'tool_output', 'tool': deferred_call.get('name') or '',
                                          'output': message, 'error': message, 'execution_attempted': False,
@@ -1725,6 +1726,7 @@ async def stream_execution(options, profile):
                             cid = call.get('id')
                             if isinstance(cid, str) and cid:
                                 state.dispatched_ids.add(cid)
+                            note_refused_call(call.get('name'), call.get('arguments'), err_msg)
                             yield event({
                                 'type': 'tool_output', 'tool': call.get('name') or '',
                                 'output': err_msg, 'error': err_msg, 'execution_attempted': False,
@@ -1828,6 +1830,7 @@ async def stream_execution(options, profile):
                         if result.native_seen:
                             state.dispatched_ids.update(call['id'] for call, _ in batch)
                         for call, block in batch:
+                            note_refused_call(block.tool_type, block.content, message)
                             yield event({'type': 'tool_output', 'tool': block.tool_type,
                                          'output': message, 'error': message, 'execution_attempted': False,
                                          'round': state.rounds, 'call_id': call['id'], 'tool_call_id': call['id']})

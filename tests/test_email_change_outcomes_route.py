@@ -173,6 +173,7 @@ OUTCOMES = {
 }
 
 
+NEVER_DELETED = "All 2 emails from Weekly Deals have been deleted."
 WRONG_ACCOUNT = "Error: Email account not found for selector 'bob@example.com'. Available accounts: Home"
 
 
@@ -198,6 +199,14 @@ def played(tmp_path_factory):
     work = [delete[0], {**delete[1], "account": "Work"}]
     cases.append(["two accounts", CHANGES["delete"][0], [SEARCH, delete, work, "I deleted the emails."],
                   [OUTCOMES["delete", "partial"][0], OUTCOMES["delete", "done"][0]]])
+    missing = [delete[0], {"action": "delete", "uids": ["99"]}]
+    cases += [
+        ["refused delete", CHANGES["delete"][0], [SEARCH, missing, NEVER_DELETED, NEVER_DELETED], None],
+        ["no delete", CHANGES["delete"][0], [SEARCH, NEVER_DELETED, NEVER_DELETED], None],
+        ["refused, then right", CHANGES["delete"][0], [SEARCH, missing, delete, "I deleted the 2 emails."],
+         OUTCOMES["delete", "done"][0]],
+        ["wrong account, unknown", message, [wrong, SEND, "Email sent."], [WRONG_ACCOUNT, None]],
+    ]
     listing = ["mcp__email__list_emails", {"max_results": 20}]
     cases += [[claim, message, [listing, DRAFT, claim, claim, claim], None] for claim in FALSE_CLAIMS]
     environment = {
@@ -264,6 +273,29 @@ def test_a_delete_in_two_accounts_gives_one_total(played, model):
     turn, total = played["two accounts"][model], "3 of 4 emails were moved to Trash."
     assert turn["calls"] == ["bulk_email", "bulk_email"]
     assert turn["saved"] == (f"I deleted the emails.\n\n{total}" if model == "Ajax" else total)
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("case", ["refused delete", "no delete"])
+def test_a_delete_that_never_ran_is_not_claimed(played, case, model):
+    turn, fact = played[case][model], "No emails were moved to Trash."
+    assert turn["calls"] == []
+    if model == "Ajax":
+        assert turn["saved"] == f"{NEVER_DELETED}\n\n{fact}"
+    else:
+        assert fact in turn["saved"] and NEVER_DELETED not in turn["saved"]
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_corrected_delete_gets_no_extra_line(played, model):
+    turn = played["refused, then right"][model]
+    assert turn["calls"] == ["bulk_email"] and turn["saved"] == "I deleted the 2 emails."
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_an_unknown_second_send_is_not_called_unsent(played, model):
+    turn = played["wrong account, unknown"][model]
+    assert turn["saved"].endswith(OUTCOMES["send", "unknown"][1]) and "was not sent" not in turn["saved"]
 
 
 def test_both_engines_were_used(played):

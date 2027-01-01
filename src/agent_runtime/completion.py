@@ -65,6 +65,7 @@ def _ledger(journal: ActionJournal, requirements) -> EvidenceLedger:
     """The single evidence view used for the decision and the prose filter."""
     events = journal.evidence_events()
     ledger = EvidenceLedger.from_tool_events(events, requirements)
+    ledger.record_refused_calls(journal.refused_calls)
     from .authority import active_request_authority
 
     authority = active_request_authority()
@@ -212,7 +213,7 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
     replaced = False
     confirmed = {}
     conversational = not ledger.events and not terminal_claims
-    mail = ledger.mail
+    mail = ledger.mail.for_claims(scoped for _, scoped in _unquoted_statements(text))
     mail_facts = mail.facts() if mail and ledger.only_mail_effects() else ''
     # A bare "Done." next to a correct report of the same change needs no second one.
     mail_stated = bool(mail_facts) and not mail.notices() and any(
@@ -350,7 +351,8 @@ def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDe
     incomplete = decision.reason if not decision.can_complete and decision.status != CompletionStatus.AWAITING_USER else ''
     execution_required = _execution_required(ledger)
     prose, removed, stated = _supported_prose(text, ledger, decision)
-    if removed and not incomplete and ledger.mail and removed == ledger.mail.facts():
+    mail = ledger.mail.for_claims(scoped for _, scoped in _unquoted_statements(text))
+    if removed and not incomplete and mail and removed == mail.facts():
         # The mail results already stand where the unsupported statement was.
         return prose, removed
     effects = _verified_effects(ledger, stated) if removed else ''
@@ -397,7 +399,7 @@ NO_TOOL_USED = '*Ajax did not use a tool for this reply, so please check that it
 def _ajax_answer(text: str, ledger: EvidenceLedger, claim: str) -> str:
     """Ajax's answer as Ajax wrote it. A line follows when no tool worked, or when the mail results say otherwise."""
     answer = re.split(r'</think>\s*', text, flags=re.I)[-1]
-    mail = ledger.mail
+    mail = ledger.mail.for_claims(scoped for _, scoped in _unquoted_statements(answer))
     contradicted = bool(mail) and ledger.only_mail_effects() and any(
         mail.verdict(scoped) is False for _, scoped in _unquoted_statements(answer))
     results = mail.facts() if contradicted else ' '.join(mail.notices())
@@ -473,6 +475,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         # explicit, vetted runtime workspace may be read for artifact versions.
         trusted_workspace = vet_workspace(bound.get('workspace')) if bound.get('workspace') else ''
         from backend.agent.capabilities import explanatory_request, explicit_execution_request, explicit_manager_write
+        from backend.agent.mail_outcomes import asks_for_mail_change
         from src.action_intents import classify_tool_intent
 
         contract = bound.get('turn_contract')
@@ -481,8 +484,9 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                                 or explicit_execution_request(trusted_instruction)
                                 or (not explanatory_request(trusted_instruction)
                                     and classify_tool_intent(trusted_instruction).needs_tools))
+        mail_change = asks_for_mail_change(trusted_instruction)
         requirements = replace(requirements, workspace_root=trusted_workspace or '',
-                               action_requested=action_requested)
+                               action_requested=action_requested, mail_change_requested=mail_change)
         # The user's literal commands are fixed by the instruction alone; nothing
         # the inner stream declares later can add or remove them.
         user_commands = (requirements.required_commands, requirements.unresolved_commands)
@@ -563,7 +567,8 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                             requirements = requirements_from_runtime_context({'completion_requirements': declared})
                             requirements = replace(
                                 requirements, workspace_root=trusted_workspace or '',
-                                action_requested=action_requested, required_commands=user_commands[0], unresolved_commands=user_commands[1],
+                                action_requested=action_requested, mail_change_requested=mail_change,
+                                required_commands=user_commands[0], unresolved_commands=user_commands[1],
                                 verifier_required=requirements.verifier_required or bool(user_commands[0]))
                             journal.completion_requirements = requirements
                             # New obligations affect future receipts only. Never

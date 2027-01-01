@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, asdict
 from functools import wraps
 from inspect import signature
+import json
 import logging
 from typing import Any
 from uuid import uuid4
@@ -189,6 +190,8 @@ class ActionJournal:
     # Durable Wave 4 effect log, shared across one run lineage; None disables.
     effects: Any = field(default=None, repr=False, compare=False)
     completion_requirements: Any = field(default=None, repr=False, compare=False)
+    # Calls that were refused before they became actions. They are no receipts.
+    refused_calls: list[dict[str, str]] = field(default_factory=list, repr=False, compare=False)
     _approval_evidence: ApprovalEvidence | None = field(default=None, repr=False, compare=False)
     _dispatches: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
@@ -321,6 +324,17 @@ class ActionJournal:
                      resource_commit=getattr(a, '_resource_commit', None),
                      artifact_versions=a.artifact_versions, artifact_changes=a.artifact_changes)
                 for a in self.actions if a.outcome is not None]
+
+
+def note_refused_call(tool: str, arguments: Any, reason: str) -> None:
+    """Remember a call that was refused before it became an action, and after which action that was."""
+    journal = _JOURNAL.get()
+    if journal is not None:
+        earlier = journal._approval_evidence.events if journal._approval_evidence is not None else ()
+        after = journal.actions[-1].action_id if journal.actions else earlier[-1]['action_id'] if earlier else ''
+        journal.refused_calls.append({
+            'tool': str(tool or ''), 'command': arguments if isinstance(arguments, str) else json.dumps(arguments, default=str),
+            'reported': str(reason or '')[:500], 'after': after})
 
 
 _JOURNAL: ContextVar[ActionJournal | None] = ContextVar('runtime_action_journal', default=None)

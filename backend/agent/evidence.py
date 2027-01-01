@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from backend.agent.application_claims import ApplicationWrite, application_write, supports_application_claim
-from backend.agent.mail_outcomes import MailOutcome, MailReport, mail_outcome
+from backend.agent.mail_outcomes import MailOutcome, MailReport, mail_outcome, refused_mail_change
 from src.agent_runtime.identity import artifact_identity, artifact_version, executable_words, is_test_command, is_validation_command
 from src.agent_runtime.verification_requests import (
     VerificationRequests, command_matches, requested_verification_commands, user_request_text,
@@ -100,10 +100,13 @@ class CompletionRequirements:
     unresolved_commands: tuple[str, ...] = ()
     # Set only from the trusted request or the server turn contract.
     action_requested: bool = False
+    # The user's own words ask for a change to their mail.
+    mail_change_requested: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data.pop("action_requested")
+        data.pop("mail_change_requested")
         data["required_artifacts"] = list(self.required_artifacts)
         data["verifier_commands"] = list(self.verifier_commands)
         # Emitted only when present so every other payload keeps its prior shape.
@@ -747,6 +750,9 @@ class EvidenceLedger:
         self._application_writes: list[ApplicationWrite] = []
         self._other_effects = False
         self._mail_outcomes: list[MailOutcome] = []
+        # The same with the changes that the app refused to run, and how many there were after each action.
+        self._mail_calls: list[MailOutcome] = []
+        self._mail_calls_after: dict[str, int] = {}
         self._changed_elsewhere = False
         self.uncertain_patch_effect = False
         self.resource_commits = ()
@@ -844,7 +850,7 @@ class EvidenceLedger:
     def mail(self) -> MailReport:
         """The mail changes that the built-in email server reported on."""
         return MailReport(
-            self._mail_outcomes, changed_elsewhere=self._changed_elsewhere,
+            self._mail_calls, changed_elsewhere=self._changed_elsewhere, asked=self.requirements.mail_change_requested,
             mail_was_read=any(ok and tool in {"mcp__email__list_emails", "mcp__email__search_emails", "mcp__email__read_email"}
                               for tool, _action, ok, _id, _arguments in self._operations))
 
@@ -1006,6 +1012,7 @@ class EvidenceLedger:
         if not action and not arguments:
             action = line_action(tool, command)
         self._record_application_write(event, tool, command, arguments, bool(authoritative and success))
+        self._mail_calls_after[str(event.get("action_id") or "")] = len(self._mail_calls)
         self._operations.append((tool, action if isinstance(action, str) else "",
                                  bool(authoritative and success), str(event.get("action_id") or ""),
                                  arguments if isinstance(arguments, dict) else {}))
@@ -1264,13 +1271,18 @@ class EvidenceLedger:
         return len(matching) == 1
 
     def _record_application_write(self, event, tool, command, arguments, succeeded) -> None:
-        if event.get("execution_attempted") is False or not (
-                capabilities_for_action(tool, command).effects & SIDE_EFFECTS):
+        if event.get("execution_attempted") is False:
+            refused = refused_mail_change(tool, arguments, str(event.get("reported") or ""))
+            if refused is not None:
+                self._mail_calls.append(refused)
+            return
+        if not capabilities_for_action(tool, command).effects & SIDE_EFFECTS:
             return
         mail = mail_outcome(tool, arguments, str(event.get("reported") or ""), succeeded=succeeded,
                             action_id=str(event.get("action_id") or ""))
         if mail is not None:
             self._mail_outcomes.append(mail)
+            self._mail_calls.append(mail)
         else:
             self._changed_elsewhere = True
         write = application_write(
@@ -1283,6 +1295,19 @@ class EvidenceLedger:
             self._other_effects = True
         else:
             self._application_writes.append(write)
+
+    def record_refused_calls(self, calls: Iterable[Mapping[str, Any]]) -> None:
+        """Add the mail changes that were refused before they became actions, each in its place."""
+        added = 0
+        for call in calls:
+            try:
+                arguments = json.loads(str(call.get("command") or ""))
+            except ValueError:
+                continue
+            refused = refused_mail_change(str(call.get("tool") or ""), arguments, str(call.get("reported") or ""))
+            if refused is not None:
+                self._mail_calls.insert(self._mail_calls_after.get(str(call.get("after") or ""), 0) + added, refused)
+                added += 1
 
     def supports_application_claim(self, scope: str, original: str) -> bool:
         """A claim about the app's own records that this turn's operations show."""

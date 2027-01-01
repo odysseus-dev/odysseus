@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from backend.agent.mail_outcomes import (
-    _RESULTS, MailOutcome, MailReport, MailState, _fact, is_outcome_note, mail_outcome, send_result_unknown,
+    _RESULTS, MailOutcome, MailReport, MailState, _fact, asks_for_mail_change, is_outcome_note, mail_outcome,
+    send_result_unknown,
 )
 from mcp_servers import email_server
 from src import clean_agent_preview as preview
@@ -23,7 +24,7 @@ from src.agent_evidence import CompletionRequirements, CompletionStatus
 from src.agent_runtime import effect_adapters as adapters
 from src.agent_runtime.completion import _ajax_answer, _ledger, completion_answer
 from src.agent_runtime.effect_log import EffectLog
-from src.agent_runtime.journal import ActionJournal
+from src.agent_runtime.journal import ActionJournal, bind_journal, note_refused_call
 from src.agent_runtime.remote_resources import BoundBackendOperation
 from src.agent_runtime.resources import ExternalResource
 from src.email_targets import _request
@@ -47,12 +48,20 @@ MAYBE_SENT = ("It is not known whether the email to bob@example.com was sent. Ch
               "because sending it again could deliver it twice.")
 
 
-def answer(tmp_path, monkeypatch, steps, text, *, asked=True, ajax=False):
+class Refused(str):
+    """What the app answered to a call that it did not run."""
+
+
+def answer(tmp_path, monkeypatch, steps, text, *, asked=True, ajax=False, change=True):
     """The checked answer of a turn in which these mail calls ran. Ajax's own words are kept."""
     journal = ActionJournal()
     journal.effects = EffectLog(journal.run_id, directory=tmp_path / "fx")
     for (tool, arguments), report in steps:
         content = json.dumps(arguments)
+        if isinstance(report, Refused):
+            with bind_journal(journal):
+                note_refused_call(tool.removeprefix("mcp__email__"), content, report)
+            continue
         server = tool.split("__")[1]
         bound = BoundBackendOperation(ExternalResource("mcp", "endpoint", server, tool.split("__")[2], "inc-1"),
                                       "request", "alice", "thread", tool, content)
@@ -65,9 +74,9 @@ def answer(tmp_path, monkeypatch, steps, text, *, asked=True, ajax=False):
                   else _normalize_mcp_text_error({"stdout": report, "stderr": "", "exit_code": 0}))
         action.finish(result)
         adapters.settle_effect(journal, action, capture, result=result)
-    ledger = _ledger(journal, CompletionRequirements(action_requested=asked))
+    ledger = _ledger(journal, CompletionRequirements(action_requested=asked, mail_change_requested=change))
     decision = ledger.evaluate()
-    assert decision.status is CompletionStatus.UNVERIFIED
+    assert decision.status is CompletionStatus.UNVERIFIED or not ledger.unverified_external_effects()
     shown = completion_answer(text, ledger, decision)
     return _ajax_answer(text, ledger, shown[1]) if ajax else shown
 
@@ -429,6 +438,84 @@ def test_a_correct_count_for_one_account_stays_and_the_total_follows(tmp_path, m
     assert answer(tmp_path, monkeypatch, steps, text) == (text + "\n\n" + total, "")
     assert answer(tmp_path, monkeypatch, steps, text, ajax=True) == text + "\n\n" + total
     assert "6 emails were deleted" not in answer(tmp_path, monkeypatch, steps, "All 6 emails were deleted.")[0]
+
+
+CHECK = Refused("Check the selection first, so nothing changed. Another account has emails with the same UIDs.")
+NOT_FOUND = Refused("uid '99' was not returned by a successful email result or supplied by the user.")
+WRONG_PLACE = Refused("The account or folder does not match the email that was found, so nothing changed.")
+LISTED = (("mcp__email__search_emails", {"query": "Weekly Deals"}), "Found 6 email(s)")
+NONE_MOVED = "No emails were moved to Trash."
+
+
+@pytest.mark.parametrize("steps, text, line", [
+    ([LISTED, (trash("1", "2", "3"), CHECK), (trash("1", "2", "3", account="Work"), CHECK)],
+     "All 6 emails from Weekly Deals have been deleted across both accounts.", NONE_MOVED),
+    ([LISTED, (trash("99"), NOT_FOUND)], "All 2 emails from Weekly Deals have been deleted.", NONE_MOVED),
+    ([LISTED], "All 2 emails from Weekly Deals have been deleted.", NONE_MOVED),
+    ([LISTED, (trash("1"), CHECK)], "Done.", NONE_MOVED),
+    ([LISTED, (trash("1"), CHECK)], "The emails are now in your Trash.", NONE_MOVED),
+    ([LISTED], "I sent the email to Bob.", "The email was not sent."),
+    ([LISTED, (SEND_BOB, Refused("This recipient was not asked for."))], "I sent the email to Bob.",
+     "The email to bob@example.com was not sent."),
+    ([LISTED, (trash("1", "2", "3"), THREE), (trash("1", "2", "3", account="Work"), CHECK)],
+     "All 6 emails were deleted.", "3 of 6 emails were moved to Trash. The rest was not changed."),
+])
+def test_a_change_that_was_never_made_is_not_claimed(tmp_path, monkeypatch, steps, text, line):
+    assert answer(tmp_path, monkeypatch, steps, text, ajax=True) == text + "\n\n" + line
+    shown = answer(tmp_path, monkeypatch, steps, text)[0]
+    assert text not in shown and line in shown
+
+
+@pytest.mark.parametrize("steps, text", [
+    # A refused call that was repeated or corrected.
+    ([LISTED, (trash("1", "2"), CHECK), (trash("1", "2"), TRASHED)], "I deleted the emails."),
+    ([LISTED, (trash("1", "2", "3"), CHECK), (trash("1", "2"), TRASHED)], "I deleted the emails."),
+    ([LISTED, (trash("99"), NOT_FOUND), (trash("1", "2"), TRASHED)], "Done."),
+    ([LISTED, (trash("1", "2"), TRASHED), (trash("99"), NOT_FOUND)], "I deleted the emails."),
+    ([LISTED, (trash("1", "2", account="Work"), WRONG_PLACE), (trash("1", "2"), TRASHED)], "I deleted the emails."),
+    ([(SEND_BOB, SENT), (SEND_BOB, Refused("That email was already sent."))], "I sent the email to Bob."),
+    # No claim of this turn.
+    ([LISTED, (trash("1", "2"), CHECK)], "Which account do you mean, Home or Work?"),
+    ([LISTED, (trash("1", "2"), CHECK)], "I couldn't delete the emails."),
+    ([LISTED, (trash("1", "2"), CHECK)], "Should I delete the emails from both accounts?"),
+    ([LISTED], "These are the emails you deleted."),
+    ([LISTED], "The emails were already deleted."),
+    ([LISTED], "I found no emails from Weekly Deals."),
+])
+def test_a_refused_call_alone_adds_no_line(tmp_path, monkeypatch, steps, text):
+    assert answer(tmp_path, monkeypatch, steps, text, ajax=True) == text
+    assert NONE_MOVED not in answer(tmp_path, monkeypatch, steps, text)[0]
+
+
+def test_a_question_about_deleted_mail_gets_no_line(tmp_path, monkeypatch):
+    text = "These emails were deleted: Offers, More offers."
+    assert answer(tmp_path, monkeypatch, [LISTED], text, ajax=True, change=False) == text
+
+
+@pytest.mark.parametrize("request_text, wanted", [
+    ("Delete the emails from Weekly Deals", True), ("Can you archive the newsletters?", True), ("yes, delete them", True),
+    ("Find the emails from Weekly Deals and delete them", True), ("Move them to the trash please", True),
+    ("Show me the emails I deleted this week", False), ("Did you delete them?", False),
+    ("List the emails I sent to Bob", False), ("Which emails did you archive?", False), ("What is in my inbox?", False),
+])
+def test_a_request_to_change_mail_is_told_from_a_question(request_text, wanted):
+    assert asks_for_mail_change(request_text) is wanted
+
+
+@pytest.mark.parametrize("first", [ACCOUNT_ERRORS[0], "Error: The email was not sent: Connection refused"])
+def test_an_unknown_second_try_stands_alone(tmp_path, monkeypatch, first):
+    lost = "Error: The email may have been sent: Connection unexpectedly closed."
+    other = (SEND, {**SEND_BOB[1], "subject": "Hi", "body": "hi"})
+    for second in (SEND_BOB, other):
+        for ajax in (True, False):
+            shown = answer(tmp_path, monkeypatch, [(SEND_BOB, first), (second, lost)], "Done.", ajax=ajax)
+            assert (shown if ajax else shown[0]) == ("Done.\n\n" if ajax else "") + MAYBE_SENT
+    reply = ("mcp__email__reply_to_email", {"uid": "42", "body": "hello"})
+    shown = answer(tmp_path, monkeypatch, [(reply, first), (reply, lost)], "Done.")[0]
+    assert "was not sent" not in shown and "not known" in shown
+    carol = (SEND, {**SEND_BOB[1], "to": "carol@example.com"})
+    shown = answer(tmp_path, monkeypatch, [(SEND_BOB, first), (carol, lost)], "Done.")[0]
+    assert "The email to bob@example.com was not sent." in shown and "carol@example.com was sent" in shown
 
 
 def test_marking_the_same_emails_twice_counts_once(tmp_path, monkeypatch):
