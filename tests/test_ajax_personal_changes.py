@@ -160,3 +160,23 @@ def test_a_switched_off_browser_links_to_its_switch(monkeypatch):
     monkeypatch.setattr(settings, "get_setting", lambda key, default=None: ["private_browser"])
     note = _tools_off_note({"private_browser", "web_fetch"}, "alice")
     assert note.startswith("the private browser is off") and "(#settings-tools--builtin-tools)" in note
+
+
+@pytest.fixture
+def signed_in_member(monkeypatch):
+    from src.agent_runtime import authority
+    monkeypatch.setattr(authority, "owner_is_admin_or_single_user", lambda owner: False)
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: False)
+    monkeypatch.setattr(tool_security, "_is_existing_account", lambda owner: True)
+
+
+def test_a_member_reads_a_link_without_an_approval_question(signed_in_member):
+    page = ExactOperation.normalize("web_fetch", json.dumps({"url": "https://example.com/a"}))
+    authority = _authority("summarise https://example.com/a in two sentences", personal_changes=True)
+    assert authority.permits(page) and not authority.permits_approval(page)
+
+
+def test_only_an_administrator_is_offered_the_browser(signed_in_member):
+    page = ExactOperation.normalize("private_browser", json.dumps({"action": "open", "url": "https://example.com"}))
+    authority = _authority("open example.com in the browser", personal_changes=True)
+    assert not authority.permits(page) and not authority.permits_approval(page)
