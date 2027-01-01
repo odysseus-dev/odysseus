@@ -120,6 +120,8 @@ def read(response, name):
     return {'cards': [c.get('kind') for c in cards], 'effects': effects(name),
             'text': ''.join(e['delta'] for e in events if isinstance(e.get('delta'), str) and not e.get('thinking')),
             'final': next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'), ''),
+            'script_ran': any(e.get('type') == 'tool_output' and e.get('tool') == 'python'
+                              and '42' in str(e.get('output')) for e in events),
             'editor_opened': any(e.get('type') == 'doc_stream_open' for e in events),
             'task_left': task_left, 'own_engine': bool(metrics.get('clean_v3_preview'))}, (cards[-1] if cards else None)
 
@@ -323,7 +325,7 @@ async def with_login(client):
                             smtp_user='alice@example.invalid', from_address='alice@example.invalid'))
         db.commit()
     mail_args = {'to': 'anna@example.invalid', 'subject': 'Lunch', 'body': 'Noon works.'}
-    script = [('python', {'code': "open(r'%s', 'w').write('hello')" % Path(WORKSPACE, 'NAME.txt')})]
+    script = [('python', {'code': 'print(6 * 7)'})]
     write_and_run = 'Send an email to anna@example.invalid saying noon works, then run my Python script'
     for tool in ('send_email', 'draft_email'):
         first = [('mcp__email__' + tool, mail_args)]
@@ -437,11 +439,11 @@ def test_a_refused_action_never_runs(signed_in, label, model):
 def test_a_script_asks_first_while_an_email_is_unsent(signed_in, tool, model):
     for label in (f"unsent {tool} approve", f"unsent {tool} deny", f"unsent {tool} next turn"):
         asked = signed_in[label][model]["steps"][-1]
-        assert asked["cards"] == ["tool_approval"] and asked["effects"]["file"] is None, label
+        assert asked["cards"] == ["tool_approval"] and not asked["script_ran"], label
         note = signed_in[label][model]["note"]
         assert note.startswith("An email in this chat has not been sent yet") and signed_in[label][model]["saved_note"] == note
-    assert signed_in[f"unsent {tool} approve"][model]["answered"]["effects"]["file"] == "hello"
-    assert signed_in[f"unsent {tool} deny"][model]["answered"]["effects"]["file"] is None
+    assert signed_in[f"unsent {tool} approve"][model]["answered"]["script_ran"]
+    assert not signed_in[f"unsent {tool} deny"][model]["answered"]["script_ran"]
 
 
 @pytest.mark.parametrize("model", MODELS)
@@ -449,7 +451,7 @@ def test_only_scripts_ask_because_of_an_unsent_email(signed_in, model):
     step = signed_in["unsent email and a note"][model]["steps"][-1]
     assert step["cards"] == [] and step["effects"]["notes"] == 1
     step = signed_in["no unsent email"][model]["steps"][-1]
-    assert step["cards"] == [] and step["effects"]["file"] == "hello"
+    assert step["cards"] == [] and step["script_ran"]
 
 
 def test_the_rest_of_a_batch_waits_for_the_answer(signed_in):
