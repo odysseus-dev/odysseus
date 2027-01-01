@@ -80,6 +80,16 @@ def context_safety_margin(context_length: int) -> int:
     return max(256, min(2048, max(1024, int(context_length * 0.02))))
 
 
+def answer_reserve(context_length: int, max_tokens: Optional[int]) -> int:
+    """Room that the history leaves for an answer.
+
+    ``max_tokens`` is a limit, not a forecast. It can be as large as the whole
+    context, and reserving all of it would leave nothing for the history.
+    """
+
+    return min(int(max_tokens or 0) or 4096, int(context_length) // 8)
+
+
 def estimate_tool_schema_tokens(tools: Optional[List[Dict]]) -> int:
     """Estimate the request tokens consumed by native tool definitions."""
 

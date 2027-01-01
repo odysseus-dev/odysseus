@@ -47,7 +47,7 @@ from .provider_stream import UsageAccumulator, parse_usage_observation
 from .reminder import CALL_REMINDER, after_reminder, announces_a_call
 from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitrationUnavailable
 from .round_usage import _usage_bucket, round_token_usage
-from .tool_menu import menu_order, tool_menus
+from .tool_menu import asked_tools, fitting, menu_order, tool_menus, used_tools
 from .tool_task import ToolTask
 from .tool_transport import (TextCallError, read_text_calls, remember_native_tools_rejected, takes_tools_as_text,
                              text_tools_prompt, tries_a_text_call, without_text_calls)
@@ -877,7 +877,16 @@ async def stream_execution(options, profile):
         native_denials = ({schema['function']['name'] for schema in denial_inventory} - allowed_native
                           if allowed_native is not None else set())
         submission = None
+        resolution = options.get('context_resolution')
+        context_budget = (resolution.budget_limit if resolution is not None
+                          and resolution.applies_to(options['endpoint_url'], options['model'])
+                          else options.get('context_length', 0))
         menu = schemas
+        menu_room, wanted = None, ()
+        if schemas and context_budget and hook is None and d13 is None and not forced:
+            # The conversation and the answer need the rest: half of a small context, 16k of a large one.
+            menu_room = max(context_budget // 2, context_budget - 16384)
+            wanted = dict.fromkeys(required, 1), asked_tools(schemas, last_user), used_tools(raw_history)
         if steady_menu and schemas:
             from src.generation_budget import estimate_tool_schema_tokens
 
@@ -887,7 +896,13 @@ async def stream_execution(options, profile):
                     earlier, effective_authority, approval_supported=approval_supported, request_scoped=False),
                 fits=lambda extra: not options.get('context_length')
                 or estimate_tool_schema_tokens(extra) <= options['context_length'] // 16,
+                room=menu_room, wanted=wanted,
             )
+        elif menu_room is not None:
+            menu = fitting(schemas, menu_room, *wanted)
+        if len(menu) < len(schemas):
+            logger.info('Listing %d of %d tools: %s reads %d tokens',
+                        len(menu), len(schemas), options['model'], context_budget)
         if d13 is None:
             history, shown, temperature = profile.prepare(options, menu, raw_history, owner=acting)
             if menu is schemas:
@@ -1005,10 +1020,6 @@ async def stream_execution(options, profile):
         round_limit, tool_limit = profile.limits(
             options.get('max_rounds', 20), options.get('max_tool_calls', 0), native=native,
             browser=any(s['function']['name'] == 'private_browser' for s in schemas))
-        resolution = options.get('context_resolution')
-        context_budget = (resolution.budget_limit if resolution is not None
-                          and resolution.applies_to(options['endpoint_url'], options['model'])
-                          else options.get('context_length', 0))
         if d13 is not None:
             if options.get('fallbacks'):
                 raise RunValidationError('A sealed provider submission is bound to one candidate')
@@ -1043,6 +1054,14 @@ async def stream_execution(options, profile):
         shown_schemas = menu if d13 is None else schemas
 
         requested_output_tokens = options.get('max_tokens', 4096)
+
+        def message_room():
+            """What the messages may take of the context: all but the listed tools and room for an answer."""
+            from src.generation_budget import answer_reserve, estimate_tool_schema_tokens
+
+            return max(1, int(context_budget) - answer_reserve(context_budget, requested_output_tokens)
+                       - estimate_tool_schema_tokens(shown_schemas))
+
         recovering_answer = None
         reminded = False
         answer_before_reminder = None  # until the model makes a call
@@ -1105,8 +1124,7 @@ async def stream_execution(options, profile):
                     messages = [prefix, *messages[1:]]
                     break
             if approval_exchange is not None and context_budget and not defer_context:
-                reserved = max(0, int(options.get('max_tokens', 4096) or 0))
-                messages = trim_for_context(messages, max(1, int(context_budget) - reserved))
+                messages = trim_for_context(messages, message_room())
             if as_text and route_takes_tools and keeps_tools and shown_schemas:
                 prefix = dict(messages[0])
                 prefix['content'] = text_tools_prompt(prefix['content'], shown_schemas)
@@ -1565,8 +1583,7 @@ async def stream_execution(options, profile):
                                  **({'_turn_sources': turn_sources} if state.rounds == 1 and turn_sources else {}),
                                  **({'images_as_links': True} if security.images_as_links else {})})
                 if context_budget and d13 is None and not defer_context and approval_exchange is None:
-                    requested_output = max(0, int(options.get('max_tokens', 4096) or 0))
-                    history = trim_for_context(history, max(1, int(context_budget) - requested_output))
+                    history = trim_for_context(history, message_room())
                 provider_options = {}
                 if state.pinned_route is not None:
                     route_url, route_model, route_headers, descriptor = state.pinned_route
