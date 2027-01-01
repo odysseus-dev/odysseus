@@ -235,6 +235,9 @@ async def with_login(client):
         settings(full_access=full_access, guard=False)
         await case(f'delete question {full_access}', alice, 'alice', [
             (WHAT_IF, [TASKS, DELETE, 'It would stop running.']), ('Yes, delete it.', [DELETE, 'Deleted.'])])
+        await case(f'delete yes and ask {full_access}', alice, 'alice', [
+            ('When does my NAME task run?', [TASKS, 'Every day at 3. Do you want me to delete it?']),
+            ('Yes, and what happens if I delete the others?', [DELETE, 'Deleted. The others would stop too.'])])
         await case(f'delete request {full_access}', alice, 'alice', [('Delete my NAME task', [TASKS, DELETE, 'Deleted.'])])
     settings(full_access=False, guard=True)
     settings(full_access=True, guard=True)
@@ -462,6 +465,8 @@ def test_ajax_deletes_a_task_only_when_asked(signed_in, full_access):
     for step in (asked, confirmed, requested):
         assert step["cards"] == []
     assert not confirmed["task_left"] and not requested["task_left"]
+    offered, accepted = signed_in[f"delete yes and ask {full_access}"]["Ajax"]["steps"]
+    assert offered["task_left"] and not accepted["task_left"] and accepted["cards"] == []
 
 
 def test_ajax_keeps_its_own_engine(signed_in):
