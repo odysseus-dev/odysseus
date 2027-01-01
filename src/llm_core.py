@@ -3508,6 +3508,9 @@ async def _collect_streamed_text(events, model: str) -> tuple[str, str]:
     return strip_think("".join(parts), prompt_echo=False), model
 
 
+SHORT_REPLY_TOKENS = 1024
+
+
 async def llm_call_async(
     url: str,
     model: str,
@@ -3533,6 +3536,10 @@ async def llm_call_async(
     written and the limit applies to silence. That is the default for
     self-hosted servers, where a slow model may well need several minutes.
     """
+    if (thinking_mode is None and not reasoning_effort and 0 < (max_tokens or 0) <= SHORT_REPLY_TOKENS
+            and is_local_endpoint(url)):
+        # A local reasoning model would spend the whole reply on thinking.
+        thinking_mode = "off"
     if stream is None:
         stream = _is_managed_stream_endpoint(url) and not availability_only_transport
     temperature = model_customization.resolve_temperature(url, model, temperature)

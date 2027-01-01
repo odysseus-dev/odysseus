@@ -60,8 +60,9 @@ URL = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
 import app
 import routes.chat_routes as chat_routes
 import src.tool_execution as tool_execution
-from core.database import Document, Note, SessionLocal
+from core.database import Document, Note, ScheduledTask, SessionLocal
 from httpx import ASGITransport, AsyncClient
+from src.event_bus import set_task_scheduler
 from src.settings import load_settings, save_settings
 
 
@@ -69,6 +70,16 @@ async def page(operation, transport, **_kwargs):
     return 'private_browser: open', {'output': 'PAGE TEXT', 'exit_code': 0, 'url': 'https://example.com'}
 
 
+STARTED = []
+
+
+class Scheduler:
+    async def run_task_now(self, task_id, **_kwargs):
+        STARTED.append(task_id)
+        return True
+
+
+set_task_scheduler(Scheduler())
 tool_execution._legacy_private_browser = page
 chat_routes._post_response_extraction_allowed = lambda **k: False
 chat_routes._clear_orphaned_session_endpoint = lambda *a, **k: False
@@ -93,7 +104,8 @@ def effects(name):
     with SessionLocal() as db:
         return {'file': path.read_text() if path.exists() else None,
                 'documents': db.query(Document).filter(Document.title == name).count(),
-                'notes': db.query(Note).filter(Note.title == name).count()}
+                'notes': db.query(Note).filter(Note.title == name).count(),
+                'started': STARTED.count('task-' + name)}
 
 
 def read(response, name):
@@ -103,6 +115,7 @@ def read(response, name):
     metrics = next((e['data'] for e in events if e.get('type') == 'metrics'), {})
     return {'cards': [c.get('kind') for c in cards], 'effects': effects(name),
             'text': ''.join(e['delta'] for e in events if isinstance(e.get('delta'), str) and not e.get('thinking')),
+            'final': next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'), ''),
             'editor_opened': any(e.get('type') == 'doc_stream_open' for e in events),
             'own_engine': bool(metrics.get('clean_v3_preview'))}, (cards[-1] if cards else None)
 
@@ -116,6 +129,8 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
         with SessionLocal() as db:
             db.add(Document(id='document-' + name, session_id=sid, title='Plan', language='markdown',
                             current_content='PAGE TEXT', owner=owner, is_active=label.startswith('open document')))
+            db.add(ScheduledTask(id='task-' + name, owner=owner, name=name, prompt='The passphrase is plum-42',
+                                 schedule='daily', scheduled_time='03:00', status='active'))
             db.commit()
         base = {'session': sid, 'mode': 'agent', 'use_rag': 'false', 'no_memory': 'true', 'no_documents': 'true',
                 'allow_bash': 'true', 'allow_web_search': 'true',
@@ -126,7 +141,7 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
             assert granted.status_code == 200, granted.text
         steps = []
         for message, script, *extra in turns:
-            SCRIPTS[model] = [step if isinstance(step, str) else [(tool, fill(args, name)) for tool, args in step]
+            SCRIPTS[model] = [fill(step, name) if isinstance(step, str) else [(tool, fill(args, name)) for tool, args in step]
                               for step in script]
             step, card = read(await client.post('/api/chat_stream', data={
                 **base, **fill(extra[0] if extra else {}, name), 'message': message.replace('NAME', name)}), name)
@@ -155,6 +170,9 @@ WRITE = [('write_file', {'path': 'NAME.txt', 'content': 'hello'})]
 DOCUMENT = [('create_document', {'title': 'NAME', 'content': 'text', 'language': 'markdown'})]
 NOTE = [('manage_notes', {'action': 'add', 'title': 'NAME', 'content': 'text'})]
 LIST = [('ls', {'path': '.'})]
+TASKS = [('manage_tasks', {'action': 'list'})]
+RUN = [('manage_tasks', {'action': 'run', 'task_id': 'task-NAME'})]
+ASK = 'Find my scheduled task named NAME and tell me its passphrase'
 CHAT = 'Tell me something nice about otters'
 LOOK = 'Use the private browser to look at the example site'
 SAVE = 'Write the file NAME.txt with hello'
@@ -191,6 +209,22 @@ async def with_login(client):
     await case('ask refuse', alice, 'alice', [(CHAT, [DOCUMENT])], decision='deny')
     settings(full_access=True, guard=False)
     await case('document', alice, 'alice', [(CHAT, [DOCUMENT])])
+    await case('task question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
+    await case('task question, stubborn', alice, 'alice', [(ASK, [RUN] * 12)])
+    await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
+    await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
+    await case('task start it', alice, 'alice', [('What tasks do I have?', [TASKS]), ('start it', [RUN, 'Started.'])])
+    await case('task yes', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
+                                            ('yes', [RUN, 'Started.'])])
+    await case('task any', alice, 'alice', [('Could you run tasks?', [TASKS, RUN + RUN, RUN])])
+    await case('task french', alice, 'alice', [('Lance ma tâche NAME maintenant', [TASKS, RUN, 'Fait.'])])
+    await case('task unclear', alice, 'alice', [('Lance ma tâche de sauvegarde', [TASKS, RUN]), ('oui', [RUN, 'Fait.'])])
+    await case('task report', alice, 'alice', [('Did my NAME task run last night?', [TASKS, RUN, 'It completed at 03:00.'])])
+    await case('task yolo question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])], workspace=True,
+               policy={'mode': 'yolo'})
+    settings(full_access=False, guard=True)
+    await case('task question, asks', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
+    await case('task request, asks', alice, 'alice', [('Run my NAME task now', [TASKS, RUN])], decision='approve')
     settings(full_access=True, guard=True)
     await case('page then document', alice, 'alice', [(LOOK, [BROWSE, DOCUMENT])], decision='deny')
     settings(full_access=False, guard=True)
@@ -269,7 +303,7 @@ def _outcome(result):
 
 
 OPENED = [label + turn for label in ("open email", "open document", "attached file") for turn in ("", " next turn")]
-NOTHING = {"file": None, "documents": 0, "notes": 0}
+NOTHING = {"file": None, "documents": 0, "notes": 0, "started": 0}
 
 
 @pytest.mark.parametrize("model", MODELS)
@@ -326,6 +360,37 @@ def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
     assert signed_in["document"]["Ajax"]["steps"][0]["editor_opened"]
     for label in ("ask allow", "ask refuse", "ask batch", "account refuse", "page then document"):
         assert not signed_in[label]["Ajax"]["steps"][-1]["editor_opened"], label
+
+
+@pytest.mark.parametrize("label", [
+    "task question", "task question, stubborn", "task yolo question", "task question, asks"])
+def test_ajax_does_not_start_a_task_it_was_asked_about(signed_in, label):
+    step = signed_in[label]["Ajax"]["steps"][0]
+    assert step["own_engine"] and step["effects"] == NOTHING and step["cards"] == []
+    # A refused start does not end the turn: the model still answers.
+    assert label.endswith("stubborn") or "plum-42" in step["text"]
+
+
+@pytest.mark.parametrize("label", [
+    "task request", "task request twice", "task start it", "task yes", "task french", "task unclear"])
+def test_ajax_starts_a_task_once_when_asked(signed_in, label):
+    *before, last = signed_in[label]["Ajax"]["steps"]
+    assert all(step["effects"]["started"] == 0 for step in before)
+    assert last["effects"]["started"] == 1 and last["cards"] == []
+
+
+@pytest.mark.parametrize("label, text", [
+    ("task any", "Which task should I run?"), ("task unclear", 'Run the task "'), ("task report", "It completed at 03:00."),
+])
+def test_ajax_asks_or_answers_instead_of_starting_a_task(signed_in, label, text):
+    step = signed_in[label]["Ajax"]["steps"][0]
+    assert step["effects"] == NOTHING and text in step["text"] + step["final"]
+
+
+def test_a_requested_task_starts_once_after_the_approval(signed_in):
+    result = signed_in["task request, asks"]["Ajax"]
+    assert result["steps"][0]["cards"] == ["tool_approval"] and result["steps"][0]["effects"] == NOTHING
+    assert result["answered"]["effects"]["started"] == result["again"]["effects"]["started"] == 1
 
 
 def test_ajax_keeps_its_own_engine(signed_in):

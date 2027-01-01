@@ -23,6 +23,7 @@ BASE_COMMIT = "3cf045d8a52dc3ac2c6d0c842071235984d5fdf5"  # v1.3
 ADAPTERS = ("ajax-router", "ajax-think-router")
 MIN_UV = (0, 12, 19)
 WINDOWS = os.name == "nt"
+AMD_TORCH = ("torch==2.14.0+rocm7.2", "torchvision==0.29.0+rocm7.2")  # the versions the server pins, built for AMD
 
 
 def fail(message):
@@ -65,6 +66,17 @@ def find_uv(home):
     return private
 
 
+def has_amd_gpu():
+    """An AMD card with its ROCm driver, and no NVIDIA card."""
+    return (platform.system() == "Linux" and platform.machine() == "x86_64"
+            and not shutil.which("nvidia-smi") and os.access("/dev/kfd", os.R_OK | os.W_OK))
+
+
+def nvidia_packages(lock):
+    """The default PyTorch in the server's lock file and the NVIDIA libraries it brings along."""
+    return re.findall(r'^name = "(torch|torchvision|triton|nvidia-[\w-]+|cuda-[\w-]+)"$', lock, re.MULTILINE)
+
+
 def install(home):
     if not shutil.which("git"):
         fail("git is not installed.")
@@ -80,7 +92,15 @@ def install(home):
         extras += ["--extra", "cuda"]
     # The model's engine installs at the same time and shares large downloads; uv gives up on the other after 5 minutes.
     os.environ.setdefault("UV_LOCK_TIMEOUT", "7200")
+    amd = has_amd_gpu()
+    if amd:  # the lock file only has the NVIDIA build, and a plain sync would put it back on every start
+        extras += ["--inexact"]
+        for package in nvidia_packages((code / "uv.lock").read_text(encoding="utf-8")):
+            extras += ["--no-install-package", package]
     run(uv, "sync", "--no-default-groups", *extras, cwd=code)
+    if amd:
+        run(uv, "pip", "install", "--python", program(code / ".venv", "python"), "--torch-backend", "rocm7.2",
+            *AMD_TORCH, cwd=code)
     # Quick when complete, and it finishes a download that was cut off.
     run(program(code / ".venv", "hf"), "download", BASE_REPO, "--revision", BASE_COMMIT, "--local-dir", base)
     return code, base

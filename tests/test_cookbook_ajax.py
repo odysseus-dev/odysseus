@@ -592,12 +592,45 @@ def test_started_router_is_used_without_any_setting(monkeypatch, tmp_path, remot
 
 @pytest.mark.parametrize("text, ok", [("uv 0.12.19 (x)", True), ("uv 0.14.0", True), ("uv 0.12.5", False), ("", False)])
 def test_router_installer_checks_uv(text, ok):
+    assert _router_installer().uv_is_new_enough(text) is ok
+
+
+def _router_installer():
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("ajax_router_server_test", ROOT / "scripts" / "ajax_router_server.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.uv_is_new_enough(text) is ok
+    return module
+
+
+@pytest.mark.parametrize("nvidia, rocm, amd", [(False, True, True), (True, True, False), (False, False, False)])
+def test_router_installs_the_amd_pytorch_only_on_amd(monkeypatch, tmp_path, nvidia, rocm, amd):
+    router = _router_installer()
+    commands = []
+    monkeypatch.setattr(router, "find_uv", lambda home: "uv")
+    monkeypatch.setattr(router, "run", lambda *cmd, cwd=None: commands.append([str(part) for part in cmd]))
+    monkeypatch.setattr(router.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(router.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(router.shutil, "which", lambda name: name if name == "git" or nvidia else None)
+    monkeypatch.setattr(router.os, "access", lambda path, mode: path == "/dev/kfd" and rocm)
+    code = tmp_path / f"server-{router.SERVER_COMMIT[:8]}"
+    code.mkdir()
+    (code / "uv.lock").write_text(
+        "".join(f'name = "{name}"\n' for name in ("numpy", "nvidia-cublas", "cuda-toolkit", "torch", "torchvision")),
+        encoding="utf-8")
+
+    router.install(tmp_path)
+
+    sync = next(cmd for cmd in commands if cmd[:2] == ["uv", "sync"])
+    skipped = [sync[i + 1] for i, part in enumerate(sync) if part == "--no-install-package"]
+    torch = [cmd for cmd in commands if cmd[:3] == ["uv", "pip", "install"]]
+    assert skipped == (["nvidia-cublas", "cuda-toolkit", "torch", "torchvision"] if amd else [])
+    assert ("cuda" in sync) is nvidia and ("--inexact" in sync) is amd
+    assert len(torch) == amd
+    if amd:  # never the environment Odysseus itself runs in
+        assert torch[0][torch[0].index("--python") + 1].startswith(str(code))
+        assert set(router.AMD_TORCH) <= set(torch[0])
 
 
 def _hub_repo(tmp_path, repo, files, hub="home/hub"):
