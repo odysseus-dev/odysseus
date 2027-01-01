@@ -4406,6 +4406,170 @@ class PreviewPolicyDecision:
         }
 
 
+_RUN_VERB = r'(?:re-?run|run|re-?start|start|trigger|execute|launch|kick\s+off|kick|fire\s+off|fire|begin)'
+_RUN_LEAD = re.compile(
+    r"(?:(?:please|pls|ok(?:ay)?|yes|yeah|yep|sure|great|thanks|hey|hi|ajax|now|just|then|and|also|go\s+ahead|"
+    r"(?:can|could|would|will)\s+you|i(?:\s+want|\s+need|(?:\s+woul|['’])d\s+like)\s+(?:you\s+)?to|let['’]?s)\b[\s,]*)*",
+    re.I)
+_RUN_OBJECT = re.compile(
+    _RUN_VERB + r'\s+(?P<object>.+?)(?:\s+(?:off|up))?'
+    r'(?:[\s,]+(?:right\s+now|right\s+away|now|immediately|asap|again|once|manually|please|pls|thanks|for\s+me|too|as\s+well))*',
+    re.I)
+_RUN_POINTER = re.compile(
+    r'(?:it|this|that|them|both|(?:the|this|that)\s+(?:(?:first|second|third|last|same)\s+)?(?:one|task|job|automation))', re.I)
+# A name with one of these words may be a different request ("run a search about my backup task").
+_RUN_TASK_PHRASE = re.compile(
+    r'(?:(?:the|my|our|this|that)\s+)?(?:(?!(?:an?|new|the|my|our|about|on|for|of|with|from|through|by|against|to|how|why|'
+    r'what|when|if|after|before|until|every|each|and|or|in|into|over)\b)[^\s,]+\s+){0,8}'
+    r'(?:tasks?|jobs?|automations?)(?:\s+(?:named|called)\s+\S.*|\s+#?\d+)?', re.I)
+_RUN_LATER = re.compile(
+    r'\b(?:tomorrow|tonight|later|every|daily|weekly|monthly|hourly|at\s+\d|in\s+(?:an?|\d+)\s+\w+|next\s+\w+)\b', re.I)
+_RUN_FORBIDDEN = re.compile(
+    r"\b(?:don['’]?t|do\s+not|never|without|not|avoid|stop)\b[^.;!?,\n]{0,40}\b(?:re-?)?"
+    r'(?:run|start|trigger|execut|launch|kick|fir(?:e|ing)|begin)', re.I)
+# What may come before "... and run it" in one sentence.
+_RUN_FIRST_STEP = re.compile(
+    r'(?:|(?:find|show|list|check|look|get|see|view|search|open|resume|unpause|enable|activate|edit|update|change|rename|'
+    r'pull\s+up|pick|locate|tell|read|explain|describe|summari[sz]e|give)\b.*)', re.I)
+_RUN_HYPOTHETICAL = re.compile(
+    r'\b(?:how|if|whether|when|whenever|unless|until|after|before|once|to|why|should|would|says?|said|remind)\b', re.I)
+_RUN_QUESTION_LEAD = re.compile(
+    r'(?:(?:do\s+you\s+want|would\s+you\s+like)\s+me\s+to|want\s+me\s+to|(?:shall|should|can|may)\s+i)\s+(?:go\s+ahead\s+and\s+)?',
+    re.I)
+_RUN_YES = re.compile(
+    r"(?:(?:yes|yeah|yep|yup|y|sure|ok(?:ay)?|go\s+ahead|do\s+it|do\s+that|please(?:\s+do)?|confirm(?:ed)?|absolutely|"
+    r"definitely|of\s+course|correct|run(?:\s+it)?|start(?:\s+it)?|now|right\s+now|thanks|thank\s+you|"
+    r"oui|s[ií]|ja|sim)\b[\s,.!]*)+", re.I)
+_APP_API_TASK_RUN = re.compile(r'/api/(?:tasks/([^/?#]+)/run|assistant/run/([^/?#]+))/?(?:[?#].*)?', re.I)
+TASK_RUN_NOT_REQUESTED = (
+    'The task was not started, because the user did not clearly ask to start it. Do not call run again in this turn. '
+    'Answer the question from the task list (action=list), and say so if the list does not contain the answer. '
+    'Only if the user seems to want the task started, ask exactly: Run the task "<task name>" now?'
+)
+
+
+def _plain_name(value):
+    value = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', str(value or ''))
+    return re.sub(r'\s+', ' ', re.sub(r'[*_`"“”]', ' ', str(value or ''))).strip().casefold()
+
+
+def _hide_quotes(text):
+    """Replace quoted words, which can be a task name but never an instruction. Return a way to put them back."""
+    quoted = []
+
+    def hide(match):
+        quoted.append(match[0])
+        return f'quoted{len(quoted) - 1}x'
+
+    def reveal(value):
+        return re.sub(r'quoted(\d+)x', lambda m: quoted[int(m[1])] if int(m[1]) < len(quoted) else m[0], value)
+
+    return re.sub(r'"[^"]*"|“[^”]*”|`[^`]*`|(?<!\w)[\'‘][^\'’]*[\'’](?!\w)', hide, text), reveal
+
+
+def _names_a_task(target, names, *, task_context):
+    """True when the words after "run" can only mean a scheduled task."""
+    plain = _plain_name(target)
+    bare = re.sub(r'^(?:the|my|our|this|that)\s+', '', plain)
+    if {plain, bare, re.sub(r'^(?:task|job|automation)\s+|\s+(?:task|job|automation)$', '', bare)} & names:
+        return True
+    if _RUN_LATER.search(re.split(r'\b(?:tasks?|jobs?|automations?|it|this|that)\b', plain)[-1]):
+        return False
+    if _RUN_POINTER.fullmatch(plain):
+        return task_context or bool(re.search(r'\b(?:task|job|automation)$', plain))
+    return bool(_RUN_TASK_PHRASE.fullmatch(plain))
+
+
+def _asks_to_run(text, names, *, task_context):
+    """True when one sentence of *text* is an instruction to start a task now."""
+    text = next((line.strip() for line in str(text or '').splitlines() if line.strip()), '')
+    if len(text) > 2000:
+        return False
+    text, reveal = _hide_quotes(text)
+    if _RUN_FORBIDDEN.search(text):
+        return False
+    task_context = task_context or bool(re.search(r'\b(?:tasks?|jobs?|automations?)\b', text, re.I))
+    for sentence in re.findall(r'[^.;!?]+[.;!?]*', text):
+        polite = re.match(r'\s*(?:(?:please|ok(?:ay)?|hey|hi|ajax)[\s,]+)*(?:can|could|would|will)\s+you\b', sentence, re.I)
+        if '?' in sentence and not polite:
+            continue
+        before = []
+        # A comma or "and" can start the instruction: "find my backup task and run it".
+        for part in re.split(r'\s*,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+', sentence.rstrip('.;!? ')):
+            clause = part.strip()
+            clause = clause[_RUN_LEAD.match(clause).end():].strip()
+            match = _RUN_OBJECT.fullmatch(clause)
+            if match and all(_RUN_FIRST_STEP.fullmatch(item) and not _RUN_HYPOTHETICAL.search(item) for item in before):
+                target = reveal(match['object'])
+                # "Find the task named Clean up and run backup": the end can be part of the name.
+                in_name = any(re.search(r'\b(?:named|called)\b', item, re.I) for item in before)
+                if (not in_name or _RUN_POINTER.fullmatch(target)) and _names_a_task(
+                        target, names, task_context=task_context):
+                    return True
+            before.append(clause)
+    return False
+
+
+def _task_names(task_id, history):
+    """The name of *task_id* in the task lists and links of this chat."""
+    if not task_id:
+        return set()
+    wanted, names = re.escape(str(task_id)), set()
+    for message in history:
+        if message.get('role') not in {'assistant', 'tool'}:
+            continue
+        content = str(message.get('content') or '').replace('\\n', '\n').replace('\\"', '"')
+        names.update(re.findall(rf'\d+\. ([^\n]{{1,200}}?) \({wanted}\) —', content))
+        names.update(re.findall(rf'\[([^\]\n]{{1,200}})\]\(#task-{wanted}\)', content))
+    return {_plain_name(name) for name in names}
+
+
+def task_run_request_error(name, args, *, user_text='', history=()):
+    """Refuse to start a scheduled task unless the user asked for it, whatever access they have.
+
+    A task can send email or run commands, so an unclear message gets a question instead.
+    """
+    from src.llm_core import _is_untrusted_context_content
+    args = args if isinstance(args, dict) else {}
+    tool = canonical(name)
+    if tool == 'manage_tasks' and str(args.get('action') or '').strip().casefold() == 'run':
+        task_id = args.get('task_id')
+    elif tool == 'app_api' and str(args.get('method') or '').strip().upper() == 'POST' and (
+            route := _APP_API_TASK_RUN.search(str(args.get('path') or ''))):
+        task_id = route[1] or route[2]
+    else:
+        return ''
+    history = list(history or ())
+    names = {_plain_name(value) for value in (args.get('name'), task_id) if value} | _task_names(task_id, history)
+    names.discard('')
+    current = next((index for index in range(len(history) - 1, -1, -1)
+                    if history[index].get('role') == 'user' and not history[index].get('_harness_control')
+                    and not _is_untrusted_context_content(history[index].get('content'))), len(history))
+    earlier = history[:current]
+    start = next((index for index in range(len(earlier) - 1, -1, -1) if earlier[index].get('role') == 'user'), 0)
+    exchange = earlier[start:]
+    task_context = any(
+        re.search(r'\btasks?\b|#task-', str(message.get('content') or ''), re.I)
+        or any(canonical((call.get('function') or {}).get('name') or '') == 'manage_tasks'
+               for call in message.get('tool_calls') or ())
+        for message in exchange if message.get('role') in {'user', 'assistant'})
+    if _asks_to_run(user_text, names, task_context=task_context):
+        return ''
+    reply = str(user_text or '').strip()
+    answer = next((str(message['content']) for message in reversed(exchange)
+                   if message.get('role') == 'assistant' and str(message.get('content') or '').strip()), '')
+    answer, reveal = _hide_quotes(answer.strip())
+    question = answer.splitlines()[-1].strip(' *_') if answer else ''
+    if _RUN_YES.fullmatch(reply) and answer.count('?') == 1 and question.endswith('?'):
+        # Only a yes to "Run the task ... now?" counts, not to any other question.
+        asked = re.split(r'(?<=[.!:])\s+', question)[-1].rstrip('? ')
+        asked = asked[_RUN_QUESTION_LEAD.match(asked).end():] if _RUN_QUESTION_LEAD.match(asked) else asked
+        match = _RUN_OBJECT.fullmatch(asked)
+        if match and _names_a_task(reveal(match['object']), names, task_context=task_context):
+            return ''
+    return TASK_RUN_NOT_REQUESTED
+
+
 def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
                           admin_full_access=False,
                           contextual_write_families=frozenset(),
@@ -8793,6 +8957,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         semantic_error = semantic_error or youtube_reference_error(
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
                         )
+                        semantic_error = semantic_error or task_run_request_error(
+                            preflight_name, preflight_args, user_text=direct_user_text, history=history,
+                        )
                         if semantic_error:
                             raise ValueError(semantic_error)
                         preflight_schema = next(
@@ -8995,6 +9162,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             name, args, user_text=direct_user_text, history=history,
                         )
                         semantic_error = semantic_error or youtube_reference_error(
+                            name, args, user_text=direct_user_text, history=history,
+                        )
+                        semantic_error = semantic_error or task_run_request_error(
                             name, args, user_text=direct_user_text, history=history,
                         )
                         semantic_error = semantic_error or note_referent_error(
