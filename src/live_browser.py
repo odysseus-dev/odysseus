@@ -321,7 +321,13 @@ def _stop_forgotten_browser() -> bool:
         return False
     if host != socket.gethostname() or not pid.isdigit() or int(pid) <= 1:
         return False
-    found = subprocess.run(["ps", "-ww", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5)
+    try:
+        found = subprocess.run(
+            ["ps", "-ww", "-o", "command=", "-p", pid],
+            capture_output=True, text=True, timeout=5, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
     if f"--user-data-dir={PROFILE_DIR} " not in f"{found.stdout.strip()} ":
         return False
     for sent, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
