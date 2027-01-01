@@ -363,6 +363,19 @@ def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDe
     return prose, removed
 
 
+NO_TOOL_USED = '*Ajax did not use a tool for this reply, so please check that it was really done.*'
+
+
+def _ajax_answer(text: str, ledger: EvidenceLedger, claim: str) -> str:
+    """Ajax's answer as Ajax wrote it. Only a claim in a turn where no tool worked gets a line to the user."""
+    from src.clean_agent_preview import visible_content_after_qwen_thinking
+
+    answer = visible_content_after_qwen_thinking(text) if '</think>' in text.casefold() else text
+    if claim and answer.strip() and not ledger.ran_a_tool():
+        return answer.rstrip() + '\n\n' + NO_TOOL_USED
+    return answer
+
+
 _TAKEOVER_NOTE = '\n\n[teacher-takeover]'   # appended to the user's request by teacher_escalation
 
 
@@ -441,6 +454,8 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         # The user's literal commands are fixed by the instruction alone; nothing
         # the inner stream declares later can add or remove them.
         user_commands = (requirements.required_commands, requirements.unresolved_commands)
+        from src.ajax_model import is_ajax_model
+        ajax = is_ajax_model(bound.get('model'))
         parent = current_journal()
         parent_run_id = bound.get('_parent_run_id') or (parent.run_id if parent is not None else None)
         if holder is None:
@@ -527,7 +542,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                     if kind == 'ask_user':
                         awaiting = True
                         payload = data.get('data') or {}
-                        if isinstance(payload.get('question'), str):
+                        if isinstance(payload.get('question'), str) and not ajax:
                             current = _ledger(journal, requirements)
                             question, why = completion_answer(payload['question'], current, current.evaluate(awaiting_user=True))
                             if why:
@@ -596,6 +611,11 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             # Evaluate each earlier draft as well as the final replacement, so
             # that no unsupported intermediate success claim stays.
             _, unsafe_draft = completion_answer(draft, ledger, presentation_decision)
+            as_written = (ajax and bool(answer.strip()) and not provider_error
+                          and not requirements.required_artifacts and not requirements.verifier_required)
+            if as_written:
+                safe_answer = filtered_answer = _ajax_answer(answer, ledger, reason)
+                reason = unsafe_draft = ''
             if final_event is None and not answer.strip() and unsafe_draft:
                 reason = reason or unsafe_draft
                 safe_answer, _ = completion_answer(draft, ledger, presentation_decision)
@@ -616,7 +636,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             # When the only change is the server's effect disclosure, the
             # shown answer stays and the disclosure follows it, so no
             # earlier-round text is dropped.
-            disclosure = _disclosure(filtered_answer, ledger)
+            disclosure = '' if as_written else _disclosure(filtered_answer, ledger)
             disclosure_only = bool(disclosure) and not (presentation_replaced or reason or unsafe_draft
                                                         or filtered_answer != answer)
             replaced_answer = not disclosure_only and bool(
@@ -660,7 +680,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                     metadata['round_texts'] = [
                         _supported_prose(text, ledger, presentation_decision)[0] if isinstance(text, str) else text
                         for text in metadata['round_texts']]
-                if isinstance(metadata.get('thinking'), str):
+                if isinstance(metadata.get('thinking'), str) and not as_written:
                     _, unsafe_thinking = completion_answer(metadata['thinking'], ledger,
                         replace(presentation_decision, can_complete=True))
                     if unsafe_thinking:
