@@ -26,6 +26,7 @@ import time
 from src.agent_runtime.authority import MISSING_AUTHORITY
 from src.agent_runtime.runtime_selection import is_compact_preview_contract
 from src.agent_tools import FUNCTION_TOOL_SCHEMAS
+from src.whatsapp.names import ALL_TOOLS as WHATSAPP_TOOLS
 from src.agent_tools import MAX_AGENT_ROUNDS
 from src.ajax_model import is_ajax_model
 from src.model_profiles import ODYSSEUS_COMPACT_TOOL_SCHEMA_PROFILE
@@ -904,7 +905,11 @@ def _spec_router_menu(turn_contract):
         from src.spec_router import fit_router_schemas
         available = (set(getattr(turn_contract, "offered", ()) or ())
                      | set(getattr(turn_contract, "executable", ()) or ()))
-        return fit_router_schemas(FUNCTION_TOOL_SCHEMAS, available)
+        # The WhatsApp tools would use up the router's options for everybody, so
+        # they are in the menu only for a user who has an account.
+        catalog = [schema for schema in FUNCTION_TOOL_SCHEMAS
+                   if schema["function"]["name"] not in WHATSAPP_TOOLS - available]
+        return fit_router_schemas(catalog, available)
     except Exception:
         return FUNCTION_TOOL_SCHEMAS
 

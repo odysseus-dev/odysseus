@@ -281,3 +281,17 @@ def test_a_tool_calling_back_into_the_app_gets_no_tools(agent):
     granted = request_authority_for_http(request, "Send it", owner="alice", session_id="chat", canonical_catalog=True,
                                          allow_manager_proposals=True, allow_full_access=True)
     assert agent.call("whatsapp_send_message", SEND, granted=granted).get("blocked")
+
+
+def test_the_tool_router_sees_whatsapp_only_for_a_user_who_has_it():
+    from src import ajax_loop, spec_router
+
+    def menu(*offered):
+        return {schema["function"]["name"] for schema in ajax_loop._spec_router_menu(
+            SimpleNamespace(offered=offered, executable=()))}
+
+    without = menu("manage_notes")
+    assert not without & ALL_TOOLS
+    # A longer menu is cut down to the offered tools, which changes the answers for everybody.
+    assert "web_search" in without and len(without) <= spec_router.max_router_options()
+    assert "whatsapp_list_chats" in menu("manage_notes", "whatsapp_list_chats")
