@@ -131,7 +131,7 @@ def test_image_model_bypasses_text_agent_inventory_only():
         expression = compile(ast.Expression(guard), '<route guard>', 'eval')
         for image_session in (True, False):
             assert eval(expression, dict(chat_mode='agent', image_generation_session=image_session,
-                                         _spec_surface=True, _photo_editor_active=False,
+                                         _photo_editor_active=True,
                                          _selected_mailbox_read=False)) is not image_session
 
 
