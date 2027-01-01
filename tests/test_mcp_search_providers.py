@@ -24,7 +24,7 @@ SEARCH = {
     "exa": mcp_providers.exa_search,
     "parallel": mcp_providers.parallel_search,
 }
-HOSTS = {"keenable": "api.keenable.ai", "exa": "mcp.exa.ai", "parallel": "search.parallel.ai"}
+HOSTS = {"keenable": "api.keenable.ai", "exa": "mcp.exa.ai", "parallel": "mcp.parallel.ai"}
 KEY_ENV = {name: f"{name.upper()}_API_KEY" for name in KEYLESS}
 KEY_SETTING = {name: f"{name}_api_key" for name in KEYLESS}
 
@@ -80,12 +80,12 @@ def rpc(answer, **result):
 
 
 def plain(answer, **result):
-    """How Keenable and Parallel answer: the JSON-RPC response itself."""
+    """How Keenable answers: the JSON-RPC response itself."""
     return body(rpc(answer, **result))
 
 
 def event(answer, **result):
-    """How Exa answers: one server-sent event."""
+    """How Exa and Parallel answer: one server-sent event."""
     return body(f"event: message\ndata: {rpc(answer, **result)}\n\n", kind="text/event-stream")
 
 
@@ -131,12 +131,12 @@ PARALLEL_HIT = {
 GOOD = {
     "keenable": lambda: plain(keenable_answer(KEENABLE_HIT)),
     "exa": lambda: event(exa_answer(EXA_HIT)),
-    "parallel": lambda: plain(parallel_answer(PARALLEL_HIT)),
+    "parallel": lambda: event(parallel_answer(PARALLEL_HIT)),
 }
 NOTHING = {
     "keenable": lambda: plain(keenable_answer()),
     "exa": lambda: event(exa_answer()),
-    "parallel": lambda: plain(parallel_answer()),
+    "parallel": lambda: event(parallel_answer()),
 }
 
 
@@ -364,15 +364,11 @@ def test_the_answer_is_found_among_other_events(server):
 
 # ── Parallel ──
 
-def test_parallel_gets_the_query_both_ways_and_one_session_id(server):
+def test_parallel_gets_the_query_both_ways_and_nothing_that_links_searches(server):
     server.reply = GOOD["parallel"]()
     SEARCH["parallel"]("path glob", 2)
-    SEARCH["parallel"]("another", 2)
-    first, second = (request["json"]["params"]["arguments"] for request in server.sent)
     assert server.sent[0]["json"]["params"]["name"] == "web_search"
-    assert (first["objective"], first["search_queries"]) == ("path glob", ["path glob"])
-    assert first["session_id"] == second["session_id"]
-    assert len(first["session_id"]) == 32
+    assert server.arguments == {"objective": "path glob", "search_queries": ["path glob"]}
 
 
 def test_parallel_key_is_a_bearer_token(server, settings):
@@ -385,18 +381,18 @@ def test_parallel_key_is_a_bearer_token(server, settings):
 def test_parallel_excerpts_become_one_snippet(server):
     # Pretty-printed inside the response, as Parallel sends it.
     hit = {"url": PAGE, "title": None, "publish_date": None, "excerpts": ["One.", "Two."]}
-    server.reply = plain(json.dumps(parallel_answer(hit), indent=2))
+    server.reply = event(json.dumps(parallel_answer(hit), indent=2))
     assert SEARCH["parallel"]("q", 2) == [{"title": "", "url": PAGE, "snippet": "One. … Two.", "age": ""}]
 
 
 @pytest.mark.parametrize("asked, got", [(None, 5), (3, 3), (0, 1), (50, 10)])
 def test_parallel_sends_ten_hits_and_is_cut_to_the_count(server, asked, got):
-    server.reply = plain(parallel_answer(*[PARALLEL_HIT] * 10))
+    server.reply = event(parallel_answer(*[PARALLEL_HIT] * 10))
     assert len(SEARCH["parallel"]("q", asked)) == got
 
 
 def test_parallel_hits_outside_the_window_are_dropped(server):
-    server.reply = plain(parallel_answer(
+    server.reply = event(parallel_answer(
         {**PARALLEL_HIT, "title": "Old", "publish_date": days_ago(20)},
         {**PARALLEL_HIT, "title": "New", "publish_date": days_ago(2)},
         {**PARALLEL_HIT, "title": "Undated", "publish_date": None},
@@ -406,7 +402,7 @@ def test_parallel_hits_outside_the_window_are_dropped(server):
     assert server.arguments["search_queries"] == ["ai news"]
 
 
-def test_parallel_spent_quota_is_a_bare_error_in_an_ok_response(server):
+def test_parallel_rate_limit_can_be_a_bare_error_in_an_ok_response(server):
     server.reply = body(json.dumps({"error": {
         "code": -32000,
         "message": "You've hit the free-tier rate limit for Parallel MCP. Try again later or sign in.",

@@ -12,7 +12,6 @@ import re
 from datetime import datetime, timedelta, timezone
 from textwrap import shorten
 from typing import List, Optional
-from uuid import uuid4
 
 import httpx
 
@@ -37,11 +36,7 @@ _KEENABLE_URL = "https://api.keenable.ai/mcp"
 # The tool Exa lists by default has no date or SafeSearch setting and answers in
 # prose. This one has both and answers in JSON, but has to be asked for by name.
 _EXA_URL = "https://mcp.exa.ai/mcp?tools=web_search_advanced_exa"
-_PARALLEL_URL = "https://search.parallel.ai/mcp"
-
-# Parallel asks a client to make up one id and keep it: it meters the free tier
-# by it. This one lasts as long as the process and says nothing about who asks.
-_PARALLEL_SESSION_ID = uuid4().hex
+_PARALLEL_URL = "https://mcp.parallel.ai/mcp"
 
 _WINDOW_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}
 
@@ -244,7 +239,6 @@ def parallel_search(query: str, count: Optional[int] = None, time_filter: Option
     arguments = {
         "objective": f"{query}. Only pages published in the past {time_filter}." if windowed else query,
         "search_queries": [query],
-        "session_id": _PARALLEL_SESSION_ID,
     }
     headers = {}
     api_key = _get_provider_key("parallel")
