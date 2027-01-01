@@ -184,6 +184,9 @@ class _ChatSession:
     def add_message(self, message):
         self.history.append(message)
 
+    def get_context_messages(self):
+        return [{"role": m.role, "content": m.content} for m in self.history]
+
 
 class _SessionManager:
     def __init__(self):
@@ -325,6 +328,28 @@ async def test_api_chat_direct_base_url_allows_mocked_public_endpoint(monkeypatc
     assert response["response"] == "mocked response"
     assert response["model"] == "test-model"
     assert session_manager.created[0]["endpoint_url"] == "https://api.example.com/v1/chat/completions"
+
+
+@pytest.mark.asyncio
+async def test_api_chat_refuses_a_model_address_that_became_private(monkeypatch):
+    """The name of the address led somewhere else when it was connected."""
+    from src.url_safety import OutboundAddressBlocked
+
+    webhook_routes = _load_webhook_routes_for_test(monkeypatch)
+    _install_sync_chat_stubs(monkeypatch)
+    monkeypatch.setattr(webhook_routes, "validate_public_http_url", lambda url: url)
+
+    async def refused(*args, **kwargs):
+        raise OutboundAddressBlocked("private/shared/loopback address blocked: 10.0.0.5")
+
+    sys.modules["src.llm_core"].llm_call_async = refused
+    body = types.SimpleNamespace(message="hello", api_key="test-key", base_url="https://direct.example/v1",
+                                 model="test-model", provider=None, session=None)
+    with pytest.raises(webhook_routes.HTTPException) as exc:
+        await _sync_chat_endpoint(webhook_routes, _SessionManager())(_Request(), body)
+
+    assert exc.value.status_code == 400
+    assert "10.0.0.5" not in exc.value.detail
 
 
 def test_api_chat_fallback_endpoint_selection_for_owned_token(monkeypatch):

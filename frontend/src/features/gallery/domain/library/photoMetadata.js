@@ -21,3 +21,22 @@ export function derivePhotoFallbackName(filename) {
     .replace(/[_-]+/g, ' ')
     .trim();
 }
+
+// Gallery tiles should not decode camera-sized originals: on phones that alone
+// can exhaust memory and crash the tab. The server caches these previews.
+export function thumbUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith('/api/generated-image/')) return url;
+  if (/\.(mp4|mov|webm|mkv|m4v)(?:$|\?)/i.test(url)) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'thumb=1&w=600';
+}
+
+// Format a batch vision-tagging cost estimate. Null/undefined/non-numeric
+// values mean the price is unknown and must be omitted rather than shown as $0.00.
+export function formatBatchVisionCost(estimatedCostUsd) {
+  if (estimatedCostUsd === null || estimatedCostUsd === undefined || estimatedCostUsd === '') {
+    return '';
+  }
+  const estimated = Number(estimatedCostUsd);
+  if (!Number.isFinite(estimated) || estimated < 0) return '';
+  return ` Estimated vision cost: ~$${estimated.toFixed(estimated > 0 && estimated < 0.01 ? 4 : 2)}.`;
+}

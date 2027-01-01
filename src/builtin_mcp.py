@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 from core.platform_compat import IS_WINDOWS, operator_proxy_env, sanitized_subprocess_env, which_tool
+from src.constants import DATA_DIR
 from src.runtime_paths import get_app_root
 
 logger = logging.getLogger(__name__)
@@ -284,7 +285,7 @@ async def register_builtin_servers(mcp_manager):
                 if server_id == "builtin_browser":
                     cache_home = os.environ.get(
                         "ODYSSEUS_BROWSER_MCP_CACHE",
-                        os.path.join(base_dir, "data", "local", "playwright-mcp-cache"),
+                        os.path.join(DATA_DIR, "local", "playwright-mcp-cache"),
                     )
                     os.makedirs(cache_home, exist_ok=True)
                     env = {

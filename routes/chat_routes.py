@@ -4,13 +4,16 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import time
 import logging
 import re as _re
 import anyio
 from contextlib import aclosing, nullcontext
 from urllib.parse import urlparse
+from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Dict, Any, AsyncGenerator, List, Optional
 
 from fastapi import APIRouter, Request, HTTPException, Form, Query, Depends
@@ -18,31 +21,35 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from core.models import ChatMessage
+from src.first_prompt_warm_up import warming_up
 from src.request_models import ChatRequest
 from src.llm_core import (
-    _normalize_http_status,
     llm_call_async,
     llm_call_async_with_route_fallback,
     stream_llm,
     stream_llm_with_fallback,
 )
+from src.ajax_model import is_ajax_model
 from src.agent_loop import (
     _local_media_needs_browser_render,
     _looks_like_workspace_coding_request,
 )
-from src.agent_runtime.model_tool_surface import (
-    _configured_model_tool_surface,
-    _configured_model_tool_surface_raw,
-)
+from src.owner_identity import acting_owner
+from src.agent_runtime.completion import with_failure_note
+from src.agent_runtime.provider_error import ProviderFailure, parse_provider_failure
+from src.agent_runtime.model_tool_surface import _configured_model_tool_surface
 from src import agent_runs
 from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
 from src.model_context import estimate_tokens
+from src.text_helpers import THINKING_END
 from src.context_compactor import (
     apply_compaction_state,
     maybe_compact,
+    start_with_user_message,
     trim_for_context,
 )
+from src.ajax_model import is_ajax_model
 from src.chat_helpers import coerce_message_and_session
 from src.endpoint_resolver import normalize_base as _normalize_base, build_chat_url
 from src.foreground_model_routing import (
@@ -51,6 +58,7 @@ from src.foreground_model_routing import (
     resolve_foreground_model_policy,
 )
 from src.session_search import search_session_messages
+from src.prompt_layout import retrieved_context_beside_latest_turn
 from src.prompt_security import untrusted_context_message
 from core.exceptions import SessionNotFoundError
 from src.auth_helpers import (
@@ -70,9 +78,18 @@ from core.log_safety import redact_url
 from routes.research_routes import _resolve_research_endpoint
 from routes.model_routes import _visible_models
 from routes.chat_helpers import (
+    _incognito_messages,
     resolve_session_auth,
     build_chat_context,
     save_assistant_response,
+    merge_web_sources,
+    generate_followups,
+    generate_answer_followups,
+    is_empty_visible_answer,
+    generate_image_results,
+    attach_late_response_extras,
+    add_browser_followup,
+    add_search_followup,
     run_post_response_tasks,
     accumulate_token_usage,
     clean_thinking_for_save,
@@ -81,7 +98,7 @@ from routes.chat_helpers import (
     _enforce_chat_privileges,
 )
 from src.action_intents import ToolIntent, classify_tool_intent as _classify_tool_intent
-from src.image_model_ids import looks_like_image_generation_model
+from src.image_model_ids import looks_like_image_generation_model, looks_like_video_generation_model
 from src.tool_policy import (
     WEB_ACCESS_TOOL_NAMES,
     WEB_TOOL_NAMES,
@@ -91,8 +108,10 @@ from src.tool_policy import (
     web_search_enabled_for_turn,
 )
 from src.tool_approvals import tool_approval_store
+from src.stopped_answers import DRAFT_KEY, NOTICE, after_rewrite, is_cancelled_placeholder
+from src.tool_capabilities import ToolRunSecurityContext, result_source, without_middle_mentions
 from src.tool_approval_scopes import stamp_chat_session_grant
-from src.tool_history import REPLAY_ONLY_EVENT_KEYS
+from src.tool_history import REPLAY_ONLY_EVENT_KEYS, context_record, context_sources
 from src.tool_security import delegated_credential_blocked_tools
 from src.workspace_paths import backend_workspace_path
 from src.client_tool_contract import TUI_CLIENT_TOOL_NAMES
@@ -361,6 +380,18 @@ _INVISIBLE_RESPONSE_CHARS = "\u2063\u200b\u200c\u200d\ufeff"
 _CLEAN_V3_ENDPOINT_ALIASES = frozenset({"cleanv3", "preheret"})
 
 
+def _private_browser_service_available(owner: str | None = None, *, delegated: bool = False) -> bool:
+    """Whether this person's chat can execute real private-browser page actions."""
+    from src import browser_tool
+    from src.tool_execution import _legacy_private_browser_enabled
+    from src.tool_security import trusted_full_access
+
+    if delegated or not _legacy_private_browser_enabled() or not trusted_full_access(owner):
+        return False
+    # The browser tool falls back to npx when the program is not installed.
+    return bool(browser_tool.find() or shutil.which("npx"))
+
+
 def _clean_v3_route_for_model(
     model: str | None,
     configured_mode: str | None = None,
@@ -422,14 +453,38 @@ def _native_runtime_requires_local_browser(client_runtime_context):
 class _AgentRenderState:
     """Track replacement snapshots versus resumed synthesis at the SSE boundary."""
 
-    def __init__(self):
+    def __init__(self, takeover=None, images_as_links=False, context_sources=(), earlier_sources=()):
+        self.takeover = takeover  # why a teacher answers instead of the chosen model
+        self.context_sources = tuple(context_sources)  # untrusted text that was added for this turn only
+        # What the run had seen before this answer: under an approval card, or with
+        # the model that this one replaces. Other messages of the chat name it, so
+        # only a stopped answer repeats it.
+        self.earlier_sources = tuple(earlier_sources)
+        self.tools = []  # tools that started or gave a result, in that order
+        self.images_as_links = images_as_links  # see ToolRunSecurityContext.images_as_links
         self.owner = "streamed"
         self.content = ""
         self.replaced_turn = False
+        self.reasoning = ""
+        self._round_start = 0
 
     def consume(self, event):
         event = dict(event)
-        if event.get("type") == "final_response":
+        if event.get("type") == "agent_step":
+            self._round_start = len(self.content)
+            self.context_sources += tuple(event.pop("_turn_sources", ()))
+            self.images_as_links |= event.get("images_as_links") is True
+        elif event.get("type") in ("tool_start", "tool_output"):
+            tool = str(result_source(event.get("tool"), event) or "unknown tool")
+            if self.tools[-1:] != [tool]:
+                self.tools.append(tool)
+        elif event.get("delta") == THINKING_END and not event.get("thinking"):
+            # What this round wrote so far was reasoning without an opening tag.
+            self.reasoning += self.content[self._round_start:]
+            self.content = self.content[:self._round_start]
+        elif event.get("type") == "final_response":
+            if event.get("drop_reasoning"):
+                self.reasoning = ""  # the completion check rejected a claim in it
             from routes.chat_helpers import clean_thinking_for_save as _clean_thinking
             content = str(event.get("content") or event.get("delta") or "")
             visible, _ = _clean_thinking(content)
@@ -440,7 +495,9 @@ class _AgentRenderState:
             self.owner = "streamed" if event.get("render_owner") == "streamed" else "structured"
             self.replaced_turn = True
             event["replacement_scope"] = "turn"
-        elif event.get("delta") and not event.get("thinking"):
+        elif event.get("delta") and event.get("thinking"):
+            self.reasoning += event["delta"]
+        elif event.get("delta"):
             if self.owner == "structured":
                 # final_response can be intermediate. A later model synthesis
                 # replaces it instead of being dropped or concatenated with it.
@@ -457,7 +514,32 @@ class _AgentRenderState:
         result["render_owner"] = self.owner
         if self.replaced_turn:
             result["replacement_scope"] = "turn"
+        if self.takeover:
+            result["takeover"] = self.takeover
+        if self.images_as_links:
+            result["images_as_links"] = True
+        result.update(context_record(self.context_sources))
         return result
+
+    @property
+    def sources(self):
+        return [*self.context_sources, *self.earlier_sources, *(f"tool result: {tool}" for tool in self.tools)]
+
+    def interrupted(self, metadata):
+        """What the chat keeps of a stopped answer.
+
+        The history of the model gets a notice, also where it is compacted: it
+        must never assert an unchecked result. The draft is kept for the chat.
+        No tool result is stored for this turn, so the message itself says what
+        the turn had read. Without any, it restricts nothing.
+        """
+        result = self.metadata({**metadata, "stopped": True, "unverified": True})
+        if self.content.strip():
+            result[DRAFT_KEY] = self.content
+        if self.sources:
+            result.update(trusted=False, tool_gate_untrusted=True,
+                          source="; ".join(without_middle_mentions(self.sources)))
+        return NOTICE, result
 
     def message_saved(self, message_id):
         return self.metadata({"type": "message_saved", "id": message_id})
@@ -493,6 +575,18 @@ def _visible_response_text_for_save(text: object) -> str:
         flags=re.DOTALL,
     )
     return value
+
+
+def _answer_to_save(metadata: dict, streamed: str) -> str:
+    """The visible answer of a turn. Its last visible round is brought in line with it."""
+    rounds = metadata.get("round_texts") or []
+    last = next((i for i in reversed(range(len(rounds))) if _visible_response_text_for_save(rounds[i])), None)
+    answer = _visible_response_text_for_save(streamed)
+    if last is not None:
+        answer = rounds[last] = answer or _visible_response_text_for_save(rounds[last])
+    return answer
+
+
 def _is_personal_data_search_without_web_target(text: str) -> bool:
     """Prevent generic ``search`` wording from disabling personal tools."""
     text = str(text or "")
@@ -532,6 +626,24 @@ def _explicitly_denies_tool_use(text: str) -> bool:
     ))
 
 
+def _unknown_agent_search_fallback(chat_mode: str, capabilities, message: str) -> bool:
+    """Agent mode keeps web search for requests the family classifier can't name.
+
+    "open bci printables" is a lookup with no product family, so the classifier
+    returns ``{"unknown"}``. That must not turn into an empty tool menu (which
+    made the model claim it had no web access). Explicit "no web/tools" text
+    still wins.
+    """
+    if str(chat_mode or "").lower() != "agent":
+        return False
+    if frozenset(capabilities or ()) != frozenset({"unknown"}):
+        return False
+    return not (
+        _explicitly_denies_web_lookup(message)
+        or _explicitly_denies_tool_use(message)
+    )
+
+
 _EXPLICIT_URL_TARGET = re.compile(
     r"\bhttps?://\S+|(?<![/\\@])\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?",
     re.IGNORECASE,
@@ -561,13 +673,41 @@ def _authorizes_exact_url_fetch(text: str) -> bool:
     )
 
 
+_GOOGLE_MAPS_MENTION_RE = re.compile(
+    r"\b(?:google\s+maps?|apple\s+maps?|maps\.google\.[a-z.]+|"
+    r"google\.[a-z.]+/maps\b|maps\.app\.goo\.gl|goo\.gl/maps)\b",
+    re.IGNORECASE,
+)
+_BROWSER_VERIFICATION_RE = re.compile(
+    r"\b(?:use|using|with|via|through|open)\s+(?:the\s+|your\s+)?"
+    r"(?:private\s+)?browser\b|"
+    r"\bbrowser\s+to\s+(?:verify|check|open|look|find|search|compare|confirm|browse)\b|"
+    r"\b(?:verify|check|confirm)\b[^?\n.]{0,80}\b(?:in|with|using)\s+"
+    r"(?:the\s+)?browser\b",
+    re.IGNORECASE,
+)
+
+
+def _mentions_google_maps(text: str) -> bool:
+    """Recognize map/place lookups even when no navigation verb is present."""
+    return bool(_GOOGLE_MAPS_MENTION_RE.search(str(text or "")))
+
+
+def _is_browser_verification_request(text: str) -> bool:
+    """Recognize the explicit ``Use Browser`` follow-up chip wording."""
+    return bool(_BROWSER_VERIFICATION_RE.search(str(text or "")))
+
+
 def _is_explicit_browser_automation_request(text: str) -> bool:
     """Distinguish interactive navigation from ordinary URL/PDF retrieval."""
+    value = str(text or "")
+    if _mentions_google_maps(value):
+        return True
     return bool(re.search(
         r"\b(brow(?:ser|esr|sr)|browse|visit|go\s+to|navigate\s+to|"
         r"open\s+(?:the\s+)?(?:site|page|url|link)|click|fill(?:\s+out)?|"
         r"submit|send\s+(?:the\s+)?form|contact\s+form|form\s+submission)\b",
-        str(text or ""),
+        value,
         re.IGNORECASE,
     ))
 
@@ -1481,14 +1621,6 @@ def _client_runtime_context_system_message(
     return {"role": "system", "content": "\n".join(lines)}
 
 
-def _client_runtime_context_requests_workspace_profile(context: Dict[str, Any]) -> bool:
-    return (
-        isinstance(context, dict)
-        and context.get("surface") == "odysseus-tui"
-        and context.get("terminal_agent") is True
-    )
-
-
 def _client_runtime_context_cwd(context: Dict[str, Any]) -> str:
     if not isinstance(context, dict) or context.get("surface") != "odysseus-tui":
         return ""
@@ -1496,26 +1628,6 @@ def _client_runtime_context_cwd(context: Dict[str, Any]) -> str:
     if not cwd or "\n" in cwd or "\r" in cwd:
         return ""
     return backend_workspace_path(cwd)[:400]
-
-
-def _agent_turn_cwd(sess: Any, client_runtime_context: Optional[Dict[str, Any]]) -> Optional[str]:
-    """cwd for an agent turn.
-
-    TUI turns with a live bridge execute tools on the USER's machine, so the
-    prompt must advertise the raw host cwd the TUI sent — not the translated
-    container path. WebUI/headless turns keep the session's cwd.
-    """
-    if isinstance(client_runtime_context, dict):
-        bridge = client_runtime_context.get("host_shell_bridge")
-        if isinstance(bridge, dict) and str(bridge.get("url") or "").strip():
-            raw = str(client_runtime_context.get("session_cwd") or "").strip()
-            if raw and "\n" not in raw and "\r" not in raw:
-                return raw[:400]
-    return (
-        getattr(sess, "cwd", None)
-        or _client_runtime_context_cwd(client_runtime_context)
-        or None
-    )
 
 
 def _effective_agent_rounds(
@@ -1642,20 +1754,6 @@ def _annotate_chat_cost(metrics: Optional[dict], sess) -> None:
         metrics["cost_source"] = "estimated"
 
 
-def _stream_failure_status(chunk: str) -> Optional[int]:
-    """Extract a provider status without retaining provider-supplied detail."""
-
-    try:
-        for line in str(chunk or "").splitlines():
-            if not line.startswith("data: "):
-                continue
-            status = json.loads(line[6:]).get("status")
-            return _normalize_http_status(status)
-    except json.JSONDecodeError:
-        return None
-    return None
-
-
 def _reject_delegated_tool_approval(request: Request) -> None:
     """Refuse an approval answered by a bearer API token.
 
@@ -1772,7 +1870,7 @@ def _chat_candidate_request_factory(
         )
         if not context_length:
             context_length = fallback_context_length
-        request_messages = trim_for_context(candidate_messages, context_length)
+        request_messages = start_with_user_message(trim_for_context(candidate_messages, context_length))
         state["requests"][index] = request_messages
         state["context_lengths"][index] = context_length
         state["compactions"][index] = compaction_state
@@ -2038,14 +2136,54 @@ def _has_recent_private_browser_success(sess, limit: int = 6) -> bool:
         db.close()
 
 
+_BROWSER_TASK_CONTEXT_RE = re.compile(
+    r"\b(?:private[_ -]?brow(?:ser|esr|sr)|browser|browse|book(?:ing)?|"
+    r"reserve|reservation|checkout|check\s*out|rent(?:al)?)\b",
+    re.I,
+)
+_BROWSER_FOLLOWUP_OTHER_TASK_RE = re.compile(
+    r"\b(?:notes?|documents?|emails?|calendar|tasks?|memor(?:y|ies)|skills?|"
+    r"images?|photos?|videos?|code|files?)\b",
+    re.I,
+)
+
+
+def _has_recent_private_browser_request(sess, limit: int = 10) -> bool:
+    """Keep the browser family while the user is still in a browser/booking task."""
+    history = getattr(sess, "history", None) or getattr(sess, "_history", None) or []
+    for msg in reversed(history[-limit:]):
+        role = getattr(msg, "role", None)
+        content = getattr(msg, "content", None)
+        if isinstance(msg, dict):
+            role = role or msg.get("role")
+            content = content if content is not None else msg.get("content")
+        if str(role or "") != "user":
+            continue
+        if _BROWSER_TASK_CONTEXT_RE.search(_message_plain_text(content)):
+            return True
+    return False
+
+
 def _is_contextual_browser_followup(message: str, sess) -> bool:
-    """Treat short retry replies as browser tasks when recent context was forms/browser automation."""
-    if not message or not (
-        _WEB_FOLLOWUP_RE.search(message)
-        or _BROWSER_STATE_FOLLOWUP_RE.search(message)
-    ):
+    """Treat short retries/corrections as browser tasks when recent context was browser automation."""
+    if not message:
         return False
-    return bool(_RECENT_BROWSER_CONTEXT_RE.search(_recent_session_text(sess, limit=12, max_chars=4000)))
+    recent = _recent_session_text(sess, limit=12, max_chars=4000)
+    if not _RECENT_BROWSER_CONTEXT_RE.search(recent):
+        return False
+    if _WEB_FOLLOWUP_RE.search(message) or _BROWSER_STATE_FOLLOWUP_RE.search(message):
+        return True
+    # Short corrections in a live browser/booking task ("sorry ENTERPRISE",
+    # "book with europcar") keep the browser without stealing unrelated
+    # notes/email/document requests. Require an actual browser/booking request
+    # in the user's own history: a running Private Browser or a schema name in
+    # the trace must not turn every terse message into a web task.
+    words = re.findall(r"[A-Za-z0-9]+", message)
+    return bool(
+        len(words) <= 5
+        and not _BROWSER_FOLLOWUP_OTHER_TASK_RE.search(message)
+        and _has_recent_private_browser_request(sess)
+    )
 
 
 def _resolve_request_workspace(request, raw_value) -> tuple:
@@ -2088,6 +2226,20 @@ def _resolve_request_workspace(request, raw_value) -> tuple:
     return workspace, (requested if not workspace else "")
 
 
+def _default_request_workspace(request) -> str:
+    """Bind the portable default workspace for an admin/single-user web turn."""
+    try:
+        from src.tool_security import owner_is_admin_or_single_user
+        from src.workspace_paths import default_workspace_candidate
+        from src.tool_execution import vet_workspace
+    except Exception:
+        return ""
+    owner = effective_user(request)
+    if not owner_is_admin_or_single_user(owner):
+        return ""
+    return vet_workspace(default_workspace_candidate()) or ""
+
+
 def _resolve_persisted_session_workspace(request, sess, *, current_workspace: str = "", current_rejected: str = "") -> tuple[str, str]:
     """Use a session's saved cwd only when this request did not set one."""
     if current_workspace or current_rejected:
@@ -2120,7 +2272,7 @@ def _resolve_workspace_from_message_path(request, message: str) -> tuple[str, st
         return "", ""
 
     from src.tool_security import owner_is_admin_or_single_user
-    if not owner_is_admin_or_single_user(get_current_user(request)):
+    if is_delegated_credential(request) or not owner_is_admin_or_single_user(get_current_user(request)):
         return "", ""
 
     from src.tool_execution import vet_workspace
@@ -2227,6 +2379,10 @@ def _is_image_generation_session(sess, owner: str | None = None) -> bool:
     model = (getattr(sess, "model", "") or "").strip()
     if looks_like_image_generation_model(model):
         return True
+    # A video model cannot answer chat completions; the fast path below turns
+    # its turns into video generation instead.
+    if looks_like_video_generation_model(model):
+        return True
 
     endpoint_url = (getattr(sess, "endpoint_url", "") or "").strip()
     if not endpoint_url:
@@ -2253,11 +2409,12 @@ def _is_image_generation_session(sess, owner: str | None = None) -> bool:
     return False
 
 
-def _first_image_attachment(chat_handler, att_ids: List[str], owner: str | None = None) -> Optional[Dict[str, Any]]:
-    """Return the first attached image file that this owner can read."""
+def _image_attachments(chat_handler, att_ids: List[str], owner: str | None = None) -> List[Dict[str, Any]]:
+    """Return every attached image file that this owner can read, in order."""
     upload_handler = getattr(chat_handler, "upload_handler", None)
     if not upload_handler:
-        return None
+        return []
+    found: List[Dict[str, Any]] = []
     for att_id in att_ids or []:
         try:
             info = upload_handler.resolve_upload(att_id, owner=owner)
@@ -2270,10 +2427,16 @@ def _first_image_attachment(chat_handler, att_ids: List[str], owner: str | None 
         mime = info.get("mime", "")
         try:
             if upload_handler.is_image_file(name, mime):
-                return info
+                found.append(info)
         except Exception:
             continue
-    return None
+    return found
+
+
+def _first_image_attachment(chat_handler, att_ids: List[str], owner: str | None = None) -> Optional[Dict[str, Any]]:
+    """Return the first attached image file that this owner can read."""
+    images = _image_attachments(chat_handler, att_ids, owner=owner)
+    return images[0] if images else None
 
 
 def _ts_or_zero(value) -> float:
@@ -2612,17 +2775,31 @@ def _format_selected_notes_context(notes, focus_task: str = "") -> str:
 
     return "\n\n".join(sections)
 
-def _resolve_prompt_thinking_mode(explicit_mode, preset_id, preset_manager):
-    """Use an explicit request override, then fall back to the active preset."""
-    mode = str(explicit_mode or "").strip().lower()
-    if mode in {"on", "off"}:
-        return mode
-    preset = getattr(preset_manager, "presets", {}).get(preset_id) if preset_id else None
-    if isinstance(preset, dict) and preset.get("enabled") is not False:
-        mode = str(preset.get("thinking_mode") or "").strip().lower()
-        if mode in {"on", "off"}:
-            return mode
-    return None
+
+async def _done_after_stream_closes(stream):
+    """Relay ``stream``, but hand over ``[DONE]`` only once it has closed.
+
+    A local model stream holds the endpoint's single slot until it closes. The
+    route asks the same model for follow-up suggestions when it sees ``[DONE]``,
+    so it must not see it while the answer still occupies the slot.
+    """
+    done = None
+    late_error = None
+    async with aclosing(stream):
+        try:
+            async for chunk in stream:
+                if chunk == "data: [DONE]\n\n":
+                    done = chunk
+                else:
+                    yield chunk
+        except Exception as error:
+            if done is None:
+                raise
+            late_error = error
+    if done is not None:
+        yield done
+    if late_error is not None:
+        raise late_error
 
 
 def setup_chat_routes(
@@ -2666,6 +2843,8 @@ def setup_chat_routes(
             sess = session_manager.get_session(session)
         except KeyError:
             raise HTTPException(404, f"Session '{session}' not found")
+        if chat_request.incognito or getattr(sess, "is_incognito", False):
+            raise HTTPException(400, "Use /api/chat_stream for incognito conversations.")
         session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
         if session_mode in {"on", "off"}:
             thinking_mode = session_mode
@@ -2750,12 +2929,10 @@ def setup_chat_routes(
                     message, _r_ep, _r_model, llm_headers=_r_headers
                 )
                 research_message = untrusted_context_message("research context", research_ctx)
-                ctx.messages.insert(len(ctx.preface), research_message)
+                ctx.messages = retrieved_context_beside_latest_turn([research_message, *ctx.messages])
                 if foreground_policy.enabled:
-                    getattr(ctx, "route_messages", ctx.messages).insert(
-                        len(ctx.preface),
-                        research_message,
-                    )
+                    ctx.route_messages = retrieved_context_beside_latest_turn(
+                        [research_message, *getattr(ctx, "route_messages", ctx.messages)])
             except Exception as e:
                 logger.error(f"Research failed: {e}")
 
@@ -2831,6 +3008,7 @@ def setup_chat_routes(
                         or actual_trim.get("tokens_after") < actual_trim.get("tokens_before")
                     )
                 ),
+                **context_record(context_sources(ctx.messages)),
             },
         )
         sess.add_message(ChatMessage("assistant", _clean_reply, metadata=_clean_md))
@@ -2927,6 +3105,9 @@ def setup_chat_routes(
         use_rag = form_data.get("use_rag")
         search_context = form_data.get("search_context")  # pre-fetched web search results (compare mode)
         compare_mode = str(form_data.get("compare_mode", "")).lower() == "true"
+        # Cookbook, after a launch: load what every chat starts with and answer nothing.
+        warm_up = str(form_data.get("warm_up", "")).lower() == "true"
+        warming_up.set(warm_up)
         thinking_mode = str(form_data.get("thinking_mode") or "").strip().lower()
         thinking_mode = thinking_mode if thinking_mode in {"on", "off"} else None
         raw_effort = str(form_data.get("reasoning_effort") or (body or {}).get("reasoning_effort") or "").strip().lower()
@@ -2985,11 +3166,19 @@ def setup_chat_routes(
         # Whether that taint came from outside the bound workspace; None lets
         # the engine treat any taint passed here as external.
         external_origin_seen = None
+        # Names of the text that this taint comes from.
+        inherited_sources = ()
+        inherited_own_data_read = False
         tool_approval_continuation = False
         # Workspace: confine the agent's file/shell tools to this folder.
         workspace, workspace_rejected = _resolve_request_workspace(
             request, form_data.get("workspace") or form_data.get("cwd")
         )
+        workspace_off = str(
+            form_data.get("workspace_off") or (body or {}).get("workspace_off") or ""
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        if workspace or workspace_rejected:
+            workspace_off = False
         # Plan mode is a modifier on agent mode — it only makes sense with tools.
         if plan_mode:
             chat_mode = "agent"
@@ -3046,7 +3235,9 @@ def setup_chat_routes(
             _explicit_private_browser_intent = bool(re.search(
                 r"\bprivate[_ -]?brow(?:ser|esr|sr)\b",
                 _msg_l,
-            )) or bool(
+            )) or _mentions_google_maps(_msg_l) or _is_browser_verification_request(
+                _msg_l
+            ) or bool(
                 _unsub_match and re.search(r"\bhttps?://", _msg_l[_unsub_match.end():])
             )
             if _explicit_private_browser_intent:
@@ -3125,6 +3316,15 @@ def setup_chat_routes(
             logger.info("chat→agent auto-escalation: explicit private browser workflow")
         active_doc_id = form_data.get("active_doc_id", "").strip()
         active_doc_state = form_data.get("active_doc_state", "").strip().casefold()
+        # The frontend may keep a minimized document linked for tab continuity,
+        # but only a visible editor may contribute context. Empty state is kept
+        # for legacy clients that never sent a visibility signal.
+        if active_doc_id and active_doc_state in {"minimized", "closed", "hidden", "none"}:
+            logger.info(
+                "[doc-inject] ignoring %s document id=%r",
+                active_doc_state, active_doc_id,
+            )
+            active_doc_id = ""
         # Scoped photo_editor agent context: the Quick Edit popup (and any
         # image-edit chat turn) may carry the open image-editor session id and a
         # canvas snapshot so the editor tool family can drive it in-process.
@@ -3155,14 +3355,6 @@ def setup_chat_routes(
         active_email_folder = form_data.get("active_email_folder", "INBOX").strip() or "INBOX"
         active_email_account = form_data.get("active_email_account", "").strip()
         active_email_ctx: Optional[Dict[str, str]] = None
-        # Always reset between requests so a stale active-email pointer from
-        # a previous turn (different reader closed, different account, etc.)
-        # can't leak in when the user has no email open this turn.
-        try:
-            from src.tool_implementations import clear_active_email
-            clear_active_email()
-        except Exception:
-            pass
         if active_email_uid:
             active_email_ctx = {
                 "uid": active_email_uid,
@@ -3173,9 +3365,13 @@ def setup_chat_routes(
             # block can quote them. Best-effort: a stale cache is fine, a
             # missing email just means we pass uid/folder/account only.
             try:
-                from routes.email_routes import _read_cache_get, _read_cache_key
-                _ck = _read_cache_key(active_email_account or None, active_email_folder, active_email_uid, owner=get_current_user(request))
-                _cached_email = _read_cache_get(_ck)
+                from routes.email_routes import lookup_cached_email_for_context
+                _cached_email = lookup_cached_email_for_context(
+                    active_email_account or None,
+                    active_email_folder,
+                    active_email_uid,
+                    get_current_user(request),
+                )
                 if _cached_email and isinstance(_cached_email, dict):
                     active_email_ctx["subject"] = str(_cached_email.get("subject") or "")
                     active_email_ctx["from"] = str(
@@ -3189,18 +3385,6 @@ def setup_chat_routes(
                         active_email_ctx["body_preview"] = _body_preview
             except Exception as _e:
                 logger.debug(f"[email-inject] cache enrich skipped: {_e}")
-            # Stash so email tools can resolve "this email" without UID guessing.
-            try:
-                from src.tool_implementations import set_active_email
-                set_active_email(
-                    uid=active_email_uid,
-                    folder=active_email_folder,
-                    account=active_email_account or None,
-                    subject=active_email_ctx.get("subject"),
-                    sender=active_email_ctx.get("from"),
-                )
-            except Exception as _e:
-                logger.debug(f"[email-inject] set_active_email failed: {_e}")
             logger.info(
                 "[email-inject] active_email uid=%s folder=%s account=%s subject=%r",
                 active_email_uid, active_email_folder, active_email_account or "(default)",
@@ -3221,6 +3405,13 @@ def setup_chat_routes(
             # but BEFORE loading. Prevents cross-user session hijack.
             _session_identity = _verify_session_owner(request, session)
             sess = session_manager.get_session(session)
+            incognito = incognito or bool(getattr(sess, "is_incognito", False))
+            history_session = sess
+            if incognito:
+                history_session = SimpleNamespace(
+                    id=sess.id, owner=getattr(sess, "owner", None),
+                    project_id=getattr(sess, "project_id", None), history=_incognito_messages(session),
+                )
             session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
             # An explicit request-scoped mode (headless eval, API client, or
             # UI override) wins over the persisted session default. The old
@@ -3241,12 +3432,15 @@ def setup_chat_routes(
             # A resumed session may omit workspace/cwd from the new request.
             # Restore the persisted session workspace only after ownership and
             # session loading, while preserving an explicit request value.
-            workspace, workspace_rejected = _resolve_persisted_session_workspace(
-                request,
-                sess,
-                current_workspace=workspace,
-                current_rejected=workspace_rejected,
-            )
+            if workspace_off:
+                workspace, workspace_rejected = "", ""
+            else:
+                workspace, workspace_rejected = _resolve_persisted_session_workspace(
+                    request,
+                    sess,
+                    current_workspace=workspace,
+                    current_rejected=workspace_rejected,
+                )
             owner = effective_user(request)
             _session_project_id = None
             if session:
@@ -3344,10 +3538,9 @@ def setup_chat_routes(
                 from src.agent_runtime.authority import require_user_approval_request
                 require_user_approval_request(request)
                 pending_tool_approval = tool_approval_store.peek(tool_approval_id)
-                normalized_owner = str(owner or "").strip().casefold()
                 if (
                     pending_tool_approval is None
-                    or pending_tool_approval.owner != normalized_owner
+                    or pending_tool_approval.owner != acting_owner(owner)
                     or pending_tool_approval.session_id != str(session)
                 ):
                     raise HTTPException(
@@ -3368,6 +3561,8 @@ def setup_chat_routes(
                 )
                 if pending_taint:
                     external_origin_seen = bool(pending_tool_approval.external_origin_seen)
+                    inherited_sources = pending_tool_approval.external_sources
+                    inherited_own_data_read = bool(pending_tool_approval.private_read_after_outside)
                 decision = str(tool_approval_decision or "").strip().lower()
                 if decision not in {"approve", "approve_task", "deny"}:
                     raise HTTPException(400, "Invalid tool approval decision.")
@@ -3435,11 +3630,14 @@ def setup_chat_routes(
                 # A retired card's taint keeps its recorded origin, so a
                 # workspace-only taint stays liftable by the chat's Auto policy
                 # while anything else remains external.
-                retired_tool_approval_taint, retired_external_origin = (
-                    tool_approval_store.retire_for_session_with_origin(
-                        owner=owner,
-                        session_id=session,
-                    )
+                (
+                    retired_tool_approval_taint,
+                    retired_external_origin,
+                    inherited_sources,
+                    inherited_own_data_read,
+                ) = tool_approval_store.retire_for_session_with_provenance(
+                    owner=owner,
+                    session_id=session,
                 )
                 external_untrusted_context_seen = (
                     external_untrusted_context_seen or retired_tool_approval_taint
@@ -3483,15 +3681,40 @@ def setup_chat_routes(
                 getattr(sess, "model", ""),
                 _effective_tool_schema_mode,
             )
+            _private_browser_available = _private_browser_service_available(
+                owner, delegated=is_delegated_credential(request))
+            _private_browser_requested = bool(
+                _explicit_private_browser_intent or _explicit_browser_intent
+            )
+            try:
+                from src.live_browser import live_browser as _live_browser_manager
+                _private_browser_live = bool(_live_browser_manager.is_running)
+            except Exception:
+                _private_browser_live = False
             _clean_v3_private_browser_warm = bool(
-                _clean_v3_route_requested and _has_recent_private_browser_success(sess)
+                (_private_browser_live and _private_browser_available)
+                or (
+                    _clean_v3_route_requested
+                    and (
+                        _has_recent_private_browser_success(history_session)
+                        or _has_recent_private_browser_request(history_session)
+                    )
+                )
+                or (_private_browser_requested and _private_browser_available)
             )
             logger.info(
-                "clean v3 private-browser capability: route=%s warm=%s",
-                _clean_v3_route_requested,
+                "private-browser capability: route=%s warm=%s available=%s "
+                "clean_v3=%s requested=%s",
+                bool(_private_browser_requested or _clean_v3_route_requested),
                 _clean_v3_private_browser_warm,
+                _private_browser_available,
+                _clean_v3_route_requested,
+                _private_browser_requested,
             )
-            if _clean_v3_private_browser_warm:
+            if _clean_v3_private_browser_warm and (
+                _clean_v3_route_requested
+                or _is_contextual_browser_followup(message, history_session)
+            ):
                 _explicit_browser_intent = True
             if chat_mode == "chat" and _clean_v3_route_requested:
                 chat_mode = "agent"
@@ -3501,7 +3724,7 @@ def setup_chat_routes(
                 chat_mode == "chat"
                 and isinstance(message, str)
                 and (not _tool_intent or not _tool_intent.needs_tools)
-                and _is_contextual_web_followup(message, sess)
+                and _is_contextual_web_followup(message, history_session)
             ):
                 _tool_intent = ToolIntent(True, "web", "contextual web lookup follow-up")
                 chat_mode = "agent"
@@ -3514,7 +3737,7 @@ def setup_chat_routes(
                 )
             _contextual_browser_turn_followup = bool(
                 isinstance(message, str)
-                and _is_contextual_browser_followup(message, sess)
+                and _is_contextual_browser_followup(message, history_session)
             )
             if _contextual_browser_turn_followup:
                 _explicit_browser_intent = True
@@ -3523,7 +3746,7 @@ def setup_chat_routes(
                     auto_escalated = True
                     _workspace_agent_intent = False
                     logger.info("chat→agent auto-escalation: contextual browser/form follow-up")
-            if not workspace and isinstance(message, str):
+            if not workspace and not workspace_off and isinstance(message, str):
                 _auto_workspace, _ = _resolve_workspace_from_message_path(request, message)
                 if _auto_workspace:
                     workspace = _auto_workspace
@@ -3532,10 +3755,34 @@ def setup_chat_routes(
                     _workspace_agent_intent = True
                     allow_bash = "true"
                     logger.info("chat→agent auto-escalation: explicit path workspace=%s", workspace)
+            # An approved operation still runs: the user has just allowed it.
+            _model_tools_off = _effective_tool_schema_mode == "none" and exact_tool_approval is None
+            if _model_tools_off:
+                chat_mode = "chat"
+                auto_escalated = False
         except SessionNotFoundError as e:
             raise HTTPException(404, str(e))
         except (ValueError, ValidationError):
             raise HTTPException(400, "Invalid request parameters")
+
+        # Workspace defaults on for normal interactive web turns when Full
+        # Access is enabled and the client did not choose a workspace or turn
+        # it off. With Full Access off, API tokens, internal tool loopback, or
+        # native/TUI callers, a turn only binds a workspace when chosen.
+        from src.tool_security import trusted_full_access as _trusted_full_access_ws
+        _full_access_default_workspace = False
+        if (
+            not workspace
+            and not workspace_rejected
+            and not workspace_off
+            and not client_runtime_context
+            and not is_delegated_credential(request)
+            and not is_internal_tool_request(request)
+            and not unattended_native_runtime(client_runtime_context)
+            and _trusted_full_access_ws(effective_user(request))
+        ):
+            workspace = _default_request_workspace(request)
+            _full_access_default_workspace = bool(workspace)
 
         # ------------------------------------------------------------------ #
         # Privilege gates that must fire BEFORE any LLM work / token spend.
@@ -3667,16 +3914,19 @@ def setup_chat_routes(
 
         # Browser turns explicitly declare whether the editor is visible. The
         # visible active tab is authoritative; a minimized/closed editor must
-        # not be resurrected from session or process-global state. Legacy API
-        # clients that omit active_doc_state retain the old fallback behavior.
+        # not be resurrected from session state. Legacy API clients that omit
+        # active_doc_state fall back to a document attached to this session.
+        # The tool layer's process-global pointer is never a selection: it can
+        # name a document from any chat, and the engine refuses one that is not
+        # attached to this session.
         active_doc = None
         legacy_active_doc_fallback = not active_doc_state
         _doc_db = SessionLocal()
         try:
             if active_doc_id:
                 logger.info(f"[doc-inject] active_doc_id from frontend: {active_doc_id}")
-                # Scope to the caller's documents. The session and in-memory
-                # fallbacks below are already owner/session-bound; this
+                # Scope to the caller's documents. The session fallbacks
+                # below are already owner/session-bound; this
                 # explicit-id path looked up by id alone, so a user could
                 # inject another user's document by passing its id.
                 _doc_q = _doc_db.query(DBDocument).filter(DBDocument.id == active_doc_id)
@@ -3732,33 +3982,6 @@ def setup_chat_routes(
                 active_doc = _owner_session_filter(_session_doc_q, ctx.user).order_by(DBDocument.updated_at.desc()).first()
                 if active_doc:
                     logger.info(f"[doc-inject] found by session fallback: title={active_doc.title!r}")
-            # Last resort: the document the agent itself just created/edited
-            # (tracked in-memory by the tool layer). This rescues docs that
-            # got orphaned from their session (session_id NULL) — otherwise
-            # neither lookup above can associate them with this conversation,
-            # so the agent never sees what it just wrote. Guarded so we never
-            # leak a doc that belongs to a DIFFERENT session.
-            if not active_doc and legacy_active_doc_fallback:
-                try:
-                    from src.agent_tools.document_tools import get_active_document
-                    _mem_id = get_active_document()
-                    if _mem_id:
-                        _mem_q = _doc_db.query(DBDocument).filter(DBDocument.id == _mem_id)
-                        cand = _owner_session_filter(_mem_q, ctx.user).first()
-                        is_sft_fixture_user = str(ctx.user or "").startswith("sft_")
-                        if (
-                            cand
-                            and cand.session_id == session
-                            or (
-                                cand
-                                and not cand.session_id
-                                and not is_sft_fixture_user
-                            )
-                        ):
-                            active_doc = cand
-                            logger.info(f"[doc-inject] found by in-memory active id: title={active_doc.title!r} (session_id={cand.session_id!r})")
-                except Exception as _e:
-                    logger.debug(f"[doc-inject] in-memory fallback failed: {_e}")
             if not active_doc:
                 logger.info(f"[doc-inject] no active doc for session {session}")
             if active_doc:
@@ -3771,6 +3994,7 @@ def setup_chat_routes(
         if (
             active_doc
             and chat_mode == "chat"
+            and not _model_tools_off
             and isinstance(message, str)
             and re.search(
                 r"\b(?:make|sound|rewrite|revise|rework|edit|update|change|polish|professional|fun|formal|casual|shorter|longer|friendlier|warmer|clearer)\b",
@@ -3811,7 +4035,10 @@ def setup_chat_routes(
             clean_v3_route=_clean_v3_route_requested,
             full_schema_route=(_effective_tool_schema_mode == "full"),
         )
-        _turn_history = getattr(sess, "history", []) or []
+        if incognito:
+            # Context building has now appended this turn to the ephemeral transcript.
+            history_session.history = _incognito_messages(session)
+        _turn_history = getattr(history_session, "history", []) or []
         from src.turn_contract import corrected_browser_target
         _corrected_browser_target = corrected_browser_target(message, _turn_history)
         _turn_capabilities = requested_capabilities(
@@ -3830,6 +4057,15 @@ def setup_chat_routes(
                 and bool(ctx.preprocessed.attachment_meta)
             )
         )
+        image_refs = ['odysseus://attachment/' + str(a['id']) for a in ctx.preprocessed.attachment_meta
+                      if a.get('id') and str(a.get('mime') or '').startswith('image/')]
+        refs_hint = ''
+        if len(image_refs) > 1:
+            refs_hint = (
+                ' If you use edit_image instead, set image_id to "' + image_refs[0]
+                + '" and pass ' + ', '.join('"' + ref + '"' for ref in image_refs[1:])
+                + ' in reference_image_ids so the model can combine the images. '
+            )
         if _photo_editor_active:
             if editor_session:
                 editor_context = {'role': 'system', 'content':
@@ -3842,17 +4078,33 @@ def setup_chat_routes(
                     'The user attached an image but no image editor is open, so the editor tools cannot '
                     'reach the canvas. Do not call editor tools. Reply briefly telling the user to open '
                     'the attached image in the editor (Quick Edit) and repeat the request; the editor '
-                    'tools will then apply it.'}
+                    'tools will then apply it.' + refs_hint}
             ctx.messages.insert(0, editor_context)
             if foreground_policy.enabled:
                 getattr(ctx, 'route_messages', ctx.messages).insert(0, dict(editor_context))
         elif 'image_editing' in _turn_capabilities and ctx.preprocessed.attachment_meta:
-            image_refs = ['odysseus://attachment/' + str(a['id']) for a in ctx.preprocessed.attachment_meta
-                          if a.get('id') and str(a.get('mime') or '').startswith('image/')]
             if image_refs:
-                image_edit_context = {'role': 'system', 'content':
-                    'For the requested image edit, use edit_image with action=prompt and image_id set to the uploaded image reference: '
-                    + ', '.join(image_refs) + '. Pass the requested changes as prompt. The backend sends the actual source pixels; a description or stock-image URL is not an edited image.'}
+                base_ref, extra_refs = image_refs[0], image_refs[1:]
+                instruction = (
+                    'For the requested image edit, use edit_image with action=prompt and image_id set to the first uploaded image reference: '
+                    + base_ref + '. '
+                )
+                if extra_refs:
+                    instruction += (
+                        'The remaining uploaded image references are: ' + ', '.join(extra_refs)
+                        + '. Call edit_image with image_id "' + base_ref + '" and reference_image_ids ['
+                        + ', '.join('"' + ref + '"' for ref in extra_refs)
+                        + '] so the model can combine them '
+                        '(for example a face or garment from one image onto another). '
+                    )
+                instruction += (
+                    'If the request refers to another image from earlier in this conversation '
+                    '(for example "swap her face" after a previously generated photo), pass that '
+                    "image's image_id in reference_image_ids too. "
+                    'Pass the requested changes as prompt. The backend sends the actual source pixels; '
+                    'a description or stock-image URL is not an edited image.'
+                )
+                image_edit_context = {'role': 'system', 'content': instruction}
                 ctx.messages.insert(0, image_edit_context)
                 if foreground_policy.enabled:
                     getattr(ctx, 'route_messages', ctx.messages).insert(0, dict(image_edit_context))
@@ -3869,7 +4121,7 @@ def setup_chat_routes(
             _use_turn_contract
             and not _turn_capabilities
             and _clean_v3_private_browser_warm
-            and _is_contextual_browser_followup(message, sess)
+            and _is_contextual_browser_followup(message, history_session)
         ):
             # Typed successful browser state plus a referential page request is
             # sufficient to retain the browser family. Do not union this into
@@ -3914,6 +4166,8 @@ def setup_chat_routes(
         _delegated_credential = is_delegated_credential(request)
         if _delegated_credential:
             disabled_tools.update(delegated_credential_blocked_tools())
+            # The browser refuses a token at dispatch, so do not offer it either.
+            disabled_tools.add("private_browser")
         # Only disable bash when the caller *explicitly* set it to a falsy
         # value. When unset (None), defer to per-user privilege checks below.
         # Web search is per-turn opt-in: either the chat pre-search setting
@@ -3946,13 +4200,13 @@ def setup_chat_routes(
             and not _explicit_past_chat_search_intent
         )
         _contextual_web_link_followup = _is_contextual_web_link_followup(
-            getattr(sess, "history", []) or [],
+            _turn_history,
             message,
         )
         _contextual_web_turn_followup = bool(
             "search_browser" in _turn_capabilities
-            and _is_contextual_web_followup(message, sess)
-            and _has_recent_web_tool_event(sess)
+            and _is_contextual_web_followup(message, history_session)
+            and _has_recent_web_tool_event(history_session)
             and not _explicitly_denies_web_lookup(message)
         )
         _clean_v3_web_intent = bool(
@@ -3977,6 +4231,17 @@ def setup_chat_routes(
                 disabled_tools.add("youtube_tool")
             if not (_explicit_browser_intent or _local_browser_render_intent):
                 disabled_tools.add("private_browser")
+        if (
+            not is_web_search_explicitly_denied(allow_web_search)
+            and _unknown_agent_search_fallback(chat_mode, _turn_capabilities, message)
+        ):
+            # Agent mode is the tool mode. An unnamed lookup still gets the
+            # core search/fetch pair even when the per-turn web toggle is off;
+            # the model only calls it when it actually needs the web.
+            _search_enabled = True
+            allow_web_search = "true"
+            disabled_tools.difference_update(WEB_TOOL_NAMES)
+            logger.info("[agent-intent] unknown agent lookup keeps web search available")
         if _exact_url_fetch_intent:
             # A pasted URL grants only the exact-target reader. Keep broad
             # search and interactive browsing behind their normal toggles.
@@ -4039,6 +4304,8 @@ def setup_chat_routes(
         _global_disabled = get_setting("disabled_tools", [])
         if _global_disabled and isinstance(_global_disabled, list):
             disabled_tools.update(_global_disabled)
+        if not str(get_setting("teacher_model", "") or "").strip() and not re.search(r"\bteacher\b", str(message or ""), re.I):
+            disabled_tools.add("ask_teacher")
 
         # Light auto-escalation: the user is in chat mode and just expressed a
         # notes/calendar/email intent. Grant the relevant managers but withhold
@@ -4086,9 +4353,15 @@ def setup_chat_routes(
             disabled_tools=disabled_tools,
             last_user_message=message,
         )
-        if _explicitly_denies_tool_use(message):
-            from dataclasses import replace
-
+        # Ajax sends the entire tool catalog even for a bare greeting without a router.
+        greeting_only = (
+            is_ajax_model(sess.model) and not warm_up and not tool_approval_continuation
+            and not att_ids and not active_doc and not active_email_ctx and not do_research
+            and not image_generation_session and not plan_mode
+            and re.fullmatch(r"(?:hi+|hey+|hello+|sup|hiya|howdy|yo+)[.!? ]*", message.strip(), re.I) is not None
+        )
+        skip_turn_tools = greeting_only or _explicitly_denies_tool_use(message)
+        if skip_turn_tools:
             tool_policy = replace(tool_policy, block_all_tool_calls=True)
         if str(_user or "").startswith("sft_"):
             logger.info(
@@ -4122,18 +4395,13 @@ def setup_chat_routes(
             # that have no canvas to drive.
             "photo_editor_open": bool(editor_session),
         }
-        # Spec and the editor retain their protocol-specific selection.
-        # Ordinary canonical turns choose among the admitted capabilities.
-        try:
-            _spec_surface = _configured_model_tool_surface_raw(
-                getattr(sess, "endpoint_url", ""), getattr(sess, "model", ""), _user
-            ) == "spec"
-        except Exception:
-            _spec_surface = False
+        # The editor retains its protocol-specific selection. Other turns, with or
+        # without the Ajax Router, choose among the admitted capabilities.
         try:
             from src.tool_security import owner_is_admin_or_single_user
             _request_authority = request_authority_for_http(
                 request, message, owner=_user, session_id=session, workspace=workspace,
+                full_access_default_workspace=_full_access_default_workspace,
                 project_id=_session_project_id,
                 execution_allowed=(chat_mode == 'agent' and not plan_mode
                                    and owner_is_admin_or_single_user(_user)),
@@ -4149,9 +4417,29 @@ def setup_chat_routes(
                 # autonomy: Auto/YOLO is for the authenticated person who chose it.
                 autonomy=_autonomy if not plan_mode and not _delegated_credential else None,
                 autonomy_enables_execution=_autonomy_enables_execution,
-                canonical_catalog=chat_mode == 'agent' and not (_spec_surface or _photo_editor_active),
+                canonical_catalog=chat_mode == 'agent' and not _photo_editor_active,
                 allow_manager_proposals=not plan_mode and not _delegated_credential
                                         and not unattended_native_runtime(client_runtime_context),
+                personal_changes=(
+                    chat_mode == 'agent'
+                    and is_ajax_model(getattr(sess, "model", ""))
+                    and not plan_mode
+                    and not _delegated_credential
+                    and not unattended_native_runtime(client_runtime_context)
+                    and not is_internal_tool_request(request)
+                ),
+                allow_full_access=(
+                    chat_mode == 'agent'
+                    and not plan_mode
+                    and not _delegated_credential
+                    and not unattended_native_runtime(client_runtime_context)
+                    and not is_internal_tool_request(request)
+                ),
+                live_owner_chat=(
+                    not _delegated_credential
+                    and not unattended_native_runtime(client_runtime_context)
+                    and not is_internal_tool_request(request)
+                ),
             )
             _selected_mailbox_read = False
             if (chat_mode == "agent" and active_email_ctx and exact_tool_approval is None
@@ -4164,11 +4452,12 @@ def setup_chat_routes(
                 if mailbox_message is not None:
                     _request_authority, _selected_mailbox_read = mailbox_message.bind_read_authority(_request_authority)
 
-            _attached_read_ids = frozenset()
             if chat_mode == "agent" and ctx.uploaded_files and exact_tool_approval is None and not is_internal_tool_request(request):
                 from src.agent_runtime.route_request import bind_current_upload_reads
 
-                _request_authority, _attached_read_ids = bind_current_upload_reads(
+                # The text of the file is in the message already. This lets the
+                # model read the rest of a long one, beside its other tools.
+                _request_authority, _ = bind_current_upload_reads(
                     _request_authority, ctx.uploaded_files, message,
                 )
             if exact_tool_approval is not None:
@@ -4182,7 +4471,6 @@ def setup_chat_routes(
                 # asks for; manage_notes itself keeps every write to that note
                 # (core.note_agent_scope). A grant never lifts a denial: policy
                 # and disabled tools are still checked before it.
-                from dataclasses import replace as _replace_authority
                 from src.agent_runtime.authority import OperationGrant
                 from src.agent_runtime.resources import seal_owned_scopes
                 _note_scopes = tuple(
@@ -4193,7 +4481,7 @@ def setup_chat_routes(
                 # The request may already grant manage_notes ("make a new note
                 # from this one"), possibly limited to some actions. An authority
                 # holds one grant per tool, so the note chat's grant replaces it.
-                _request_authority = _replace_authority(
+                _request_authority = replace(
                     _request_authority,
                     grants=tuple(g for g in _request_authority.grants if g.tool != "manage_notes")
                     + (OperationGrant("manage_notes"),),
@@ -4219,7 +4507,7 @@ def setup_chat_routes(
         # Keep the permission policy above, but do not apply routing omissions
         # as denials to this separate execution path.
         if (chat_mode == "agent" and not image_generation_session
-                and (_spec_surface or _photo_editor_active or _attached_read_ids or _selected_mailbox_read)):
+                and (_photo_editor_active or _selected_mailbox_read)):
             from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
             from src.tool_utils import get_mcp_manager
             from src.tool_security import blocked_tools_for_owner
@@ -4235,7 +4523,7 @@ def setup_chat_routes(
                 _owner_blocked.update(delegated_credential_blocked_tools())
             if _contract_mgr and not plan_mode and not tool_policy.disable_mcp and not _owner_blocked:
                 _contract_schemas.extend(_contract_mgr.get_all_openai_schemas(load_mcp_disabled_map()))
-            if _explicitly_denies_tool_use(message):
+            if skip_turn_tools:
                 disabled_tools.update(
                     schema["function"]["name"] for schema in _contract_schemas
                 )
@@ -4243,7 +4531,7 @@ def setup_chat_routes(
                 disabled_tools=disabled_tools | set(_owner_blocked),
                 last_user_message=message,
             )
-            _warm_tools = _successful_session_tool_names(sess)
+            _warm_tools = _successful_session_tool_names(history_session)
             _selected_tools = selected_tools_for_request(message)
             if _selected_tools is None and _contextual_browser_turn_followup:
                 # A referential retry targets the browser state established by
@@ -4297,7 +4585,7 @@ def setup_chat_routes(
             if (
                 _selected_tools == {"web_search"}
                 and requests_independent_web_source(message)
-                and _most_recent_successful_web_tool(sess) in {"web_search", "web_fetch"}
+                and _most_recent_successful_web_tool(history_session) in {"web_search", "web_fetch"}
             ):
                 # Candidate URLs already exist in typed web evidence. A second
                 # source is a different page read, not the cached search again.
@@ -4315,7 +4603,7 @@ def setup_chat_routes(
                 # not reopen every search/browser schema. Besides reducing
                 # ambiguity, this avoids one unrelated provider-incompatible
                 # schema invalidating an otherwise valid follow-up request.
-                _recent_web_tool = _most_recent_successful_web_tool(sess)
+                _recent_web_tool = _most_recent_successful_web_tool(history_session)
                 if _recent_web_tool:
                     _selected_tools = {_recent_web_tool}
             if (_selected_tools is None and active_email_ctx
@@ -4332,11 +4620,6 @@ def setup_chat_routes(
                 _required_tools = {"read_email"}
                 _turn_capabilities = frozenset({"email"})
                 _active_turn_capabilities = _turn_capabilities
-            if _attached_read_ids:
-                _selected_tools = {"read_file"}
-                _required_tools = {"read_file"}
-                _turn_capabilities = frozenset({"shell_files"})
-                _active_turn_capabilities = _turn_capabilities
             _turn_contract = resolve_turn_contract(
                 capabilities=_turn_capabilities, schemas=_contract_schemas,
                 policy=_contract_policy, required_tools=_required_tools,
@@ -4350,7 +4633,7 @@ def setup_chat_routes(
                     | ({"manage_notes"} if note_edit_scope is not None else frozenset())
                 ),
                 warm_tools=_warm_tools,
-                message=message, history=getattr(sess, "history", []) or [],
+                message=message, history=_turn_history,
                 request_authority=_request_authority,
             )
             _request_authority = _request_authority.restrict(_contract_policy)
@@ -4360,7 +4643,6 @@ def setup_chat_routes(
             disabled_tools.difference_update(_turn_contract.offered)
             _routed_turn_contract = _turn_contract
             if _clean_v3_preview:
-                from dataclasses import replace
                 from backend.agent.compact_tool_surface import (
                     INTERACTIVE_CORE_TOOLS, PREVIEW_TOOLS, canonical, scope_preview_contract,
                 )
@@ -4374,10 +4656,11 @@ def setup_chat_routes(
                     NATIVE_WORKSPACE_TOOLS
                     if _native_workspace_contract else frozenset()
                 )
-                _preview_schemas = [
+                _clean_schemas = [
                     s for s in _contract_schemas
                     if canonical(s['function']['name']) in _clean_runtime_tools
                 ]
+                _preview_schemas = list(_clean_schemas)
                 if (
                     _native_workspace_contract
                     and _prefers_structured_document_tools(message)
@@ -4434,10 +4717,9 @@ def setup_chat_routes(
                 if _experiment_mode != 'baseline':
                     _turn_contract = select_experiment_inventory(
                         replace(resolve_full_inventory_contract(
-                            schemas=[s for s in _contract_schemas
-                                     if canonical(s['function']['name']) in _clean_runtime_tools],
+                            schemas=_clean_schemas,
                             policy=_contract_policy,
-                        ), selection_mode=MODE),
+                        ), selection_mode=COMPACT_PREVIEW_MODE),
                         _routed_turn_contract, _turn_history, _experiment_mode,
                         user_text=message,
                         browser_requested=_explicit_browser_intent,
@@ -4461,6 +4743,8 @@ def setup_chat_routes(
             tool_policy = build_effective_tool_policy(
                 disabled_tools=disabled_tools, last_user_message=message,
             )
+            if skip_turn_tools:
+                tool_policy = replace(tool_policy, block_all_tool_calls=True)
         elif chat_mode == "agent" and not image_generation_session:
             from backend.agent.capabilities import filter_schemas
             from src.agent_runtime.canonical_catalog import registered_schemas
@@ -4519,13 +4803,26 @@ def setup_chat_routes(
             if not _stream_session_current():
                 raise asyncio.CancelledError
 
+        # What the chat holds before this answer. A tool can add to it: agent_step says so.
+        from src.agent_runtime.canonical_history import retained_history_provenance
+        _chat_context = ToolRunSecurityContext()
+        _chat_context.observe_messages(retained_history_provenance(ctx.messages))
+        _images_as_links = {"images_as_links": True} if _chat_context.images_as_links else {}
+        # Untrusted text added for this turn. The chat does not store it, so the answer keeps its names.
+        _turn_sources = context_sources(ctx.messages)
+
         def _append_stream_message(reply):
+            if _images_as_links:
+                reply.metadata = {**(reply.metadata or {}), **_images_as_links}
             if not session_manager.add_stream_message(sess, reply, _session_identity):
                 raise asyncio.CancelledError
 
-        def _save_stream_response(*args, **kwargs):
+        def _save_stream_response(chat, manager, chat_id, text, metadata, **kwargs):
             _require_stream_session()
-            return save_assistant_response(*args, append_message=_append_stream_message, **kwargs)
+            # An Agent answer brings its own list, which can also name what the engine added.
+            metadata = {**context_record(_turn_sources), **(metadata or {})}
+            return save_assistant_response(
+                chat, manager, chat_id, text, metadata, append_message=_append_stream_message, **kwargs)
 
         stream_record = {"status": "streaming", "partial": "", "query": message,
                          "is_research": effective_do_research, "mode": _effective_mode,
@@ -4544,7 +4841,7 @@ def setup_chat_routes(
             # Register active stream for partial-save safety net
             _active_streams[session] = stream_record
             if not tool_approval_continuation:
-                yield f"data: {json.dumps({'type': 'turn_mode', 'mode': _effective_mode, 'auto_escalated': auto_escalated})}\n\n"
+                yield f"data: {json.dumps({'type': 'turn_mode', 'mode': _effective_mode, 'auto_escalated': auto_escalated, **_images_as_links})}\n\n"
 
             # The client sent a workspace the server refused to bind (deleted
             # folder, file path, sensitive dir, filesystem root). Tell it up
@@ -4560,7 +4857,7 @@ def setup_chat_routes(
             # was sent back, so a message sent in the open page had none and
             # a later regenerate/edit of it could not cut the chat by id.
             try:
-                _last_user_msg = next((m for m in reversed(getattr(sess, "history", None) or [])
+                _last_user_msg = next((m for m in reversed(_turn_history)
                                        if getattr(m, "role", None) == "user"), None)
                 _user_db_id = ((getattr(_last_user_msg, "metadata", None) or {}).get("_db_id")
                                if _last_user_msg is not None else None)
@@ -4588,6 +4885,7 @@ def setup_chat_routes(
                 yield f"data: {json.dumps({'type': 'memories_used', 'data': ctx.used_memories})}\n\n"
 
             # Run research as a background task (survives page refresh)
+            _asking_research_questions = False
             if effective_do_research:
                 _r_ep, _r_model, _r_headers = _resolve_research_endpoint(sess)
                 _header_names = sorted(str(k) for k in (_r_headers or ()))
@@ -4611,11 +4909,13 @@ def setup_chat_routes(
                         "The user wants to start deep web research. Before searching, ask 2-3 brief "
                         "clarifying questions to understand exactly what they want to know. For example: "
                         "what aspects matter most, are they comparing to something, what's their context "
-                        "(moving, traveling, curiosity). Be conversational. Keep it short."
+                        "(moving, traveling, curiosity). Be conversational. Keep it short. Do not answer "
+                        "the question itself yet, however simple it is: the research starts after their reply."
                     })
                     if foreground_policy.enabled:
                         getattr(ctx, "route_messages", ctx.messages).insert(0, dict(ctx.messages[0]))
                     _skip_research = True
+                    _asking_research_questions = True
                 else:
                     _skip_research = False
 
@@ -4630,7 +4930,8 @@ def setup_chat_routes(
                             if not _s or not _stream_session_current():
                                 logger.warning(f"Session {_sid} expired before research completed")
                                 return
-                            _md = {"research": True, "model": _s.model}
+                            _md = {"research": True, "images_as_links": True, "model": _s.model,
+                                   **context_record(["research report"])}
                             if _sources:
                                 _md["research_sources"] = _sources
                             if _findings:
@@ -4731,6 +5032,7 @@ def setup_chat_routes(
                         len(messages),
                     )
                     messages.insert(latest_user, guidance)
+                    _turn_sources.extend(context_sources([guidance]))
 
             # Auto-compact notification
             if ctx.was_compacted:
@@ -4739,7 +5041,9 @@ def setup_chat_routes(
                 yield f"data: {json.dumps({'type': 'context_trimmed', 'data': {'context_length': ctx.context_length, 'messages_before': ctx.context_messages_before_trim, 'messages_after': ctx.context_messages_after_trim, 'tokens_before': ctx.context_tokens_before_trim, 'tokens_after': ctx.context_tokens_after_trim}})}\n\n"
 
             full_response = ""
-            _render_state = _AgentRenderState()
+            _render_state = _AgentRenderState(
+                context_sources=_turn_sources,
+                earlier_sources=["prior tool results"] if external_untrusted_context_seen else ())
             thinking_response = ""
             last_metrics = None
 
@@ -4794,8 +5098,29 @@ def setup_chat_routes(
             _terminal_saved = False
             if image_generation_session:
                 from src.settings import get_setting
-                _image_upload = _first_image_attachment(chat_handler, att_ids, owner=_user)
-                _image_tool_name = "edit_image" if _image_upload else "generate_image"
+                _image_uploads = _image_attachments(chat_handler, att_ids, owner=_user)
+                _image_upload = _image_uploads[0] if _image_uploads else None
+                _image_reference_paths = [
+                    info.get("path")
+                    for info in _image_uploads[1:]
+                    if info.get("path")
+                ][:4]
+                _user_msg = message or ""
+                # Selecting a video model is an explicit video request; on an
+                # image model an uploaded image + an action verb is one too.
+                _session_video_model = looks_like_video_generation_model(
+                    getattr(sess, "model", "") or ""
+                )
+                _video_intent = _session_video_model or (bool(_image_upload) and bool(re.search(
+                    r"\b(?:video|animate|animation|clip|motion|reel|jump|jumping|dance|dancing|walk|walking|run|running)\b",
+                    _user_msg,
+                    re.I,
+                )))
+                _image_tool_name = (
+                    "generate_video" if _video_intent
+                    else "edit_image" if _image_upload
+                    else "generate_image"
+                )
                 _blocked_image_tool = next((
                     name for name in dict.fromkeys(("generate_image", _image_tool_name))
                     if tool_policy.blocks(name)
@@ -4807,12 +5132,11 @@ def setup_chat_routes(
                     _clear_stream_record()
                     return
                 if not get_setting("image_gen_enabled", True):
-                    yield f'data: {json.dumps({"delta": "Image generation is disabled by the administrator."})}\n\n'
+                    yield f'data: {json.dumps({"delta": "Image generation is switched off. To turn it on: [Open Image Generation settings](#settings-ai--image-generation)"})}\n\n'
                     yield "data: [DONE]\n\n"
                     _clear_stream_record()
                     return
-                from src.ai_interaction import do_edit_image, do_generate_image
-                _user_msg = message or ""
+                from src.ai_interaction import do_edit_image, do_generate_image, do_generate_video
                 yield f'data: {json.dumps({"type": "tool_start", "tool": _image_tool_name, "command": _user_msg[:100]})}\n\n'
                 yield ": heartbeat\n\n"
                 _progress_queue: asyncio.Queue = asyncio.Queue()
@@ -4830,14 +5154,36 @@ def setup_chat_routes(
                         with admitted_account_operation(_user):
                             if not _request_authority.owner_is_current():
                                 raise AccountBusy("The account for this operation is no longer active.")
+                            if _video_intent:
+                                return await do_generate_video(
+                                    _user_msg,
+                                    image_path=(
+                                        _image_upload.get("path", "") if _image_upload else None
+                                    ),
+                                    session_id=session,
+                                    owner=_user,
+                                    progress_callback=_image_progress_callback,
+                                    incognito=incognito,
+                                )
                             if _image_upload:
+                                # Only reuse the chat model for the edit when it
+                                # really is an image model. A video model has no
+                                # /images/edits endpoint, so let the server fall
+                                # back to the configured image edit model.
+                                from src.image_model_ids import looks_like_image_generation_model
+                                _edit_model_spec = (
+                                    sess.model
+                                    if looks_like_image_generation_model(sess.model)
+                                    else ""
+                                )
                                 return await do_edit_image(
                                     _user_msg,
                                     _image_upload.get("path", ""),
-                                    model_spec=sess.model,
+                                    model_spec=_edit_model_spec,
                                     session_id=session,
                                     owner=_user,
                                     size="auto",
+                                    reference_paths=_image_reference_paths,
                                     progress_callback=_image_progress_callback,
                                 )
                             return await do_generate_image(
@@ -4855,7 +5201,11 @@ def setup_chat_routes(
                         _progress = None
                     _img_tick += 1
                     _elapsed = int(time.time() - _img_started)
-                    _label = "Editing image" if _image_upload else "Generating image"
+                    _label = (
+                        "Rendering video" if _video_intent
+                        else "Editing image" if _image_upload
+                        else "Generating image"
+                    )
                     yield ": image generation still running\n\n"
                     _progress_data = {"type": "tool_progress", "tool": _image_tool_name, "message": f"{_label}… {_elapsed}s", "elapsed": _elapsed, "tick": _img_tick}
                     if isinstance(_progress, dict) and _progress.get("total"):
@@ -4906,7 +5256,7 @@ def setup_chat_routes(
                 yield "data: [DONE]\n\n"
                 _clear_stream_record()
                 return
-            elif chat_mode == "chat":
+            elif chat_mode == "chat" or _asking_research_questions:
                 _chat_start = time.time()
                 _answered_by = None  # set if the selected model failed and a fallback answered
                 _requested_model = sess.model
@@ -4923,7 +5273,7 @@ def setup_chat_routes(
 
                 # ── Chat mode: call stream_llm directly, NO tools, NO document access ──
                 try:
-                    async for chunk in stream_llm_with_fallback(
+                    async for chunk in _done_after_stream_closes(stream_llm_with_fallback(
                         _foreground_candidates,
                         messages,
                         temperature=temperature_override,
@@ -4942,7 +5292,7 @@ def setup_chat_routes(
                         candidate_route_descriptors=_foreground_route_descriptors,
                         thinking_mode=thinking_mode,
                         reasoning_effort=reasoning_effort,
-                    ):
+                    )):
                         _require_stream_session()
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
@@ -4960,6 +5310,11 @@ def setup_chat_routes(
                                     # reply (mirrors the rewrite path below).
                                     if data.get("thinking"):
                                         thinking_response += data["delta"]
+                                    elif data["delta"] == THINKING_END:
+                                        # The text so far was reasoning without an
+                                        # opening tag. The page folds it itself.
+                                        thinking_response += full_response
+                                        full_response = ""
                                     else:
                                         full_response += data["delta"]
                                         _stream_set(session, partial=full_response)
@@ -4996,6 +5351,8 @@ def setup_chat_routes(
                                     data["endpoint_id"] = _actual_route.get("endpoint_id")
                                     data["endpoint_label"] = _actual_route.get("endpoint_label")
                                     yield f'data: {json.dumps(data)}\n\n'
+                                elif data.get("type") == "prompt_progress":
+                                    yield chunk
                                 elif data.get("type") == "usage":
                                     if _commit_chat_compaction(_actual_candidate_index):
                                         _compacted_length = _chat_request_state["context_lengths"].get(
@@ -5060,18 +5417,14 @@ def setup_chat_routes(
                                 yield chunk
                         elif chunk.startswith("event: error"):
                             logger.warning(f"Stream error for {sess.model} on {sess.endpoint_url}: {chunk!r}")
+                            _failure = parse_provider_failure(chunk)
                             if (
                                 not _chat_terminal_saved
-                                and (full_response.strip() or thinking_response.strip())
+                                and (full_response.strip() or thinking_response.strip()
+                                     or _failure.output_limit)
                             ):
-                                _failure_status = _stream_failure_status(chunk)
-                                _failure_message = (
-                                    f"Model request failed (HTTP {_failure_status})"
-                                    if _failure_status is not None
-                                    else "Model request failed"
-                                )
                                 _terminal_content = full_response.strip()
-                                _failure_note = f"[Response stopped: {_failure_message}]"
+                                _failure_note = f"[Response stopped: {_failure.message}]"
                                 _terminal_content = (
                                     f"{_terminal_content}\n\n{_failure_note}"
                                     if _terminal_content
@@ -5114,10 +5467,7 @@ def setup_chat_routes(
                                     })
                                 _terminal_metrics.update({
                                     "failed": True,
-                                    "failure": {
-                                        "status": _failure_status,
-                                        "message": _failure_message,
-                                    },
+                                    "failure": _failure.as_dict(),
                                     "model": _actual_model or _answered_by or _requested_model,
                                     "requested_model": _requested_model,
                                     "endpoint_id": _actual_route.get("endpoint_id"),
@@ -5235,9 +5585,45 @@ def setup_chat_routes(
                                     do_research=effective_do_research,
                                     incognito=incognito,
                                 )
+                                _chat_terminal_saved = True
                                 if _saved_id:
                                     yield f'data: {json.dumps({"type": "message_saved", "id": _saved_id})}\n\n'
                                 _require_stream_session()
+                                if not _empty_answer and not incognito and not warm_up:
+                                    _followups = []
+                                    _images = []
+                                    try:
+                                        if web_sources:
+                                            _followups = add_browser_followup(
+                                                await generate_followups(sess, message, web_sources),
+                                                _metrics_to_save,
+                                            )
+                                            if _search_enabled:
+                                                try:
+                                                    _images = await generate_image_results(message)
+                                                except Exception:
+                                                    _images = []
+                                        else:
+                                            _followups = add_browser_followup(
+                                                add_search_followup(
+                                                    await generate_answer_followups(
+                                                        sess, message, _response_to_save
+                                                    ),
+                                                    _metrics_to_save,
+                                                ),
+                                                _metrics_to_save,
+                                            )
+                                    except Exception:
+                                        logger.exception("Late follow-up generation failed")
+                                        _followups, _images = _followups or [], _images or []
+                                    if _followups or _images:
+                                        attach_late_response_extras(
+                                            sess, _saved_id, followups=_followups, images=_images,
+                                        )
+                                    if _followups:
+                                        yield f'data: {json.dumps({"type": "followups", "data": _followups})}\n\n'
+                                    if _images:
+                                        yield f'data: {json.dumps({"type": "images", "data": _images})}\n\n'
                                 if _empty_answer:
                                     accumulate_token_usage(session, _metrics_to_save, session_identity=_session_identity)
                                 else:
@@ -5249,7 +5635,7 @@ def setup_chat_routes(
                                         owner=_user,
                                         session_identity=_session_identity,
                                         allow_background_extraction=_post_response_extraction_allowed(
-                                            tools_blocked=tool_policy.block_all_tool_calls,
+                                            tools_blocked=tool_policy.block_all_tool_calls or warm_up,
                                             tool_approval_continuation=tool_approval_continuation,
                                             client_runtime_context=client_runtime_context,
                                         ),
@@ -5257,11 +5643,12 @@ def setup_chat_routes(
                             _stream_set(session, status="done")
                             yield chunk
                 except (asyncio.CancelledError, GeneratorExit):
-                    if full_response and not incognito and _stream_session_current():
+                    if full_response and not _chat_terminal_saved and not incognito and _stream_session_current():
                         logger.info("Client disconnected mid-stream (chat mode) for session %s, saving partial (%d chars)", session, len(full_response))
                         _stopped_content, _stopped_md = clean_thinking_for_save(
                             full_response,
                             {
+                                **context_record(_turn_sources),
                                 "stopped": True,
                                 "model": _actual_model or _answered_by or _requested_model,
                                 "requested_model": _requested_model,
@@ -5290,8 +5677,7 @@ def setup_chat_routes(
                 _agent_round_endpoint_ids = {1: _agent_actual_endpoint_id}
                 _agent_round_endpoint_labels = {1: _agent_actual_endpoint_label}
                 _terminal_saved = False
-                _pending_failure = False
-                _pending_failure_status = None
+                _pending_failure = None
                 _agent_stream = None
                 try:
                     from src.settings import get_setting
@@ -5333,7 +5719,8 @@ def setup_chat_routes(
                         active_document=active_doc,
                         active_email=active_email_ctx,
                         session_id=session,
-                        history_session=sess,
+                        history_session=history_session,
+                        messages_hold_history=True,
                         disabled_tools=disabled_tools if disabled_tools else None,
                         tool_policy=tool_policy,
                         owner=_user,
@@ -5351,6 +5738,8 @@ def setup_chat_routes(
                         external_untrusted_context_seen=external_untrusted_context_seen,
                         external_origin_seen=(external_origin_seen
                                               if external_untrusted_context_seen else None),
+                        inherited_sources=inherited_sources,
+                        own_data_read=inherited_own_data_read,
                         delegated_credential=_delegated_credential,
                         exact_approval=exact_tool_approval,
                         client_runtime_context=client_runtime_context,
@@ -5376,9 +5765,7 @@ def setup_chat_routes(
                                     # Reasoning tokens arrive flagged thinking:true.
                                     # Forward them for the live indicator, but keep
                                     # them out of the saved reply (same as chat mode).
-                                    if data.get("thinking"):
-                                        thinking_response += data["delta"]
-                                    else:
+                                    if not data.get("thinking"):
                                         full_response = _render_state.content
                                         _stream_set(session, partial=full_response)
                                     yield chunk
@@ -5393,15 +5780,15 @@ def setup_chat_routes(
                                     _stream_set(session, partial=full_response)
                                     yield chunk
                                 elif data.get("type") == "web_sources":
-                                    web_sources = data.get("data", [])
-                                    yield chunk
+                                    # One event per search. The page shows the last
+                                    # event, so each one carries all sources so far.
+                                    web_sources = merge_web_sources(web_sources, data.get("data"))
+                                    yield f'data: {json.dumps({"type": "web_sources", "data": web_sources})}\n\n'
                                 elif data.get("type") in (
-                                    "tool_start", "tool_output", "agent_step",
+                                    "tool_start", "tool_output", "agent_step", "prompt_progress",
                                     "doc_stream_open", "doc_stream_delta",
-                                    "doc_update", "doc_suggestions", "editor_progress", "ui_control", "email_open",
-                                    "rounds_exhausted", "budget_exceeded",
-                                    "loop_breaker_triggered",
-                                    "intent_nudge_exhausted",
+                                    "doc_update", "doc_suggestions", "ui_control", "email_open",
+                                    "rounds_exhausted",
                                     "ask_user",
                                     "plan_update",
                                     "model_request_snapshot",
@@ -5427,6 +5814,41 @@ def setup_chat_routes(
                                         )
                                     elif data.get("type") == "tool_start":
                                         _agent_tool_calls += 1
+                                    yield chunk
+                                elif data.get("type") == "teacher_takeover":
+                                    # The first answer stays a message of its own,
+                                    # as on the page. What follows is the teacher's.
+                                    _metrics_to_save = _render_state.metadata(last_metrics)
+                                    _student_saved = False
+                                    if _response_to_save := _answer_to_save(_metrics_to_save, full_response):
+                                        _saved_id = _save_stream_response(
+                                            sess, session_manager, session, _response_to_save, _metrics_to_save,
+                                            character_name=ctx.preset.character_name,
+                                            web_sources=web_sources,
+                                            rag_sources=ctx.rag_sources,
+                                            used_memories=ctx.used_memories,
+                                            incognito=incognito,
+                                        )
+                                        if _saved_id:
+                                            yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
+                                        _student_saved = True
+                                    _student_extra = [source for source in _render_state.sources
+                                                      if source not in _render_state.context_sources]
+                                    _render_state = _AgentRenderState(takeover={
+                                        key: data.get(key) for key in ("model", "student_failure")},
+                                        images_as_links=_render_state.images_as_links,
+                                        context_sources=(_render_state.context_sources if _student_saved
+                                                         else [*_render_state.context_sources, *_student_extra]),
+                                        earlier_sources=_student_extra if _student_saved else [])
+                                    _requested_model = data.get("model") or _requested_model
+                                    _agent_requested_route = {}
+                                    _agent_actual_endpoint_id = _agent_actual_endpoint_label = None
+                                    full_response = ""
+                                    last_metrics = None
+                                    web_sources = []
+                                    _actual_model = _answered_by = None
+                                    yield chunk
+                                elif data.get("type") == "escalation_failed":
                                     yield chunk
                                 elif data.get("type") == "fallback":
                                     # Selected model failed; a fallback answered.
@@ -5462,25 +5884,9 @@ def setup_chat_routes(
                                     if thinking_mode == "off":
                                         terminal_metadata.pop("thinking", None)
                                     last_metrics = terminal_metadata
-                                    failure = terminal_metadata.get("failure") or {}
-                                    failure_status = _normalize_http_status(
-                                        failure.get("status")
-                                    )
-                                    failure_message = (
-                                        f"Model request failed (HTTP {failure_status})"
-                                        if failure_status is not None
-                                        else "Model request failed"
-                                    )
-                                    terminal_metadata["failure"] = {
-                                        "status": failure_status,
-                                        "message": failure_message,
-                                    }
-                                    terminal_content = full_response.strip()
-                                    failure_note = f"[Agent stopped: {failure_message}]"
-                                    if terminal_content:
-                                        terminal_content = f"{terminal_content}\n\n{failure_note}"
-                                    else:
-                                        terminal_content = failure_note
+                                    failure = ProviderFailure.from_dict(terminal_metadata.get("failure"))
+                                    terminal_metadata["failure"] = failure.as_dict()
+                                    terminal_content = with_failure_note(full_response, failure.message)
                                     if not _terminal_saved:
                                         _saved_id = _save_stream_response(
                                             sess,
@@ -5523,65 +5929,6 @@ def setup_chat_routes(
                                     # teacher segments distinct.
                                     if data.get("teacher") is True:
                                         _metrics_event["teacher"] = True
-                                    _metrics_round_texts = last_metrics.get("round_texts") or []
-                                    _metrics_fallback_response = next(
-                                        (
-                                            _visible_response_text_for_save(_item)
-                                            for _item in reversed(_metrics_round_texts)
-                                            if _visible_response_text_for_save(_item)
-                                        ),
-                                        "",
-                                    )
-                                    _saveable_no_tool_response = (
-                                        _visible_response_text_for_save(full_response) or _metrics_fallback_response
-                                    )
-                                    if (
-                                        (
-                                            last_metrics.get("direct_low_signal")
-                                            or not last_metrics.get("tool_events")
-                                        )
-                                        and _saveable_no_tool_response
-                                        and not _terminal_saved
-                                    ):
-                                        _metrics_to_save = dict(last_metrics)
-                                        if thinking_response.strip() and not _metrics_to_save.get("thinking"):
-                                            _metrics_to_save["thinking"] = thinking_response.strip()
-                                        _saved_id = _save_stream_response(
-                                            sess,
-                                            session_manager,
-                                            session,
-                                            _saveable_no_tool_response,
-                                            _metrics_to_save,
-                                            character_name=ctx.preset.character_name,
-                                            web_sources=web_sources,
-                                            rag_sources=ctx.rag_sources,
-                                            used_memories=ctx.used_memories,
-                                            incognito=incognito,
-                                        )
-                                        _terminal_saved = True
-                                        if _saved_id:
-                                            yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
-                                        _require_stream_session()
-                                        run_post_response_tasks(
-                                            sess, session_manager, session, message, _saveable_no_tool_response,
-                                            _metrics_to_save, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
-                                            incognito=incognito, compare_mode=compare_mode,
-                                            character_name=ctx.preset.character_name,
-                                            agent_rounds=_agent_rounds,
-                                            agent_tool_calls=_agent_tool_calls,
-                                            skills_manager=skills_manager,
-                                            owner=_user,
-                                            session_identity=_session_identity,
-                                            extract_skills=(
-                                                user_requested_agent
-                                                and not tool_approval_continuation
-                                            ),
-                                            allow_background_extraction=_post_response_extraction_allowed(
-                                                tools_blocked=tool_policy.block_all_tool_calls,
-                                                tool_approval_continuation=tool_approval_continuation,
-                                                client_runtime_context=client_runtime_context,
-                                            ),
-                                        )
                                     yield f'data: {json.dumps(_render_state.client_event(_metrics_event, REPLAY_ONLY_EVENT_KEYS))}\n\n'
                             except json.JSONDecodeError:
                                 yield chunk
@@ -5592,41 +5939,25 @@ def setup_chat_routes(
                             # send its recovered answer or agent_terminal
                             # after the error; the save waits for the end of
                             # the stream so that answer is the one kept.
-                            if note_edit_scope is not None and not _pending_failure:
-                                _pending_failure = True
-                                _pending_failure_status = _stream_failure_status(chunk)
+                            if note_edit_scope is not None and _pending_failure is None:
+                                _pending_failure = parse_provider_failure(chunk)
                             yield chunk
                         elif chunk.startswith("event: "):
                             yield chunk
                         elif chunk == "data: [DONE]\n\n":
-                            _has_tool_events = bool((last_metrics or {}).get("tool_events"))
-                            if not _terminal_saved and (full_response or _has_tool_events):
-                                _metrics_to_save = _render_state.metadata(last_metrics)
-                                _round_texts = _metrics_to_save.get("round_texts") or []
-                                _final_round_text = next(
-                                    (
-                                        _visible_response_text_for_save(_item)
-                                        for _item in reversed(_round_texts)
-                                        if _visible_response_text_for_save(_item)
-                                    ),
-                                    "",
-                                )
-                                _visible_full_response = _visible_response_text_for_save(full_response)
-                                _response_to_save = (
-                                    _visible_full_response
-                                    or _final_round_text
-                                    or "The model ended without a visible answer."
-                                )
-                                if not (_visible_full_response or _final_round_text):
+                            _metrics_to_save = _render_state.metadata(last_metrics)
+                            _response_to_save = _answer_to_save(_metrics_to_save, full_response)
+                            _empty_answer = is_empty_visible_answer(
+                                _response_to_save,
+                                _metrics_to_save.get("completion_decision"),
+                            )
+                            if not _terminal_saved and (
+                                    full_response or _response_to_save or _metrics_to_save.get("tool_events")):
+                                if not _response_to_save:
+                                    _response_to_save = "The model ended without a visible answer."
                                     yield f'data: {json.dumps({"type": "final_response", "content": _response_to_save})}\n\n'
-                                if _response_to_save and _round_texts:
-                                    for _idx in range(len(_round_texts) - 1, -1, -1):
-                                        if _visible_response_text_for_save(_round_texts[_idx]):
-                                            _round_texts[_idx] = _response_to_save
-                                            _metrics_to_save["round_texts"] = _round_texts
-                                            break
-                                if thinking_response.strip() and not _metrics_to_save.get("thinking"):
-                                    _metrics_to_save["thinking"] = thinking_response.strip()
+                                if _render_state.reasoning.strip() and not _metrics_to_save.get("thinking"):
+                                    _metrics_to_save["thinking"] = _render_state.reasoning.strip()
                                 _saved_id = _save_stream_response(
                                     sess, session_manager, session, _response_to_save, _metrics_to_save,
                                     character_name=ctx.preset.character_name,
@@ -5635,15 +5966,51 @@ def setup_chat_routes(
                                     used_memories=ctx.used_memories,
                                     incognito=incognito,
                                 )
+                                _terminal_saved = True
                                 if _saved_id:
                                     yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
                                 _require_stream_session()
+                                if not _empty_answer and not incognito and not warm_up:
+                                    _followups = []
+                                    _images = []
+                                    try:
+                                        if web_sources:
+                                            _followups = add_browser_followup(
+                                                await generate_followups(sess, message, web_sources),
+                                                _metrics_to_save,
+                                            )
+                                            if _search_enabled:
+                                                try:
+                                                    _images = await generate_image_results(message)
+                                                except Exception:
+                                                    _images = []
+                                        else:
+                                            _followups = add_browser_followup(
+                                                add_search_followup(
+                                                    await generate_answer_followups(
+                                                        sess, message, _response_to_save
+                                                    ),
+                                                    _metrics_to_save,
+                                                ),
+                                                _metrics_to_save,
+                                            )
+                                    except Exception:
+                                        logger.exception("Late follow-up generation failed")
+                                        _followups, _images = _followups or [], _images or []
+                                    if _followups or _images:
+                                        attach_late_response_extras(
+                                            sess, _saved_id, followups=_followups, images=_images,
+                                        )
+                                    if _followups:
+                                        yield f'data: {json.dumps({"type": "followups", "data": _followups})}\n\n'
+                                    if _images:
+                                        yield f'data: {json.dumps({"type": "images", "data": _images})}\n\n'
                                 run_post_response_tasks(
                                     sess, session_manager, session, message, _response_to_save,
                                     _metrics_to_save, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
                                     incognito=incognito, compare_mode=compare_mode,
                                     character_name=ctx.preset.character_name,
-                                                            agent_rounds=_agent_rounds,
+                                    agent_rounds=_agent_rounds,
                                     agent_tool_calls=_agent_tool_calls,
                                     skills_manager=skills_manager,
                                     owner=_user,
@@ -5653,7 +6020,7 @@ def setup_chat_routes(
                                         and not tool_approval_continuation
                                     ),
                                     allow_background_extraction=_post_response_extraction_allowed(
-                                        tools_blocked=tool_policy.block_all_tool_calls,
+                                        tools_blocked=tool_policy.block_all_tool_calls or warm_up,
                                         tool_approval_continuation=tool_approval_continuation,
                                         client_runtime_context=client_runtime_context,
                                     ),
@@ -5665,26 +6032,11 @@ def setup_chat_routes(
                         # what the loop answered (text before the error, or
                         # the answer it recovered after it) and why it
                         # stopped. Not post-processed, not completed.
-                        failure_status = _pending_failure_status
-                        failure_message = (
-                            f"Model request failed (HTTP {failure_status})"
-                            if failure_status is not None
-                            else "Model request failed"
-                        )
-                        failure_note = f"[Agent stopped: {failure_message}]"
-                        terminal_content = full_response.strip()
-                        terminal_content = (
-                            f"{terminal_content}\n\n{failure_note}"
-                            if terminal_content
-                            else failure_note
-                        )
+                        terminal_content = with_failure_note(full_response, _pending_failure.message)
                         terminal_metadata = _render_state.metadata({
                             **(last_metrics or {}),
                             "failed": True,
-                            "failure": {
-                                "status": failure_status,
-                                "message": failure_message,
-                            },
+                            "failure": _pending_failure.as_dict(),
                             "model": _actual_model or _answered_by or _requested_model,
                             "requested_model": _requested_model,
                             "endpoint_id": _agent_actual_endpoint_id,
@@ -5713,13 +6065,13 @@ def setup_chat_routes(
                     # outer finally from running and left _active_streams
                     # with a stale entry).
                     try:
-                        if (full_response and not incognito and _stream_session_current()
+                        # A tool may have acted before the first word, so its start alone is worth a record.
+                        if (not _terminal_saved and (full_response or _render_state.tools)
+                                and not incognito and _stream_session_current()
                                 and _request_authority.owner_is_current()):
-                            logger.info("Client disconnected mid-stream for session %s, saving partial response (%d chars)", session, len(full_response))
-                            _stopped_content2, _stopped_md2 = clean_thinking_for_save(
-                                full_response,
+                            logger.info("Client disconnected mid-stream for session %s, recording interrupted draft (%d chars)", session, len(full_response))
+                            _stopped_content2, _stopped_md2 = _render_state.interrupted(
                                 {
-                                    "stopped": True,
                                     "model": _actual_model or _answered_by or _requested_model,
                                     "requested_model": _requested_model,
                                     "endpoint_id": _agent_actual_endpoint_id,
@@ -5740,6 +6092,9 @@ def setup_chat_routes(
                                     ],
                                 },
                             )
+                            if sess.history and is_cancelled_placeholder(sess.history[-1]):
+                                # The page had seen no text and saved its own record of this Stop.
+                                session_manager.truncate_messages(session, len(sess.history) - 1)
                             _append_stream_message(ChatMessage("assistant", _stopped_content2, metadata=_stopped_md2))
                             session_manager.save_sessions()
                     except Exception:
@@ -5954,6 +6309,9 @@ def setup_chat_routes(
             sess = session_manager.get_session(session_id)
         except (KeyError, SessionNotFoundError):
             raise HTTPException(404, "Session not found")
+        from src.model_policy import require_model_allowed_for_owner
+        require_model_allowed_for_owner(
+            effective_user(request), sess.model, auth_manager=getattr(request.app.state, "auth_manager", None))
 
         messages = [
             {"role": "system", "content": (
@@ -6012,9 +6370,11 @@ def setup_chat_routes(
                                 if (isinstance(msg, ChatMessage) and msg.role == 'assistant') or \
                                    (isinstance(msg, dict) and msg.get('role') == 'assistant'):
                                     if isinstance(msg, ChatMessage):
-                                        msg.content = full_response
+                                        msg.content, msg.metadata = after_rewrite(
+                                            msg.content, msg.metadata, full_response)
                                     else:
-                                        msg['content'] = full_response
+                                        msg['content'], msg['metadata'] = after_rewrite(
+                                            msg.get('content'), msg.get('metadata'), full_response)
                                     break
                             # Update in DB too
                             db = SessionLocal()
@@ -6026,7 +6386,13 @@ def setup_chat_routes(
                                     .first()
                                 )
                                 if db_msg:
-                                    db_msg.content = full_response
+                                    try:
+                                        stored = json.loads(db_msg.meta_data or "null")
+                                    except ValueError:
+                                        stored = None
+                                    db_msg.content, metadata = after_rewrite(db_msg.content, stored, full_response)
+                                    if metadata is not stored:
+                                        db_msg.meta_data = json.dumps(metadata)
                                     db.commit()
                             except Exception as e:
                                 logger.warning("Failed to update rewritten message in DB: %s", e)

@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from datetime import timedelta
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -102,14 +101,16 @@ async def test_timeout_preserves_partial_and_drains_queue(scheduler, monkeypatch
     assert not scheduler._task_handles and not scheduler._executing
 
 
-async def test_stalled_provider_draft_is_not_released_by_completion_gate(scheduler, monkeypatch):
+@pytest.mark.parametrize("emit_draft", [True, False])
+async def test_stalled_provider_draft_remains_partial(scheduler, monkeypatch, emit_draft):
     """Stub only the provider; keep the canonical turn and completion gate real."""
     entered = asyncio.Event()
     closed = asyncio.Event()
 
     async def provider(**kwargs):
         try:
-            yield 'data: {"delta":"Buffered provider draft"}\n\n'
+            if emit_draft:
+                yield 'data: {"delta":"Partial provider draft"}\n\n'
             entered.set()
             await asyncio.Event().wait()
         finally:
@@ -129,8 +130,10 @@ async def test_stalled_provider_draft_is_not_released_by_completion_gate(schedul
         row = db.query(database.TaskRun).filter_by(task_id="first").one()
         assert row.status == "error"
         assert "task_agent_timeout_seconds" in row.error
-        assert row.result == row.error
-        assert "Buffered provider draft" not in row.result
+        # The upstream completion gate now releases draft text live, but it
+        # does not authorize successful completion without a terminal decision.
+        assert row.result == ("Partial provider draft" if emit_draft else row.error)
+        assert scheduler.pop_notifications("alice")[0]["body"] == row.error
     scheduler._deliver_task_result.assert_not_awaited()
     scheduler._run_chained.assert_not_called()
 
@@ -212,7 +215,7 @@ async def test_expired_stream_close_timeout_propagates(scheduler, monkeypatch, d
 @pytest.mark.parametrize(("source", "message"), [
     ("user", "Stopped by user"),
     ("shutdown", "Stopped for application shutdown"),
-    ("foreground", "Paused because Odysseus became active"),
+    ("foreground", "Interrupted because you started using Odysseus"),
 ])
 async def test_external_cancellation_keeps_abort_policy(scheduler, monkeypatch, source, message):
     entered = asyncio.Event()
@@ -238,7 +241,7 @@ async def test_external_cancellation_keeps_abort_policy(scheduler, monkeypatch, 
             elif source == "shutdown":
                 assert await scheduler.stop() == 0
             else:
-                monkeypatch.setattr("src.interactive_gate.has_foreground_activity", lambda: True)
+                assert await scheduler.stop_background_tasks_for_foreground(owner="alice") == 1
             await handle
     finally:
         await scheduler.stop()
@@ -248,7 +251,9 @@ async def test_external_cancellation_keeps_abort_policy(scheduler, monkeypatch, 
         row = db.query(database.TaskRun).one()
         assert row.status == "aborted" and row.error == message and row.finished_at
         if source == "foreground":
-            assert timedelta(minutes=15) <= row.task.next_run - row.task.last_run < timedelta(minutes=16)
+            # The current scheduler advances to the regular schedule, not a retry.
+            assert row.task.next_run > row.task.last_run
+            assert row.task.next_run.strftime("%H:%M") == "08:00"
     scheduler._deliver_task_result.assert_not_awaited()
     scheduler._run_chained.assert_not_called()
 

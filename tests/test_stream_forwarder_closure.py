@@ -309,3 +309,38 @@ async def test_forwarder_streams_progress_and_joins_the_running_tool_on_close(mo
         assert dispatched == ['read_file']
         assert not exited.is_set()
     assert exited.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", ["close", "cancel"])
+async def test_route_never_replays_an_interrupted_agent_claim(monkeypatch, disconnect):
+    from core.models import Session
+    from src.agent_runtime.canonical_history import retained_history_provenance
+    from src.stopped_answers import shown_messages
+    from src.tool_capabilities import ToolRunSecurityContext
+
+    state = {}
+    chunks = ['data: {"delta":"unchecked fixture"}\n\n', asyncio.CancelledError()]
+    endpoint = _chat_stream_endpoint(monkeypatch, "agent", state, agent_chunks=chunks, capture_completion=True)
+    stream = (await endpoint(_RouteRequest("agent"))).body_iterator
+    try:
+        async for part in stream:
+            if "unchecked fixture" in str(part):
+                break
+        else:
+            pytest.fail("the draft never reached the live client")
+        if disconnect == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await anext(stream)
+    finally:
+        await stream.aclose()
+    assert not state.get("saved") and not state.get("post_processed")
+    saved, = [m for m in state["added_messages"] if m.role == "assistant"]
+    assert saved.metadata["unverified"]
+    session = Session("s", "chat", "https://provider.invalid", "fixture", history=[saved])
+    replay = retained_history_provenance(session.get_context_messages())
+    assert "unchecked fixture" not in str(replay)
+    gate = ToolRunSecurityContext()
+    gate.observe_messages(replay)
+    assert not gate.private_read_after_outside and not gate.external_origin_seen
+    assert shown_messages([saved.to_dict()])[0]["content"] == "unchecked fixture"

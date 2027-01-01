@@ -14,21 +14,30 @@ Defaults work out of the box: clone, run, then configure models/search/email
 inside **Settings**. Only edit `.env` for deployment-level overrides like
 `APP_BIND`, `APP_PORT`, `AUTH_ENABLED`, `DATABASE_URL`, or a pre-seeded admin password.
 
-On first setup, Odysseus creates an admin account (`admin` unless
-`ODYSSEUS_ADMIN_USER` is set) and prints a temporary password in the terminal.
-For Docker installs, the same line is in `docker compose logs odysseus`.
-Use that for the first login, then change it in **Settings**.
+On first boot with the default loopback bind (`APP_BIND=127.0.0.1`, used by
+Docker Compose, `start-macos.sh`, and `launch-windows.ps1`) and no
+`ODYSSEUS_ADMIN_PASSWORD` set, no account is created at startup: open Odysseus
+in your browser and create the administrator account on the first page (do this
+before placing a reverse proxy or tunnel in front of it). If you set
+`ODYSSEUS_ADMIN_PASSWORD` (and optional `ODYSSEUS_ADMIN_USER`, default `admin`),
+that account is created automatically at startup. When `APP_BIND` is set to a
+non-loopback address (such as `0.0.0.0`) or omitted in a direct Docker run
+without `ODYSSEUS_ADMIN_PASSWORD`, non-interactive startup writes a one-time
+password to `data/.initial_admin_password` (mode `0600`, never printed to logs;
+read it with `docker compose exec --user 1000:1000 odysseus cat /app/data/.initial_admin_password`),
+while running `python setup.py` in an interactive terminal prompts for a
+username and password. See `docs/container-startup.md` for recovery details.
 
 Contributing? See [CONTRIBUTING.md](https://github.com/odysseus-dev/odysseus/blob/dev/CONTRIBUTING.md) for setup, testing, and pull request guidelines.
 
 ### Docker (recommended)
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 cp .env.example .env       # optional, but recommended for explicit defaults
 docker compose up -d --build
 ```
-To include optional extras in the image (PDF viewer, Office extraction; includes AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
+To include optional extras in the image (PDF viewer; AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
 
 **Official Docker images.** The compose files reference the official multi-arch image `ghcr.io/odysseus-dev/odysseus`, which CI (the `ci / docker publish` workflow) publishes on every push to `main` and `dev`. When the image is reachable, Compose pulls it instead of building — so the same files work on hosts without a build toolchain (Portainer stacks, Coolify, etc.). `--build` forces a local build regardless.
 
@@ -46,11 +55,12 @@ For production, pin the immutable tag by overriding the image in `.env` (or the 
 ODYSSEUS_IMAGE=ghcr.io/odysseus-dev/odysseus:1.0.2-7c8070f
 ```
 
-Browse current tags at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. (Until this package is made public and linked to the repo by an org owner, pulls fall back to the local build automatically — that fallback is intentional.)
+Browse current tags at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. The images are public, so no login is needed to pull them.
 
-Open `http://localhost:7000` when the containers are healthy. Docker Compose
-binds the web UI to `127.0.0.1` by default. If the port is taken, set
-`APP_PORT=7001` in `.env` and recreate the container. Set `APP_BIND=0.0.0.0`
+Open `http://localhost:7011` when the containers are healthy and create your
+account in the browser. Docker Compose binds the web UI to `127.0.0.1` on host
+port `7011` by default (container port `7000`). If `7011` is taken, set
+`APP_PORT=7012` in `.env` and recreate the container. Set `APP_BIND=0.0.0.0`
 only when you intentionally want LAN/reverse-proxy access.
 
 > **On Apple Silicon (M-series) Macs:** Docker can't reach the Metal GPU, so
@@ -59,7 +69,7 @@ only when you intentionally want LAN/reverse-proxy access.
 
 ### Native Linux / macOS
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 python3 -m venv venv
 source venv/bin/activate
@@ -72,9 +82,9 @@ downloads and serves. The app itself is lightweight; local model serving is the
 heavy part and depends on the model, runtime, GPU, and VRAM, so small hosts can
 connect to API or remote model servers instead. Use `--host 0.0.0.0` only when you intentionally want LAN/reverse-proxy access.
 
-**Debian 12 (bookworm):** the system Python is 3.11.2, below the floor, so
-`pip install -r requirements.txt` stops with `No matching distribution found
-for soupsieve>=4.0.0` before `setup.py` can print its version message. Create
+**Ubuntu 22.04 and Debian 12:** the system Python is too old (3.10 and 3.11.2;
+check yours with `python3 --version`), so `pip install -r requirements.txt`
+stops with `No matching distribution found` for Pillow or soupsieve. Create
 the venv from a newer interpreter instead, for example with
 [uv](https://docs.astral.sh/uv/):
 
@@ -92,7 +102,7 @@ Docker on macOS cannot use the Metal GPU. For GPU-accelerated Cookbook on an
 M-series Mac, run Odysseus natively:
 
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 ./start-macos.sh
 ```
@@ -122,9 +132,13 @@ ntfy. Odysseus and the bundled service ports bind to `127.0.0.1` by default, so
 they are reachable from the host but not exposed to your LAN/public internet
 unless you opt in.
 
-**Cookbook storage in Docker.** Downloads live in `./data/huggingface`
+**Cookbook storage in Docker.** Back up your data before upgrading an existing
+Compose stack. Odysseus then moves the old SSH keys and tools to
+`APP_COOKBOOK_DIR` (default `./cookbook-data`) at the first start and keeps using
+the models where they are. See `docs/container-startup.md`.
+Downloads live in `./cookbook-data/huggingface`
 (`~/.cache/huggingface` in the container). Cookbook-installed Python CLIs and
-serve engines live in `./data/local` (`~/.local` in the container), so they
+serve engines live in `./cookbook-data/local` (`~/.local` in the container), so they
 survive container recreation.
 
 **Remote servers.** In **Cookbook -> Settings -> Servers**, generate the
@@ -132,8 +146,15 @@ Odysseus SSH key and add the public key to the remote server's
 `~/.ssh/authorized_keys`. From the host you can also run:
 
 ```bash
-ssh-copy-id -i data/ssh/id_ed25519.pub user@server
+ssh-copy-id -i cookbook-data/ssh/id_ed25519.pub user@server
 ```
+
+**Who can reach a model server.** A model that Cookbook starts on this computer
+only accepts connections from this computer (`--host 127.0.0.1`). To use it from
+other devices as well, change the address in the start command to
+`--host 0.0.0.0`. These servers have no login of their own, so do that only on a
+network you trust. A model started on a remote server listens on that server's
+network, because Odysseus has to reach it from here.
 
 **Serve commands.** Cookbook uses POSIX-style quoting even for Windows targets.
 Use forward slashes or single-quote Windows paths (including UNC paths) to
@@ -142,6 +163,23 @@ MODEL_FILE and the existing bounded GGUF discovery templates. Agent tools and
 scheduled launches require explicit literal model paths and activation paths;
 resolve them first and approve the concrete command. Exact tool approvals do
 not authorize path values discovered later in a target shell.
+
+**Letting Odysseus work on your own files in Docker.** In Docker, Odysseus sees
+only its own folders. To share one of yours, open Settings > Agent > Access to this computer, choose
+**Share a folder of this computer** and run the command it shows. To do it by
+hand, add this to `.env` with your folder's full path, then run
+`docker compose up -d` again:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker/host-workspace.yml
+ODYSSEUS_HOST_WORKSPACE_DIR=/Users/you/Projects
+```
+
+On Windows, put `;` instead of `:` between the two files. New chats then start in
+that folder, and the agent can read, change and delete everything in it. If
+`COMPOSE_FILE` is already set, add `docker/host-workspace.yml` to the end of it.
+Commands still run inside the container: for an agent that uses your computer's
+own programs, install Odysseus without Docker instead.
 
 **Host Docker access (explicit opt-in).** Default Docker Compose intentionally
 does not mount `/var/run/docker.sock`. You can still connect Odysseus to
@@ -327,8 +365,10 @@ docker compose exec odysseus sh -lc 'test -e /dev/kfd && test -d /dev/dri && ls 
 > the CUDA Toolkit at runtime. If Cookbook logs show `Unable to find cudart
 > library`, `Could NOT find CUDAToolkit`, `CUDA Toolkit not found`, or
 > tensors/layers assigned to CPU, that is a Cookbook/llama.cpp build issue —
-> not a Docker passthrough failure. Reinstall the serve engine via
-> **Cookbook → Dependencies** to get a CUDA-enabled build.
+> not a Docker passthrough failure. **Install** next to `llama_cpp` in
+> **Cookbook → Dependencies** does not fix it, because it installs a CPU-only
+> build by default. If no `llama-server` is installed yet, **Launch** first tries
+> to download a prebuilt one that matches your GPU.
 >
 > The same split applies to AMD/ROCm: seeing `/dev/kfd` and `/dev/dri` inside
 > the container confirms device passthrough, not ROCm userspace or a
@@ -355,31 +395,14 @@ container. Cookbook **Serve** is a separate workflow for serving downloaded
 models through Odysseus/llama.cpp, so Windows users with an existing Ollama
 install usually only need to add the endpoint in Settings.
 
-**Tool calls not firing on a manually-added Ollama `/v1` endpoint.** By
-design, a local Ollama `/v1` endpoint defaults to the conservative
-text-based (fenced-block) tool-calling path rather than native structured
-tool calls, since some locally-served models mishandle native schemas (see
-#1567). This is correct for most local setups, but if you know your specific
-model reliably supports native tool calling (check `ollama show <model>` for
-`tools` under Capabilities), you can opt that endpoint in explicitly. There
-is currently no UI control for this on manually-added endpoints (see #5192);
-the flag can still be set directly against the existing API, from a browser
-console on an authenticated admin session:
-
-```js
-fetch('/api/model-endpoints/<endpoint-id>', {
-  method: 'PATCH',
-  credentials: 'same-origin',
-  headers: {'Content-Type': 'application/json'},
-  body: JSON.stringify({supports_tools: true})
-}).then(r => r.json()).then(console.log)
-```
-
-Find `<endpoint-id>` by inspecting the `/api/model-endpoints` response (or
-your browser's network tab while Settings loads the endpoint list). Send
-`supports_tools: false` to disable native structured tool calls and force the
-conservative fenced/text path, or `supports_tools: null` to return the endpoint
-to the Auto heuristic.
+**Tool calls not firing with a local model.** Agent mode sends the tools as
+function schemas. If the server refuses them (a model without the `tools`
+capability in `ollama show <model>`, vLLM without a tool parser, llama.cpp
+without `--jinja`), Odysseus describes the tools in the prompt instead and
+reads the calls from the reply. Some models accept function schemas but answer
+with broken calls. For those, open **Settings > Add Models** and switch the
+**Tools** button of the endpoint to **Off**: the tools are then always
+described in the prompt.
 
 **Useful checks.**
 
@@ -391,8 +414,10 @@ docker compose logs odysseus | grep -E 'ChromaDB|MemoryVectorStore|DEGRADED'
 
 **macOS details.** `start-macos.sh` installs Homebrew deps, creates the venv,
 runs setup, and starts uvicorn on port `7860` because AirPlay often holds
-`7000`. It uses llama.cpp/Ollama for Metal. vLLM/SGLang are CUDA/ROCm-only and
-do not run on macOS. MLX-only models are not served by Odysseus.
+`7000`. Cookbook serves local models on Metal with MLX (`mlx-lm` / `mlx-vlm`),
+llama.cpp, or Ollama, including the two MLX versions of Ajax (`Ajax-9B-MLX-4bit`
+and `Ajax-9B-MLX-8bit`). vLLM and SGLang are CUDA/ROCm-only and do not run on
+macOS.
 
 </details>
 
@@ -402,7 +427,7 @@ do not run on macOS. MLX-only models are not served by Odysseus.
 server; safe to re-run):
 
 ```powershell
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1
 ```
@@ -410,7 +435,7 @@ powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1
 Or do it by hand:
 
 ```powershell
-git clone https://github.com/odysseus-dev/odysseus.git
+git clone -b main https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 py -3.11 -m venv venv
 venv\Scripts\Activate.ps1
@@ -437,25 +462,132 @@ outside loopback only for a trusted LAN/VPN such as Tailscale: keep
 
 **Requirements:** Python 3.11.5+. The core app (chat, agent, memory, documents,
 email, calendar, deep research) runs fully native. For full **Cookbook** background
-model downloads and the agent shell tool, also install
+model downloads, also install
 [Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
-Local GPU *serving* of vLLM/SGLang needs Linux/WSL2; for a local model on Windows,
-[Ollama](https://ollama.com/download) is the easiest path — point Odysseus at
+It also provides the agent's Bash tool.
+
+**No sandbox on native Windows and macOS:** in a signed-in administrator's chat, the
+agent's Bash and Python run as your own user and can reach all your files, including
+Odysseus's own data and logins. To turn them off, use **Settings > Agent Tools > Agent >
+Run commands without a sandbox**. In the Docker install they run in a sandbox instead.
+
+The launcher also starts a local ChromaDB for memory and document search and opens
+your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
+Local GPU *serving* of vLLM/SGLang needs Linux/WSL2. On native Windows, Cookbook
+can download and serve local GGUF models (including Ajax) directly with
+llama.cpp (Cookbook installs `llama-server` automatically on first launch). It
+needs Git for Windows both to download and to launch models. You can also use
+[Ollama](https://ollama.com/download) and point Odysseus at
 `http://localhost:11434/v1` in Settings.
 
-Open `http://localhost:7000`, log in with the generated admin password,
-and configure everything else inside **Settings**.
+Open `http://localhost:7000`, create your account, and configure everything else inside **Settings**.
+
+#### Windows desktop app installer
+
+The repo also includes a PyInstaller portable build and an Inno Setup installer.
+On Windows, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-windows-installer.ps1
+```
+
+This creates `dist\Odysseus\Odysseus.exe` and
+`dist\installer\Odysseus-Setup-<version>.exe`. The installer is per-user (no
+admin prompt), adds Start Menu and optional desktop/startup shortcuts, and can
+be uninstalled from Windows Settings. It launches Odysseus in a Chromium/Edge
+app window when available, so it behaves like a desktop app while the local
+server runs in the tray.
+
+Requires Python 3.11.5+ and
+[Inno Setup 6](https://jrsoftware.org/isinfo.php). If Inno Setup is missing, the
+script can install it through winget:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-windows-installer.ps1 -InstallInno
+```
+
+Use `-SkipBuild` to recompile only the installer from an existing
+`dist\Odysseus` bundle. The portable folder can still be built alone with
+`build-windows-portable.ps1`.
+
+## Run Ajax
+
+Ajax is Odysseus's local 9B agent model. Cookbook handles downloading, starting
+the serving engine, and starting the tool router for you.
+
+### 1. Pick the right install
+
+- **NVIDIA GPU with Docker (Linux or WSL2):** Enable Docker GPU passthrough
+  first so Cookbook can see your card:
+  ```bash
+  scripts/check-docker-gpu.sh
+  scripts/check-docker-gpu.sh --enable-nvidia-overlay
+  ```
+  On Ubuntu/Debian without the NVIDIA Container Toolkit, add
+  `--install-nvidia-toolkit`. Then start or recreate the stack with
+  `docker compose up -d` and open `http://localhost:7011`.
+- **Apple Silicon Mac:** Use the [native macOS install](#apple-silicon)
+  (`./start-macos.sh`, at `http://localhost:7860`). Docker on macOS cannot use
+  the Metal GPU.
+- **Windows:** Use [Native Windows](#native-windows) (`launch-windows.ps1`, at
+  `http://localhost:7000`, with [Git for Windows](https://git-scm.com/download/win)
+  installed, which Cookbook needs to download and launch models) to run GGUF
+  versions of Ajax with llama.cpp. If you have a 24 GB+ NVIDIA GPU and want vLLM (`GPTQ 4-bit` or
+  `Full size`), use Docker inside WSL2 with the NVIDIA step above instead.
+
+### 2. Download and launch Ajax in Cookbook
+
+1. Create your admin account in the browser, then click **Open Cookbook** on the
+   welcome screen (or open **Cookbook** from the left sidebar).
+2. On the **Ajax** card at the top of Cookbook (`Ajax is out, built for Odysseus. Try it out!`),
+   pick a version from the dropdown (Cookbook scans your hardware and marks the
+   best fit first) and click **Download**.
+3. When the download finishes, click **Launch** on the finished download row. This
+   opens Ajax in the **Launch** tab but does not start it yet. Click **Launch**
+   there to start it. Cookbook installs the serving engine automatically if it is
+   not installed yet.
+4. Wait for Ajax to finish loading. Cookbook registers the endpoint, selects
+   Ajax in the chat model picker automatically, and minimizes Cookbook. If the
+   switch next to the message box is on **Chat**, change it to **Agent**, then
+   send your first message.
+
+On NVIDIA GPUs and Apple Silicon, **Router** defaults to **On** in the Launch
+panel, so clicking **Launch** starts [Ajax Router](https://huggingface.co/pewdsiepie/Ajax-Router)
+automatically alongside Ajax (its first start downloads a 1.7 GB helper model
+and registers it for you). Without an NVIDIA GPU or Apple Silicon, Router
+defaults to **Off** because it would be too slow, and Odysseus selects tools
+itself.
+
+### 3. Versions and hardware
+
+Download sizes match Cookbook's dropdown and include the required 0.35 GB
+adapter (and the 0.9 GB vision file for GGUF).
+
+| Version | Size | Hardware | Engine |
+|---|---|---|---|
+| [GGUF 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GGUF) (`Q4_K_M`) | 7 GB (5.8 GB model) | Macs and most GPUs | llama.cpp |
+| [GGUF 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GGUF) (`Q8_0`) | 11 GB (9.8 GB model) | Macs and most GPUs | llama.cpp |
+| [GPTQ 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GPTQ-Int4) | 12 GB (11.9 GB model) | NVIDIA, 24 GB card (Linux / WSL2) | vLLM |
+| [Full size](https://huggingface.co/pewdsiepie/Ajax-9B) | 20 GB (19.3 GB model) | NVIDIA, 48 GB card (Linux / WSL2) | vLLM |
+| [MLX 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-4bit) | 8 GB (7.5 GB model) | Apple Silicon (native macOS) | MLX |
+| [MLX 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-8bit) | 11 GB (10.4 GB model) | Apple Silicon, 32 GB+ RAM (native macOS) | MLX |
 
 ## Troubleshooting & Advanced Setup
 
-### `chromadb-client` conflicts with embedded ChromaDB
-If `chromadb-client` (the lightweight HTTP-only package) is installed alongside the full `chromadb` package, Odysseus starts but ChromaDB silently falls back to HTTP-only mode and fails.
+### Upgrading native installs to remove `chromadb-client` and `orjson`
+Odysseus now talks directly to ChromaDB's `/api/v2` HTTP API using its built-in `httpx` client (`src/chroma_http.py`) and no longer depends on the third-party `chromadb-client` or `chromadb` Python packages (which pulled in vulnerable `orjson`). Do **not** run `pip install chromadb` or `pip install chromadb-client` in the Odysseus virtual environment.
 
-**Fix:** uninstall `chromadb-client` and force-reinstall the full package:
+- **Docker deployments:** Rebuild or pull the updated image (`docker compose up -d --build`). Existing `chromadb-data` volumes stay intact and require no data migration; the pinned `chromadb/chroma:1.5.9` sidecar is a standalone Rust binary with no Python or `orjson`.
+- **macOS (`./start-macos.sh`) and Windows (`launch-windows.ps1`):** Re-running the launcher automatically detects stale `chromadb`/`chromadb-client`/`orjson` in the app-managed `venv`, cleanly recreates `venv` while retaining `.env`, `data/`, and `logs/`, and verifies the new environment with `scripts/check_no_orjson.py --installed`. Both launchers provision the verified standalone Rust `chroma` CLI (`cli-1.4.4`) into `data/bin` against your existing `data/chroma` store.
+- **Manual Python virtual environments:** `pip install -r requirements.txt` does not remove previously installed packages from an existing venv. Recreate your virtual environment (retaining `.env`, `data/`, and `logs/`) and verify removal:
 ```bash
-./venv/bin/pip uninstall chromadb-client -y
-./venv/bin/pip install --force-reinstall chromadb
+rm -rf venv
+python3 -m venv venv
+./venv/bin/pip install --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
+./venv/bin/pip install -r requirements.txt
+./venv/bin/python scripts/check_no_orjson.py --installed
 ```
+- **Rollback note:** ChromaDB storage format and collections are unchanged, so rolling back Odysseus to a prior revision works against the same ChromaDB volume without data migration. However, **rolling back to a revision that installs `chromadb-client` or `chromadb` reintroduces vulnerable `orjson`**, so rollback should be treated as emergency-only.
 
 ### HTTPS + LAN/Tailscale exposure
 To expose Odysseus on a local network or Tailscale with HTTPS:
@@ -486,11 +618,8 @@ A grab-bag of small gotchas that otherwise turn into long debugging sessions.
 
 | Package | Feature unlocked |
 |---------|-----------------|
-| `faster-whisper` | Local speech-to-text (microphone -> text) via the "local" STT provider. |
 | `kokoro`, `soundfile` | Local Kokoro-82M text-to-speech on a CUDA GPU. The pinned Kokoro release supports Odysseus installs on Python 3.11-3.12; these packages are intentionally skipped on Python 3.13+ (including the Python 3.14 container image). |
-| `ddgs` | DuckDuckGo as a search provider option. |
 | `PyMuPDF` | PDF page rendering in the side viewer panel and form-filling. (Note: AGPL-3.0) |
-| `markitdown` | Office/EPUB document text extraction (converts .docx/.xlsx/.pptx/.xls/.epub to Markdown). |
 
 Install the optional set only when you need these features:
 
@@ -536,7 +665,8 @@ Odysseus is a self-hosted workspace with powerful local tools: shell access, fil
 - Review `data/auth.json` after first boot: disable open signup unless you intentionally want it, make only your own account admin, and keep demo/test accounts non-admin.
 - Non-admin users do not get shell/Python/file read/write by default, and admin-only routes/tools such as MCP management, API tokens, webhooks, model/cookbook serving, backup/vault, and app settings are admin-gated. Other features are controlled by per-user privileges, so review each user's privileges before exposing a deployment. "Share notes" is on for every account by default and lets a user share their notes with other accounts on the instance; switch it off under Settings → Users for accounts that should not. Removing a user deletes the notes that account owns, including the ones it shared, so collaborators lose them too. Images in those notes are left on disk until an admin runs the upload cleanup (`POST /api/upload/cleanup`), which removes unreferenced uploads older than 30 days.
 - Rotate any API keys or tokens that were ever pasted into a shared chat, demo, screenshot, or log.
-- If you enable API tokens or webhooks, create separate tokens per integration and delete unused ones.
+- If you enable API tokens or webhooks, create a separate token for each integration. Give API tokens only the scopes they need and delete unused tokens.
+- To work on Odysseus with Odysseus, choose a separate clone as the workspace. Tools can read the files of the running installation and cannot change them.
 - Prefer binding manual development runs to `127.0.0.1`; bind to `0.0.0.0` only when you intentionally want LAN/reverse-proxy access.
 - Keep ChromaDB, SearXNG, ntfy, Ollama, vLLM, llama.cpp, databases, and raw model/provider APIs internal-only. Expose only the authenticated Odysseus web/API entrypoint through your trusted proxy or private access layer.
 - Before publishing a fork, run `git status --short` and confirm no private files from `.env`, `data/`, `logs/`, uploads, backups, or local databases are staged.
@@ -552,12 +682,12 @@ Odysseus is a self-hosted workspace with powerful local tools: shell access, fil
 ### Private or proxied deployments
 Odysseus serves plain HTTP on its app port. Docker Compose binds Odysseus and the bundled services to `127.0.0.1` by default, so a typical production/private setup is:
 
-1. Keep Odysseus on localhost, for example `127.0.0.1:7000`.
+1. Keep Odysseus on localhost, for example `127.0.0.1:7011` (Docker Compose default) or `127.0.0.1:7000` (native Linux and Windows).
 2. Terminate HTTPS at a trusted reverse proxy or private access gateway.
 3. Put the authenticated Odysseus web/API entrypoint behind that layer.
 4. Keep raw service and model ports internal-only.
 
-Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7000` and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
+Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7011` for Docker Compose, or `http://127.0.0.1:7000` for a native Linux or Windows install, and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
 `ALLOWED_ORIGINS` lists exact permitted origins for cross-origin browser/API clients; ordinary same-origin reverse-proxy access usually does not need a special CORS entry.
 
 #### Faster over the network: HTTP/2
@@ -581,14 +711,15 @@ HTTPS but not HTTP/2 — uvicorn does not speak it.
 for your platform; on macOS, `brew install caddy`.
 
 **2. Write a `Caddyfile`.** Pick the block that matches how you reach the
-machine. Replace `7000` if Odysseus listens elsewhere — the macOS start script
-uses `7860`.
+machine. The examples use `7011`, the Docker Compose default. Replace it if
+Odysseus listens elsewhere: native Linux and Windows installs use `7000`, and the
+macOS start script uses `7860`.
 
 Public domain, Caddy obtains and renews the certificate itself:
 
 ```
 odysseus.example.com {
-	reverse_proxy 127.0.0.1:7000
+	reverse_proxy 127.0.0.1:7011
 }
 ```
 
@@ -602,7 +733,7 @@ tailscale cert myhost.tailnet-name.ts.net
 ```
 myhost.tailnet-name.ts.net {
 	tls /path/to/myhost.tailnet-name.ts.net.crt /path/to/myhost.tailnet-name.ts.net.key
-	reverse_proxy 127.0.0.1:7000
+	reverse_proxy 127.0.0.1:7011
 }
 ```
 
@@ -611,7 +742,7 @@ LAN with your own certificate — same shape, your own files:
 ```
 odysseus.lan {
 	tls /path/to/cert.pem /path/to/key.pem
-	reverse_proxy 127.0.0.1:7000
+	reverse_proxy 127.0.0.1:7011
 }
 ```
 
@@ -655,6 +786,17 @@ SECURE_COOKIES=true
 # only if you use remote MCP servers with OAuth:
 OAUTH_REDIRECT_BASE_URL=https://odysseus.example.com
 ```
+
+If the proxy runs in another container or on another machine, name its address,
+so that the sign-in and upload limits count each visitor and not the proxy:
+
+```bash
+TRUSTED_PROXIES=172.18.0.5   # IPs or CIDRs, separated by commas
+```
+
+The proxy must set or extend `X-Forwarded-For` itself. Caddy and Traefik do; in
+nginx use `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Never
+pass on the header as the visitor sent it.
 
 Gmail OAuth needs nothing here when the proxy runs on the same host: the
 redirect URI is built from the incoming request, and uvicorn rewrites the
@@ -737,24 +879,29 @@ Key settings:
 | `SEARXNG_INSTANCE` | `http://localhost:8080` | SearXNG URL. Docker overrides this to `http://searxng:8080`. |
 | `SEARXNG_SECRET` | generated on first Docker boot | Optional SearXNG cookie/CSRF secret. Leave blank unless you need to pin it. |
 | `APP_BIND` | `127.0.0.1` | Docker Compose host bind address for the web UI. Use `0.0.0.0` only for intentional LAN/reverse-proxy access. |
-| `APP_PORT` | `7000` | Docker Compose host port for the web UI. |
+| `APP_PORT` | `7011` | Docker Compose host port for the web UI (native uvicorn defaults to `7000`). |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |
+| `APP_COOKBOOK_DIR` | `./cookbook-data` | Host parent for the SSH, model cache and tool directories. Keep outside all writable mounts. |
 | `APP_LOGS_DIR` | `./logs` | Docker Compose host directory for application logs. |
 | `AUTH_ENABLED` | `true` | Enable/disable login |
 | `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. |
 | `ALLOWED_ORIGINS` | `http://localhost,http://127.0.0.1` | Comma-separated exact permitted origins for cross-origin browser/API clients. |
 | `SECURE_COOKIES` | derived from the request scheme | Marks session cookies `Secure` on HTTPS requests. Set true to force it on, false to force it off. |
+| `TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDRs) whose `X-Forwarded-For` header names the visitor for the sign-in and upload limits. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | Database connection string |
+| `BACKGROUND_TASK_FOREGROUND_GATE` | `true` | Set to `false` to let background work proceed during foreground activity. |
+| `BACKGROUND_TASK_QUIET_MS` | `1500` | Milliseconds to wait after an interactive request before starting background work. |
+| `BACKGROUND_TASK_MAX_WAIT_SECONDS` | `0` | Maximum time to wait for a quiet window in seconds. Zero means no timeout. |
+| `BACKGROUND_TASK_BROWSER_ACTIVE_SECONDS` | `45` | Seconds a browser heartbeat counts as recent activity. |
 | `CHROMADB_HOST` | `localhost` | ChromaDB host for vector memory. Docker overrides this to `chromadb`. |
 | `CHROMADB_PORT` | `8100` | ChromaDB port for manual host runs. Docker overrides this to `8000`. |
 | `EMBEDDING_URL` | -- | OpenAI-compatible embeddings endpoint |
-| `ODYSSEUS_CHAT_UPLOAD_MAX_BYTES` | `10485760` | Chat/agent attachment cap in bytes. Raise for larger local PDFs or text documents. |
+| `ODYSSEUS_CHAT_UPLOAD_MAX_BYTES` | `104857600` | Chat/agent attachment cap in bytes (100 MB). Raise for larger local PDFs or text documents. |
 | `ODYSSEUS_GALLERY_UPLOAD_MAX_BYTES` | `104857600` | Gallery image upload cap in bytes (100 MB). |
 | `ODYSSEUS_GALLERY_TRANSFORM_UPLOAD_MAX_BYTES` | `26214400` | Gallery transform input cap in bytes (25 MB). |
 | `ODYSSEUS_MEMORY_IMPORT_MAX_BYTES` | `10485760` | Memory import file cap in bytes (10 MB). |
-| `ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES` | `26214400` | Personal document upload cap in bytes (25 MB). |
+| `ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES` | `26214400` | Writing-style sample document cap in bytes (25 MB). |
 | `ODYSSEUS_EMAIL_COMPOSE_UPLOAD_MAX_BYTES` | `26214400` | Email compose attachment cap in bytes (25 MB). |
-| `ODYSSEUS_STT_MAX_AUDIO_BYTES` | `26214400` | Speech-to-text audio cap in bytes (25 MB). |
 | `ODYSSEUS_ICS_MAX_BYTES` | `10485760` | Calendar `.ics` import cap in bytes (10 MB). |
 
 All upload-limit vars are validated (must be a positive integer) and optional; an invalid value fails fast at startup.
@@ -764,6 +911,38 @@ variables than this - browser automation, model routing, workspace mounts, media
 limits, a few security switches - and the complete list, generated from the code
 with the default each one falls back to, is in the
 [configuration reference](configuration-reference.md).
+
+### When the agent asks first
+
+This is how a chat in Agent mode behaves by default ("Ask"). You can pick Auto or
+YOLO for a chat, which ask less.
+
+A change that you ask for in plain words is made directly. The agent shows a card
+and waits for your approval when it wants to do something that your message did
+not announce, and when it wants to change, send, download or run something after
+it has read text from outside, such as a web page or an email.
+
+Looking something up in your own notes, calendar, contacts, documents, chats and
+mail does not ask, also not in scheduled tasks. Passwords and access tokens do.
+The agent can also stop model servers and downloads that Odysseus started, after
+you approve it on a card.
+
+An answer in Agent mode appears while it is being written. When it is complete,
+Odysseus checks what it says against what really happened, for example a note
+that the agent says it created, and replaces the text if the two do not match.
+
+### Upgrading with scheduled Cookbook servers
+
+**Before upgrading**, open Cookbook → Active. Record the model, host, session and
+end time for each scheduled server. Verify each server on its host, stop it
+and confirm it has exited before updating. Pause recurring launches during the upgrade.
+
+**Already upgraded?** Earlier deadlines no longer stop servers. Cookbook → Active
+lists unresolved older deadlines. Compare the model, session and host against
+the running process before stopping it manually. Check remote hosts too, even
+if the browser has lost its task list. Removing a card does not stop a server.
+Start a new scheduled run for any remaining window and resume paused schedules.
+Odysseus can only automate stops for launches it recorded itself.
 
 ### Built-in MCP servers (optional setup)
 
@@ -776,6 +955,14 @@ npx -y @playwright/mcp@latest --version
 ```
 
 That installs `@playwright/mcp` plus Playwright (~300MB total). Restart Odysseus and the server will register at startup.
+
+### Your own MCP servers
+
+Administrators add MCP servers in Settings, Integrations. In Agent mode the model can propose a call to their tools, and each call waits for your approval on a card that names the server, the tool and the arguments.
+
+If you trust a server, open it in Settings, Integrations and turn on "Trust this server's reading tools". Tools marked "reads" can then run without asking in your Agent chats and in scheduled model tasks you create directly. When the Agent creates a task, it can use only the permissions it inherited. Turning on trust later cannot add tools to that task. Other tools still ask. The server declares which tools only read (`readOnlyHint: true`), so enable this only for servers you trust.
+
+After the agent has read a text from outside and then your own data, these tools ask too, because a question to the server could contain that data. A scheduled task cannot ask, so the tool is refused there. Servers that contact nobody else can declare `openWorldHint: false` for a tool, and it then keeps running.
 
 ## Architecture
 ```
@@ -794,6 +981,12 @@ All user data lives in `data/` (gitignored): `app.db` (sessions, messages, docum
 
 To back up or restore everything in `data/`, see the
 [Backup & Restore guide](backup-restore.md).
+
+For upgrading from 1.0.3 to 1.0.4 and rolling back, see the
+[1.0.4 Upgrade Guide](upgrade-1.0.4.md).
+
+From 1.0.4, 1.0.5 or 1.0.6 to 1.0.7 there are no extra steps: make a backup, update the checkout or
+the image, and start Odysseus again.
 
 For using Notes (checklists, images, sharing, reminders and agent actions), see
 the [Notes guide](notes.md).

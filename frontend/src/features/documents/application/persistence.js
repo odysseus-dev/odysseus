@@ -39,17 +39,11 @@ const _ports = {
     if (_boundHooks && typeof _boundHooks._hasPendingPdfPaneSave === 'function') {
       return _boundHooks._hasPendingPdfPaneSave(docId);
     }
-    if (typeof window !== 'undefined' && typeof window._hasPendingPdfPaneSave === 'function') {
-      return window._hasPendingPdfPaneSave(docId);
-    }
     return false;
   },
   _renderDocumentSaveState() {
     if (_boundHooks && typeof _boundHooks._renderDocumentSaveState === 'function') {
       return _boundHooks._renderDocumentSaveState();
-    }
-    if (typeof window !== 'undefined' && typeof window._renderDocumentSaveState === 'function') {
-      return window._renderDocumentSaveState();
     }
     const status = typeof document !== 'undefined' ? document.getElementById('doc-footer-copy-btn') : null;
     if (!status) return;
@@ -66,33 +60,21 @@ const _ports = {
     if (_boundHooks && typeof _boundHooks.getChatDocumentId === 'function') {
       return _boundHooks.getChatDocumentId();
     }
-    if (typeof window !== 'undefined' && typeof window.getChatDocumentId === 'function') {
-      return window.getChatDocumentId();
-    }
     return null;
   },
   _cancelPdfPaneSave(docId) {
     if (_boundHooks && typeof _boundHooks._cancelPdfPaneSave === 'function') {
       return _boundHooks._cancelPdfPaneSave(docId);
     }
-    if (typeof window !== 'undefined' && typeof window._cancelPdfPaneSave === 'function') {
-      return window._cancelPdfPaneSave(docId);
-    }
   },
   _syncPdfPaneToDoc(docId) {
     if (_boundHooks && typeof _boundHooks._syncPdfPaneToDoc === 'function') {
       return _boundHooks._syncPdfPaneToDoc(docId);
     }
-    if (typeof window !== 'undefined' && typeof window._syncPdfPaneToDoc === 'function') {
-      return window._syncPdfPaneToDoc(docId);
-    }
   },
   _renderVersionBadge(docId, version) {
     if (_boundHooks && typeof _boundHooks._renderVersionBadge === 'function') {
       return _boundHooks._renderVersionBadge(docId, version);
-    }
-    if (typeof window !== 'undefined' && typeof window._renderVersionBadge === 'function') {
-      return window._renderVersionBadge(docId, version);
     }
     const badge = typeof document !== 'undefined' ? document.getElementById('doc-version-badge') : null;
     if (badge && activeDocId === docId) {

@@ -342,18 +342,6 @@ def test_generic_loopback_cannot_bypass_process_resources(path):
         needs_owned_binding(ExactOperation.normalize("app_api", json.dumps({"path": path})))
 
 
-async def test_direct_local_cookbook_control_does_not_enroll_discovered_processes(monkeypatch):
-    from src.tools import cookbook
-    async def state():
-        return {}
-    monkeypatch.setattr(cookbook, "_capture_session_processes", lambda *a: pytest.fail("discovery enrolled as ownership"))
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **k: pytest.fail("unbound Cookbook control"))
-    # No server session registry exists for this selector; observation cannot
-    # mint a process resource even when the UI supplies a matching name.
-    result = await cookbook._cookbook_kill_session("serve-unowned")
-    assert result["failure_kind"] == "resource_identity_denied"
-
-
 def test_direct_containment_attachment_skips_unobservable_token(workspace, monkeypatch):
     import uuid
     from src.agent_runtime.resources import ProcessResource

@@ -2,9 +2,8 @@
 
 Drives `static/js/editor/filters/filter-commands.js` in Node with stub
 coordinator functions. Each command must open the live filter dialog with
-the same title, label, parameters and renderer as before, the four local
-renderers must produce the same pixels, and the edge feather command must
-keep its lock check, undo label and output.
+the same title, label, parameters and renderer as before, and the four
+local renderers must produce the same pixels.
 
 The catalog snapshot lives in `tests/fixtures/editor_filter_commands.json`.
 It was recorded from the code as it stood inside galleryEditor.js, so a
@@ -21,7 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = (ROOT / "static/js/editor/filters/filter-commands.js").as_uri()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").as_uri()
 BLUR = (ROOT / "static/js/editor/filters/blur.js").as_uri()
-EDGE = (ROOT / "static/js/editor/filters/edge-feather.js").as_uri()
 FIXTURE = ROOT / "tests/fixtures/editor_filter_commands.json"
 
 PRELUDE = """
@@ -61,12 +59,8 @@ const source = () => {
 };
 
 const calls = [];
-let canMutate = true;
-const saved = [];
 const deps = {
   _applyLiveBlur: (opts) => { calls.push(opts); },
-  _saveState: (label) => { saved.push(label); },
-  _canMutateLayerPixels: async (layer, action) => { saved.push(`check:${action}`); return canMutate; },
 };
 """
 
@@ -77,7 +71,6 @@ def _run(body):
         import {{ createFilterCommands }} from '{MODULE}';
         import * as effects from '{EFFECTS}';
         import * as blur from '{BLUR}';
-        import {{ edgeFeather }} from '{EDGE}';
         {PRELUDE}
         const commands = createFilterCommands(deps);
         const rendererName = (fn) => {{
@@ -85,7 +78,7 @@ def _run(body):
           for (const [name, value] of Object.entries(blur)) if (value === fn) return `blur.${{name}}`;
           return `local.${{fn.name}}`;
         }};
-        const catalog = () => Object.keys(commands).filter(k => k !== '_applyEdgeFeather').map((name) => {{
+        const catalog = () => Object.keys(commands).map((name) => {{
           calls.length = 0;
           const ret = commands[name]();
           if (calls.length !== 1) throw new Error(`${{name}} called the live dialog ${{calls.length}} times`);
@@ -114,8 +107,8 @@ def _run(body):
 def test_factory_returns_the_same_command_names_as_the_snapshot():
     snapshot = json.loads(FIXTURE.read_text())
     names = _run("console.log(JSON.stringify(Object.keys(commands)));")
-    assert names == [entry["name"] for entry in snapshot["commands"]] + ["_applyEdgeFeather"]
-    assert len(names) == 58
+    assert names == [entry["name"] for entry in snapshot["commands"]]
+    assert len(names) == 57
 
 
 def test_every_command_opens_the_live_dialog_exactly_as_before():
@@ -163,37 +156,3 @@ def test_local_renderers_produce_the_recorded_pixels():
         ["draw", "snap", 3, 4], ["draw", "snap", -6, 4],
         ["draw", "snap", 3, -3], ["draw", "snap", -6, -3],
     ]
-
-
-def test_edge_feather_checks_the_lock_saves_undo_and_writes_the_feathered_pixels():
-    snapshot = json.loads(FIXTURE.read_text())
-    out = _run(
-        """
-        const result = {};
-        for (const hardDelete of [false, true]) {
-          saved.length = 0;
-          const layer = { canvas: source() };
-          layer.ctx = layer.canvas.getContext();
-          const expected = new ImageData(new Uint8ClampedArray(layer.canvas.data), W, H);
-          edgeFeather(expected, 3, hardDelete);
-          const ok = await commands._applyEdgeFeather(layer, 3, hardDelete);
-          result[hardDelete ? 'delete' : 'feather'] = {
-            ok, saved: [...saved], pixels: hash(layer.canvas.data),
-            matchesEdgeFeather: hash(layer.canvas.data) === hash(expected.data),
-          };
-        }
-        canMutate = false;
-        saved.length = 0;
-        const locked = { canvas: source() };
-        locked.ctx = locked.canvas.getContext();
-        const before = hash(locked.canvas.data);
-        const ok = await commands._applyEdgeFeather(locked, 3, false);
-        result.locked = { ok, saved: [...saved], unchanged: hash(locked.canvas.data) === before };
-        console.log(JSON.stringify(result));
-        """
-    )
-    assert out == snapshot["edgeFeather"]
-    assert out["feather"]["saved"] == ["check:feathering pixels", "Feather edges"]
-    assert out["delete"]["saved"] == ["check:feathering pixels", "Delete edges"]
-    assert out["feather"]["matchesEdgeFeather"] and out["delete"]["matchesEdgeFeather"]
-    assert out["locked"] == {"ok": False, "saved": ["check:feathering pixels"], "unchanged": True}

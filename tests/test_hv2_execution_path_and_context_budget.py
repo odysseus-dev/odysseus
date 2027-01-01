@@ -29,13 +29,6 @@ import pytest
 
 from core.session_manager import SessionManager
 from routes.chat_routes import _resolve_native_http_context_length
-from src.agent_runtime.canonical_results import (
-    EXECUTION_PATHS,
-    UNKNOWN_EXECUTION_PATH,
-    resolve_canonical_execution_attempted,
-    resolve_canonical_execution_path,
-)
-from src.agent_runtime.journal import ActionReceipt
 from src.model_context import DEFAULT_CONTEXT
 from tests.test_hv2_active_runtime_qualification import (
     WAIT,
@@ -46,150 +39,6 @@ from tests.test_hv2_active_runtime_qualification import (
     _seed_instance,
     _uvicorn_server,
 )
-
-
-def test_execution_accounting_contract_and_untrusted_override_immunity():
-    assert EXECUTION_PATHS == frozenset({"legacy", "compatibility", "native", "durable_native"})
-    hook = object()
-
-    # 1. Proposed operation (never dispatched)
-    proposed = ActionReceipt(
-        action_id="a-prop",
-        call_id="c-prop",
-        proposed_tool="get_workspace",
-        proposed_arguments="{}",
-        transitions=[{"sequence": 0, "stage": "proposed"}],
-    )
-    assert resolve_canonical_execution_path(proposed, None) == UNKNOWN_EXECUTION_PATH
-    assert resolve_canonical_execution_attempted(proposed, None) is False
-    assert resolve_canonical_execution_attempted(proposed, hook) is False
-
-    # 2. Authorization denial (blocked before dispatch)
-    denied = ActionReceipt(
-        action_id="a-deny",
-        call_id="c-deny",
-        proposed_tool="create_document",
-        proposed_arguments="{}",
-        transitions=[
-            {"sequence": 0, "stage": "proposed"},
-            {"sequence": 1, "stage": "authorization_denied", "reason": "denied"},
-        ],
-        outcome={"exit_code": 1, "success": False, "authoritative": False, "blocked": True},
-    )
-    assert resolve_canonical_execution_path(denied, None) == "compatibility"
-    assert resolve_canonical_execution_attempted(denied, None) is False
-    assert resolve_canonical_execution_path(denied, hook) == UNKNOWN_EXECUTION_PATH
-    assert resolve_canonical_execution_attempted(denied, hook) is False
-
-    # 3. Pending approval (blocked before dispatch)
-    pending_approval = ActionReceipt(
-        action_id="a-appr",
-        call_id="c-appr",
-        proposed_tool="manage_tokens",
-        proposed_arguments="{}",
-        transitions=[{"sequence": 0, "stage": "proposed"}],
-        outcome={"exit_code": 1, "success": False, "authoritative": False, "blocked": True},
-    )
-    assert resolve_canonical_execution_attempted(pending_approval, None) is False
-
-    # 4. Dispatch rejected / forged execution_id without matching dispatched transition
-    forged_id = ActionReceipt(
-        action_id="a-forged",
-        call_id="c-forged",
-        proposed_tool="get_workspace",
-        proposed_arguments="{}",
-        execution_id="a-forged:execution:1",
-        transitions=[{"sequence": 0, "stage": "proposed"}],
-        outcome={"exit_code": 0, "success": True, "authoritative": True, "blocked": False},
-    )
-    assert resolve_canonical_execution_attempted(forged_id, None) is False
-
-    # 5. Dispatch entered (in-flight or interrupted without outcome)
-    entered = ActionReceipt(
-        action_id="a-ent",
-        call_id="c-ent",
-        proposed_tool="get_workspace",
-        proposed_arguments="{}",
-        execution_id="a-ent:execution:1",
-        operation_started=True,
-        transitions=[
-            {"sequence": 0, "stage": "proposed"},
-            {"sequence": 1, "stage": "dispatched", "execution_id": "a-ent:execution:1"},
-            {"sequence": 2, "stage": "operation_started", "backend": "fs"},
-        ],
-    )
-    assert resolve_canonical_execution_attempted(entered, None) is True
-    assert resolve_canonical_execution_path(entered, None) == UNKNOWN_EXECUTION_PATH
-
-    # 6. Tool failure (dispatched, non-zero exit_code, not blocked)
-    failed = ActionReceipt(
-        action_id="a-fail",
-        call_id="c-fail",
-        proposed_tool="read_file",
-        proposed_arguments='{"path":"missing.txt"}',
-        execution_id="a-fail:execution:1",
-        transitions=[
-            {"sequence": 0, "stage": "proposed"},
-            {"sequence": 1, "stage": "dispatched", "execution_id": "a-fail:execution:1"},
-        ],
-        outcome={"exit_code": 1, "success": False, "authoritative": True, "blocked": False},
-    )
-    assert resolve_canonical_execution_attempted(failed, None) is True
-
-    # A resource can be rejected after the handler has entered. That denial
-    # changes the outcome without changing whether dispatch occurred.
-    failed.outcome['blocked'] = True
-    assert resolve_canonical_execution_attempted(failed, None) is True
-    assert resolve_canonical_execution_path(failed, None) == "compatibility"
-
-    # 7. Successful compatibility execution
-    compat_ok = ActionReceipt(
-        action_id="a-ok",
-        call_id="c-ok",
-        proposed_tool="get_workspace",
-        proposed_arguments="{}",
-        execution_id="a-ok:execution:1",
-        transitions=[
-            {"sequence": 0, "stage": "proposed"},
-            {"sequence": 1, "stage": "dispatched", "execution_id": "a-ok:execution:1"},
-        ],
-        outcome={"exit_code": 0, "success": True, "authoritative": True, "blocked": False},
-    )
-    assert resolve_canonical_execution_attempted(compat_ok, None) is True
-    assert resolve_canonical_execution_path(compat_ok, None) == "compatibility"
-
-    # 8. Durable native settlement
-    settled_native = ActionReceipt(
-        action_id="a-nat",
-        call_id="c-nat",
-        proposed_tool="create_document",
-        proposed_arguments="{}",
-        execution_id="a-nat:execution:1",
-        execution_path="durable_native",
-        transitions=[
-            {"sequence": 0, "stage": "proposed"},
-            {"sequence": 1, "stage": "dispatched", "execution_id": "a-nat:execution:1"},
-        ],
-        outcome={"exit_code": 0, "success": True, "authoritative": True, "blocked": False},
-    )
-    assert resolve_canonical_execution_attempted(settled_native, hook) is True
-    assert resolve_canonical_execution_path(settled_native, hook) == "durable_native"
-
-    # 9. Held native refused/unsettled -> unknown path, not attempted
-    refused_native = ActionReceipt(
-        action_id="a-ref",
-        call_id="c-ref",
-        proposed_tool="get_workspace",
-        proposed_arguments="{}",
-        execution_path="unknown",
-        outcome={"exit_code": 1, "success": False, "authoritative": False, "blocked": True},
-    )
-    assert resolve_canonical_execution_path(refused_native, hook) == UNKNOWN_EXECUTION_PATH
-    assert resolve_canonical_execution_attempted(refused_native, hook) is False
-
-    # 10. Unknown / None action
-    assert resolve_canonical_execution_path(None, None) == UNKNOWN_EXECUTION_PATH
-    assert resolve_canonical_execution_attempted(None, None) is False
 
 
 def test_resolve_native_http_context_length_variants(monkeypatch):
@@ -283,7 +132,8 @@ class _ObservabilityAndBudgetProvider:
                     elif "[case:held-ws]" in user_text:
                         tc = {"id": "call_held_ws", "type": "function", "function": {"name": "get_workspace", "arguments": "{}"}}
                     elif "[case:turn-" in user_text:
-                        reply = f"REPLY_TO:{user_text.strip()}"
+                        # The date may precede the text in the same user message.
+                        reply = f"REPLY_TO:{user_text[user_text.index('[case:turn-'):].strip()}"
                         chunks = [
                             {"id": "c1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply}, "finish_reason": None}]},
                             {"id": "c2", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 4}},

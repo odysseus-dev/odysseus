@@ -29,6 +29,7 @@ from src.agent_runtime.resources import (
 )
 from src.process_lifecycle import ProcessIdentity
 from src.tool_types import ToolBlock
+from tests.helpers.answers import shown_answer
 
 
 GENERATION = "c" * 32
@@ -441,7 +442,7 @@ def written_artifact(tmp_path, store):
     return journal, CompletionRequirements(required_artifacts=("out.txt",), workspace_root=str(workspace))
 
 
-DISCLOSURE = ("External operation mcp__server__send_email reported success; any external change it made was "
+DISCLOSURE = ("External operation send_email (MCP server: server) reported success; any external change it made was "
               "not independently verified.")
 
 
@@ -464,10 +465,8 @@ async def test_streaming_external_disclosure_survives_trailing_whitespace(store,
         yield "data: " + json.dumps({"type": "metrics", "data": {"round_texts": [answer]}}) + "\n\n"
 
     events = [json.loads(chunk[6:]) async for chunk in stream([])]
-    disclosure = next(event["delta"] for event in events if event.get("delta") != answer and "delta" in event)
-    assert disclosure == ("\n\n" if answer.strip() else "") + DISCLOSURE
-    visible = "".join(event.get("delta", event.get("content", "")) for event in events)
-    assert visible.count(DISCLOSURE) == 1
+    visible = shown_answer(events)
+    assert visible.split() == [*answer.split(), *DISCLOSURE.split()]
     metrics = next(event["data"] for event in events if event.get("type") == "metrics")
     assert metrics["round_texts"] == expected
     assert expected[0].count(DISCLOSURE) == 1
@@ -522,7 +521,7 @@ def test_unknown_external_outcome_is_disclosed_as_unknown(store, monkeypatch):
     remote_act(journal, monkeypatch, error=TimeoutError("transport closed after send"))
     ledger = _ledger(journal, CompletionRequirements())
     answer, _ = completion_answer("Here is the draft.", ledger, ledger.evaluate())
-    assert answer.endswith("External operation mcp__server__send_email has an unknown outcome; it may or may "
+    assert answer.endswith("External operation send_email (MCP server: server) has an unknown outcome; it may or may "
                            "not have taken effect.")
 
 

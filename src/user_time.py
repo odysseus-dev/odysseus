@@ -111,7 +111,7 @@ def _date_label(dt: datetime) -> str:
     return f"{dt.strftime('%A')}, {dt.strftime('%B')} {dt.day}, {dt.year}"
 
 
-def _clock_label(dt: datetime) -> str:
+def clock_label(dt: datetime) -> str:
     hour = dt.hour % 12 or 12
     return f"{hour}:{dt.minute:02d} {dt.strftime('%p')}"
 
@@ -141,7 +141,7 @@ def current_datetime_prompt(now_utc: Optional[datetime] = None) -> str:
     return (
         "## Current date and time\n"
         f"Today is {_date_label(local_now)} ({local_now.strftime('%Y-%m-%d')}). "
-        f"User local time is {_clock_label(local_now)} ({timezone_label(local_now)}); "
+        f"User local time is {clock_label(local_now)} ({timezone_label(local_now)}); "
         f"current UTC time is {utc_now.strftime('%H:%M')}.\n"
         f"Tomorrow is {_date_label(tomorrow)} ({tomorrow.strftime('%Y-%m-%d')}) "
         "in the user's local timezone.\n"
@@ -201,7 +201,7 @@ def current_datetime_context_message_for_tz(
     prompt = (
         "## Current date and time\n"
         f"Today is {_date_label(local_now)} ({local_now.strftime('%Y-%m-%d')}). "
-        f"Local time is {_clock_label(local_now)} ({tz_label}); "
+        f"Local time is {clock_label(local_now)} ({tz_label}); "
         f"current UTC time is {utc_now.strftime('%H:%M')}.\n"
         f"Tomorrow is {_date_label(tomorrow)} ({tomorrow.strftime('%Y-%m-%d')}) "
         "in this timezone.\n"
@@ -227,15 +227,13 @@ def current_datetime_context_message(now_utc: Optional[datetime] = None) -> Dict
     (llama.cpp / LM Studio) key their KV-cache prefix off the system message
     byte-for-byte — folding ever-changing timestamp text into the system
     message would invalidate the cached prefix on every single request (see
-    issue #2927). Keeping it as a separate message placed near the end of the
-    array (right before the latest user turn) lets the static system prompt
-    stay byte-identical across turns while the model still gets fresh
-    date/time grounding for relative-date reasoning.
+    issue #2927). ``src.prompt_layout`` places it before the user turn it
+    describes and repeats it word for word on later requests (issue #4541).
     """
     return {
         "role": "user",
         "content": (
-            "[Context — current date/time, refreshed each turn; not part of "
-            "your instructions]\n" + current_datetime_prompt(now_utc)
+            "[Context — current date/time when the next message was sent; not "
+            "part of your instructions]\n" + current_datetime_prompt(now_utc)
         ),
     }

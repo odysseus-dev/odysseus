@@ -1,14 +1,20 @@
-
+from collections import Counter
 import json
 import logging
 import os
 import time
 import uuid
 import re
-from typing import List, Dict, Tuple
+from typing import Callable, List, Dict, Tuple, TypeVar
 from datetime import datetime
 
+from core.atomic_io import atomic_write_text, store_transaction
+
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+_ACTIVE_STATUS = "active"
 
 
 class MemoryStoreUnreadable(RuntimeError):
@@ -20,6 +26,32 @@ class MemoryStoreUnreadable(RuntimeError):
     are atomic, so the loss is durable. Raised by
     :meth:`MemoryManager.load_all_for_update` so those callers fail closed.
     """
+
+
+class SharedMemoryId(ValueError):
+    """Several memories of one person have the same id, so it does not name one of them."""
+
+    def __init__(self):
+        super().__init__("Several memories share this ID, so the change could reach the wrong one. "
+                         "Separate them on the memory page first.")
+
+
+def only_memory(matches: List[Dict]) -> Dict | None:
+    """The entry that ``matches`` stands for. The caller has already limited it to the owner.
+
+    Restoring an older backup could store two entries under one id. Changing
+    the first of them might change the wrong memory, so that is refused.
+    """
+    if not matches:
+        return None
+    if sum(entry.get("id") == matches[0].get("id") for entry in matches) > 1:
+        raise SharedMemoryId()
+    return matches[0]
+
+
+def drop_memory(entries: List[Dict], entry: Dict) -> None:
+    """Remove exactly this entry, not the first one that looks the same."""
+    entries[:] = [other for other in entries if other is not entry]
 
 
 def tokenize(text: str) -> List[str]:
@@ -43,6 +75,46 @@ def get_text_similarity(text1: str, text2: str) -> float:
     union = tokens1.union(tokens2)
     
     return len(intersection) / len(union)
+
+# Enough to see how a fact changed, without letting one entry grow for ever.
+HISTORY_LIMIT = 10
+
+
+def _remember_earlier(entry: Dict, earlier: List[Dict]) -> None:
+    history = [*(entry.get("history") or []), *earlier]
+    history.sort(key=lambda item: item.get("until") or 0)
+    entry["history"] = history[-HISTORY_LIMIT:]
+
+
+def rewrite_memory(entry: Dict, text: str, *, reason: str, category: str = None) -> None:
+    """Give an entry a new text and keep the text it replaces.
+
+    ``reason`` is ``changed`` (the fact changed), ``edited`` (by hand) or
+    ``merged``. The id, pin and use count stay, so nothing else has to follow.
+    """
+    text = text.strip()
+    now = int(time.time())
+    if text and text != entry.get("text"):
+        _remember_earlier(entry, [{"text": entry.get("text", ""), "since": entry.get("timestamp"),
+                                   "until": now, "reason": reason}])
+        entry["text"] = text
+        entry["timestamp"] = now
+    if category:
+        entry["category"] = category
+
+
+def absorb_memory(entry: Dict, other: Dict) -> None:
+    """Fold another entry about the same fact into this one. Its text stays in the history."""
+    earlier = list(other.get("history") or [])
+    if (other.get("text") or "").strip() and other.get("text") != entry.get("text"):
+        earlier.append({"text": other["text"], "since": other.get("timestamp"),
+                        "until": int(time.time()), "reason": "merged"})
+    if earlier:
+        _remember_earlier(entry, earlier)
+    entry["uses"] = int(entry.get("uses") or 0) + int(other.get("uses") or 0)
+    if other.get("pinned"):
+        entry["pinned"] = True
+
 
 class MemoryManager:
     def __init__(self, data_dir: str):
@@ -118,10 +190,14 @@ class MemoryManager:
     
     def ensure_file_exists(self):
         """Create memory file if it doesn't exist."""
+        @store_transaction(lambda: self.memory_file)
+        def initialize():
+            if not os.path.exists(self.memory_file) and not self._migrate_from_legacy():
+                atomic_write_text(self.memory_file, "[]")
+
         if not os.path.exists(self.memory_file):
-            with open(self.memory_file, 'w', encoding='utf-8') as f:
-                json.dump([], f, ensure_ascii=False, indent=2)
-    
+            initialize()
+
     def _read_entries(self) -> List[Dict]:
         """Parse the store, or raise :class:`MemoryStoreUnreadable`.
 
@@ -141,18 +217,9 @@ class MemoryManager:
             raise MemoryStoreUnreadable(
                 f"cannot read {self.memory_file}: {e}"
             ) from e
-        except json.JSONDecodeError as e:
-            # This is the branch that actually destroyed stores: the file reads
-            # back fine, so nothing stops the save that follows. A truncated
-            # memory.json is reachable because core/database.py rewrites it with
-            # a plain open(..,"w") + json.dump during migration.
-            #
-            # Preserved behaviour: a corrupt store still gets one shot at the
-            # pre-JSON memory.txt migration. Only raise when that finds nothing,
-            # so we never report "empty" for a store we simply failed to parse.
-            legacy = self._migrate_from_legacy()
-            if legacy:
-                return legacy
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            # Even when memory.txt remains, an existing JSON store is the
+            # authoritative copy. Leave it intact for explicit recovery.
             raise MemoryStoreUnreadable(
                 f"{self.memory_file} is not valid JSON: {e}"
             ) from e
@@ -186,7 +253,36 @@ class MemoryManager:
         """
         return self._read_entries()
 
-    def load(self, owner: str = None) -> List[Dict]:
+    def change(self, edit: Callable[[List[Dict]], T]) -> T:
+        """Apply ``edit`` to the stored entries and save them in one step.
+
+        Requests, background jobs and the memory MCP server write to the same
+        file. ``edit`` gets the current entries under a lock and changes the
+        list in place, so no writer puts back an older copy. Keep model calls
+        out of it: everyone else waits. An unreadable store raises
+        :class:`MemoryStoreUnreadable`, and an exception saves nothing.
+        """
+        @store_transaction(lambda: self.memory_file)
+        def apply() -> T:
+            entries = self.load_all_for_update()
+            before = json.dumps(entries, sort_keys=True)
+            result = edit(entries)
+            if json.dumps(entries, sort_keys=True) != before:
+                self.save(entries)
+            return result
+
+        return apply()
+
+    @staticmethod
+    def is_active(entry: Dict) -> bool:
+        """Whether an entry may still be injected into prompts or search."""
+        if not isinstance(entry, dict):
+            return False
+        if (entry.get("status") or _ACTIVE_STATUS) != _ACTIVE_STATUS:
+            return False
+        return not entry.get("invalid_at")
+
+    def load(self, owner: str = None, include_inactive: bool = False) -> List[Dict]:
         """Load memory entries, optionally filtered by owner."""
         entries = self.load_all()
         if owner is None:
@@ -195,21 +291,19 @@ class MemoryManager:
 
     def claim_ownerless(self, owner: str):
         """Assign all ownerless memory entries to the given owner."""
+        def claim(entries: List[Dict]) -> int:
+            ownerless = [entry for entry in entries if not entry.get("owner")]
+            for entry in ownerless:
+                entry["owner"] = owner
+            return len(ownerless)
+
         try:
-            entries = self.load_all_for_update()
+            claimed = self.change(claim)
         except MemoryStoreUnreadable as e:
             # Skip the sweep rather than rewrite the store from an unknown view.
             logger.error("Skipping ownerless claim, memory store unreadable: %s", e)
             return
-        changed = False
-        claimed = 0
-        for entry in entries:
-            if not entry.get("owner"):
-                entry["owner"] = owner
-                changed = True
-                claimed += 1
-        if changed:
-            self.save(entries)
+        if claimed:
             logger.info("Claimed %d ownerless memories for %s", claimed, owner)
     
     def _validate_entries(self, entries: List[Dict]) -> List[Dict]:
@@ -271,11 +365,7 @@ class MemoryManager:
             if "category" not in entry:
                 entry["category"] = "fact"
         
-        # Use atomic write
-        tmp_file = self.memory_file + ".tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(entries, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_file, self.memory_file)
+        atomic_write_text(self.memory_file, json.dumps(entries, ensure_ascii=False, indent=2))
     
     def add_entry(self, text: str, source: str = "user", category: str = "fact", owner: str = None) -> Dict:
         """Add a new memory entry."""
@@ -294,69 +384,35 @@ class MemoryManager:
             entry["owner"] = owner
         return entry
 
-    def increment_uses(self, ids: List[str]) -> None:
-        """Bump the uses counter for each memory id. Called after a memory has
-        actually been injected into a chat's context (not just retrieved)."""
+    def increment_uses(self, ids: List[str], *, records: List[Dict] | None = None) -> None:
+        """Count only the injected revision. Legacy ID-only calls require a unique ID."""
         if not ids:
             return
         id_set = set(ids)
+
+        def identity(row):
+            return row.get("owner"), row.get("id")
+
+        def bump(entries: List[Dict]) -> None:
+            candidates = [row for row in entries if isinstance(row.get("id"), str) and row["id"] in id_set]
+            counts = Counter(identity(row) for row in candidates)
+            by_id = Counter(row["id"] for row in candidates)
+            for entry in candidates:
+                if records is None:
+                    if by_id[entry["id"]] != 1:
+                        continue
+                elif counts[identity(entry)] != 1 or not any(
+                        identity(row) == identity(entry) and row.get("text") == entry.get("text")
+                        and row.get("timestamp") == entry.get("timestamp") for row in records):
+                    continue
+                entry["uses"] = int(entry.get("uses", 0) or 0) + 1
+
         try:
-            entries = self.load_all_for_update()
+            self.change(bump)
         except MemoryStoreUnreadable as e:
             # Best-effort counter; never worth rewriting the store blind.
             logger.error("Skipping uses bump, memory store unreadable: %s", e)
-            return
-        changed = False
-        for e in entries:
-            if e.get("id") in id_set:
-                e["uses"] = int(e.get("uses", 0) or 0) + 1
-                changed = True
-        if changed:
-            self.save(entries)
     
-    def find_duplicates(self, text: str, entries: List[Dict] = None) -> List[Dict]:
-        """Find duplicate memory entries based on text content."""
-        if entries is None:
-            entries = self.load()
-            
-        text_lower = text.strip().lower()
-        return [entry for entry in entries if entry["text"].lower() == text_lower]
-            
-    def categorize_memory_by_relevance(self, message: str, memories: list):
-        """Categorize memories by type and relevance"""
-        categories = {
-            "contacts": [],
-            "preferences": [],
-            "facts": [],
-            "tasks": []
-        }
-        
-        msg_lower = message.lower()
-        
-        for mem in memories:
-            text_lower = mem["text"].lower()
-            
-            # Contact info
-            if any(word in text_lower for word in ["phone", "email", "address", "lives", "works"]):
-                if any(word in msg_lower for word in ["contact", "phone", "address", "email"]):
-                    categories["contacts"].append(mem)
-            
-            # Personal preferences
-            elif any(word in text_lower for word in ["likes", "dislikes", "prefers", "favorite"]):
-                if any(word in msg_lower for word in ["like", "prefer", "favorite", "want"]):
-                    categories["preferences"].append(mem)
-            
-            # Tasks and todos
-            elif any(word in text_lower for word in ["todo", "task", "remind", "meeting"]):
-                if any(word in msg_lower for word in ["todo", "task", "schedule", "remind"]):
-                    categories["tasks"].append(mem)
-            
-            # General facts - only if very relevant
-            else:
-                if get_text_similarity(message, mem["text"]) > 0.4:
-                    categories["facts"].append(mem)
-        
-        return categories
 
     def get_relevant_memories(self, query: str, memories: list, threshold: float = 0.05, max_items: int = 8):
         """Get memories that are relevant to the query based on text similarity and semantic keyword matching."""

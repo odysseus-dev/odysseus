@@ -16,10 +16,13 @@ from core.database import SessionLocal
 from core.database import Session as DBSession, ModelEndpoint
 from src.llm_core import normalize_model_id
 from src.endpoint_resolver import normalize_base
-from src.context_compactor import maybe_compact, trim_for_context
+from src.context_compactor import maybe_compact, start_with_user_message, trim_for_context
+from src.owner_identity import is_local_operator
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
+from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
 from src.prompt_security import untrusted_context_message
+from src.stopped_answers import with_resumed_draft
 from src.tool_history import project_tool_history, replay_enabled
 from src.attachment_refs import attachment_ref
 from routes.prefs_routes import _load_for_user as load_prefs_for_user
@@ -342,11 +345,29 @@ def _prune_sft_retry_rows_before_append(path: str, record: dict[str, Any]) -> No
         logger.warning("Failed to prune prior SFT retry rows for %s: %s", current_session, exc)
 
 
+_LOCAL_CONTEXT_OPEN = re.compile(r"<local_context\b", re.IGNORECASE)
+_LOCAL_CONTEXT_CLOSE = re.compile(r"</local_context>", re.IGNORECASE)
+
+
 def strip_tui_local_context(content: Any) -> Any:
     """Remove client-only workspace metadata before persistence/display."""
     if not isinstance(content, str):
         return content
-    return re.sub(r"\s*<local_context\b[^>]*>.*?</local_context>\s*", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
+    # Scan forward once. Trim the visible spans, not every possible prefix
+    # of whitespace, and leave an incomplete final block in the message.
+    visible = []
+    start = 0
+    while opening := _LOCAL_CONTEXT_OPEN.search(content, start):
+        tag_end = content.find(">", opening.end())
+        if tag_end < 0:
+            break
+        closing = _LOCAL_CONTEXT_CLOSE.search(content, tag_end + 1)
+        if closing is None:
+            break
+        visible.append(content[start:opening.start()].strip())
+        start = closing.end()
+    visible.append(content[start:].strip())
+    return "".join(visible)
 
 
 def _spawn_bg(coro, *, name):
@@ -501,11 +522,12 @@ def _enforce_chat_privileges(request, sess) -> None:
 
     privs = auth_manager.get_privileges(user) or {}
 
-    if privs.get("block_all_models"):
-        raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
-
     allowed_models = _allowed_models_from_privileges(privs)
-    if allowed_models is not None and not is_model_allowed(sess.model, allowed_models):
+    # Discovery has no model yet. Reject a closed account and enforce the
+    # rolling quota first, then check the selected model on the final pass.
+    if sess is None and allowed_models == frozenset():
+        raise HTTPException(403, "Your account cannot use any models.")
+    if sess is not None and allowed_models is not None and not is_model_allowed(sess.model, allowed_models):
         raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
 
     cap = int(privs.get("max_messages_per_day") or 0)
@@ -784,8 +806,23 @@ async def preprocess(
     chat_handler, message, att_ids, sess,
     auto_opened_docs: Optional[list] = None,
     allow_tool_preprocessing: bool = True,
+    *,
+    system_prompt: Optional[str] = None,
+    history_messages: Optional[list] = None,
+    extra_context_messages: Optional[list] = None,
+    context_resolution=None,
 ) -> PreprocessedMessage:
     """Run chat_handler.preprocess_message and wrap the result."""
+    extra_kwargs = {}
+    if system_prompt is not None:
+        extra_kwargs["system_prompt"] = system_prompt
+    if history_messages is not None:
+        extra_kwargs["history_messages"] = history_messages
+    if extra_context_messages is not None:
+        extra_kwargs["extra_context_messages"] = extra_context_messages
+    if context_resolution is not None:
+        extra_kwargs["context_resolution"] = context_resolution
+
     enhanced, user_content, text_ctx, yt_transcripts, att_meta = (
         await chat_handler.preprocess_message(
             message,
@@ -793,6 +830,7 @@ async def preprocess(
             sess,
             auto_opened_docs=auto_opened_docs,
             allow_tool_preprocessing=allow_tool_preprocessing,
+            **extra_kwargs,
         )
     )
     return PreprocessedMessage(
@@ -1205,10 +1243,41 @@ async def build_chat_context(
     # (e.g. fillable PDF → markdown editor doc) so the chat route can
     # announce them to the frontend before streaming.
     auto_opened_docs: list = []
+    existing_history = (
+        _incognito_messages(session_id)
+        if incognito
+        else (sess.get_context_messages() if hasattr(sess, "get_context_messages") else None)
+    )
+    preprocess_extra_ctx: list = []
+    if preset.character_name and preset.persona_memory:
+        preprocess_extra_ctx.append(untrusted_context_message(
+            "persona memory: continuity notes",
+            (
+                f"Continuity notes for the active persona, {preset.character_name}. "
+                "Use these only to maintain established context for this persona; "
+                "do not mention them unless relevant.\n"
+                f"{preset.persona_memory}"
+            ),
+        ))
+    if search_context and allow_tool_preprocessing:
+        preprocess_extra_ctx.append(
+            untrusted_context_message("prefetched search context", search_context)
+        )
+    if selected_notes_context:
+        preprocess_extra_ctx.append(
+            selected_notes_context_message(
+                selected_notes_context, arm_tool_gate=selected_notes_untrusted
+            )
+        )
+
     preprocessed = await preprocess(
         chat_handler, message, att_ids or [], sess,
         auto_opened_docs=auto_opened_docs,
         allow_tool_preprocessing=allow_tool_preprocessing,
+        system_prompt=preset.system_prompt,
+        history_messages=existing_history,
+        extra_context_messages=preprocess_extra_ctx or None,
+        context_resolution=context_resolution,
     )
 
     # Add user message to history. Nobody/incognito uses a request-local
@@ -1351,11 +1420,9 @@ async def build_chat_context(
     # YouTube transcripts
     for transcript in preprocessed.youtube_transcripts:
         preface.append(untrusted_context_message("youtube transcript", transcript))
-    for source in youtube_prefetch_sources(
+    web_sources = merge_web_sources(web_sources, youtube_prefetch_sources(
         preprocessed.text_for_context, preprocessed.youtube_transcripts
-    ):
-        if not any(existing.get("url") == source["url"] for existing in web_sources):
-            web_sources.append(source)
+    ))
 
     # Normalize model ID. Prefer cached endpoint models so group chat does not
     # re-hit slow local /models endpoints on every participant turn.
@@ -1372,28 +1439,8 @@ async def build_chat_context(
     # stale normal session id. Only the ephemeral incognito transcript is safe.
     context_msgs = _incognito_messages(session_id) if incognito else sess.get_context_messages()
     if not incognito and getattr(sess, "history", None):
-        context_msgs = _attach_history_coordinates(context_msgs, sess.history)
+        context_msgs = with_resumed_draft(_attach_history_coordinates(context_msgs, sess.history), sess.history)
     messages = preface + context_msgs
-
-    # Current date/time — injected as a standalone *user*-role context message
-    # placed immediately before the latest user turn, NOT folded into the
-    # system prompt. Its text changes every minute, and local OpenAI-compatible
-    # backends (llama.cpp / LM Studio) key their KV-cache prefix off the
-    # system message byte-for-byte; mixing ever-changing timestamp text into
-    # it would invalidate the cached prefix on every request (issue #2927).
-    # Placing it at the tail also keeps it out of the stable
-    # preface+history prefix, so that prefix stays byte-identical turn over
-    # turn (modulo the genuinely new history entries) and the cache survives.
-    if not agent_mode:
-        try:
-            from src.user_time import current_datetime_context_message
-            _dt_msg = current_datetime_context_message()
-            if messages and messages[-1].get("role") == "user":
-                messages.insert(len(messages) - 1, _dt_msg)
-            else:
-                messages.append(_dt_msg)
-        except Exception:
-            logger.debug("Failed to add current date/time context", exc_info=True)
 
     route_messages = list(messages)
     # Explicit fallback routing must shape from the same route-neutral prompt
@@ -1407,7 +1454,7 @@ async def build_chat_context(
     if defer_context_shaping:
         context_length = (
             prepared_window.get("context_length")
-            or get_context_length(sess.endpoint_url, sess.model)
+            or await asyncio.to_thread(get_context_length, sess.endpoint_url, sess.model)
         )
         was_compacted = False
     else:
@@ -1418,7 +1465,8 @@ async def build_chat_context(
     _before_trim_messages = len(messages)
     _before_trim_tokens = estimate_tokens(messages)
     if not defer_context_shaping:
-        messages = trim_for_context(messages, context_length)
+        messages = start_with_user_message(trim_for_context(messages, context_length))
+    route_messages = start_with_user_message(route_messages)
     _after_trim_messages = len(messages)
     _after_trim_tokens = estimate_tokens(messages)
     _context_trimmed = _after_trim_messages < _before_trim_messages or _after_trim_tokens < _before_trim_tokens
@@ -1431,6 +1479,10 @@ async def build_chat_context(
     if agent_mode and not incognito and replay_enabled():
         messages = project_tool_history(messages)
         route_messages = project_tool_history(route_messages)
+    elif not agent_mode:
+        # The agent engine does this itself, once it has checked the history.
+        messages = with_time_context(retrieved_context_beside_latest_turn(messages))
+        route_messages = with_time_context(retrieved_context_beside_latest_turn(route_messages))
 
     return ChatContext(
         preface=preface,
@@ -1474,7 +1526,9 @@ def accumulate_token_usage(session_id: str, metrics: dict, *, session_identity=N
         query = db.query(DBSession).filter(DBSession.id == session_id)
         if session_identity is not None:
             owner, incarnation = session_identity
-            query = query.filter(DBSession.owner == owner, DBSession.incarnation == incarnation)
+            query = query.filter(DBSession.incarnation == incarnation)
+            if not is_local_operator(owner):
+                query = query.filter(DBSession.owner == owner)
         fields = {
             DBSession.total_input_tokens: func.coalesce(DBSession.total_input_tokens, 0) + in_t,
             DBSession.total_output_tokens: func.coalesce(DBSession.total_output_tokens, 0) + out_t,
@@ -1696,6 +1750,286 @@ def clean_thinking_for_save(content: str, metadata: dict | None = None) -> tuple
     return content, md
 
 
+def followups_enabled() -> bool:
+    """Follow-up suggestions are on unless disabled by env or the setting."""
+    raw = os.getenv("ODYSSEUS_SPEC_FOLLOWUPS")
+    if raw is not None and raw.strip().lower() in ("0", "false", "off", "no"):
+        return False
+    try:
+        from src.settings import get_setting
+
+        value = get_setting("followup_suggestions", True)
+    except Exception:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "off", "no")
+    return bool(value)
+
+
+def _followup_source_context(web_sources, limit: int = 6) -> str:
+    lines = []
+    for src in list(web_sources or [])[:limit]:
+        if not isinstance(src, dict):
+            continue
+        title = " ".join(str(src.get("title") or "").split())
+        snippet = " ".join(str(src.get("snippet") or src.get("summary") or "").split())
+        url = str(src.get("url") or "")
+        line = f"- {title or url}"
+        if snippet:
+            line += f": {snippet[:240]}"
+        elif url:
+            line += f" ({url})"
+        if line.strip() != "-":
+            lines.append(line)
+    return "\n".join(lines)[:3000]
+
+
+def _parse_followup_questions(raw: str, limit: int = 3) -> list[str]:
+    questions = []
+    seen = set()
+    for line in str(raw or "").splitlines():
+        q = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)])\s*", "", line).strip()
+        q = re.sub(r"\s+", " ", q).strip("\"'` ").strip()
+        if len(q) < 8 or len(q) > 140:
+            continue
+        q = q.rstrip(".").strip()
+        if not q.endswith("?"):
+            q += "?"
+        key = q.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        questions.append(q)
+        if len(questions) >= max(1, int(limit)):
+            break
+    return questions
+
+
+BROWSER_FOLLOWUP_TEXT = "Browse"
+SEARCH_FOLLOWUP_TEXT = "Search"
+_SEARCH_TOOL_NAMES = {"web_search", "search_web", "google_search", "websearch", "search"}
+
+
+def _tool_events_used_web_search(metrics) -> bool:
+    if not isinstance(metrics, dict):
+        return False
+    for event in metrics.get("tool_events") or []:
+        if not isinstance(event, dict):
+            continue
+        name = str(event.get("tool") or "").strip()
+        short = name.rsplit("__", 1)[-1].casefold()
+        if short in _SEARCH_TOOL_NAMES or short.endswith("_web_search"):
+            return True
+    return False
+
+
+def _tool_events_used_browser(metrics) -> bool:
+    if not isinstance(metrics, dict):
+        return False
+    for event in metrics.get("tool_events") or []:
+        if not isinstance(event, dict):
+            continue
+        name = str(event.get("tool") or "").strip()
+        short = name.rsplit("__", 1)[-1]
+        if short == "private_browser" or short.startswith("browser_"):
+            return True
+    return False
+
+
+def add_search_followup(items, metrics, *, limit: int = 3) -> list:
+    """Offer a one-click web verification when the turn did not search."""
+    items = [item for item in (items or []) if item]
+    if (
+        not followups_enabled()
+        or _tool_events_used_web_search(metrics)
+        or _tool_events_used_browser(metrics)
+    ):
+        return items
+    if any(
+        "search" in str(item.get("text") if isinstance(item, dict) else item).casefold()
+        for item in items
+    ):
+        return items
+    return items[:limit] + [{"text": SEARCH_FOLLOWUP_TEXT, "action": "search"}]
+
+
+def add_browser_followup(items, metrics) -> list:
+    """Append a browser action when the turn answered without the browser."""
+    items = [item for item in (items or []) if item]
+    if not followups_enabled() or _tool_events_used_browser(metrics):
+        return items
+    for item in items:
+        entry = item if isinstance(item, dict) else {"text": str(item)}
+        if entry.get("action") == "browser" or any(
+            word in str(entry.get("text") or "").casefold()
+            for word in ("browser", "browse")
+        ):
+            return items
+    return items + [{"text": BROWSER_FOLLOWUP_TEXT, "action": "browser"}]
+
+
+def _followup_request_context(sess):
+    """Resolve the endpoint/model/headers/timeout used for follow-up generation."""
+    url = str(getattr(sess, "endpoint_url", "") or "")
+    model = os.getenv("ODYSSEUS_FOLLOWUP_MODEL") or str(getattr(sess, "model", "") or "")
+    headers = getattr(sess, "headers", None)
+    if isinstance(headers, str):
+        try:
+            headers = json.loads(headers)
+        except Exception:
+            headers = None
+    try:
+        timeout = float(os.getenv("ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT", "10"))
+    except ValueError:
+        timeout = 10.0
+    return url, model, headers, timeout
+
+
+async def _generate_followup_lines(sess, system_prompt, user_prompt, limit=3):
+    url, model, headers, timeout = _followup_request_context(sess)
+    if not url or not model:
+        return []
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    try:
+        from src.llm_core import llm_call_async
+
+        # The request timeout starts only once a local model is free, so bound the
+        # wait for it too: the turn cannot finish before the suggestions do.
+        async with asyncio.timeout(timeout):
+            raw = await llm_call_async(
+                url,
+                model,
+                messages,
+                temperature=0.6,
+                max_tokens=600,
+                headers=headers,
+                timeout=timeout,
+                thinking_mode="off",
+            )
+        return [{"text": q} for q in _parse_followup_questions(raw, limit)]
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("follow-up generation failed open: %s", exc)
+        return []
+
+
+async def generate_followups(sess, user_message: str, web_sources, *, limit: int = 3):
+    """Ask the chat model for contextual follow-up questions after a web search.
+
+    Fails open with [].
+    """
+    if not followups_enabled() or not web_sources:
+        return []
+    text = str(user_message or "").strip()
+    context = _followup_source_context(web_sources)
+    if not text or not context:
+        return []
+    system_prompt = (
+        f"Return ONLY {limit} short follow-up questions the user might ask next, based on "
+        "the search results below. Start immediately with the first question. One question "
+        "per line, under 12 words, specific to these results. Do not include analysis, "
+        "numbering, quotes, or answers."
+    )
+    user_prompt = f"Query: {text[:1500]}\n\nSearch results:\n{context}"
+    return await _generate_followup_lines(sess, system_prompt, user_prompt, limit)
+
+
+EMPTY_VISIBLE_ANSWER_FALLBACK = "The model ended without a visible answer."
+EMPTY_VISIBLE_ANSWER_REASON = "The model ended without a visible answer"
+
+
+def is_empty_visible_answer(answer_text: str, completion_decision: Optional[dict] = None) -> bool:
+    """Return True when a turn ended without a visible model-authored answer."""
+    text = str(answer_text or "").strip()
+    if not text or text == EMPTY_VISIBLE_ANSWER_FALLBACK:
+        return True
+    if isinstance(completion_decision, dict):
+        if completion_decision.get("reason") == EMPTY_VISIBLE_ANSWER_REASON:
+            return True
+        if (
+            completion_decision.get("can_complete") is False
+            and text.endswith(f"\n\n{EMPTY_VISIBLE_ANSWER_FALLBACK}")
+        ):
+            return True
+    return False
+
+
+async def generate_answer_followups(sess, user_message: str, answer_text: str, *, limit: int = 3):
+    """Ask the chat model for follow-up questions about an answer that did not search.
+
+    Mirrors generate_followups so non-searched turns get contextual chips too.
+    Fails open with [].
+    """
+    if not followups_enabled():
+        return []
+    text = str(user_message or "").strip()
+    answer = str(answer_text or "").strip()
+    if (
+        not text
+        or len(answer) < 40
+        or answer == EMPTY_VISIBLE_ANSWER_FALLBACK
+        or answer.endswith(f"\n\n{EMPTY_VISIBLE_ANSWER_FALLBACK}")
+    ):
+        return []
+    system_prompt = (
+        f"Return ONLY {limit} short follow-up questions the user might ask next, based on "
+        "the answer below. Start immediately with the first question. One question per line, "
+        "under 12 words, specific to this conversation. Do not include analysis, numbering, "
+        "quotes, or answers."
+    )
+    user_prompt = f"User question: {text[:1000]}\n\nAnswer:\n{answer[:4000]}"
+    return await _generate_followup_lines(sess, system_prompt, user_prompt, limit)
+
+
+def merge_web_sources(known: Optional[list], found: Optional[list]) -> list:
+    """Add the sources whose address is not listed yet, in the order they were found."""
+    merged = {}
+    for source in [*(known or []), *(found or [])]:
+        if isinstance(source, dict) and source.get("url"):
+            merged.setdefault(source["url"], source)
+    return list(merged.values())
+
+
+def images_enabled() -> bool:
+    return os.getenv("ODYSSEUS_SPEC_IMAGES", "1").strip().lower() not in ("", "0", "false", "off", "no")
+
+
+async def generate_image_results(user_message: str, *, count: int = None) -> list:
+    """Return SearXNG images for a web-search turn, failing open on errors."""
+    if not images_enabled():
+        return []
+    try:
+        from src.settings import get_setting
+        if not bool(get_setting("search_images", True)):
+            return []
+        if str(get_setting("search_provider", "searxng") or "").strip().lower() != "searxng":
+            return []
+    except Exception:
+        return []
+    text = str(user_message or "").strip()
+    if not text:
+        return []
+    if count is None:
+        try:
+            count = int(os.getenv("ODYSSEUS_SPEC_IMAGE_COUNT", "11"))
+        except ValueError:
+            count = 11
+    count = max(1, min(int(count), 24))
+    try:
+        from services.search.images import image_search
+        results = await asyncio.to_thread(image_search, text, count, None, 8)
+        return list(results or [])[:count]
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("image search failed open: %s", exc)
+        return []
+
+
 def save_assistant_response(
     sess,
     session_manager,
@@ -1712,6 +2046,8 @@ def save_assistant_response(
     tool_events: list = None,
     incognito: bool = False,
     append_message=None,
+    followups: list = None,
+    images: list = None,
 ):
     """Add assistant response to session history.
 
@@ -1735,8 +2071,12 @@ def save_assistant_response(
         md["model"] = actual_model
     if character_name:
         md["character_name"] = character_name
+    if images:
+        md["images"] = images
     if web_sources:
         md["web_sources"] = web_sources
+    if followups:
+        md["followups"] = followups
     if rag_sources:
         md["rag_sources"] = rag_sources
     if research_sources:
@@ -1751,13 +2091,17 @@ def save_assistant_response(
     # The streaming route may have forwarded textual DSML/XML tool calls as
     # deltas before the agent loop parsed them. Strip them again at the
     # persistence boundary so raw tool markup cannot survive in history.
-    # Canonical turns execute only native calls and <tool_call> markup, so a
-    # Markdown code fence in their answer is display text that streamed and
-    # must persist; every form of tool markup is still removed.
+    # Neither the canonical engine nor Ajax executes Markdown fences. Keep
+    # their examples, and those from any turn that ran no tools.
     try:
         from src.tool_parsing import strip_tool_blocks
         full_response = strip_tool_blocks(
-            str(full_response or ""), skip_fenced=md.get("canonical_engine_candidate") is True,
+            str(full_response or ""),
+            skip_fenced=(
+                md.get("canonical_engine_candidate") is True
+                or md.get("clean_v3_preview") is True
+                or not md.get("tool_events")
+            ),
         ).strip()
     except Exception:
         full_response = str(full_response or "")
@@ -1811,6 +2155,49 @@ def save_assistant_response(
             metadata=md,
         )
     return None
+
+
+def attach_late_response_extras(sess, message_id, *, followups: list = None, images: list = None) -> bool:
+    """Attach follow-up suggestions / image results to an already-saved reply.
+
+    The stream saves and announces the answer before these are generated, so
+    the turn never stalls on them; this stores them on the saved message
+    (in memory and in the DB row) once they arrive.
+    """
+    if not message_id or not (followups or images):
+        return False
+    target = None
+    for _msg in reversed(getattr(sess, "history", None) or []):
+        _meta = getattr(_msg, "metadata", None)
+        if isinstance(_meta, dict) and _meta.get("_db_id") == message_id:
+            target = _msg
+            break
+    if target is None:
+        return False
+    if followups:
+        target.metadata["followups"] = followups
+    if images:
+        target.metadata["images"] = images
+    try:
+        from core.database import SessionLocal, ChatMessage as DbChatMessage
+        db = SessionLocal()
+        try:
+            row = db.query(DbChatMessage).filter(DbChatMessage.id == message_id).first()
+            if row is None:
+                return False
+            meta = json.loads(row.meta_data) if row.meta_data else {}
+            if followups:
+                meta["followups"] = followups
+            if images:
+                meta["images"] = images
+            row.meta_data = json.dumps(meta)
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        logger.exception("Failed to persist late follow-ups for message %s", message_id)
+        return False
+    return True
 
 
 def _is_session_stream_active(session_id: str) -> bool:
@@ -1874,12 +2261,15 @@ def run_post_response_tasks(
     awaiting_user = decision.get("status") == "awaiting_user"
     allow_background_extraction = allow_background_extraction and not awaiting_user
 
-    # Memory extraction — only every 4th message pair to avoid excess LLM calls
-    _msg_count = len(sess.history) if hasattr(sess, 'history') else 0
-    _should_extract = (_msg_count >= 4) and (_msg_count % 4 == 0)
-    _chat_memory_extract = getattr(sess, "memory_extraction_enabled", True) is not False
-    if allow_background_extraction and not incognito and not compare_mode and _chat_memory_extract and _should_extract and uprefs.get("auto_memory", True):
-        from services.memory.memory_extractor import extract_and_store
+    may_learn = bool(
+        allow_background_extraction and not incognito and not compare_mode
+        and getattr(sess, "memory_extraction_enabled", True) is not False
+        and uprefs.get("auto_memory", True))
+    learn_now = False
+    if may_learn:
+        from services.memory.memory_extractor import extract_and_store, learning_is_due
+        learn_now = learning_is_due(sess)
+    if learn_now:
         from src.task_endpoint import resolve_task_endpoint
         t_url, t_model, t_headers = resolve_task_endpoint(
             sess.endpoint_url, sess.model, sess.headers, owner=owner,
@@ -1889,15 +2279,10 @@ def run_post_response_tasks(
             t_url, t_model, t_headers,
         )))
 
-    if (
-        allow_background_extraction
-        and not incognito
-        and not compare_mode
-        and _chat_memory_extract
-        and _should_extract
-        and uprefs.get("auto_memory", True)
-        and character_name
-    ):
+    # The persona's notes are rewritten as a whole, so every second message is enough.
+    _user_messages = sum(1 for item in getattr(sess, "history", None) or []
+                         if (item.get("role") if isinstance(item, dict) else getattr(item, "role", None)) == "user")
+    if may_learn and character_name and _user_messages and _user_messages % 2 == 0:
         if preset_manager is not None:
             from services.memory.memory_extractor import update_persona_memory
             from src.task_endpoint import resolve_task_endpoint

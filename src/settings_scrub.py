@@ -25,6 +25,9 @@ _SENSITIVE_KEY_EXACT = (
     # trigger outbound webhook sends; do not expose it to non-admin settings
     # callers even though it is not secret-shaped.
     "reminder_webhook_integration_id",
+    # Admin-only browser configuration; non-admin settings callers must not
+    # receive the operator's private blocklist URL.
+    "browser_blocklist_url",
 )
 
 
@@ -88,10 +91,6 @@ USER_SETTINGS_ALLOWLIST = frozenset({
     "search_provider",
     "search_result_count",
     "search_safesearch",
-    "stt_enabled",
-    "stt_language",
-    "stt_model",
-    "stt_provider",
     "tts_enabled",
     "tts_model",
     "tts_provider",

@@ -27,7 +27,10 @@ Example (GigaChat):
 
 Scope:
     `llm_verify()` is consumed by the shared async client in `src/llm_core.py`,
-    endpoint probes in `routes/model_routes.py`, and DNS-pinned requests to
+    endpoint probes in `routes/model_routes.py`, the Ajax agent engine in
+    `src/clean_agent_preview.py`, the context window probe in
+    `src/agent_runtime/context_resolution.py`, the photo editor planner in
+    `src/editor_agent_model.py`, and DNS-pinned requests to
     configured image model endpoints in `src/url_safety.py`. The override
     is NOT threaded into web_fetch, search providers, gallery downloads,
     embeddings, webhook delivery, or anything else that hits arbitrary
@@ -41,10 +44,25 @@ import os
 import ssl
 from typing import Optional
 
+import certifi
+
 logger = logging.getLogger(__name__)
 
 
 _extra_bundle_path: Optional[str] = (os.environ.get("LLM_CA_BUNDLE") or "").strip() or None
+
+
+def ssl_context_with_bundled_roots() -> ssl.SSLContext:
+    """Verify against the computer's certificates plus the bundled ones.
+
+    Windows only downloads a root certificate once its own software has needed
+    it, so a fresh install rejects ordinary websites on its own list alone.
+    An operator's SSL_CERT_FILE / SSL_CERT_DIR stays the only list in use.
+    """
+    ctx = ssl.create_default_context()
+    if not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        ctx.load_verify_locations(cafile=certifi.where())
+    return ctx
 
 
 def _build_ssl_context() -> Optional[ssl.SSLContext]:

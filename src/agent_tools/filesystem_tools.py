@@ -14,7 +14,7 @@ import stat
 import sys
 import tempfile
 import time
-from typing import Optional, Dict, Any, Tuple, List
+from typing import TYPE_CHECKING, Optional, Dict, Any, Tuple, List
 
 from src.constants import MAX_READ_CHARS, MAX_DIFF_LINES, MAX_OUTPUT_CHARS
 from src.path_confinement import is_inside, canonical_root
@@ -26,6 +26,9 @@ from src.grep_worker import (
 )
 
 from src.agent_runtime.path_policy import CODENAV_SKIP_DIRS as _CODENAV_SKIP_DIRS
+
+if TYPE_CHECKING:
+    from src.agent_runtime.resource_binding import _BoundParent
 
 _CODENAV_MAX_HITS = 200
 _GREP_TIMEOUT_SECONDS = 20
@@ -154,7 +157,7 @@ def _edit_file_text(original: str, old: str, new: str, replace_all: bool) -> tup
 class EditFileTool:
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.agent_runtime.resource_binding import active_resource_operation
-        from src.tool_execution import _display_tool_path, _resolve_tool_path
+        from src.tool_execution import _display_tool_path, _resolve_write_path
         bound = active_resource_operation()
         try:
             args = json.loads(content) if content.strip().startswith("{") else {}
@@ -176,7 +179,7 @@ class EditFileTool:
         if not isinstance(replace_all, bool):
             return {"error": "edit_file: replace_all must be a boolean", "exit_code": 1}
         try:
-            path = _resolve_tool_path(raw_path)
+            path = _resolve_write_path(raw_path)
         except ValueError as e:
             return {"error": f"edit_file: {_display_file_error(e)}", "exit_code": 1}
         display_path = _display_tool_path(path)
@@ -483,7 +486,7 @@ async def _run_file_mutation(operation):
 
 class WriteFileTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        from src.tool_execution import _display_tool_path, _resolve_tool_path
+        from src.tool_execution import _display_tool_path, _resolve_write_path
         from src.agent_runtime.resource_binding import active_resource_operation
         bound = active_resource_operation()
         original = bound.operation.input if bound is not None else content
@@ -495,7 +498,7 @@ class WriteFileTool:
         if not raw_path:
             return {"error": "write_file: path required", "exit_code": 1}
         try:
-            path = _resolve_tool_path(raw_path)
+            path = _resolve_write_path(raw_path)
         except ValueError as e:
             return {"error": f"write_file: {_display_file_error(e)}", "exit_code": 1}
         display_path = _display_tool_path(path)
@@ -662,7 +665,7 @@ class WriteFileTool:
 @dataclass
 class _StagedPatchFile:
     path: str
-    parent: int
+    parent: "_BoundParent"
     name: str
     old: bytes | None
     original: tuple[int, int] | None
@@ -676,7 +679,7 @@ class _StagedPatchFile:
 def _patch_file_at(parent, name, expected):
     """Read the exact directory entry without following a replacement link."""
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+        fd = parent.open_existing(name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0), expected)
     except FileNotFoundError:
         if expected is not None:
             raise ValueError("An existing patch target disappeared") from None
@@ -695,7 +698,7 @@ def _patch_file_at(parent, name, expected):
 
 
 def _commit_bound_patch(bound, ops):
-    """Stage and verify a local patch below pinned parents with rollback on error."""
+    """Stage and verify a local patch below sealed parents with rollback on error."""
     from src.agent_runtime.journal import record_legacy_patch_progress, record_local_patch_post_state
 
     entries = []
@@ -723,27 +726,26 @@ def _commit_bound_patch(bound, ops):
                     raise ValueError("Patch add target already exists")
                 if len(resource.ancestors) < len(Path(resource.path).relative_to(resource.root.path).parts):
                     mark_mutation()
-                fd, name, _ = stack.enter_context(bound._open_parent(
+                parent, name, _ = stack.enter_context(bound._open_parent(
                     resource.path, create_parents=kind == "add", created_parents=created))
                 original = (resource.identity.device, resource.identity.inode) if resource.identity else None
-                info, old = _patch_file_at(fd, name, original)
+                info, old = _patch_file_at(parent, name, original)
                 new = None
                 if kind == "add":
                     new = op["content"].encode("utf-8")
                 elif kind == "update":
                     text = old.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
                     new = _apply_patch_hunks(text, op["hunks"], op["path"]).encode("utf-8")
-                entry = _StagedPatchFile(resource.path, fd, name, old, original, new)
+                entry = _StagedPatchFile(resource.path, parent, name, old, original, new)
                 entries.append(entry)
                 if new is not None:
                     stage = ".odysseus-patch-" + secrets.token_hex(16)
-                    handle = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
-                                     0o600, dir_fd=fd)
+                    handle = parent.create(stage, 0o600)
                     entry.staged = stage
                     with os.fdopen(handle, "wb") as stream:
                         stream.write(new)
                         stream.flush()
-                        if info is not None:
+                        if info is not None and hasattr(os, "fchmod"):
                             os.fchmod(stream.fileno(), info.st_mode & 0o777)
                         os.fsync(stream.fileno())
                         staged_info = os.fstat(stream.fileno())
@@ -751,7 +753,7 @@ def _commit_bound_patch(bound, ops):
 
             def enforce_parent(entry):
                 with bound._open_parent(entry.path, created_parents=created) as (parent, _, _):
-                    if not os.path.samestat(os.fstat(parent), os.fstat(entry.parent)):
+                    if not parent.same_directory(entry.parent):
                         raise ValueError("A patch parent changed before settlement")
 
             def enforce_postimage(entry):
@@ -765,7 +767,7 @@ def _commit_bound_patch(bound, ops):
                 mark_mutation()
                 if entry.original is not None:
                     backup = ".odysseus-patch-backup-" + secrets.token_hex(16)
-                    os.rename(entry.name, backup, src_dir_fd=entry.parent, dst_dir_fd=entry.parent)
+                    entry.parent.rename(entry.name, backup)
                     entry.backup = backup
                     enforce_preimage(entry, backup)
                 if entry.staged is not None:
@@ -774,12 +776,11 @@ def _commit_bound_patch(bound, ops):
                     _, staged = _patch_file_at(entry.parent, entry.staged, entry.installed)
                     if staged != entry.new:
                         raise ValueError("Staged patch content changed before publication")
-                    os.link(entry.staged, entry.name, src_dir_fd=entry.parent,
-                            dst_dir_fd=entry.parent, follow_symlinks=False)
+                    entry.parent.link(entry.staged, entry.name)
                     entry.published = True
-                    os.unlink(entry.staged, dir_fd=entry.parent)
+                    entry.parent.unlink(entry.staged)
                     entry.staged = None
-                os.fsync(entry.parent)
+                entry.parent.sync()
 
             for entry in entries:
                 enforce_parent(entry)
@@ -790,12 +791,12 @@ def _commit_bound_patch(bound, ops):
                 try:
                     if entry.published:
                         enforce_postimage(entry)
-                        os.unlink(entry.name, dir_fd=entry.parent)
+                        entry.parent.unlink(entry.name)
                     if entry.backup is not None:
-                        os.link(entry.backup, entry.name, src_dir_fd=entry.parent,
-                                dst_dir_fd=entry.parent, follow_symlinks=False)
-                        os.unlink(entry.backup, dir_fd=entry.parent)
-                    os.fsync(entry.parent)
+                        enforce_preimage(entry, entry.backup)
+                        entry.parent.link(entry.backup, entry.name)
+                        entry.parent.unlink(entry.backup)
+                    entry.parent.sync()
                 except (OSError, ValueError):
                     restored = False
             result = {"error": f"apply_patch: {error}", "exit_code": 1}
@@ -810,9 +811,9 @@ def _commit_bound_patch(bound, ops):
             try:
                 for entry in entries:
                     if entry.backup is not None:
-                        os.unlink(entry.backup, dir_fd=entry.parent)
-                        os.fsync(entry.parent)
-            except OSError:
+                        entry.parent.unlink(entry.backup)
+                        entry.parent.sync()
+            except (OSError, ValueError):
                 record_legacy_patch_progress("uncertain")
                 return {"error": "Patch was applied but backup cleanup could not be verified.", "exit_code": 1,
                         "mutation_attempted": True, "effect_uncertain": True,
@@ -821,8 +822,8 @@ def _commit_bound_patch(bound, ops):
             for entry in entries:
                 if entry.staged is not None:
                     try:
-                        os.unlink(entry.staged, dir_fd=entry.parent)
-                    except OSError:
+                        entry.parent.unlink(entry.staged)
+                    except (OSError, ValueError):
                         logging.getLogger(__name__).warning("Could not remove a staged patch file",
                                                            exc_info=True)
 
@@ -870,7 +871,7 @@ class ApplyPatchTool:
         corruption when the model patches stale context.
         """
         from src.agent_runtime.journal import record_legacy_patch_progress
-        from src.tool_execution import _resolve_tool_path
+        from src.tool_execution import _resolve_write_path
 
         patch_text = content or ""
         stripped = patch_text.strip()
@@ -910,7 +911,7 @@ class ApplyPatchTool:
                 return {"error": "apply_patch: no file operations found", "exit_code": 1}
             prepared = []
             for op in ops:
-                path = _resolve_tool_path(op["path"])
+                path = _resolve_write_path(op["path"])
                 kind = op["kind"]
                 if kind == "add":
                     if os.path.exists(path):

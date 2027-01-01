@@ -10,6 +10,18 @@ import pytest
 from evaluation.e02.runner import CONFIG
 
 
+@pytest.fixture(autouse=True)
+def _external_context_gate_enabled(monkeypatch):
+    """Keep dev's prompt-injection gate assertions under safeguard-on mode."""
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
+
+
 @pytest.mark.parametrize('messages', [
     [{'role': 'tool', 'tool_call_id': 'missing', 'content': 'x'}],
     [{'role': 'assistant', 'tool_calls': [{'id': 'a'}]}, {'role': 'user', 'content': 'next'}],

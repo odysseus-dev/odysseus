@@ -4,6 +4,22 @@ import { addDocToTabs } from '../../application/documentSession.js';
 import { API_BASE, docs, _lastSessionId } from "../../application/documentState.js";
 
 import { _renderComposeAttachments } from "./attachments.js";
+import { _buildSignedReplyContent } from '../../domain/signedReplyDraft.js';
+
+async function _fetchSourceEmail(uid, folder, accountId) {
+    if (!uid) return null;
+    try {
+      const url = new URL(`${API_BASE}/api/email/read/${encodeURIComponent(uid)}`, window.location.href);
+      url.searchParams.set('folder', folder || 'INBOX');
+      if (accountId) url.searchParams.set('account_id', accountId);
+      const res = await fetch(url.toString(), { credentials: 'same-origin' });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      return data && !data.error ? data : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
 export async function _sendSignedReply(docId) {
     const doc = docs.get(docId);
@@ -42,16 +58,12 @@ export async function _sendSignedReply(docId) {
       }
     }
 
-    // 2) Otherwise create a fresh email draft.
-    const headerLines = [
-      `To: ${reply.to || ''}`,
-      `Subject: ${reply.subject || ''}`,
-      reply.in_reply_to ? `In-Reply-To: ${reply.in_reply_to}` : null,
-      reply.references ? `References: ${reply.references}` : null,
-      reply.source_uid ? `X-Source-UID: ${reply.source_uid}` : null,
-      reply.source_folder ? `X-Source-Folder: ${reply.source_folder}` : null,
-    ].filter(Boolean);
-    const content = headerLines.join('\n') + '\n---\n\nHi' + (reply.to_name ? ' ' + reply.to_name.split(/\s+/)[0] : '') + ',\n\nPlease find the signed copy attached.\n\nBest,\n';
+    // 2) Otherwise create a fresh email draft, addressed and quoted like a
+    //    normal Reply All on the source email.
+    const accountId = reply.account_id || doc.sourceEmailAccountId || null;
+    const original = await _fetchSourceEmail(reply.source_uid || doc.sourceEmailUid,
+      reply.source_folder || doc.sourceEmailFolder, accountId);
+    const content = _buildSignedReplyContent(reply, original, window._myEmailAddresses || []);
 
     let draftId = null;
     try {
@@ -95,7 +107,7 @@ export async function _sendSignedReply(docId) {
     if (draft) {
       draft._composeAtts = [att];
       draft._draftForMessageId = mid;
-      if (reply.account_id) draft._draftAccountId = reply.account_id;
+      if (accountId) draft._draftAccountId = accountId;
     }
 
     await loadDocument(draftId);

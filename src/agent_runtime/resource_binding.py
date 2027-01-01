@@ -8,13 +8,16 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import errno
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import secrets
 import stat
 from urllib.parse import unquote, urlsplit
 
 from src.agent_runtime.authority import ExactOperation
+from src.agent_runtime.identity import _is_link_info, _raw_path_has_link
 from src.agent_runtime.resources import FileObjectIdentity, FilesystemResource, FilesystemRoot, ResourceIdentityError
 from src.path_confinement import canonical_root, confine
 
@@ -22,7 +25,140 @@ from src.path_confinement import canonical_root, confine
 NATIVE_FILESYSTEM_TOOLS = frozenset({
     "read_file", "write_file", "edit_file", "apply_patch", "ls", "glob", "grep",
 })
-_DIRFD_LINK_SUPPORTED = os.link in os.supports_dir_fd and os.unlink in os.supports_dir_fd
+_DIRFD_LINK_SUPPORTED = getattr(os, "link", None) in os.supports_dir_fd and os.unlink in os.supports_dir_fd
+_DIRECTORY_OPS = {os.open, os.mkdir}
+
+
+def _has_directory_fds():
+    return (_DIRECTORY_OPS <= os.supports_dir_fd
+            and all(hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC")))
+
+
+def _checked_stat(path, kind):
+    info = os.lstat(path)
+    matches = stat.S_ISDIR(info.st_mode) if kind == "directory" else stat.S_ISREG(info.st_mode)
+    if not matches or _is_link_info(Path(path), info):
+        raise ResourceIdentityError("Sealed path contains a link or unexpected file type")
+    return info
+
+
+@dataclass(frozen=True)
+class _BoundParent:
+    """A pinned directory or, without dir_fd, a chain to recheck before each use."""
+    fd: int | None
+    chain: tuple[tuple[str, FileObjectIdentity], ...] = ()
+
+    def validate(self):
+        for path, expected in self.chain:
+            info = _checked_stat(path, "directory")
+            if (info.st_dev, info.st_ino) != (expected.device, expected.inode):
+                raise ResourceIdentityError("Sealed parent directory changed")
+
+    def _path(self, name):
+        self.validate()
+        return os.path.join(self.chain[-1][0], name)
+
+    def same_directory(self, other):
+        if self.fd is None or other.fd is None:
+            return self.chain == other.chain
+        return os.path.samestat(os.fstat(self.fd), os.fstat(other.fd))
+
+    def stat_file(self, name):
+        if self.fd is not None:
+            return os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        return _checked_stat(self._path(name), "file")
+
+    def open_existing(self, name, flags, expected, mode=0o666):
+        if self.fd is not None:
+            return os.open(name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=self.fd)
+        # Windows cannot pin the directory. Check both the name and the
+        # opened object before giving the caller a non-truncating handle.
+        before = self.stat_file(name)
+        if (before.st_dev, before.st_ino) != expected:
+            raise ResourceIdentityError("Sealed filesystem identity changed")
+        return self._checked_open(name, flags, mode, before)
+
+    def create(self, name, mode):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if self.fd is not None:
+            return os.open(name, flags | os.O_CLOEXEC, mode, dir_fd=self.fd)
+        return self._checked_open(name, flags, mode)
+
+    def _checked_open(self, name, flags, mode, before=None):
+        fd = os.open(self._path(name), flags | getattr(os, "O_BINARY", 0), mode)
+        try:
+            opened = os.fstat(fd)
+            if ((before is not None and not os.path.samestat(before, opened))
+                    or not os.path.samestat(opened, self.stat_file(name))
+                    or (before is None and opened.st_nlink != 1)):
+                raise ResourceIdentityError("Sealed filesystem identity changed during open")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def link(self, source, target):
+        if self.fd is not None:
+            os.link(source, target, src_dir_fd=self.fd, dst_dir_fd=self.fd, follow_symlinks=False)
+        else:
+            os.link(self._path(source), self._path(target))
+
+    def rename(self, source, target):
+        if self.fd is not None:
+            os.rename(source, target, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        else:
+            os.rename(self._path(source), self._path(target))
+
+    def unlink(self, name):
+        if self.fd is not None:
+            os.unlink(name, dir_fd=self.fd)
+        else:
+            os.unlink(self._path(name))
+
+    def sync(self):
+        if self.fd is not None:
+            os.fsync(self.fd)
+
+
+def _checked_parent(resource, relative, create_parents, created_parents):
+    observed = {ancestor.path: ancestor.identity for ancestor in resource.ancestors}
+    chain = [(resource.root.path, resource.root.identity)]
+    for part in relative[:-1]:
+        path = os.path.join(chain[-1][0], part)
+        expected = observed.get(path)
+        if expected is None and created_parents is not None:
+            expected = created_parents.get(path)
+        if expected is None:
+            if not create_parents:
+                raise ResourceIdentityError("Sealed parent directory is missing")
+            _BoundParent(None, tuple(chain)).validate()
+            os.mkdir(path)
+            info = _checked_stat(path, "directory")
+            expected = FileObjectIdentity(info.st_dev, info.st_ino, "directory")
+            if created_parents is not None:
+                created_parents[path] = expected
+        chain.append((path, expected))
+    parent = _BoundParent(None, tuple(chain))
+    parent.validate()
+    return parent
+
+
+def _create_stage(parent, mode):
+    """Prefer unnamed Linux staging. Only unsupported features allow a retry."""
+    if parent.fd is not None and hasattr(os, "O_TMPFILE") and os.path.isdir("/proc/self/fd"):
+        try:
+            return os.open(".", os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC, mode, dir_fd=parent.fd), None
+        except OSError as error:
+            if error.errno not in {errno.EOPNOTSUPP, errno.EINVAL, errno.EISDIR, errno.ENOSYS}:
+                raise
+    name = ".odysseus-write-" + secrets.token_hex(16)
+    return parent.create(name, mode), name
+
+
+def _remove_stage(parent, name, info):
+    if not os.path.samestat(info, parent.stat_file(name)):
+        raise ResourceIdentityError("Staged file identity changed")
+    parent.unlink(name)
 
 
 def local_pdf_selector(content):
@@ -44,7 +180,9 @@ def local_pdf_selector(content):
         if parsed.netloc not in {"", "localhost"} or parsed.query or parsed.fragment:
             raise ValueError("Invalid local PDF URL")
         return unquote(parsed.path)
-    if os.path.isabs(source) or (local and "://" not in source):
+    # The reader accepts these forms on every system, so the answer must not
+    # depend on what this system calls an absolute path.
+    if PureWindowsPath(source).anchor or (local and "://" not in source):
         return source
     return None
 
@@ -135,7 +273,7 @@ class BoundFilesystemOperation:
 
     @contextmanager
     def _open_parent(self, selector, *, create_parents=False, read_only=False, created_parents=None):
-        """Pin the sealed parent directory and yield its descriptor and leaf."""
+        """Pin the sealed parent when supported, otherwise recheck its entire chain."""
         # A patch can add multiple files under the same directories that it
         # creates during this dispatch. Only those newly observed inodes may
         # extend the original sealed ancestor chains.
@@ -150,9 +288,10 @@ class BoundFilesystemOperation:
         relative = Path(path).relative_to(resource.root.path).parts
         if not relative:
             raise ResourceIdentityError("Filesystem root is not a file target")
-        if (not all(hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC"))
-                or os.open not in os.supports_dir_fd or os.mkdir not in os.supports_dir_fd):
-            raise ResourceIdentityError("Descriptor-bound filesystem operations are unavailable")
+        if not _has_directory_fds():
+            parent = _checked_parent(resource, relative, create_parents, created_parents)
+            yield parent, relative[-1], resource
+            return
         directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
         root_fd = os.open(resource.root.path, directory_flags)
         current_fd = root_fd
@@ -187,7 +326,7 @@ class BoundFilesystemOperation:
                     os.close(current_fd)
                 current_fd = next_fd
                 current_path = next_path
-            yield current_fd, relative[-1], resource
+            yield _BoundParent(current_fd), relative[-1], resource
         finally:
             if current_fd != root_fd:
                 os.close(current_fd)
@@ -195,7 +334,7 @@ class BoundFilesystemOperation:
 
     @contextmanager
     def open_file(self, selector, *, create_parents=False, mode=0o666, read_only=False, write_only=False):
-        """Open an existing sealed regular file through no-follow descriptors."""
+        """Open an existing sealed regular file without accepting a substituted object."""
         if read_only and write_only:
             raise ValueError("File descriptor cannot be both read-only and write-only")
         if create_parents:
@@ -204,10 +343,10 @@ class BoundFilesystemOperation:
         binding = next((b for b in self.bindings if b.resource.path == path), None)
         if binding is not None and binding.resource.identity is None:
             raise ResourceIdentityError("Sealed missing target requires atomic publication")
-        with self._open_parent(selector, create_parents=create_parents, read_only=read_only) as (parent_fd, name, resource):
+        with self._open_parent(selector, create_parents=create_parents, read_only=read_only) as (parent, name, resource):
             access = os.O_RDONLY if read_only else os.O_WRONLY if write_only else os.O_RDWR
-            flags = access | os.O_NOFOLLOW | os.O_CLOEXEC
-            target_fd = os.open(name, flags, mode, dir_fd=parent_fd)
+            expected = (resource.identity.device, resource.identity.inode)
+            target_fd = parent.open_existing(name, access, expected, mode)
             try:
                 self._require_identity(target_fd, resource.identity)
                 if not read_only and os.fstat(target_fd).st_nlink != 1:
@@ -220,14 +359,15 @@ class BoundFilesystemOperation:
         """Publish complete bytes for a sealed missing target without replacement."""
         if not isinstance(content, bytes):
             raise TypeError("Published file content must be bytes")
-        if not _DIRFD_LINK_SUPPORTED or not hasattr(os, "O_TMPFILE"):
+        if not hasattr(os, "link") or (_has_directory_fds() and not _DIRFD_LINK_SUPPORTED):
             raise ResourceIdentityError("Descriptor-bound atomic publication is unavailable")
-        with self._open_parent(selector, create_parents=create_parents) as (parent_fd, name, resource):
+        with self._open_parent(selector, create_parents=create_parents) as (parent, name, resource):
             if resource.identity is not None:
                 raise ResourceIdentityError("Atomic publication requires a sealed missing target")
-            flags = os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC
-            stage_fd = os.open(".", flags, mode, dir_fd=parent_fd)
+            stage_fd, stage = _create_stage(parent, mode)
+            info = None
             try:
+                info = os.fstat(stage_fd)
                 remaining = memoryview(content)
                 while remaining:
                     written = os.write(stage_fd, remaining)
@@ -235,17 +375,33 @@ class BoundFilesystemOperation:
                         raise OSError("Staged file write made no progress")
                     remaining = remaining[written:]
                 os.fsync(stage_fd)
-                os.link(f"/proc/self/fd/{stage_fd}", name,
-                        dst_dir_fd=parent_fd, follow_symlinks=True)
-                os.fsync(parent_fd)
+                if stage is None:
+                    os.link(f"/proc/self/fd/{stage_fd}", name,
+                            dst_dir_fd=parent.fd, follow_symlinks=True)
+                else:
+                    if parent.fd is None:
+                        # Windows cannot unlink a stage held open by the CRT.
+                        closing, stage_fd = stage_fd, None
+                        os.close(closing)
+                    staged = parent.stat_file(stage)
+                    if not os.path.samestat(info, staged) or staged.st_nlink != 1:
+                        raise ResourceIdentityError("Staged file identity changed")
+                    parent.link(stage, name)
+                    _remove_stage(parent, stage, info)
+                    stage = None
+                parent.sync()
                 published = FilesystemResource.resolve(resource.root, resource.path)
-                info = os.fstat(stage_fd)
                 if (published.path != resource.path or published.identity !=
                         FileObjectIdentity(info.st_dev, info.st_ino, "file")):
                     raise ResourceIdentityError("Published file is not visible at the sealed target")
                 return published.identity
             finally:
-                os.close(stage_fd)
+                try:
+                    if stage_fd is not None:
+                        os.close(stage_fd)
+                finally:
+                    if stage is not None and info is not None:
+                        _remove_stage(parent, stage, info)
 
     @staticmethod
     def _require_identity(fd, expected):
@@ -275,6 +431,8 @@ def _resolve(roots, selector, *, workspace, allow_missing):
             raise ValueError("Relative resource path has no unambiguous server root")
     for root in roots:
         try:
+            if not _has_directory_fds() and _raw_path_has_link(value, root.path, Path(root.path)):
+                continue
             return FilesystemResource.resolve(root, value, allow_missing=allow_missing)
         except (ValueError, OSError, RuntimeError):
             continue
@@ -304,6 +462,9 @@ def resolve_filesystem_operation(operation, *, roots, workspace="", request_id="
 
     def bind(selector, role, *, missing=False):
         resource = _resolve(roots, selector, workspace=workspace, allow_missing=missing)
+        if role in {"target", "destination"}:
+            from src.tool_execution import require_not_own_code
+            require_not_own_code(resource.path)
         bindings.append(ResourceBinding(role, resource))
         return resource.path
 

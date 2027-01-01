@@ -9,27 +9,14 @@ from fastapi import APIRouter, HTTPException, Request, Form
 
 from core.database import get_db_session, ApiToken
 from core.middleware import require_admin
+from src.api_token_capabilities import (
+    ALL_API_TOKEN_SCOPES as ALLOWED_SCOPES,
+    COOKBOOK_READ_SCOPES as COOKBOOK_SCOPES,
+)
 from src.auth_helpers import get_current_user, require_user
 
 MAX_NAME_LEN = 100
 DEFAULT_SCOPES = "chat"
-COOKBOOK_SCOPES = {"cookbook:read", "cookbook:launch"}
-ALLOWED_SCOPES = {
-    "chat",
-    "todos:read",
-    "todos:write",
-    "documents:read",
-    "documents:write",
-    "email:read",
-    "email:draft",
-    "email:send",
-    "calendar:read",
-    "calendar:write",
-    "memory:read",
-    "memory:write",
-    "cookbook:read",
-    "cookbook:launch",
-}
 TOKEN_PROFILES = {
     "chat": ["chat"],
     "codex_todos": ["todos:read", "todos:write"],
@@ -93,7 +80,10 @@ def _validate_self_scopes(request: Request, user: str, scopes: list[str]) -> Non
 
 
 def setup_api_token_routes() -> APIRouter:
-    router = APIRouter(prefix="/api", tags=["api_tokens"])
+    from fastapi import Depends
+    from src.agent_runtime.authority import refuse_internal_tool_request
+    router = APIRouter(prefix="/api", tags=["api_tokens"],
+                       dependencies=[Depends(refuse_internal_tool_request)])
 
     @router.get("/tokens")
     def list_tokens(request: Request):

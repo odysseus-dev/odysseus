@@ -85,12 +85,6 @@ export function wireDocumentTabs({
       const idx = _openDocuments.findIndex((d) => d.id === id);
       if (idx < 0) return;
       _openDocuments.splice(idx, 1);
-      if (!_openDocuments.length) {
-        window.__galleryAllowCloseEditor = true;
-        try { window.geGalleryCloseEditor?.(); } catch (_) {}
-        window.__galleryAllowCloseEditor = false;
-        return;
-      }
       if (state.documentId === id) {
         const next = _openDocuments[Math.max(0, idx - 1)];
         if (next) {

@@ -26,9 +26,8 @@
  *   doFillSelection:       () => void,
  *   rotateAllLayers:       (deg: number) => void,
  *   flipAllLayers:         (axis: 'h' | 'v') => void,
- *   rotateActiveLayer:     (deg: number) => void,
- *   flipActiveLayer:       (axis: 'h' | 'v') => void,
  *   applyGaussianBlur:     () => void,
+ *   openLiquify:           () => void,
  *   applyZoomBlur:         () => void,
  *   addRetainedGaussianBlur: () => void,
  *   addRetainedEffect:     (type: string) => void,
@@ -60,7 +59,6 @@ export function wireTopbarMenus({
   saveState, composite, fitZoom, renderLayerPanel,
   promptCanvasSize, doFillSelection,
   rotateAllLayers, rotateAllLayersArbitrary, openPerspectiveCrop, flipAllLayers,
-  rotateActiveLayer, flipActiveLayer,
   applyGaussianBlur, applyZoomBlur, applyMotionBlur, applyNoise, applyDespeckle, applyDehaze,
   applyPixelate, applyCrystallize, applyEmboss, applyFindEdges, applyGlowingEdges, applySolarize,
   applyOffset, applyBoxBlur, applySurfaceBlur, applyCustom,
@@ -77,7 +75,7 @@ export function wireTopbarMenus({
   selectAll, deselectSelection, reselectSelection, invertSelection,
   transformSelection, refineSelection, colorRange, selectAndMask,
   saveNamedSelection, loadNamedSelection, deleteNamedSelection,
-  setColorMode, uiModule,
+  setColorMode, openLiquify, uiModule,
 }) {
   function finishGeometryChange(newW, newH, message) {
     const sizeLabel = document.getElementById('ge-canvas-size');
@@ -165,7 +163,6 @@ export function wireTopbarMenus({
         const action = item.dataset.imageAction;
         if (action === 'canvas-size') canvasSizePrompt();
         else if (action === 'image-size') imageSizePrompt();
-        else if (action === 'selection') document.getElementById('ge-edge-menu-btn')?.click();
         else if (action === 'fill') doFillSelection();
         else if (action === 'rotate-90') rotateAllLayers(90);
         else if (action === 'rotate-180') rotateAllLayers(180);
@@ -359,6 +356,7 @@ export function wireTopbarMenus({
         else if (action === 'effect-preset-white-outline') addRetainedEffect?.('stroke', 'white-outline');
         else if (action === 'blur-gaussian') applyGaussianBlur?.();
         else if (action === 'dehaze') applyDehaze?.();
+        else if (action === 'liquify') openLiquify?.();
         else if (action === 'blur-zoom') applyZoomBlur?.();
         else if (action === 'blur-motion') applyMotionBlur?.();
         else if (action === 'radial-blur') applyZoomBlur?.();
@@ -427,32 +425,6 @@ export function wireTopbarMenus({
     }
   }
 
-  // ── Resize popup (preset items + Custom… → resizeCustomPrompt) ──
-  {
-    const btn = document.getElementById('ge-resize-menu-btn');
-    const menu = document.getElementById('ge-resize-menu');
-    if (btn && menu) {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const willOpen = menu.hidden;
-        if (willOpen) closeOtherTopbarMenus('ge-resize-menu');
-        menu.hidden = !menu.hidden;
-      });
-      menu.querySelectorAll('[data-resize-w]').forEach(item => {
-        item.addEventListener('click', () => {
-          menu.hidden = true;
-          applyCanvasResize(parseInt(item.dataset.resizeW, 10), parseInt(item.dataset.resizeH, 10));
-        });
-      });
-      menu.querySelector('[data-resize-custom]')?.addEventListener('click', () => {
-        menu.hidden = true;
-        canvasSizePrompt();
-      });
-      registerDocClickAway((e) => {
-        if (!menu.hidden && !menu.contains(e.target) && e.target !== btn) menu.hidden = true;
-      });
-    }
-  }
 
   return {
     applyCanvasResize,

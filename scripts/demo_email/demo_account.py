@@ -28,7 +28,6 @@ from core.database import (  # noqa: E402
     lock_email_account_owner_mutations,
 )
 from sqlalchemy import or_  # noqa: E402
-from src.secret_storage import encrypt  # noqa: E402
 
 NAME = "Demo"
 IMAP_USER = "demo@odysseus.local"
@@ -134,14 +133,14 @@ def setup() -> int:
         acct.imap_host = "localhost"
         acct.imap_port = 31143
         acct.imap_user = IMAP_USER
-        acct.imap_password = encrypt(IMAP_PASSWORD)
+        acct.imap_password = IMAP_PASSWORD
         acct.imap_starttls = True
         # Local-only: no real SMTP. Point at a dead local port so an accidental
         # "Send" during the demo fails locally instead of mailing anyone.
         acct.smtp_host = "localhost"
         acct.smtp_port = 2525
         acct.smtp_user = IMAP_USER
-        acct.smtp_password = encrypt(IMAP_PASSWORD)
+        acct.smtp_password = IMAP_PASSWORD
         acct.from_address = IMAP_USER
         db.commit()
         state = "default" if acct.is_default else "non-default"

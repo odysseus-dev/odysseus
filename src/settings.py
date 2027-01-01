@@ -9,7 +9,7 @@ import json
 import time
 import logging
 import os
-from typing import Any
+from typing import Any, Optional
 
 from src.constants import SETTINGS_FILE, FEATURES_FILE
 
@@ -49,6 +49,8 @@ DEFAULT_SETTINGS = {
     # have been observed inventing signatures and sending to real
     # recipients without confirmation.
     "agent_email_confirm": True,
+    # Address of the Ajax Router (tool picker) that Cookbook started; "" = none.
+    "ajax_router_url": "",
     "image_gen_enabled": False,
     "image_model": "",
     "image_edit_model": "",
@@ -71,10 +73,13 @@ DEFAULT_SETTINGS = {
     "tts_model": "tts-1",
     "tts_voice": "alloy",
     "tts_speed": "1",
-    "stt_enabled": False,
-    "stt_provider": "disabled",
-    "stt_model": "base",
-    "stt_language": "",
+    # Custom TTS endpoint URL. Only used when tts_provider is "custom";
+    # configured ModelEndpoints use endpoint:<id>. OpenAI-compatible servers
+    # use /audio/speech; xAI/Grok URLs use native /v1/tts; OpenRouter GPT Audio
+    # models use /chat/completions streaming audio.
+    "tts_endpoint_url": "",
+    "tts_api_key": "",
+    "tts_api_key_endpoint": "",
     "search_provider": "searxng",
     # Default fallback chain — when the primary provider fails or
     # rate-limits, we try DuckDuckGo next. Free, no API key required, so
@@ -102,6 +107,9 @@ DEFAULT_SETTINGS = {
     # niche search instances.
     # You.com honors safesearch=off|moderate|strict on both free and keyed paths.
     "search_safesearch": "strict",
+    # Admin-global URL for a plain-text custom blocklist used by Private
+    # Browser for every user. Empty disables the remote list.
+    "browser_blocklist_url": "",
     "brave_api_key": "",
     "google_pse_key": "",
     "google_pse_cx": "",
@@ -129,6 +137,21 @@ DEFAULT_SETTINGS = {
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",  # retired: see RETIRED_SETTING_KEYS
+    # Native Windows and macOS have no sandbox for the agent's Bash and Python.
+    # On runs them unsandboxed in a signed-in administrator's live chat; off refuses
+    # them there. Linux always uses its sandbox and ignores this.
+    "agent_unsandboxed_commands": True,
+    # Prompt-injection guard: when on, tools that read private data or mutate
+    # state require approval after the run has seen untrusted external content.
+    "external_untrusted_context_gate": False,
+    # Suggested follow-up chips under assistant answers (search, browse and
+    # model-generated questions). Env ODYSSEUS_SPEC_FOLLOWUPS can still force
+    # them off for a deployment.
+    "followup_suggestions": True,
+    # Signed-in administrators get full tool access in live chats by default.
+    # Turn it off in Settings to restore narrow per-request
+    # authority (explicitly disabled tools and policy restrictions still apply).
+    "preview_full_access": True,
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"
@@ -147,7 +170,6 @@ DEFAULT_SETTINGS = {
     # want to actually use (e.g. 900_000 to fill a 1M-context model). See
     # `compute_input_token_budget`.
     "agent_input_token_hard_max": 200_000,
-    "agent_stream_timeout_seconds": 300,
     "auto_compact_threshold_percent": 85,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
@@ -183,15 +205,11 @@ DEFAULT_SETTINGS = {
     "utility_reasoning_effort": "",
     "teacher_model": "",
     "teacher_enabled": False,
-    "teacher_tier2_enabled": False,
     # Skills: minimum self-reported confidence for an auto-written (LLM-authored)
     # DRAFT skill to be injected into the agent prompt. Published skills always
     # qualify. Keeps low-confidence auto-skills out of context until they're
     # vetted/published. 0 disables the gate.
     "skill_autosave_min_confidence": 0.85,
-    # Max relevant skills injected into the prompt for one request. The skills
-    # library can grow beyond this; cleanup/retirement is an explicit review flow.
-    "skill_max_injected": 3,
     # Reminders
     "reminder_channel": "browser",   # "browser" | "email" | "ntfy" | "webhook"
     "reminder_llm_synthesis": False,
@@ -261,13 +279,118 @@ def load_settings() -> dict:
 
     saved = read_optional_json(SETTINGS_FILE, store="settings")
     merged = {**DEFAULT_SETTINGS, **saved}
+    # Missing switches use the product defaults. Malformed saved values must
+    # never opt a user into broader authority or disable approval.
+    merged["preview_full_access"] = merged["preview_full_access"] is True
+    merged["external_untrusted_context_gate"] = merged["external_untrusted_context_gate"] is not False
     _settings_cache = (now, merged)
     return merged
 
 
+def canonical_tts_destination(url: Any) -> str:
+    """Normalize a custom TTS endpoint URL for destination-binding checks.
+
+    Preserves scheme, host, non-default port, path (minus trailing slash),
+    params, and query so changing host, port, or path produces a different
+    destination key.
+    """
+    if not isinstance(url, str):
+        return ""
+    raw = url.strip()
+    if not raw:
+        return ""
+    from urllib.parse import urlparse, urlunparse
+
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return raw.rstrip("/")
+    scheme = (parsed.scheme or "").lower()
+    hostname = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    if hostname:
+        host_part = f"[{hostname}]" if ":" in hostname else hostname
+        netloc = host_part if (port is None or default_port) else f"{host_part}:{port}"
+        if parsed.username:
+            userinfo = parsed.username
+            if parsed.password:
+                userinfo += f":{parsed.password}"
+            netloc = f"{userinfo}@{netloc}"
+    else:
+        netloc = (parsed.netloc or "").lower()
+    path = (parsed.path or "").rstrip("/")
+    return urlunparse((scheme, netloc, path, parsed.params, parsed.query, ""))
+
+
+def bind_tts_api_key_to_destination(
+    settings: dict,
+    *,
+    prev: Optional[dict] = None,
+    explicit_keys: Optional[set] = None,
+) -> dict:
+    """Bind ``tts_api_key`` to its canonical ``tts_endpoint_url`` destination.
+
+    Ensures a saved bearer key is never silently carried over when the custom
+    TTS destination changes, supports explicit clearing (empty string), and
+    clears orphaned keys when no destination URL is configured.
+    """
+    if not isinstance(settings, dict):
+        return settings
+    prev = prev if isinstance(prev, dict) else {}
+
+    raw_key = settings.get("tts_api_key", "")
+    new_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    raw_prev_key = prev.get("tts_api_key", "")
+    prev_key = raw_prev_key.strip() if isinstance(raw_prev_key, str) else ""
+
+    new_dest = canonical_tts_destination(settings.get("tts_endpoint_url", ""))
+    prev_dest = canonical_tts_destination(prev.get("tts_endpoint_url", ""))
+    bound_dest = canonical_tts_destination(settings.get("tts_api_key_endpoint", ""))
+    if not bound_dest:
+        bound_dest = canonical_tts_destination(prev.get("tts_api_key_endpoint", ""))
+
+    if not new_key or not new_dest:
+        settings["tts_api_key"] = ""
+        settings["tts_api_key_endpoint"] = ""
+        return settings
+
+    if explicit_keys is not None:
+        key_explicitly_supplied = "tts_api_key" in explicit_keys
+        if key_explicitly_supplied:
+            settings["tts_api_key"] = new_key
+            settings["tts_api_key_endpoint"] = new_dest
+            return settings
+        existing_dest = bound_dest or prev_dest
+        if existing_dest and existing_dest != new_dest:
+            settings["tts_api_key"] = ""
+            settings["tts_api_key_endpoint"] = ""
+            return settings
+        settings["tts_api_key"] = new_key
+        settings["tts_api_key_endpoint"] = new_dest
+        return settings
+
+    # Generic save_settings() path where caller passed the full settings dict.
+    existing_dest = bound_dest or prev_dest
+    if existing_dest and existing_dest != new_dest and new_key == prev_key:
+        settings["tts_api_key"] = ""
+        settings["tts_api_key_endpoint"] = ""
+        return settings
+
+    settings["tts_api_key"] = new_key
+    settings["tts_api_key_endpoint"] = new_dest
+    return settings
+
+
 def save_settings(settings: dict):
     """Persist settings to disk (atomic; see core.atomic_io)."""
-    from core.optional_json import write_optional_json
+    from core.optional_json import read_optional_json, write_optional_json
+
+    prev = read_optional_json(SETTINGS_FILE, store="settings")
+    bind_tts_api_key_to_destination(settings, prev=prev)
     write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
     _invalidate_caches()
 
@@ -292,20 +415,6 @@ def get_setting(key: str, default: Any = None) -> Any:
         except Exception:
             raise ToolPolicyError("Authoritative tool policy is unavailable") from None
     return load_settings().get(key, default)
-
-
-def is_setting_overridden(key: str) -> bool:
-    """True if ``key`` is explicitly present in the saved settings file.
-
-    ``load_settings`` merges DEFAULT_SETTINGS with the saved file, so a value
-    equal to its default is indistinguishable from "never set" via get_setting.
-    Callers that must distinguish an explicit user choice from a default read
-    the raw saved file via this. (Note: a materialized default is also "present",
-    so value-sensitive callers should compare against the default — see
-    ``context_budget.budget_is_explicit``.)
-    """
-    from core.optional_json import read_optional_json
-    return key in read_optional_json(SETTINGS_FILE, store="settings")
 
 
 # Per-user settings (user prefs override the global admin default). Used for

@@ -1,10 +1,11 @@
 import { dismissOrRemove, bindMenuDismiss } from '../host.js';
 import { API_BASE, activeDocId, docs } from "../../application/documentState.js";
-import { _hasRichHtmlElement, _htmlToPlainText } from "../../domain/documentKinds.js";
 
 import { _setEmailBodyText, _splitEmailReplyQuote } from "./emailBody.js";
 import { _emailRichbodyActive } from "../richEditor/richBodySync.js";
 import { readEmailReplyResponse, sessionModule, uiModule } from "../host.js";
+import { findEmailDocId } from "./emailDocuments.js";
+import { switchToDoc } from "../../application/documentCommands.js";
 
 const _AI_REPLY_CONTEXT_STORE_PREFIX = 'odysseus:email-ai-reply-context:v1:';
 
@@ -14,6 +15,13 @@ async function _aiReply(opts = {}) {
     const subject = document.getElementById('doc-email-subject')?.value?.trim() || '';
     const textarea = document.getElementById('doc-editor-textarea');
     if (!textarea) return;
+    // The editor textarea is shared by every document. Never write a reply
+    // into a library document that happens to be active (e.g. when the reply
+    // draft lost a navigation race), or it is written in that doc's format.
+    if (docs.get(activeDocId)?.language !== 'email') {
+      if (uiModule) uiModule.showError('AI reply needs the email draft to be open. Open the reply draft and try again.');
+      return false;
+    }
     const currentBody = textarea.value || '';
     const inReplyTo = document.getElementById('doc-email-in-reply-to')?.value?.trim() || '';
     const sourceUid = document.getElementById('doc-email-source-uid')?.value?.trim() || '';
@@ -37,15 +45,6 @@ async function _aiReply(opts = {}) {
         .trim();
     };
     const splitCurrent = _splitEmailReplyQuote(currentBody);
-    const ownBodyHtml = String(splitCurrent.body || '');
-    const ownText = _htmlToPlainText(ownBodyHtml).trim();
-    const hasRichElement = _hasRichHtmlElement(ownBodyHtml);
-    const isReplaceableDraft = (!ownText && !hasRichElement) || /^(\[AI reply draft will appear here\]|Drafting AI reply)/i.test(ownText);
-    if (!isReplaceableDraft) {
-      if (uiModule) uiModule.showToast('Reply already has text');
-      return;
-    }
-
     // Keep the request tied to the exact draft state that the user approved.
     // AI generation is asynchronous; a late response must never replace text
     // the user typed while it was in flight.
@@ -53,16 +52,8 @@ async function _aiReply(opts = {}) {
     const generationDocId = activeDocId;
     let generationBody = currentBody;
     const generationRich = _emailRichbodyActive();
-    const richDraftSnapshot = () => {
-      if (!generationRich) return '';
-      const clone = generationRich.cloneNode(true);
-      // Focusing an empty reply inserts a caret slot, not a user edit.
-      clone.querySelectorAll('.email-reply-edit-slot').forEach(slot => {
-        if (!slot.textContent.trim() && !slot.querySelector('img,video,audio,iframe,table')) slot.remove();
-      });
-      return clone.innerHTML;
-    };
-    let generationRichHtml = richDraftSnapshot();
+    // Rich editors may normalize programmatic HTML asynchronously, so user
+    // edits are detected by the input listener instead of a DOM snapshot.
     let manuallyEdited = false;
     const markEdited = () => { manuallyEdited = true; };
     textarea.addEventListener('input', markEdited);
@@ -71,8 +62,7 @@ async function _aiReply(opts = {}) {
       generationId === _emailAiReplyGeneration &&
       !manuallyEdited &&
       activeDocId === generationDocId &&
-      textarea.value === generationBody &&
-      (!generationRich || richDraftSnapshot() === generationRichHtml)
+      textarea.value === generationBody
     );
 
     // Use the current chat model
@@ -96,6 +86,10 @@ async function _aiReply(opts = {}) {
       // so the backend's "no body" guard doesn't fail. The user_hint carries
       // the user's compose intent; the model uses To/Subject + that hint.
       const bodyForApi = opts.originalBody || splitCurrent.quote || currentBody || (noteHint ? '(no prior email -- compose from the user instructions)' : '');
+      const rewriteHint = "Rewrite and improve the user's existing draft below.";
+      const combinedHint = currentBody.trim()
+        ? (noteHint ? `${noteHint}\n\n${rewriteHint}` : rewriteHint)
+        : (noteHint || '');
       const res = await fetch(`${API_BASE}/api/email/ai-reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -111,7 +105,7 @@ async function _aiReply(opts = {}) {
           folder: sourceFolder,
           account_id: sourceAccountId,
           fast: mode !== 'ai-reply-full',
-          user_hint: noteHint || '',
+          user_hint: combinedHint,
         }),
       });
       const data = await readEmailReplyResponse(res, text => {
@@ -119,7 +113,6 @@ async function _aiReply(opts = {}) {
         const quote = splitCurrent.quote || '';
         _setEmailBodyText(textarea, text + (quote ? `\n\n${quote}` : ''));
         generationBody = textarea.value;
-        generationRichHtml = richDraftSnapshot();
         return true;
       });
       if (!res.ok) {
@@ -230,9 +223,11 @@ export function _showDocAiReplyChoice(btn) {
     const estHeight = 150;
     const spaceBelow = window.innerHeight - rect.bottom - 8;
     const spaceAbove = rect.top - 8;
-    const top = (spaceBelow >= estHeight || spaceBelow >= spaceAbove)
+    const placeBelow = spaceBelow >= estHeight || spaceBelow >= spaceAbove;
+    const top = placeBelow
       ? Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - estHeight - 8))
       : Math.max(8, rect.top - estHeight - 6);
+    menu.classList.add(placeBelow ? 'is-below' : 'is-above');
     menu.style.cssText = [
       'position:fixed',
       `left:${left}px`,
@@ -245,7 +240,7 @@ export function _showDocAiReplyChoice(btn) {
       'padding:6px',
       'background:var(--bg,#111)',
       'border:1px solid var(--border,#333)',
-      'border-radius:7px',
+      'border-radius:12px',
       'box-shadow:0 8px 24px rgba(0,0,0,.28)',
     ].join(';');
     menu.innerHTML = `
@@ -270,6 +265,9 @@ export function _showDocAiReplyChoice(btn) {
     setTimeout(() => noteInput?.focus(), 0);
     menu.addEventListener('mousedown', (ev) => ev.stopPropagation());
     document.body.appendChild(menu);
+    const menuWidth = menu.offsetWidth || menuMaxW;
+    const tailLeft = Math.max(14, Math.min(rect.left + rect.width / 2 - left, menuWidth - 14));
+    menu.style.setProperty('--doc-ai-tail-left', `${tailLeft}px`);
     _docAiReplyChoiceMenu = menu;
     // Outside-click AND Escape both route through the central esc-stack via
     // bindMenuDismiss; onClose owns the actual teardown (node removal + state).
@@ -291,5 +289,12 @@ export function _showDocAiReplyChoice(btn) {
   }
 
 export async function generateEmailReply(opts = {}) {
+    // Callers that just opened a reply draft name its source email; make sure
+    // that draft, not whichever document was active before, receives the text.
+    const { sourceUid, sourceFolder } = opts || {};
+    if (sourceUid != null && docs.get(activeDocId)?.language !== 'email') {
+      const draftId = findEmailDocId(sourceUid, sourceFolder);
+      if (draftId) switchToDoc(draftId);
+    }
     return _aiReply(opts);
   }

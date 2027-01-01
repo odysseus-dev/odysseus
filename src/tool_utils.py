@@ -5,6 +5,7 @@ will reintroduce the circular dependency that this module exists to break.
 """
 
 import json
+import re
 
 from src.constants import MAX_OUTPUT_CHARS
 
@@ -74,6 +75,38 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     if len(text) > limit:
         return text[:limit] + f"\n... (truncated, {len(text)} chars total)"
     return text
+
+
+_LEFT_OUT = re.compile(r"\n\.\.\. \[truncated: (\d{1,18}) characters left out here\] \.\.\.\n")
+
+
+def left_out_note(count: int) -> str:
+    """The line that stands in for text missing from the middle of an output."""
+    return f"\n... [truncated: {count} characters left out here] ...\n"
+
+
+def clip_middle(text, limit: int = MAX_OUTPUT_CHARS) -> str:
+    """Fit command output in *limit* characters, keeping its start and its end.
+
+    A log says what ran at the top and why it failed at the bottom, so the
+    middle goes. The end gets the larger share. Text that was already clipped
+    keeps one note with the full count.
+    """
+    if not isinstance(text, str):
+        text = "" if text is None else str(text)
+    if len(text) <= limit:
+        return text
+    room = limit - len(left_out_note(10 ** 18))
+    if room <= 0:
+        return text[:max(limit, 0)]
+    start = room * 2 // 5
+    end = len(text) - (room - start)
+    for note in _LEFT_OUT.finditer(text):
+        if note.start() < end and note.end() > start:
+            start, end = min(start, note.start()), max(end, note.end())
+    gone = text[start:end]
+    count = len(_LEFT_OUT.sub("", gone)) + sum(int(n) for n in _LEFT_OUT.findall(gone))
+    return text[:start] + left_out_note(count) + text[end:]
 
 
 def _parse_tool_args(content):

@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from src.model_customization import apply_sampling
+from src.tls_overrides import llm_verify
 
 logger = logging.getLogger(__name__)
 
@@ -121,15 +122,6 @@ def _chat_url(base: str) -> str:
     return b + "/chat/completions"
 
 
-def _split_override(override: str) -> Tuple[str, str]:
-    """Parse ``base::model`` (or a bare model id)."""
-    raw = str(override or "").strip()
-    if "::" in raw:
-        base, model = raw.split("::", 1)
-        return base.strip(), model.strip()
-    return "", raw
-
-
 def _has_image(messages: List[dict]) -> bool:
     for msg in messages:
         content = msg.get("content")
@@ -204,7 +196,7 @@ async def _post_chat(
     # Admin per-model sampling (Settings → Added Models); keeps the 0.2 temperature.
     apply_sampling(payload, _chat_url(base), model)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=llm_verify()) as client:
             resp = await client.post(_chat_url(base), json=payload, headers=headers or {})
             if resp.status_code != 200:
                 logger.debug("Editor agent chat returned HTTP %s", resp.status_code)
@@ -228,7 +220,7 @@ async def _served_models(base: str, timeout: float = 3.0) -> set:
         return cached
     ids: set = set()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=llm_verify()) as client:
             resp = await client.get(base.rstrip("/") + "/models")
             if resp.status_code == 200:
                 ids = {
@@ -322,6 +314,8 @@ async def self_check(
         return {"done": True, "issues": [], "retry_hint": "",
                 "reason": "unavailable", "text": "DONE"}
     base = bases[0]
+    if model and not _may_use(model, owner):
+        model = None
     mdl = await _resolve_model(base, str(model or local_model()), local_model())
     messages = [{
         "role": "user",
@@ -564,6 +558,18 @@ def _resolve_override_candidate(override: str, owner: Optional[str]) -> Optional
         return None
 
 
+def _may_use(model: str, owner: Optional[str]) -> bool:
+    """The account's list of allowed models applies to a model that the request names.
+
+    The model that is set up for the editor, and the Utility and Default models, are for everybody.
+    """
+    from src.endpoint_resolver import resolve_endpoint
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+
+    return (is_model_allowed(model, allowed_models_for_owner(owner)) or model == local_model()
+            or any(model == resolve_endpoint(prefix, owner=owner)[1] for prefix in ("utility", "default")))
+
+
 def _candidates(owner: Optional[str], override: Optional[str]) -> List[Dict[str, Any]]:
     cands: List[Dict[str, Any]] = []
     for base in local_bases():
@@ -583,7 +589,7 @@ def _candidates(owner: Optional[str], override: Optional[str]) -> List[Dict[str,
         pass
     if override:
         cand = _resolve_override_candidate(override, owner)
-        if cand is not None:
+        if cand is not None and _may_use(cand["model"], owner):
             cands.insert(0, cand)
             return cands
         # Unauthorized, invalid, foreign, disabled, or forged override:
@@ -704,7 +710,7 @@ _PROBE: Dict[str, bool] = {}
 
 def probe_models(base: str, timeout: float = 3.0) -> bool:
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, verify=llm_verify()) as client:
             resp = client.get(str(base).rstrip("/") + "/models")
             return resp.status_code == 200
     except Exception:

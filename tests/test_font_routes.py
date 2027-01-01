@@ -48,3 +48,16 @@ def test_custom_font_endpoint_groups_all_styles_under_one_family(tmp_path, monke
         {"file": name, "url": f"/static/fonts/custom/{name}", "format": name.rsplit(".", 1)[1]}
         for name in sorted(files)
     ]
+
+
+def test_missing_font_folder_lists_nothing_and_is_not_created(monkeypatch, tmp_path):
+    import asyncio
+
+    import routes.font_routes as font_routes
+
+    folder = tmp_path / "custom"
+    monkeypatch.setattr(font_routes, "CUSTOM_FONTS_DIR", str(folder))
+    endpoint = font_routes.setup_font_routes().routes[0].endpoint
+
+    assert asyncio.run(endpoint()) == {"fonts": {}}
+    assert not folder.exists()

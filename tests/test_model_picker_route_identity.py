@@ -21,6 +21,15 @@ def test_same_local_model_keeps_distinct_endpoint_keys():
     assert ': mid;' not in source
 
 
+def test_model_picker_settings_action_uses_cog_instead_of_plus():
+    index = (ROOT / 'static/index.html').read_text()
+    button = index.split('id="model-picker-add-models-btn"', 1)[1].split('</button>', 1)[0]
+    assert 'aria-label="Model settings"' in button
+    assert '<circle cx="12" cy="12" r="3"/>' in button
+    assert '<path d="M12 5v14"/>' not in button
+    assert '<path d="M5 12h14"/>' not in button
+
+
 def test_selected_route_is_visible_and_last_pick_is_session_scoped():
     picker = (ROOT / 'static/js/modelPicker.js').read_text()
     chat = (ROOT / 'static/js/chat.js').read_text()

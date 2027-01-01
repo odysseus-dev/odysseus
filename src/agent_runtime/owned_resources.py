@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from src.agent_runtime.authority import ExactOperation
 
+from src.owner_identity import acting_owner, is_local_operator, owns_record, record_owner_for
 from src.agent_runtime.resources import (
     FilesystemResource, FilesystemRoot, FilesystemScope, OwnedResource,
     OWNED_TOOL_NAMESPACES, ResourceIdentityError,
@@ -78,11 +79,32 @@ def _note_shared_with(owner, row):
 
 def _record(namespace, owner, thread, row):
     if (not isinstance(getattr(row, "id", None), str) or row.id in {"", "*"}
-            or (getattr(row, "owner", None) != owner
+            or (not owns_record(owner, getattr(row, "owner", None))
                 and not (namespace == "notes" and _note_shared_with(owner, row)))):
         raise ResourceIdentityError("Record ownership is unresolved")
     linked = str(getattr(row, "session_id", "") or "") if namespace == "documents" else row.id if namespace == "threads" else ""
     return OwnedResource(namespace, owner, thread, namespace, row.id, _revision(row, namespace), linked)
+
+
+def _owned_by(model, owner):
+    """Query conditions for the rows that `owner` may use."""
+    return () if is_local_operator(owner) else (model.owner == owner,)
+
+
+def _note_name(title):
+    """A note without a title is listed as (untitled), and asked for by that name."""
+    return str(title or "").strip().strip("()").strip().casefold() or "untitled"
+
+
+def _which_note(rows):
+    if not rows:
+        return ("Note selector is missing or ambiguous: no note matches. "
+                "Call manage_notes with action=list and use an id from it.")
+    options = "; ".join(
+        f"id={note.id} title={note.title or '(untitled)'!r} text={' '.join(str(note.content or '').split())[:60]!r}"
+        for note in rows[:10])
+    return (f"Note selector is missing or ambiguous: {len(rows)} notes match. "
+            f"Repeat the call with the id of each note meant: {options}")
 
 
 def _row(namespace, identifier, owner):
@@ -93,9 +115,9 @@ def _row(namespace, identifier, owner):
         if namespace == "notes":
             # A note shared with the caller resolves too; see _note_shared_with.
             from core import notes_sharing
-            query = notes_sharing.readable_notes_query(db, owner).filter(Note.id == identifier)
+            query = notes_sharing.readable_notes_query(db, record_owner_for(owner)).filter(Note.id == identifier)
         else:
-            query = db.query(model).filter(model.id == identifier, model.owner == owner)
+            query = db.query(model).filter(model.id == identifier, *_owned_by(model, owner))
         row = query.first()
         if row is None or (namespace == "documents" and not row.is_active):
             raise ResourceIdentityError("Owned record is missing or inaccessible")
@@ -157,7 +179,7 @@ def _attachment(identifier, owner, thread):
     if handler is None:
         raise ResourceIdentityError("Attachment store is unavailable")
     info = handler.resolve_upload(identifier, owner=owner, allow_admin=False)
-    if not isinstance(info, dict) or info.get("id") != identifier or info.get("owner") != owner:
+    if not isinstance(info, dict) or info.get("id") != identifier or not owns_record(owner, info.get("owner")):
         raise ResourceIdentityError("Attachment ownership is unresolved")
     root = FilesystemRoot.seal(handler.upload_dir, scope=FilesystemScope.PRIVATE, owner=owner)
     file = FilesystemResource.resolve(root, info.get("path"))
@@ -185,6 +207,7 @@ def observe_vault_records(owner, cfg, records):
     from src.tools.vault import _load_vault_config
     from src.agent_runtime.remote_resources import configuration_incarnation
     from uuid import UUID
+    owner = acting_owner(owner)
     revision = _vault_revision(cfg, owner)
     if _vault_revision(_load_vault_config(), owner) != revision or not isinstance(records, list):
         raise ResourceIdentityError("Vault producer configuration changed")
@@ -233,9 +256,11 @@ def _memory_record(identifier, owner, thread, *, prefix=False):
         raise ResourceIdentityError("Memory store is unavailable")
     rows = [row for row in _memory_manager.load(owner=owner) if isinstance(row, dict)
             and row.get("owner") == owner and isinstance(row.get("id"), str)
-            and (row["id"].startswith(identifier) if prefix else row["id"] == identifier)]
+            and (row["id"] == identifier or (prefix and len(identifier) >= 8 and row["id"].startswith(identifier)))]
     if len(rows) != 1 or not identifier or rows[0].get("timestamp") is None or rows[0]["id"] in {"", "*"}:
-        raise ResourceIdentityError("Memory selector is missing or ambiguous")
+        raise ResourceIdentityError(
+            "No single saved memory has this memory_id, so nothing was changed. Use action=list for the "
+            "current IDs. To forget something, use action=delete. To save something new, use action=add without an ID.")
     from src.agent_runtime.remote_resources import configuration_incarnation
     row = rows[0]
     # A same-second edit still changes the private revision without serializing content.
@@ -387,7 +412,7 @@ def resolve_owned_operation(operation, *, owner, thread_id, request_id="", docum
                 from core.database import SessionLocal, Document
                 db = SessionLocal()
                 try:
-                    row = db.query(Document).filter(Document.owner == owner, Document.is_active == True).order_by(Document.updated_at.desc(), Document.id).first()
+                    row = db.query(Document).filter(*_owned_by(Document, owner), Document.is_active == True).order_by(Document.updated_at.desc(), Document.id).first()
                     identifier = row.id if row is not None else ""
                 finally:
                     db.close()
@@ -445,18 +470,22 @@ def resolve_owned_operation(operation, *, owner, thread_id, request_id="", docum
                 # Notes shared with the caller resolve as well. An exact id
                 # wins, then the caller's own notes, so a shared note never
                 # shadows one of theirs (same order as the notes tool).
-                readable = notes_sharing.readable_notes_query(db, owner)
+                readable = notes_sharing.readable_notes_query(db, record_owner_for(owner))
                 rows = readable.filter(Note.id == identifier).all() if identifier else []
                 if not rows:
                     title = "" if identifier else _selector(args, ("title", "query", "text"))
                     match = (Note.id.startswith(identifier, autoescape=True) if identifier
                              else Note.title == title if title else None)
                     if match is not None:
-                        rows = readable.filter(match, Note.owner == owner).limit(2).all()
+                        rows = readable.filter(match, *_owned_by(Note, owner)).limit(2).all()
                         if not rows:
                             rows = readable.filter(match).limit(2).all()
+                    if title and len(rows) != 1:
+                        mine = readable.filter(*_owned_by(Note, owner), Note.archived == False)
+                        rows = [note for note in mine.order_by(Note.updated_at.desc()).all()
+                                if _note_name(note.title) == _note_name(title)] or rows
                 if len(rows) != 1:
-                    raise ResourceIdentityError("Note selector is missing or ambiguous")
+                    raise ResourceIdentityError(_which_note(rows))
                 identifier = rows[0].id
             finally:
                 db.close()
@@ -484,7 +513,9 @@ def resolve_owned_operation(operation, *, owner, thread_id, request_id="", docum
             lines[1] = resource.record_id
             execution_input = "\n".join(lines)
         else:
-            raise ResourceIdentityError("Memory operation is unresolved")
+            raise ResourceIdentityError(
+                "Nothing was changed: edit and delete need the memory_id. Use action=list to find it. "
+                "To forget something, use action=delete.")
     elif namespace == "vault":
         identifier = "*"
         if operation.tool == "vault_get":
@@ -543,6 +574,6 @@ def bound_attachment_path(owner, selector):
         return None
     operation.validate()
     for attachment in operation.attachments:
-        if owner == operation.owner and selector == "odysseus://attachment/" + attachment.record.record_id:
+        if acting_owner(owner) == operation.owner and selector == "odysseus://attachment/" + attachment.record.record_id:
             return attachment.file.path
     raise ResourceIdentityError("Attachment is not declared by this operation")
