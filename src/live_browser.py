@@ -998,6 +998,8 @@ class LiveBrowser:
             if known and known in open_tabs:
                 if known != active:
                     await self._run("tab", known, timeout=_STREAM_TIMEOUT)
+                    # A tab change drops the element refs; the same page gets the same ones again.
+                    await self._run("snapshot", timeout=_STREAM_TIMEOUT)
             elif busy and opens_page:
                 await self._run("tab", "new", "about:blank", timeout=_OPEN_TIMEOUT)
         except LiveBrowserError as exc:

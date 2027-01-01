@@ -55,3 +55,18 @@ async def test_a_closed_tab_is_forgotten(browser):
     state.update(tabs=["t2"], active="t2")
     await live.use_tab_of_chat("a", False)
     assert state["active"] == "t2" and "a" not in live._chat_tabs
+
+
+async def test_the_tool_runs_the_same_browser_program_as_the_panel(monkeypatch, tmp_path):
+    from src import browser_tool
+    from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
+
+    for name in ("panel", "other"):
+        (tmp_path / name).write_text(f"#!/bin/sh\necho ran-{name}\n")
+        (tmp_path / name).chmod(0o700)
+    monkeypatch.setenv("AGENT_BROWSER_SOCKET_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr(browser_tool, "find", lambda: str(tmp_path / "panel"))
+    monkeypatch.setattr(PrivateBrowserTool, "_local_agent_browser_binary", staticmethod(lambda: str(tmp_path / "other")))
+    assert panel._binary() == str(tmp_path / "panel")
+    result = await PrivateBrowserTool().execute('{"action": "snapshot"}', {"session_id": "s", "owner": "alice"})
+    assert "ran-panel" in str(result)

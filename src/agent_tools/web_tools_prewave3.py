@@ -776,9 +776,9 @@ class PrivateBrowserTool:
                 "exit_code": 1,
             }
 
-        binary = os.getenv("AGENT_BROWSER_BIN") or shutil.which("agent-browser")
-        if not binary:
-            binary = self._local_agent_browser_binary()
+        # The Browser panel finds it the same way. Two versions restart each other's browser and lose the page.
+        from src import browser_tool
+        binary = browser_tool.find() or self._local_agent_browser_binary()
         cmd_prefix = [binary] if binary else ["npx", "-y", "agent-browser"]
         if not binary and not shutil.which("npx"):
             return {
