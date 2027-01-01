@@ -74,6 +74,14 @@ def _user_clock(value: str) -> str:
     return moment.astimezone(user_timezone()).replace(tzinfo=None).isoformat()
 
 
+def _user_day(moment: datetime) -> str:
+    """The date of a UTC moment on the user's clock."""
+    try:
+        return _user_clock(f"{moment.isoformat()}Z")[:10]
+    except OverflowError:  # the first or last day a date can have
+        return moment.date().isoformat()
+
+
 def _normalize_local_event_times(args: dict) -> dict:
     args = dict(args)
     split_local_time_text(args)
@@ -509,7 +517,7 @@ async def do_manage_calendar(
                 # update_event and delete_event change the whole series.
                 ev["uid"] = ev["series_uid"]
             if not events:
-                response_text = f"No events between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}."
+                response_text = f"No events between {_user_day(start_dt)} and {_user_day(end_dt)}."
                 if in_range:
                     response_text += f" {in_range} other event(s) in that range do not match the query {str(query_raw).strip()!r}."
             else:
@@ -556,7 +564,7 @@ async def do_manage_calendar(
                     dates[:] = [{**dates[0], "dates_in_range": count}]
                     total += length(dates)
                 events = sorted((ev for dates in found for ev in dates), key=lambda ev: ev["dtstart"])
-                heading = f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}"
+                heading = f"Found {len(events)} event(s) between {_user_day(start_dt)} and {_user_day(end_dt)}"
                 if any(ev["is_recurrence"] for ev in events):
                     heading += ". Changing or deleting a repeating event changes all of its dates"
                 response_text = "\n".join([f"{heading}:", *map(row, events)])

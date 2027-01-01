@@ -125,3 +125,24 @@ async def test_the_model_gets_each_time_once_on_the_users_clock(add, engine):
     for text in texts:
         assert "Tuesday 2027-03-09 18:00" in text and "09:00" not in text and created["uid"] in text
     assert created["dtstart"] == "2027-03-09T09:00:00Z"
+
+
+async def test_the_list_in_the_reply_is_easy_to_read(add):
+    from src.ajax_loop import _calendar_list_summary_from_tool_output
+    from src.clean_agent_preview import preview_tool_result_text
+    from src.user_time import clear_user_time_context, set_user_timezone
+
+    set_user_timezone("Asia/Tokyo", 540)
+    try:
+        await do_manage_calendar(json.dumps({
+            "action": "create_event", "summary": "Gym", "local_start": {"date": "2027-03-09", "time": "18:00"}}), owner="alice")
+        listed, empty = [await do_manage_calendar(json.dumps({
+            "action": "list_events", "start": start, "end": end}), owner="alice")
+            for start, end in (("2027-03-09", "2027-03-10"), ("2027-03-20", "2027-03-21"))]
+        text = preview_tool_result_text(listed, "manage_calendar", {})
+        reply = _calendar_list_summary_from_tool_output(json.loads(text)["response"])
+    finally:
+        clear_user_time_context()
+    assert "Mar 9, 6:00 PM–7:00 PM" in reply and "Tuesday" not in reply
+    assert "between 2027-03-09 and 2027-03-10" in listed["response"]
+    assert "between 2027-03-20 and 2027-03-21" in empty["response"]
