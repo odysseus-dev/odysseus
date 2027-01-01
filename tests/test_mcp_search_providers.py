@@ -481,6 +481,33 @@ def test_the_chain_moves_on_at_once_and_says_why(server, settings, name):
     assert len(server.sent) == 2
 
 
+def test_a_spent_provider_hands_over_to_one_that_works(server, settings, monkeypatch):
+    settings.update({"search_provider": "keenable", "search_fallback_chain": ["exa", "parallel"]})
+    monkeypatch.setattr(core, "fetch_webpage_content", lambda *_args, **_kwargs: {"success": False, "content": ""})
+    hit = {**PARALLEL_HIT, "title": "Path glob guide"}
+
+    def post(url, **_kwargs):
+        works = httpx.URL(url).host == HOSTS["parallel"]
+        return event(parallel_answer(hit)) if works else body("", 429)
+
+    monkeypatch.setattr(mcp_providers.httpx, "post", post)
+    _, sources = core.comprehensive_web_search("path glob", return_sources=True)
+    assert [source["url"] for source in sources] == [PAGE]
+
+
+def test_nobody_is_sent_a_query_until_an_admin_picks_them():
+    from src.settings import DEFAULT_SETTINGS
+
+    used = {DEFAULT_SETTINGS["search_provider"], DEFAULT_SETTINGS["research_search_provider"]}
+    assert not set(KEYLESS) & (used | set(DEFAULT_SETTINGS["search_fallback_chain"]) | set(core._FALLBACK_ORDER))
+
+
+def test_the_browser_knows_which_keys_are_optional():
+    module = (STATIC / "js/settings/searchProviders.js").read_text(encoding="utf-8")
+    (optional,) = re.findall(r"_searchOptionalKey = \{(.*?)\};", module)
+    assert set(re.findall(r"(\w+): 1", optional)) == providers.OPTIONAL_KEY_PROVIDERS
+
+
 def test_settings_offers_every_provider_with_a_logo():
     page = BeautifulSoup((STATIC / "index.html").read_text(encoding="utf-8"), "html.parser")
     icons = (STATIC / "js/searchProviderIcons.js").read_text(encoding="utf-8")
