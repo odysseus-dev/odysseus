@@ -20,7 +20,7 @@ from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
 @pytest.fixture(autouse=True)
 def local_server(monkeypatch):
     """The server that answers on other local ports. Tests change what it says."""
-    server = {"asked": [], "answer": httpx.Response(404)}
+    server = {"asked": [], "answer": httpx.Response(404), "shown": [], "model": httpx.Response(404)}
 
     def get(url, **_):
         server["asked"].append(url)
@@ -28,9 +28,17 @@ def local_server(monkeypatch):
             raise server["answer"]
         return server["answer"]
 
+    def post(url, json=None, **_):
+        server["shown"].append((url, json))
+        if isinstance(server["model"], Exception):
+            raise server["model"]
+        return server["model"]
+
     route_safe_requests_to_patched_httpx(monkeypatch)
     monkeypatch.setattr(llm_core, "_ollama_servers", {})
+    monkeypatch.setattr(llm_core, "_ollama_reasoning_models", {})
     monkeypatch.setattr(llm_core.httpx, "get", get)
+    monkeypatch.setattr(llm_core.httpx, "post", post)
     return server
 
 
@@ -245,6 +253,41 @@ class TestThinkingIsReallyOff:
     def test_nobody_is_asked_without_a_reason(self, monkeypatch, local_server, url, model, options):
         _capture_payload(monkeypatch, url, model, **options)
         assert local_server["asked"] == []
+
+
+class TestModelsWithAnyName:
+    """A local alias such as "fast" says nothing about the model behind it."""
+
+    REASONS = httpx.Response(200, json={"capabilities": ["completion", "tools", "thinking"]})
+
+    @pytest.mark.parametrize("url, effort", [(OLLAMA_V1, "none"), ("http://127.0.0.1:11434", None)])
+    def test_ollama_is_asked_once_whether_the_model_reasons(self, monkeypatch, local_server, url, effort):
+        local_server["model"] = self.REASONS
+        for _ in range(2):
+            payload = _capture_payload(monkeypatch, url, "fast:latest")
+            assert payload["think"] is False and payload.get("reasoning_effort") == effort
+        assert local_server["shown"] == [("http://127.0.0.1:11434/api/show", {"model": "fast:latest"})]
+
+    @pytest.mark.parametrize("answer", [
+        httpx.Response(404), httpx.Response(200, text="<html>"), httpx.Response(200, json=["x"]),
+        httpx.Response(200, json={"capabilities": ["completion"]}),
+        httpx.Response(200, json={"capabilities": None}), httpx.ConnectError("refused"),
+    ])
+    def test_other_models_are_unchanged(self, monkeypatch, local_server, answer):
+        local_server["model"] = answer
+        for _ in range(2):
+            payload = _capture_payload(monkeypatch, OLLAMA_V1, "fast:latest")
+            assert "think" not in payload and "reasoning_effort" not in payload
+        assert len(local_server["shown"]) == 1
+
+    @pytest.mark.parametrize("url, model, options", [
+        (OLLAMA_V1, "qwen3:8b", {}), (OLLAMA_V1, "fast:latest", {"thinking_mode": "on"}),
+        (OTHER_PORT, "fast:latest", {}), ("https://api.openai.com/v1/chat/completions", "fast:latest", {}),
+    ])
+    def test_nobody_is_asked_without_a_reason(self, monkeypatch, local_server, url, model, options):
+        local_server["model"] = self.REASONS
+        _capture_payload(monkeypatch, url, model, **options)
+        assert local_server["shown"] == []
 
 
 class TestTemplateSwitch:

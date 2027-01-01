@@ -390,6 +390,20 @@ def get_from_model_server(url: str, **options):
     )
 
 
+def post_to_model_server(url: str, **options):
+    """Synchronous POST enforcing the model-server outbound address policy."""
+    from src.llm_core import _model_endpoint_block_private
+    from src.url_safety import safe_httpx_request
+
+    return safe_httpx_request(
+        "POST",
+        url,
+        block_private=_model_endpoint_block_private(),
+        private_hosts=is_known_model_host,
+        **options,
+    )
+
+
 def _validated_endpoint_base(url: str) -> str:
     """Return a base URL that is safe for endpoint path appends."""
     base = (url or "").strip().rstrip("/")

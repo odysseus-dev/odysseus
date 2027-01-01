@@ -1293,21 +1293,57 @@ def _is_known_ollama(url: str) -> Optional[bool]:
     return known if expiry > time.monotonic() else None
 
 
+# (host, port, model) -> (does Ollama list reasoning for it, expiry)
+_ollama_reasoning_models: Dict[Tuple[str, Optional[int], str], Tuple[bool, float]] = {}
+
+
+def _ollama_lists_reasoning(url: str, model: str) -> Optional[bool]:
+    """Whether Ollama lists reasoning among a model's capabilities. None: not asked yet.
+
+    A local model can have any name, such as an alias of a reasoning model.
+    """
+    parsed = urlparse(url)
+    listed, expiry = _ollama_reasoning_models.get(
+        (parsed.hostname or "", parsed.port, model or ""), (None, 0.0))
+    return listed if expiry > time.monotonic() else None
+
+
+def _must_ask_ollama_about_reasoning(url: str, model: str, thinking_mode: Optional[str]) -> bool:
+    return bool(model and _normalize_thinking_mode(thinking_mode) != "on" and not _supports_thinking(model)
+                and (_is_ollama_openai_compat_url(url) or _is_ollama_native_url(url))
+                and _is_known_ollama(url) and _ollama_lists_reasoning(url, model) is None)
+
+
 def _must_identify_ollama(url: str, model: str, thinking_mode: Optional[str]) -> bool:
     return (_ollama_thinking_is_off(url, model, thinking_mode) and _is_ollama_openai_compat_url(url)
-            and _is_known_ollama(url) is None)
+            and _is_known_ollama(url) is None) or _must_ask_ollama_about_reasoning(url, model, thinking_mode)
 
 
-def _identify_ollama(url: str) -> None:
-    """Ask a local server whether it is Ollama and remember the answer. Blocks."""
-    from src.endpoint_resolver import get_from_model_server
+def _identify_ollama(url: str, model: str = "", thinking_mode: Optional[str] = None) -> None:
+    """Ask a local server what the next request has to know, and remember the answers. Blocks.
+
+    Whether it is Ollama, and for a model that the name does not reveal, whether it reasons.
+    """
+    from src.endpoint_resolver import get_from_model_server, post_to_model_server
     from src.tls_overrides import llm_verify
 
     parsed = urlparse(url)
+    root = f"{parsed.scheme}://{parsed.netloc}"
     kept_for = _OLLAMA_CHECK_SECONDS
+    if _must_ask_ollama_about_reasoning(url, model, thinking_mode):
+        try:
+            answer = post_to_model_server(
+                f"{root}/api/show", json={"model": model}, timeout=2.0, verify=llm_verify())
+            reasons = answer.status_code == 200 and "thinking" in (answer.json().get("capabilities") or ())
+        except httpx.HTTPError:
+            reasons, kept_for = False, 30.0
+        except (ValueError, AttributeError, TypeError):
+            reasons = False
+        _ollama_reasoning_models[parsed.hostname or "", parsed.port, model] = (
+            reasons, time.monotonic() + kept_for)
+        return
     try:
-        answer = get_from_model_server(
-            f"{parsed.scheme}://{parsed.netloc}/api/version", timeout=2.0, verify=llm_verify())
+        answer = get_from_model_server(f"{root}/api/version", timeout=2.0, verify=llm_verify())
         is_ollama = answer.status_code == 200 and isinstance(answer.json().get("version"), str)
     except httpx.HTTPError:
         # It does not answer now. Do not wait for it again with every request.
@@ -1951,7 +1987,8 @@ def _apply_local_qwen_thinking_mode(
 
 
 def _ollama_thinking_is_off(url: str, model: str, thinking_mode: Optional[str]) -> bool:
-    return (_normalize_thinking_mode(thinking_mode) != "on" and _supports_thinking(model)
+    return (_normalize_thinking_mode(thinking_mode) != "on"
+            and (_supports_thinking(model) or bool(_ollama_lists_reasoning(url, model)))
             and not _is_odysseus_qwen_tool_router_model(model)
             and (_is_ollama_openai_compat_url(url) or _is_ollama_native_url(url)))
 
@@ -3181,7 +3218,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
 
     provider = _detect_provider(url)
     if _must_identify_ollama(url, model, thinking_mode):
-        _identify_ollama(url)
+        _identify_ollama(url, model, thinking_mode)
     cache_key = _get_cache_key(
         url, model, messages_copy, temperature, max_tokens, headers=headers,
         thinking_mode=thinking_mode, reasoning_effort=reasoning_effort,
@@ -3545,7 +3582,7 @@ async def llm_call_async(
     temperature = model_customization.resolve_temperature(url, model, temperature)
     provider = _detect_provider(url)
     if _must_identify_ollama(url, model, thinking_mode):
-        await asyncio.to_thread(_identify_ollama, url)
+        await asyncio.to_thread(_identify_ollama, url, model, thinking_mode)
     messages_copy = _sanitize_llm_messages(messages)
 
     # Consolidate multiple system messages into one at the start.
@@ -4610,7 +4647,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         temperature = model_customization.resolve_temperature(url, model, temperature)
         provider = _detect_provider(url)
         if _must_identify_ollama(url, model, thinking_mode):
-            await asyncio.to_thread(_identify_ollama, url)
+            await asyncio.to_thread(_identify_ollama, url, model, thinking_mode)
         try:
             messages_copy = _sanitize_llm_messages(messages)
         except ValueError as exc:
