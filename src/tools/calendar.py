@@ -64,6 +64,10 @@ def calendar_result_for_model(result: Dict) -> Dict:
     return output
 
 
+def _before(minutes: int) -> str:
+    return f"{minutes} min before" if minutes else "at that time"
+
+
 def _user_clock(value: str) -> str:
     """Show a time stored in UTC on the user's clock, the one that local_start uses."""
     if not str(value).endswith("Z"):
@@ -560,7 +564,7 @@ async def do_manage_calendar(
                         minutes = ev.get("reminder_minutes")
                         line += f" 🔔 reminder"
                         if minutes is not None:
-                            line += f" {minutes} min before"
+                            line += f" {_before(minutes)}"
                     if ev.get("location"):
                         line += f" @ {ev['location']}"
                     if ev.get("calendar"):
@@ -725,7 +729,7 @@ async def do_manage_calendar(
                 reminder_text = ""
                 if minutes_before is not None:
                     reminder_text = (
-                        f"; reminder set {minutes_before} min before"
+                        f"; reminder set {_before(minutes_before)}"
                         if reminder_note_id
                         else f"; reminder not set ({reminder_skipped_reason or 'reminder time already passed'})"
                     )
@@ -799,7 +803,7 @@ async def do_manage_calendar(
             if minutes_before is None:
                 reminder_blurb = ""
             elif reminder_note_id:
-                reminder_blurb = f" with reminder {minutes_before} min before"
+                reminder_blurb = f" with reminder {_before(minutes_before)}"
             else:
                 reminder_blurb = f" without reminder ({reminder_skipped_reason or 'reminder time already passed'})"
             # Return a clickable anchor so the agent can surface a link
@@ -941,7 +945,7 @@ async def do_manage_calendar(
                         bool(ev.is_utc),
                     )
                     if reminder_note_id:
-                        reminder_text = f"; reminder set {minutes_before} min before"
+                        reminder_text = f"; reminder set {_before(minutes_before)}"
                     else:
                         reminder_text = f"; reminder not set ({reminder_skipped_reason or 'reminder time already passed'})"
 

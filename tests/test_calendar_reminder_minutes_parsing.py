@@ -62,7 +62,8 @@ async def test_reminder_minutes_accepts_abbreviations(reminder, expected):
     owner = "tester-" + uuid.uuid4().hex[:6]
     res = await _create_with_reminder(reminder, owner)
     assert res.get("exit_code") == 0, res
-    assert f"reminder {expected} min before" in res.get("response", ""), res
+    when = f"{expected} min before" if expected else "at that time"
+    assert f"reminder {when}" in res.get("response", ""), res
     assert res.get("reminder_note_id"), res
     assert res.get("reminder_minutes") == expected, res
     assert res.get("dtstart") == "2030-01-01T10:00:00", res
