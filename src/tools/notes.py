@@ -165,8 +165,9 @@ def _due_for_user(raw) -> Optional[str]:
     """The due date as ISO on the user's clock, or None when it cannot be read. A date kept as text never rings."""
     from routes.calendar_routes import parse_due_for_user
 
-    text = str(raw or "")
-    for candidate in (text, re.sub(r"\s*\([^()]*\)\s*$", "", text)):
+    text = str(raw or "").strip()
+    without_remark = text.rpartition("(")[0] if text.endswith(")") else text
+    for candidate in (text, without_remark):
         try:
             return parse_due_for_user(candidate)
         except Exception:
