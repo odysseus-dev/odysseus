@@ -2786,6 +2786,7 @@ def document_suggestions_event(result, *, failed=False):
         'type': 'doc_suggestions',
         'doc_id': result['doc_id'],
         'suggestions': suggestions,
+        **({'reviewed_revision': result['reviewed_revision']} if 'reviewed_revision' in result else {}),
     }
 
 
