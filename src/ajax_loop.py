@@ -942,7 +942,7 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
         return turn_contract
     try:
         if _configured_model_tool_surface_raw(endpoint_url, model, owner, headers=headers) != "spec":
-            return turn_contract
+            return _short_menu_contract(turn_contract, messages, endpoint_url, model, owner, headers)
     except Exception:
         return turn_contract
     try:
@@ -970,6 +970,43 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract
+
+
+_EVERYDAY_TOOLS = frozenset(_COMPACT_AGENT_CORE_TOOLS) | {
+    "manage_notes", "manage_calendar", "manage_tasks", "manage_memory", "create_document",
+    "list_emails", "search_emails", "read_email", "draft_email", "draft_email_reply",
+}
+
+
+def _short_menu_contract(turn_contract, messages, endpoint_url, model, owner, headers):
+    """A shorter menu while the router is too slow to pick one; the full one needs the memory that is missing."""
+    from src import spec_router
+    if (not spec_router.paused_as_slow() or not is_ajax_model(model)
+            or _stored_model_tool_surface(endpoint_url, model, owner, headers=headers) == "full"
+            or turn_contract.unavailable):
+        return turn_contract
+    from src.clean_agent_preview import canonical, whole_email_family
+    from src.tool_index import ToolIndex
+    from src.turn_contract import _ACTIVE_CONTRACT
+    offered = set(turn_contract.offered)
+    hinted = ToolIndex.hinted_tools(_extract_last_user_message(messages) or "")
+    wanted = _EVERYDAY_TOOLS | hinted | spec_router.prior_tool_names(messages)
+    keep = {name for name in offered if name in wanted or canonical(name) in wanted} | set(turn_contract.required)
+    if hinted & {"read_email", "send_email"}:
+        keep |= whole_email_family({"read_email"}, offered)
+    read = turn_contract.required_read_operation
+    if read is not None:
+        keep.add(read.tool)
+    if keep >= offered:
+        return turn_contract
+    short = replace(
+        turn_contract, offered=frozenset(keep), routing_experiment="spec-router",
+        schema_json=tuple(text for text in turn_contract.schema_json
+                          if json.loads(text)["function"]["name"] in keep))
+    _spec_keep_pre_router_contract(turn_contract, owner)
+    _ACTIVE_CONTRACT.set(short)
+    logger.info("The router is too slow: offering %d of %d tools", len(keep), len(offered))
+    return short
 
 
 class NotAnAjaxTurn(Exception):
