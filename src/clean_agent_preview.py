@@ -6466,6 +6466,19 @@ def web_fetch_observation_is_boilerplate(raw):
     return max(counts.values(), default=0) >= 3 and repeated / len(shingles) >= 0.25
 
 
+def page_text_is_enough(name, args, result):
+    """Leave out the automatic picture of a page that reads well as text.
+
+    Some servers read the whole chat again in every round once it holds a picture.
+    """
+    if canonical(name) != 'private_browser' or args.get('action') not in ('open', 'goto', 'navigate', 'click', 'fill', 'press', 'snapshot'):
+        return False
+    from src.browser_observation import compact_browser_observation
+    page = compact_browser_observation({key: value for key, value in result.items() if key != 'images'})
+    words = re.findall(r'"([^"]+)"', page)
+    return sum(map(len, words)) >= 200
+
+
 def bounded_visual_result_blocks(result, *, max_images=3):
     """Return all inline tool pixels packed within the model image limit."""
     images = result.get('images') if isinstance(result, dict) else None
@@ -10290,7 +10303,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # record_tool_execution keeps just the latest screenshot in
                     # saved metadata so multi-step browsing does not balloon a
                     # session with one base64 page image per interaction.
-                    visual_blocks = bounded_visual_result_blocks(result, max_images=3)
+                    visual_blocks = (
+                        [] if page_text_is_enough(name, args, result)
+                        else bounded_visual_result_blocks(result, max_images=3))
                     if visual_blocks:
                         tool_event['screenshot'] = visual_blocks[0]['image_url']['url']
                         round_visual_blocks.extend(visual_blocks)
