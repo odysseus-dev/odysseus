@@ -1039,7 +1039,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                 continue
             if canon in WORKSPACE_TOOLS and canon not in {"read_file", "grep", "glob", "ls", "get_workspace"} and not execution_allowed:
                 continue
-            if canon in EMAIL_CHANGE_TOOLS and email_changes.get(canon, frozenset()) is not None:
+            if (not personal_changes and canon in EMAIL_CHANGE_TOOLS
+                    and email_changes.get(canon, frozenset()) is not None):
                 # Mail holds text from other people. A change the user did not
                 # order can still be proposed, and the user answers for it.
                 actions = email_changes.get(canon, frozenset())

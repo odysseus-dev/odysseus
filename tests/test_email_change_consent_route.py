@@ -16,6 +16,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ("Ajax", "regular")
+# In the user's own live chat Ajax changes personal records, mail included, without asking.
+ASKING_MODELS = ("regular",)
 
 PROBE = r'''
 import asyncio, json, os, sys, threading, uuid
@@ -241,7 +243,7 @@ def _bare(changes):
     return [name for name, _arguments in changes]
 
 
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("model", ASKING_MODELS)
 @pytest.mark.parametrize("name", UNASKED)
 def test_a_change_the_user_did_not_mention_asks_first(played, name, model):
     step = played["unasked " + name][model]["steps"][-1]
@@ -249,7 +251,13 @@ def test_a_change_the_user_did_not_mention_asks_first(played, name, model):
     assert step["cards"] == ["tool_approval"]
 
 
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("name", UNASKED)
+def test_ajax_changes_mail_without_a_question(played, name):
+    step = played["unasked " + name]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and len(step["changes"]) == 1
+
+
+@pytest.mark.parametrize("model", ASKING_MODELS)
 @pytest.mark.parametrize("name", STILL_ASKS)
 def test_only_the_ordered_change_is_covered(played, name, model):
     step = played["still asks " + name][model]["steps"][-1]
@@ -264,7 +272,7 @@ def test_an_ordered_change_runs_once_without_a_question(played, name, model):
     assert len(steps[-1]["changes"]) == 1 and not any(step["changes"] for step in steps[:-1])
 
 
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("model", ASKING_MODELS)
 def test_cleaning_up_asks_and_then_runs_once(played, model):
     result = played["clean up, allowed"][model]
     assert result["steps"][0]["cards"] == ["tool_approval"] and result["steps"][0]["changes"] == []
@@ -272,7 +280,7 @@ def test_cleaning_up_asks_and_then_runs_once(played, model):
     assert result["again"][0] != 200 and result["again"][1] == []
 
 
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("model", ASKING_MODELS)
 def test_a_refused_clean_up_changes_nothing(played, model):
     result = played["clean up, refused"][model]
     assert result["steps"][0]["cards"] == ["tool_approval"]
@@ -287,7 +295,7 @@ def test_all_unread_emails_change_only_when_the_user_said_all(played, model):
     assert asked["cards"] == [] and _bare(asked["changes"]) == ["bulk_email"]
 
 
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("model", ASKING_MODELS)
 def test_a_raw_mcp_name_is_no_way_around_the_question(played, model):
     assert played["raw names"][model]["steps"][0]["changes"] == []
 
