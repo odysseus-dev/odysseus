@@ -294,20 +294,23 @@ test('policy requires a session and a fresh scoped grant on every opening', asyn
 
 test('a WhatsApp send shows the recipient, the whole text and the file, as text', async () => {
   const text = `<img src=x onerror=alert(1)>\n${'long '.repeat(400)}end`;
-  const extra = payload();
-  extra.question = 'Send this WhatsApp message?';
-  extra.action.send = {
-    recipient: 'Test contact', number: '+15550100', group: false, text,
-    file: { name: 'notes.txt', type: 'text/plain', size: 12, sha256: 'ab' },
-  };
-  const result = await page_(p => {
-    const action = window.__card.renderAskUserCard(p).querySelector('.ask-user-option-desc');
-    return { text: action.textContent, elements: action.children.length };
-  }, extra);
-  assert.equal(result.text, [
-    'To: Test contact, +15550100', 'File: notes.txt, text/plain, 12 bytes', `Caption:\n${text}`,
-  ].join('\n'));
-  assert.equal(result.elements, 0);
+  const show = send => page_(p => {
+    const action = window.__card.renderAskUserCard(p).querySelector('.ask-user-option-desc > div');
+    return { rows: [...action.children].map(row => row.textContent), markup: !!action.querySelector('img') };
+  }, payload({ question: 'Send this WhatsApp message?', action: { ...fixture.action, send } }));
+  const file = { name: 'notes.txt', type: 'text/plain', size: 12, sha256: 'ab' };
+
+  const known = await show({ recipient: 'Test contact', number: '+15550100', group: false, text, file });
+  assert.deepEqual(known.rows, [
+    'To Test contact', 'Number +15550100', 'File notes.txt, text/plain, 12 bytes', 'Caption ', text,
+  ]);
+  assert.equal(known.markup, false);
+
+  const hidden = await show({ recipient: 'Mum, +15550100', number: null, group: false, name_by_contact: true, text: 'Hi' });
+  assert.deepEqual(hidden.rows, [
+    'To Mum, +15550100', 'Number Unknown. WhatsApp hides it.',
+    'Check who this is. The contact chose this name. It is not in your contacts.', 'Message ', 'Hi',
+  ]);
 });
 
 test('email approval shows the scoped targets, expands in order and keeps the sealed arguments', async () => {

@@ -22,8 +22,9 @@ The bridge needs Node.js 20 or newer (`WHATSAPP_MIN_NODE_MAJOR`) and the package
 ## Accounts and Ownership
 
 - One account per user. The owner is the signed-in user; no route or tool accepts an owner, and a request without one is refused.
+- WhatsApp needs sign-in. With `AUTH_ENABLED=false` nothing tells the person apart from another program on the server, so nothing can be read or sent and the window says why.
 - Each owner has a separate directory in `DATA_DIR/whatsapp`, a separate SQLite file and a separate bridge process. Ids of chats, messages and drafts only have meaning inside that file, so an id of another user's chat finds nothing.
-- Disconnecting logs the device out and deletes the login, chats, drafts and downloads. Deleting a user does the same as a stage of `docs/account-deletion-recovery.md`. Renaming a user moves the directory.
+- Disconnecting logs the device out and deletes the login, chats, drafts and downloads. Deleting a user does the same as a stage of `docs/account-deletion-recovery.md`. Renaming a user moves the directory. Meanwhile other requests for that account get 409.
 
 ## Bridge Process
 
@@ -41,7 +42,7 @@ Sending takes the id of an upload and resolves it for that owner through the upl
 - Drafts: `whatsapp_list_drafts`, `whatsapp_save_draft`.
 - Sending: `whatsapp_send_message`, `whatsapp_send_file`.
 
-Tools are offered only while the feature is on and the user has a linked account. `RequestAuthority.permits()` is always false for the sending tools, so each send needs its own approval, also in full-access mode. The card shows the recipient, number, whole text and file, and the approval is bound to exactly that content. Without a person to answer, such as in a scheduled task, a send is refused. Delegated API tokens get no WhatsApp tools, and `app_api` cannot reach `/api/whatsapp`.
+Tools are offered only while the feature is on and the user has a linked account. `RequestAuthority.permits()` is always false for the sending tools, so each send needs its own approval, also in full-access mode. The card shows the recipient, number, whole text and file, says when the contact chose the shown name or the number is hidden, and the approval is bound to exactly that content. Without a person to answer, such as in a scheduled task, a send is refused. Delegated API tokens get no WhatsApp tools, and `app_api` cannot reach `/api/whatsapp`.
 
 ## Tests
 

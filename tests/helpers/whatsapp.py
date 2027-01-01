@@ -42,6 +42,8 @@ def whatsapp(tmp_path, monkeypatch):
     monkeypatch.setattr(constants, "WHATSAPP_DIR", str(tmp_path / "whatsapp"))
     monkeypatch.setattr(settings, "FEATURES_FILE", str(tmp_path / "features.json"))
     monkeypatch.setattr(bridge, "node_command", bridge.node_command)
+    bridge._node_version.cache_clear()
+    monkeypatch.setenv("AUTH_ENABLED", "true")
     settings.save_features({**settings.DEFAULT_FEATURES, "whatsapp": True})
     yield service_module.service
     service_module.service.stop_all()

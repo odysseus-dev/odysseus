@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
 import sqlite3
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -22,8 +24,14 @@ from src.owner_identity import is_request_sentinel_owner, owner_key
 from src.secret_storage import decrypt_strict, encrypt
 from src.whatsapp.errors import NotFound, WhatsAppError
 
+logger = logging.getLogger(__name__)
+
 DATABASE = "store.db"
 MAX_ROWS = 200
+_MAX_NAME_CHARS = 100
+_MAX_INTEGER = 2 ** 53 - 1
+# What one unusable item from WhatsApp can raise. A full or broken disk is not in this list.
+_BAD_ITEM = (KeyError, TypeError, ValueError, OverflowError, sqlite3.InterfaceError, sqlite3.ProgrammingError)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -94,6 +102,26 @@ def phone_number(address: str) -> str | None:
     return f"+{user}" if host == "s.whatsapp.net" and user.isdigit() else None
 
 
+def _name(value: str | None) -> str | None:
+    """A name on one line. Others choose it, so it must not look like another field."""
+    if not value:
+        return None
+    # Control, format (such as text direction) and line separator characters. The joiner is part of emoji.
+    visible = "".join(" " if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} and char != "\u200d" else char
+                      for char in str(value))
+    return " ".join(visible.split()) or None
+
+
+def _contact_name(value: str | None) -> str | None:
+    name = _name(value)
+    return name[:_MAX_NAME_CHARS] if name else None
+
+
+def _whole(value) -> int:
+    """A number from a message. The sender can write any 64 bits there, and SQLite cannot store them all."""
+    return max(0, min(int(value or 0), _MAX_INTEGER))
+
+
 def _like(query: str) -> str:
     escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
@@ -126,8 +154,26 @@ class Store:
 
     @contextmanager
     def _write(self):
-        with self._lock, self._db:
-            yield self._db
+        """One transaction. A nested write belongs to the outer one."""
+        with self._lock:
+            if self._db.in_transaction:
+                yield self._db
+                return
+            with self._db:
+                self._db.execute("BEGIN")
+                yield self._db
+
+    def _save_each(self, save, items: list[dict]) -> None:
+        """Save a batch. An item that cannot be stored does not take the others with it."""
+        with self._write() as db:
+            for item in items:
+                db.execute("SAVEPOINT item")
+                try:
+                    save(db, item)
+                except _BAD_ITEM as exc:
+                    db.execute("ROLLBACK TO item")
+                    logger.warning("Skipped WhatsApp data that cannot be stored: %s", type(exc).__name__)
+                db.execute("RELEASE item")
 
     def _rows(self, query: str, values=()) -> list[sqlite3.Row]:
         with self._lock:
@@ -254,49 +300,52 @@ class Store:
         db.execute(
             "INSERT INTO contacts VALUES (?, ?, ?) ON CONFLICT (address) DO UPDATE SET "
             "name=COALESCE(excluded.name, name), notify=COALESCE(excluded.notify, notify)",
-            (address, name, notify))
+            (address, _contact_name(name), _contact_name(notify)))
 
     def save_contacts(self, contacts: list[dict]) -> None:
-        with self._write() as db:
-            for contact in contacts:
-                address = self._canonical(contact["id"], contact.get("phone") or contact.get("lid"))
-                self._save_contact(db, address, contact.get("name"), contact.get("notify"))
+        def save(db, contact: dict) -> None:
+            address = self._canonical(contact["id"], contact.get("phone") or contact.get("lid"))
+            self._save_contact(db, address, contact.get("name"), contact.get("notify"))
+
+        self._save_each(save, contacts)
 
     def _chat_id(self, db, address: str) -> int:
         db.execute("INSERT OR IGNORE INTO chats (address) VALUES (?)", (address,))
         return db.execute("SELECT id FROM chats WHERE address=?", (address,)).fetchone()[0]
 
     def save_chats(self, chats: list[dict]) -> None:
-        with self._write() as db:
-            for chat in chats:
-                chat_id = self._chat_id(db, self._canonical(chat["id"]))
-                db.execute("UPDATE chats SET name=COALESCE(?, name), unread=COALESCE(?, unread) WHERE id=?",
-                           (chat.get("name"), chat.get("unread"), chat_id))
+        def save(db, chat: dict) -> None:
+            chat_id = self._chat_id(db, self._canonical(chat["id"]))
+            unread = chat.get("unread")
+            db.execute("UPDATE chats SET name=COALESCE(?, name), unread=COALESCE(?, unread) WHERE id=?",
+                       (_contact_name(chat.get("name")), None if unread is None else _whole(unread), chat_id))
 
-    def save_messages(self, messages: list[dict], *, history: bool = False) -> list[int]:
-        saved = []
-        with self._write() as db:
-            for message in messages:
-                address = self._canonical(message["chat"], message.get("chat_alt"))
-                sender = self._canonical(message.get("sender"), message.get("sender_alt"))
-                chat_id = self._chat_id(db, address)
-                from_me = int(bool(message.get("from_me")))
-                media = message.get("media") or {}
-                text = "View once message. Open it on your phone." if message.get("view_once") else message["text"]
-                at = int(message.get("timestamp") or 0)
-                cursor = db.execute(
-                    "INSERT OR IGNORE INTO messages (chat_id, wa_id, sender, from_me, name, at, text, kind, "
-                    "mimetype, filename, size, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (chat_id, message["id"], sender, from_me, message.get("name"), at, text, media.get("kind"),
-                     media.get("mimetype"), media.get("filename"), media.get("size"), media.get("raw")))
-                if not cursor.rowcount:
-                    continue
-                saved.append(cursor.lastrowid)
-                db.execute("UPDATE chats SET last_at=MAX(last_at, ?), unread=unread+? WHERE id=?",
-                           (at, int(not from_me and not history), chat_id))
-                if message.get("name") and not from_me:
-                    self._save_contact(db, sender or address, None, message["name"])
-        return saved
+        self._save_each(save, chats)
+
+    def save_messages(self, messages: list[dict], *, history: bool = False) -> None:
+        def save(db, message: dict) -> None:
+            address = self._canonical(message["chat"], message.get("chat_alt"))
+            sender = self._canonical(message.get("sender"), message.get("sender_alt"))
+            chat_id = self._chat_id(db, address)
+            from_me = int(bool(message.get("from_me")))
+            name = _contact_name(message.get("name"))
+            media = message.get("media") or {}
+            text = "View once message. Open it on your phone." if message.get("view_once") else message["text"]
+            # A wrong clock must not keep a chat on top for years.
+            at = min(_whole(message.get("timestamp")), int(time.time()) + 86400)
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO messages (chat_id, wa_id, sender, from_me, name, at, text, kind, "
+                "mimetype, filename, size, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (chat_id, message["id"], sender, from_me, name, at, text, media.get("kind"),
+                 media.get("mimetype"), _name(media.get("filename")), _whole(media.get("size")), media.get("raw")))
+            if not cursor.rowcount:
+                return
+            db.execute("UPDATE chats SET last_at=MAX(last_at, ?), unread=unread+? WHERE id=?",
+                       (at, int(not from_me and not history), chat_id))
+            if name and not from_me:
+                self._save_contact(db, sender or address, None, name)
+
+        self._save_each(save, messages)
 
     def change_message(self, change: dict) -> None:
         with self._write() as db:
@@ -324,9 +373,12 @@ class Store:
     @staticmethod
     def _chat_view(row: sqlite3.Row) -> dict:
         number = phone_number(row["address"])
+        name = row["name"] or row["saved_name"]
         return {
             "id": row["id"],
-            "name": row["name"] or row["saved_name"] or row["notify"] or number or "Unknown contact",
+            "name": name or row["notify"] or number or "Unknown contact",
+            # The contact chose this name. It is not in the user's address book.
+            "name_by_contact": bool(row["notify"] and not name),
             "number": number,
             "group": row["address"].endswith("@g.us"),
             "unread": row["unread"],

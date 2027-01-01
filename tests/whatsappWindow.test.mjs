@@ -47,6 +47,22 @@ test('polling stops when the window closes', async () => {
   assert.ok(!scheduled());
 });
 
+test('reopening the window during a request leaves one loop', async () => {
+  let release;
+  let pending = 0;
+  const slow = new Promise((resolve) => { release = resolve; });
+  const api = { status: async () => { await slow; return { state: 'disconnected' }; } };
+  const session = createWhatsAppSession({
+    api, schedule: () => { pending += 1; return pending; }, cancel: () => {}, onChange: () => {},
+  });
+  const first = session.start();
+  session.stop();
+  const second = session.start();
+  release();
+  await Promise.all([first, second]);
+  assert.equal(pending, 1);
+});
+
 test('a slow answer for one chat never replaces the chat opened after it', async () => {
   let release;
   const slow = new Promise((resolve) => { release = resolve; });

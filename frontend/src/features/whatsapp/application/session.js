@@ -14,6 +14,8 @@ export function createWhatsAppSession({ api, schedule, cancel, onChange }) {
   // search may change what is on screen.
   let chatTurn = 0;
   let searchTurn = 0;
+  // Closing and reopening the window during a request must not leave two loops.
+  let pollTurn = 0;
 
   const changed = () => { if (open) onChange(state); };
 
@@ -59,15 +61,17 @@ export function createWhatsAppSession({ api, schedule, cancel, onChange }) {
   }
 
   async function poll() {
+    const turn = pollTurn;
     try {
       await refresh();
+      if (turn !== pollTurn) return;
       if (state.error === pollError) state.error = '';
       pollError = '';
     } catch (error) {
+      if (turn !== pollTurn) return;
       pollError = error.message;
       state.error = pollError;
     }
-    if (!open) return;
     changed();
     timer = schedule(poll, POLL_MS);
   }
@@ -76,10 +80,13 @@ export function createWhatsAppSession({ api, schedule, cancel, onChange }) {
     state,
     start() {
       open = true;
+      pollTurn += 1;
+      cancel(timer);
       return poll();
     },
     stop() {
       open = false;
+      pollTurn += 1;
       chatTurn += 1;
       cancel(timer);
       Object.assign(state, { chat: null, messages: [], drafts: [], query: '', found: [], error: '' });

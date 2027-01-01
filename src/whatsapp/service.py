@@ -11,11 +11,12 @@ import binascii
 import logging
 import mimetypes
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
 from src import constants
-from src.owner_identity import auth_disabled, is_default_local_owner
+from src.owner_identity import auth_disabled
 from src.settings import load_features
 from src.whatsapp.bridge import BridgeProcess, node_command
 from src.whatsapp.errors import WhatsAppError
@@ -29,8 +30,13 @@ logger = logging.getLogger(__name__)
 _FINAL_STATES = {"logged_out", "disconnected", "qr_expired", "replaced"}
 
 
+_SIGN_IN_OFF = ("WhatsApp needs sign-in. It is not available while AUTH_ENABLED is false, because Odysseus "
+                "cannot tell you apart from other programs on this server.")
+
+
 def enabled() -> bool:
-    return load_features().get("whatsapp") is True
+    """Without sign-in nothing proves that a request comes from the person, so the feature stays off."""
+    return load_features().get("whatsapp") is True and not auth_disabled()
 
 
 def read_upload(upload: dict) -> bytes:
@@ -136,6 +142,8 @@ class Account:
         address = self.store.chat_address(chat_id)
         family = mimetype.split("/", 1)[0]
         kind = family if family in {"image", "video", "audio"} and mimetype != "image/svg+xml" else "document"
+        if kind == "audio" and caption:
+            kind = "document"  # WhatsApp has no caption on audio, and would drop the text.
         return self._sent(self._connected().request(
             "send_media", timeout=180, to=address, kind=kind, mimetype=mimetype, filename=filename,
             caption=caption, data=base64.b64encode(data).decode("ascii")))
@@ -199,26 +207,49 @@ class Account:
 
 def whatsapp_owner_check(auth_manager) -> Callable[[str], bool]:
     """Whether stored data belongs to an account that can still sign in."""
-    if auth_disabled():
-        return is_default_local_owner
     return lambda owner: owner in auth_manager.users
 
 
 class WhatsAppService:
     def __init__(self):
-        self._lock = threading.RLock()
+        self._lock = threading.Condition(threading.RLock())
         self._accounts: dict[str, Account] = {}
+        self._busy: set[str] = set()
+
+    @contextmanager
+    def _taken(self, *owners: str):
+        """Take accounts out of use while their files go away or move.
+
+        The open window keeps asking for its account. Opening the database again
+        here would leave files behind or keep a deleted one readable.
+        """
+        with self._lock:
+            self._lock.wait_for(lambda: self._busy.isdisjoint(owners))
+            self._busy.update(owners)
+            accounts = [self._accounts.pop(owner, None) for owner in owners]
+        try:
+            yield accounts
+        finally:
+            with self._lock:
+                self._busy.difference_update(owners)
+                self._lock.notify_all()
 
     def account(self, owner: str | None) -> Account:
         owner = require_owner(owner)
+        if auth_disabled():
+            raise WhatsAppError(_SIGN_IN_OFF, status=403)
         if not enabled():
             raise WhatsAppError("WhatsApp is turned off. An administrator can turn it on in Settings.", status=403)
         with self._lock:
+            if owner in self._busy:
+                raise WhatsAppError("WhatsApp is being disconnected. Try again in a moment.", status=409)
             if owner not in self._accounts:
                 self._accounts[owner] = Account(owner)
             return self._accounts[owner]
 
     def status(self, owner: str | None) -> dict:
+        if auth_disabled():
+            return {"state": "disconnected", "qr": None, "linked": False, "account": {}, "problem": _SIGN_IN_OFF}
         account = self.account(owner)
         problem = None
         try:
@@ -230,21 +261,19 @@ class WhatsAppService:
     def remove(self, owner: str, *, unlink: bool = True) -> None:
         """Log out and delete everything stored for this owner. Works while the feature is off."""
         owner = require_owner(owner)
-        with self._lock:
-            account = self._accounts.pop(owner, None)
-        if account:
-            if unlink:
-                account.unlink()
-            account.close()
-        remove_owner_directory(owner)
+        with self._taken(owner) as (account,):
+            if account:
+                if unlink:
+                    account.unlink()
+                account.close()
+            remove_owner_directory(owner)
 
     def rename(self, old: str, new: str) -> None:
         old, new = require_owner(old), require_owner(new)
         if old == new or not owner_directory(old).exists():
             return
-        with self._lock:
-            account = self._accounts.pop(old, None)
-            if account:
+        with self._taken(old, new) as accounts:
+            for account in filter(None, accounts):
                 account.close()
             remove_owner_directory(new)
             store = Store(old)

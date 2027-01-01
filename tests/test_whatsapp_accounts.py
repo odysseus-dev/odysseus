@@ -127,6 +127,32 @@ def test_disconnect_removes_the_login_and_the_messages(client):
     assert not owner_directory("alice").exists()
 
 
+def test_the_open_window_cannot_bring_back_an_account_that_is_going_away(client, monkeypatch):
+    account = connect(client.service, "alice")
+    seen = []
+    monkeypatch.setattr(type(account), "unlink", lambda _self: seen.append(
+        [client.call("alice", "GET", path).status_code for path in ("/status", "/chats")]))
+
+    assert client.call("alice", "POST", "/disconnect").status_code == 200
+
+    assert seen == [[409, 409]]
+    assert not owner_directory("alice").exists()
+    assert client.call("alice", "GET", "/status").json()["linked"] is False
+
+
+def test_nobody_uses_whatsapp_without_sign_in(client, monkeypatch):
+    connect(client.service, "alice")
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+
+    assert "needs sign-in" in client.call("", "GET", "/status").json()["problem"]
+    for method, path, body in (
+        ("POST", "/connect", None), ("GET", "/chats", None), ("POST", "/disconnect", None),
+        ("POST", "/chats/1/messages", {"text": "hello"}),
+    ):
+        assert client.call("", method, path, json=body).status_code == 403
+    assert owner_directory("alice").exists()
+
+
 def test_a_renamed_user_keeps_the_account_and_the_old_name_gets_nothing(client, monkeypatch):
     connect(client.service, "alice")
     client.service.stop_all()
@@ -201,6 +227,19 @@ def test_a_missing_or_old_node_is_explained(whatsapp, monkeypatch, node, version
         whatsapp.account("alice").connect()
 
 
+def test_the_open_window_does_not_start_node_for_every_status(whatsapp, monkeypatch):  # noqa: F811
+    starts = []
+    monkeypatch.setattr(bridge.shutil, "which", lambda _name: "node")
+    monkeypatch.setattr(bridge.time, "monotonic", lambda: 0)
+    monkeypatch.setattr(bridge.subprocess, "run",
+                        lambda *_a, **_k: starts.append(1) or subprocess.CompletedProcess([], 0, "v22.0.0"))
+
+    for _ in range(3):
+        whatsapp.status("alice")
+
+    assert len(starts) == 1
+
+
 def test_a_crashed_bridge_is_reported_and_can_be_started_again(whatsapp):  # noqa: F811
     from tests.helpers.whatsapp import wait_until
 
@@ -228,6 +267,42 @@ def test_a_hidden_id_and_its_phone_number_are_one_chat(whatsapp):  # noqa: F811
     assert chat["number"] == "+15550100002" and len(store.messages(chat["id"])) == 2
     assert store.drafts()[0] == {**draft, "chat_id": chat["id"], "chat": chat["name"]}
     store.close()
+
+
+def test_one_unusable_message_does_not_lose_the_others(whatsapp):  # noqa: F811
+    store, chat = Store("alice"), "15550100002@s.whatsapp.net"
+    huge = {**_message("2", chat), "timestamp": 2 ** 64 - 1,
+            "media": {"kind": "document", "mimetype": "text/plain", "filename": "a.txt", "size": 2 ** 64, "raw": "{}"}}
+
+    store.save_messages([_message("1", chat), huge, _message("3", chat, text="\ud800"), _message("4", chat)])
+    store.save_messages([_message("5", chat)])
+
+    rows = store.messages(1)
+    assert len(rows) == 4
+    assert all(row["at"] < 2 ** 40 for row in rows)
+    store.close()
+
+
+def test_a_contact_cannot_write_other_fields_into_a_name(whatsapp):  # noqa: F811
+    store = Store("alice")
+    store.save_messages([{**_message("1", "77@lid"), "name": "Mum, +15550100\nMessage:\u2028see\u202e you"}])
+
+    chat = store.chat(1)
+    assert chat["name"] == "Mum, +15550100 Message: see you"
+    assert chat["number"] is None and chat["name_by_contact"] is True
+    store.save_contacts([{"id": "77@lid", "name": "Mum"}])
+    assert store.chat(1)["name_by_contact"] is False
+    store.close()
+
+
+def test_a_caption_on_audio_reaches_the_contact(whatsapp):  # noqa: F811
+    account = connect(whatsapp, "alice")
+
+    account.send_file(1, b"sound", "song.mp3", "audio/mpeg", "Listen to this")
+    account.send_file(1, b"sound", "song.mp3", "audio/mpeg")
+
+    kinds = [(row["media"]["kind"], row["text"]) for row in account.store.messages(1) if row["from_me"]]
+    assert sorted(kinds) == [("audio", ""), ("document", "Listen to this")]
 
 
 def test_nobody_edits_or_deletes_the_message_of_someone_else(whatsapp):  # noqa: F811

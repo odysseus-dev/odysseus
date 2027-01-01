@@ -1,7 +1,7 @@
 // static/js/chatRenderer.js
 // Extracted from chat.js — message rendering, sources, images, metrics
 
-import { renderEmailApproval } from './emailApproval.js';
+import { renderEmailApproval, renderMessageApproval } from './emailApproval.js';
 import uiModule from './ui.js?v=20261231release104';
 import markdownModule from './markdown.js?v=20261231release104a';
 import { generatedImageResult } from './generatedImageResult.js';
@@ -3419,11 +3419,8 @@ export function renderAskUserCard(payload, options) {
     // known effects to list.
     const send = aq.action.send;
     const effects = !source && Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
-    action.textContent = (send ? [
-      `To: ${send.recipient}${send.number && send.number !== send.recipient ? `, ${send.number}` : ''}${send.group ? ' (group)' : ''}`,
-      send.file ? `File: ${send.file.name}, ${send.file.type}, ${send.file.size} bytes` : '',
-      send.text ? `${send.file ? 'Caption' : 'Message'}:\n${send.text}` : '',
-    ] : [
+    if (send) action.append(renderMessageApproval(send));
+    else action.textContent = [
       source ? `${source.tool} (MCP server: ${source.server})` : aq.action.tool || 'tool',
       aq.action.email ? '' : aq.action.content || '',
       source ? 'Odysseus cannot check what this tool does.' : '',
@@ -3432,7 +3429,7 @@ export function renderAskUserCard(payload, options) {
       aq.action.document_id ? `Document: ${aq.action.document_id}` : '',
       aq.action.document_version != null ? `Document version: ${aq.action.document_version}` : '',
       aq.action.digest ? `Approval fingerprint: ${aq.action.digest}` : '',
-    ]).filter(Boolean).join('\n');
+    ].filter(Boolean).join('\n');
     action.style.whiteSpace = 'pre-wrap';
     card.appendChild(action);
   }

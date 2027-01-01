@@ -13,8 +13,10 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as ReplyTimeout
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
@@ -36,17 +38,23 @@ _ERRORS = {
 }
 
 
+@lru_cache(maxsize=1)
+def _node_version(node: str, _minute: int) -> str:
+    """Open windows ask for the status every few seconds, so one answer lasts a minute."""
+    try:
+        return subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10,
+                              env=bridge_environment()).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def node_command() -> list[str]:
     """The command that starts the bridge, or a clear reason why it cannot start."""
     minimum = constants.WHATSAPP_MIN_NODE_MAJOR
     node = shutil.which("node")
     if not node:
         raise WhatsAppError(f"WhatsApp needs Node.js {minimum} or newer. It is not installed on this server.", status=503)
-    try:
-        version = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10,
-                                 env=bridge_environment()).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        version = ""
+    version = _node_version(node, int(time.monotonic() // 60))
     major = re.match(r"v(\d+)\.", version)
     if not major:
         raise WhatsAppError(f"WhatsApp needs Node.js {minimum} or newer. Node.js does not start on this server.", status=503)

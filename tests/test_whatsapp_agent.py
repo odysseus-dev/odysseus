@@ -90,7 +90,7 @@ def test_a_send_waits_for_the_user_in_every_mode(agent, mode):
     assert result["approval_required"] and _sent(agent.alice) == []
     action = result["ask_user"]["action"]
     assert action["send"] == {"recipient": "Ann Example", "number": "+15550100002", "group": False,
-                              "text": "See you at eight"}
+                              "name_by_contact": False, "text": "See you at eight"}
     assert [option["label"] for option in result["ask_user"]["options"]] == ["Send", "Do not send"]
 
     done = agent.call("whatsapp_send_message", SEND, granted=granted, approval=_confirm(result["ask_user"]))

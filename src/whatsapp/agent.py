@@ -76,6 +76,7 @@ def send_preview(owner: str | None, tool: str, args: dict) -> dict:
     chat = account.store.chat(_required(args, "chat_id"))
     preview = {
         "recipient": chat["name"], "number": chat["number"], "group": chat["group"],
+        "name_by_contact": chat["name_by_contact"],
         "text": check_text(args.get("text")) if tool == "whatsapp_send_message" else "",
         "address": account.store.chat_address(chat["id"]),
     }
