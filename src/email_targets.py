@@ -426,6 +426,10 @@ def _uids(args):
     return list(dict.fromkeys(str(uid).strip() for uid in uids if str(uid or '').strip()))
 
 
+AFTER_FAILED_MOVE = ('An email could not be deleted or archived in this turn, so this change was not made. '
+                     'Stop and tell the user what failed. Do not try another action or other emails.')
+
+
 def _failed_moves(observations):
     return [seen for seen in observations
             if seen.earlier and seen.ran and not seen.ok and seen.tool in MOVE_TOOLS
@@ -472,8 +476,7 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     targets = EmailTargets(observations, reader)
     failures = _failed_moves(observations) if tool != 'reply_to_email' else []
     if failures and _after_failure(tool, args, failures, targets, user_text):
-        return args, ('An email could not be deleted or archived in this turn, so this change was not made. '
-                      'Stop and tell the user what failed. Do not try another action or other emails.')
+        return args, AFTER_FAILED_MOVE
     request = _request(user_text, previous_answer)
     if tool in {'delete_email', 'bulk_email'} and args.get('permanent') and not _asks(_PERMANENT, request):
         return args, (f'The user did not ask to delete permanently, {_UNCHANGED} '
