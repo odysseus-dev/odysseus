@@ -658,8 +658,8 @@ def test_the_list_follows_the_order_of_the_answer(answer, order):
 
     text = shown_email_list(exchange("search_emails", {}, NEWEST_FIRST), answer)
     named = text.split("Other emails")[0]
-    assert "in the order the user saw them" in named and "same subject" not in named
-    found = re.findall(r"^\d+\. UID (\d+)", named, re.M)
+    assert "in the order" in named and "same subject" not in named
+    found = re.findall(r"^(?:\d+\. )?UID (\d+)", named, re.M)
     # A plain "Weekly Deals" is also named by the other subjects; only its place matters here.
     assert [uid for uid in found if uid in order] == order
 
@@ -708,8 +708,10 @@ def test_emails_with_one_subject_are_ordered_by_the_date_shown(answer, order):
     _, notice = ajax("bulk_email", call, history=history, said="Delete the first two")
     if order == "986":
         assert notice is None
+    elif order:
+        assert "UID 9 in" in notice and "The user counts the emails" in notice and not hasattr(notice, "selection")
     else:
-        assert ("UID 6" if order else "Ask the user") in notice
+        assert "Ask the user" in notice
         assert ajax("bulk_email", call, history=history, said="Delete the first two", reviewed=[notice.selection])[1] is None
 
 
@@ -725,7 +727,7 @@ def test_the_list_counts_over_all_accounts():
     assert "3. UID 9" in text and "4. UID 5" in text and "5. UID 7" in text and '"the last two" are 4 and 5.' in text
 
 
-@pytest.mark.parametrize("said,uids,account,asked", [
+@pytest.mark.parametrize("said,uids,account,refused", [
     ("Delete the last two", ["9"], "Home", True), ("Delete the last two.", ["5", "7"], "Work", False),
     ("Please delete the last 2 emails", ["7"], "Work", False), ("Archive the first one", ["6"], "Home", False),
     ("Archive the first one", ["9"], "Home", True), ("Move the second to the trash", ["9"], "Home", True),
@@ -733,13 +735,72 @@ def test_the_list_counts_over_all_accounts():
     ("Delete all but the last two", ["6", "8", "9"], "Home", False), ("Delete the last two from Home", ["8", "9"], "Home", False),
     ("Delete the first unread email", ["9"], "Home", False), ("Delete the last 9", ["9"], "Home", False),
     ("Delete the last two, UID 9", ["9"], "Home", False),
+    # The count has to belong to the action, and other emails can be named next to it.
+    ("Delete Deals 3. This is the last one.", ["9"], "Home", False), ("The last one is funny. Delete Deals 3", ["9"], "Home", False),
+    ("Delete the last two and the invoice", ["4"], "Home", False), ("Delete the last two and the invoice", ["9"], "Home", True),
+    ("Delete the last two and the others", ["9"], "Home", False), ("List my inbox and delete the last two", ["9"], "Home", False),
+    ("Delete the last one and archive the first one", ["6"], "Home", False),
 ])
-def test_a_count_means_the_emails_of_the_last_answer(said, uids, account, asked):
-    history = [*exchange("search_emails", {}, TWO_INBOXES), {"role": "assistant", "content": TWO_ANSWER}]
-    _, notice = ajax("bulk_email", {"action": "delete", "uids": uids, "account": account}, history=history, said=said)
-    assert ("Counted over your whole last answer" in (notice or "")) is asked, notice
+def test_a_count_means_the_emails_of_the_last_answer(said, uids, account, refused):
+    found = TWO_INBOXES + "\n\n" + dated_rows(("Invoice", "4", HOME, "14:00")).split("\n\n", 1)[1]
+    history = [*exchange("search_emails", {}, found), {"role": "assistant", "content": TWO_ANSWER}]
+    call = {"action": "delete", "uids": uids, "account": account}
+    _, error = ajax("bulk_email", call, history=history, said=said)
+    assert ("The user counts the emails" in (error or "")) is refused, error
+    if refused:
+        # Sending the same call again does not help.
+        assert not getattr(error, "selection", None) and "same call again" not in error
+        everything = [(box.casefold(), "inbox", frozenset("456789")) for box in (HOME, WORK)]
+        assert ajax("bulk_email", call, history=history, said=said, reviewed=everything)[1] == error
     if said == "Delete the last two":
-        assert "UID 5" in notice and "UID 7" in notice and WORK in notice
+        assert "UID 5" in error and "UID 7" in error and WORK in error
+
+
+LISTS = {
+    "numbered": "1. **Deals 1**\n   From: Deals\n2. **Deals 2**\n3. **Deals 3**",
+    "bold number": "Found 3 emails:\n\n**1. Deals 1**\nDate: x\n\n---\n\n**2. Deals 2**\n**Body:**\nHello\n\n**3. Deals 3**",
+    "bold": "**Deals 1**  \nFrom: Deals\nSubject: Deals 1\n\n**Deals 2**  \nSubject: Deals 2\n\n**Deals 3**  \nSubject: Deals 3",
+    "bold subject": "**Deals 1**\n**Subject:** Deals 1\n---\n**Deals 2**\n**Subject:** Deals 2\n---\n**Deals 3**\n**Subject:** Deals 3",
+    "bullets": "- **Deals 1** (16:00)\n  - Body: see Deals 3\n- **Deals 2**\n- **Deals 3**",
+    "table": "| # | Subject |\n|---|---|\n| 1 | Deals 1 |\n| 2 | Deals 2 |\n| 3 | Deals 3 |",
+    "heading": "### Deals 1\n**From:** Deals\n\n### Deals 2\n\n### Deals 3",
+}
+
+
+@pytest.mark.parametrize("layout", LISTS)
+@pytest.mark.parametrize("text", ["{}\n\nYes, you also have one invoice email (Invoice 4411).", "You have Invoice 4411 too.\n\n{}",
+                                  "{}\n\nInvoice 4411 is also there.", "{}"])
+def test_an_email_named_outside_the_list_is_not_counted(layout, text):
+    from src.email_targets import shown_email_list
+
+    found = exchange("search_emails", {}, dated_rows(
+        ("Deals 3", "9", HOME, "19:00"), ("Deals 2", "8", HOME, "18:00"), ("Invoice 4411", "7", HOME, "17:00"),
+        ("Deals 1", "6", HOME, "16:00")))
+    answer = text.format(LISTS[layout])
+    shown = shown_email_list(found, answer)
+    assert shown.index("1. UID 6") < shown.index("2. UID 8") < shown.index("3. UID 9") < shown.index("Other emails")
+    assert "UID 7" in shown.split("not in that list:")[1] and '"the last two" are 2 and 3' in shown
+    history = [*found, {"role": "assistant", "content": answer}]
+    call = lambda uids: ajax("bulk_email", {"action": "delete", "uids": uids}, history=history, said="Delete the last two")[1]  # noqa: E731
+    assert call(["8", "9"]) is None
+    assert "UID 7 in" in call(["9", "7"])
+
+
+@pytest.mark.parametrize("answer", [
+    "I read Deals 1, then Deals 2. You also have Invoice 4411.",
+    "1. Deals 1\n2. Deals 2\n\n**Invoices**\n1. Invoice 4411",
+    "**Deals**\n- Deals 1\n- Deals 2\n\n**Invoices**\n- Invoice 4411",
+    "1. Deals 1\n2. Something else\n3. Deals 2",
+    "2. Deals 1\n3. Deals 2",
+    "Deleted:\n- Deals 1\n- Deals 2",
+])
+def test_a_doubtful_list_is_not_counted(answer):
+    found = exchange("search_emails", {}, dated_rows(
+        ("Deals 3", "9", HOME, "19:00"), ("Deals 2", "8", HOME, "18:00"), ("Invoice 4411", "7", HOME, "17:00"),
+        ("Deals 1", "6", HOME, "16:00")))
+    history = [*found, {"role": "assistant", "content": answer}]
+    for uid in "6789":
+        assert ajax("delete_email", {"uid": uid}, history=history, said="Delete the last one")[1] is None
 
 
 def test_a_short_turn_or_one_without_mail_gets_no_list():
@@ -769,7 +830,7 @@ def test_those_emails_are_the_ones_in_the_last_answer(said, answer, uids, asked)
     _, notice = ajax("bulk_email", call, history=history, said=said)
     assert bool(notice) is asked
     if asked:
-        assert "did not name UID 7." in notice and "Another account" not in notice
+        assert "did not list UID 7." in notice and "Another account" not in notice
         assert ajax("bulk_email", call, history=history, said=said, reviewed=[notice.selection])[1] is None
 
 
