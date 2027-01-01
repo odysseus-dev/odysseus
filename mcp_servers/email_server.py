@@ -4718,15 +4718,17 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             if not uid:
                 return [TextContent(type="text", text="Error: uid is required")]
             subjects = {}
+            permanent = bool(arguments.get("permanent", False))
             ok = _delete_email(
                 uid,
                 arguments.get("folder", "INBOX"),
-                permanent=bool(arguments.get("permanent", False)),
+                permanent=permanent,
                 account=acct,
                 subjects=subjects,
             )
+            done = f"Permanently deleted UID {uid}" if permanent else f"Moved UID {uid} to Trash"
             return [TextContent(type="text", text=(
-                f"Deleted UID {uid}.{_named_subjects(subjects, 1)}" if ok else f"Failed to delete UID {uid}"))]
+                f"{done}.{_named_subjects(subjects, 1)}" if ok else f"Failed to delete UID {uid}"))]
 
         elif name == "mark_email_read":
             _clear_email_list_cache()
