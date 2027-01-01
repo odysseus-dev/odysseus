@@ -53,6 +53,17 @@ def cleanup_cache(cache_dir: Path, cache_index: Dict[str, datetime], max_age: ti
         cache_index.pop(key, None)
         cache_metrics["evictions"] += 1
 
+    cutoff = (current_time - max_age).timestamp()
+    for key, path in files_in_dir.items():
+        if key in cache_index:
+            continue
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+                cache_metrics["evictions"] += 1
+        except OSError:
+            continue
+
     if len(cache_index) > CACHE_MAX_ENTRIES:
         sorted_items = sorted(cache_index.items(), key=lambda x: x[1])
         excess_count = len(cache_index) - CACHE_MAX_ENTRIES
