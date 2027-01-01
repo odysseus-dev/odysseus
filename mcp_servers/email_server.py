@@ -1895,6 +1895,10 @@ def _list_emails(folder="INBOX", max_results=20, unresponded_only=False,
         conn = _imap_connect(account)
         select_status, _ = conn.select(_q(folder), readonly=True)
         if select_status != "OK":
+            # "Trash" is "[Gmail]/Trash" on Gmail, for example.
+            actual = _resolve_folder(conn, folder, _folder_role_from_name(folder))
+            select_status, _ = conn.select(_q(actual), readonly=True)
+        if select_status != "OK":
             raise ValueError(f"IMAP folder not found: {folder}")
 
         if unread_only and unresponded_only:
@@ -4781,8 +4785,11 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                         f"The {requested_n} UIDs may be stale, in another folder, or the mail server rejected the change."
                     ),
                 )]
-            suffix = "" if changed_n == requested_n else f" ({changed_n} of {requested_n} requested UIDs matched)"
-            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}{suffix}.")]
+            rest = requested_n - changed_n
+            suffix = "" if rest <= 0 else (
+                f" {rest} of the {requested_n} requested were not in {folder} and were not changed. "
+                "A UID belongs to one folder: search again and pass the folder shown for each email.")
+            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}.{suffix}")]
 
         elif name == "block_sender":
             _clear_email_list_cache()

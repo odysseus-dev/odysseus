@@ -790,6 +790,16 @@ _ACTION_ALIASES: Mapping[str, Mapping[str, str]] = MappingProxyType(
                 "remove_item": "toggle_item",
             }
         ),
+        "manage_memory": MappingProxyType(
+            {
+                "create": "add",
+                "save": "add",
+                "remember": "add",
+                "update": "edit",
+                "remove": "delete",
+                "forget": "delete",
+            }
+        ),
     }
 )
 
@@ -1812,17 +1822,22 @@ class ToolRunSecurityContext:
         lift = gate_lift(grant, tool_name, content, external_origin=self.external_origin_seen)
         return lift if lift.allowed else None
 
-    def _can_disable_external_context_gate(self) -> bool:
-        """True only inside a signed-in trusted owner's live interactive chat."""
+    def _can_disable_external_context_gate(self, tool_name: Any) -> bool:
+        """True in a trusted owner's live chat. Ajax's live chats need no sign-in, and
+        other accounts may use the setting for changes to their own records."""
         if self.delegated_credential or self.unattended or self.unattended_tools:
             return False
         from src.agent_runtime.authority import active_request_authority
         from src.tool_security import owner_is_admin_or_single_user
 
         authority = active_request_authority()
-        if authority is None or authority.inherited or not authority.live_owner_chat:
+        if authority is None or authority.inherited or not (authority.live_owner_chat or authority.personal_chat):
             return False
-        return owner_is_admin_or_single_user(authority.owner)
+        if owner_is_admin_or_single_user(authority.owner):
+            return True
+        from src.agent_runtime.authority import PERSONAL_TOOLS, canonical_tool
+
+        return authority.personal_chat and canonical_tool(str(tool_name)) in PERSONAL_TOOLS
 
     def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
                      allow_session_bypass: bool = True) -> ToolGateDecision:
@@ -1856,7 +1871,7 @@ class ToolRunSecurityContext:
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
         gate_enabled = TOOL_APPROVAL_GATE_ENABLED
-        if gate_enabled and self._can_disable_external_context_gate():
+        if gate_enabled and self._can_disable_external_context_gate(tool_name):
             try:
                 from src.settings import get_setting
                 gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
