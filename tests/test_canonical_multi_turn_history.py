@@ -295,6 +295,32 @@ async def test_history_scope_is_checked_before_read_even_with_forged_metadata(
     assert next(e for e in events if e.get("type") == "completion_decision")["data"]["status"] == "failed"
 
 
+@pytest.mark.parametrize("entry", ["main", "wrapped"])
+@pytest.mark.parametrize("prepared, expected", [
+    # Old messages did not fit the model's context.
+    (["user: Second", "assistant: Two", "user: Now"], ["Second", "Two", "Now"]),
+    # Old messages were replaced by a summary worded differently in the saved chat.
+    (["system: [Conversation summary: earlier]", "user: Second", "assistant: Two", "user: Now"],
+     ["Second", "Two", "Now"]),
+    # Incognito: nothing of the saved chat may reach the model.
+    (["user: Now"], ["Now"]),
+])
+async def test_messages_left_out_by_the_caller_stay_out(monkeypatch, security_admin, entry, prepared, expected):
+    from core.models import ChatMessage, Session
+
+    session = Session(
+        id="candidate", name="fixture", endpoint_url="http://test", model="fixture", owner="alice",
+        history=[ChatMessage(role, text) for role, text in (
+            ("user", "First"), ("assistant", "One"), ("user", "Second"), ("assistant", "Two"), ("user", "Now"))],
+    )
+    messages = [dict(zip(("role", "content"), line.split(": ", 1))) for line in prepared]
+    requests = script(monkeypatch, [frames(answer="Done")])
+    await run(request(security_admin, entry, history_session=session, messages=messages,
+                      messages_hold_history=True), entry)
+    prompt = requests[0][0]["messages"]
+    assert [m["content"] for m in prompt if m["content"] in {"First", "One", "Second", "Two", "Now"}] == expected
+
+
 def test_missing_authority_cannot_bind_owned_history():
     from src.agent_runtime.canonical_history import validate_raw_history
 

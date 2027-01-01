@@ -50,7 +50,7 @@ def allowed_models_for_owner(
             from core.auth import get_auth_manager
             mgr = get_auth_manager()
         except Exception:
-            return None
+            return frozenset()
     if mgr is None:
         return None
     if not getattr(mgr, "is_configured", True):
@@ -58,7 +58,7 @@ def allowed_models_for_owner(
     try:
         privs = mgr.get_privileges(owner_norm) or {}
     except Exception:
-        return None
+        return frozenset()
     return allowed_models_from_privileges(privs)
 
 

@@ -11,7 +11,7 @@ class _Memory:
     def load(self, owner=None):
         return list(self.rows)
 
-    def increment_uses(self, ids):
+    def increment_uses(self, ids, *, records):
         self.incremented.extend(ids)
 
 

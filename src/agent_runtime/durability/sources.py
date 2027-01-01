@@ -246,10 +246,6 @@ def _inline_media_descriptor(block):
     }
 
 
-def _has_inline_media(block):
-    return _inline_media_descriptor(block) is not None
-
-
 def _attachment_media_type(value):
     media_type = _MIME_TYPE.match(value) if isinstance(value, str) else None
     if media_type is None:

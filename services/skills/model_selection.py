@@ -22,6 +22,8 @@ def resolve_audit_models(owner=None, model_spec=None, endpoint_url=None):
         from src.database import ModelEndpoint, SessionLocal
         from src.endpoint_resolver import normalize_base, same_endpoint_base
         from src.auth_helpers import owner_filter
+        from src.ai_interaction import _require_allowed
+        _require_allowed(model_spec, owner)
         url = endpoint_url
         model = model_spec
         headers = {}
@@ -37,8 +39,8 @@ def resolve_audit_models(owner=None, model_spec=None, endpoint_url=None):
         finally:
             db.close()
     elif model_spec:
-        from src.ai_interaction import _resolve_model
-        url, model, headers = _resolve_model(str(model_spec), owner=owner)
+        from src.ai_interaction import _resolve_allowed_model
+        url, model, headers = _resolve_allowed_model(str(model_spec), owner=owner)
     else:
         url, model, headers = resolve_endpoint("utility", owner=owner)
     if not url or not model:
@@ -51,14 +53,13 @@ def resolve_audit_models(owner=None, model_spec=None, endpoint_url=None):
     if not url or not model:
         raise ValueError("No model configured — set a Default or Utility model in Settings.")
     try:
-        from src.llm_core import list_model_ids
-        import os as _os
-        _avail = list_model_ids(url, headers=headers)
-        if _avail and model not in _avail:
-            _base = _os.path.basename((model or "").rstrip("/"))
-            model = next((a for a in _avail if _os.path.basename(a.rstrip("/")) == _base), None) or _avail[0]
+        from src.model_lookup import served_model
+        served = served_model(url, model, headers, owner)
     except Exception:
-        pass
+        served = model
+    if not served:
+        raise ValueError("The endpoint of the Default or Utility model has no model that your account may use.")
+    model = served
 
     teacher = None
     try:
@@ -66,8 +67,8 @@ def resolve_audit_models(owner=None, model_spec=None, endpoint_url=None):
         if get_setting("teacher_enabled", False):
             spec = (get_setting("teacher_model", "") or "").strip()
             if spec:
-                from src.ai_interaction import _resolve_model
-                t_url, t_model, t_headers = _resolve_model(spec, owner=owner)
+                from src.ai_interaction import _resolve_allowed_model
+                t_url, t_model, t_headers = _resolve_allowed_model(spec, owner=owner)
                 if t_url and t_model:
                     teacher = (t_url, t_model, t_headers)
     except Exception as e:

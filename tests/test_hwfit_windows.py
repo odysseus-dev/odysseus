@@ -6,6 +6,8 @@ FP8 safetensors repos — must be filtered out on Windows so the Cookbook does
 not recommend models the user cannot actually serve.
 """
 
+from contextvars import ContextVar
+
 import pytest
 
 from services.hwfit.fit import rank_models
@@ -85,8 +87,7 @@ def test_remote_windows_probe_uses_encoded_command(monkeypatch):
     from services.hwfit import hardware
 
     calls = []
-    monkeypatch.setattr(hardware, "_remote_host", "user@winpc")
-    monkeypatch.setattr(hardware, "_remote_port", None)
+    monkeypatch.setattr(hardware, "_scan", ContextVar("scan", default=hardware.Scan(host="user@winpc")))
 
     def fake_run(cmd):
         calls.append(cmd)
@@ -109,7 +110,7 @@ def test_remote_windows_probe_uses_encoded_command(monkeypatch):
 def test_probe_remote_platform_detects_windows(monkeypatch):
     from services.hwfit import hardware
 
-    monkeypatch.setattr(hardware, "_run", lambda cmd: "Windows_NT\n")
+    monkeypatch.setattr(hardware, "_run", lambda cmd: "Windows_NT" if cmd == "echo %OS%" else None)
     assert hardware._probe_remote_platform() == "windows"
 
 
@@ -125,3 +126,21 @@ def test_probe_remote_platform_detects_darwin(monkeypatch):
 
     monkeypatch.setattr(hardware, "_run", fake_run)
     assert hardware._probe_remote_platform() == "linux"
+
+
+@pytest.mark.parametrize("name, vram, backend, unified, total", [
+    ("AMD Radeon(TM) 8060S Graphics", 4, "vulkan", True, 34),  # shares the RAM
+    ("AMD Radeon RX 7900 XTX", 24, "vulkan", False, 24),
+    ("Intel(R) UHD Graphics 770", 0.1, "cpu_x86", False, 0.1),
+])
+def test_windows_graphics_that_llama_cpp_can_use(monkeypatch, name, vram, backend, unified, total):
+    import json
+
+    from services.hwfit import hardware
+
+    probe = {"ram_gb": 60, "avail_gb": 40, "cpu_name": "cpu", "cpu_cores": 8, "cpu_arch": "AMD64",
+             "gpu_name": name, "gpu_vram_gb": vram, "gpu_count": 1, "gpu_backend": "cpu_x86"}
+    monkeypatch.setattr(hardware, "_powershell_exe", lambda: "powershell")
+    monkeypatch.setattr(hardware, "_run", lambda *args, **kwargs: json.dumps(probe))
+    found = hardware._detect_windows()
+    assert (found["backend"], found["unified_memory"], found["gpu_vram_gb"]) == (backend, unified, total)

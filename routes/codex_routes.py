@@ -11,12 +11,19 @@ import logging
 import zipfile
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import AbstractSet, Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.middleware import require_admin
+from core.platform_compat import posix_shell_command
+from src.api_token_capabilities import (
+    CALENDAR_READ_SCOPES, CALENDAR_WRITE_SCOPES, CHAT_SCOPES as CHAT_READ_SCOPES,
+    COOKBOOK_LAUNCH_SCOPES, COOKBOOK_READ_SCOPES, DOCS_READ_SCOPES, DOCS_WRITE_SCOPES,
+    EMAIL_DRAFT_SCOPES, EMAIL_READ_SCOPES, EMAIL_SEND_SCOPES,
+    MEMORY_READ_SCOPES, MEMORY_WRITE_SCOPES, TODO_READ_SCOPES, TODO_WRITE_SCOPES,
+)
 from src.auth_helpers import require_authenticated_request, require_user
 from src.tool_implementations import do_manage_notes
 from core.notes_markdown import null_folded_field_error
@@ -27,20 +34,6 @@ from routes._validators import validate_remote_host, validate_ssh_port
 logger = logging.getLogger(__name__)
 
 
-COOKBOOK_READ_SCOPES = {"cookbook:read", "cookbook:launch"}
-COOKBOOK_LAUNCH_SCOPES = {"cookbook:launch"}
-TODO_READ_SCOPES = {"todos:read", "todos:write"}
-TODO_WRITE_SCOPES = {"todos:write"}
-EMAIL_READ_SCOPES = {"email:read", "email:draft", "email:send"}
-EMAIL_DRAFT_SCOPES = {"email:draft", "email:send"}
-EMAIL_SEND_SCOPES = {"email:send"}
-MEMORY_READ_SCOPES = {"memory:read", "memory:write"}
-MEMORY_WRITE_SCOPES = {"memory:write"}
-CALENDAR_READ_SCOPES = {"calendar:read", "calendar:write"}
-CALENDAR_WRITE_SCOPES = {"calendar:write"}
-DOCS_READ_SCOPES = {"documents:read", "documents:write"}
-DOCS_WRITE_SCOPES = {"documents:write"}
-CHAT_READ_SCOPES = {"chat"}
 WRITE_ACTIONS = {"add", "create", "new", "save", "remind", "update", "delete", "toggle_item", "remove", "remove_item"}
 
 
@@ -53,13 +46,6 @@ def _ssh_target_for_task(task: dict) -> tuple[str, str | None]:
     host = validate_remote_host(host_value or None) or ""
     ssh_port = validate_ssh_port(port_value or None)
     return host, ssh_port
-
-
-def _ssh_prefix_for_task(task: dict) -> tuple[str, str]:
-    """Resolve a cookbook task's stored SSH target into ``(host, port_flag)``."""
-    host, ssh_port = _ssh_target_for_task(task)
-    port_flag = f"-p {ssh_port} " if ssh_port and ssh_port != "22" else ""
-    return host, port_flag
 
 
 async def _as_owner(request: Request, owner: str, fn, *args, **kwargs):
@@ -87,7 +73,7 @@ async def _as_owner(request: Request, owner: str, fn, *args, **kwargs):
             request.state.api_token = orig_api_token
 
 
-def _scope_owner(request: Request, allowed: set[str]) -> str:
+def _scope_owner(request: Request, allowed: AbstractSet[str]) -> str:
     """Return the data owner if the caller is allowed for this Codex action."""
     if getattr(request.state, "api_token", False):
         scopes = set(getattr(request.state, "api_token_scopes", []) or [])
@@ -101,7 +87,7 @@ def _scope_owner(request: Request, allowed: set[str]) -> str:
     return require_user(request)
 
 
-def _scope_owner_all(request: Request, required: set[str]) -> str:
+def _scope_owner_all(request: Request, required: AbstractSet[str]) -> str:
     """Return owner only when an API token has every required scope."""
     if getattr(request.state, "api_token", False):
         scopes = set(getattr(request.state, "api_token_scopes", []) or [])
@@ -115,7 +101,7 @@ def _scope_owner_all(request: Request, required: set[str]) -> str:
     return require_user(request)
 
 
-def _require_cookbook_scope(request: Request, allowed: set[str]) -> str:
+def _require_cookbook_scope(request: Request, allowed: AbstractSet[str]) -> str:
     """Authorize a Codex cookbook route.
 
     Cookbook surfaces expose host topology, task logs, tmux commands, and
@@ -702,7 +688,7 @@ def setup_codex_routes(
             )
             try:
                 rc, stdout_b, stderr_b = await run_ssh_command_async(
-                    host, ssh_port, inner, timeout=15.0
+                    host, ssh_port, posix_shell_command(inner), timeout=15.0
                 )
                 result = {
                     "exit_code": rc,
@@ -970,16 +956,9 @@ def setup_codex_routes(
         if chk.get("exit_code") not in (0, None):
             raise HTTPException(404, f"tmux session {sess!r} not found on {host or 'local'}")
         # Write into cookbook_state.json.
-        import time as _t, json as _json
-        from core.atomic_io import atomic_write_json
-        from pathlib import Path as _Path
-        cookbook_state_path = _Path(COOKBOOK_STATE_FILE)
-        from core.optional_json import read_optional_json
-        state = read_optional_json(cookbook_state_path, store="cookbook")
-        tasks = state.setdefault("tasks", [])
-        if any(isinstance(t, dict) and t.get("sessionId") == sess for t in tasks):
-            return {"ok": True, "already_tracked": True, "session_id": sess}
-        tasks.append({
+        import time as _t
+        from services.cookbook.task_records import adopt_display_tasks
+        task = {
             "id": sess, "sessionId": sess,
             "name": model.split("/")[-1] if "/" in model else model,
             "type": "serve", "status": "running",
@@ -988,12 +967,15 @@ def setup_codex_routes(
             "payload": {"repo_id": model, "remote_host": host, "_cmd": "(adopted — launched outside cookbook)", "port": int(port)},
             "remoteHost": host, "sshPort": "", "platform": "linux",
             "_serveReady": False, "_endpointAdded": False, "_adoptedExternally": True,
-        })
+        }
         try:
-            from core.optional_json import write_optional_json
-            write_optional_json(cookbook_state_path, state, store="cookbook")
+            outcome = (await asyncio.to_thread(adopt_display_tasks, COOKBOOK_STATE_FILE, [task]))[sess]
         except Exception as exc:
             raise HTTPException(500, f"state write failed: {exc}")
+        if outcome == "removed":
+            raise HTTPException(409, f"session {sess!r} was removed from Cookbook and is not tracked")
+        if outcome == "tracked":
+            return {"ok": True, "already_tracked": True, "session_id": sess}
         return {"ok": True, "session_id": sess, "host": host or "local"}
 
     return router

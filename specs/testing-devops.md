@@ -59,18 +59,20 @@ Use `node --check static/js/<changed-file>.js` for syntax checks on changed JS f
 
 `requirements.txt` owns core runtime dependencies, including `psycopg2-binary`, `soupsieve>=4.0.0` (enforcing the Python 3.11.5 minimum compatibility floor for Soup Sieve DoS advisories; current maintained patch releases are recommended), MCP, Chroma HTTP client, fastembed, qrcode, and core parsing/search/calendar dependencies.
 
+It also holds the file readers and speech to text:
+
+- `faster-whisper` and `av==18.1.1` for the `transcribe_media` tool (`av==18.1.1` replaces yanked `av==18.1.0` for PyAV#2444 double-free memory corruption under the issue #485 security-fix exception);
+- `rapidocr==3.10.1` and `onnxruntime>=1.32.0,<2` for local OCR, and `psd-tools` for PSD previews/layer inspection;
+- `markitdown[docx,pptx,xlsx,xls]` for Office/EPUB extraction, pinned to a release older than 30 days.
+
 `requirements-dev.txt` extends `requirements.txt` with test and development tooling (`pytest`, `pytest-asyncio`, `httpx2`, `pytest-xdist`, and `playwright`).
 
 `requirements-optional.txt` owns optional feature dependencies:
 
-- `faster-whisper` and `av==18.1.1` for local STT (`av==18.1.1` replaces yanked `av==18.1.0` for PyAV#2444 double-free memory corruption under the issue #485 security-fix exception);
 - `kokoro==0.9.4` and `soundfile` for local TTS on Python 3.11-3.12 only; Kokoro is deliberately skipped on Python 3.13+ because its package metadata excludes those runtimes, and a CUDA-capable torch/GPU is still required at runtime;
-- `ddgs` for DDG library support, while provider code can fall back to HTML scraping;
-- `rapidocr==3.9.2` and `onnxruntime>=1.20,<2` for local OCR, and `psd-tools` for PSD previews/layer inspection;
 - `PyMuPDF` for PDF forms/rendering with AGPL implications for a network-served app;
-- `markitdown[docx,pptx,xlsx,xls]` for Office/EPUB extraction, pinned to a release older than 30 days.
 
-Optional dependencies should produce clear degraded behavior when absent unless intentionally promoted to core. MarkItDown and PyMuPDF already have focused degraded-path coverage; local STT missing-`faster-whisper` behavior is also verified so missing optional STT dependencies fail cleanly with install guidance. Development requirements (`requirements-dev.txt`) include `httpx2` where compatibility tests depend on it. The official Docker image additionally installs `libmagic1` plus `python-magic==0.4.27` for content-based upload MIME sniffing; that pairing is image-owned because `python-magic` needs the system shared library at import time.
+Optional dependencies should produce clear degraded behavior when absent unless intentionally promoted to core. MarkItDown and PyMuPDF already have focused degraded-path coverage; the `transcribe_media` tool is also verified to fail cleanly with install guidance when `faster-whisper` is missing. Development requirements (`requirements-dev.txt`) include `httpx2` where compatibility tests depend on it. The official Docker image additionally installs `libmagic1` plus `python-magic==0.4.27` for content-based upload MIME sniffing; that pairing is image-owned because `python-magic` needs the system shared library at import time.
 
 Chroma has two compatibility modes:
 
@@ -245,7 +247,7 @@ Notes tests include domain/characterization/application/infrastructure/reminder/
 - Fresh install smoke coverage across Linux native, Docker, macOS native/app, Windows native, WSL/Git Bash, missing Node/npm, missing Chroma service, and GPU overlays remains a roadmap item.
 - Frontend source/output and architecture gates exist; they do not establish full browser or platform correctness.
 - Real deployment, GPU and cross-platform install verification still require separate runs beyond CI gates.
-- Optional dependency behavior is broad; remaining gaps include Kokoro's Python/GPU degraded matrix and provider/OAuth combinations not covered by focused tests.
+- Optional dependency behavior is broad; remaining gaps include provider/OAuth combinations not covered by focused tests.
 - Container supply-chain limitations tracked separately: upstream `searxng/searxng` strips its OS package database (Trivy scans its Python venv only, not OS packages); Real-ESRGAN's `basicsr==1.4.2` (`CVE-2024-27763`) is hardened in Docker via `docker/build-realesrgan-wheels.sh` and on native installs via `src/realesrgan_wheel_builder.py` (with zero silent fallback to unpatched upstream PyPI `basicsr`); and unfixed Debian Trixie `nodejs`/`npm` transitive advisories remain until a separate Node.js distribution follow-up is evaluated.
 - GitHub description-check scripts and `scripts/pr_blocker_audit.py` need continued local fixtures for section parsing, placeholder stripping, label swaps, workflow-safe behavior, and duplicate/hot-file heuristics.
 - Spec bootstrap rules lack meta tests for reading `_readme.md`, spec shape, `.env*` handling, draft/report placement, and shared helper conventions.

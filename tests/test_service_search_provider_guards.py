@@ -89,6 +89,7 @@ def test_temporal_developments_select_news_not_reference_search(monkeypatch, que
 
 
 def test_dead_credentialed_fallback_is_skipped_for_same_instance_engine(monkeypatch):
+    monkeypatch.setattr(providers.local_server, "answers", lambda url: True)
     monkeypatch.setattr(core, "_get_search_settings", lambda: {"search_fallback_chain": ["google_pse"]})
     monkeypatch.setattr(providers, "_get_search_settings", lambda: {})
     monkeypatch.setattr(providers, "_get_provider_key", lambda name: "")
@@ -96,6 +97,7 @@ def test_dead_credentialed_fallback_is_skipped_for_same_instance_engine(monkeypa
 
 
 def test_valid_configured_fallback_is_preserved(monkeypatch):
+    monkeypatch.setattr(providers.local_server, "answers", lambda url: True)
     monkeypatch.setattr(core, "_get_search_settings", lambda: {"search_fallback_chain": ["google_pse"]})
     monkeypatch.setattr(providers, "_get_search_settings", lambda: {"google_pse_cx": "test-cx"})
     monkeypatch.setattr(providers, "_get_provider_key", lambda name: "test-key")
@@ -801,3 +803,14 @@ def test_relevance_filter_does_not_bypass_explicit_site_scope():
     }]
 
     assert core._filter_low_relevance_results("site:official.test bicycles", rows) == []
+
+
+def test_search_skips_a_local_search_server_that_is_not_running(monkeypatch):
+    import socket
+    from services.search import core, providers
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        url = f"http://127.0.0.1:{server.getsockname()[1]}"
+        monkeypatch.setattr(providers, "_get_search_instance", lambda: url)
+        monkeypatch.setattr(core, "_get_search_settings", lambda: {"search_fallback_chain": ["duckduckgo"]})
+        assert core._build_provider_chain("searxng") == ["searxng", "searxng_yep", "duckduckgo"]
+    assert core._build_provider_chain("searxng") == ["duckduckgo"]

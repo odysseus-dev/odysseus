@@ -20,6 +20,8 @@
  * Pure (string in, string out) so it's unit-testable; cookbookRunning.js pulls
  * in browser-only modules and can't load under node.
  */
+export { barPercent } from './cookbook/domain/running/barPercent.js';
+
 export function computeProgressSignal(bytes, dlAgg, lastPct, snapshot) {
   if (bytes) return bytes;
   const base = dlAgg != null ? String(dlAgg) : (lastPct || '0');

@@ -24,4 +24,4 @@ def test_settings_browser_suite_passes():
         capture_output=True, text=True, timeout=900, env=env,
     )
     failed = [line for line in result.stdout.splitlines() if line.startswith("FAIL ")]
-    assert result.returncode == 0, "\n".join(failed) + "\n" + result.stdout[-3000:] + result.stderr[-1500:]
+    assert result.returncode == 0, "\n".join(failed) + "\n" + result.stdout[-3000:] + result.stderr[:2000]

@@ -30,8 +30,8 @@ def test_match_model_key_prefers_longest_substring():
 
 
 def test_estimate_cost_usd_computes_per_million_rates():
-    # gpt-5: $2/$8 per 1M → 1000 in + 1000 out = $0.01
-    assert model_pricing.estimate_cost_usd("openai/gpt-5", 1000, 1000, "https://openrouter.ai/api/v1") == pytest.approx(0.01)
+    # gpt-5: $1.25/$10 per 1M → 1000 in + 1000 out = $0.01125
+    assert model_pricing.estimate_cost_usd("openai/gpt-5", 1000, 1000, "https://openrouter.ai/api/v1") == pytest.approx(0.01125)
 
 
 def test_estimate_cost_usd_unknown_model_returns_none():

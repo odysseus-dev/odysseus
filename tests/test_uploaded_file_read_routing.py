@@ -61,8 +61,10 @@ def test_user_can_explicitly_skip_an_uploaded_document(prompt):
     ) is False
 
 
+@pytest.mark.parametrize("part", [{"offset": 2, "limit": 1}, {}])
 @pytest.mark.parametrize("target", ["attachment", "other-upload", "workspace"])
-async def test_canonical_upload_reader_only_opens_the_current_attachment(monkeypatch, tmp_path, security_admin, target):
+async def test_canonical_upload_reader_only_opens_the_current_attachment(
+        monkeypatch, tmp_path, security_admin, target, part):
     uploads = tmp_path / "uploads"
     uploads.mkdir()
     folder = uploads / "alice"
@@ -97,7 +99,7 @@ async def test_canonical_upload_reader_only_opens_the_current_attachment(monkeyp
         "workspace": str(security_admin / "secret.txt"),
     }[target]
     requests = script(monkeypatch, [frames(call("attached-read", arguments={
-        "path": selector, "offset": 2, "limit": 1,
+        "path": selector, **part,
     })), frames(answer="The read attempt is finished.")])
     _, events = await run(options)
     context = next(message for message in requests[0][0]["messages"] if selected.name in message["content"])
@@ -108,7 +110,7 @@ async def test_canonical_upload_reader_only_opens_the_current_attachment(monkeyp
     assert result["operation_succeeded"] is (target == "attachment")
     if target == "attachment":
         assert "Only the attached document may be read." in result["output"]
-        assert "first line" not in result["output"]
+        assert ("first line" in result["output"]) is (not part)
         assert str(uploads) not in result["output"]
     else:
         assert "Other upload content." not in result["output"]

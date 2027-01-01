@@ -65,6 +65,14 @@ def test_active_markdown_view_tabs_use_main_background():
     assert "background: var(--sidebar-bg, var(--panel));" in toolbar_rule
 
 
+def test_code_view_tabs_swap_surfaces_when_active():
+    inactive_rule = rule_for(".doc-md-toolbar #doc-render-view-toggle .md-view-opt {")
+    active_rule = rule_for(".doc-md-toolbar #doc-render-view-toggle .md-view-opt.active {")
+
+    assert "background: var(--sidebar-bg, var(--panel)) !important;" in inactive_rule
+    assert "background: var(--bg) !important;" in active_rule
+
+
 def test_rich_text_highlight_icon_uses_toolbar_accent_styling():
     rule = rule_for(".rich-highlight-icon {")
 

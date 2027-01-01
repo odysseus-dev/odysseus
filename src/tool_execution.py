@@ -24,14 +24,20 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, Iterator, Optional, Tuple
 
 
-
+from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
 from src.tool_security import (
     BUILTIN_EMAIL_TOOLS,
     email_tool_policy_names,
-    is_public_blocked_tool,
     owner_is_admin_or_single_user,
+    trusted_full_access,
 )
-from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result, qualified_native_capability
+from src.tool_capabilities import (
+    ToolRunSecurityContext,
+    blocked_tool_result,
+    call_needs_admin,
+    qualified_native_capability,
+    tool_needs_admin,
+)
 from src.tool_approvals import ExactToolApproval
 from src.tool_policy import ToolPolicy
 from src.client_tool_contract import TUI_ROUTED_BRIDGE_TOOL_NAMES
@@ -44,7 +50,7 @@ from src.constants import (
     WORKSPACE_MOUNT,
 )
 from src.path_confinement import canonical_root, confine, is_inside
-from src.tool_utils import _truncate, get_mcp_manager
+from src.tool_utils import _truncate, clip_middle, get_mcp_manager
 from src.tool_types import ToolBlock
 from src.agent_runtime.resource_binding import (
     NATIVE_FILESYSTEM_TOOLS, active_resource_operation, bind_resource_operation,
@@ -852,8 +858,23 @@ def _path_within_conservative(resolved: str, root: str) -> bool:
         return False
 
 
-def _agent_readable_data_subdirs() -> tuple[str, ...]:
+def _in_shared_workspace(resolved: str) -> bool:
+    """Whether a real path is the shared default workspace or lies in it."""
+    from src.constants import DATA_DIR
+    return _path_within(resolved, os.path.join(os.path.realpath(DATA_DIR), "workspace"))
+
+
+def _shared_workspace_selected() -> bool:
+    """Whether this turn is bound to the shared default workspace or a folder in it."""
+    active = get_active_workspace()
+    return bool(active) and _in_shared_workspace(os.path.realpath(active))
+
+
+def _agent_readable_data_subdirs(*, shared_workspace: Optional[bool] = None) -> tuple[str, ...]:
     """The only parts of DATA_DIR the agent's file tools may reach.
+
+    The shared default workspace counts only while it is selected.
+    ``shared_workspace`` overrides that for the check made before binding it.
 
     The agent's own scratch folder, plus the directories of user content whose
     paths the application itself gives to the model, which it would then be
@@ -880,8 +901,12 @@ def _agent_readable_data_subdirs() -> tuple[str, ...]:
         PERSONAL_UPLOADS_DIR,
         UPLOAD_DIR,
     )
+    if shared_workspace is None:
+        shared_workspace = _shared_workspace_selected()
     configured = (
         (AGENT_WORKSPACE_DIR, "agent_workspace", False),
+        # Shared default workspace selected by /api/workspace/default.
+        *(((os.path.join(str(DATA_DIR), "workspace"), "workspace", False),) if shared_workspace else ()),
         (UPLOAD_DIR, "uploads", False),
         # This has a documented environment override and may legitimately
         # live outside DATA_DIR, but it must never equal/contain DATA_DIR.
@@ -949,10 +974,25 @@ def _is_app_state_path(resolved: str) -> bool:
     from src.constants import DATA_DIR
     if not _path_within_conservative(resolved, os.path.realpath(DATA_DIR)):
         return False
+    # A workspace is vetted before a tool runs, so the shared one is not state
+    # then. Inside a tool it is, unless the turn is bound to it.
+    shared_workspace = _active_workspace.get() is None or _shared_workspace_selected()
     return not any(
         _path_within(resolved, d)
-        for d in _agent_readable_data_subdirs()
+        for d in _agent_readable_data_subdirs(shared_workspace=shared_workspace)
     )
+
+
+def require_not_own_code(resolved: str) -> None:
+    """Refuse to change this installation: its files run outside of any containment.
+
+    The data directory has rules of its own (``_is_app_state_path``).
+    """
+    from src.constants import BASE_DIR, DATA_DIR
+    if (_path_within_conservative(resolved, os.path.realpath(BASE_DIR))
+            and not _path_within(resolved, os.path.realpath(DATA_DIR))):
+        raise ValueError("this file belongs to the running Odysseus installation, which tools can read but not "
+                         "change; use a separate copy of the project as the workspace")
 
 
 def _is_hardlinked_regular_file(resolved: str) -> bool:
@@ -1074,7 +1114,8 @@ def _resolve_tool_path(raw_path: str) -> str:
         expanded = os.path.join(_AGENT_WORKDIR, expanded)
     resolved = os.path.realpath(expanded)
 
-    if _is_app_state_path(resolved):
+    # No workspace is selected here, and no extra root may stand in for it.
+    if _is_app_state_path(resolved) or _in_shared_workspace(resolved):
         raise ValueError(
             f"path '{raw_path}' is inside the application state directory"
         )
@@ -1095,6 +1136,13 @@ def _resolve_tool_path(raw_path: str) -> str:
     raise ValueError(
         f"path '{raw_path}' is outside the allowed roots"
     )
+
+
+def _resolve_write_path(raw_path: str) -> str:
+    """:func:`_resolve_tool_path` for a tool that changes the file."""
+    resolved = _resolve_tool_path(raw_path)
+    require_not_own_code(resolved)
+    return resolved
 
 
 def _resolve_tool_path_in_workspace(workspace: str, raw_path: str) -> str:
@@ -1149,7 +1197,8 @@ def _resolve_tool_path_in_workspace(workspace: str, raw_path: str) -> str:
 # helper (agent_cwd) read it from here, so confinement is enforced in a single
 # place: any tool that resolves paths through these helpers is confined
 # automatically and cannot accidentally bypass the workspace. contextvars are
-# task-local, so concurrent turns don't leak into each other.
+# task-local, so concurrent turns don't leak into each other. An empty string is a
+# running tool without a workspace; None is code outside of any tool.
 _active_workspace: contextvars.ContextVar = contextvars.ContextVar(
     "agent_active_workspace", default=None
 )
@@ -1157,7 +1206,17 @@ _active_workspace: contextvars.ContextVar = contextvars.ContextVar(
 
 def get_active_workspace() -> Optional[str]:
     """The folder the agent is confined to this turn, or None."""
-    return _active_workspace.get()
+    return _active_workspace.get() or None
+
+
+@contextmanager
+def outside_active_workspace():
+    """Start work that must not inherit the running tool's workspace."""
+    token = _active_workspace.set(None)
+    try:
+        yield
+    finally:
+        _active_workspace.reset(token)
 
 
 def _display_tool_path(path: str) -> str:
@@ -1236,6 +1295,10 @@ def agent_cwd() -> str:
 def default_agent_workspace() -> str:
     """The agent workspace under the data dir, where subprocesses run when no
     workspace is bound."""
+    try:
+        os.makedirs(_AGENT_WORKDIR, mode=0o700, exist_ok=True)
+    except OSError as error:
+        raise RuntimeError("agent workspace is not a safe real directory") from error
     resolved = os.path.realpath(_AGENT_WORKDIR)
     if resolved not in _agent_readable_data_subdirs() or vet_workspace(resolved) != resolved:
         raise RuntimeError("agent workspace is not a safe real directory")
@@ -1564,19 +1627,51 @@ def _agent_subprocess_env() -> dict:
 
 
 def _legacy_private_browser_enabled() -> bool:
-    return os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}
+    return os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() not in {"", "0", "false", "no", "off"}
+
+
+def _owner_is_present(owner, authority, security_context) -> bool:
+    """A signed-in admin with full access, chatting live: no API token, no scheduled run."""
+    return (isinstance(security_context, ToolRunSecurityContext)
+            and not security_context.delegated_credential and not security_context.unattended
+            and isinstance(authority, RequestAuthority)
+            and authority.live_owner_chat and not authority.inherited
+            and trusted_full_access(owner))
+
+
+def _opens_a_page(content) -> bool:
+    try:
+        args = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        return False
+    return isinstance(args, dict) and str(args.get("action") or "").lower() in {"open", "goto", "navigate", "search"}
 
 
 async def _legacy_private_browser(operation, transport, *, progress_cb=None, session_id=None, owner=None):
     from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
+    from src.live_browser import PROFILE_DIR, SESSION_NAME, live_browser
     ctx = {
         "progress_cb": progress_cb,
         "subproc_env": _agent_subprocess_env(),
         "session_id": session_id,
         "owner": owner,
     }
+    from src.tool_security import owner_is_admin_or_single_user
+    shared = owner_is_admin_or_single_user(owner) and await live_browser.ensure_started()
+    if shared:
+        ctx.update({
+            "browser_session_exact": SESSION_NAME,
+            "browser_profile": str(PROFILE_DIR),
+            "browser_env_override": live_browser.command_env(),
+            "browser_shared_live": True,
+        })
     try:
-        result = await PrivateBrowserTool().execute(operation.input, ctx)
+        if shared:
+            async with live_browser.lock:
+                await live_browser.use_tab_of_chat(session_id, _opens_a_page(operation.input))
+                result = await PrivateBrowserTool().execute(operation.input, ctx)
+        else:
+            result = await PrivateBrowserTool().execute(operation.input, ctx)
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -1684,7 +1779,8 @@ from src.agent_runtime.authority import (
     bind_request_authority,
 )
 from src.agent_runtime.process_resources import (
-    active_process_operation, bind_process_operation, needs_process_binding, resolve_process_operation,
+    active_process_operation, bind_process_operation, guard_process_launch, needs_process_binding,
+    resolve_process_operation,
 )
 from src.browser_identity import (
     native_browser, parse_operation as parse_browser_operation, SESSION_ACTIONS, PAGE_FAILURE,
@@ -1749,8 +1845,7 @@ async def execute_tool_block(
     # Credential denial precedes authority, exact approval claim and bridges.
     if (isinstance(security_context, ToolRunSecurityContext)
             and security_context.delegated_credential):
-        from src.tool_capabilities import delegated_tool_is_blocked
-        if delegated_tool_is_blocked(getattr(block, "tool_type", None), getattr(block, "content", None)):
+        if tool_needs_admin(getattr(block, "tool_type", None), getattr(block, "content", None)):
             decision = security_context.decision_for(block.tool_type, block.content)
             return blocked_tool_result(block.tool_type, decision.reason)
         if exact_approval is not None:
@@ -1851,12 +1946,36 @@ async def execute_tool_block(
                     'failure_kind': 'approval_target_unavailable'}
     held_approval = valid and hook is not None and exact_approval is not None
     if not admitted and not held_approval:
+        tool_label = getattr(block, "tool_type", "")
         reason = "The exact operation is outside server request authority."
-        if tool_policy and any(tool_policy.blocks(name) for name in email_tool_policy_names(getattr(block, "tool_type", ""))):
-            reason = f"Execution of tool '{getattr(block, 'tool_type', '')}' is forbade by the active tool policy."
-        elif isinstance(authority, RequestAuthority) and authority.restricted(operation):
+        policy_blocked = bool(
+            tool_policy
+            and any(tool_policy.blocks(name) for name in email_tool_policy_names(tool_label))
+        )
+        authority_restricted = isinstance(authority, RequestAuthority) and authority.restricted(operation)
+        if policy_blocked:
+            reason = f"Execution of tool '{tool_label}' is forbade by the active tool policy."
+        elif authority_restricted:
             reason = "The exact operation is disabled by user or server request authority policy."
-        return f"{getattr(block, 'tool_type', '')}: BLOCKED", {
+        try:
+            from src.tool_security import (
+                _full_access_setting_enabled,
+                owner_is_admin_or_single_user as _owner_is_admin_or_single_user,
+                turned_off_tool_help,
+            )
+            setting_help = turned_off_tool_help(operation.tool, owner)
+            if setting_help:
+                reason = f"{reason} {setting_help}"
+            elif (not policy_blocked and not authority_restricted
+                  and _owner_is_admin_or_single_user(owner)
+                  and not _full_access_setting_enabled()):
+                reason = (
+                    f"{reason} Full Access is off in Settings; turn it on here: "
+                    "[Open Agent settings](#settings-tools--agent-limits)"
+                )
+        except Exception:
+            pass
+        return f"{tool_label}: BLOCKED", {
             "error": reason,
             "exit_code": 1, "blocked": True, "failure_kind": "request_authority_denied",
         }
@@ -1905,14 +2024,20 @@ async def execute_tool_block(
             "exit_code": 1, "blocked": True, "failure_kind": "durable_dispatch_unavailable",
         }
 
-    if operation.tool == "private_browser" and _legacy_private_browser_enabled():
-        # The legacy process cannot establish the sealed browser/page identity
-        # required by the current runtime. Never execute it ahead of resource
-        # binding and the untrusted-context approval gate, even when opted in.
-        return f"{transport}: UNSUPPORTED", {
-            **page_unavailable(),
-            "error": "Legacy browser transport cannot establish the required browser authority.",
-        }
+    if (operation.tool == "private_browser" and _legacy_private_browser_enabled()
+            and hook is None and _owner_is_present(owner, authority, security_context)):
+        # The page commands bind no sealed page, so only the owner's own live
+        # chat may use them, and the outside-content gate decides here.
+        with bind_request_authority(authority):
+            decision = security_context.decision_for(operation.tool, operation.input)
+        if not decision.allowed or decision.isolate_network:
+            return blocked_tool_result(
+                transport, decision.reason or "This execution policy does not allow the browser.")
+        output = await _legacy_private_browser(
+            operation, transport, progress_cb=progress_cb, session_id=session_id, owner=owner)
+        # Like every other tool below: the page is outside content for the next call.
+        security_context.observe_tool_result(operation.tool, output[1], operation.input)
+        return output
     if operation.tool == "private_browser":
         try:
             _, browser_args = parse_browser_operation(operation.input)
@@ -2196,8 +2321,11 @@ async def execute_tool_block(
                         "ask_user": card,
                     }
             logger.warning(
-                "External-context policy blocked tool=%r",
+                "External-context policy blocked tool=%r sources=%s prompt_untrusted=%s explicit_untrusted=%s",
                 getattr(block, "tool_type", None),
+                list(getattr(security_context, "external_sources", ()) or ()),
+                getattr(security_context, "prompt_external_untrusted_seen", False),
+                getattr(security_context, "explicit_untrusted_seen", False),
             )
             return blocked_tool_result(
                 getattr(block, "tool_type", None),
@@ -2214,10 +2342,11 @@ async def execute_tool_block(
         except ValueError:
             return blocked_tool_result(transport, "The bound project scope is no longer available.")
 
-    token = _active_workspace.set(workspace or None)
+    token = _active_workspace.set(workspace or "")
     from core.account_operations import AccountBusy, admitted_account_operation
 
     try:
+        await guard_process_launch(process_operation)
         backend_operation.validate(client_runtime_context)
         if process_operation is not None and approval_claimed:
             process_operation = replace(process_operation, exact_approval=exact_approval)
@@ -2229,7 +2358,8 @@ async def execute_tool_block(
         with (admitted_account_operation(authority.owner),
               bind_request_authority(authority), bind_resource_operation(resource_operation),
               bind_backend_operation(backend_operation), bind_owned_operation(owned_operation),
-              bind_process_operation(process_operation), bind_browser_operation(browser_operation),
+              bind_process_operation(process_operation, workspace_guarded=True),
+              bind_browser_operation(browser_operation),
               network_isolation(isolate_network)):
             if not authority.owner_is_current():
                 raise AccountBusy("The account for this operation is no longer active.")
@@ -2330,9 +2460,9 @@ async def _execute_tool_block_impl(
         do_download_model, do_serve_model, do_list_served_models, do_stop_served_model,
         do_tail_serve_output,
         do_list_downloads, do_cancel_download, do_search_hf_models, do_list_cached_models,
-        do_list_serve_presets, do_serve_preset, do_adopt_served_model,
+        do_list_serve_presets, do_serve_preset,
         do_list_cookbook_servers,
-        do_edit_image, do_trigger_research, do_manage_research, do_resolve_contact,
+        do_edit_image, do_generate_video, do_trigger_research, do_manage_research, do_resolve_contact,
         do_manage_contact,
         do_vault_search, do_vault_get, do_vault_unlock,
         do_app_api,
@@ -2449,7 +2579,7 @@ async def _execute_tool_block_impl(
     # container). User-disabled, guide-only, and admin-tool gates above still
     # win; only the deployment-local public restriction is inapplicable.
     if (
-        is_public_blocked_tool(tool)
+        call_needs_admin(tool, content, owner)
         and not _owner_is_admin(owner)
         and not bridge_owns_tool
     ):
@@ -2720,16 +2850,17 @@ async def _execute_tool_block_impl(
     elif tool == "serve_preset":
         desc = "serve_preset"
         result = await dispatched(do_serve_preset(content, owner=owner))
-    elif tool == "adopt_served_model":
-        desc = "adopt_served_model"
-        result = await dispatched(do_adopt_served_model(content, owner=owner))
     elif tool == "list_cookbook_servers":
         desc = "list_cookbook_servers"
         result = await dispatched(do_list_cookbook_servers(content, owner=owner))
     elif tool == "edit_image":
         desc = "edit_image"
         image_privacy = (client_runtime_context or {}).get('web_ui_state', {}).get('incognito') is True
-        result = await dispatched(do_edit_image(content, owner=owner, **({'incognito': True} if image_privacy else {})))
+        result = await dispatched(do_edit_image(content, owner=owner, session_id=session_id, **({'incognito': True} if image_privacy else {})))
+    elif tool == "generate_video":
+        desc = "generate_video"
+        image_privacy = (client_runtime_context or {}).get('web_ui_state', {}).get('incognito') is True
+        result = await dispatched(do_generate_video(content, owner=owner, session_id=session_id, **({'incognito': True} if image_privacy else {})))
     elif tool == "edit_file":
         result = await dispatched(_direct_fallback(tool, content)) or {"error": "edit failed", "exit_code": 1}
         desc = result.get("output") or result.get("error") or "edit_file"
@@ -2756,8 +2887,7 @@ async def _execute_tool_block_impl(
         result = await dispatched(do_vault_unlock(content, owner=owner))
     elif tool in BUILTIN_EMAIL_TOOLS:
         # Bare email tool name from fenced-block models (e.g. Ollama) — route to MCP email server.
-        # Non-admin owners never reach here: BUILTIN_EMAIL_TOOLS ⊆ NON_ADMIN_BLOCKED_TOOLS,
-        # so is_public_blocked_tool() above already rejected them.
+        # The server only sees the accounts of the owner passed below.
         mcp = get_mcp_manager()
         qualified = f"mcp__email__{tool}"
         desc = f"email: {tool}"
@@ -2870,7 +3000,7 @@ _FORMATTER_HANDLED_KEYS = {
     "stdout", "stderr", "exit_code", "content", "size",
     "response", "results", "session_id", "name", "model", "session_name",
     "success", "path", "action", "title", "doc_id", "version", "applied",
-    "error", "output", "images",
+    "error", "output", "images", SHARED_NOTE_RESULT_KEY,
 }
 
 
@@ -2986,4 +3116,5 @@ def format_tool_result(description: str, result: Dict) -> str:
     # External execution bridges are allowed to return canonical result shapes
     # without using the built-in tools' output cap. Bound the final model-facing
     # text here so one verbose command cannot consume the next request window.
-    return _truncate("\n".join(parts))
+    # The end goes with the start: it holds the exit code and usually the reason.
+    return clip_middle("\n".join(parts))

@@ -6,6 +6,7 @@ application authority. Resource snapshots contain no command or environment.
 """
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import threading
 from uuid import uuid4
 from core.atomic_io import store_transaction
@@ -336,13 +338,24 @@ def active_process_operation():
     return _ACTIVE.get()
 
 
+async def guard_process_launch(operation):
+    """Scan the launch workspace without blocking the event loop.
+
+    An async caller awaits this before it enters
+    ``bind_process_operation(operation, workspace_guarded=True)``.
+    """
+    if operation is not None and operation.launch is not None:
+        operation.validate()
+        await asyncio.to_thread(guard_launch_workspace, operation.launch.scope.root)
+
+
 @contextmanager
-def bind_process_operation(operation):
+def bind_process_operation(operation, *, workspace_guarded=False):
     if operation is not None and not isinstance(operation, BoundProcessOperation):
         raise TypeError("Process operation must be server-owned")
     if operation is not None:
         operation.validate()
-        if operation.launch is not None:
+        if operation.launch is not None and not workspace_guarded:
             # One fresh authoritative scan for each execution binding. Resolution
             # and producer entry retain cheap exact identity checks; no scan is
             # reused across independent bindings or persisted in an approval.
@@ -381,6 +394,94 @@ def require_process_admission(bound):
             raise ResourceIdentityError("Producer operation has no request admission or exact claim")
 
 
+def _walk_entries(*roots, skip=(), missing_ok=False):
+    """Yield ``(path, is_link)`` for links and non-directories below ``roots``.
+
+    Links are not followed. The entry type comes from the directory listing, so
+    an ordinary file costs no system call of its own.
+    """
+    pending = list(roots)
+    while pending:
+        directory = pending.pop()
+        if directory in skip:
+            continue
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    is_junction = getattr(entry, "is_junction", None)  # Python 3.12+
+                    is_link = entry.is_symlink() or (is_junction is not None and is_junction())
+                    if not is_link and entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    else:
+                        yield entry.path, is_link
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+
+
+def _state_has_second_names(directories, files, base, *, limit):
+    """Whether a file of the server's own state may also have a name elsewhere.
+
+    A hardlink raises the link count at both ends, so the state alone can rule
+    one out. Unknown counts as yes: for state of ``limit`` files or more, which
+    costs more to read than the workspace, and for state that cannot be read.
+    """
+    state = set(files)
+    if len(state) >= limit:
+        return True
+    try:
+        for path, is_link in _walk_entries(*directories, skip={base}, missing_ok=True):
+            if not is_link:
+                state.add(path)
+                if len(state) >= limit:
+                    return True
+        for path in state:
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                return True
+        return False
+    except OSError:
+        return True
+
+
+def _require_no_state_aliases(identities, directories, files, base):
+    """Refuse files that are also stored, as the same inode, in the server's own state."""
+    inodes = {inode for _device, inode in identities}
+
+    def unresolved(error):
+        if not isinstance(error, FileNotFoundError):
+            raise ResourceIdentityError("Launch workspace cannot be inspected") from error
+
+    def check(entry):
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if (info.st_dev, info.st_ino) in identities:
+            raise ResourceIdentityError("Launch boundary aliases server control state")
+
+    for name in files:
+        check(Path(name))
+    pending = list(directories)
+    while pending:
+        directory = pending.pop()
+        # The workspace may itself lie in the data directory.
+        if Path(directory) == base:
+            continue
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif entry.inode() in inodes:
+                        check(entry)
+        except OSError as error:
+            unresolved(error)
+
+
 def guard_launch_workspace(root):
     """Reject a boundary containing execution control state or its aliases.
 
@@ -397,18 +498,43 @@ def guard_launch_workspace(root):
     base = Path(root.path)
     if any(Path(p).resolve().is_relative_to(base) for p in control):
         raise ResourceIdentityError("Launch boundary contains server control state")
-    def unresolved(error):
+    snapshot = _control_plane_snapshot()
+    directories, state_files, _identities = snapshot
+    directories |= {os.path.realpath(constants.DATA_DIR)}
+    # Package managers hard-link ordinary files (node_modules), so a second name alone proves nothing.
+    files, missing_names, outside = [], {}, set()
+    try:
+        for path, is_link in _walk_entries(str(base)):
+            if not is_link:
+                files.append(path)
+                continue
+            target = Path(path).resolve()
+            if _control_plane_path(str(target), snapshot=snapshot, hardlinks=False):
+                raise ResourceIdentityError("Launch boundary aliases server control state")
+            if target.is_relative_to(base):
+                continue
+            try:
+                info = target.stat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                outside.add((info.st_dev, info.st_ino))
+        # One lstat per workspace file takes minutes on a large Docker Desktop bind mount.
+        if not _state_has_second_names(directories, state_files, str(base), limit=len(files) + len(outside)):
+            return
+        for path in files:
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:  # Deleted since the listing.
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                identity = (info.st_dev, info.st_ino)
+                missing_names[identity] = missing_names.get(identity, info.st_nlink) - 1
+    except OSError as error:
         raise ResourceIdentityError("Launch workspace cannot be inspected") from error
-    snapshot = None
-    for directory, dirs, files in os.walk(base, followlinks=False, onerror=unresolved):
-        for name in (*dirs, *files):
-            path = Path(directory) / name
-            info = path.lstat()
-            if path.is_symlink() or info.st_nlink > 1:
-                if snapshot is None:
-                    snapshot = _control_plane_snapshot()
-                if _control_plane_path(str(path.resolve()), snapshot=snapshot):
-                    raise ResourceIdentityError("Launch boundary aliases server control state")
+    outside.update(identity for identity, missing in missing_names.items() if missing > 0)
+    if outside:
+        _require_no_state_aliases(outside, directories, state_files, base)
 
 
 @store_transaction(lambda: _LAUNCH_DIR / "publication")
@@ -417,6 +543,8 @@ def publish_launch(launch, authority, containment_id, *, job=None, processes=())
     launch.validate()
     if authority is None or (authority.owner, authority.request_id) != (launch.owner, launch.request_id):
         raise ResourceIdentityError("Launch authority linkage changed")
+    if job is not None:
+        authority = authority.without_full_access()
     path = launch_path(launch.generation)
     if path.exists():
         raise ResourceIdentityError("Launch reservation has already been used")

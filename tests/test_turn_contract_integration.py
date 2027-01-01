@@ -80,7 +80,14 @@ async def test_selected_contract_does_not_bypass_approval_guard(monkeypatch, mis
     selected = contract({"shell_files"})
     assert selected.permits("bash")
     # Exercise the gate explicitly, independent of deployment configuration.
+    import src.settings as settings_mod
+    orig_get_setting = settings_mod.get_setting
     monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", True)
+    monkeypatch.setattr(
+        settings_mod,
+        "get_setting",
+        lambda key, default=None: True if key == "external_untrusted_context_gate" else orig_get_setting(key, default),
+    )
     implementation = AsyncMock(side_effect=AssertionError("Shell execution reached"))
     monkeypatch.setattr(tool_execution, "_execute_tool_block_impl", implementation)
     grant = None

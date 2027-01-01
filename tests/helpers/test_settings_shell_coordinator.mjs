@@ -23,6 +23,7 @@ const REAL_MODULES = new Set([
   path.join(JS, 'modalVisibility.js'),
   path.join(JS, 'settings/api.js'),
   path.join(JS, 'settings/speech.js'),
+  path.join(JS, 'settings/ttsVoices.js'),
   path.join(JS, 'settings/writingStyle.js'),
   path.join(JS, 'settings/imageModels.js'),
   path.join(JS, 'settings/imagePreferences.js'),
@@ -38,7 +39,6 @@ const REAL_MODULES = new Set([
   path.join(JS, 'settings/html.js'),
   path.join(JS, 'shared/platform/clipboard.js'),
   path.join(JS, 'shared/platform/downloads.js'),
-  path.join(JS, 'shared/domain/html.js'),
   path.join(JS, 'shared/ui/optionNavigation.js'),
   path.join(JS, 'settings/shortcuts.js'),
   path.join(JS, 'settings/searchProviders.js'),
@@ -48,7 +48,6 @@ const REAL_MODULES = new Set([
   path.join(JS, 'settings/email.js'),
   path.join(JS, 'settings/reminders.js'),
   path.join(JS, 'settings/integrations/events.js'),
-  path.join(JS, 'settings/integrations/legacy.js'),
   path.join(JS, 'settings/integrations/unified.js'),
   path.join(JS, 'settings/integrations/forms/agent.js'),
   path.join(JS, 'settings/integrations/forms/api.js'),
@@ -907,6 +906,7 @@ const STUBS = new Map([
     },
   ],
   [path.join(JS, 'modalManager.js'), { toggle() { return false; } }],
+  [path.join(JS, 'workspace.js'), { showWorkspaceSharing() { return Promise.resolve(); } }],
 ]);
 
 

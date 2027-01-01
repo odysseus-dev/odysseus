@@ -59,6 +59,7 @@ export function createPanel({
 
   function _showNotesFirstOpenHint(pane) {
     if (!pane || typeof persistence === 'undefined') return;
+    if (pane.querySelector('.note-form.note-form-new') || document.querySelector('.note-form.note-form-new')) return;
     try {
       if (persistence.getItem(NOTES_FIRST_OPEN_HINT_KEY)) return;
       persistence.setItem(NOTES_FIRST_OPEN_HINT_KEY, '1');

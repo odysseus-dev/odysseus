@@ -37,7 +37,7 @@ DOMAIN_TOOLS = {
     "cookbook": {
         "list_cookbook_servers", "list_served_models", "list_downloads", "list_cached_models",
         "list_serve_presets", "search_hf_models", "serve_preset", "serve_model", "stop_served_model",
-        "download_model", "cancel_download", "adopt_served_model", "tail_serve_output",
+        "download_model", "cancel_download", "tail_serve_output",
     },
     "sessions": {"create_session", "list_sessions", "send_to_session", "manage_session", "search_chats"},
     "admin": {"manage_endpoints", "manage_mcp", "manage_tokens", "manage_webhooks", "manage_settings", "app_api"},

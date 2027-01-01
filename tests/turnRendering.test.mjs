@@ -8,7 +8,7 @@ const source = await readFile(new URL('../static/js/turnRendering.js', import.me
 before(async () => { browser = await chromium.launch({ headless: true }); });
 after(async () => { await browser?.close(); });
 
-async function run(html, action) {
+async function run(html, action, argument) {
   const page = await browser.newPage();
   try {
     await page.setContent(`<style>.agent-thread-content { display:none } .agent-thread-node.open .agent-thread-content { display:block }</style><main id="history">${html}</main>`);
@@ -21,7 +21,7 @@ async function run(html, action) {
       root.prepend(start);
       window.owner = createTurnRendering({ root, start });
     }, source);
-    return await page.evaluate(action);
+    return await page.evaluate(action, argument);
   } finally { await page.close(); }
 }
 
@@ -279,6 +279,18 @@ test('corrected research replaces earlier prose while preserving tools and markd
   assert.deepEqual(result, {bubbles: 1, sameThread: true, heading: 'Politics', bold: 'Cabinet changes', link: 'https://example.org', oldDraft: false});
 });
 
+test('a replaced answer keeps its reasoning unless the server rejected that too', async () => {
+  const round = (id, reasoning, answer) => `<div class="msg-ai"><div class="body" id="${id}"><div class="thinking-section">${reasoning}</div><p>${answer}</p></div></div>`;
+  const page = round('first', 'Early thought', 'Early draft') + round('final', 'Late thought', 'Unsupported claim');
+  const shown = drop => run(page, drop_reasoning => {
+    const body = document.getElementById('final');
+    owner.render({ body, html: '<p>Checked answer</p>', raw: 'Checked answer', render_owner: 'structured', replacement_scope: 'turn', drop_reasoning });
+    return [...document.querySelectorAll('.thinking-section, p')].map(el => el.innerText);
+  }, drop);
+  assert.deepEqual(await shown(false), ['Early thought', 'Late thought', 'Checked answer']);
+  assert.deepEqual(await shown(true), ['Checked answer']);
+});
+
 test('a scoped streamed final can replace structured content but thinking cannot transfer ownership', async () => {
   const result = await run('<div class="msg-ai"><div class="body"></div></div>', () => {
     const body = document.querySelector('.body');
@@ -341,4 +353,24 @@ test('a card replaces only its standalone question within this turn', async () =
       return [...document.querySelector('#history').children].map(node => node.textContent);
     });
   assert.deepEqual(visible, ['Tool', 'Allow?', 'More details. Allow?', 'Next', 'Allow?']);
+});
+
+test('generated image bubbles survive structured turn replacement', async () => {
+  const result = await run('<div class="msg-ai"><div class="body">Draft</div></div><div class="msg-ai generated-image-wrap" data-image-url="/api/generated-image/live.png"><div class="body"><img class="generated-image" src="/api/generated-image/live.png"></div></div>', () => {
+    const body = document.querySelector('.msg-ai:not(.generated-image-wrap) .body');
+    const image = document.querySelector('.generated-image-wrap');
+    owner.render({ body, html: '<p>Canonical answer</p>', raw: 'Canonical answer', render_owner: 'structured' });
+    return { sameImage: image === document.querySelector('.generated-image-wrap'), src: document.querySelector('.generated-image')?.getAttribute('src'), text: body.innerText };
+  });
+  assert.deepEqual(result, { sameImage: true, src: '/api/generated-image/live.png', text: 'Canonical answer' });
+});
+
+test('turn replacement preserves a persisted SearXNG preview', async () => {
+  const result = await run('<div class="msg-ai searxng-search-preview"><div class="body">SearXNG results</div></div><div class="agent-thread">Tools</div><div class="msg-ai"><div class="body">Draft</div></div>', () => {
+    const body = document.querySelector('.msg-ai:not(.searxng-search-preview) .body');
+    owner.render({ body, html: '<p>Final answer</p>', raw: 'Final answer', render_owner: 'streamed', replacement_scope: 'turn' });
+    const preview = document.querySelector('.searxng-search-preview');
+    return { preview: !!preview, previewText: preview?.innerText, answer: body.innerText, thread: !!document.querySelector('.agent-thread') };
+  });
+  assert.deepEqual(result, { preview: true, previewText: 'SearXNG results', answer: 'Final answer', thread: true });
 });

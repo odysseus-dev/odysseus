@@ -110,7 +110,7 @@ setlocal enabledelayedexpansion
 echo %*>>"$logFile"
 if "%~1"=="-c" (
     echo 3.12.8
-    exit /b 0
+    exit 0
 )
 if "%~1"=="-m" if "%~2"=="venv" (
     set "target=%~3"
@@ -119,30 +119,30 @@ if "%~1"=="-m" if "%~2"=="venv" (
     echo partial>"!target!\.partial-marker"
     copy /y "$venvMode" "!target!\Scripts\python.exe.cmd" >nul
     echo created venv at !target!
-    exit /b 0
+    exit 0
 )
 if "%~1"=="-m" if "%~2"=="pip" if "%~3"=="install" (
     echo %* | findstr /c:"requirements-bootstrap.txt" >nul
     if not errorlevel 1 (
         echo Collecting bootstrap-pkg==1.0.0
         echo Requirement already satisfied: bootstrap-pkg in ./venv
-        exit /b $bootstrapExitCode
+        exit $bootstrapExitCode
     )
     echo %* | findstr /c:"requirements.txt" >nul
     if not errorlevel 1 (
         echo Collecting httpx==0.28.1
         echo Requirement already satisfied: httpx in ./venv/lib/site-packages
         echo Successfully installed odysseus-deps
-        exit /b $reqExitCode
+        exit $reqExitCode
     )
 )
 echo %~1 | findstr /c:"check_no_orjson.py" >nul
 if not errorlevel 1 (
     echo guard-checked exit=$guardExitCode
-    exit /b $guardExitCode
+    exit $guardExitCode
 )
 echo unexpected invocation: %* 1>&2
-exit /b 99
+exit 99
 "@
     Write-StubScript $path $unixBody $winBody
 }
@@ -307,6 +307,25 @@ Write-Host ("LAUNCHED=" + `$launched)
     Assert-True ((Get-Content -Raw (Join-Path $venvDirC ".marker")).Trim() -eq "original") "Existing-clean venv was unexpectedly replaced"
     Assert-UserStateUntouched $wsC
     Write-Host "PASS: Existing-clean install with pip stdout reaches final dependency guard and launch"
+
+    # Scenario C2: Unchanged requirements skip pip but not the guard; changed ones, or a failed install, run pip again
+    $pipCalls = { @(Get-Content $logC | Where-Object { $_ -like "*-m pip install*" }).Count }
+    $runC = "Ensure-AppVenv '$basePyC' @() '$venvDirC' '$venvPyC'"
+    Clear-Content $logC
+    $resC2 = Invoke-IsolatedScenario "Unchanged" $wsC $runC
+    Assert-True ($resC2.ExitCode -eq 0) ("Unchanged start failed: " + $resC2.Output)
+    Assert-True ((& $pipCalls) -eq 0) "Unchanged requirements ran pip again"
+    Assert-True (@(Get-Content $logC | Where-Object { $_ -like "*check_no_orjson.py --installed*" }).Count -eq 2) "Skipping pip also skipped the dependency guard"
+    Set-Content -Path (Join-Path $wsC "requirements.txt") -Value "httpx>=0.28"
+    New-FakePythonStub $venvPyC $logC 0 0 2 $venvPyC
+    $resC3 = Invoke-IsolatedScenario "ChangedFails" $wsC $runC
+    Assert-True ($resC3.ExitCode -ne 0) "A failed install was accepted"
+    Assert-True ((& $pipCalls) -eq 2) "Changed requirements did not run pip"
+    New-FakePythonStub $venvPyC $logC 0 0 0 $venvPyC
+    $resC4 = Invoke-IsolatedScenario "RetryAfterFailure" $wsC $runC
+    Assert-True ($resC4.ExitCode -eq 0) ("Retry after a failed install failed: " + $resC4.Output)
+    Assert-True ((& $pipCalls) -eq 4) "A failed install was remembered as complete"
+    Write-Host "PASS: Unchanged requirements skip pip; changed or failed ones install again"
 
     # Scenario D: Contaminated-venv rebuild (initial guard exit 3; replacement pip prints stdout and exits 0; reaches post-rebuild guard + launch)
     $wsD = New-CaseWorkspace $tmpRoot "case_contaminated_rebuild"

@@ -27,6 +27,8 @@ const context = vm.createContext({
     getItem: key => store.get(key) || null,
     setItem: (key, value) => store.set(key, value),
     removeItem: key => store.delete(key),
+    key: index => [...store.keys()][index] ?? null,
+    get length() { return store.size; },
   },
   // Advance short UI/reconnect delays; request deadlines never fire here.
   setTimeout(callback, milliseconds) {
@@ -45,7 +47,11 @@ const context = vm.createContext({
     if (url === '/api/cookbook/tasks/status') {
       return jsonResponse({ tasks: input.live || [] });
     }
-    return jsonResponse({ tasks: [] });
+    if (url === '/api/model/download') {
+      calls.push(JSON.parse(init.body));
+      return jsonResponse({ ok: true, session_id: `cookbook-started-${calls.length}` });
+    }
+    return jsonResponse(input.state || { tasks: [] });
   },
 });
 
@@ -53,10 +59,18 @@ const context = vm.createContext({
 const source = fs.readFileSync('static/js/cookbookRunning.js', 'utf8')
   + '\nexport { _pollBackgroundStatus, _reconnectTask };\n';
 const module = new vm.SourceTextModule(source, { context });
+const real = new Map();
 await module.link(async specifier => {
-  if (/^\.\/cookbook\/domain\/running\/[\w-]+\.js$/.test(specifier)) {
-    const code = fs.readFileSync('static/js/' + specifier, 'utf8');
-    return new vm.SourceTextModule(code, { context, identifier: specifier });
+  // Its own modules are real, also when one of them imports another.
+  const file = ['running', 'server']
+    .map(folder => `static/js/cookbook/domain/${folder}/${specifier.split('/').pop()}`)
+    .find(path => fs.existsSync(path));
+  if (file) {
+    if (!real.has(file)) real.set(file, new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { context, identifier: file }));
+    return real.get(file);
+  }
+  if (specifier.includes('cookbookInstall')) {
+    return new vm.SourceTextModule(fs.readFileSync('static/js/cookbookInstall.js', 'utf8'), { context });
   }
   const ports = specifier.includes('ui.js')
     ? { default: { showToast() {}, showError() {} } }
@@ -65,10 +79,16 @@ await module.link(async specifier => {
       : specifier.includes('escMenuStack')
         ? { registerMenuDismiss() {} }
         : specifier.includes('ProgressSignal')
-          ? { computeProgressSignal: () => '' }
+          ? { computeProgressSignal: () => '', barPercent: () => null }
           : specifier.includes('Ports')
             ? { portOf: () => null, nextFreePort: () => 8000 }
-            : { topPortalZ: () => 1 };
+            : specifier.includes('firstPromptWarmUp')
+              ? { warmFirstPrompt() {} }
+            : specifier.includes('cookbookAjax')
+              ? { isAjaxModel: () => false, isAjaxRouterTask: () => false }
+              : specifier.includes('cookbookFound')
+                ? { foundServers: () => [], renderFoundModels: () => '', scanRunningModels() {}, wireFoundModels() {} }
+                : { topPortalZ: () => 1 };
   return new vm.SyntheticModule(Object.keys(ports), function () {
     for (const [name, value] of Object.entries(ports)) this.setExport(name, value);
   }, { context });
@@ -76,10 +96,9 @@ await module.link(async specifier => {
 await module.evaluate();
 module.namespace.initRunning({
   _envState: { servers: [] },
-  _isWindows: () => false,
+  _isWindows: () => input.kind === 'windows-commands',
   _getPlatform: () => '',
   _getPort: () => '',
-  _sshPrefix: () => '',
   _loadPresets: () => [],
   _savePresets() {},
   _persistEnvState() {},
@@ -92,6 +111,17 @@ module.namespace.initRunning({
 // Let the empty-state bootstrap finish before seeding the case's real tasks.
 await new Promise(resolve => setImmediate(resolve));
 store.set('cookbook-tasks', JSON.stringify(input.tasks || []));
+if (input.installId === '') store.delete('cookbook-install-id');
+else if (input.installId) store.set('cookbook-install-id', input.installId);
+calls.length = 0;
+if (input.kind === 'windows-commands') {
+  const { _tmuxCmd, _tmuxGracefulKill } = module.namespace;
+  console.log(JSON.stringify([
+    _tmuxCmd(input.task, 'capture-pane -t x -p -S -300'), _tmuxCmd(input.task, 'has-session -t x'),
+    _tmuxCmd(input.task, 'send-keys -t x C-c'), _tmuxGracefulKill(input.task),
+  ]));
+  process.exit(0);
+}
 if (input.kind === 'reconnect') {
   reconnect = true;
   const wrap = { classList: { contains: () => false } };
@@ -103,6 +133,7 @@ if (input.kind === 'reconnect') {
   await module.namespace._reconnectTask(element, input.task);
 } else {
   await module.namespace._pollBackgroundStatus();
+  await new Promise(resolve => setImmediate(resolve));
 }
 console.log(JSON.stringify({
   tasks: JSON.parse(store.get('cookbook-tasks') || '[]'), calls,

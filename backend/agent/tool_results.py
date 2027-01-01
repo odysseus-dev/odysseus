@@ -7,6 +7,11 @@ Model-visible result formatting remains owned by tool history and execution.
 from __future__ import annotations
 
 import json
+import re
+
+from backend.agent.capabilities import EMAIL_DRAFT_TOOLS
+from src.tool_capabilities import tool_result_is_successful
+from src.turn_contract import canonical_tool
 
 
 def render_tool_output(block, result, *, is_doc_tool, _truncate):
@@ -69,6 +74,14 @@ def render_tool_output(block, result, *, is_doc_tool, _truncate):
     return output_text
 
 
+def email_draft_document_id(block, result):
+    """The document of a drafted email. The email server names it only in its text."""
+    if canonical_tool(block.tool_type) not in EMAIL_DRAFT_TOOLS or not tool_result_is_successful(result):
+        return None
+    named = re.findall(r"\(document ID: ([0-9a-fA-F-]{8,64})\)", str(result.get("stdout") or ""))
+    return result.get("doc_id") or (named[-1] if named else None)
+
+
 def tool_output_fields(block, result, *, full_command, tool_call_id,
                        is_doc_tool, _pending_ask_user_event):
     """Project client metadata without owning the action receipt or base event."""
@@ -107,16 +120,9 @@ def tool_output_fields(block, result, *, full_command, tool_call_id,
             "document_version": result.get("version"),
             "document_content": result.get("content", ""),
         })
-    elif block.tool_type in {
-        "draft_email",
-        "mcp__email__draft_email",
-        "draft_email_reply",
-        "mcp__email__draft_email_reply",
-        "ai_draft_email_reply",
-        "mcp__email__ai_draft_email_reply",
-    } and result.get("doc_id"):
+    elif draft_id := email_draft_document_id(block, result):
         tool_output_data.update({
-            "doc_id": result.get("doc_id"),
+            "doc_id": draft_id,
             "document_action": "create",
             "document_title": result.get("title", ""),
             "document_language": result.get("language", "email"),

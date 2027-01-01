@@ -3,17 +3,19 @@ from dataclasses import dataclass
 import json
 import re
 
+from src.owner_identity import acting_owner, is_local_operator
+
 from .resources import ResourceIdentityError
 
 
 def _account_revision(owner, account_id):
     from core.database import EmailAccount, SessionLocal
-    from sqlalchemy import and_, func, or_
+    from sqlalchemy import and_, func, or_, true
 
     with SessionLocal() as db:
         return db.query(EmailAccount.created_at, EmailAccount.updated_at).filter(
             EmailAccount.id == account_id, EmailAccount.enabled.is_(True),
-            or_(EmailAccount.owner == owner, and_(
+            true() if is_local_operator(owner) else or_(EmailAccount.owner == owner, and_(
                 or_(EmailAccount.owner.is_(None), EmailAccount.owner == ""),
                 or_(func.lower(EmailAccount.imap_user) == owner,
                     func.lower(EmailAccount.from_address) == owner),
@@ -54,7 +56,7 @@ class MailboxMessage:
                 "account_revision": [value.isoformat() for value in self.account_revision]}
 
     def bind_read(self, content, *, owner, session_id):
-        if ((owner, session_id) != (self.owner, self.session_id)
+        if ((acting_owner(owner), session_id) != (self.owner, self.session_id)
                 or _account_revision(self.owner, self.account_id) != self.account_revision):
             raise ResourceIdentityError("Selected mailbox account changed or is inaccessible")
         args = json.loads(content)

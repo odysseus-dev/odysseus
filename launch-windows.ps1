@@ -3,7 +3,7 @@
   Odysseus - native Windows launcher (no Docker).
 
   One command to: create a virtualenv, install dependencies, run first-time
-  setup (prints an admin password on first run), and start the server.
+  setup, and start the server. You create your account in the browser.
   Safe to re-run - it skips whatever already exists.
 
   Usage:
@@ -151,6 +151,19 @@ function Invoke-NoOrjsonGuard($targetPy) {
     return @{ ExitCode = $rc; Output = (($out | Out-String).Trim()) }
 }
 
+function Get-Sha256($path) {
+    # Not Get-FileHash: Windows PowerShell cannot load it when started from PowerShell 7.
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace("-", "") }
+    finally { $stream.Dispose(); $algorithm.Dispose() }
+}
+
+# Identifies the requirements a venv was installed from, as start-macos.sh does.
+function Get-RequirementsHash {
+    return (@("requirements.txt", "requirements-bootstrap.txt") | ForEach-Object { Get-Sha256 (Resolve-Path $_).ProviderPath }) -join ""
+}
+
 function Install-AppRequirements($targetPy) {
     $global:LASTEXITCODE = 0
     & $targetPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt | Out-Host
@@ -169,6 +182,8 @@ function Install-AppRequirements($targetPy) {
 
 function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
     $venvRebuilt = $false
+    $reqHashFile = Join-Path $venvDir ".requirements_hash"
+    $reqHash = Get-RequirementsHash
     if (Test-Path $venvPy) {
         $venvVer = Get-PythonVersionText $venvPy @()
         if (-not (Test-SupportedPythonVersion $venvVer)) {
@@ -224,6 +239,7 @@ function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
                 Fail ("{0} Previous venv was restored and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError)
             }
             Remove-Item -Recurse -Force $venvBackup
+            Set-Content -Path $reqHashFile -Value $reqHash
             $venvRebuilt = $true
         } else {
             Fail ("Dependency guard failed unexpectedly (exit {0}); leaving venv untouched. Output: {1}" -f $guard.ExitCode, $guard.Output)
@@ -239,10 +255,18 @@ function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
             if ($venvExit -ne 0 -or -not (Test-Path $venvPy)) { Fail "Failed to create the virtual environment." }
         }
 
-        # 3. Install / update dependencies
-        Write-Step "Installing dependencies (first run can take a few minutes)"
-        $installResult = Install-AppRequirements $venvPy
-        if (-not $installResult.Ok) { Fail $installResult.Error }
+        # 3. Install / update dependencies (skipped while the requirements are unchanged)
+        $installedHash = if (Test-Path $reqHashFile) { "$(Get-Content $reqHashFile -Raw)".Trim() } else { "" }
+        if ($installedHash -eq $reqHash) {
+            Write-Host "Dependencies are up to date - skipping install."
+        } else {
+            Write-Step "Installing dependencies (first run can take a few minutes)"
+            # Removed first, so an interrupted install is never taken for a complete one.
+            if (Test-Path $reqHashFile) { Remove-Item -Force $reqHashFile }
+            $installResult = Install-AppRequirements $venvPy
+            if (-not $installResult.Ok) { Fail $installResult.Error }
+            Set-Content -Path $reqHashFile -Value $reqHash
+        }
         $final = Invoke-NoOrjsonGuard $venvPy
         if ($final.ExitCode -ne 0) {
             Fail ("Dependency verification failed (exit {0}): {1}" -f $final.ExitCode, $final.Output)
@@ -255,8 +279,43 @@ Ensure-AppVenv $pyExe $pyArgs $venvDir $venvPy
 
 # 4. First-time setup (creates data dirs, DB, .env, admin user)
 Write-Step "Running first-time setup"
+# On loopback the browser creates the first account; setup.py reads the address here.
+$env:APP_BIND = $BindHost
 & $venvPy setup.py
 if ($LASTEXITCODE -ne 0) { Fail "setup.py failed." }
+
+# Opening web pages needs its own small program and a Chrome (about 200 MB, first run only).
+Write-Step "Checking the web browser tool"
+$ErrorActionPreference = "Continue"
+$browserBin = & $venvPy scripts\install_agent_browser.py (Join-Path $PSScriptRoot "venv\agent-browser")
+$browserExit = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($browserExit -eq 0 -and $browserBin) {
+    $env:AGENT_BROWSER_BIN = $browserBin | Select-Object -Last 1
+} else {
+    Write-Host "Odysseus works without it, but cannot open web pages. Run this script again to retry." -ForegroundColor Yellow
+}
+
+# Looking at videos and hearing the browser need ffmpeg (about 100 MB, first run only).
+# winget changes PATH for new windows only, so its folders are added here.
+function Find-Ffmpeg {
+    if (Get-Command ffmpeg, ffprobe -ErrorAction SilentlyContinue | Select-Object -Skip 1) { return $true }
+    $winget = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet"
+    $found = Get-ChildItem "$winget\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $env:PATH = "$($found.DirectoryName);$env:PATH" }
+    return [bool]$found
+}
+if (-not (Find-Ffmpeg)) {
+    Write-Step "Installing ffmpeg, for videos"
+    $ErrorActionPreference = "Continue"
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        winget install --id Gyan.FFmpeg -e --silent --disable-interactivity --accept-package-agreements --accept-source-agreements --source winget | Out-Host
+    }
+    $ErrorActionPreference = "Stop"
+    if (-not (Find-Ffmpeg)) {
+        Write-Host "Odysseus works without it, but cannot look at videos. Get it from https://ffmpeg.org/download.html, then run this script again." -ForegroundColor Yellow
+    }
+}
 
 # 5. Friendly note about Git Bash (full Cookbook / agent-shell parity)
 if (-not (Find-GitBash)) {
@@ -280,7 +339,61 @@ if (Test-Path $cudaBase) {
     }
 }
 
-# 7. Start the server (use `python -m uvicorn` - bare `uvicorn` may not be on PATH)
+# 7. Start ChromaDB, which backs memory and document search. Skip when one is
+# already reachable or CHROMADB_HOST points at another machine.
+function Test-LocalPort($p) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try { $client.Connect("127.0.0.1", $p); return $true } catch { return $false } finally { $client.Close() }
+}
+# --- BEGIN_CHROMA_HELPERS ---
+# The standalone server program, the same release start-macos.sh uses. The
+# Python package would bring back orjson, which the launcher refuses.
+function Get-StandaloneChroma($targetDir) {
+    if ($env:ODYSSEUS_CHROMA_BIN -and (Test-Path $env:ODYSSEUS_CHROMA_BIN)) { return $env:ODYSSEUS_CHROMA_BIN }
+    $tag = "cli-1.4.4"
+    $sha = "8697D3F5F55C4F982C6E114AC01CF006DAA0C68D87E791D9B5558B8670F89D05"
+    $target = Join-Path $targetDir "chroma.exe"
+    if ((Test-Path $target) -and (Get-Sha256 $target) -eq $sha) { return $target }
+    $part = Join-Path $targetDir ("chroma.tmp." + [guid]::NewGuid().ToString("N"))
+    try {
+        New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        # Windows PowerShell 5.1 downloads many times slower with its progress bar.
+        $ProgressPreference = "SilentlyContinue"
+        Invoke-WebRequest -UseBasicParsing "https://github.com/chroma-core/chroma/releases/download/$tag/chroma-windows.exe" -OutFile $part
+        if ((Get-Sha256 $part) -ne $sha) { throw "the download does not match its checksum" }
+        Move-Item -Force $part $target
+        return $target
+    } catch {
+        Write-Host ("ChromaDB is not available: " + $_.Exception.Message) -ForegroundColor Yellow
+        Write-Host "Odysseus works without it, but memory and document search only match words. Run this script again to retry." -ForegroundColor Yellow
+        return $null
+    } finally {
+        if (Test-Path $part) { Remove-Item -Force $part }
+    }
+}
+# --- END_CHROMA_HELPERS ---
+$chroma = $null
+$chromaHost = if ($env:CHROMADB_HOST) { $env:CHROMADB_HOST } else { "localhost" }
+$chromaPort = if ($env:CHROMADB_PORT) { [int]$env:CHROMADB_PORT } else { 8100 }
+$chromaExe = $null
+if (@("localhost", "127.0.0.1") -contains $chromaHost -and -not (Test-LocalPort $chromaPort)) {
+    Write-Step "Starting ChromaDB in the background (the first run downloads it, about 55 MB)"
+    $chromaExe = Get-StandaloneChroma (Join-Path $PSScriptRoot "data\bin")
+}
+if ($chromaExe) {
+    $chromaData = Join-Path $PSScriptRoot "data\chroma"
+    $chroma = Start-Process -FilePath $chromaExe -WindowStyle Hidden -PassThru -ArgumentList @(
+        "run", "--host", "127.0.0.1", "--port", $chromaPort, "--path", ('"{0}"' -f $chromaData))
+    for ($i = 0; $i -lt 30 -and -not (Test-LocalPort $chromaPort) -and -not $chroma.HasExited; $i++) { Start-Sleep -Seconds 1 }
+}
+
+# Private web search. The first run downloads it (about a minute, in the background);
+# until it is up, web search uses DuckDuckGo.
+$searxng = Start-Process -FilePath $venvPy -WindowStyle Hidden -PassThru -ArgumentList @(
+    "scripts\local_searxng.py", ('"{0}"' -f (Join-Path $PSScriptRoot "venv\searxng")))
+
+# 8. Start the server (use `python -m uvicorn` - bare `uvicorn` may not be on PATH)
 # -Port only reaches uvicorn as a flag. Everything that builds a URL for this
 # instance - internal_api_base(), companion pairing, the MCP OAuth callback -
 # reads APP_PORT, so set it too or they all assume 7000.
@@ -288,4 +401,21 @@ $env:APP_PORT = $Port
 Write-Step ("Starting Odysseus at http://{0}:{1}" -f $BindHost, $Port)
 Write-Host "Press Ctrl+C to stop."
 Write-Host ""
-& $venvPy -m uvicorn app:app --host $BindHost --port $Port
+# Open the browser once the server answers. Skip with ODYSSEUS_NO_OPEN=1.
+$opener = $null
+if (-not $env:ODYSSEUS_NO_OPEN) {
+    $urlHost = if ($BindHost -eq "0.0.0.0") { "127.0.0.1" } else { $BindHost }
+    $opener = Start-Job -ArgumentList $urlHost, $Port -ScriptBlock {
+        param($h, $p)
+        for ($i = 0; $i -lt 120; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing "http://${h}:$p/login" -TimeoutSec 3 | Out-Null; Start-Process "http://${h}:$p"; return } catch { Start-Sleep -Seconds 1 }
+        }
+    }
+}
+try {
+    & $venvPy -m uvicorn app:app --host $BindHost --port $Port
+} finally {
+    if ($opener) { Remove-Job $opener -Force }
+    if ($chroma -and -not $chroma.HasExited) { & taskkill /PID $chroma.Id /T /F | Out-Null }
+    if (-not $searxng.HasExited) { & taskkill /PID $searxng.Id /T /F | Out-Null }
+}

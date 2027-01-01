@@ -12,7 +12,6 @@ from src.agent_runtime.context_resolution import (
     ContextObservation,
     UNRESOLVED_CONTEXT,
     combine_observations,
-    context_metrics,
     resolve_effective_context,
 )
 
@@ -167,7 +166,6 @@ def test_no_evidence_is_unknown_zero_not_a_default():
     assert resolution.effective == 0
     assert resolution.evidence is ContextEvidence.UNKNOWN
     assert resolution.budget_limit == 0
-    assert context_metrics(resolution, 500)["context_length"] == 0
 
 
 def test_runtime_limit_observation_is_pure_and_lowers_effective_window():
@@ -179,15 +177,6 @@ def test_runtime_limit_observation_is_pure_and_lowers_effective_window():
     assert updated.mismatch
     assert base.observe_runtime_limit(None) is base
     assert base.observe_runtime_limit(0) is base
-
-
-def test_context_metrics_reports_percent_against_stored_window():
-    resolution = combine_observations([_obs(ContextEvidence.KNOWN_TABLE, 8000)])
-    metrics = context_metrics(resolution, 2000)
-    assert metrics["context_length"] == 8000
-    assert metrics["context_percent"] == 25.0
-    assert metrics["context_resolution"]["evidence"] == "known_table"
-    assert metrics["context_resolution"]["mismatch"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -484,9 +473,7 @@ async def test_probe_errors_never_expose_credentials_or_urls(monkeypatch, caplog
     _install(monkeypatch, failure)
     resolution = await resolve_effective_context(endpoint, "acme-model", headers=AUTH)
     assert resolution.probe_errors
-    exposed = json.dumps(resolution.to_dict()) + caplog.text + json.dumps(
-        context_metrics(resolution, 10),
-    )
+    exposed = json.dumps(resolution.to_dict()) + caplog.text
     for secret in ("secret-token", "pw-secret", "query-secret", "provider.test", "Authorization"):
         assert secret not in exposed
 
@@ -499,3 +486,14 @@ async def test_bound_endpoint_url_stays_out_of_repr_and_metrics(monkeypatch):
     assert resolution.applies_to(endpoint, "acme-model")
     for rendered in (repr(resolution), str(resolution), json.dumps(resolution.to_dict())):
         assert "pw-secret" not in rendered and "query-secret" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_probe_client_trusts_the_extra_ca_bundle(monkeypatch):
+    model_trust = object()
+    monkeypatch.setattr(cr, "llm_verify", lambda: model_trust)
+    network = _install(monkeypatch, _FakeNetwork({"/models": _Response(404, None)}))
+    await resolve_effective_context(REMOTE, "acme-model", headers=AUTH)
+    assert network.client_kwargs and all(
+        kwargs.get("verify") is model_trust for kwargs in network.client_kwargs
+    )

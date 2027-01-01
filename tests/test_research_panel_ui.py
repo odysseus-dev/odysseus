@@ -29,12 +29,31 @@ def test_research_settings_use_custom_pickers_and_shared_provider_icons():
     assert "top: 0;" in first_picker_offset
 
 
+def test_research_model_and_endpoint_pickers_support_search():
+    panel = (ROOT / "static/js/research/panel.js").read_text(encoding="utf-8")
+    style = app_css()
+
+    assert 'class="research-picker-search-row"' in panel
+    assert '<input type="search" class="research-picker-search"' in panel
+    assert "const searchable = id === 'research-model' || id === 'research-endpoint';" in panel
+    assert "searchRow.hidden = !searchable;" in panel
+    assert "searchInput.addEventListener('input'" in panel
+    assert ".toLowerCase().includes(q)" in panel
+    assert '<div class="research-picker-empty">No matches</div>' in panel
+    assert "if (hadQuery) refresh();" in panel
+    assert ".research-picker-search-row" in style
+    assert ".research-picker-search" in style
+    assert ".research-picker-empty" in style
+
+
 def test_completed_research_keeps_primary_and_utility_actions_visible_without_format_icon():
     panel = (ROOT / "static/js/research/panel.js").read_text(encoding="utf-8")
 
     assert "research-job-format-icon" not in panel
     assert 'data-action="report" title="Open visual report"' in panel
     assert 'data-action="chat" title="Open follow-up chat with this research as context"' in panel
+    assert "{ action: 'present', icon: _playIcon, label: 'Present story' }" in panel
+    assert "?present=1" in panel
     assert "{ action: 'copy', icon: _copyIcon, label: 'Copy report' }" in panel
     assert "{ action: 'dismiss', icon: _cancelIcon, label: 'Hide from list' }" in panel
     assert "{ action: 'delete', icon: _trashIcon, label: 'Delete from disk', danger: true }" in panel
@@ -65,3 +84,13 @@ def test_research_panel_has_no_model_only_visual_mode():
     assert 'explain_only = effective_max_rounds == -1' not in routes
     assert 'if max_rounds == -1:' not in handler
     assert "mode: 'research'" in jobs
+
+
+def test_research_panel_omits_static_demo_previews():
+    panel = (ROOT / "static/js/research/panel.js").read_text(encoding="utf-8")
+    style = app_css()
+
+    assert "research-demos" not in panel
+    assert "_RESEARCH_DEMOS" not in panel
+    assert ".research-demo-card" not in style
+    assert not (ROOT / "static/research-demos").exists()

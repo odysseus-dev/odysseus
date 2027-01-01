@@ -20,7 +20,7 @@ def test_quick_edit_has_persistent_expanded_identity_and_labeled_input():
     assert 'class="ge-ai-command-head"' in QUICK_EDIT
     assert 'class="ge-ai-command-title">Quick Edit</span>' in QUICK_EDIT
     assert 'aria-label="Describe the image edit"' in QUICK_EDIT
-    assert 'placeholder="Describe an edit, or choose an action"' in QUICK_EDIT
+    assert 'placeholder="Describe an edit, or press ↑ for your last prompt"' in QUICK_EDIT
     assert ".ge-ai-command-head" in STYLE
 
 
@@ -258,7 +258,7 @@ def test_tab_cycles_the_routing_mode():
     assert "const opts = Array.from(ms.options).map((o) => o.value);" in QUICK_EDIT
     assert "ms.value = opts[(cur + 1) % opts.length];" in QUICK_EDIT
     assert "ms.dispatchEvent(new Event('change', { bubbles: true }));" in QUICK_EDIT
-    assert 'title="Tip: press Tab to switch routing mode"' in QUICK_EDIT
+    assert 'title="Tip: press ↑ to reuse your last prompt, Tab to switch routing mode"' in QUICK_EDIT
     assert 'id="ge-ai-command-hint"' not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
 
 
@@ -402,7 +402,7 @@ def test_quick_edit_has_an_agent_model_picker():
     assert "export function resolveQuickEditAgentModel()" in models
     assert "export const QUICK_EDIT_AGENT_OPTIONS" in models
     assert "Server default (hosted planner)" in models
-    assert "100.69.120.65" not in models
+    assert "100.64.0.10" not in models
     assert "/api/editor/agent-models" in models
     assert "localStorage.setItem('ge-ai-command-agent-model', aiCommandAgentSelect.value)" in models
     assert "localStorage.getItem('ge-ai-command-agent-model')" in models
@@ -517,7 +517,7 @@ def test_remove_background_intent_matches_common_phrasings():
 def test_remove_background_never_falls_back_to_the_generative_model():
     # A rembg outage must report the failure, not send "remove background" to
     # the image model (which repainted a blank canvas instead).
-    guard = QUICK_EDIT[QUICK_EDIT.index("if (_looksBackgroundRemoval(prompt)) {"):]
+    guard = QUICK_EDIT[QUICK_EDIT.index("if (_looksBackgroundRemoval(prompt) && "):]
     guard = guard[:guard.index("// Explicit \"harmonize / blend the layers\"")]
     assert "await _executeQuickEditLocal(prompt);" in guard
     assert "Could not remove the background:" in guard
@@ -646,7 +646,7 @@ def test_auto_scopes_generative_edits_to_named_regions():
     assert "const _regionSelectionOp = (text) => {" in QUICK_EDIT
     assert "return 'selection.sky';" in QUICK_EDIT
     assert "return 'selection.background';" in QUICK_EDIT
-    assert "const regionOp = _regionSelectionOp(prompt);" in QUICK_EDIT
+    assert "const namedRegion = _regionSelectionOp(prompt);" in QUICK_EDIT
     assert "scoped = !!(state.wandMask && state.wandMask.width && state.wandMask.height);" in QUICK_EDIT
     assert "if (!scoped) await _runQuickControlOp('selection.selectAll', {});" in QUICK_EDIT
     # Generative prompts skip the client keyword planner (so a sky/foreground
@@ -675,6 +675,15 @@ def test_background_replacement_uses_the_dedicated_server_pipeline():
     assert "run: (p) => _aiReplaceBackground((p && p.prompt) || '')" in CONTROL_COMMANDS
     assert "if (regionOp === 'selection.background') {" in QUICK_EDIT
     assert "await _runQuickControlOp('ai.replaceBackground', { prompt, steps: 4 });" in QUICK_EDIT
+
+
+def test_background_prompts_respect_the_chosen_mode_and_model():
+    # The replace-background pipeline exists only on the user's own image server:
+    # Edit mode and hosted models get a normal whole-image edit, and so does any
+    # server that rejects the pipeline.
+    assert "(_getQuickEditMode() === 'edit' || isHostedEditEndpoint(resolveQuickEditModel()?.endpoint))" in QUICK_EDIT
+    assert "let regionOp = wholeImage ? null : namedRegion;" in QUICK_EDIT
+    assert "(!['gen', 'edit'].includes(mode) || _isBareBackgroundRemoval(prompt))" in QUICK_EDIT
 
 
 def test_quick_edit_can_ai_fill_the_empty_canvas():
@@ -770,3 +779,16 @@ def test_cancel_aborts_the_in_flight_image_request():
     block = css[css.index(".ge-ai-job-cancel {"):]
     block = block[:block.index("}")]
     assert "top: -2px;" in block
+
+
+def test_quick_edit_tool_suggestion_enter_launches_the_tool_action():
+    # A filtered tool row + Enter should switch to the tool and, for tools with
+    # a one-click action (Bg Remove), launch that action directly. It must not
+    # enqueue a Quick Edit AI job for the tool name.
+    assert "toolAction: id === 'rembg' ? '#ge-rembg-run' : null" in QUICK_EDIT
+    assert "runPrompt" not in QUICK_EDIT
+    branch = QUICK_EDIT[QUICK_EDIT.index("if (item.toolId) {"):QUICK_EDIT.index("input.value = item.insert;")]
+    assert "input.value = '';" in branch
+    assert "if (run && item.toolAction) {" in branch
+    assert "requestAnimationFrame(() => action.click());" in branch
+    assert "form.requestSubmit()" not in branch

@@ -23,12 +23,11 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from src.constants import GENERATED_IMAGES_DIR
-from src.memory import MemoryStoreUnreadable
+from src.memory import MemoryStoreUnreadable, SharedMemoryId, drop_memory, only_memory, rewrite_memory
 
 logger = logging.getLogger(__name__)
 
 AI_CHAT_TIMEOUT = 120  # seconds for a single LLM call
-MAX_DEBATE_ROUNDS = 5
 MAX_PIPELINE_STEPS = 10
 
 # ---------------------------------------------------------------------------
@@ -62,6 +61,11 @@ def set_memory_manager(mgr, vector=None):
     _memory_vector = vector
 
 
+def get_memory_vector():
+    """Return the process-wide memory vector store, if initialized."""
+    return _memory_vector
+
+
 def set_rag_manager(rag_mgr, personal_docs_mgr=None):
     global _rag_manager, _personal_docs_manager
     _rag_manager = rag_mgr
@@ -72,155 +76,30 @@ def set_rag_manager(rag_mgr, personal_docs_mgr=None):
 # Model resolution
 # ---------------------------------------------------------------------------
 
-from src.endpoint_resolver import build_chat_url, build_headers, build_models_url, resolve_endpoint_runtime
-from src.image_model_ids import looks_like_image_generation_model, model_id_leaf
+from src.image_model_ids import (
+    looks_like_image_generation_model,
+    looks_like_video_generation_model,
+    model_id_leaf,
+)
+from src.model_lookup import resolve_model as _resolve_model
+from src.model_policy import allowed_models_for_owner, is_model_allowed
 
 
-def _resolve_model(spec: str, owner: Optional[str] = None, model_type: Optional[str] = None) -> Tuple[str, str, Dict]:
-    """Resolve a model specifier to (endpoint_url, model_id, headers).
+def _require_allowed(model: str, owner: Optional[str]) -> None:
+    if not is_model_allowed(model, allowed_models_for_owner(owner)):
+        raise ValueError(f"Your account is not allowed to use model '{model}'.")
 
-    Accepts:
-      "model_name"              — searches all configured endpoints
-      "model_name@endpoint_name" — looks up specific endpoint by display name
 
-    Raises ValueError if model not found.
-    """
-    from src.database import SessionLocal, ModelEndpoint
-    from src.llm_core import _detect_provider, ANTHROPIC_MODELS, httpx_get_kimi_aware
-    from src.auth_helpers import owner_filter
-
-    spec = spec.strip()
-    target_endpoint_name = None
-
-    if "@" in spec:
-        model_name, target_endpoint_name = spec.rsplit("@", 1)
-        model_name = model_name.strip()
-        target_endpoint_name = target_endpoint_name.strip()
-    else:
-        model_name = spec
-
-    def _json_list(value) -> list[str]:
-        try:
-            data = json.loads(value or "[]")
-        except Exception:
-            return []
-        if not isinstance(data, list):
-            return []
-        return [str(x) for x in data if isinstance(x, (str, int, float)) and str(x)]
-
-    def _image_like(name: str) -> bool:
-        n = (name or "").lower()
-        if looks_like_image_generation_model(n):
-            return True
-        return any(k in n for k in (
-            "qwen-image", "qwen/image", "z-image", "flux", "stable-diffusion",
-            "sdxl", "hidream", "boogu", "krea-2", "image-edit",
-        ))
-
-    db = SessionLocal()
-    try:
-        query = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)
-        if model_type:
-            query = query.filter(ModelEndpoint.model_type == model_type)
-        if target_endpoint_name:
-            query = query.filter(ModelEndpoint.name.ilike(f"%{target_endpoint_name}%"))
-        if owner:
-            query = owner_filter(query, ModelEndpoint, owner)
-        endpoints = query.all()
-
-        if not endpoints:
-            raise ValueError("No enabled endpoints found" +
-                             (f" matching '{target_endpoint_name}'" if target_endpoint_name else ""))
-
-        for ep in endpoints:
-            try:
-                base, api_key = resolve_endpoint_runtime(ep, owner=owner)
-            except Exception:
-                continue
-            provider = _detect_provider(base)
-            headers = build_headers(api_key, base)
-
-            if provider == "anthropic":
-                # Anthropic: match against hardcoded model list
-                matched = None
-                for am in ANTHROPIC_MODELS:
-                    if model_name.lower() in am.lower() or am.lower() in model_name.lower():
-                        matched = am
-                        break
-                if matched:
-                    return build_chat_url(base), matched, headers
-            else:
-                # OpenAI-compatible and native Ollama: probe the provider's model list.
-                endpoint_reachable = False
-                try:
-                    models_url = build_models_url(base)
-                    if models_url:
-                        r = httpx_get_kimi_aware(models_url, headers, timeout=5)
-                        r.raise_for_status()
-                        endpoint_reachable = True
-                        data = r.json()
-                        items = data if isinstance(data, list) else (data.get("data") or [])
-                        model_ids = [m.get("id") for m in items if isinstance(m, dict) and m.get("id")]
-                        if not model_ids:
-                            model_ids = [
-                                m.get("name") or m.get("model")
-                                for m in (data.get("models") or [])
-                                if m.get("name") or m.get("model")
-                            ]
-                    else:
-                        endpoint_reachable = True
-                        model_ids = json.loads(ep.cached_models or "[]")
-                except Exception:
-                    model_ids = []
-
-                # Manual/local image endpoints are often registered with pinned
-                # model ids, while /models may return a runtime alias or only the
-                # served internal id. Include pinned/cached ids in the match set
-                # so chat sessions using the HF repo id still resolve. Do not use
-                # stale cached aliases when the endpoint itself is unreachable.
-                if endpoint_reachable:
-                    # Gateway image models may live in a dedicated catalogue,
-                    # so explicitly pinned IDs are valid on mixed endpoints too.
-                    extras = _json_list(getattr(ep, "pinned_models", None))
-                    if model_type == "image":
-                        extras += _json_list(getattr(ep, "cached_models", None))
-                    for extra in extras:
-                        if extra not in model_ids:
-                            model_ids.append(extra)
-
-                # Exact match first
-                for mid in model_ids:
-                    if mid.lower() == model_name.lower():
-                        return build_chat_url(base), mid, headers
-
-                # Partial match
-                for mid in model_ids:
-                    if model_name.lower() in mid.lower() or mid.lower() in model_name.lower():
-                        return build_chat_url(base), mid, headers
-
-                # Last resort for local image endpoints: if the requested model
-                # name is clearly an image model, use the endpoint's first known
-                # image model id. This prevents a harmless alias mismatch from
-                # blocking image generation.
-                if model_type == "image" and _image_like(model_name) and model_ids:
-                    return build_chat_url(base), model_ids[0], headers
-
-        raise ValueError(f"Model '{spec}' not found on any configured endpoint")
-    finally:
-        db.close()
+def _resolve_allowed_model(spec: str, owner: Optional[str] = None) -> Tuple[str, str, Dict]:
+    """A model that a request names. The account's list of allowed models applies to it."""
+    route = _resolve_model(spec, owner=owner)
+    _require_allowed(route[1], owner)
+    return route
 
 
 # ---------------------------------------------------------------------------
 # Tool implementations
 # ---------------------------------------------------------------------------
-
-
-
-async def stream_ai_tool(tool: str, content: str, session_id: Optional[str] = None, owner: Optional[str] = None):
-    """Dispatcher for streaming AI tools. Yields events as async generator."""
-    # Fallback: run non-streaming and yield final result
-    desc, result = await dispatch_ai_tool(tool, content, session_id, owner=owner)
-    yield {"_final": True, "desc": desc, "result": result}
 
 
 async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Optional[str] = None) -> Dict:
@@ -277,7 +156,7 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
         if not model_spec or not instruction:
             return {"error": f"Step {i + 1}: both 'model' and 'instruction' are required"}
         try:
-            url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+            url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
             resolved.append((url, model, headers, instruction))
         except ValueError as e:
             return {"error": f"Step {i + 1}: {e}"}
@@ -381,6 +260,9 @@ def _manage_memory_lines(content: str) -> list[str]:
         return [action, str(query)]
     return [action] if action else raw_content.split("\n")
 
+_MEMORY_UNREADABLE = "Memory store is temporarily unreadable. Nothing was changed."
+
+
 async def do_manage_memory(content: str, session_id: Optional[str] = None, owner: Optional[str] = None) -> Dict:
     """Manage memories: list, add, edit, delete, search.
 
@@ -403,6 +285,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
     if bound is not None:
         bound.validate()
 
+    from services.memory.remember import index_id, remember
     from src.agent_runtime.identity import digest
     from src.agent_runtime.journal import ResourceCommit, record_resource_commit
 
@@ -438,107 +321,59 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         if not text:
             return {"error": "Memory text cannot be empty"}
 
-        entry = _memory_manager.add_entry(text, source="ai_agent", category=category, owner=owner)
-        # Strict load: this is a read-modify-write, and it is the path an
-        # ordinary "remember that I prefer X" takes. Degrading to [] here would
-        # save just this one entry over a store we only failed to read,
-        # atomically destroying every memory in it (issue #5673).
+        # change() reads the store strictly. Taking an unreadable one for empty
+        # would save just this entry over everything in it (issue #5673).
         try:
-            memories = _memory_manager.load_all_for_update()
+            kept = remember(_memory_manager, _memory_vector, text, owner=owner, category=category, source="ai_agent")
         except MemoryStoreUnreadable as e:
             logger.error("Refusing to add memory, store unreadable: %s", e)
-            return {"error": "Memory store is temporarily unreadable — nothing was saved."}
-        memories.append(entry)
-        _memory_manager.save(memories)
+            return {"error": _MEMORY_UNREADABLE}
+        entry = kept.entry
         record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
-                                              digest(entry), text, "create"))
+                                              digest(entry), entry["text"], "create"))
+        result = {"added": f"Memory added: [{category}] {text}",
+                  "changed": f"Memory updated: {text} (before: {kept.earlier})",
+                  "known": f"Already in memory: {entry['text']}"}[kept.outcome]
+        return {"action": "add", "memory_id": entry["id"], "results": result}
 
-        # Update vector index if available
-        if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.add(entry["id"], text)
-            except Exception:
-                pass
+    elif action in {"edit", "delete"}:
+        memory_id = lines[1].strip() if len(lines) > 1 else ""
+        new_text = lines[2].strip() if len(lines) > 2 else ""
+        if not memory_id:
+            return {"error": f"{action.capitalize()} needs line 2: memory_id"}
+        if action == "edit" and not new_text:
+            return {"error": "Edit needs line 3: new text"}
+
+        def selected(entry) -> bool:
+            stored = str(entry.get("id") or "") if isinstance(entry, dict) else ""
+            return stored == memory_id if bound is not None else stored.startswith(memory_id)
+
+        def apply(memories):
+            entry = only_memory([m for m in memories if selected(m) and (not owner or m.get("owner") == owner)])
+            if entry is None:
+                return None
+            if action == "edit":
+                rewrite_memory(entry, new_text, reason="edited")
+            else:
+                drop_memory(memories, entry)
+            return entry
+
         try:
-            from src.event_bus import fire_event
-            fire_event("memory_added", owner)
-        except Exception:
-            logger.debug("memory_added event dispatch failed", exc_info=True)
-
-        return {"action": "add", "memory_id": entry["id"],
-                "results": f"Memory added: [{category}] {text}"}
-
-    elif action == "edit":
-        if len(lines) < 3:
-            return {"error": "Edit needs line 2: memory_id, line 3: new text"}
-        memory_id = lines[1].strip()
-        new_text = lines[2].strip()
-        if not memory_id:
-            return {"error": "Edit needs line 2: memory_id"}
-        if not new_text:
-            return {"error": "New text cannot be empty"}
-
-        memories = _memory_manager.load_all()
-        found = False
-        for m in memories:
-            if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
-                # Verify ownership
-                if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
-                m["text"] = new_text
-                m["timestamp"] = int(time.time())
-                found = True
-                full_id = m["id"]
-                break
-        if not found:
+            entry = _memory_manager.change(apply)
+        except MemoryStoreUnreadable as e:
+            logger.error("Refusing to %s memory, store unreadable: %s", action, e)
+            return {"error": _MEMORY_UNREADABLE}
+        except SharedMemoryId as e:
+            return {"error": str(e)}
+        if entry is None:
             return {"error": f"Memory '{memory_id}' not found"}
-        _memory_manager.save(memories)
-        record_resource_commit(ResourceCommit("memory", m.get("owner"), full_id,
-                                              digest(m), new_text, "update"))
-
-        # Update vector index
-        if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.add(full_id, new_text)
-            except Exception:
-                pass
-
-        return {"action": "edit", "memory_id": memory_id,
-                "results": f"Memory updated: {new_text}"}
-
-    elif action == "delete":
-        if len(lines) < 2:
-            return {"error": "Delete needs line 2: memory_id"}
-        memory_id = lines[1].strip()
-        if not memory_id:
-            return {"error": "Delete needs line 2: memory_id"}
-
-        memories = _memory_manager.load_all()
-        original_len = len(memories)
-        full_id = None
-        delete_id = None
-        for m in memories:
-            if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
-                # Verify ownership
-                if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
-                full_id = m["id"]
-                delete_id = m["id"]
-                break
-        memories = [m for m in memories if m.get("id") != delete_id]
-        if len(memories) == original_len:
-            return {"error": f"Memory '{memory_id}' not found"}
-        _memory_manager.save(memories)
-
-        # Remove from vector index
-        if _memory_vector and full_id and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.remove(full_id)
-            except Exception:
-                pass
-
-        return {"action": "delete", "memory_id": memory_id,
-                "results": f"Memory '{memory_id}' deleted"}
+        if action == "delete":
+            index_id(_memory_vector, _memory_manager, entry["id"])
+            return {"action": "delete", "memory_id": memory_id, "results": f"Memory '{memory_id}' deleted"}
+        record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
+                                              digest(entry), new_text, "update"))
+        index_id(_memory_vector, _memory_manager, entry["id"])
+        return {"action": "edit", "memory_id": memory_id, "results": f"Memory updated: {new_text}"}
 
     elif action == "search":
         if len(lines) < 2:
@@ -612,92 +447,6 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
 # ---------------------------------------------------------------------------
 # RAG management tool
 # ---------------------------------------------------------------------------
-
-async def do_manage_rag(content: str, session_id: Optional[str] = None) -> Dict:
-    """Manage RAG indexed documents: list, add_directory, remove_directory.
-
-    Content format:
-      Line 1: action (list|add_directory|remove_directory)
-      Line 2: directory path (for add/remove)
-    """
-    lines = content.strip().split("\n")
-    if not lines:
-        return {"error": "No action specified"}
-    action = lines[0].strip().lower()
-
-    if action == "list":
-        if not _personal_docs_manager:
-            return {"results": "Personal docs manager not available. RAG may not be configured."}
-        try:
-            files = []
-            if hasattr(_personal_docs_manager, 'index'):
-                files = _personal_docs_manager.index or []
-            dirs = []
-            if hasattr(_personal_docs_manager, 'get_indexed_directories'):
-                dirs = _personal_docs_manager.get_indexed_directories()
-
-            result_lines = []
-            if dirs:
-                result_lines.append(f"**Indexed directories ({len(dirs)}):**")
-                for d in dirs:
-                    result_lines.append(f"  - `{d}`")
-            if files:
-                result_lines.append(f"\n**Indexed files ({len(files)}):**")
-                for f in files[:50]:
-                    name = f.get("name", str(f)) if isinstance(f, dict) else str(f)
-                    result_lines.append(f"  - {name}")
-                if len(files) > 50:
-                    result_lines.append(f"  ... and {len(files) - 50} more")
-
-            if not result_lines:
-                return {"results": "No files or directories indexed in RAG."}
-            return {"results": "\n".join(result_lines)}
-        except Exception as e:
-            return {"error": str(e)}
-
-    elif action == "add_directory":
-        if len(lines) < 2:
-            return {"error": "add_directory needs line 2: directory path"}
-        directory = lines[1].strip()
-
-        import os
-        directory = os.path.expanduser(directory)
-        if not os.path.isdir(directory):
-            return {"error": f"Directory not found: {directory}"}
-
-        if not _rag_manager:
-            return {"error": "RAG manager not available"}
-
-        try:
-            result = _rag_manager.index_personal_documents(directory)
-            indexed = result.get("indexed", 0) if isinstance(result, dict) else 0
-            return {"action": "add_directory", "directory": directory,
-                    "results": f"Directory '{directory}' added to RAG index ({indexed} files indexed)"}
-        except Exception as e:
-            return {"error": f"Failed to index directory: {e}"}
-
-    elif action == "remove_directory":
-        if len(lines) < 2:
-            return {"error": "remove_directory needs line 2: directory path"}
-        directory = lines[1].strip()
-
-        if not _personal_docs_manager:
-            return {"error": "Personal docs manager not available"}
-
-        try:
-            if hasattr(_personal_docs_manager, 'remove_directory'):
-                # Performs a targeted per-directory delete (#1660). The previous
-                # unconditional _rag_manager.rebuild_index() here wiped the whole
-                # collection on every remove (even for untracked dirs) and has
-                # been removed.
-                _personal_docs_manager.remove_directory(directory)
-            return {"action": "remove_directory", "directory": directory,
-                    "results": f"Directory '{directory}' removed from RAG index"}
-        except Exception as e:
-            return {"error": f"Failed to remove directory: {e}"}
-
-    else:
-        return {"error": f"Unknown action '{action}'. Use: list, add_directory, remove_directory"}
 
 
 # ---------------------------------------------------------------------------
@@ -790,7 +539,7 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
 
         # Resolve the model to validate it exists
         try:
-            url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+            url, model_id, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
         except ValueError as e:
             return {"error": str(e)}
 
@@ -836,6 +585,10 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         except Exception:
             pass
         all_known = set(known_presets) | set(custom_themes.keys())
+        if theme_name not in all_known:
+            theme_name = theme_name.removeprefix('the-').removesuffix('-theme')
+        if theme_name in ('default', 'original', 'standard') and theme_name not in all_known:
+            theme_name = 'dark'  # DEFAULT_THEME in static/js/theme.js
         if theme_name not in all_known:
             custom_label = f" | Custom: {', '.join(sorted(custom_themes.keys()))}" if custom_themes else ""
             return {"error": f"Unknown theme '{theme_name}'. Available: {', '.join(sorted(known_presets))}{custom_label}"}
@@ -1212,9 +965,10 @@ def image_editing_provider_available(owner: Optional[str] = None) -> bool:
 
 
 def _uses_openrouter_chat_images(model_id: str) -> bool:
-    # GPT-5 Image is an LLM wrapper, unlike native gpt-image-* image models.
+    # Legacy GPT-5 Image wrappers used chat completions. Newer models such as
+    # gpt-5.4-image-2 are only served by OpenRouter's /images API.
     leaf = model_id_leaf(model_id).lower()
-    return leaf.startswith("gpt-") and "-image" in leaf and not leaf.startswith("gpt-image-")
+    return leaf in {"gpt-5-image", "gpt-5-image-mini"}
 
 
 def _chat_image_results(data: dict) -> list:
@@ -1292,7 +1046,7 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
     # The administrator's global image-generation disable switch is authoritative.
     # Non-admin preferences cannot re-enable generation when disabled globally.
     if not _settings.get("image_gen_enabled", True):
-        return {"error": "Image generation is disabled by the administrator."}
+        return {"error": "Image generation is switched off. To turn it on: [Open Image Generation settings](#settings-ai--image-generation)"}
     if not get_user_setting("image_gen_enabled", owner=owner or "", default=True):
         return {"error": "Image generation is disabled by user preference."}
 
@@ -1301,6 +1055,31 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
         model_spec = get_user_setting("image_model", owner=owner, default="") or ""
     if not quality:
         quality = get_user_setting("image_quality", owner=owner, default="medium") or "medium"
+    # The administrator's own choice, and what is found below, need no permission.
+    named = model_spec and model_spec != _settings.get("image_model")
+
+    # A tool call may pass the current chat model (e.g. "gpt-5") as the image
+    # model. POSTing that to /images/generations is a hard 400, so treat a
+    # non-image model name as unset and fall through to auto-detection.
+    def _is_chat_model_name(name: str) -> bool:
+        leaf = model_id_leaf(str(name or "")).lower()
+        if not leaf:
+            return False
+        if looks_like_image_generation_model(leaf):
+            return False
+        return not any(key in leaf for key in (
+            "image", "dall-e", "flux", "diffusion", "sdxl", "sd3", "krea",
+            "hidream", "qwen-image", "z-image", "boogu",
+        ))
+
+    from src.custom_image_api import is_custom_image_model as _is_custom_image_model
+    if model_spec and _is_chat_model_name(model_spec) and not _is_custom_image_model(model_spec, owner):
+        _configured_image_model = str(_settings.get("image_model", "") or "").strip()
+        model_spec = (
+            _configured_image_model
+            if _configured_image_model and not _is_chat_model_name(_configured_image_model)
+            else ""
+        )
 
     # Auto-detect best available image model if still not set
     if not model_spec:
@@ -1381,6 +1160,11 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
     except ValueError:
         return {"error": f"No endpoint found with image model '{model_spec}'. "
                 "Configure an OpenAI-compatible endpoint with image generation support."}
+    if named:
+        try:
+            await asyncio.to_thread(_require_allowed, model_id, owner)
+        except ValueError as e:
+            return {"error": str(e)}
 
     # Detect if this is a GPT image model vs DALL-E vs local diffusion
     _model_leaf = model_id_leaf(model_id)
@@ -1390,6 +1174,69 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
 
     # Build the images endpoint URL from the chat completions URL
     base_url = url.replace("/chat/completions", "").replace("/v1/messages", "").rstrip("/")
+
+    # Custom (non-OpenAI) image APIs: config lives on the endpoint and maps a
+    # generic prompt/size request onto the server's own path and fields.
+    from src.custom_image_api import config_for_url, generate_image as _custom_image
+    custom_cfg = await asyncio.to_thread(config_for_url, url, owner)
+    if custom_cfg:
+        custom = await _custom_image(
+            custom_cfg,
+            base_url=base_url,
+            prompt=prompt,
+            size=size,
+            model_id=model_id,
+            headers=headers,
+        )
+        if custom.get("error"):
+            return {"error": custom["error"], "untrusted_content": True}
+        custom_bytes = custom.get("image_bytes")
+        if not custom_bytes:
+            return {"error": "Image server returned no image", "untrusted_content": True}
+        if incognito:
+            custom_href = "data:image/png;base64," + base64.b64encode(custom_bytes).decode("ascii")
+            custom_id = ""
+        else:
+            from pathlib import Path as _CustomPath
+
+            custom_dir = _CustomPath(GENERATED_IMAGES_DIR)
+            custom_dir.mkdir(parents=True, exist_ok=True)
+            custom_filename = f"{uuid.uuid4().hex[:12]}.png"
+            (custom_dir / custom_filename).write_bytes(custom_bytes)
+            custom_href = f"/api/generated-image/{custom_filename}"
+            custom_id = ""
+            try:
+                from src.database import SessionLocal as _CustomSL, GalleryImage as _CustomGallery
+
+                custom_id = str(uuid.uuid4())
+                _cdb = _CustomSL()
+                try:
+                    _cdb.add(_CustomGallery(
+                        id=custom_id,
+                        filename=custom_filename,
+                        prompt=prompt,
+                        model=model_id,
+                        size=size,
+                        quality="custom",
+                        session_id=session_id,
+                        owner=owner,
+                    ))
+                    _cdb.commit()
+                finally:
+                    _cdb.close()
+            except Exception as _ce:
+                logger.warning(f"Failed to save custom image to gallery: {_ce}")
+                custom_id = ""
+        return {
+            "results": f"Generated image for: {prompt[:100]}",
+            "image_url": custom_href,
+            "image_id": custom_id,
+            "image_prompt": prompt,
+            "image_model": model_id,
+            "image_size": size,
+            "image_quality": "custom",
+        }
+
     images_url = base_url + "/images/generations"
     from src.model_capability_readers.base import detect_vendor
     chat_images = detect_vendor(url) == "openrouter" and _uses_openrouter_chat_images(model_id)
@@ -1424,12 +1271,19 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
         payload.pop("size", None)
         payload["aspect_ratio"] = requested_ratio
 
+    # xAI/Grok image endpoints reject the OpenAI `size` argument.
+    if str(model_id or "").lower().split("/")[-1].startswith("grok-"):
+        payload.pop("size", None)
+
     # GPT image models and local diffusion support quality; DALL-E does not
     if is_gpt_image or is_local_diffusion:
         if quality in ("low", "medium", "high", "auto"):
             payload["quality"] = quality
         else:
             payload["quality"] = "medium"
+    # xAI/Grok rejects OpenAI `quality` too.
+    if str(model_id or "").lower().split("/")[-1].startswith("grok-"):
+        payload.pop("quality", None)
 
     logger.info(f"Image generation: model={model_id}, size={size}, quality={quality}, prompt={'[private]' if incognito else prompt[:80]}")
 
@@ -1453,6 +1307,8 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
                 error_text = resp.text[:500]
                 try:
                     err_json = resp.json()
+                    if isinstance(err_json.get("detail"), str):  # the image server of Cookbook
+                        error_text = err_json["detail"]
                     error_text = err_json.get("error", {}).get("message", error_text) if isinstance(err_json.get("error"), dict) else str(err_json.get("error", error_text))
                 except Exception:
                     pass
@@ -1566,6 +1422,7 @@ async def do_edit_image(
     size: str = "auto",
     quality: Optional[str] = None,
     progress_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    reference_paths: Optional[list] = None,
     incognito: bool = False,
 ) -> Dict:
     """Edit an uploaded image using the configured image endpoint."""
@@ -1593,10 +1450,25 @@ async def do_edit_image(
 
     if not model_spec:
         model_spec = get_user_setting("image_edit_model", owner=owner) or get_user_setting("image_model", owner=owner, default="")
+    # A video model (e.g. when the chat model is grok-imagine-video-*) cannot
+    # serve /images/edits; fall back to the configured image edit model or fail
+    # loudly instead of sending a doomed request.
+    if looks_like_video_generation_model(model_spec):
+        configured_edit = get_user_setting("image_edit_model", owner=owner) or get_user_setting("image_model", owner=owner, default="")
+        model_spec = (
+            configured_edit
+            if configured_edit and not looks_like_video_generation_model(configured_edit)
+            else ""
+        )
+        if not model_spec:
+            return {
+                "error": "Select an image model for editing; video models cannot edit images."
+            }
     if quality is None:
         quality = get_user_setting("image_quality", owner=owner, default="medium") or "medium"
     if not model_spec:
         return {"error": "No image model selected for image editing"}
+    named = model_spec not in (_settings.get("image_edit_model"), _settings.get("image_model"))
 
     try:
         try:
@@ -1616,6 +1488,11 @@ async def do_edit_image(
             url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
     except ValueError:
         return {"error": f"No endpoint found with image model '{model_spec}'."}
+    if named:
+        try:
+            await asyncio.to_thread(_require_allowed, model_id, owner)
+        except ValueError as e:
+            return {"error": str(e)}
 
     requested_edit_size = size
     if not size or size == "auto":
@@ -1635,6 +1512,7 @@ async def do_edit_image(
     edits_url = base_url + "/images/edits"
     from src.model_capability_readers.base import detect_vendor
     is_openrouter = detect_vendor(url) == "openrouter"
+    is_grok_image = str(model_id or "").lower().split("/")[-1].startswith("grok-")
     mime = mimetypes.guess_type(str(path))[0] or "image/png"
     payload = {
         "model": model_id,
@@ -1646,6 +1524,25 @@ async def do_edit_image(
     }
     request_id = uuid.uuid4().hex
     payload["request_id"] = request_id
+    # xAI/Grok image endpoints reject OpenAI `size`/`quality` arguments.
+    if str(model_id or "").lower().split("/")[-1].startswith("grok-"):
+        payload.pop("size", None)
+        payload.pop("quality", None)
+
+    # Extra reference images for multi-image editing. The source image stays
+    # first; providers that support composition receive the rest as additional
+    # references (xAI accepts up to 5 inputs per edit).
+    reference_path_list = []
+    for reference in reference_paths or []:
+        try:
+            reference_path = Path(reference)
+        except TypeError:
+            continue
+        if reference_path.exists() and reference_path.is_file():
+            reference_path_list.append(reference_path)
+    reference_path_list = reference_path_list[:4]
+    if reference_path_list:
+        logger.info("Image edit references: %d", len(reference_path_list))
 
     logger.info("Image edit: model=%s, size=%s, quality=%s, image=%s, prompt=%s", model_id, size, quality, '[private]' if incognito else path.name, '[private]' if incognito else prompt[:80])
 
@@ -1783,6 +1680,18 @@ async def do_edit_image(
                     # OpenRouter's Image API uses JSON reference images for
                     # edits, not OpenAI's multipart /images/edits protocol.
                     image_b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+                    input_references = [{
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime};base64,{image_b64}"},
+                    }]
+                    for reference_path in reference_path_list:
+                        reference_mime = mimetypes.guess_type(str(reference_path))[0] or "image/png"
+                        input_references.append({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:" + reference_mime + ";base64," + base64.b64encode(reference_path.read_bytes()).decode("ascii"),
+                            },
+                        })
                     edit_payload = {
                         "model": model_id,
                         "prompt": prompt,
@@ -1790,10 +1699,7 @@ async def do_edit_image(
                         "size": size,
                         "quality": payload["quality"],
                         "output_format": "png",
-                        "input_references": [{
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{mime};base64,{image_b64}"},
-                        }],
+                        "input_references": input_references,
                     }
                     from src.image_model_ids import image_aspect_ratio
                     from PIL import Image as ReferenceImage
@@ -1809,14 +1715,23 @@ async def do_edit_image(
                     edit_payload.pop("size", None)
                     edit_payload["aspect_ratio"] = image_aspect_ratio(reference_width, reference_height)
                     if _uses_openrouter_chat_images(model_id):
+                        content_parts = [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {
+                                "url": f"data:{mime};base64,{image_b64}",
+                            }},
+                        ]
+                        for reference_path in reference_path_list:
+                            reference_mime = mimetypes.guess_type(str(reference_path))[0] or "image/png"
+                            content_parts.append({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": "data:" + reference_mime + ";base64," + base64.b64encode(reference_path.read_bytes()).decode("ascii"),
+                                },
+                            })
                         edit_payload = {
                             "model": model_id,
-                            "messages": [{"role": "user", "content": [
-                                {"type": "text", "text": prompt},
-                                {"type": "image_url", "image_url": {
-                                    "url": f"data:{mime};base64,{image_b64}",
-                                }},
-                            ]}],
+                            "messages": [{"role": "user", "content": content_parts}],
                             "modalities": ["image", "text"],
                             "stream": False,
                             "image_config": {"aspect_ratio": edit_payload["aspect_ratio"]},
@@ -1824,10 +1739,57 @@ async def do_edit_image(
                         resp = await client.post(base_url + "/chat/completions", json=edit_payload, headers=headers)
                     else:
                         resp = await client.post(base_url + "/images", json=edit_payload, headers=headers)
+                elif is_grok_image:
+                    # xAI's edit endpoint expects JSON with an image_url object.
+                    image_b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+                    image_items = [{
+                        "url": f"data:{mime};base64,{image_b64}",
+                    }]
+                    for reference_path in reference_path_list:
+                        reference_mime = mimetypes.guess_type(str(reference_path))[0] or "image/png"
+                        image_items.append({
+                            "url": "data:" + reference_mime + ";base64," + base64.b64encode(reference_path.read_bytes()).decode("ascii"),
+                        })
+                    if len(image_items) > 1:
+                        # xAI multi-image editing: refer to inputs as <IMAGE_0>,
+                        # <IMAGE_1>, ...; the first image sets the output aspect.
+                        image_hint = (
+                            "Images are supplied in order: <IMAGE_0> is the base image; "
+                            + " ".join(
+                                f"<IMAGE_{index}> is a reference image."
+                                for index in range(1, len(image_items))
+                            )
+                            + " "
+                        )
+                        edit_payload = {
+                            "model": model_id,
+                            "prompt": image_hint + prompt,
+                            "images": image_items,
+                        }
+                    else:
+                        edit_payload = {
+                            "model": model_id,
+                            "prompt": prompt,
+                            "image": {
+                                "url": image_items[0]["url"],
+                                "type": "image_url",
+                            },
+                        }
+                    resp = await client.post(edits_url, json=edit_payload, headers=headers)
                 else:
-                    with path.open("rb") as f:
-                        files = {"image": (path.name, f, mime)}
+                    if reference_path_list:
+                        files = [("image[]", (path.name, path.read_bytes(), mime))]
+                        for reference_index, reference_path in enumerate(reference_path_list):
+                            reference_mime = mimetypes.guess_type(str(reference_path))[0] or "image/png"
+                            files.append((
+                                "image[]",
+                                (f"reference{reference_index}{reference_path.suffix or '.png'}", reference_path.read_bytes(), reference_mime),
+                            ))
                         resp = await client.post(edits_url, data=payload, files=files, headers=headers)
+                    else:
+                        with path.open("rb") as f:
+                            files = {"image": (path.name, f, mime)}
+                            resp = await client.post(edits_url, data=payload, files=files, headers=headers)
             finally:
                 if progress_task:
                     progress_task.cancel()
@@ -1848,7 +1810,15 @@ async def do_edit_image(
                     )
                 except Exception:
                     pass
-                if not is_openrouter and resp.status_code in (400, 404, 405, 422):
+                if is_grok_image and resp.status_code in (404, 405):
+                    return {
+                        "error": (
+                            f"Grok image editing is not supported by this endpoint ({resp.status_code}). "
+                            "Use text-to-image generation or choose an image-edit model."
+                        ),
+                        "untrusted_content": True,
+                    }
+                if not is_openrouter and not is_grok_image and resp.status_code in (400, 404, 405, 422):
                     fallback = await _try_local_img2img_fallback(client)
                     if fallback:
                         return fallback
@@ -1942,4 +1912,282 @@ async def dispatch_ai_tool(
         desc = f"unknown ai tool: {tool}"
         result = {"error": f"Unknown AI interaction tool: {tool}"}
 
+    # Success is judged by the exit code, as for every other tool.
+    result.setdefault("exit_code", 1 if result.get("error") else 0)
     return desc, result
+
+
+def _configured_video_model(owner: Optional[str] = None) -> str:
+    """Return the first video model advertised by an enabled endpoint."""
+    try:
+        from src.database import SessionLocal, ModelEndpoint
+        from src.auth_helpers import owner_filter
+
+        db = SessionLocal()
+        try:
+            q = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)  # noqa: E712
+            if owner:
+                q = owner_filter(q, ModelEndpoint, owner)
+            for endpoint in q.all():
+                for raw in (
+                    getattr(endpoint, "pinned_models", None),
+                    getattr(endpoint, "cached_models", None),
+                ):
+                    if isinstance(raw, str):
+                        try:
+                            models = json.loads(raw or "[]")
+                        except (TypeError, ValueError):
+                            models = []
+                    else:
+                        models = raw or []
+                    for model in models:
+                        if looks_like_video_generation_model(str(model)):
+                            return str(model)
+        finally:
+            db.close()
+    except Exception:
+        pass
+    return ""
+
+
+async def do_generate_video(
+    prompt: str,
+    image_path: Optional[str] = None,
+    model_spec: str = "",
+    session_id: Optional[str] = None,
+    owner: Optional[str] = None,
+    duration: int = 8,
+    aspect_ratio: Optional[str] = None,
+    resolution: Optional[str] = None,
+    progress_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    incognito: bool = False,
+) -> Dict:
+    """Generate a video (text-to-video or image-to-video) with a video model."""
+    import asyncio
+    import base64
+    import mimetypes
+    import os
+    from pathlib import Path
+
+    import httpx
+    from src.url_safety import check_outbound_url, image_http_client
+
+    prompt = (prompt or "").strip()
+    path = None
+    if image_path:
+        path = Path(image_path)
+        if not path.exists() or not path.is_file():
+            return {"error": "The source image file was not found", "untrusted_content": True}
+    if not prompt and not path:
+        return {"error": "A prompt or a source image is required for video generation"}
+
+    try:
+        from src.settings import load_settings
+
+        settings = load_settings()
+    except Exception:
+        settings = {}
+    admin_video_default = str(settings.get("video_model") or "").strip()
+    if not model_spec:
+        model_spec = admin_video_default
+    if model_spec and not looks_like_video_generation_model(model_spec):
+        model_spec = ""
+    if not model_spec:
+        model_spec = _configured_video_model(owner)
+    if not model_spec:
+        return {
+            "error": "No video model is configured. Add an xAI endpoint that offers grok-imagine-video.",
+            "untrusted_content": True,
+        }
+
+    used_admin_default = bool(admin_video_default) and model_spec == admin_video_default
+    try:
+        url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner)
+    except ValueError as exc:
+        return {"error": str(exc), "untrusted_content": True}
+    if not used_admin_default:
+        try:
+            await asyncio.to_thread(_require_allowed, model_id, owner)
+        except ValueError as exc:
+            return {"error": str(exc), "untrusted_content": True}
+    if not looks_like_video_generation_model(model_id):
+        return {
+            "error": f"Model '{model_id}' is not a video generation model.",
+            "untrusted_content": True,
+        }
+
+    base_url = (
+        url.replace("/chat/completions", "").replace("/v1/messages", "").rstrip("/")
+    )
+    api_model = model_id.split("/")[-1] if str(model_id).count("/") else model_id
+    try:
+        duration = max(1, min(15, int(duration or 8)))
+    except (TypeError, ValueError):
+        duration = 8
+    resolution = resolution if resolution in {"480p", "720p", "1080p"} else None
+    aspect_ratio = aspect_ratio if aspect_ratio in {
+        "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2",
+    } else None
+
+    payload: Dict[str, Any] = {"model": api_model, "duration": duration}
+    if prompt:
+        payload["prompt"] = prompt
+    if resolution:
+        payload["resolution"] = resolution
+    if aspect_ratio:
+        payload["aspect_ratio"] = aspect_ratio
+    if path is not None:
+        mime = mimetypes.guess_type(str(path))[0] or "image/png"
+        if not mime.startswith("image/"):
+            mime = "image/png"
+        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        payload["image"] = {"url": f"data:{mime};base64,{b64}"}
+
+    request_headers = {"Content-Type": "application/json", **(headers or {})}
+    try:
+        async with image_http_client(
+            timeout=httpx.Timeout(connect=30.0, read=120.0, write=60.0, pool=30.0),
+            model_endpoint=True,
+        ) as client:
+            start = await client.post(
+                base_url + "/videos/generations", headers=request_headers, json=payload
+            )
+            if start.status_code not in (200, 201, 202):
+                detail = start.text[:300]
+                try:
+                    body = start.json() or {}
+                    detail = body.get("error") or body.get("detail") or detail
+                except Exception:
+                    pass
+                return {
+                    "error": f"Video generation failed ({start.status_code}): {detail}",
+                    "untrusted_content": True,
+                }
+            request_id = str((start.json() or {}).get("request_id") or "").strip()
+            if not request_id:
+                return {"error": "Video API did not return a request_id", "untrusted_content": True}
+
+            video_url = ""
+            for _ in range(150):
+                await asyncio.sleep(4)
+                poll = await client.get(
+                    f"{base_url}/videos/{request_id}", headers=request_headers
+                )
+                if poll.status_code == 202:
+                    continue
+                if poll.status_code != 200:
+                    detail = poll.text[:300]
+                    code = ""
+                    try:
+                        body = poll.json() or {}
+                        code = str(body.get("code") or "")
+                        detail = body.get("error") or body.get("detail") or detail
+                    except Exception:
+                        pass
+                    if "moderation" in code or "moderation" in str(detail).lower():
+                        return {
+                            "error": "Video generation was rejected by the provider's "
+                            "content moderation. Try a different prompt or image.",
+                            "untrusted_content": True,
+                        }
+                    return {
+                        "error": f"Video generation failed ({poll.status_code}): {detail}",
+                        "untrusted_content": True,
+                    }
+                data = poll.json() or {}
+                status = str(data.get("status") or "").lower()
+                if status == "failed":
+                    err = data.get("error") or {}
+                    return {
+                        "error": "Video generation failed: "
+                        + str(err.get("message") or "provider reported a failure"),
+                        "untrusted_content": True,
+                    }
+                if progress_callback:
+                    try:
+                        await progress_callback({
+                            "status": "running",
+                            "message": "Rendering video",
+                            "step": int(data.get("progress") or 0),
+                            "total": 100,
+                        })
+                    except Exception:
+                        pass
+                if status == "done":
+                    video = data.get("video") or {}
+                    if video.get("respect_moderation") is False or not video.get("url"):
+                        return {
+                            "error": "Video generation was blocked or returned no video.",
+                            "untrusted_content": True,
+                        }
+                    video_url = str(video["url"])
+                    break
+            if not video_url:
+                return {"error": "Video generation timed out", "untrusted_content": True}
+
+            ok, reason = check_outbound_url(
+                video_url,
+                block_private=os.getenv("IMAGE_BLOCK_PRIVATE_IPS", "false").lower() == "true",
+            )
+            if not ok:
+                return {
+                    "error": f"Video API returned unsafe video URL: {reason}",
+                    "untrusted_content": True,
+                }
+            async with image_http_client(timeout=120) as downloader:
+                download = await downloader.get(video_url)
+            if download.status_code != 200 or not download.content:
+                return {"error": "Could not download the generated video", "untrusted_content": True}
+            video_bytes = download.content
+    except Exception as exc:
+        logger.warning(f"Video generation request failed: {exc}")
+        return {"error": f"Video generation request failed: {exc}", "untrusted_content": True}
+
+    if incognito:
+        video_href = "data:video/mp4;base64," + base64.b64encode(video_bytes).decode()
+        video_id = ""
+    else:
+        from src.generated_images import register_generated_image
+
+        img_dir = Path(GENERATED_IMAGES_DIR)
+        img_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"{uuid.uuid4().hex[:12]}.mp4"
+        (img_dir / filename).write_bytes(video_bytes)
+        register_generated_image(filename, owner)
+        video_href = f"/api/generated-image/{filename}"
+        video_id = ""
+        try:
+            from src.database import SessionLocal as _VideoSL, GalleryImage
+
+            video_id = str(uuid.uuid4())
+            db = _VideoSL()
+            try:
+                db.add(GalleryImage(
+                    id=video_id,
+                    filename=filename,
+                    prompt=prompt,
+                    model=model_id,
+                    size=f"{duration}s",
+                    quality=resolution or "",
+                    session_id=session_id,
+                    owner=owner,
+                    file_size=len(video_bytes),
+                ))
+                db.commit()
+            finally:
+                db.close()
+        except Exception as exc:
+            logger.warning(f"Failed to save generated video: {exc}")
+            video_id = ""
+
+    return {
+        "results": f"Generated video for: {prompt[:100] or 'image'}",
+        "image_url": video_href,
+        "image_id": video_id,
+        "image_prompt": prompt,
+        "image_model": model_id,
+        "image_size": f"{duration}s",
+        "image_quality": resolution or "",
+        "video_url": video_href,
+        "video_duration": duration,
+    }

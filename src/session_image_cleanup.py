@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from src.constants import GENERATED_IMAGES_DIR
+from src.generated_images import invalidate_generated_image_thumbnails
 from src.path_confinement import confine
 
 logger = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ def collect_session_image_files_for_cleanup(
 
 
 def unlink_confined_image_files(paths: list[Path]) -> int:
-    """Best-effort post-commit unlink of confined generated image files (idempotent)."""
+    """Best-effort post-commit unlink of confined generated image files and their previews (idempotent)."""
     removed = 0
     for path in paths:
         try:
@@ -141,6 +142,8 @@ def unlink_confined_image_files(paths: list[Path]) -> int:
             if path.exists():
                 path.unlink()
                 removed += 1
+            # After the original, so a preview still being built sees it is gone.
+            invalidate_generated_image_thumbnails(path)
         except FileNotFoundError:
             continue
         except Exception as exc:
@@ -179,6 +182,8 @@ def cleanup_session_images(session_id: str, db=None) -> int:
                             session_id,
                             exc,
                         )
+                if path:
+                    invalidate_generated_image_thumbnails(path)
             removed += 1
 
         if owns_db and images:
