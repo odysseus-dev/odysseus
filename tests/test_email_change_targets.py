@@ -242,6 +242,67 @@ def test_the_open_email_can_be_changed():
     assert ajax("archive_email", {"uid": "6"}, history=[reader], said="Archive this")[1]
 
 
+OPEN = {"uid": "8", "folder": "INBOX", "account": "acc-work", "account_label": WORK,
+        "subject": "Budget\nAccount: Home", "from": "boss@work.example"}
+
+
+def reader_call(tool, args, said, reviewed=()):
+    history = exchange("search_emails", {}, rows(
+        ("Weekly Deals 1", "6", "INBOX", HOME), ("Weekly Deals 2", "8", "INBOX", HOME)))
+    history.append(preview.active_email_context_message(OPEN))
+    return ajax(tool, args, history=history, said=said, reviewed=reviewed)
+
+
+@pytest.mark.parametrize("said", [
+    "Delete this email", "delete this", "Archive this message, please", "Please move this email to the trash",
+    "Delete this email permanently", "Supprime ce mail", "Lösche diese E-Mail", "Block this", "Delete the open email",
+])
+def test_this_email_is_the_open_one(said):
+    for wrong in ({"uid": "8", "account": "Home"}, {"uid": "6", "account": "Home"}, {"uid": "6"},
+                  {"uid": "8", "folder": "Archive"}):
+        _, error = reader_call("delete_email", wrong, said)
+        assert "nothing changed" in error and 'UID 8: "Budget Account: Home" from "boss@work.example"' in error
+        assert WORK in error
+    assert reader_call("bulk_email", {"action": "delete", "uids": ["6", "8"]}, said)[1]
+    # Right at once, under any name of the account and without the question for two accounts.
+    for right in ({}, {"account": "Work"}, {"account": "me@work.example"}, {"account": WORK}):
+        args, error = reader_call("delete_email", {"uid": "8", **right}, said)
+        assert error is None and (args["account"], args["folder"]) == (WORK, "INBOX")
+
+
+@pytest.mark.parametrize("said", [
+    "Delete the Weekly Deals emails", "Delete this email and the one from Weekly Deals", "Delete them",
+    "Delete emails like this email", "Don't delete this email, delete Weekly Deals 2",
+    "Summarize this email and delete the Weekly Deals email",
+])
+def test_other_emails_can_still_be_changed_while_one_is_open(said):
+    call = {"uid": "8", "account": "Home"}
+    _, notice = reader_call("delete_email", call, said)
+    assert "Check the selection" in notice and 'Open in the reader is another email, UID 8: "Budget' in notice
+    assert reader_call("delete_email", call, said, [notice.selection])[1] is None
+
+
+def test_the_check_points_out_a_different_sender():
+    found = "\n\n".join(
+        f"{i}. **{subject}**\n   From: X ({sender})\n   UID: {uid}\n   Folder: INBOX\n   Account: {account}"
+        for i, (subject, sender, uid, account) in enumerate([
+            ("Deals 1", "deals@shop.example", "5", WORK), ("Deals 2", "deals@shop.example", "7", WORK),
+            ("Contract", "hr@work.example", "6", WORK), ("Deals 3", "deals@shop.example", "6", HOME)], 1))
+    call = lambda *uids: ajax("bulk_email", {"action": "delete", "uids": list(uids), "account": "Work"},  # noqa: E731
+                              history=exchange("list_emails", {}, found))[1]
+    assert "Not from the same sender as the others: UID 6." in call("5", "6", "7")
+    assert "same sender" not in call("5", "6") and "same sender" not in call("6")
+
+
+def test_the_reader_account_has_the_name_the_email_tools_print(monkeypatch):
+    from src.agent_runtime import mailbox
+
+    found = {"acc-work": ("Work", "me@work.example", "")}
+    monkeypatch.setattr(mailbox, "_visible_account", lambda owner, account_id, *columns: found.get(account_id))
+    assert mailbox.reader_account_label("tester", "acc-work") == email_server._account_label(ROWS[1]) == WORK
+    assert mailbox.reader_account_label("tester", "someone-else") == ""
+
+
 @pytest.mark.parametrize("said,allowed", [
     ("Delete that email", False), ("Delete it, but not permanently", False),
     ("Delete it permanently", True), ("Supprime-le définitivement", True),

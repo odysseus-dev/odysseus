@@ -5452,9 +5452,12 @@ def active_email_context_message(active_email):
         f"Message UID: {active_email.get('uid', '')}",
         f"Folder: {active_email.get('folder') or 'INBOX'}",
     ]
-    for key, label in (('account', 'Account'), ('subject', 'Subject'), ('from', 'From')):
-        if active_email.get(key):
-            lines.append(f"{label}: {active_email[key]}")
+    account = active_email.get('account_label') or active_email.get('account')
+    for value, label in ((account, 'Account'), (active_email.get('subject'), 'Subject'),
+                         (active_email.get('from'), 'From')):
+        if value:
+            # One line per field: a subject cannot add a field of its own.
+            lines.append(f"{label}: {' '.join(str(value).split())}")
     if active_email.get('body_preview'):
         lines.extend(['Message body preview:', str(active_email['body_preview'])])
     message = untrusted_context_message('active email reader', '\n'.join(lines))

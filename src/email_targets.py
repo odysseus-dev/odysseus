@@ -75,6 +75,17 @@ _JUNK_ORDER = re.compile(r"\b(?:move|put|send|mark|report|flag)\b[^.;!?\n]*\b(?:
 _READ_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bread\b", re.I)
 _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
 
+# "This email" is the one open in the reader, unless the request names other emails too.
+_MAIL = r"(?:e-?mail|mail|message|courriel|nachricht|correo|mensaje)"
+_OPEN_EMAIL = re.compile(
+    r"\b(?:this|the\s+(?:open|opened|current)|ce|cet|cette|diese|este)\s+(?:(?:open|current)\s+)?" + _MAIL + r"\b"
+    r"|\b(?:delete|remove|trash|archive|junk|move|mark|block|unsubscribe)\s+(?:from\s+)?this(?:\s+one)?"
+    r"(?=\s*(?:$|[.,;!?\n])|\s+(?:to|as|permanently|forever|please|now)\b)", re.I)
+_NOT_THE_TARGET = re.compile(r"\b(?:like|as|than|except|but|besides|before|after|until|since|in)\s+$", re.I)
+_OTHER_EMAILS = re.compile(
+    r"\b(?:" + _MAIL + r"s?|courriels|nachrichten|correos|mensajes|ones?|others?|all|every\w*|both|first|second|third"
+    r"|last|rest|them|those|these|uids?)\b", re.I)
+
 # An answer that accepts the question as it was asked and adds nothing to it.
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
 _YES_WORDS = frozenset(
@@ -206,7 +217,7 @@ def _label(value):
 
 
 def _rows(observation):
-    """Yield (uid, Place, "subject" from sender) from the lines the email server writes, never from mail text."""
+    """Yield (uid, Place, "subject" from sender, address) from the lines the email server writes, never from mail text."""
     folder = str(observation.args.get('folder') or 'INBOX')
     text = observation.text
     if observation.tool == 'read_email':
@@ -241,7 +252,12 @@ def _rows(observation):
     for row in rows:
         if row.get('UID') and (not named or row.get('Account')):
             account = row.get('Account') or observation.args.get('account')
-            yield row['UID'], Place(_label(account), row.get('Folder') or folder), _describe(row)
+            yield row['UID'], Place(_label(account), row.get('Folder') or folder), _describe(row), _sender(row)
+
+
+def _sender(row):
+    addresses = re.findall(r'[^\s<>()]+@[^\s<>()]+', str(row.get('From') or ''))
+    return addresses[-1].casefold() if addresses else ''
 
 
 def _describe(row):
@@ -256,6 +272,8 @@ class EmailTargets:
     def __init__(self, observations=(), reader=None):
         self.places = {}
         self.emails = {}
+        self.senders = {}
+        self.open = None
         self.account_ids = {}
         self.observations = list(observations)
         for seen in self.observations:
@@ -265,9 +283,10 @@ class EmailTargets:
                 for name, address, account_id in _ACCOUNT_ROW.findall(seen.text):
                     self.account_ids[account_id.casefold()] = _label(f'{name} <{address}>')
             elif seen.tool in _READ_TOOLS:
-                for uid, place, email in _rows(seen):
+                for uid, place, email, sender in _rows(seen):
                     self.places.setdefault(uid, set()).add(place)
                     self.emails[uid, place] = email
+                    self.senders[uid, place] = sender
         if reader:
             fields = {}
             for line in str(reader).split('Message body preview:', 1)[0].splitlines():
@@ -278,6 +297,7 @@ class EmailTargets:
                 place = Place(_label(fields.get('Account')), fields.get('Folder') or 'INBOX')
                 self.places.setdefault(fields['Message UID'], set()).add(place)
                 self.emails[fields['Message UID'], place] = _describe(fields)
+                self.open = fields['Message UID'], place
 
     def _named_account(self, selector):
         """The one shown account a selector means, or the selector itself."""
@@ -332,6 +352,34 @@ class EmailTargets:
                       f'the emails the user means, and only their UIDs. {_ONE_MAILBOX} {shown}')
 
 
+    def _open_email(self):
+        uid, place = self.open
+        return f'UID {uid}: {self.emails[uid, place]}, in {place}'
+
+    def bind_open(self, args, uids):
+        """Return ``(args, error)`` for a request about the email open in the reader."""
+        uid, place = self.open
+        account = str(args.get('account') or '').strip()
+        folder = str(args.get('folder') or '').strip()
+        if (uids != [uid]
+                or account and place.account and self._named_account(account).casefold() != place.account.casefold()
+                or folder and folder.casefold() != place.folder.casefold()):
+            return args, (f'The user means the email that is open in the reader, {_UNCHANGED} '
+                          f'Use only that one: {self._open_email()}.')
+        bound = {**args, 'folder': place.folder}
+        if place.account:
+            bound['account'] = place.account
+        return bound, None
+
+    def _differs(self, uids, place):
+        """The selected emails whose sender is not the one most of them share."""
+        senders = {uid: self.senders.get((uid, place)) for uid in uids}
+        known = [sender for sender in senders.values() if sender]
+        common = max(set(known), key=known.count, default='')
+        if known.count(common) * 2 <= len(known):
+            return []
+        return [uid for uid, sender in senders.items() if sender and sender != common]
+
     def review(self, args, uids, user_text, reviewed):
         """Ask once to compare the selected emails with the request.
 
@@ -348,12 +396,25 @@ class EmailTargets:
         if not elsewhere or not place.account:
             return None
         emails = '; '.join(f'UID {uid}: {self.emails.get((uid, place), "subject not shown")}' for uid in uids)
+        hints = ''
+        if differs := self._differs(uids, place):
+            hints += f'Not from the same sender as the others: UID {", ".join(differs)}. '
+        if self.open and self.open != (uids[0], place):
+            hints += f'Open in the reader is another email, {self._open_email()}. '
         notice = SelectionReview(
             f'Check the selection first, {_UNCHANGED} Another account has emails with the same UIDs. '
-            f'This call selects, in {place}: {emails}. Compare each one with what the user asked for. '
+            f'This call selects, in {place}: {emails}. Compare each one with what the user asked for. {hints}'
             'If all of them are right, send the same call again. If not, send it with only the right uids.')
         notice.selection = selection
         return notice
+
+
+def _means_open_email(text):
+    """Whether the request is about the open email and no other one."""
+    text = str(text or '')
+    targets = [match for match in _OPEN_EMAIL.finditer(text)
+               if not _NEGATED.search(text[:match.start()]) and not _NOT_THE_TARGET.search(text[:match.start()])]
+    return bool(targets) and not _OTHER_EMAILS.search(_OPEN_EMAIL.sub(' ', text))
 
 
 def _named_by_user(uid, text):
@@ -477,6 +538,8 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     uids = _uids(args)
     if not uids:
         return args, None
+    if targets.open and _means_open_email(user_text):
+        return targets.bind_open(args, uids)
     bound, error = targets.bind(args, uids, user_text)
     if not error and reviewed is not None and _operation(tool, args) in _REVIEWED:
         error = targets.review(bound, uids, user_text, reviewed)
