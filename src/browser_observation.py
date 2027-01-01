@@ -3,6 +3,33 @@ import json
 import re
 
 
+# Layout without a name or a ref says nothing and pushed the content out of the budget.
+_LAYOUT = re.compile(
+    r'- ?(?:generic|list|listitem|paragraph|banner|main|navigation|complementary|contentinfo|group|section|article|'
+    r'figure|strong|emphasis|superscript|subscript|image|separator|LineBreak|LayoutTable\w*|row|rowgroup)'
+    r'(?: \[level=\d+\])?:?')
+SHORTENED = 'Page observation shortened at line boundaries.'
+
+
+def _readable_lines(snapshot):
+    lines = []
+    for line in snapshot.splitlines():
+        text = ' '.join(line.split())
+        if _LAYOUT.fullmatch(text) or re.fullmatch(r'(?:- ?)?generic(?: \[ref=e\d+\])?:?', text):
+            continue
+        if text.startswith('- StaticText "'):
+            text = '- ' + text[len('- StaticText '):]
+            # Empty text and icon-font characters.
+            if not re.sub(r'[\s"\ue000-\uf8ff]', '', text[2:]):
+                continue
+            # A link is followed by its own text once more.
+            if lines and not lines[-1].lstrip().startswith('- "') and text[2:] in lines[-1]:
+                continue
+        indent = (len(line) - len(line.lstrip())) // 4 if line[:1] == ' ' else 0
+        lines.append(' ' * min(indent, 4) + text if text.startswith('- ') else line)
+    return lines
+
+
 def compact_browser_observation(value, budget=8000):
     notices, pages = [], []
 
@@ -24,8 +51,7 @@ def compact_browser_observation(value, budget=8000):
             if isinstance(snapshot, str) and snapshot.strip():
                 # Snapshot text already contains labels and refs in DOM order.
                 # The refs mapping repeats them and buries menus in raw JSON.
-                lines = [line for line in snapshot.splitlines()
-                         if not re.fullmatch(r'(?:- ?)?generic(?: \[ref=e\d+\])?:?', " ".join(line.split()))]
+                lines = _readable_lines(snapshot)
                 pages.append(('URL: ' + str(url) + '\n' if url else '') + '\n'.join(lines))
             elif url:
                 notices.append('URL: ' + str(url))
@@ -60,7 +86,7 @@ def compact_browser_observation(value, budget=8000):
     text = (prefix + '\n\n' + body).strip()
     if len(text) <= budget:
         return text
-    hint = '\n[Page observation shortened at line boundaries. Use a focused snapshot/read to inspect omitted content; do not guess refs.]\n'
+    hint = f'\n[{SHORTENED} Use a focused snapshot/read to inspect omitted content; do not guess refs.]\n'
     room = budget - len(hint)
     head = text[:room * 2 // 3].rsplit('\n', 1)[0]
     tail = text[-room // 3:].split('\n', 1)[-1]

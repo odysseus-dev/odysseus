@@ -36,6 +36,38 @@ def split_local_time_text(args: dict) -> None:
             args['timezone'] = 'UTC' if zone.upper() == 'Z' else zone
 
 
+# The model gets the first 8000 characters of a tool result. In a longer list, the
+# events that repeat most take one short row each, so that they do not push out the others.
+_MAX_LISTED_CHARS = 7000
+
+
+_DATE_WORDS = re.compile(
+    r"\d|\b(?:today|tonight|tomorrow|yesterday|now|next|last|this|coming|upcoming|past|days?|weeks?|weekends?|months?|years?|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?|january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\b", re.I)
+
+
+def calendar_result_for_model(result: Dict) -> Dict:
+    """One time per event, on the user's clock and with its weekday. A raw UTC time next to it was told to the user."""
+    def readable(match):
+        return f"{datetime.fromisoformat(_user_clock(match[0])):%A %Y-%m-%d %H:%M}"
+
+    def times(text):
+        return re.sub(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\dZ?)?(?!\d|:\d|Z|[+-]\d)", readable, str(text or ""))
+
+    output = {"response": times(result["response"])}
+    if result.get("uid") and result.get("dtstart"):
+        output.update(uid=result["uid"], start=times(result["dtstart"]), end=times(result.get("dtend")))
+        for key in ("all_day", "has_reminder", "reminder_minutes", "reminder_skipped_reason", "duplicate"):
+            if result.get(key) is not None:
+                output[key] = result[key]
+    return output
+
+
+def _before(minutes: int) -> str:
+    return f"{minutes} min before" if minutes else "at that time"
+
+
 def _user_clock(value: str) -> str:
     """Show a time stored in UTC on the user's clock, the one that local_start uses."""
     if not str(value).endswith("Z"):
@@ -44,6 +76,14 @@ def _user_clock(value: str) -> str:
 
     moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     return moment.astimezone(user_timezone()).replace(tzinfo=None).isoformat()
+
+
+def _user_day(moment: datetime) -> str:
+    """The date of a UTC moment on the user's clock."""
+    try:
+        return _user_clock(f"{moment.isoformat()}Z")[:10]
+    except OverflowError:  # the first or last day a date can have
+        return moment.date().isoformat()
 
 
 def _normalize_local_event_times(args: dict) -> dict:
@@ -146,8 +186,9 @@ async def do_manage_calendar(
         _record_caldav_delete_tombstone,
         _delete_calendar_reminders_for_event,
         _calendar_reminder_for_event,
-        _event_to_dict,
+        _expand_rrule,
     )
+    from sqlalchemy import or_
     import uuid as _uuid
 
     def _create_failure(error, status="terminal"):
@@ -293,7 +334,8 @@ async def do_manage_calendar(
             desc = str(raw_args.get("description") or "")
             if re.search(r"\b(remind|reminder|alarm)\b", desc, re.I):
                 raw = desc
-        if raw in (None, "", False):
+        # 0 asks for a reminder at the event time. It also equals False.
+        if raw is False or raw in (None, ""):
             return None
         if raw is True:
             return 10
@@ -371,7 +413,8 @@ async def do_manage_calendar(
             # still upcoming, create an immediate Note reminder instead of
             # silently dropping it.
             remind_at = now
-        start_fmt = dtstart.strftime("%a %b %d") if all_day else dtstart.strftime("%a %b %d %H:%M")
+        shown = datetime.fromisoformat(_user_clock(dtstart.isoformat() + ("Z" if is_utc and not all_day else "")))
+        start_fmt = shown.strftime("%a %b %d") if all_day else shown.strftime("%a %b %d %H:%M")
         loc = f" @ {location}" if location else ""
         text = f"{summary}{loc} — {start_fmt}"
         due_date = remind_at.isoformat() + ("Z" if is_utc else "")
@@ -427,7 +470,8 @@ async def do_manage_calendar(
                 )
                 query_raw = args.get("query")
                 range_query_raw = args.get("date_range") or args.get("range")
-                if (query_raw or range_query_raw) and (not start_raw or not end_raw):
+                by_name = bool(query_raw) and not range_query_raw and not _DATE_WORDS.search(str(query_raw))
+                if (query_raw or range_query_raw) and (not start_raw or not end_raw) and not by_name:
                     return {
                         "error": (
                             "list_events needs explicit start/end ISO datetimes; "
@@ -442,16 +486,29 @@ async def do_manage_calendar(
                 if end_raw:
                     end_dt, _ = _parse_event_dt(end_raw)
                 else:
-                    end_dt = start_dt + timedelta(days=14)
+                    # "Move my gym event" gives a name and no dates.
+                    end_dt = start_dt + timedelta(days=365 if by_name else 14)
             except ValueError as e:
                 return {"error": f"Invalid date format: {e}", "exit_code": 1}
 
             if end_dt <= start_dt:
                 end_dt = start_dt + timedelta(days=1)
 
+            # An all-day event has dates and no time zone. Compare it with the dates as they were written.
+            def as_written(raw):
+                return datetime.fromisoformat(parse_due_for_user(str(raw))).replace(tzinfo=None)
+
+            day_start = as_written(start_raw) if start_raw else start_dt
+            day_end = as_written(end_raw) if end_raw else day_start + (end_dt - start_dt)
+            # The end is not in the range, so a range that ends at midnight ends on the day before.
+            moment = timedelta(microseconds=1)
+            first_day_ends = datetime.combine(day_start, datetime.max.time())
+            last_day_ends = datetime.combine(max(day_end, day_start + moment) - moment, datetime.max.time())
+
             q = _event_query().filter(
-                CalendarEvent.dtstart < end_dt,
-                CalendarEvent.dtend > start_dt,
+                CalendarEvent.dtstart < max(end_dt, last_day_ends),
+                or_(CalendarEvent.dtend >= min(start_dt, datetime.combine(day_start, datetime.min.time())),
+                    CalendarEvent.rrule != ""),
                 CalendarEvent.status != "cancelled",
             )
             calendar_filter = args.get("calendar")
@@ -460,29 +517,37 @@ async def do_manage_calendar(
                     (CalendarEvent.calendar_id == calendar_filter) |
                     (CalendarCal.name == calendar_filter)
                 )
-            rows = q.order_by(CalendarEvent.dtstart).all()
-            in_range = len(rows)
+            found = []
+            for ev in q.all():
+                start, end = start_dt, end_dt
+                if ev.all_day:
+                    # The end of an all-day event is the day after it, or the same day if it came from the Calendar form.
+                    start, end = first_day_ends, last_day_ends
+                    if ev.dtend.date() <= ev.dtstart.date():
+                        start -= min(timedelta(days=1), start - datetime.min)
+                if (ev.rrule or "").strip() or (ev.dtstart < end and ev.dtend > start):
+                    # A repeating event is stored once. Work out its dates as the Calendar does.
+                    found.append(_expand_rrule(ev, start, end, db=db, owner=owner))
+            in_range = sum(map(len, found))
             if query_raw:
                 needle = str(query_raw).strip().lower()
                 # The range already covers a date; no title contains one.
                 if needle and not re.fullmatch(r"[\d\s:.,/t+z-]+", needle):
-                    rows = [
-                        ev for ev in rows
-                        if needle in (ev.summary or "").lower()
-                        or needle in (ev.description or "").lower()
-                        or needle in (ev.location or "").lower()
-                        or needle in (ev.event_type or "").lower()
+                    found = [
+                        dates for dates in found
+                        if dates and any(needle in (dates[0][field] or "").lower()
+                                         for field in ("summary", "description", "location", "event_type"))
                     ]
-            events = []
-            for ev in rows:
-                events.append(_event_to_dict(ev, db=db, owner=owner))
+            events = [ev for dates in found for ev in dates]
+            for ev in events:
+                # update_event and delete_event change the whole series.
+                ev["uid"] = ev["series_uid"]
             if not events:
-                response_text = f"No events between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}."
+                response_text = f"No events between {_user_day(start_dt)} and {_user_day(end_dt)}."
                 if in_range:
                     response_text += f" {in_range} other event(s) in that range do not match the query {str(query_raw).strip()!r}."
             else:
-                lines = [f"Found {len(events)} event(s) between {start_dt.date().isoformat()} and {end_dt.date().isoformat()}:"]
-                for ev in events:
+                def row(ev):
                     when_str = (f"{ev['dtstart']} (all day)" if ev.get("all_day")
                                 else f"{_user_clock(ev['dtstart'])} -> {_user_clock(ev.get('dtend', ''))}")
                     # Clickable anchor — opens the calendar on the event's day.
@@ -493,22 +558,42 @@ async def do_manage_calendar(
                         line += f" !{ev['importance']}"
                     if ev.get("rrule"):
                         line += f" repeats({ev['rrule']})"
+                    if ev.get("dates_in_range", 1) != 1:
+                        line += f" {ev['dates_in_range']} dates in this range, first one shown"
                     if ev.get("has_reminder"):
                         minutes = ev.get("reminder_minutes")
                         line += f" 🔔 reminder"
                         if minutes is not None:
-                            line += f" {minutes} min before"
+                            line += f" {_before(minutes)}"
                     if ev.get("location"):
                         line += f" @ {ev['location']}"
                     if ev.get("calendar"):
                         line += f" ({ev['calendar']})"
-                    if ev.get("description"):
+                    if ev.get("description") and "dates_in_range" not in ev:
                         desc = ev["description"].strip().replace("\n", " ")
                         if len(desc) > 120:
                             desc = desc[:117] + "..."
                         line += f"\n    {desc}"
-                    lines.append(line)
-                response_text = "\n".join(lines)
+                    return line
+
+                def length(rows):
+                    # The model gets the list as JSON.
+                    return sum(len(json.dumps(row(ev), ensure_ascii=False)) for ev in rows)
+
+                total = length(events)
+                repeating = [dates for dates in found if dates and dates[0]["is_recurrence"]]
+                for dates in sorted(repeating, key=len, reverse=True):
+                    if total <= _MAX_LISTED_CHARS:
+                        break
+                    total -= length(dates)
+                    count = f"{len(dates)}+" if dates[0]["truncated"] else len(dates)
+                    dates[:] = [{**dates[0], "dates_in_range": count}]
+                    total += length(dates)
+                events = sorted((ev for dates in found for ev in dates), key=lambda ev: ev["dtstart"])
+                heading = f"Found {len(events)} event(s) between {_user_day(start_dt)} and {_user_day(end_dt)}"
+                if any(ev["is_recurrence"] for ev in events):
+                    heading += ". Changing or deleting a repeating event changes all of its dates"
+                response_text = "\n".join([f"{heading}:", *map(row, events)])
             return {"response": response_text, "events": events, "exit_code": 0}
 
         elif action == "create_event":
@@ -644,13 +729,13 @@ async def do_manage_calendar(
                 reminder_text = ""
                 if minutes_before is not None:
                     reminder_text = (
-                        f"; reminder set {minutes_before} min before"
+                        f"; reminder set {_before(minutes_before)}"
                         if reminder_note_id
                         else f"; reminder not set ({reminder_skipped_reason or 'reminder time already passed'})"
                     )
                 return {
                     "response": (
-                        f"Event already exists: [{summary}](#event-{existing.uid}) on {_saved_event_times(existing)['dtstart']}"
+                        f"Event already exists: [{summary}](#event-{existing.uid}) on {_user_clock(_saved_event_times(existing)['dtstart'])}"
                         + reminder_text
                     ),
                     "uid": existing.uid,
@@ -718,14 +803,14 @@ async def do_manage_calendar(
             if minutes_before is None:
                 reminder_blurb = ""
             elif reminder_note_id:
-                reminder_blurb = f" with reminder {minutes_before} min before"
+                reminder_blurb = f" with reminder {_before(minutes_before)}"
             else:
                 reminder_blurb = f" without reminder ({reminder_skipped_reason or 'reminder time already passed'})"
             # Return a clickable anchor so the agent can surface a link
             # that opens the calendar on that day. See the markdown
             # anchor convention ([Name](#event-<uid>)).
             return {
-                "response": f"Created event [{summary}](#event-{uid}){tag_blurb} on {_saved_event_times(ev)['dtstart']}{reminder_blurb}",
+                "response": f"Created event [{summary}](#event-{uid}){tag_blurb} on {_user_clock(_saved_event_times(ev)['dtstart'])}{reminder_blurb}",
                 "uid": uid,
                 **_saved_event_times(ev),
                 "anchor": f"[{summary}](#event-{uid})",
@@ -860,7 +945,7 @@ async def do_manage_calendar(
                         bool(ev.is_utc),
                     )
                     if reminder_note_id:
-                        reminder_text = f"; reminder set {minutes_before} min before"
+                        reminder_text = f"; reminder set {_before(minutes_before)}"
                     else:
                         reminder_text = f"; reminder not set ({reminder_skipped_reason or 'reminder time already passed'})"
 

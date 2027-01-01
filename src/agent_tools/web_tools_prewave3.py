@@ -776,9 +776,9 @@ class PrivateBrowserTool:
                 "exit_code": 1,
             }
 
-        binary = os.getenv("AGENT_BROWSER_BIN") or shutil.which("agent-browser")
-        if not binary:
-            binary = self._local_agent_browser_binary()
+        # The Browser panel finds it the same way. Two versions restart each other's browser and lose the page.
+        from src import browser_tool
+        binary = browser_tool.find() or self._local_agent_browser_binary()
         cmd_prefix = [binary] if binary else ["npx", "-y", "agent-browser"]
         if not binary and not shutil.which("npx"):
             return {
@@ -1093,7 +1093,8 @@ class PrivateBrowserTool:
                 combined = f"[stderr]\n{err_text}\n\n{combined}".strip()
         fill_error = ""
         empty_observation = (proc.returncode or 0) == 0 and self._empty_dom_observation(out)
-        observe_state_change = action in {"open", "fill", "press"} and model_choice
+        # The page comes back with the action: asking for it separately costs the model a whole round.
+        observe_state_change = action in {"open", "fill", "press"}
         failed_interaction = action in {"click", "fill"} and (proc.returncode or 0) != 0
         if empty_observation or failed_interaction or ((action == "click" or observe_state_change) and (proc.returncode or 0) == 0):
             # A click can navigate, replace the DOM, or open a modal. Return
@@ -1725,7 +1726,8 @@ class PrivateBrowserTool:
                 return [*prefix, "wait", str(min(120_000, duration_ms))], None, None
             return [], None, "private_browser wait: selector/target or timeout_ms is required"
         if action in {"click", "press"}:
-            target = str(args.get("selector") or args.get("target") or args.get("key") or "").strip()
+            target = str((action == "press" and args.get("key")) or args.get("selector") or args.get("target")
+                         or args.get("key") or "").strip()
             if not target:
                 return [], None, f"private_browser {action}: selector/target/key is required"
             if action == "click":

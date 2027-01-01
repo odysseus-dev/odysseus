@@ -9,7 +9,7 @@ import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedi
 import modelsModule from './js/models.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20270101amdrouter';
+import chatModule from './js/chat.js?v=20270101emailapproval';
 import compareModule from './js/compare/index.js?v=20261231release104';
 import documentModule from './js/document.js?v=20261231release104';
 import searchChatModule from './js/search-chat.js';
@@ -21,7 +21,7 @@ import {
   settleSessionHydration
 } from './js/startupShell.js';
 import markdownModule from './js/markdown.js?v=20261231release104a';
-import chatRenderer from './js/chatRenderer.js?v=20261231release104';
+import chatRenderer from './js/chatRenderer.js?v=20270101emailapproval';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate
 // current-session state, so the picker can display one model while chat sends
@@ -36,7 +36,7 @@ import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=2
 import tasksModule from './js/tasks.js?v=20261231release104';
 import calendarModule from './js/calendar.js?v=20261231release104';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
-import adminModule from './js/admin.js?v=20270101amdrouter';
+import adminModule from './js/admin.js?v=20270101browserretry';
 import settingsModule from './js/settings.js?v=20261231release104';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import { isRegistered as isManagedModal } from './js/modalManager.js';

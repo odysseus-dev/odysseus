@@ -84,6 +84,8 @@ class ProviderStreamError(Exception):
 
 EMAIL_ALREADY_WRITTEN = 'That email is already written and waits for the user. Tell them it is ready to review and send.'
 EMAIL_ALREADY_SENT = 'That email was already sent. Do not send it again. Tell the user it was sent.'
+DETAIL_NOT_GIVEN = ('The user named this detail but did not say what it is, and nothing in the chat says it either. Nothing was '
+                    'saved. Ask them for it in one short question. Do not make it up and do not save an empty entry.')
 # Only these audited, fixed domain messages may cross the exception boundary.
 # Return the canonical constants rather than arbitrary exception text.
 _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
@@ -121,6 +123,7 @@ _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
     EMAIL_ALREADY_WRITTEN,
     EMAIL_ALREADY_SENT,
     TOOL_OFF_HELP,
+    DETAIL_NOT_GIVEN,
 )}
 
 
@@ -417,7 +420,7 @@ def preview_tool_result_text(result, tool, args):
     output = result.get('output') or result.get('error') or result
     if canonical(tool) == 'edit_document' and result.get('doc_id') and not result.get('error'):
         output = {
-            'action': 'edit', 'applied': result.get('applied', 0),
+            'action': 'edit', 'title': result.get('title'), 'applied': result.get('applied', 0),
             'skipped': result.get('skipped', 0), 'version': result.get('version'),
             'partial': bool(result.get('partial')),
         }
@@ -448,6 +451,10 @@ def preview_tool_result_text(result, tool, args):
                            if result.get('partial') or editor_batch_continues(tool, args) else
                            'Suggestions are queued for review.',
         }
+    if (canonical(tool) in {'manage_calendar', 'manage_tasks'} and isinstance(result.get('response'), str) and not result.get('output')
+            and ('events' in result or result.get('dtstart'))):
+        from src.tools.calendar import calendar_result_for_model
+        output = calendar_result_for_model(result)
     if result.get('error') or result.get('exit_code') not in (None, 0):
         # A nonempty stdout is not proof of success. This text is also the
         # model's saved tool message; SSE-only status cannot inform follow-ups.
@@ -1826,18 +1833,19 @@ def today_line(now=None):
     today = now_user_local(now).date()
     zone = get_user_tz_name()
     area = f' (time zone {zone})' if zone else ''
-    # Small models miscount weekdays, so the coming week is written out.
-    week = ', '.join(f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(1, 8)))
-    return f'Today is {today:%A} {today.isoformat()} for the user{area}. The next days, from tomorrow: {week}.'
+    # Small models miscount days, so the coming week is written out and the next two days are named.
+    days = [f'{day:%A} {day.isoformat()}' for day in (today + timedelta(days=n) for n in range(8))]
+    return (f'Today is {days[0]} for the user{area}. Tomorrow is {days[1]}. The day after tomorrow is {days[2]}. '
+            f'After that: {", ".join(days[3:])}.')
 
 
-def add_clock(history):
+def add_clock(history, note=''):
     """Put the time next to the request: in the system prompt it would empty the prompt cache every minute."""
     from src.user_time import clock_label, now_user_local, timezone_label
     now = now_user_local()
     clock = {
         'role': 'user', 'metadata': {'trusted': False, 'source': 'clock'},
-        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]',
+        'content': f'[Context: it is now {clock_label(now)} ({timezone_label(now)}) on {now:%A} {now.date().isoformat()}]' + (f'\n[Context: {note}]' if note else ''),
     }
     for index in range(len(history) - 1, -1, -1):
         message = history[index]
@@ -1855,6 +1863,37 @@ def fit_preview_size(name, args, schema):
     args['max_dimension'] = int(min(max(size, limits.get('minimum', size)), limits.get('maximum', size)))
 
 
+def fit_argument_types(args, schema):
+    """Read a value in the type the tool takes when its meaning is clear, instead of refusing the whole call."""
+    for key, rule in (schema['function']['parameters'].get('properties') or {}).items():
+        value, wanted = args.get(key), rule.get('type')
+        if key == 'action' and isinstance(value, str) and 'press' in rule.get('enum', ()) and value not in rule['enum']:
+            if re.sub(r'[\s_-]', '', value).lower() in ('key', 'presskey', 'keypress', 'keyboard'):
+                args[key] = 'press'
+        if wanted == 'string' and type(value) is int:
+            args[key] = str(value)
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if wanted == 'array':
+            try:
+                items = json.loads(text)
+            except ValueError:
+                items = None
+            if isinstance(items, list):
+                args[key] = items
+            elif (rule.get('items') or {}).get('type') == 'string' and 'enum' not in rule['items']:
+                # Steps written as text: one item per line, without its bullet or number.
+                lines = (re.sub(r'^\s*(?:[-*•]|\d{1,2}[.)])\s+', '', line).strip() for line in text.splitlines())
+                args[key] = [line for line in lines if line]
+        elif wanted == 'integer' and re.fullmatch(r'-?\d{1,15}', text):
+            args[key] = int(text)
+        elif wanted == 'number' and re.fullmatch(r'-?\d{1,15}(?:\.\d{1,15})?', text):
+            args[key] = float(text) if '.' in text else int(text)
+        elif wanted == 'boolean' and text.lower() in ('true', 'false'):
+            args[key] = text.lower() == 'true'
+
+
 LOCAL_TASK_TIMES = {
     'scheduled_time': "HH:MM on the user's clock, exactly as they said it. The app converts it.",
     'scheduled_date': "Day and time on the user's clock for schedule=once, e.g. 2026-08-23T14:30. The app converts it.",
@@ -1870,10 +1909,13 @@ def split_local_times(name, args, user_text=''):
         from src.tools.calendar import split_local_time_text
         split_local_time_text(args)
         match_named_weekday(args, user_text)
+        match_named_day(args, user_text, 'local_start', 'local_end')
+        match_later_today(args, user_text, 'local_start', 'local_end')
         match_relative_start(args, user_text)
-    elif tool == 'manage_tasks' and any(args.get(key) for key in LOCAL_TASK_TIMES):
+    elif tool == 'manage_tasks':
+        match_one_off_task(args, user_text)
         from src.user_time import get_user_tz_name
-        if get_user_tz_name():
+        if get_user_tz_name() and any(args.get(key) for key in LOCAL_TASK_TIMES):
             args['timezone'] = get_user_tz_name()
 
 
@@ -1885,17 +1927,159 @@ _COUNT_WORDS = {'a': 1, 'an': 1, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'fiv
 _LEAD_TIME = re.compile(r'\b(?:before|beforehand|prior|early|earlier|ahead|advance)\b', re.I)
 
 
+_NAMED_DAY = re.compile(r'\b(the\s+day\s+after\s+tomorrow|tomorrow|today|tonight|this\s+(?:afternoon|evening))\b', re.I)
+
+
+def _delayed_start(text):
+    """The time that "in 20 minutes" means, or None."""
+    delays = _DELAY.findall(text)
+    if len(delays) != 1:
+        return None
+    count, unit = [part.lower() for part in delays[0] if part]
+    amount = 0.5 if count.startswith('half') else _COUNT_WORDS.get(count) or int(count)
+    from src.user_time import now_user_local
+    return now_user_local() + timedelta(**{'hours' if unit.startswith('h') else 'minutes': amount})
+
+
+def match_named_day(args, user_text, *keys):
+    """Small models can take "tonight" for the next day: use the one day the user named."""
+    text = str(user_text or '')
+    named = {re.sub(r'\s+', ' ', day.lower()) for day in _NAMED_DAY.findall(text)}
+    if args.get('action') not in ('create', 'create_event') or len(named) != 1 or _WEEKDAY.search(text):
+        return
+    from src.user_time import now_user_local
+    now = now_user_local()
+    day = now.date() + timedelta(days={'tomorrow': 1, 'the day after tomorrow': 2}.get(named.pop(), 0))
+
+    def when(value):
+        try:
+            if isinstance(value, dict):
+                return datetime.fromisoformat(f"{value['date']}T{value.get('time') or '23:59'}")
+            return datetime.fromisoformat(str(value))
+        except (KeyError, ValueError):
+            return None
+
+    start = when(args.get(keys[0]))
+    # "Tonight at 1" is after midnight, and a time that has passed cannot be meant.
+    if start is None or start.hour < 5 or datetime.combine(day, start.time()) <= now.replace(tzinfo=None):
+        return
+    shift = day - start.date()
+    for key in keys:
+        value = args.get(key)
+        if shift and (moment := when(value)) is not None:
+            moved = (moment.date() + shift).isoformat()
+            args[key] = {**value, 'date': moved} if isinstance(value, dict) else moved + str(value)[10:]
+
+
+_REPEATS = re.compile(
+    r'\b(?:every|each|daily|weekly|monthly|yearly|hourly|nightly|weekdays|weekends|repeat\w*|recurring|'
+    r'(?:morning|evening|night|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s)\b', re.I)
+
+
+def match_one_off_task(args, user_text):
+    """Save a reminder for one moment as a task that runs once. A task without a schedule runs every day."""
+    if args.get('action') != 'create':
+        return
+    text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    asks = re.search(r'\bremind\s+(?:me|us)\b', text, re.I)
+    if (asks and prompt and not _REPEATS.search(text) and not re.search(r'\bwhen(?:ever)?\b', text, re.I)
+            and not _LEAD_TIME.search(text) and _delayed_start(text) is not None):
+        # "In 2 minutes" is a time. Small models also send "when a message is sent" or a cleanup action for it.
+        for key in ('trigger_type', 'trigger_event', 'trigger_count', 'task_type', 'action_name', 'output_target'):
+            args.pop(key, None)
+    if args.get('task_type') == 'action' and not args.get('action_name') and prompt:
+        args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
+    reminder = (asks and args.get('task_type') in (None, '', 'llm') and prompt
+                and args.get('output_target') in (None, '', 'session', 'notification', 'reminder'))
+    if reminder and not prompt.startswith(_REMINDER_TASK):
+        args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
+                          'Write the reminder to them in one short line. Do not do it for them and do not set another '
+                          'reminder. Look something up only when the reminder asks for information.')
+        args['output_target'] = 'notification'
+    if args.get('trigger_type') not in (None, '', 'schedule'):
+        return
+    if re.match(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d', str(args.get('scheduled_time') or '')):
+        args.setdefault('scheduled_date', args.pop('scheduled_time'))
+        args['schedule'] = 'once'
+    if args.get('scheduled_date') and not args.get('schedule'):
+        args['schedule'] = 'once'
+    start = None if _REPEATS.search(text) else _single_moment(args, text)
+    if start is not None:
+        for key in ('weekdays', 'cron_expression', 'day_of_month', 'scheduled_day', 'scheduled_time'):
+            args.pop(key, None)
+        args.update(schedule='once', scheduled_date=f'{start:%Y-%m-%dT%H:%M}')
+    if args.get('schedule') == 'once':
+        match_named_day(args, user_text, 'scheduled_date')
+        match_later_today(args, user_text, 'scheduled_date')
+        if reminder and args.get('scheduled_date') and not _ASKS_FOR_INFORMATION.search(text):
+            # The calendar rings on time. A task waits for the model, and a chat can put it off.
+            args.update(prompt=prompt, output_target='reminder')
+
+
+_ASKS_FOR_INFORMATION = re.compile(
+    r'\b(?:what|which|how|who|whether|weather|news|summary|summari[sz]e|(?:send|show|tell|give)\s+me)\b', re.I)
+# Read on its own when the task runs, "Check the oven" looks like an order to do it.
+_REMINDER_TASK = 'It is time to remind the user of this:'
+
+
+def _single_moment(args, text):
+    """The one time a request without "every" or "daily" means, or None when its fields already say it."""
+    from src.user_time import now_user_local
+    if not _LEAD_TIME.search(text) and (start := _delayed_start(text)) is not None:
+        return start
+    clock = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', str(args.get('scheduled_time') or ''))
+    weekdays = {day.lower()[:3] for day in _WEEKDAY.findall(text)}
+    asked = re.search(r'\bremind\b', text, re.I) or _NAMED_DAY.search(text)
+    if clock is None or args.get('scheduled_date') or len(weekdays) > 1 or not asked or _MONTH_DAY.search(text):
+        return None
+    now = now_user_local().replace(tzinfo=None)
+    start = now.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
+    start += timedelta(days=start <= now)
+    if weekdays:
+        wanted = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun').index(weekdays.pop())
+        start += timedelta(days=(wanted - start.weekday()) % 7)
+    return start
+
+
+def match_later_today(args, user_text, *keys):
+    """"Remind me at 9pm" means today while 9pm is still to come. Small models take the next day."""
+    text = str(user_text or '')
+    if (args.get('action') not in ('create', 'create_event') or not re.search(r'\bremind\s+me\s+at\b', text, re.I)
+            or any(rule.search(text) for rule in (_NAMED_DAY, _WEEKDAY, _WRITTEN_DATE, _REPEATS))
+            or re.search(r'\b(?:next|following|day|week|month)\b', text, re.I)):
+        return
+    from src.user_time import now_user_local
+    now = now_user_local().replace(tzinfo=None)
+    first = args.get(keys[0])
+    start = f"{first.get('date')}T{first.get('time')}" if isinstance(first, dict) else str(first or '')
+    try:
+        start = datetime.fromisoformat(start).replace(tzinfo=None)
+    except ValueError:
+        return
+    if start.date() != now.date() + timedelta(days=1) or start - timedelta(days=1) <= now:
+        return
+    for key in keys:
+        value = args.get(key)
+        written = str(value.get('date') if isinstance(value, dict) else value or '')
+        try:
+            moved = (date.fromisoformat(written[:10]) - timedelta(days=1)).isoformat()
+        except ValueError:
+            continue
+        args[key] = {**value, 'date': moved} if isinstance(value, dict) else moved + written[10:]
+
+
 def match_relative_start(args, user_text):
     """Set the start of "in 20 minutes" from the clock, and remind at that time unless told otherwise."""
     text = str(user_text or '')
-    if args.get('action') != 'create_event' or _LEAD_TIME.search(text):
+    # In the same turn a small model can "correct" the time it has just set.
+    corrects = (args.get('action') == 'update_event' and args.get('local_start')
+                and re.search(r'\bremind\s+(?:me|us)\b', text, re.I))
+    if (args.get('action') != 'create_event' and not corrects) or _LEAD_TIME.search(text):
         return
-    delays = _DELAY.findall(text)
-    if len(delays) == 1:
-        count, unit = [part.lower() for part in delays[0] if part]
-        amount = 0.5 if count.startswith('half') else _COUNT_WORDS.get(count) or int(count)
-        from src.user_time import now_user_local
-        start = now_user_local() + timedelta(**{'hours' if unit.startswith('h') else 'minutes': amount})
+    start = _delayed_start(text)
+    if corrects and start is None:
+        return
+    if start is not None:
         for key in ('dtstart', 'dtend', 'local_end', 'timezone', 'all_day'):
             args.pop(key, None)
         args['local_start'] = {'date': start.date().isoformat(), 'time': f'{start:%H:%M}'}
@@ -1903,6 +2087,9 @@ def match_relative_start(args, user_text):
         args['reminder_minutes'] = 0
 
 
+_MONTH_DAY = re.compile(
+    r'\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,4}[/-]\d{1,2}\b|'
+    r'\b(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\b(?:next|in)\s+(?:\w+\s+)?(?:week|month|day|year)s?\b', re.I)
 _WEEKDAY = re.compile(r'\b(mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b', re.I)
 _WRITTEN_DATE = re.compile(
     r'\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,4}[/-]\d{1,2}\b|\b(?:today|tomorrow|tonight|yesterday)\b|'
@@ -2487,7 +2674,9 @@ def prior_failed_operation_answer(user_text, history):
     """Ground a referential status follow-up in the latest failed operation."""
     text = str(user_text or '')
     if not (
-        re.search(r'\b(?:that|it|the\s+(?:launch|run|operation|action|request))\b', text, re.I)
+        # "It is 5591" gives the detail that was missing. It does not ask what went wrong.
+        (text.rstrip().endswith('?') or re.match(r"\W*(?:did|does|is|was|what|why|status)\b", text, re.I))
+        and re.search(r'\b(?:that|it|the\s+(?:launch|run|operation|action|request))\b', text, re.I)
         and re.search(
             r"\b(?:did|does|is|was|what(?:['’]?s|\s+is|\s+would)|why|status|happen(?:ed)?)\b",
             text,
@@ -2694,6 +2883,7 @@ def document_suggestions_event(result, *, failed=False):
         'type': 'doc_suggestions',
         'doc_id': result['doc_id'],
         'suggestions': suggestions,
+        **({'reviewed_revision': result['reviewed_revision']} if 'reviewed_revision' in result else {}),
     }
 
 
@@ -3451,6 +3641,12 @@ def compact_schemas(schemas, *, model=None):
                 edits['maxItems'] = 12
                 parameters['properties'] = {'edits': edits, 'more': properties['more']}
                 parameters['required'] = ['edits']
+                if 'title' in properties:
+                    properties['title']['description'] = (
+                        'New document title. To rename the document, send only this. The title is not part of the text.'
+                    )
+                    parameters['properties']['title'] = properties['title']
+                    parameters['required'] = []
         elif function.get('name') == 'suggest_document':
             function['description'] = (
                 'Propose inline improvements to the active document without applying them. '
@@ -4236,6 +4432,32 @@ def _successful_email_identifiers(history):
         known['uid'].update(extracted['uid'])
         known['message_id'].update(extracted['message_id'])
     return known
+
+
+_NAMES_A_DETAIL = re.compile(
+    r"^\W*(?:(?:please|can\s+you|could\s+you|hey|ok(?:ay)?|ajax)\W+)*"
+    r"(?:remember|save|store|keep|note(?:\s+down)?|write\s+down|memori[sz]e)\s+(?:my|our|[\w'’]+s)\s+"
+    r"(?:[\w'’-]+\s+){0,3}?(?:password|passcode|passphrase|pin|code|number|plate|size|birthday|birth\s*date|address|name)s?"
+    r"(?:\s+(?:in|to|as|for|on)\s+[\w\s'’-]{1,30})?\W*$", re.I)
+
+
+def unsaid_detail_error(name, args, *, user_text='', history=()):
+    """"Remember my wifi password" does not say the password. Small models save one they made up, or an empty entry."""
+    if (canonical(name) not in {'manage_memory', 'manage_notes'} or args.get('action') not in {'add', 'create'}
+            or not _NAMES_A_DETAIL.match(str(user_text or ''))):
+        return ''
+    def words(text):
+        return set(re.findall(r'\w{2,}', str(text or '').casefold()))
+
+    saved = words(json.dumps([value for key, value in args.items() if key not in {'action', 'category', 'note_type'}],
+                             ensure_ascii=False)) - words(user_text) - {'user', 'the', 'is', 'to', 'be', 'of', 'their'}
+    said = set()
+    for message in history:
+        if message.get('role') in {'user', 'assistant', 'tool'} and not message.get('_harness_control'):
+            said |= words(message.get('content'))
+    if saved & said and all(word in said for word in saved if any(letter.isdigit() for letter in word)):
+        return ''
+    return DETAIL_NOT_GIVEN
 
 
 def youtube_reference_error(name, args, *, user_text='', history=()):
@@ -6428,6 +6650,19 @@ def web_fetch_observation_is_boilerplate(raw):
     return max(counts.values(), default=0) >= 3 and repeated / len(shingles) >= 0.25
 
 
+def page_text_is_enough(name, args, result):
+    """Leave out the automatic picture of a page that reads well as text.
+
+    Some servers read the whole chat again in every round once it holds a picture.
+    """
+    if canonical(name) != 'private_browser' or args.get('action') not in ('open', 'goto', 'navigate', 'click', 'fill', 'press', 'snapshot'):
+        return False
+    from src.browser_observation import SHORTENED, compact_browser_observation
+    page = compact_browser_observation({key: value for key, value in result.items() if key != 'images'})
+    words = re.findall(r'"([^"]+)"', page)
+    return SHORTENED not in page and sum(map(len, words)) >= 200
+
+
 def bounded_visual_result_blocks(result, *, max_images=3):
     """Return all inline tool pixels packed within the model image limit."""
     images = result.get('images') if isinstance(result, dict) else None
@@ -6664,7 +6899,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
                          context_resolution=None, uploaded_files=None, files_attached=False,
-                         request_authority=MISSING_AUTHORITY, **ignored):
+                         request_authority=MISSING_AUTHORITY, tools_off_note='', **ignored):
     if spec_driver_active(endpoint_url, model, owner, headers):
         yield event({'delta': 'Spec driver mode is unavailable because its authority and completion checks are not supported. No action was performed.'})
         yield 'data: [DONE]\n\n'
@@ -6951,7 +7186,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 (Note.title.like('ody-multinote-%') | (Note.label == 'ody-multinote-fixture')),
             ).all()]
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
-    add_clock(history)
+    add_clock(history, tools_off_note)
     initial_length = len(history)
     reviewed_selections = []
     round_reviews = []
@@ -9503,9 +9738,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             str(args.get('url') or '').strip() or args.get('urls')
                         ):
                             raise ValueError('web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.')
+                        unsaid = unsaid_detail_error(name, args, user_text=latest_user, history=history)
+                        if unsaid:
+                            raise ValueError(unsaid)
                         asked = copy.deepcopy(args)
                         split_local_times(name, args, latest_user)
                         fit_preview_size(name, args, schema)
+                        fit_argument_types(args, schema)
                         if args != asked:
                             arguments = json.dumps(args, ensure_ascii=False)
                         jsonschema.validate(args, schema['function']['parameters'])
@@ -10272,7 +10511,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     visual_blocks = bounded_visual_result_blocks(result, max_images=3)
                     if visual_blocks:
                         tool_event['screenshot'] = visual_blocks[0]['image_url']['url']
-                        round_visual_blocks.extend(visual_blocks)
+                        if not page_text_is_enough(name, args, result):
+                            round_visual_blocks.extend(visual_blocks)
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
                     history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})

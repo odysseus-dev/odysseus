@@ -476,7 +476,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             budget=InvocationBudget(
                 max_tokens=bound.get('max_tokens'), max_rounds=bound.get('max_rounds'),
                 max_tool_calls=bound.get('max_tool_calls'), context_length=bound.get('context_length')),
-            workload=bound.get('workload'))
+            workload=bound.get('workload'), history_session=bound.get('history_session'))
         scope = holder.scoped_body() if holder is not None else nullcontext()
         with bind_invocation(invocation):
             async with scope, aclosing(
