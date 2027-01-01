@@ -2,6 +2,7 @@
  * Calendar Module — CalDAV-backed month/week/year calendar.
  */
 
+import Storage from './storage.js';
 import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import * as Modals from './modalManager.js';
@@ -65,9 +66,9 @@ let _hiddenTypes = new Set();   // event_type values to hide
 // chip; orthogonal to _hiddenTypes (which deals with event_type categories).
 let _onlyImportant = false;
 
-let _filtersCollapsed = localStorage.getItem('cal-filters-collapsed') === '1';
+let _filtersCollapsed = Storage.get('cal-filters-collapsed') === '1';
 // Week-start preference: 'mon' (default, Mon=first col) or 'sun' (Sun=first col).
-let _weekStartSun = localStorage.getItem('cal-week-start') === 'sun';
+let _weekStartSun = Storage.get('cal-week-start') === 'sun';
 let _selectedDay = null;
 let _selectedWeekSlot = null;
 let _view = 'month';
@@ -1217,7 +1218,7 @@ const WK_PX_MIN = 28;
 const WK_PX_MAX = 120;
 const WK_PX_DEFAULT = 64;
 let WEEK_HOUR_PX = (() => {
-  const saved = parseInt(localStorage.getItem('cal-wk-hour-px') || '', 10);
+  const saved = parseInt(Storage.get('cal-wk-hour-px') || '', 10);
   return (saved >= WK_PX_MIN && saved <= WK_PX_MAX) ? saved : WK_PX_DEFAULT;
 })();
 function _wkSetZoom(px) {

@@ -10,6 +10,7 @@
 // `state._libOpen`. The names match the originals so the refactor is a
 // pure rename, not a semantic change.
 
+import Storage from '../storage.js';
 export const state = {
   _libOpen: false,
   _libJustOpened: false,
@@ -31,7 +32,7 @@ export const state = {
   _libSort: 'recent',            // recent, unread, favorites
   _libHasAttachments: false,
   _libExcludeTags: [],
-  _libShowTags: localStorage.getItem('odysseus.email.showTags') !== '0',
+  _libShowTags: Storage.get('odysseus.email.showTags') !== '0',
   // Embedded MIME images are shown by default; Email Settings can opt a
   // mailbox back into the manual-load behavior.
   _libViewInlineImages: true,

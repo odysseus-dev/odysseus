@@ -4,6 +4,7 @@
 // fullscreened by dragging the title bar. Shown once globally — once the
 // user has dismissed it (or it auto-hides), it never returns.
 
+import Storage from './storage.js';
 import { bindTourHintDismiss } from './tourHintDismiss.js';
 
 const HINT_SEEN_KEY = 'odysseus-hint-drag-to-snap-seen';
@@ -41,7 +42,7 @@ function _modalShouldShowHint(id) {
 let _shown = false;
 let _initialized = false;
 
-function _hasSeen() { return localStorage.getItem(HINT_SEEN_KEY) === '1'; }
+function _hasSeen() { return Storage.get(HINT_SEEN_KEY) === '1'; }
 function _markSeen() { try { localStorage.setItem(HINT_SEEN_KEY, '1'); } catch {} }
 
 function _isVisible(el) {

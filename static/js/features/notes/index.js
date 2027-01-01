@@ -43,6 +43,7 @@ import { createNotesNotifications } from './infrastructure/notifications.js';
 import { createNotesState } from './application/state.js';
 import { createNotesWorkflows } from './application/workflows.js';
 import { createNotesApi } from './infrastructure/http.js';
+import Storage from '../../storage.js';
 import { createNotesPersistence, REMINDER_DISMISSED_AT_KEY, NOTES_FIRST_OPEN_HINT_KEY, NOTES_LABELS_COLLAPSED_KEY } from './infrastructure/storage.js';
 import * as dates from './domain/recurrence.js';
 import uiModule from '/static/js/ui.js?v=20261231release104';
@@ -58,12 +59,14 @@ import { bindTourHintDismiss } from '/static/js/tourHintDismiss.js';
 import { mdToHtml, noteImageSrc } from '/static/js/markdown.js?v=20261231release104a';
 
 const rawApi = createNotesApi({ origin: window.location.origin, request: (...args) => fetch(...args) });
-const persistence = createNotesPersistence({ storage: typeof localStorage === 'undefined' ? undefined : localStorage });
+let notesStorage;
+try { notesStorage = localStorage; } catch {}
+const persistence = createNotesPersistence({ storage: notesStorage });
 const { _loadPendingHighlights, _loadGlowedReminders, _saveGlowedReminders, _loadActiveHighlights, _saveActiveHighlights, _savePendingHighlights, _loadFiredReminders, _saveFiredReminders } = persistence;
 const clock = { now: () => Date.now() };
 const app = createNotesState({
- viewMode: (typeof localStorage !== 'undefined' && localStorage.getItem('odysseus-notes-view')) || 'list',
- labelsCollapsed: typeof localStorage !== 'undefined' && localStorage.getItem(NOTES_LABELS_COLLAPSED_KEY) === '1',
+ viewMode: Storage.get('odysseus-notes-view') || 'list',
+ labelsCollapsed: Storage.get(NOTES_LABELS_COLLAPSED_KEY) === '1',
  firedDotDismissedAt: (() => { try { const v = parseInt(persistence.getItem(REMINDER_DISMISSED_AT_KEY) || '0', 10); return Number.isFinite(v) && v > 0 ? v : 0; } catch { return 0; } })(),
 });
 const state = app.state;

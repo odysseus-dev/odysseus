@@ -91,7 +91,12 @@ const webkitProjects = [
 const requestedBrowser = (process.env.ODYSSEUS_LAYOUT_BROWSER || 'all').toLowerCase();
 let selectedProjects = [];
 
-if (requestedBrowser === 'chromium') {
+if (requestedBrowser === 'firefox') {
+  selectedProjects = [{
+    name: 'phone-firefox-portrait',
+    use: { browserName: 'firefox', viewport: { width: 390, height: 844 }, hasTouch: true },
+  }];
+} else if (requestedBrowser === 'chromium') {
   selectedProjects = chromiumProjects;
 } else if (requestedBrowser === 'webkit') {
   selectedProjects = webkitProjects;

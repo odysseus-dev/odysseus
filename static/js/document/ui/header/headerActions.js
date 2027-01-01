@@ -1,3 +1,4 @@
+import Storage from '../../../storage.js';
 import { closePanel, saveCurrentToMap } from '../../application/documentCommands.js';
 import { enterDiffMode } from '../diffViewer.js';
 // ui/header/headerActions.js
@@ -574,7 +575,7 @@ const fontBtn = document.getElementById('doc-fontsize-btn');
 const editorWrap = document.getElementById('doc-editor-wrap');
 const _fontSizes = ['s', 'm', 'l'];
 const _iconSizes = [12, 14, 16];
-let _fontIdx = parseInt(localStorage.getItem('odysseus-doc-fontsize') || '0', 10);
+let _fontIdx = parseInt(Storage.get('odysseus-doc-fontsize') || '0', 10);
 if (!(_fontIdx >= 0 && _fontIdx < 3)) _fontIdx = 0;
 function _applyDocFont() {
       const richEmailBody = document.getElementById('doc-email-richbody');

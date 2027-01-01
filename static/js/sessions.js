@@ -21,6 +21,7 @@ let _sessionNavToken = 0;
 let _skipAutoSelect = false;
 let _suppressNextSessionLoading = false;
 let _rootFreshChatApplied = false;
+let _sessionActive = false;
 let _staleInlineCompareCleanupDone = false;
 const HISTORY_DISPLAY_CHAR_LIMIT = 160000;
 const HISTORY_DISPLAY_TAIL_CHARS = 20000;
@@ -2019,10 +2020,10 @@ function _initSwipeToDelete(list) {
 }
 
 function _showSwipeHint(list) {
-  if ('ontouchstart' in window && !localStorage.getItem('ody-swipe-hint-shown')) {
+  if ('ontouchstart' in window && !Storage.get('ody-swipe-hint-shown')) {
     const firstItem = list.querySelector('.session-item');
     if (firstItem) {
-      localStorage.setItem('ody-swipe-hint-shown', '1');
+      Storage.set('ody-swipe-hint-shown', '1');
       const hint = document.createElement('div');
       hint.className = 'swipe-hint';
       hint.innerHTML = '<span class="swipe-hint-arrow">\u2190</span> swipe to delete';
@@ -2231,12 +2232,8 @@ export async function loadSessions() {
     await _cleanupIncognitoSessions();
 
     // Use prefetched data from login page if available (first load only)
-    const prefetched = sessionStorage.getItem('ody-prefetch-sessions');
-    let fetched;
-    if (prefetched) {
-      sessionStorage.removeItem('ody-prefetch-sessions');
-      fetched = JSON.parse(prefetched);
-    } else {
+    let fetched = Storage.takePrefetch('ody-prefetch-sessions');
+    if (!fetched) {
       let url = `${API_BASE}/api/sessions`;
       const _curIsIncognito = !!(currentSessionId && (_isIncognitoSession(currentSessionId) || sessions.some(s => s.id === currentSessionId && s.is_incognito)));
       if (_curIsIncognito) {
@@ -2291,7 +2288,11 @@ export async function loadSessions() {
       // A reload with a note open: the chat it was open over, not a fresh root load.
       hashId = _noteEntryChatId();
     }
-    const _isFirstLoad = !sessionStorage.getItem('ody-session-active');
+    // Keep first-load semantics across refreshes even when the browser blocks storage.
+    if (!_sessionActive) {
+      try { _sessionActive = !!sessionStorage.getItem('ody-session-active'); } catch {}
+    }
+    const _isFirstLoad = !_sessionActive;
     const _freshRootLoad = !_rootFreshChatApplied && !hashId && !currentSessionId && !_pendingChat;
     if (_freshRootLoad) {
       _rootFreshChatApplied = true;
@@ -2345,7 +2346,10 @@ export async function loadSessions() {
     // picker would still show the old model's name from cached state). See
     // the targetId resolution above (hash → currentSession → lastSessionId →
     // most-recent).
-    if (_isFirstLoad) sessionStorage.setItem('ody-session-active', '1');
+    if (_isFirstLoad) {
+      _sessionActive = true;
+      try { sessionStorage.setItem('ody-session-active', '1'); } catch {}
+    }
     if ((_isFirstLoad || _freshRootLoad) && !targetId) {
       // Land on a visually fresh chat without creating hidden pending session
       // state. The send path can create the default-backed session when the
@@ -2705,7 +2709,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     if (window.documentModule) {
       const docBtn = document.getElementById('overflow-doc-btn');
       const meta = sessions.find(s => s.id === id);
-      const shouldOpen = localStorage.getItem('odysseus-doc-open-' + id) === '1';
+      const shouldOpen = Storage.get('odysseus-doc-open-' + id) === '1';
       const hasDocs = !!(meta && meta.has_documents);
       if (docBtn) {
         docBtn.classList.remove('active');

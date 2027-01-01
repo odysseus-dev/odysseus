@@ -23,19 +23,7 @@ _IMPORT_REWRITES = {}
 
 _STUBS = {
     "chatDebugInfo.mjs": "export const buildChatDebugInfo = () => null;\n",
-    "storage.mjs": r"""
-const Storage = {
-  get: (key, fallback = null) => localStorage.getItem(key) ?? fallback,
-  set: (key, value) => localStorage.setItem(key, value),
-  remove: (key) => localStorage.removeItem(key),
-  getJSON: (key, fallback) => {
-    try { return JSON.parse(localStorage.getItem(key) ?? JSON.stringify(fallback)); }
-    catch (_) { return fallback; }
-  },
-  setJSON: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
-};
-export default Storage;
-""",
+    "storage.mjs": _SESSIONS.with_name("storage.js").read_text(encoding="utf-8"),
     "ui.mjs": r"""
 export const autoResize = () => {};
 export const styledPrompt = async () => null;

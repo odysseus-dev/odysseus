@@ -1501,10 +1501,9 @@ function initializeEventListeners() {
 
   // Feature visibility — hide admin-disabled features
   // Use prefetched data from login page if available
-  const _prefetchedFeatures = sessionStorage.getItem('ody-prefetch-features');
-  sessionStorage.removeItem('ody-prefetch-features');
+  const _prefetchedFeatures = Storage.takePrefetch('ody-prefetch-features');
   window._initFeaturesReady = (_prefetchedFeatures
-    ? Promise.resolve(JSON.parse(_prefetchedFeatures))
+    ? Promise.resolve(_prefetchedFeatures)
     : fetch(`${API_BASE}/api/auth/features`, { credentials: 'same-origin' }).then(r => r.json())
   ).then(features => {
       const map = {
