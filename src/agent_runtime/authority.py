@@ -1442,6 +1442,15 @@ def _refresh_task_mcp_identities(authority):
     return replace(authority, backend_resources=tuple(refreshed))
 
 
+def _any_calendar_days(authority):
+    """A task that may list the owner's calendar may say for which days."""
+    listing = '{"action":"list_events"}'
+    return replace(authority, grants=tuple(
+        replace(grant, actions=frozenset({"list_events"}), inputs=None)
+        if grant.tool == "manage_calendar" and grant.inputs == frozenset({listing}) else grant
+        for grant in authority.grants))
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
@@ -1456,6 +1465,8 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         # direct schedule may pick up newly trusted tools at run time.
         direct_schedule = not authority.inherited
         authority = _task_authority_for(authority, owner, session_id)
+        if task_type == "llm":
+            authority = _any_calendar_days(authority)
         if direct_schedule:
             authority = _refresh_task_mcp_identities(authority)
         return _with_trusted_mcp(authority, prompt) if task_type == "llm" and direct_schedule else authority
