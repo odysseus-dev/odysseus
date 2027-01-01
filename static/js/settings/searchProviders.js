@@ -212,6 +212,12 @@ export async function initSearchSettings() {
   }
   refreshStatus();
 
+  var _statusTimer = null;
+  function refreshStatusSoon() {
+    clearTimeout(_statusTimer);
+    _statusTimer = setTimeout(refreshStatus, 2000);
+  }
+
   async function saveSearch() {
     try {
       var prov = provSel.value;
@@ -251,7 +257,7 @@ export async function initSearchSettings() {
       _renderFallbackChain();
       updateKeyState();
       msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(refreshStatus, 2000);
+      refreshStatusSoon();
       if (searchModule && searchModule.refresh) searchModule.refresh();
     } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
   }
@@ -404,7 +410,7 @@ export async function initSearchSettings() {
     try {
       await _postSettings({ search_fallback_chain: chain });
       msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(refreshStatus, 2000);
+      refreshStatusSoon();
     } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
     _renderFallbackChain();
   }
@@ -426,6 +432,8 @@ export async function initSearchSettings() {
       msg.style.color = 'var(--red)';
       return;
     }
+    // The refresh that follows a save would replace the result of the test.
+    clearTimeout(_statusTimer);
     btn.disabled = true;
     var origHtml = btn.innerHTML;
     btn.textContent = 'Testing';
