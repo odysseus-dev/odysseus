@@ -35,9 +35,91 @@ export function _projectorGgufFiles(model) {
     .sort((a, b) => String(a.rel_path || a.name || '').localeCompare(String(b.rel_path || b.name || '')));
 }
 
+function _isProjectorGguf(file) {
+  return (file.role || '') === 'projector' || /(^|\/)mmproj[^/]*\.gguf$/i.test(file.rel_path || file.name || '');
+}
+
 function _isAdapterGguf(file) {
   return (file.role || '') === 'adapter'
     || /(?:^|[-_.])(?:lora|adapter)(?:[-_.]|$)/i.test(String(file.rel_path || file.name || '').split('/').pop());
+}
+
+function _primaryGgufFiles(model) {
+  return _ggufFilesForModel(model).filter(
+    f => (f.role || 'model') === 'model' && !_isAdapterGguf(f) && !_isProjectorGguf(f),
+  );
+}
+
+const _GGUF_QUANT_TOKEN_RE = /(?:^|[-_. ])((?:UD-)?(?:I?Q\d+(?:_[A-Z0-9]+)*|TQ\d(?:_\d)?|(?:MX|NV)FP4(?:_MOE)?|BF16|FP?16|FP?32))(?=[-. ]|$)/gi;
+
+export function _ggufQuantLabel(filePath) {
+  const clean = String(filePath || '').trim().replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '');
+  if (!clean) return '';
+  const slash = clean.lastIndexOf('/');
+  const folder = slash >= 0 ? clean.slice(0, slash) : '';
+  const name = slash >= 0 ? clean.slice(slash + 1) : clean;
+  const parent = folder.includes('/') ? folder.slice(folder.lastIndexOf('/') + 1) : folder;
+  const matches = [...name.matchAll(_GGUF_QUANT_TOKEN_RE)];
+  const found = matches.length ? matches : [...parent.matchAll(_GGUF_QUANT_TOKEN_RE)];
+  return found.length ? found[found.length - 1][1].toUpperCase() : '';
+}
+
+export function _hasReadyGgufModel(model, isAjax = false) {
+  if (!model?.is_gguf) return false;
+  if (!_primaryGgufFiles(model).length) return false;
+  return !isAjax || _adapterGgufFiles(model).length > 0;
+}
+
+function _normalizeResumeHost(value) {
+  const host = String(value || '').trim();
+  return host === 'local' ? '' : host;
+}
+
+export function _resumeDownloadFilter(model, tasks = [], targetHost = '') {
+  const repo = String(model?.repo_id || '').trim();
+  if (!repo) return null;
+  const host = _normalizeResumeHost(targetHost);
+  const list = Array.isArray(tasks) ? tasks : [];
+  let best = null;
+  for (let i = 0; i < list.length; i++) {
+    const task = list[i];
+    if (!task || task.type !== 'download') continue;
+    const taskRepo = String(task.payload?.repo_id || task.repo_id || task.repo || '').trim();
+    if (taskRepo !== repo) continue;
+    const include = typeof task.payload?.include === 'string' ? task.payload.include.trim() : '';
+    const exclude = typeof task.payload?.exclude === 'string' ? task.payload.exclude.trim() : '';
+    if (!include && !exclude) continue;
+    const taskHost = _normalizeResumeHost(task.remoteHost || task.payload?.remote_host);
+    const hostMatch = taskHost === host ? 1 : 0;
+    const ts = Number(task.ts);
+    const rankTs = Number.isFinite(ts) ? ts : -Infinity;
+    const candidate = { hostMatch, rankTs, index: i, include, exclude };
+    if (
+      !best
+      || candidate.hostMatch > best.hostMatch
+      || (candidate.hostMatch === best.hostMatch && candidate.rankTs > best.rankTs)
+      || (candidate.hostMatch === best.hostMatch && candidate.rankTs === best.rankTs && candidate.index > best.index)
+    ) {
+      best = candidate;
+    }
+  }
+  if (best) {
+    const filter = {};
+    if (best.include) filter.include = best.include;
+    if (best.exclude) filter.exclude = best.exclude;
+    return filter;
+  }
+  if (model?.is_gguf) {
+    const quants = new Set();
+    for (const file of _primaryGgufFiles(model)) {
+      const label = String(file.quant || '').trim().toUpperCase() || _ggufQuantLabel(file.name || file.rel_path);
+      if (label) quants.add(label);
+    }
+    if (quants.size === 1) {
+      return { include: `*${[...quants][0]}*` };
+    }
+  }
+  return null;
 }
 
 export function _adapterGgufFiles(model) {
