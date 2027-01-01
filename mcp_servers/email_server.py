@@ -35,7 +35,7 @@ from mcp.types import Tool, TextContent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.email_mime import decode_text_part as _decode_text_part
+from src.email_mime import decode_address_header, decode_text_part as _decode_text_part
 from src import imap_search
 from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
@@ -677,6 +677,10 @@ def _decode_header(raw):
         return _clean_header_value("".join(decoded))
 
 
+def _decode_address_header(raw):
+    return decode_address_header(raw, _decode_header)
+
+
 def _uid_from_fetch_meta(meta_b: bytes) -> str:
     m = re.search(rb"UID\s+(\d+)", meta_b or b"")
     return m.group(1).decode("ascii", errors="ignore") if m else ""
@@ -727,7 +731,7 @@ def _parse_list_unsubscribe_header(value: str | None) -> list[dict]:
 
 
 def _email_unsubscribe_candidate_from_msg(msg, uid: str, folder: str) -> dict | None:
-    sender = _decode_header(msg.get("From", ""))
+    sender = _decode_address_header(msg.get("From", ""))
     sender_name, sender_addr = email.utils.parseaddr(sender)
     subject = _decode_header(msg.get("Subject", "(no subject)"))
     list_id = _decode_header(msg.get("List-Id", ""))
@@ -1993,7 +1997,7 @@ def _list_emails(folder="INBOX", max_results=20, unresponded_only=False,
                 msg = email.message_from_bytes(raw_header)
 
                 subject = _decode_header(msg.get("Subject", "(no subject)"))
-                sender = _decode_header(msg.get("From", "unknown"))
+                sender = _decode_address_header(msg.get("From", "unknown"))
                 date_str = msg.get("Date", "")
                 message_id = msg.get("Message-ID", "")
 
@@ -2426,7 +2430,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                         raw_header = msg_data[0][1]
                         msg = email.message_from_bytes(raw_header)
                         subject = _decode_header(msg.get("Subject", "(no subject)"))
-                        sender = _decode_header(msg.get("From", "unknown"))
+                        sender = _decode_address_header(msg.get("From", "unknown"))
                         date_str = msg.get("Date", "")
                         if start is not None or end is not None:
                             # Unknown dates cannot establish range membership.
@@ -2438,8 +2442,8 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                             if (start is not None and sent < start) or (end is not None and sent >= end):
                                 continue
                         message_id = msg.get("Message-ID", "")
-                        to_str = _decode_header(msg.get("To", ""))
-                        cc_str = _decode_header(msg.get("Cc", ""))
+                        to_str = _decode_address_header(msg.get("To", ""))
+                        cc_str = _decode_address_header(msg.get("Cc", ""))
                         sender_name, sender_addr = email.utils.parseaddr(sender)
                         sender_display = sender_name or sender_addr
                         cached = cache.get(subject, {})
@@ -2566,7 +2570,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
         msg = email.message_from_bytes(raw)
 
         subject = _decode_header(msg.get("Subject", "(no subject)"))
-        sender = _decode_header(msg.get("From", "unknown"))
+        sender = _decode_address_header(msg.get("From", "unknown"))
         date_str = msg.get("Date", "")
         message_id_header = msg.get("Message-ID", "")
         body = _extract_text(msg)
@@ -3128,7 +3132,7 @@ def _draft_reply_to_email(uid, body, folder="INBOX", reply_all=False, account=No
     orig_references = orig.get("References", "")
     new_references = (orig_references + " " + orig_message_id).strip() if orig_references else orig_message_id
 
-    sender = _decode_header(orig.get("From", ""))
+    sender = _decode_address_header(orig.get("From", ""))
     _, sender_addr = email.utils.parseaddr(sender)
     to_addrs = sender_addr
 
@@ -3300,7 +3304,7 @@ def _reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None):
     orig_references = orig.get("References", "")
     new_references = (orig_references + " " + orig_message_id).strip() if orig_references else orig_message_id
 
-    sender = _decode_header(orig.get("From", ""))
+    sender = _decode_address_header(orig.get("From", ""))
     _, sender_addr = email.utils.parseaddr(sender)
     to_addrs = sender_addr
 
