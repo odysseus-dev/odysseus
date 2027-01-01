@@ -9800,6 +9800,22 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             terminal_guard_block = True
                         capability = capabilities_for_action(block.tool_type, block.content)
                         if (
+                            not policy_denied
+                            and result.get('exit_code', 0) == 0
+                            and not result.get('error')
+                            # Every chat can write files, not only an unattended workspace run.
+                            and execution_has_write_effect(
+                                block.tool_type, block.content, capability, native_workspace_enabled=True)
+                        ):
+                            # An identical execution command is not a duplicate
+                            # after the workspace has changed. A repair loop may
+                            # write corrected source and rerun the same command.
+                            for prior_signature in list(successful_call_counts):
+                                if prior_signature[0] in {'bash', 'python'}:
+                                    successful_call_counts.pop(prior_signature, None)
+                                    successful_call_signatures.discard(prior_signature)
+                                    successful_duplicate_counts.pop(prior_signature, None)
+                        if (
                             execution_has_write_effect(
                                 block.tool_type,
                                 block.content,
@@ -9832,14 +9848,6 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                         active_document, content_override=result.get('content'))
                                     editor_context['content'] = refreshed['content']
                                     security.observe_messages([editor_context])
-                            # An identical execution command is not a duplicate
-                            # after the workspace has changed. A repair loop may
-                            # write corrected source and rerun the same command.
-                            for prior_signature in list(successful_call_counts):
-                                if prior_signature[0] in {'bash', 'python'}:
-                                    successful_call_counts.pop(prior_signature, None)
-                                    successful_call_signatures.discard(prior_signature)
-                                    successful_duplicate_counts.pop(prior_signature, None)
                             if canonical(block.tool_type) in {'edit_document', 'update_document'}:
                                 successful_editor_writer = canonical(block.tool_type)
                             if successful_required_artifact_mutation(
