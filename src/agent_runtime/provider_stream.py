@@ -189,8 +189,15 @@ class UsageAccumulator:
         self.round_reported = False
         self._round_last_delta = None
 
-    def note_delta(self, now: float) -> None:
-        """Accumulate generation-only time between streamed deltas inside one round."""
+    def note_delta(self, now: float, started_at: Optional[float] = None) -> None:
+        """Accumulate generation-only time between streamed deltas inside one round.
+
+        Tool calls arrive here in one piece when they are complete. ``started_at``
+        is when the provider began streaming them, and opens a round that has
+        streamed nothing else.
+        """
+        if self._round_last_delta is None:
+            self._round_last_delta = started_at
         if self._round_last_delta is not None and now >= self._round_last_delta:
             self.gen_elapsed += now - self._round_last_delta
         self._round_last_delta = now

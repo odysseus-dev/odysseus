@@ -15,13 +15,14 @@ These tests lock in two things:
 """
 import json
 import asyncio
+import time
 
 from src import llm_core
 import pytest
 
 from src.agent_runtime.canonical_engine import event
 from tests.approval_security_helpers import security_admin
-from tests.test_canonical_execution_candidate import DONE, request, run, script
+from tests.test_canonical_execution_candidate import DONE, call, request, run, script
 
 
 # --- captured-stream harness (mirrors test_llm_core_streaming.py) -----------
@@ -197,3 +198,76 @@ async def test_canonical_terminal_speed(monkeypatch, security_admin, timings, ex
     assert chunks.count(DONE) == 1
     assert (metrics["tokens_per_second"], metrics["tps_source"]) == (expected, source)
     assert metrics.get("prefill_tps") == (512.34 if source == "backend" else None)
+
+
+@pytest.mark.parametrize("url,lines", [
+    ("http://127.0.0.1:8081/v1/chat/completions", [
+        {"choices": [{"index": 0, "delta": {"tool_calls": [{
+            "index": 0, "id": "call-1", "function": {"name": "write_file", "arguments": ""}}]}}]},
+        {"choices": [{"index": 0, "delta": {"tool_calls": [{
+            "index": 0, "function": {"arguments": '{"path": "a"}'}}]}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+    ]),
+    ("https://api.anthropic.com/v1/messages", [
+        {"type": "content_block_start", "index": 0,
+         "content_block": {"type": "tool_use", "id": "call-1", "name": "write_file", "input": {}}},
+        {"type": "content_block_delta", "index": 0,
+         "delta": {"type": "input_json_delta", "partial_json": '{"path": "a"}'}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+        {"type": "message_stop"},
+    ]),
+])
+def test_stream_llm_reports_when_tool_calls_began_streaming(monkeypatch, url, lines):
+    sent = []
+
+    class TimedResponse(_FakeResp):
+        async def aiter_lines(self):
+            for line in self._lines:
+                sent.append(time.perf_counter())
+                yield "data: " + json.dumps(line)
+                yield ""
+                await asyncio.sleep(0.01)
+            yield "data: [DONE]"
+            yield ""
+
+    class TimedStream(_FakeStreamCtx):
+        async def __aenter__(self):
+            return TimedResponse(self._lines)
+
+    client = _FakeClient(lines)
+    client.stream = lambda method, target, **kw: TimedStream(lines)
+    monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda u: False)
+    monkeypatch.setattr(llm_core, "note_model_activity", lambda *a, **k: None)
+    monkeypatch.setattr(llm_core, "_clear_host_dead", lambda *a, **k: None)
+
+    async def collect():
+        return [chunk async for chunk in llm_core.stream_llm(url, "m", [{"role": "user", "content": "hi"}])]
+
+    events = [json.loads(c[6:]) for c in asyncio.run(collect()) if c.startswith("data: {")]
+    released = next(e for e in events if e.get("type") == "tool_calls")
+    assert [c["name"] for c in released["calls"]] == ["write_file"]
+    assert sent[0] <= released["started_at"] <= sent[1]
+
+
+async def test_canonical_speed_includes_the_time_spent_streaming_a_tool_call(monkeypatch, security_admin):
+    source = security_admin / "input.txt"
+    source.write_text("inert evidence")
+    clock = [0.0]
+    monkeypatch.setattr("src.agent_runtime.canonical_engine.perf_counter", lambda: clock[0])
+
+    def tool_round():
+        clock[0] = 5.0
+        yield event({"type": "tool_calls", "started_at": 0.0,
+                     "calls": [call(arguments={"path": str(source)})]})
+        yield event({"type": "usage", "data": {"input_tokens": 15, "output_tokens": 480}})
+        yield DONE
+
+    script(monkeypatch, [tool_round(), [
+        event({"delta": "Evidence read."}),
+        event({"type": "usage", "data": {"input_tokens": 15, "output_tokens": 20}}), DONE]])
+    _, events = await run(request(security_admin, "main"))
+    metrics = next(e["data"] for e in events if e.get("type") == "metrics")
+    assert (metrics["generation_time"], metrics["tokens_per_second"]) == (5.0, 100.0)
+    assert metrics["tps_source"] == "generation"
