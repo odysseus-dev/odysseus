@@ -519,6 +519,10 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if not title and note_type in {"checklist", "todo", "goal"}:
                 from src.user_time import now_user_local
                 title = f"To-do - {now_user_local().date().isoformat()}"
+                only = items_raw[0] if isinstance(items_raw, list) and len(items_raw) == 1 else None
+                if isinstance(only, dict) and isinstance(only.get("text"), str) and only["text"].strip():
+                    # Ajax saved the same task again under its own name when it read the dated title.
+                    title = only["text"].strip().splitlines()[0][:80]
             if note_type in {"checklist", "todo", "goal"} and not isinstance(items_raw, list):
                 return {
                     "error": 'Nothing saved. Checklist creation requires checklist_items as an array of '
