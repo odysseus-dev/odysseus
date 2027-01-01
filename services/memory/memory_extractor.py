@@ -252,6 +252,26 @@ def _chat_key(session) -> str:
     return str(getattr(session, "id", "") or id(session))
 
 
+def _already_handled(messages) -> set[int]:
+    """Positions of the turns in which the assistant changed the memories itself.
+
+    Learning from "forget that I like jazz" would only save jazz again.
+    """
+    from src.tool_capabilities import _action_from_content
+    handled, turn = set(), []
+    for position, message in enumerate(messages):
+        if _message_role(message) == "user":
+            turn = []
+        turn.append(position)
+        metadata = message.get("metadata") if isinstance(message, dict) else getattr(message, "metadata", None)
+        events = metadata.get("tool_events") if isinstance(metadata, dict) else None
+        if any(isinstance(event, dict) and event.get("tool") == "manage_memory" and not event.get("exit_code")
+               and _action_from_content("manage_memory", event.get("command")) in {"add", "edit", "delete"}
+               for event in events or []):
+            handled.update(turn)
+    return handled
+
+
 def learning_is_due(session) -> bool:
     """Whether to read the newest messages of this chat now. If so, they count as read.
 
@@ -259,14 +279,17 @@ def learning_is_due(session) -> bool:
     a local one busy. A personal statement is read at once. When that taught
     nothing, the chat waits for more messages before the next try.
     """
-    texts = [_message_text(message) for message in getattr(session, "history", None) or []
-             if _message_role(message) == "user"]
+    history = list(getattr(session, "history", None) or [])
+    handled = _already_handled(history)
+    asked = [position for position, message in enumerate(history) if _message_role(message) == "user"]
+    texts = [_message_text(history[position]) for position in asked]
     reading = _readings.get(_chat_key(session))
     if reading and [hash(text) for text in texts[reading.messages - 1:reading.messages]] != [reading.last]:
         # The history was replaced, for example by a summary, so the count points elsewhere.
         reading = None
     # Of a chat not seen before, older messages were read before the restart.
-    new = texts[reading.messages:] if reading else texts[-2:]
+    first = reading.messages if reading else max(0, len(texts) - 2)
+    new = [text for position, text in zip(asked[first:], texts[first:]) if position not in handled]
     reading = reading or _Reading()
     if len(new) < min(1 + reading.empty, _LONGEST_WAIT) or not any(map(says_something_personal, new)):
         return False
@@ -280,6 +303,8 @@ def learning_is_due(session) -> bool:
 def _transcript(messages) -> tuple[str, list[str]]:
     """The recent messages for the model, and what the user said in them."""
     lines, said = [], []
+    handled = _already_handled(messages)
+    messages = [message for position, message in enumerate(messages) if position not in handled]
     for message in messages[-CONTEXT_WINDOW:]:
         role, text = _message_role(message), _message_text(message).strip()
         if role not in {"user", "assistant"} or not text:

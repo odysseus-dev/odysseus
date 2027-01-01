@@ -790,6 +790,16 @@ _ACTION_ALIASES: Mapping[str, Mapping[str, str]] = MappingProxyType(
                 "remove_item": "toggle_item",
             }
         ),
+        "manage_memory": MappingProxyType(
+            {
+                "create": "add",
+                "save": "add",
+                "remember": "add",
+                "update": "edit",
+                "remove": "delete",
+                "forget": "delete",
+            }
+        ),
     }
 )
 

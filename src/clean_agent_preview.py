@@ -3410,6 +3410,13 @@ def compact_schemas(schemas, *, model=None):
                     'Required for to-do/checklist creation: one {text, done:false} per task. '
                     'For update, replaces the whole checklist; include unchanged items and their done state.'
                 )
+        elif function.get('name') == 'manage_memory':
+            function['description'] = (
+                'Saved memories about the user. Remember something new: action=add with text. '
+                'Forget or remove something: action=delete with memory_id, never an edit. '
+                'action=edit only corrects an existing memory and needs its memory_id. '
+                'Use list or search first when the ID is unknown.'
+            )
         elif function.get('name') == 'manage_skills':
             if 'action' in properties:
                 properties['action']['description'] = 'view = SKILL.md; view_ref = supporting file (name + path).'
