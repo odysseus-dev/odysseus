@@ -516,7 +516,7 @@ def chat_shows_email(session):
     return False
 
 
-def _sender(email):
+def _described_sender(email):
     """The address in a description, which ends with the sender the email server printed."""
     described = _DESCRIBED_SENDER.search(email)
     addresses = _ADDRESS.findall(json.loads(described[1])) if described else ()
@@ -526,7 +526,7 @@ def _sender(email):
 def senders_of(uid, observations=(), reader=None):
     """Who wrote the emails shown with this UID."""
     emails = EmailTargets(observations, reader).emails
-    return {_sender(email) for (shown, _place), email in emails.items() if shown == str(uid)} - {''}
+    return {_described_sender(email) for (shown, _place), email in emails.items() if shown == str(uid)} - {''}
 
 
 def addresses_in(value):
@@ -562,7 +562,7 @@ def reply_as_new_email(name, args, *, observations=(), reader=None, reviewed=(),
         notice.selection = selection
         return notice
     emails = [f'UID {uid} in {place}: {email}'
-              for (uid, place), email in EmailTargets(observations, reader).emails.items() if _sender(email) in to]
+              for (uid, place), email in EmailTargets(observations, reader).emails.items() if _described_sender(email) in to]
     selection = ('reply', tool, frozenset(to))
     if not emails or selection in reviewed:
         return None
