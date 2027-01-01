@@ -120,7 +120,10 @@ not upgrade or delete `crds/` resources, and hook-created
 the [chart README](charts/odysseus/README.md#cert-manager-crds) for details.
 
 Set `cert-manager.enabled=false` when the cluster already has cert-manager, or
-point `certificate.issuerRef.name` at an existing issuer. See the
+point `certificate.issuerRef.name` at an existing issuer. GPU passthrough is
+disabled by default; on a node with the NVIDIA device plugin and an `nvidia`
+RuntimeClass, set `odysseus.gpu.enabled=true` (see
+[GPU access](charts/odysseus/README.md#gpu-access)). See the
 [chart README](charts/odysseus/README.md) and the
 [setup guide](website/setup.md#kubernetes-helm) for all values and TLS options.
 

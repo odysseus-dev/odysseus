@@ -72,6 +72,19 @@ odysseus:
     limits:
       memory: 4Gi
 
+  # Expose a host GPU to the Odysseus pod for local model serving. This adds
+  # the resource to both requests and limits and sets the pod's RuntimeClass.
+  # Defaults target NVIDIA: requires a node advertising nvidia.com/gpu (for
+  # example the NVIDIA device plugin or GPU Operator) and an "nvidia"
+  # RuntimeClass. Override resourceName/runtimeClassName for another GPU
+  # device plugin/runtime class. RuntimeClassName may be left empty when the
+  # cluster's default runtime already supports GPU injection.
+  gpu:
+    enabled: false
+    count: 1
+    resourceName: nvidia.com/gpu
+    runtimeClassName: nvidia
+
   # The container entrypoint starts as root, aligns the writable volume roots,
   # then drops privileges to PUID/PGID via gosu before starting uvicorn. Do not
   # set a non-root runAsUser here unless you also rebuild the image without

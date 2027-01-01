@@ -128,8 +128,11 @@ chart's cert-manager version changes. Set `cert-manager.enabled=false` if the
 cluster already has cert-manager, and set `certificate.issuerRef.name` to use an
 existing issuer instead of letting the chart create a `ClusterIssuer`. `.env`
 variables map to chart values — non-secret ones under `odysseus.config`,
-secrets under `odysseus.secrets`. See
-[`charts/odysseus/README.md`](../charts/odysseus/README.md) for routing/TLS
+secrets under `odysseus.secrets`. GPU passthrough is off by default; on a node
+with the NVIDIA device plugin and an `nvidia` RuntimeClass, set
+`odysseus.gpu.enabled=true` (see
+[`charts/odysseus/README.md#gpu-access`](../charts/odysseus/README.md#gpu-access)).
+See [`charts/odysseus/README.md`](../charts/odysseus/README.md) for routing/TLS
 options, persistence, and scaling notes.
 
 ### Native Linux / macOS

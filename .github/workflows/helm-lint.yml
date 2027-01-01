@@ -62,6 +62,20 @@ jobs:
           helm template release charts/odysseus --namespace odysseus \
             --set cert-manager.enabled=false > /dev/null
 
+      - name: Render (GPU enabled)
+        run: |
+          rendered=$(helm template release charts/odysseus --namespace odysseus \
+            --set odysseus.gpu.enabled=true \
+            --set searxng.secretKey=test \
+            --set chromadb.enabled=false \
+            --set ntfy.enabled=false)
+          case "$rendered" in
+            *'runtimeClassName: "nvidia"'*) ;;
+            *) echo 'runtimeClassName was not rendered' >&2; exit 1 ;;
+          esac
+          gpu_matches=$(printf '%s\n' "$rendered" | grep -c 'nvidia.com/gpu: 1' || true)
+          test "$gpu_matches" -eq 2
+
       - name: Render (IngressRoute + Certificate + Let's Encrypt)
         run: |
           rendered=$(helm template release charts/odysseus --namespace odysseus \

@@ -72,6 +72,40 @@ kubectl -n odysseus exec deploy/ody-odysseus -- \
   cat /app/data/.initial_admin_password
 ```
 
+## GPU access
+
+GPU passthrough is disabled by default. Enable it for a node that exposes an
+NVIDIA GPU through the NVIDIA device plugin or GPU Operator (`nvidia.com/gpu`)
+and provides an `nvidia` RuntimeClass backed by the NVIDIA Container Runtime:
+
+```sh
+helm upgrade --install ody charts/odysseus \
+  --namespace odysseus --create-namespace \
+  --set odysseus.secrets.ODYSSEUS_ADMIN_PASSWORD=<password> \
+  --set odysseus.gpu.enabled=true
+```
+
+The chart then sets `runtimeClassName: nvidia` and adds `nvidia.com/gpu: 1` to
+both the pod's requests and limits. Adjust with `odysseus.gpu.count`,
+`odysseus.gpu.resourceName`, and `odysseus.gpu.runtimeClassName` if your cluster
+uses a different GPU resource name or RuntimeClass; leave `runtimeClassName`
+empty when the cluster's default runtime already supports GPU injection. An
+explicit `odysseus.resources` map is preserved while the GPU entry is merged
+into its requests and limits.
+
+Verify the pod sees the device:
+
+```sh
+kubectl -n odysseus exec deploy/ody-odysseus -- nvidia-smi -L
+```
+
+The Odysseus image is intentionally slim: GPU passthrough provides the device
+and driver libraries, not an inference engine. Install CUDA-enabled engines or
+llama.cpp builds through **Cookbook → Dependencies** (persisted in `/app/.local`)
+before starting GPU model servers. See the
+[setup guide](../../website/setup.md) for the same
+passthrough-versus-CUDA-userspace distinction.
+
 ## Traefik IngressRoute, certificates, and Let's Encrypt
 
 The chart replaces the standard Kubernetes `Ingress` with Traefik

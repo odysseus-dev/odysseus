@@ -31,6 +31,11 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "odysseus.serviceAccountName" . }}
+      {{- if .Values.odysseus.gpu.enabled }}
+      {{- with .Values.odysseus.gpu.runtimeClassName }}
+      runtimeClassName: {{ . | quote }}
+      {{- end }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -80,7 +85,21 @@ spec:
             timeoutSeconds: {{ .Values.odysseus.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ .Values.odysseus.readinessProbe.failureThreshold }}
           {{- end }}
-          {{- with .Values.odysseus.resources }}
+          {{- $resources := deepCopy (.Values.odysseus.resources | default dict) }}
+          {{- if .Values.odysseus.gpu.enabled }}
+          {{- $gpuResource := required "odysseus.gpu.resourceName is required when odysseus.gpu.enabled is true" .Values.odysseus.gpu.resourceName }}
+          {{- $gpuCount := int .Values.odysseus.gpu.count }}
+          {{- if lt $gpuCount 1 }}
+          {{- fail "odysseus.gpu.count must be a positive integer when odysseus.gpu.enabled is true" }}
+          {{- end }}
+          {{- $requests := deepCopy (index $resources "requests" | default dict) }}
+          {{- $limits := deepCopy (index $resources "limits" | default dict) }}
+          {{- $_ := set $requests $gpuResource $gpuCount }}
+          {{- $_ := set $limits $gpuResource $gpuCount }}
+          {{- $_ := set $resources "requests" $requests }}
+          {{- $_ := set $resources "limits" $limits }}
+          {{- end }}
+          {{- with $resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
