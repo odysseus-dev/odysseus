@@ -274,6 +274,118 @@ def email_mutation_scope(text):
     return frozenset(scope)
 
 
+# Flags on one message. They are reversible and move or send nothing.
+EMAIL_FLAG_ACTIONS = frozenset({'favorite', 'unfavorite', 'mark_read', 'mark_unread', 'mark_done', 'mark_undone'})
+# The mail tools that Full Access runs only for a change the user asked for.
+EMAIL_CHANGE_TOOLS = HIGH_IMPACT_EMAIL | {'manage_email_state'}
+_DIRECT_LEAD = re.compile(
+    r"\s*(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|great|perfect|thanks|now|then|next|first|finally|also|and|just|please"
+    r"|kindly|go\s+ahead(?:\s+and)?|(?:can|could|would|will)\s+you|i(?:'d|\s+would)\s+like\s+(?:you\s+)?to"
+    r"|i\s+(?:want|need)\s+(?:you\s+)?to|help\s+me(?:\s+to)?|let's)\b[\s,:]*)*", re.I)
+_CONFIRMATION = re.compile(
+    r"\s*(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please|go\s+ahead|do\s+it|do\s+that|confirm(?:ed)?)\b[\s,.!]*)+", re.I)
+_LATER = re.compile(r"\b(?:after|once|when|if|unless|until|before)\s+(?:i|you|we)\b", re.I)
+_MAIL_NOUN = re.compile(
+    r"\b(?:e-?mails?|mails?|messages?|inbox|uids?|newsletters?|spam|junk|senders?|threads?|unread|promotions?|ones?)\b", re.I)
+_OTHER_NOUN = re.compile(
+    r"\b(?:notes?|to-?dos?|tasks?|reminders?|lists?|calendars?|events?|meetings?|appointments?|documents?|docs?|files?"
+    r"|folders?|chats?|sessions?|conversations?|contacts?|memor(?:y|ies)|skills?|images?|photos?|pictures?|models?"
+    r"|code|lines?|functions?|tests?|branch(?:es)?|repo(?:sitory)?|settings?|tokens?|accounts?|nothing)\b", re.I)
+_MAIL_PRONOUN = re.compile(
+    r"\s*(?:it|them|those|these|that|this|all|both|everything)\b"
+    r"(?=\s*$|\s+(?:all|now|too|please|\d+|two|three|of|for|from|by|right|permanently|immediately|again|instead|as)\b)", re.I)
+_MAIL_FROM = re.compile(r"\bfrom\s+(?!(?:my|the|this|that|your|a|an)\b)\S", re.I)
+_MOVE = re.compile(r"(?:move|put|send)\s+(.*?)\s*\b(?:to|in|into)\s+(?:the\s+|my\s+)?(trash|bin|junk|spam|archive)\b", re.I)
+_MARK = re.compile(r"(?:mark|report|flag)\s+(.*?)\s*\b(?:as\s+)?(spam|junk|read|unread)\s*(?:please|now)?\s*$", re.I)
+_MOVE_ACTIONS = {'trash': 'delete', 'bin': 'delete', 'junk': 'junk', 'spam': 'junk', 'archive': 'archive',
+                 'read': 'mark_read', 'unread': 'mark_unread'}
+_CHANGE_WORDS = r"delete|remove|trash|discard|erase|archive|junk|unarchive|unsubscribe|unblock|block"
+_CHANGE_VERB = re.compile(r"(" + _CHANGE_WORDS + r")\b", re.I)
+_SEND_LEAD = re.compile(r"(?:send|forward|deliver)\b", re.I)
+_SEND_ELSEWHERE = re.compile(r"\b(?:to|in|into)\s+(?:(?:my|the|this|that|a|an|another|other|new)\s+)*" + _OTHER_NOUN.pattern, re.I)
+_REPLY_LEAD = re.compile(
+    r"(?:reply|respond|write\s+back)\s+to\s+(?!me\b|(?:(?:my|the|this|that|following)\s+)*(?:questions?|prompt)\b)\S", re.I)
+_EMAIL_NAME = re.compile(r"[Ee]-?mail\s+[A-Z][\w'-]+(?:\s*$|\s+(?:the|a|an|about|my|to|this|it)\b)")
+
+
+# "Delete that email" points at a message. Elsewhere "that" starts quoted content.
+_THAT_MAIL = re.compile(r"\b(" + _CHANGE_WORDS + r"|move|mark|report|send|forward|(?:reply|respond)\s+to)\s+that\b", re.I)
+
+
+def _names_mail(target):
+    """Whether the object of a change is mail, and not a note, a file or the like."""
+    other = _OTHER_NOUN.search(target)
+    mail = _MAIL_NOUN.search(target)
+    if mail:
+        return other is None or mail.start() < other.start()
+    return other is None and bool(_MAIL_PRONOUN.match(target) or _MAIL_FROM.search(target))
+
+
+def requested_email_changes(text, history=()):
+    """The mail changes the user's own message orders, as {tool: actions or None for every action}.
+
+    ``email_mutation_scope`` decides what may be proposed, and the user still
+    answers a question there. These changes run without one, so the message has
+    to order the change itself: "delete those", not "which should I delete".
+    Any other wording is not an error. It leads to the approval question.
+
+    ``history`` holds the user's own earlier messages only. A bare "yes" repeats
+    the last of them; what the assistant or a tool wrote never counts.
+    """
+    text = normalize_request_text(text)
+    if _CONFIRMATION.fullmatch(text):
+        earlier = [normalize_request_text(item) for item in history if isinstance(item, str) and item.strip()]
+        if earlier and earlier[-1].strip() == text.strip():
+            earlier.pop()
+        text = earlier[-1] if earlier else ''
+    changes, bulk, state = {}, set(), set()
+    if explicitly_read_only_request(text):
+        return changes
+    for clause in _operation_clauses(_THAT_MAIL.sub(r"\1 this", routing_surface(text))):
+        order = clause[_DIRECT_LEAD.match(clause).end():]
+        if _LATER.search(order) or _USER_OWN_AFTER.search(order):
+            continue
+        action, target = None, ''
+        moved = _MOVE.match(order) or _MARK.match(order)
+        verb = _CHANGE_VERB.match(order)
+        if moved:
+            action, target = _MOVE_ACTIONS[moved[2].casefold()], moved[1]
+        elif verb:
+            action, target = verb[1].casefold(), order[verb.end():]
+            if action in {'remove', 'trash', 'discard', 'erase'}:
+                action = 'delete'
+        if action == 'unsubscribe':
+            changes['unsubscribe_email'] = None
+        elif action == 'block':
+            if not _OTHER_NOUN.search(target) and re.match(r'\s+(?!(?:out|off|time)\b)[^\s\d]', target, re.I):
+                changes['block_sender'] = None
+        elif action == 'unblock':
+            state.add('unblock_sender')
+        elif action is not None:
+            if not _names_mail(target):
+                continue
+            if action == 'unarchive':
+                state.add('unarchive')
+                continue
+            bulk.add(action)
+            if action in {'delete', 'archive'}:
+                changes[action + '_email'] = None
+        elif _REPLY_LEAD.match(order):
+            changes['reply_to_email'] = None
+        elif _SEND_LEAD.match(order):
+            to_chat = re.match(r'\w+\s+me\b', order, re.I) and not re.search(
+                r'\ban?\s+e-?mail\b|\b(?:by|via)\s+e-?mail\b|@', order, re.I)
+            if not to_chat and not _SEND_ELSEWHERE.search(order):
+                changes.update(send_email=None, reply_to_email=None)
+        elif re.match(_EMAIL_USE, order, re.I) or _EMAIL_NAME.match(order):
+            changes['send_email'] = None
+    if bulk:
+        changes['bulk_email'] = frozenset(bulk)
+    if state:
+        changes['manage_email_state'] = frozenset(state)
+    return changes
+
+
 _EXPLICIT_RUN = re.compile(
     r"^\s*(?:(?:please|can\s+you|could\s+you)\s+)?(?:run|execute)\s+\S+", re.I)
 # "shell script" is a file, not a request to execute. The medium has to be the shell itself.

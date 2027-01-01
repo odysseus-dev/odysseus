@@ -703,16 +703,10 @@ class SemanticIntent:
     required_read: RequiredReadOperation | None
 
 
-def interpret_request(request_text, *, history=(), workspace=None, active_document=False,
-                      image_attachment=False):
-    if not isinstance(request_text, str):
-        raise TypeError("Intent requires request text")
-    # Routing may use model/tool history. Admission may only inherit intent
-    # from trusted user requests; a model's proposal or attempted tool call
-    # cannot establish a new authorized operation class.
-    history = tuple(history or ())
+def _trusted_user_rows(history):
+    """The user's own earlier messages, without injected context or tool results."""
     trusted_history = []
-    for row in history:
+    for row in history or ():
         get = row.get if isinstance(row, dict) else lambda key, default=None: getattr(row, key, default)
         metadata = get("metadata") or {}
         if isinstance(metadata, str):
@@ -723,6 +717,22 @@ def interpret_request(request_text, *, history=(), workspace=None, active_docume
         if (get("role") == "user" and isinstance(metadata, dict)
                 and metadata.get("trusted") is not False and not metadata.get("tool_gate_untrusted")):
             trusted_history.append({"role": "user", "content": get("content", "")})
+    return trusted_history
+
+
+def _trusted_user_texts(history):
+    return [row["content"] for row in _trusted_user_rows(history) if isinstance(row["content"], str)]
+
+
+def interpret_request(request_text, *, history=(), workspace=None, active_document=False,
+                      image_attachment=False):
+    if not isinstance(request_text, str):
+        raise TypeError("Intent requires request text")
+    # Routing may use model/tool history. Admission may only inherit intent
+    # from trusted user requests; a model's proposal or attempted tool call
+    # cannot establish a new authorized operation class.
+    history = tuple(history or ())
+    trusted_history = _trusted_user_rows(history)
     families = requested_capabilities(request_text, trusted_history,
         active_document=active_document, workspace=bool(workspace), image_attachment=image_attachment)
     selected = selected_tools_for_request(request_text)
@@ -899,7 +909,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         resolve_capabilities, presentation_text, workspace_presentation, WORKSPACE_TOOLS,
         email_service_intent, workspace_email_tools, explicit_execution_request, explanatory_request,
         EXACT_WORKSPACE_WRITERS, canonical_observation_tools, cookbook_proposals, explicit_manager_write,
-        explicitly_read_only_request)
+        explicitly_read_only_request, requested_email_changes, EMAIL_CHANGE_TOOLS, EMAIL_FLAG_ACTIONS)
     explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None and not full_access else None
     if explicit_write is not None:
         tools.add(explicit_write[0])
@@ -998,6 +1008,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         # backends and policy ceiling.
         effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
         granted_map = {g.tool: g for g in grants}
+        email_changes = requested_email_changes(request_text, _trusted_user_texts(history))
         for name in sorted(tools):
             canon = canonical_tool(name)
             if canon in resolution.denied or effective_policy.blocks(canon):
@@ -1007,6 +1018,17 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             if canon in external_tools and canon in WORKSPACE_TOOLS:
                 continue
             if canon in WORKSPACE_TOOLS and canon not in {"read_file", "grep", "glob", "ls", "get_workspace"} and not execution_allowed:
+                continue
+            if canon in EMAIL_CHANGE_TOOLS and email_changes.get(canon, frozenset()) is not None:
+                # Mail holds text from other people. A change the user did not
+                # order can still be proposed, and the user answers for it.
+                actions = email_changes.get(canon, frozenset())
+                if canon == "manage_email_state":
+                    actions |= EMAIL_FLAG_ACTIONS | {"list_blocked"}
+                granted_map.pop(canon, None)
+                if actions:
+                    granted_map[canon] = OperationGrant(canon, actions)
+                approvable.add(canon)
                 continue
             if canon == "private_browser":
                 granted_map[canon] = OperationGrant(
