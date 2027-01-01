@@ -469,25 +469,36 @@ def test_full_access_follows_the_request(monkeypatch, granted, inherited, settin
         assert clean_agent_preview.preview_admin_full_access_enabled("alice") is expected
 
 
-@pytest.mark.parametrize("model", MODELS)
-def test_email_approval_identifies_the_same_message_after_reload(signed_in, model):
-    result = signed_in["email stored"][model]
-    assert result["steps"][0]["own_engine"] == (model == "Ajax")
+def test_email_approval_identifies_a_stored_message_after_reload(signed_in):
+    result = signed_in["email stored"]["regular"]
+    assert not result["steps"][0]["own_engine"]
     assert result.get("reloaded") == [True], result
     assert result["email"]["messages"] == [
         {"uid": "42", "sender": "News <news@example.invalid>", "subject": "Stored subject"},
     ]
     assert result["resolved"] == ["deny"]
 
+
+@pytest.mark.parametrize("model", MODELS)
+def test_email_approval_identifies_a_listed_message_after_reload(signed_in, model):
     listed = signed_in["email listed"][model]
+    assert listed["steps"][0]["own_engine"] == (model == "Ajax")
     assert listed.get("reloaded") == [True], listed
     assert listed["email"]["messages"] == [
         {"uid": "41", "sender": "News (news@example.invalid)", "subject": "Fresh news"},
     ]
 
 
-@pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("label", ["email follow up", "email approved listing"])
+# Ajax changes the user's own mail without asking until it has read mail in the same turn.
+@pytest.mark.parametrize("label", ["email stored", "email follow up"])
+def test_ajax_changes_mail_without_an_approval_card(signed_in, label):
+    step = signed_in[label]["Ajax"]["steps"][-1]
+    assert step["own_engine"] and step["cards"] == [], step
+
+
+@pytest.mark.parametrize("label,model", [
+    ("email follow up", "regular"), ("email approved listing", "Ajax"), ("email approved listing", "regular"),
+])
 def test_email_approval_after_a_turn_boundary(signed_in, model, label):
     result = signed_in[label][model]
     assert result["steps"][0]["own_engine"] == (model == "Ajax")
