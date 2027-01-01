@@ -117,6 +117,7 @@ _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
     'Unresolved video target: this ID was not supplied by the user or observed in a successful tool result. Do not guess it from the title. Open/read the referenced browser link or call youtube_tool latest_channel_video for the observed channel, then use its returned ID.',
     'inspect_media exports only extract video stills and require an explicit timestamp plus output_path for every item. First inspect the video to find the timestamp; use write_file or python to author a diagram or other new artifact.',
     'web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.',
+    SEND_AFTER_UNKNOWN,
     COMMANDS_OFF_HELP,
     EMAIL_ALREADY_WRITTEN,
     TOOL_OFF_HELP,

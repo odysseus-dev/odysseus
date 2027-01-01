@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 sys.modules['fastembed'] = MagicMock()
-SCRIPTS, RESULTS, CALLS, REPORTS = {}, {}, [], []
+SCRIPTS, RESULTS, CALLS, REPORTS, TOLD = {}, {}, [], [], []
 
 
 class Model(BaseHTTPRequestHandler):
@@ -38,6 +38,8 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['content-length'])))
         script = SCRIPTS.get(body['model'], [])
+        if body['model'] in SCRIPTS:
+            TOLD[:] = [str(m.get('content')) for m in body['messages'] if m.get('role') == 'tool'] or TOLD
         step = script.pop(0) if body.get('tools') and script else 'Finished.'
         if isinstance(step, str):
             delta, finish = {'content': step}, 'stop'
@@ -118,7 +120,7 @@ async def main():
                 # Each engine lists the mail tools under its own names.
                 SCRIPTS[model] = [step if isinstance(step, str) or kind == 'Ajax'
                                   else [step[0].removeprefix('mcp__email__'), step[1]] for step in script]
-                REPORTS[:], CALLS[:] = [report], []
+                REPORTS[:], CALLS[:], TOLD[:] = [report], [], []
                 response = await client.post('/api/chat_stream', data={
                     'session': sid, 'mode': 'agent', 'use_rag': 'false', 'no_memory': 'true',
                     'no_documents': 'true', 'message': message})
@@ -128,7 +130,7 @@ async def main():
                 saved = (await client.get(f'/api/history/{sid}')).json()
                 saved = saved.get('history', saved) if isinstance(saved, dict) else saved
                 RESULTS.setdefault(label, {})[kind] = {
-                    'calls': list(CALLS), 'own_engine': bool(metrics.get('clean_v3_preview')),
+                    'calls': list(CALLS), 'told': list(TOLD), 'own_engine': bool(metrics.get('clean_v3_preview')),
                     'saved': [m['content'] for m in saved if m.get('role') == 'assistant'][-1],
                     'shown': [e['content'] for e in events if e.get('type') == 'final_response'][-1:]}
 
@@ -221,6 +223,8 @@ def test_nothing_more_is_sent_after_an_unknown_send(played, model):
     assert turn["calls"] == ["draft_email", "send_email"]
     assert OUTCOMES["send", "unknown"][1] in turn["saved"] and "couldn't" not in turn["saved"]
     assert "try again" not in turn["saved"]
+    # The model learns why, and is not asked to correct the call and retry.
+    assert "may already have arrived" in turn["told"][-1] and "Check its arguments" not in " ".join(turn["told"])
 
 
 @pytest.mark.parametrize("model", MODELS)

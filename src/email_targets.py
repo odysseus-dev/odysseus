@@ -10,7 +10,6 @@ import json
 import re
 from dataclasses import dataclass
 
-from backend.agent.mail_outcomes import is_outcome_note
 from src.turn_contract import canonical_tool
 
 MOVE_TOOLS = frozenset({'delete_email', 'archive_email', 'bulk_email'})
@@ -380,6 +379,9 @@ def _request(user_text, previous_answer):
     words = re.findall(r"[^\W\d_]+", user_text.casefold())
     if not _YES.match(user_text.strip()) or not _YES_WORDS.issuperset(words):
         return user_text
+    # Loaded here because mail_outcomes needs capabilities, which may itself be loading this module.
+    from backend.agent.mail_outcomes import is_outcome_note
+
     lines = str(previous_answer or '').strip().splitlines()
     while lines and (not lines[-1].strip() or is_outcome_note(lines[-1])):
         lines.pop()

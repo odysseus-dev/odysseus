@@ -8,6 +8,9 @@ from __future__ import annotations
 import asyncio
 import json
 import smtplib
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -275,6 +278,13 @@ def test_a_failed_repeat_does_not_undo_a_success(tmp_path, monkeypatch):
     missing = "Error: No matching UIDs found in INBOX; 0 of 2 email(s) moved to Trash."
     steps = [(DELETE_TWO, TRASHED), (DELETE_TWO, missing)]
     assert answer(tmp_path, monkeypatch, steps, "Done.")[0] == "2 emails were moved to Trash."
+
+
+@pytest.mark.parametrize("module", ["backend.agent.capabilities", "backend.agent.mail_outcomes", "src.email_targets"])
+def test_each_module_loads_first_in_a_fresh_process(module):
+    run = subprocess.run([sys.executable, "-B", "-c", f"import {module}"], cwd=Path(__file__).parents[1],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    assert run.returncode == 0, run.stderr[-2000:]
 
 
 def test_where_the_emails_are_now_is_checked_too(tmp_path, monkeypatch):
