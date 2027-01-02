@@ -93,7 +93,7 @@ The source tree reads **162** `ODYSSEUS_*` variables: 93 an operator may want to
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_BROWSER_AUTO_INSTALL` | `'1'` | `src/browser_tool.py` | Odysseus downloads the browser tool and a Chrome (about 200 MB) when they are missing. Set to 0, false, no, off or empty to turn that off. |
+| `ODYSSEUS_BROWSER_AUTO_INSTALL` | `'1'` | `src/browser_tool.py` | Odysseus downloads the browser tool and the ungoogled-chromium browser (about 200 MB) when they are missing. Set to 0, false, no, off or empty to turn that off. To use your own browser, set AGENT_BROWSER_EXECUTABLE_PATH to its program. |
 | `ODYSSEUS_BROWSER_EXECUTABLE` | `''` | `src/builtin_mcp.py` | Absolute path to the Chrome or Chromium binary. Empty searches the usual names, then lets Playwright MCP pick its own browser. |
 | `ODYSSEUS_BROWSER_ISOLATED` | `'1'` | `src/builtin_mcp.py` | Security-relevant. On by default, adding `--isolated` so each browser session starts clean. Set 0, false or no to keep a persistent profile. |
 | `ODYSSEUS_BROWSER_MCP_CACHE` | `os.path.join(DATA_DIR, 'local', 'playwright-mcp-cache')` | `src/builtin_mcp.py` | Cache directory handed to the browser MCP server, so its npm download survives a container rebuild. |

@@ -35,6 +35,7 @@ async function setup() {
     Object.assign(window, {
       uiModule: { esc, scrollHistory: noop, showToast: value => window.toasts.push(value), showError: error => { throw Error(error); }, el: id => document.getElementById(id), captureHistoryScroll: () => ({ y: scrollY }), restoreHistoryScroll: s => scrollTo(0, s.y) },
       hideWelcomeScreen: noop, stripToolBlocks: text => text,
+      userModePill: () => null, createUserMsgFooter: () => document.createElement('div'),
       _renderAssistantBody: text => window._linkifyEmailReferencesInHtml(markdownModule.processWithThinking(text)),
       resolveDocumentPlaceholderLinks: x => x,
       replyModelPair: () => ({ actualModel: 'test', requestedModel: 'test' }),
@@ -71,6 +72,7 @@ async function setup() {
     window._toolHasEmailResults = (0, eval)('(' + toolHasEmail + ')');
     window.buildFollowups = (0, eval)('(' + buildFollowups + ')');
     window.addMessage = (0, eval)('(' + addMessage + ')');
+    window.offerAnswerNow = () => {};
     window.resumeStream = (0, eval)('(' + resume + ')');
     window.chatRenderer = { toolPresentation, renderAskUserCard, addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
     let controller;
@@ -145,6 +147,63 @@ test('saved streamed answer survives untagged reasoning-shaped opener and keeps 
     assert.doesNotMatch(result.thinkingText, /I'll open Google Maps/);
     assert.equal(result.thinkingCollapsed, true);
     assert.equal(result.unchanged, true);
+  } finally { await page.close(); }
+});
+
+test('user prose that looks like model reasoning is never folded into a thinking section', async () => {
+  const page = await setup();
+  try {
+    const prompts = [
+      'I need a **short** summary of this file.',
+      'We need to fix the login page.\n\nHere is the error I get.',
+      'Let me check one thing: does this run on Linux?',
+      'The user list is empty after a restart. Yes, every time.',
+      'Thinking: should we ship on Friday?',
+      'Why does <think>this tag</think> disappear?',
+    ];
+    for (const fromHistory of [false, true]) {
+      const results = await page.evaluate(({ prompts, fromHistory }) => prompts.map(prompt => {
+        document.querySelector('#chat-history').replaceChildren();
+        addMessage('user', prompt, null, fromHistory ? { _fromHistory: true } : undefined);
+        const body = document.querySelector('.msg-user .body');
+        return { text: body.textContent, sections: body.querySelectorAll('.thinking-section').length, bold: body.querySelector('strong')?.textContent || '' };
+      }), { prompts, fromHistory });
+      const words = value => value.replaceAll('**', '').replace(/\s+/g, ' ').trim();
+      results.forEach((result, index) => {
+        assert.equal(result.sections, 0, prompts[index]);
+        assert.equal(words(result.text), words(prompts[index]));
+      });
+      assert.equal(results[0].bold, 'short');
+    }
+  } finally { await page.close(); }
+});
+
+test('document edit instruction that looks like model reasoning stays visible', async () => {
+  const page = await setup();
+  try {
+    const result = await page.evaluate(() => {
+      addMessage('user', 'In the document, edit this specific text (line 3):\n```\nold text\n```\n\nInstruction: I need this to sound friendlier.');
+      const body = document.querySelector('.msg-user .body');
+      return { text: body.textContent, sections: body.querySelectorAll('.thinking-section').length };
+    });
+    assert.equal(result.sections, 0);
+    assert.match(result.text, /Doc edit: line 3\s+I need this to sound friendlier\./);
+  } finally { await page.close(); }
+});
+
+test('assistant reasoning is still folded, tagged or not', async () => {
+  const page = await setup();
+  try {
+    const results = await page.evaluate(() => ['<think>Checking the file.</think>It is valid.', 'The user wants a short answer.\n\nSure, it is valid.'].map(reply => {
+      document.querySelector('#chat-history').replaceChildren();
+      addMessage('assistant', reply, 'test');
+      const body = document.querySelector('.msg-ai .body');
+      return { sections: body.querySelectorAll('.thinking-section').length, text: body.textContent };
+    }));
+    for (const result of results) {
+      assert.equal(result.sections, 1);
+      assert.match(result.text, /it is valid\./i);
+    }
   } finally { await page.close(); }
 });
 

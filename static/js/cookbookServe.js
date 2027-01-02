@@ -7,7 +7,7 @@
 import uiModule from './ui.js?v=20261231release104';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
-import { modelColor } from './chatRenderer.js?v=20270102chatfollowups1';
+import { modelColor } from './chatRenderer.js?v=20270102userprose1';
 import {
   bindMenuDismiss,
   dismissOrRemove,
@@ -25,12 +25,13 @@ import {
 import {
   _ggufFilesForModel, _runnableGgufFiles, _selectedGgufSizeGb, _projectorGgufFiles, _ggufFileLabel,
   _serveTaskDisplayName, _adapterGgufFiles, _savedFileChoice, _withCurrentSnapshot,
+  _hasReadyGgufModel, _primaryGgufFiles, _resumeDownloadFilter,
 } from './cookbook/domain/serve/ggufFiles.js';
 import { contextGbPerToken } from './cookbook/domain/serve/contextMemory.js';
 import { sshCommand, sshScript } from './cookbook/domain/server/remoteCommand.js';
 import { formatServeCommand, serveCommandToRun } from './cookbook/domain/serve/commandText.js';
 import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
-import { isAjaxModel, ajaxServeDefault, ajaxLoraModules, ajaxRouterCmd, ajaxVllmMtp, isAjaxRouterTask, ROUTER_PORT } from './cookbookAjax.js';
+import { isAjaxModel, ajaxDownloadFilter, ajaxServeDefault, ajaxLoraModules, ajaxRouterCmd, ajaxVllmMtp, isAjaxRouterTask, ROUTER_PORT } from './cookbookAjax.js';
 import { listeningPorts, nextFreePort } from './cookbookPorts.js';
 
 // Shared state/functions injected by init()
@@ -756,6 +757,7 @@ async function _fetchServeRuntimePackage(panel, backend) {
     params.set('host', target.host);
     if (target.port) params.set('ssh_port', target.port);
   }
+  if (target.platform) params.set('platform', target.platform);
   if (target.venv) params.set('venv', target.venv);
   if (repo) params.set('model_hint', repo);
   params.set('only', packageName);
@@ -839,6 +841,14 @@ function _isIncompleteCachedModel(model) {
     model.status === 'stalled'
     || model.has_incomplete
     || (model.status === 'downloading' && !_isActivelyDownloading(model.repo_id))
+  );
+}
+
+function _canServeCachedModel(model) {
+  return !!model && (
+    model.status === 'ready'
+    || (!(model.status === 'downloading' && _isActivelyDownloading(model.repo_id))
+      && _isIncompleteCachedModel(model) && _hasReadyGgufModel(model, isAjaxModel(model.repo_id)))
   );
 }
 
@@ -1135,7 +1145,7 @@ function _rerenderCachedModels() {
         : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
       const items = [];
       items.push({ label: _favNow ? 'Unfavorite' : 'Favorite', icon: _favIco, action: 'favorite' });
-      if (m && m.status === 'ready') items.push({ label: 'Serve', icon: _serveIco, action: 'serve' });
+      if (_canServeCachedModel(m)) items.push({ label: 'Serve', icon: _serveIco, action: 'serve' });
       if (m && (m.status === 'downloading' || m.status === 'stalled' || m.has_incomplete)) {
         items.push({ label: 'Resume download', icon: _retryIco, action: 'retry' });
       }
@@ -1235,15 +1245,20 @@ function _rerenderCachedModels() {
       if (m.status !== 'ready') {
         if (m.status === 'downloading' && _isActivelyDownloading(m.repo_id)) {
           uiModule.showToast?.(`${(m.name || m.repo_id || 'Model').split('/').pop()} is still downloading.`);
+          return;
         } else if (_isIncompleteCachedModel(m)) {
-          await _promptResumeIncompleteModel(m, item);
+          if (!_hasReadyGgufModel(m, isAjaxModel(m.repo_id))) {
+            await _promptResumeIncompleteModel(m, item);
+            return;
+          }
         } else if (m.status === 'downloading') {
           uiModule.showToast?.('Refreshing cached model status…');
           _fetchCachedModels(true);
+          return;
         } else {
           uiModule.showToast?.(`${(m.name || m.repo_id || 'Model').split('/').pop()} is not ready yet.`);
+          return;
         }
-        return;
       }
 
       if (_isRouterOnly(m)) {
@@ -1276,6 +1291,14 @@ function _rerenderCachedModels() {
         if (!found) {
           uiModule.showToast(`${repo.split('/').pop()} is no longer on this machine. Download it again to launch it.`, 8000);
           _fetchCachedModels(true);
+          return;
+        }
+        if (!_canServeCachedModel(m)) {
+          if (_isIncompleteCachedModel(m)) {
+            await _promptResumeIncompleteModel(m, item);
+          } else {
+            uiModule.showToast?.(`${(m.name || m.repo_id || 'Model').split('/').pop()} is not ready yet.`);
+          }
           return;
         }
       }
@@ -1371,7 +1394,8 @@ function _rerenderCachedModels() {
       const _kvSelected = svx('vllm_kv_cache_dtype', _kvAutoDefault);
       const vllmKvCacheOpts = ['auto','fp8'].map(d => `<option value="${d}"${_kvSelected===d?' selected':''}>${d}</option>`).join('');
       const _l = (name, tip) => `<span>${name}<span class="hwfit-hint" title="${tip}">?</span></span>`;
-      const _ggufChoices = _runnableGgufFiles(m);
+      const _readyChoices = _primaryGgufFiles(m);
+      const _ggufChoices = _readyChoices.length ? _readyChoices : _runnableGgufFiles(m);
       const _savedGguf = _savedFileChoice(_ggufChoices, String(sv('gguf_file', '') || ''));
       const _preferredGgufInclude = String(sv('_preferredGgufInclude', '') || '').replace(/\*/g, '').toLowerCase();
       const _preferredGguf = _preferredGgufInclude
@@ -1428,9 +1452,11 @@ function _rerenderCachedModels() {
       // the user CAN still hit Launch (vLLM/llama-server will start, then
       // crash trying to read missing shards), but they should know.
       if (m && (m.status === 'downloading' || m.status === 'stalled' || m.has_incomplete)) {
-        const _warnText = m.status === 'stalled'
-          ? `This model looks like a stale download shell (${esc(m.size || '0 KB')}). The weights aren't on disk — the serve will fail to load. Re-download first, or pick another model.`
-          : `This model's download isn't complete yet (${esc(m.size || 'partial')}). The serve will start but is likely to crash on a missing shard. Wait for the download to finish, or relaunch after it's done.`;
+        const _warnText = _hasReadyGgufModel(m, isAjaxModel(m.repo_id))
+          ? 'Another download in this repository did not finish, but the complete GGUF file(s) below are ready to launch. Use the card menu to resume or delete the unfinished download.'
+          : m.status === 'stalled'
+            ? `This model looks like a stale download shell (${esc(m.size || '0 KB')}). The weights aren't on disk — the serve will fail to load. Re-download first, or pick another model.`
+            : `This model's download isn't complete yet (${esc(m.size || 'partial')}). The serve will start but is likely to crash on a missing shard. Wait for the download to finish, or relaunch after it's done.`;
         panelHtml += `<div class="hwfit-serve-warn" style="margin:0 0 8px;padding:6px 10px;border-radius:5px;font-size:11px;background:color-mix(in srgb, var(--color-warning, #f0ad4e) 14%, transparent);border:1px solid color-mix(in srgb, var(--color-warning, #f0ad4e) 40%, transparent);color:var(--color-warning, #f0ad4e);display:flex;gap:6px;align-items:flex-start;line-height:1.4;"><span aria-hidden="true">⚠</span><span>${_warnText}</span></div>`;
       }
       panelHtml += `<div class="hwfit-serve-vision-warn" style="display:none;margin:0 0 8px;padding:6px 10px;border-radius:5px;font-size:11px;background:color-mix(in srgb, var(--color-warning, #f0ad4e) 14%, transparent);border:1px solid color-mix(in srgb, var(--color-warning, #f0ad4e) 40%, transparent);color:var(--color-warning, #f0ad4e);gap:6px;align-items:flex-start;line-height:1.4;"><span aria-hidden="true">⚠</span><span>Vision is enabled, but no mmproj GGUF projector was found in the cached model scan. Download an mmproj-*.gguf for this model, then refresh the cached model list before launching.</span></div>`;
@@ -1851,7 +1877,8 @@ function _rerenderCachedModels() {
         const backend = f.backend || 'vllm';
         const serveModel = (f.model_path || '').trim() || (m.is_local_dir && m.path ? `${m.path}/${repo}` : repo);
         if (backend === 'llamacpp') {
-          const ggufChoices = _runnableGgufFiles(m);
+          const readyChoices = _primaryGgufFiles(m);
+          const ggufChoices = readyChoices.length ? readyChoices : _runnableGgufFiles(m);
           const selectedGguf = ggufChoices.find(file => file.rel_path === f.gguf_file);
           // For multi-part GGUFs, llama.cpp requires the first split
           // (-00001-of-NNNNN.gguf). Prefer it (sorted, so UD-IQ4_XS/001 comes
@@ -1890,7 +1917,7 @@ function _rerenderCachedModels() {
         }
         let cmd = _buildServeCmd(f, serveModel, backend);
         // The repo name alone would be looked up, and downloaded again, in the default cache.
-        if (m.hub_dir && serveModel === repo && !['llamacpp', 'ollama'].includes(backend) && f.platform !== 'windows') cmd = `HF_HUB_CACHE=${_shellQuote(m.hub_dir)} ${cmd}`;
+        if (m.hub_dir && serveModel === repo && !['llamacpp', 'ollama'].includes(backend) && !(f.host && f.platform === 'windows')) cmd = `HF_HUB_CACHE=${_shellQuote(m.hub_dir)} ${cmd}`;
         if (f.extra && f.extra.trim()) cmd += ' ' + f.extra.trim();
         const missingVisionProjector = backend === 'llamacpp' && !!f.vision && !f._mmproj_path;
         panel._visionMissingProjector = missingVisionProjector;
@@ -4011,6 +4038,33 @@ async function _deleteCachedModel(repo, itemEl, skipConfirm = false, model = nul
   }
 }
 
+function _readSavedCookbookTasks() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('cookbook-tasks') || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function _openGgufPickerForResume(repo, short) {
+  const modal = document.getElementById('cookbook-modal');
+  const dlTab = modal?.querySelector('.cookbook-tab[data-backend="Search"]')
+    || document.querySelector('.cookbook-tab[data-backend="Search"]');
+  if (dlTab && !dlTab.classList.contains('active')) dlTab.click();
+  const dlFoldBody = document.getElementById('cookbook-dl-tab-fold-body');
+  if (dlFoldBody?.classList.contains('is-folded')) {
+    document.getElementById('cookbook-dl-tab-fold')?.click();
+  }
+  const dlInput = document.getElementById('cookbook-dl-repo');
+  if (dlInput) {
+    dlInput.value = repo;
+    dlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    dlInput.focus();
+  }
+  uiModule.showToast?.(`Choose which GGUF version of ${short} to resume downloading.`);
+}
+
 async function _promptResumeIncompleteModel(m, itemEl = null) {
   const repo = m?.repo_id || itemEl?.dataset?.repo || '';
   if (!repo) return;
@@ -4025,12 +4079,23 @@ async function _promptResumeIncompleteModel(m, itemEl = null) {
     { confirmText: 'Resume download', cancelText: 'Not now' }
   );
   if (!ok) return;
+  const _target = _serverFromCacheSelection();
+  let filter = _resumeDownloadFilter(m, _readSavedCookbookTasks(), _target.host || '');
+  if (filter?.include && !filter.exclude && isAjaxModel(repo)) {
+    filter = ajaxDownloadFilter(repo, filter.include);
+  }
+  if (!filter && (m?.is_gguf || _repoLooksGgufLike(m, repo))) {
+    _openGgufPickerForResume(repo, short);
+    return;
+  }
   uiModule.showToast?.(`Resuming ${short}…`);
-  _retryCachedModel(repo, m);
+  _retryCachedModel(repo, m, filter);
 }
 
-function _retryCachedModel(repo, m) {
+function _retryCachedModel(repo, m, filter = null) {
   const payload = { repo_id: repo, disable_xet: true };
+  if (filter?.include) payload.include = filter.include;
+  if (filter?.exclude) payload.exclude = filter.exclude;
   if (_envState.hfToken) payload.hf_token = _envState.hfToken;
   const _target = _serverFromCacheSelection();
   const srv = _target.server || {};

@@ -428,7 +428,7 @@ def _calendar_list_summary_from_tool_output(
             return raw_when
 
         def time_label(dt: datetime) -> str:
-            return dt.strftime("%-I:%M %p")
+            return f"{dt.hour % 12 or 12}:{dt.strftime('%M %p')}"
 
         start_date = f"{start.strftime('%b')} {start.day}"
         if start.date() == end.date():
@@ -936,7 +936,8 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
     _spec_keep_pre_router_contract(None, None)
     if (turn_contract is None
             or getattr(turn_contract, "routing_experiment", "") in {"spec-router", "spec-policy-denied"}
-            or (tool_policy is not None and tool_policy.block_all_tool_calls)):
+            or (tool_policy is not None and tool_policy.block_all_tool_calls)
+            or set(turn_contract.offered) == {"private_browser"}):
         return turn_contract
     if os.getenv("ODYSSEUS_SPEC_MODE", "strict").strip().lower() not in {"strict", "additive"}:
         return turn_contract

@@ -607,8 +607,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_BROWSER_AUTO_INSTALL": (
         "Browser automation", USER,
-        "Odysseus downloads the browser tool and a Chrome (about 200 MB) when they "
-        "are missing. Set to 0, false, no, off or empty to turn that off.",
+        "Odysseus downloads the browser tool and the ungoogled-chromium browser (about 200 MB) when they "
+        "are missing. Set to 0, false, no, off or empty to turn that off. To use your own "
+        "browser, set AGENT_BROWSER_EXECUTABLE_PATH to its program.",
     ),
     "ODYSSEUS_BROWSER_NAMESPACE": (
         "Browser automation", USER,

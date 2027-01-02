@@ -73,6 +73,20 @@ def _ensure_positive_duration(start_dt, end_dt, all_day):
     return end_dt
 
 
+def _end_without_dtend(comp, start_dt, all_day):
+    """End of a VEVENT that has no DTEND: DURATION when given, else the default span.
+
+    ``start_dt`` is the stored (naive UTC) start, so hours stay exact across a
+    DST change in the source zone.
+    """
+    span = getattr(comp.get("duration"), "dt", None)
+    if not isinstance(span, timedelta):
+        span = timedelta()
+    elif all_day:
+        span = timedelta(days=span.days)
+    return _ensure_positive_duration(start_dt, start_dt + span, all_day)
+
+
 # Single-user fallback identity. Used only when:
 #   1. The app is configured for single-user (no auth middleware), AND
 #   2. The request didn't resolve to an authenticated user.
@@ -1825,7 +1839,10 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 if all_day:
                     start_dt = datetime(dt_val.year, dt_val.month, dt_val.day)
                     dtend = comp.get("dtend")
-                    end_dt = datetime(dtend.dt.year, dtend.dt.month, dtend.dt.day) if dtend else start_dt + timedelta(days=1)
+                    end_dt = (
+                        datetime(dtend.dt.year, dtend.dt.month, dtend.dt.day)
+                        if dtend else _end_without_dtend(comp, start_dt, all_day)
+                    )
                 else:
                     if hasattr(dt_val, 'tzinfo') and dt_val.tzinfo is not None:
                         start_dt = dt_val.astimezone(_tz.utc).replace(tzinfo=None)
@@ -1840,7 +1857,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                         else:
                             end_dt = d_end
                     else:
-                        end_dt = start_dt + timedelta(hours=1)
+                        end_dt = _end_without_dtend(comp, start_dt, all_day)
 
                 end_dt = _ensure_positive_duration(start_dt, end_dt, all_day)
 
@@ -1884,6 +1901,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     async def export_ics(request: Request, cal_id: str):
         """Export a calendar as .ics file."""
         from fastapi.responses import Response
+        from icalendar import Timezone
 
         owner = _require_user(request)
         db = SessionLocal()
@@ -1900,13 +1918,23 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 "PRODID:-//Odysseus//Calendar//EN",
                 f"X-WR-CALNAME:{_ics_escape(cal.name)}",
             ]
+            # A repeating event recurs in its source zone: written in UTC, BYDAY
+            # lands on another weekday and the time drifts across DST.
+            zones = {ev.uid: _source_zone(ev) for ev in events if ev.rrule}
+            for tzid in sorted({zone.key for zone in zones.values() if zone}):
+                lines.append(Timezone.from_tzid(tzid).to_ical().decode().rstrip())
             for ev in events:
+                zone = zones.get(ev.uid)
                 lines.append("BEGIN:VEVENT")
                 lines.append(f"UID:{ev.uid}")
                 lines.append(f"SUMMARY:{_ics_escape(ev.summary or '')}")
                 if ev.all_day:
                     lines.append(f"DTSTART;VALUE=DATE:{ev.dtstart.strftime('%Y%m%d')}")
                     lines.append(f"DTEND;VALUE=DATE:{ev.dtend.strftime('%Y%m%d')}")
+                elif zone:
+                    for prop, value in (("DTSTART", ev.dtstart), ("DTEND", ev.dtend)):
+                        local = value.replace(tzinfo=timezone.utc).astimezone(zone)
+                        lines.append(f"{prop};TZID={zone.key}:{local.strftime('%Y%m%dT%H%M%S')}")
                 else:
                     _dt_suffix = "Z" if getattr(ev, "is_utc", False) else ""
                     lines.append(f"DTSTART:{ev.dtstart.strftime('%Y%m%dT%H%M%S')}{_dt_suffix}")

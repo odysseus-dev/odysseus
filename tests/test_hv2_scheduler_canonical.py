@@ -1,4 +1,5 @@
 """Directed scheduled admission and failover under synthetic provider transport."""
+import json
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -190,3 +191,39 @@ async def test_checkin_hostile_feed_title_cannot_close_untrusted_delimiters(monk
 def test_escape_checkin_data_tags_stays_linear_on_long_whitespace():
     payload = "<" + (" " * 20000) + "untrusted"
     assert _escape_checkin_data_tags(payload) == payload
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_run_may_start_a_task_its_prompt_describes(monkeypatch):
+    """The check on the user's own message is for chats. Nobody writes a message in a scheduled run."""
+    url, owner, session_id = "http://127.0.0.1:49151/v1", "alice", "fixture-session"
+    monkeypatch.setattr("core.database.SessionLocal", lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr("src.endpoint_resolver.resolve_owner_registered_endpoint", lambda *args: SimpleNamespace())
+    monkeypatch.setattr("src.endpoint_resolver.resolve_endpoint_runtime", lambda ep, owner: (url, ""))
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", AsyncMock())
+    monkeypatch.setattr("src.task_endpoint.resolve_task_candidates", lambda **kwargs: [
+        (kwargs["fallback_url"], kwargs["fallback_model"], kwargs["fallback_headers"])])
+    monkeypatch.setattr("src.llm_core.get_context_length", lambda *args: 128_000)
+    monkeypatch.setattr("src.tool_security._is_existing_account", lambda name: name == owner)
+    ran, rounds = [], []
+
+    async def execute(block, **kwargs):
+        ran.append(block.tool_type)
+        return "manage_tasks", {"response": "Task 'Backup' triggered", "exit_code": 0}
+
+    async def stream(url, model, messages, **kwargs):
+        rounds.append(messages)
+        if len(rounds) == 1:
+            yield "data: " + json.dumps({"type": "tool_calls", "calls": [
+                {"id": "c1", "name": "manage_tasks", "arguments": '{"action": "run", "task_id": "backup"}'}]}) + "\n\n"
+        else:
+            yield 'data: {"delta":"Finished."}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr("src.tool_execution.execute_tool_block", execute)
+    monkeypatch.setattr("src.llm_core.stream_llm", stream)
+    prompt = "If the Backup task is paused, run my Backup task."
+    task = SimpleNamespace(owner=owner, name="Watch", max_steps=3, prompt=prompt, task_type="llm", action=None)
+    task.request_authority_json = seal_task_authority(prompt, "llm", None, owner=owner)
+    await TaskScheduler(session_manager=None)._run_agent_loop(url, "primary", task, session_id)
+    assert ran == ["manage_tasks"], rounds[-1]

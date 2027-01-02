@@ -162,7 +162,13 @@ def _validate_local_dir(v: str | None) -> str | None:
         return None
     if len(v) >= 2 and v[0] == v[-1] and v[0] in {"'", '"'}:
         v = v[1:-1]
-    v = v.rstrip("/") or "/"
+    if _WINDOWS_DRIVE_PATH_RE.match(v):
+        # A trailing backslash would escape the closing quote in the bash runner.
+        v = v.rstrip("\\/")
+        if len(v) == 2:
+            v += "/"
+    else:
+        v = v.rstrip("/") or "/"
     if not (_LOCAL_DIR_RE.match(v) or _WINDOWS_LOCAL_DIR_RE.match(v)):
         raise HTTPException(400, "Invalid local_dir — must be an absolute or ~ path with no shell metacharacters")
     # Reject path segments that start with '-' (option injection). '-' is in the
@@ -193,6 +199,11 @@ def _shell_path(p: str) -> str:
     if p.startswith("~/"):
         return '"$HOME/' + p[2:] + '"'
     return '"' + p + '"'
+
+
+def _hub_cache_dir(local_dir: str) -> str:
+    """The Hugging Face cache inside a validated download folder."""
+    return local_dir.rstrip("/") + "/hub"
 
 
 def _local_tooling_path_export(executable: str) -> str:
@@ -472,13 +483,18 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "            if sm:",
         "                prefix, part_s, total_s = sm.group(1), sm.group(2), sm.group(3)",
         "                key = (root, prefix, total_s)",
-        "                g = split_groups.setdefault(key, {'name':fn,'rel_path':rel,'size_bytes':0,'role':gguf_role(fn),'quant':gguf_quant(fn),'parts':int(total_s),'split':True})",
+        "                g = split_groups.setdefault(key, {'name':fn,'rel_path':rel,'size_bytes':0,'role':gguf_role(fn),'quant':gguf_quant(fn),'parts':int(total_s),'split':True,'_part_nums':set()})",
         "                g['size_bytes'] += size",
+        "                g['_part_nums'].add(int(part_s))",
         "                if int(part_s) == 1:",
         "                    g.update({'name':fn,'rel_path':rel,'role':gguf_role(fn),'quant':gguf_quant(fn)})",
         "                continue",
         "            files.append({'name':fn,'rel_path':rel,'size_bytes':size,'role':gguf_role(fn),'quant':gguf_quant(fn)})",
-        "    files.extend(split_groups.values())",
+        "    for g in split_groups.values():",
+        "        part_nums = g.pop('_part_nums', set())",
+        "        g['parts_present'] = len(part_nums)",
+        "        g['parts_complete'] = (g['parts'] > 0 and len(part_nums) == g['parts'] and min(part_nums, default=0) == 1 and max(part_nums, default=0) == g['parts'])",
+        "        files.append(g)",
         "    files.sort(key=lambda f: (f.get('role') != 'model', f.get('rel_path', '')))",
         "    return files",
         "def bundled_adapters(base):",
@@ -2129,6 +2145,7 @@ class ServeRequest(BaseModel):
     hf_token: str | None = None
     gpus: str | None = None
     platform: str | None = None    # "linux", "termux", or "windows"
+    local_dir: str | None = None   # the server's download folder; used when the model is in it
     # Optional explicit image runtime adapter. "auto" preserves compatibility
     # with older callers; catalog-backed launches can set this without relying
     # on model-name heuristics in the generated runner.
@@ -2250,19 +2267,31 @@ def powershell_command(script: str) -> str:
     return "powershell -NoProfile -EncodedCommand " + base64.b64encode(script.encode("utf-16-le")).decode("ascii")
 
 
+# Sets $python to the first Python that runs. The Microsoft Store placeholders
+# are also called python and python3, but only print "Python was not found".
+WINDOWS_FIND_PYTHON = (
+    "$python = Get-Command python, python3, py -All -CommandType Application -ErrorAction SilentlyContinue | "
+    "Where-Object { & $_.Source -c 'import sys' *> $null; $LASTEXITCODE -eq 0 } | "
+    "Select-Object -First 1 -ExpandProperty Source"
+)
+
+
 def windows_launch_command(session_id: str, runner: str) -> str:
     """Start a runner script on a Windows server so that it outlives the SSH connection.
 
     Windows ends what an SSH connection started once it closes; WMI starts the
-    script outside of it.
+    script outside of it. WMI uses its own environment, so the one of the SSH
+    session goes along: PATH decides which Python and tools the script finds.
     """
     return powershell_command(
         "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; "
         "$sd = Join-Path $env:TEMP 'odysseus-sessions'; New-Item -ItemType Directory -Force -Path $sd | Out-Null; "
         f"$log = Join-Path $sd '{session_id}'; $runner = Join-Path $HOME '{runner}'; "
         "$line = 'cmd /d /s /c \"powershell -NoProfile -ExecutionPolicy Bypass -File \"' + $runner + '\" > \"' + $log + '.log\" 2>&1\"'; "
+        "$environment = [string[]]@(Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value }); "
+        "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ EnvironmentVariables = $environment }; "
         "$started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
-        "-Arguments @{ CommandLine = $line; CurrentDirectory = $HOME }; "
+        "-Arguments @{ CommandLine = $line; CurrentDirectory = $HOME; ProcessStartupInformation = $startup }; "
         "if ($started.ReturnValue -ne 0) { [Console]::Error.WriteLine('Windows could not start it, error ' + $started.ReturnValue); exit 1 }; "
         "$started.ProcessId | Out-File -Encoding ascii ($log + '.pid')"
     )

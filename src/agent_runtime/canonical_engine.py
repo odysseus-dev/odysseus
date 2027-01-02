@@ -41,7 +41,7 @@ from .canonical_results import (
 from .durability.contracts import Conflict, DurabilityError
 from .invocation import current_invocation
 from .runtime_selection import NATIVE_WORKSPACE_TOOLS, native_workspace_runtime, unattended_native_runtime
-from .journal import execute_action
+from .journal import execute_action, record_action
 from .provider_error import parse_provider_failure
 from .provider_stream import UsageAccumulator, parse_usage_observation
 from .reminder import CALL_REMINDER, after_reminder, announces_a_call
@@ -54,8 +54,10 @@ from .tool_transport import (TextCallError, read_text_calls, remember_native_too
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
 from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
+from src.ajax_model import is_ajax_model
 from src.owner_identity import acting_owner, record_owner_for
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
+from src.task_run_request import WHICH_TASK_TO_RUN, task_lists_from_events, task_run_refusal, task_to_run
 from src.tool_history import flatten_tool_history, supports_native_history
 
 logger = logging.getLogger(__name__)
@@ -613,6 +615,13 @@ def check_supported(options):
         raise RunValidationError('Canonical candidate cohort is not validated for: ' + ', '.join(unsupported))
 
 
+@record_action
+async def _refuse_task_run(block, *, reason, **_dispatch):
+    """Settle a task start that the user did not ask for, without running it."""
+    return f'{block.tool_type}: BLOCKED', {
+        'error': reason, 'exit_code': 1, 'blocked': True, 'failure_kind': 'not_requested_by_user'}
+
+
 async def stream_execution(options, profile):
     """Run under exactly one existing completion gate, in its owning task."""
     from backend.agent.capabilities import MAIL_UNAVAILABLE_NOTICE, constrain_contract, filter_schemas, partially_unavailable_mail
@@ -1153,9 +1162,76 @@ async def stream_execution(options, profile):
             if active_run is not None and active_run.task is asyncio.current_task() and acting_owner(active_run.owner) == acting:
                 finish_event = active_run.finish_event
 
+        task_run_question = ''  # asked by the app when the user may have meant to start a task
+        started_tasks = set()
+
+        def task_names():
+            from src.tools.system import scheduled_task_names
+            return scheduled_task_names(owner)
+
+        resumed_continuation = getattr(getattr(exact_approval, 'pending', None), 'continuation', None)
+        resumed_route = resumed_continuation.get('route') if isinstance(resumed_continuation, dict) else None
+        resumed_model = (
+            resumed_route[1]
+            if isinstance(resumed_route, (tuple, list)) and len(resumed_route) >= 2 and resumed_route[1]
+            else None
+        )
+
+        def task_run_key(block):
+            """Which scheduled task this call would start for the user, or None.
+
+            A scheduled run has no user to ask. Ajax starts tasks without this check, also when its turn
+            continues here after an approval card.
+            """
+            configured_model = (
+                state.pinned_route[1]
+                if state.pinned_route is not None
+                else (resumed_model if state.rounds == 0 and resumed_model is not None else options['model'])
+            )
+            ajax_route = is_ajax_model(configured_model) and (not state.actual_model or is_ajax_model(state.actual_model))
+            if (options.get('workload') or 'foreground') != 'foreground' or ajax_route:
+                return None
+            try:
+                return task_to_run(block.tool_type, json.loads(block.content), task_names)
+            except ValueError:
+                return None
+
+        def task_run_refused(block):
+            """Why this call may not start a scheduled task, or ''."""
+            nonlocal task_run_question
+            key = task_run_key(block)
+            if key is None:
+                return ''
+            if key in started_tasks:
+                return 'This task was already started for this request, so it was not started again.'
+            earlier = [
+                event
+                for message in getattr(options.get('history_session'), 'history', None) or ()
+                for metadata in [message.get('metadata') if isinstance(message, dict) else getattr(message, 'metadata', None)]
+                if isinstance(metadata, dict)
+                for event in metadata.get('tool_events') or ()
+            ]
+            refusal = task_run_refusal(
+                block.tool_type, json.loads(block.content), user_text=last_user, task_names=task_names,
+                history=[*task_lists_from_events(earlier), *raw_history, *task_lists_from_events(state.tool_events)])
+            if refusal is None:
+                return ''
+            reason, question = refusal
+            if question and question != WHICH_TASK_TO_RUN:
+                from .authority import ExactOperation
+
+                operation = ExactOperation.normalize(block.tool_type, block.content)
+                if not invocation.authority.permits(operation) and effective_authority.permits_approval(operation):
+                    # Without a grant the call cannot run before its card is approved. The card asks the same question.
+                    return ''
+            task_run_question = task_run_question or question
+            return reason
+
         @asynccontextmanager
         async def _canonical_tool_task(block, action, *, tool_exact_approval=None):
             nonlocal next_editor_revision, editor_saved
+            # An approved card is the user's own answer about this exact call.
+            refused = task_run_refused(block) if tool_exact_approval is None else ''
             extra = {'exact_approval': tool_exact_approval} if tool_exact_approval is not None else {}
             if editor_revision is not None:
                 from .owned_resources import EDITOR_REVISION_TOOLS
@@ -1166,6 +1242,8 @@ async def stream_execution(options, profile):
                 extra['mailbox_message'] = mailbox_message
 
             async def dispatch(progress, block=block, action=action):
+                if refused:
+                    return await execute_action(_refuse_task_run, action, block, reason=refused)
                 return await execute_action(
                     execute_block, action, block, session_id=session_id, owner=owner,
                     disabled_tools=disabled, tool_policy=policy, security_context=security,
@@ -1211,6 +1289,8 @@ async def stream_execution(options, profile):
                             if not isinstance(exc, Exception):
                                 raise
                             raise DispatchLifecycleError('Tool dispatch exit reporting failed') from exc
+            if action.operation_succeeded and (started := task_run_key(block)) is not None:
+                started_tasks.add(started)
             commit = getattr(action, '_editor_commit', None)
             if commit is not None and action.operation_succeeded and commit.before == editor_revision:
                 next_editor_revision = commit.after
@@ -1257,6 +1337,7 @@ async def stream_execution(options, profile):
                 'text': text,
                 'reasoning': reasoning,
                 'recovered_failures': recovered_failures,
+                'started_tasks': frozenset(started_tasks),
             }
 
         async def run_operation(run, *, round_num, native, continuation_for):
@@ -1349,6 +1430,7 @@ async def stream_execution(options, profile):
                                [{'id': call_id, 'name': approved.tool_name, 'arguments': approved.content}])
                 approved_call = next(call for call in batch_calls if call['id'] == call_id)
                 recovered_failures = continuation['recovered_failures'] if continuation else 0
+                started_tasks.update(continuation.get('started_tasks', ()) if continuation else ())
                 state.tool_calls += 1
                 if continuation is None or batch_native:
                     state.dispatched_ids.update(call['id'] for call in batch_calls)
@@ -1526,6 +1608,11 @@ async def stream_execution(options, profile):
                 }})
                 awaiting = True
             while not awaiting and not stop_after_approval:
+                if task_run_question:
+                    # Ask here instead of leaving it to the model, so that a yes can be matched to this task.
+                    answer = task_run_question
+                    yield event({'type': 'final_response', 'content': answer})
+                    break
                 if editor_saved and finish_event is not None and finish_event.is_set():
                     finished_editor = True
                     break

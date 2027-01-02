@@ -160,7 +160,7 @@ function seedEndpoints(instance) {
   // pickers have deterministic choices without contacting any provider.
   const sql = `
     INSERT INTO model_endpoints (id, name, base_url, is_enabled, cached_models, model_type, endpoint_kind, created_at, updated_at)
-    VALUES ('ep-alpha', 'Alpha Local', 'http://127.0.0.1:9/v1', 1, '["alpha-small","alpha-large"]', 'llm', 'auto', datetime('now'), datetime('now'));
+    VALUES ('ep-alpha', 'Alpha Local', 'http://127.0.0.1:9/v1', 1, '["alpha-small","alpha-large"]', 'llm', 'local', datetime('now'), datetime('now'));
     INSERT INTO model_endpoints (id, name, base_url, is_enabled, cached_models, model_type, endpoint_kind, created_at, updated_at)
     VALUES ('ep-beta', 'Beta Local', 'http://127.0.0.1:9/v1', 1, '["beta-chat"]', 'llm', 'auto', datetime('now'), datetime('now'));
   `;
@@ -1389,12 +1389,28 @@ async function testAuthDisabledOperator(instance) {
   await operator.page.evaluate(() => window.adminModule.openEndpoint());
   const keptOpen = await operator.page.waitForSelector('[data-settings-panel="added-models"] [data-ep-model-row]', { timeout: 8000 }).then(() => true, () => false);
   check('an open model list stays open when the endpoints refresh', keptOpen);
-  await operator.page.locator('[data-settings-panel="added-models"] [data-ep-model-row]').first().evaluate(row => row.click());
+  const modelRow = operator.page.locator('[data-settings-panel="added-models"] [data-ep-model-row]').last();
+  const endpointBadges = () => modelRow.evaluate(row => Array.from(row.closest('[data-adm-ep-id]').querySelectorAll('.admin-badge'), badge => badge.textContent).join(', '));
+  const clickCheckMark = async (expectedBadges) => {
+    const saved = operator.page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().includes('/api/model-endpoints/'), { timeout: 8000 }).catch(() => null);
+    await modelRow.locator('.adm-check-dot').click();
+    const ok = !!(await saved)?.ok();
+    for (let i = 0; i < 20 && await endpointBadges() !== expectedBadges; i++) await operator.page.waitForTimeout(100);
+    return { saved: ok, ticked: await modelRow.locator('input[type=checkbox]').isChecked(), settingsOpen: await operator.page.locator('#adm-modelCustomCard').isVisible(), badges: await endpointBadges() };
+  };
+  const unticked = await clickCheckMark('LOCAL, 1/2 models enabled');
+  const ticked = await clickCheckMark('LOCAL, 2/2 models enabled');
+  check('a click on the check mark of a model unticks it and saves', unticked.saved && !unticked.ticked && !unticked.settingsOpen, JSON.stringify(unticked));
+  check('a second click ticks the model again', ticked.saved && ticked.ticked && !ticked.settingsOpen, JSON.stringify(ticked));
+  check('the model count follows the check mark and the endpoint label stays', unticked.badges === 'LOCAL, 1/2 models enabled' && ticked.badges === 'LOCAL, 2/2 models enabled', `${unticked.badges} / ${ticked.badges}`);
+  await modelRow.locator('.adm-model-name').click();
   const perModel = await operator.page.waitForFunction(() => {
     const card = document.querySelector('#adm-modelCustomCard');
     return !!card && !card.hidden && getComputedStyle(card).display !== 'none';
   }, null, { timeout: 10000 }).then(() => true, () => false);
   check('auth-disabled operator can reach per-model settings', perModel);
+  const chosen = [await operator.page.inputValue('#adm-mcModel'), await modelRow.getAttribute('title')];
+  check('the per-model settings show the model that was clicked', !!chosen[0] && chosen[0] === chosen[1], chosen.join(' / '));
   await screenshot(operator.page, 'operator-added-models');
   await operator.page.click('[data-settings-tab="tools"]');
   await operator.page.waitForFunction(() => document.querySelectorAll('#adm-builtin-tools-list > *').length > 0, null, { timeout: 15000 }).catch(() => {});
