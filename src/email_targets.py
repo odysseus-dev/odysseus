@@ -91,6 +91,58 @@ _PERMANENT_PLAN = re.compile(
     r"|Je (?:vais|veux) (?:l[ea]s? )?supprimer (?:[\w'’-]+ ){0,4}d[eé]finitiv\w*\b[^?]*[.!] "
     r"(?:(?:vous |tu )?confirme[sz](?:[- ](?:vous|tu))?|(?:dois|puis)-je continuer|je continue"
     r"|(?:voulez-vous|veux-tu|tu veux) que je continue) ?\?", re.I)
+_PLAN_BENIGN_TRASH = re.compile(
+    r"\b(?:skips?|bypasses?|instead\s+of\s+(?:moving|putting|sending)[^.,;!?]{0,20})"
+    r"\s+(?:(?:the|my)\s+)?(?:trash|bin)\b", re.I)
+# Hedges or alternatives in a plan mean permanent deletion is not the sole confirmed action.
+_PLAN_HEDGE = re.compile(
+    r"\b(?:or|otherwise|alternatively|prefer|unless|actually|however|rather|wait|cancel|keep|no|never|not|don['’]?t"
+    r"|ou|sinon|pr[eé]f[eè]r\w*|oder|sonst|sino)\b"
+    r"|\b(?:if|si)\b(?!\s+(?:you|vous|tu)\s+confirm)"
+    r"|\binstead\b"
+    r"|\b(?:trash|bin|corbeille|papierkorb|papelera|archive\w*|archiver|archivieren|archivar)\b", re.I)
+# Preceding quote/summary headers and quoted or attributed questions come from email text.
+_QUOTE_INTRO = re.compile(
+    r"(?:\b(?:summary|quote|excerpt|body|content|says?|said|asks?|asked|reads?|writes?|wrote"
+    r"|states?|stated|demande|dit|fragt|sagt|pregunta|dice)\b[^.\n]{0,40}"
+    r"|(?:here\s+is|from)\s+the\s+(?:e-?mail|message))\s*:\s*$", re.I)
+_QUOTED_QUESTION = re.compile(
+    r"^\s*(?:>|[\"«“„‘‚‹]|'(?=\S))"
+    r"|\b(?:asks?|asked|demande|fragt|pregunta)\s+(?:if|whether|si|ob)\b"
+    r"|(?:^|[\n.;!]\s*)[^?]{0,30}\b(?:asks?|asked|says?|said|reads?|writes?|wrote|states?|stated"
+    r"|demande|dit|fragt|sagt|pregunta|dice)\b\s*(?:(?:if|whether|that)\b\s*)?"
+    r"(?:[:—–―‒−,]|-\s+|[\"«“„‘‚‹]|(?<!\w)')", re.I)
+# A single remark after the question is accepted only when it reinforces confirmation/irreversibility
+# and does not retract the deletion or offer another action.
+_CONFIRM_REMARK = re.compile(
+    r"\b(?:cannot|can['’]t|won['’]t)\s+be\s+(?:undone|recovered|restored)"
+    r"|\b(?:is|es|est|ist)\s+(?:irreversib\w*|irr[eé]versib\w*|permanent\w*|endg[uü]ltig)"
+    r"|\b(?:r[uü]ckg[aä]ngig|nicht\s+wiederherstell\w*|no\s+se\s+puede\s+deshacer|gone\s+forever)\b"
+    r"|\b(?:(?:reply|say|answer|r[eé]pond\w*|antwort\w*|respond\w*)(?:\s+(?:with|mit|con))?"
+    r"\s+[\"'«“„]?(?:yes|oui|ja|s[ií])\b|please\s+confirm\b|to\s+confirm\b"
+    r"|confirme[sz]\b|bitte\s+best[aä]tig\w*|para\s+confirmar\b)"
+    r"|\b(?:not|won['’]t|doesn['’]t|will\s+not|does\s+not|no\s+va|no\s+se\s+envi\w*"
+    r"|ne\s+va\s+pas|ne\s+sera\s+pas\s+d[eé]plac\w*|geht\s+nicht|wird\s+nicht)\b"
+    r"(?:(?!\bskip|\bbypass)[^.!?;,\n]){0,30}\b(?:trash|bin|papelera|corbeille|papierkorb)\b"
+    r"|\b(?:skips?|bypasses?)\b[^.!?;,\n]{0,20}\b(?:trash|bin|papelera|corbeille|papierkorb)\b", re.I)
+_TAIL_CONFLICT = re.compile(
+    r"\b(?:actually|instead|however|rather|otherwise|alternatively|wait|hold\s+on|stop|never\s+mind"
+    r"|don['’]?t\s+(?:do\s+that|delete|permanently)|do\s+not\s+(?:do\s+that|delete|permanently)"
+    r"|won['’]?t\s+do\s+that|(?:not|never)\s+(?:be\s+)?permanent\w*|non[- ]?permanent\w*"
+    r"|(?:won['’]?t|will\s+not)\s+(?:be\s+)?(?:permanently\b|delete\b[^.!?\n]{0,20}\bpermanently\b)"
+    r"|(?:not|won['’]t|doesn['’]t|will\s+not|does\s+not|never)\s+(?:going\s+to\s+|be\s+)?(?:skip|bypass)\w*"
+    r"|prefer|unless|sinon|au\s+lieu|plut[oô]t|stattdessen|sonst|sino|en\s+lugar)\b"
+    r"|\b(?:or|ou|oder|o)\s+(?:(?:i\s+can|we\s+can|je\s+peux|ich\s+kann|puedo)\s+)?"
+    r"(?:mov(?:e|ed|ing)|put|send|trash|bin|archive|mark|keep|leave|mettre|archiver|verschieb\w*|mover\w*|archivar"
+    r"|(?:in\s+den|to|[àa]\s+la)\s+(?:trash|bin|corbeille|papierkorb|papelera))\b"
+    r"|(?<!\bnot\s)(?<!\bnever\s)\b(?:archive\w*|archiver|archivieren|archivar|mark\w*"
+    r"|reply\s+to|forward\w*|weiterleit\w*|reenvi\w*|keep|behalten|mantener)\b"
+    r"|\b(?:say|reply)\s+[\"'«“„]?(?:yes|oui|ja|s[ií])\b[^.!?\n]{0,20}"
+    r"\b(?:to(?:\s+only)?|and\s+i['’]?ll)\s+(?:trash|bin|archive|junk|mark|keep|move|cancel)\b"
+    r"|(?<!\bnot\s)(?<!\bwon['’]t\s)(?<!\bdoesn['’]t\s)(?<!\bwill not\s)(?<!\bdoes not\s)(?<!\bnever\s)"
+    r"(?<!\bnot be\s)(?<!\bwon['’]t be\s)(?<!\bwill not be\s)"
+    r"\b(?:mov(?:e|ed|ing)|put|placed|send(?:ing)?|sent|go(?:es|ing)?|mettre|verschieb\w*|mover\w*)\b"
+    r"[^.!?\n]{0,25}\b(?:trash|bin|corbeille|papierkorb|papelera|archive|junk|spam)\b", re.I)
 # "Reply to me in French" is about the answer in the chat.
 _REPLY_ORDER = re.compile(
     r"\b(?:reply|respond|write\s+back|answer\s+(?:it|him|her|them|(?:that|this)(?:\s+(?:e-?mail|message|one))?)\b)"
@@ -406,17 +458,35 @@ def _request(user_text, previous_answer):
     lines = str(previous_answer or '').strip().splitlines()
     while lines and (not lines[-1].strip() or _OUTCOME_NOTE.match(lines[-1].strip())):
         lines.pop()
-    text = '\n'.join(lines).replace('*', '')
-    plan = ' '.join(part.strip() for part in _SENTENCE_END.split(text)[-2:])
-    if _PERMANENT_PLAN.fullmatch(plan):
+    text = re.sub(r'[\*_`\u200b\u200c\u200d\ufeff]', '', '\n'.join(lines)).replace('：', ':')
+    all_parts = [part.strip() for part in _SENTENCE_END.split(text) if part.strip()]
+    plan_parts = all_parts[-2:]
+    plan = ' '.join(plan_parts)
+    plan_quoted_intro = any(_QUOTE_INTRO.search(p) for p in all_parts[max(0, len(all_parts) - 4):-2])
+    if (len(plan_parts) == 2 and not plan_quoted_intro
+            and not _QUOTED_QUESTION.search(plan_parts[0])
+            and _PERMANENT_PLAN.fullmatch(plan)
+            and not _PLAN_HEDGE.search(_PLAN_BENIGN_TRASH.sub('', plan_parts[0]))):
         return f'{user_text}\n{plan}'
     # Only the question itself; the text around it may quote an email.
-    parts = [part.strip() for part in _SENTENCE_END.split(re.split(r'\n\s*\n', text)[-1])]
-    questions = [part for part in parts if part.endswith('?')]
-    # "It asks: delete permanently? I can archive it." quotes a question and asks none.
-    if not questions or questions[-1] != parts[-1] and ':' in questions[-1]:
+    parts = [part.strip() for part in _SENTENCE_END.split(re.split(r'\n\s*\n', text)[-1]) if part.strip()]
+    q_indices = [i for i, part in enumerate(parts) if part.endswith('?')]
+    if not q_indices:
         return user_text
-    return f'{user_text}\n{questions[-1]}'
+    q_idx = q_indices[-1]
+    question = parts[q_idx]
+    global_q_idx = len(all_parts) - (len(parts) - q_idx)
+    prior_slice = all_parts[max(0, global_q_idx - 2):max(0, global_q_idx)]
+    if _QUOTED_QUESTION.search(question) or any(_QUOTE_INTRO.search(p) for p in prior_slice):
+        return user_text
+    if q_idx < len(parts) - 1:
+        # Only a single trailing confirmation/irreversibility remark may follow the question.
+        if q_idx != len(parts) - 2:
+            return user_text
+        tail = parts[-1]
+        if _TAIL_CONFLICT.search(tail) or not _CONFIRM_REMARK.search(tail):
+            return user_text
+    return f'{user_text}\n{question}'
 
 
 def _operation(tool, args):
