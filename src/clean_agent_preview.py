@@ -1968,6 +1968,7 @@ def split_local_times(name, args, user_text=''):
         match_named_day(args, user_text, 'local_start', 'local_end')
         match_later_today(args, user_text, 'local_start', 'local_end')
         match_relative_start(args, user_text)
+        match_day_before(args, user_text)
     elif tool == 'manage_tasks':
         match_one_off_task(args, user_text)
         from src.user_time import get_user_tz_name
@@ -2138,6 +2139,33 @@ def match_relative_start(args, user_text):
         args['local_start'] = {'date': start.date().isoformat(), 'time': f'{start:%H:%M}'}
     if re.search(r'\bremind(?:er)?\b', text, re.I):
         args['reminder_minutes'] = 0
+
+
+def match_day_before(args, user_text):
+    """"Remind me the evening before" is a clock time. Small models take 24 hours, or the hour of the event."""
+    from src.date_facts import day_before_clock, named_days
+    text = str(user_text or '')
+    clock = day_before_clock(text) if re.search(r'\bremind(?:er)?\b', text, re.I) else None
+    if clock is None or args.get('action') not in ('create_event', 'update_event'):
+        return
+    for key in ('reminder_minutes', 'remind_before_minutes', 'alarm_minutes', 'reminder', 'alarm'):
+        args.pop(key, None)
+    first = args.get('local_start') or args.get('dtstart')
+    written = str(first.get('date') if isinstance(first, dict) else first or '')[:10]
+    try:
+        start = date.fromisoformat(written)
+    except ValueError:
+        start = None
+    if start and args['action'] == 'create_event':
+        from src.user_time import now_user_local
+        days = named_days(text, now_user_local().date())
+        if start not in days and start + timedelta(days=1) in days:
+            # The entry is the reminder itself, on the day before.
+            for key in ('dtstart', 'dtend', 'local_end', 'timezone', 'all_day'):
+                args.pop(key, None)
+            args.update(local_start={'date': written, 'time': clock}, reminder_minutes=0)
+            return
+    args['reminder'] = f'the day before at {clock}'
 
 
 _MONTH_DAY = re.compile(
@@ -10311,6 +10339,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                     output = preview_tool_result_text(result, block.tool_type if block is not None else name, args)
                     actual_tool = block.tool_type if block is not None else name
+                    if (canonical(actual_tool) == 'read_email' and is_ajax_model(model) and not result.get('error')
+                            and result.get('exit_code') in (None, 0) and turn_contract.permits('manage_calendar')):
+                        from src.email_times import calendar_note
+                        try:
+                            output = await calendar_note(str(result.get('stdout') or result.get('output') or ''), owner) + output
+                        except Exception:
+                            logging.getLogger(__name__).exception('calendar check of an email failed')
                     misused_native_tool = (
                         shell_native_tool_misuse(output, round_offered)
                         if canonical(actual_tool) == 'bash' else ''
