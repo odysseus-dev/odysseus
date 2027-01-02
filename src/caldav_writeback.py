@@ -44,20 +44,16 @@ def _recurrence_zone(ev: dict):
     return timezone.utc
 
 
-def build_event_ical(ev: dict) -> str:
-    """Serialize a local event dict to a VCALENDAR/VEVENT iCalendar string.
+def _build_vevent(ev: dict):
+    """Turn a local event dict into a VEVENT component.
 
     ``ev`` keys: uid, summary, description, location, dtstart (datetime),
     dtend (datetime), all_day (bool), is_utc (bool), rrule (str),
     tzid (str), recurrence_exdates (list[str]).
     Mirrors how the pull path interprets is_utc/all_day so a round-trip is stable.
     """
-    from icalendar import Calendar, Event as iEvent
+    from icalendar import Event as iEvent
     from icalendar.prop import vRecur
-
-    cal = Calendar()
-    cal.add("prodid", "-//Odysseus//CalDAV write-back//EN")
-    cal.add("version", "2.0")
 
     ve = iEvent()
     ve.add("uid", ev["uid"])
@@ -98,9 +94,62 @@ def build_event_ical(ev: dict) -> str:
         except Exception:
             logger.debug("CalDAV write-back: skipping unparseable exdate %r", exdate)
 
-    cal.add_component(ve)
+    return ve
+
+
+def build_event_ical(ev: dict) -> str:
+    """Serialize a local event dict to a VCALENDAR/VEVENT iCalendar string."""
+    from icalendar import Calendar
+
+    cal = Calendar()
+    cal.add("prodid", "-//Odysseus//CalDAV write-back//EN")
+    cal.add("version", "2.0")
+    cal.add_component(_build_vevent(ev))
     cal.add_missing_timezones()
     return cal.to_ical().decode("utf-8")
+
+
+def _merge_into_series(remote_ical: str, ev: dict, uid: str, occurrence: str, delete: bool) -> str:
+    """Change the series, or one moved occurrence of it, and keep everything else.
+
+    The server stores them as separate VEVENTs in one object, so saving only the
+    edited one would delete the others. Returns "" when no event is left.
+    """
+    from icalendar import Calendar
+    from src.caldav_sync import occurrence_key
+
+    cal = Calendar.from_ical(remote_ical)
+    series, moved = None, {}
+    for comp in cal.walk("VEVENT"):
+        if comp.get("recurrence-id"):
+            moved[occurrence_key(comp["recurrence-id"].dt)] = comp
+        else:
+            series = comp
+
+    if not occurrence:
+        exdates = [key for key in ev.get("recurrence_exdates") or [] if key not in moved]
+        series = _build_vevent({**ev, "uid": uid, "recurrence_exdates": exdates})
+    else:
+        previous = moved.pop(occurrence, None)
+        if previous is not None:
+            original_start = previous["recurrence-id"].dt
+        elif "T" in occurrence:
+            original_start = datetime.strptime(occurrence, "%Y-%m-%dT%H:%M")
+            zone = timezone.utc if series is None else getattr(series["dtstart"].dt, "tzinfo", None)
+            if zone:
+                original_start = original_start.replace(tzinfo=timezone.utc).astimezone(zone)
+        else:
+            original_start = datetime.strptime(occurrence, "%Y-%m-%d").date()
+        if not delete:
+            moved[occurrence] = _build_vevent({**ev, "uid": uid, "rrule": "", "recurrence_exdates": []})
+            moved[occurrence].add("recurrence-id", original_start)
+        elif series is not None:
+            series.add("exdate", original_start)
+
+    events = [*([series] if series is not None else []), *moved.values()]
+    cal.subcomponents = [c for c in cal.subcomponents if c.name != "VEVENT"] + events
+    cal.add_missing_timezones()
+    return cal.to_ical().decode("utf-8") if events else ""
 
 
 def find_remote_calendar(calendars, local_cal_id: str, owner: str = "", account_id: str = ""):
@@ -146,6 +195,8 @@ def push_event(calendars, local_cal_id: str, ev: dict, *, delete: bool = False,
     uid = (ev or {}).get("uid") if isinstance(ev, dict) else None
     if not uid:
         return {"ok": False, "error": "event uid is required"}
+    from src.caldav_sync import split_occurrence_uid
+    uid, occurrence = split_occurrence_uid(uid)
 
     remote = find_remote_calendar(calendars, local_cal_id, owner=owner, account_id=account_id)
     if remote is None:
@@ -181,7 +232,12 @@ def push_event(calendars, local_cal_id: str, ev: dict, *, delete: bool = False,
     if delete:
         if existing is None:
             return {"ok": True, "note": "already absent on remote", "calendar_url": remote_url}
-        existing.delete()
+        remaining = _merge_into_series(existing.data, ev, uid, occurrence, True) if occurrence else ""
+        if remaining:
+            existing.data = remaining
+            existing.save()
+        else:
+            existing.delete()
         return {
             "ok": True,
             "calendar_url": remote_url,
@@ -189,7 +245,14 @@ def push_event(calendars, local_cal_id: str, ev: dict, *, delete: bool = False,
             "remote_etag": _resource_etag(existing),
         }
 
-    ical = build_event_ical(ev)
+    if occurrence and existing is None:
+        return {"ok": False, "error": "repeating event not found on remote"}
+    if occurrence or (
+        ev.get("rrule") and existing is not None and "RECURRENCE-ID" in str(existing.data or "")
+    ):
+        ical = _merge_into_series(existing.data, ev, uid, occurrence, False)
+    else:
+        ical = build_event_ical(ev)
     if existing is not None:
         existing.data = ical
         existing.save()

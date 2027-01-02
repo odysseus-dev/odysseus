@@ -17,6 +17,8 @@ Design notes:
 - Events upsert by VEVENT UID (kept as the local `uid`). Local
   CalDAV-sourced events not seen in the latest pull are deleted so
   remote deletions propagate.
+- A moved occurrence of a repeating event (RECURRENCE-ID) shares the UID of
+  its series. It gets a row of its own, and the series skips that date.
 - Datetimes are converted to UTC and the row is flagged `is_utc=True`
   so the serializer adds the Z suffix and the frontend renders in the
   user's local TZ correctly.
@@ -28,6 +30,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -162,6 +165,36 @@ def _to_utc_naive(dt):
         return dt, False  # naive → treat as local
     # date-only (all-day)
     return datetime(dt.year, dt.month, dt.day), True
+
+
+_OCCURRENCE_UID_RE = re.compile(r"(.+)\.occurrence-(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?)")
+
+
+def occurrence_key(value) -> str:
+    """Name an occurrence by its original start, the way recurrence_exdates does."""
+    start, all_day = _to_utc_naive(value)
+    return start.strftime("%Y-%m-%d" if all_day else "%Y-%m-%dT%H:%M")
+
+
+def split_occurrence_uid(uid: str) -> tuple[str, str]:
+    """Split the local uid of a moved occurrence into series UID and occurrence key.
+
+    The key is empty for any other event."""
+    match = _OCCURRENCE_UID_RE.fullmatch(uid)
+    return (match.group(1), match.group(2)) if match else (uid, "")
+
+
+def _skipped_occurrences(components) -> dict[str, set[str]]:
+    """Per UID, the occurrences its series must not show: excluded or moved ones."""
+    skipped: dict[str, set[str]] = {}
+    for comp in components:
+        keys = skipped.setdefault(str(comp.get("uid", "")), set())
+        exdates = comp.get("exdate") or []
+        for dates in exdates if isinstance(exdates, list) else [exdates]:
+            keys.update(occurrence_key(value.dt) for value in dates.dts)
+        if comp.get("recurrence-id"):
+            keys.add(occurrence_key(comp["recurrence-id"].dt))
+    return skipped
 
 
 def _find_existing_event(db, pending, uid_val, calendar_id):
@@ -499,10 +532,18 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                             parse_failed = True
                             continue
 
-                        for comp in ical.walk():
-                            if comp.name != "VEVENT":
-                                continue
+                        components = [c for c in ical.walk() if c.name == "VEVENT"]
+                        skipped = _skipped_occurrences(components)
+                        for comp in components:
                             uid_val = str(comp.get("uid", "")) or str(uuid.uuid4())
+                            exdates = sorted(skipped.get(uid_val, ()))
+                            if comp.get("recurrence-id"):
+                                if str(comp.get("status", "")).upper() == "CANCELLED":
+                                    continue
+                                key = occurrence_key(comp["recurrence-id"].dt)
+                                uid_val = f"{uid_val}.occurrence-{key}"
+                                exdates = []
+                            recurrence_exdates = json.dumps(exdates) if exdates else ""
                             seen_uids.add(uid_val)
 
                             dtstart_p = comp.get("dtstart")
@@ -554,6 +595,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                 existing.is_utc = row_is_utc
                                 existing.tzid = tzid
                                 existing.rrule = rrule
+                                existing.recurrence_exdates = recurrence_exdates
                                 existing.origin = "caldav"
                                 existing.remote_href = str(getattr(obj, "url", "") or "") or None
                                 existing.remote_etag = _event_etag(obj) or None
@@ -570,6 +612,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                     all_day=all_day,
                                     is_utc=row_is_utc,
                                     rrule=rrule,
+                                    recurrence_exdates=recurrence_exdates,
                                     tzid=tzid,
                                     origin="caldav",
                                     remote_href=str(getattr(obj, "url", "") or "") or None,
