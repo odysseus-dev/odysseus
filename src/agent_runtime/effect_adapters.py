@@ -195,6 +195,10 @@ def _filesystem_scope(bound: Any) -> tuple[tuple[ResourceRef, ...], tuple[Postco
     return refs, tuple(obligations)
 
 
+# Native tools that only request a page or file by its address.
+_PAGE_READS = frozenset({"web_fetch", "pdf_extract"})
+
+
 def classify(capture: DispatchCapture) -> dict[str, Any] | None:
     """Claim scope for the captured bindings, or None for an admitted read.
 
@@ -247,6 +251,9 @@ def classify(capture: DispatchCapture) -> dict[str, Any] | None:
                                                        capture.backend.exact_input)
                 reads = frozenset({ToolEffect.READ_PUBLIC, ToolEffect.READ_WORKSPACE,
                                    ToolEffect.READ_PRIVATE, ToolEffect.BROKERED_NETWORK_READ})
+                if capture.backend.transport_tool in _PAGE_READS:
+                    # The address may carry data out, which is the guard's concern. It changes nothing.
+                    reads |= {ToolEffect.NETWORK_EGRESS}
                 if capabilities.known and capabilities.effects and capabilities.effects <= reads:
                     return None
             external = True
