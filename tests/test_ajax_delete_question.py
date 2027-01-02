@@ -4,7 +4,7 @@ import time
 import pytest
 
 from src import clean_agent_preview as preview
-from src.delete_question import DELETE_ONLY_ASKED_ABOUT, delete_question_error
+from src.delete_question import DELETE_ONLY_ASKED_ABOUT, delete_question_error, reply_before
 
 QUESTIONS = [
     "What would happen if I deleted my weekly backup report task?",
@@ -37,6 +37,25 @@ QUESTIONS = [
     "Est-ce que je peux supprimer la tâche de sauvegarde sans risque ?",
     "Dois-je supprimer cette tâche ?",
     "C'est risqué de supprimer la tâche ?",
+    "What happens if you delete my backup task?",
+    "What happens when I delete my backup task?",
+    "What happens when you delete a task?",
+    "What would I lose once I delete it?",
+    "What should I check before I delete my backup task?",
+    "Can you back it up before I delete it?",
+    "Will the reports stay after deleting the task?",
+    "What would happen if I deleted my backup task? Please explain, then stop.",
+    "How do I delete a note? Also stop my backup task.",
+    "How can you do it if I delete the task first?",
+    "Yes, and what happens if I delete the others?",
+    "I may not need my backup task anymore. Ask me if you should delete it.",
+    "Ask me before you delete my backup task",
+    "Demande-moi avant de supprimer la tâche",
+    "Que se passerait-il si tu supprimais ma tâche de sauvegarde ?",
+    "Et si tu supprimais la tâche, je perdrais quoi ?",
+    "Qu'est-ce qui se passe quand je supprime une tâche ?",
+    "Que se passe-t-il lorsqu'on supprime une tâche ?",
+    "Que se passe-t-il quand tu supprimes la tâche ?",
 ]
 REQUESTS = [
     "Delete my weekly backup report task",
@@ -76,7 +95,37 @@ REQUESTS = [
     "Je n'ai plus besoin de la tâche de sauvegarde",
     "Dis-moi ce que fait la tâche et supprime-la",
     "Que se passe-t-il si je la supprime ? Si rien ne casse, supprime-la.",
+    "I don't know how to delete my backup task, can you do it?",
+    "I don't know how to delete my backup task can you please do it",
+    "How do I delete my backup task? Could you do that for me?",
+    "It would be nice if you deleted the backup task",
+    "Would it be ok if you deleted the backup task?",
+    "I'd appreciate it if you deleted the backup task",
+    "Can you delete the backup task when you get a chance?",
+    "When you get a chance, can you delete my backup task?",
+    "Could you delete the old task before I delete the new one?",
+    "Let me know when you have deleted the backup task, ok?",
+    "Delete my backup task and don't ask me before deleting it",
+    "Don't ask me before you delete my backup task",
+    "Delete my backup task. Ask me if you should delete the others too.",
+    "Je ne sais pas comment supprimer ma tâche, tu peux le faire ?",
+    "Comment supprimer ma tâche ? Peux-tu t'en occuper ?",
+    "Et si tu supprimais la tâche de sauvegarde ?",
+    "Préviens-moi quand tu as supprimé la tâche, d'accord ?",
 ]
+YES_AND_ASK = ["Yes, and what happens if I delete the others?", "yes. What happens if I delete the others?",
+               "Oui, et que se passe-t-il si je supprime les autres ?",
+               "Yes, and what happens to my old reports if I delete it?", "Yes please. What happens if I delete the others?",
+               "Yes! What happens if I delete the others?", "Yeah and what happens if I delete the others?",
+               "Oui s'il te plaît, et que se passe-t-il si je supprime les autres ?",
+               "Yes. And what happens if I delete the others?", "Yes, and also, what happens if I delete the others?",
+               "Yes, and tell me what happens if I delete the others", "Yes, and if I delete the others, what happens?",
+               "Yes, and what happens if I delete the first one too?"]
+OFFERS = ["Your backup task runs every Sunday. Do you want me to delete it?", "Should I delete the backup task?",
+          "Are you sure you want to delete it? It can't be restored.", "Voulez-vous que je supprime la tâche de sauvegarde ?",
+          "Dois-je supprimer la tâche ?"]
+NO_OFFERS = ["", "The backup task runs every Sunday.", "Do you want me to run it now?", "Do you want to know what happens if I delete it?",
+             "Should I explain how to delete it?", "You can delete it on the Tasks page. Anything else?"]
 DELETES = [
     ("manage_tasks", {"action": "delete", "task_id": "1"}),
     ("manage_notes", {"action": "delete", "id": "1"}),
@@ -99,6 +148,55 @@ def test_a_request_to_delete_goes_ahead(text):
         assert delete_question_error(tool, args, user_text=text) == ""
 
 
+@pytest.mark.parametrize("text", YES_AND_ASK)
+def test_a_yes_to_ajax_question_is_an_order_even_with_another_question(text):
+    for reply in OFFERS:
+        assert delete_question_error(*DELETES[0], user_text=text, previous_reply=reply) == "", reply
+    for reply in NO_OFFERS:
+        assert delete_question_error(*DELETES[0], user_text=text, previous_reply=reply) == DELETE_ONLY_ASKED_ABOUT, reply
+
+
+@pytest.mark.parametrize("text", ["Yes, but what happens if I delete it?", "What happens if I delete it?",
+                                  "Oui, mais que se passe-t-il si je la supprime ?",
+                                  "Yes? What happens to my old reports if I delete it?",
+                                  "Yes, what happens to my old reports if I delete it?",
+                                  "Yes what happens if I delete it?",
+                                  "Yes... what happens if I delete it?",
+                                  "Yeah not yet, what happens if I delete it?",
+                                  "Yes I get that, but what happens if I delete it?",
+                                  "Yes. But what happens if I delete it?",
+                                  "Yes and no, what happens if I delete it?",
+                                  "Oui ? Que deviennent mes rapports si je la supprime ?",
+                                  "Oui, que se passe-t-il si je la supprime ?",
+                                  "Yes. Hold on, what happens to my old reports if I delete it?",
+                                  "Yes, and don't do it yet, what happens if I delete it?",
+                                  "Yes, and don’t do it yet, what happens if I delete it?",
+                                  "Yes, and before you do, what happens if I delete it?",
+                                  "Yes. First, what happens if I delete it?",
+                                  "Yes. Actually, what happens if I delete it?",
+                                  "Yes!? What happens if I delete it?",
+                                  "Yes. One second, what happens if I delete it?",
+                                  "Yes. Let me think. What happens if I delete it?",
+                                  "Yes. What? What happens if I delete it?",
+                                  "Yes, and what happens if I delete it? Don't do it yet.",
+                                  "Yes. What happens if I delete it? Tell me first.",
+                                  "Oui. D'abord, que se passe-t-il si je la supprime ?",
+                                  "Oui. Attends, que se passe-t-il si je la supprime ?",
+                                  "Oui, et avant de le faire, que se passe-t-il si je la supprime ?",
+                                  "Oui, et que se passe-t-il si je la supprime ? Ne la supprime pas encore."])
+def test_a_question_back_is_not_a_yes(text):
+    assert delete_question_error(*DELETES[0], user_text=text, previous_reply=OFFERS[0]) == DELETE_ONLY_ASKED_ABOUT
+
+
+def test_only_the_reply_just_before_the_message_counts():
+    offer, yes = {"role": "assistant", "content": OFFERS[0]}, {"role": "user", "content": YES_AND_ASK[0]}
+    call = {"role": "assistant", "content": "", "tool_calls": []}
+    clock = {"role": "user", "content": "[Context: it is now noon]", "metadata": {"trusted": False, "source": "clock"}}
+    assert reply_before([{"role": "user", "content": "hi"}, offer, clock, yes, call], yes["content"]) == OFFERS[0]
+    assert reply_before([offer, {"role": "user", "content": "no"}, yes], yes["content"]) == ""
+    assert reply_before([yes], yes["content"]) == ""
+
+
 @pytest.mark.parametrize("tool, args", [
     ("manage_tasks", {"action": "list"}), ("manage_tasks", {"action": "pause", "task_id": "1"}),
     ("app_api", {"action": "call", "method": "GET", "path": "/api/tasks"}), ("web_search", {"query": "delete"}),
@@ -109,6 +207,6 @@ def test_other_calls_are_left_alone(tool, args):
 
 def test_a_very_long_message_is_checked_quickly():
     started = time.monotonic()
-    for part in ("should i ", "if i ", "can you ", "how to ", "a, ", "si je "):
-        delete_question_error(*DELETES[0], user_text=part * 5000)
+    for part in ("should i ", "if i ", "can you ", "how to ", "a, ", "si je ", "when you ", "et si tu ", "before ", "ask me if ", "yes. "):
+        delete_question_error(*DELETES[0], user_text=part * 5000, previous_reply=OFFERS[0])
     assert time.monotonic() - started < 5
