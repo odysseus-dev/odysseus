@@ -43,7 +43,7 @@ from src.tool_schemas import (
     normalized_native_function_argument_error,
 )
 from src.tool_types import ToolBlock
-from src.email_targets import SelectionReview
+from src.email_targets import AFTER_FAILED_MOVE, SelectionReview
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
 from src.text_scanning import iter_prefixed_token_matches
@@ -1995,6 +1995,7 @@ def match_one_off_task(args, user_text):
     if args.get('action') != 'create':
         return
     text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    from src.reminder_text import REMINDER_TASK, reminder_task_prompt
     asks = re.search(r'\bremind\s+(?:me|us)\b', text, re.I)
     if (asks and prompt and not _REPEATS.search(text) and not re.search(r'\bwhen(?:ever)?\b', text, re.I)
             and not _LEAD_TIME.search(text) and _delayed_start(text) is not None):
@@ -2005,10 +2006,8 @@ def match_one_off_task(args, user_text):
         args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
     reminder = (asks and args.get('task_type') in (None, '', 'llm') and prompt
                 and args.get('output_target') in (None, '', 'session', 'notification', 'reminder'))
-    if reminder and not prompt.startswith(_REMINDER_TASK):
-        args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
-                          'Write the reminder to them in one short line. Do not do it for them and do not set another '
-                          'reminder. Look something up only when the reminder asks for information.')
+    if reminder and not prompt.startswith(REMINDER_TASK):
+        args['prompt'] = reminder_task_prompt(prompt)
         args['output_target'] = 'notification'
     if args.get('trigger_type') not in (None, '', 'schedule'):
         return
@@ -2032,8 +2031,6 @@ def match_one_off_task(args, user_text):
 
 _ASKS_FOR_INFORMATION = re.compile(
     r'\b(?:what|which|how|who|whether|weather|news|summary|summari[sz]e|(?:send|show|tell|give)\s+me)\b', re.I)
-# Read on its own when the task runs, "Check the oven" looks like an order to do it.
-_REMINDER_TASK = 'It is time to remind the user of this:'
 
 
 def _single_moment(args, text):
@@ -7317,6 +7314,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     action_promise_recovery_attempts = 0
     citation_recovery_attempted = False
     force_no_tools_next_round = False
+    changes_after_failed_move = 0
     tool_markup_retry_used = False
     lost_call_retries = 0
     refused_calls = 0
@@ -9453,6 +9451,16 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if semantic_error and semantic_error is email_target_error and isinstance(
                                 email_target_error, SelectionReview):
                             round_reviews.append(email_target_error.selection)
+                        if semantic_error == AFTER_FAILED_MOVE:
+                            # One refusal is a reminder; after the second the model has to answer.
+                            if changes_after_failed_move:
+                                force_no_tools_next_round = True
+                                round_recovery_messages.append(
+                                    'The email could not be deleted or archived, and nothing you tried after that '
+                                    'was done either: that email is not archived, moved, marked or deleted. Answer '
+                                    'now: name the email, say it is still where it was, and give the reason from the '
+                                    'first error.')
+                            changes_after_failed_move += 1
                         semantic_error = semantic_error or youtube_reference_error(
                             name, args, user_text=direct_user_text, history=history,
                         )

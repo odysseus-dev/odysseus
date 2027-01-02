@@ -1863,6 +1863,21 @@ class ToolRunSecurityContext:
 
         return chat_has_unsent_email(authority.session_id)
 
+    def _task_may_write_note(self, tool_name: Any) -> bool:
+        """A scheduled task that asks for a note may write it after it read its owner's
+        calendar or notes. Nothing else may have been read, and notes that other people
+        can see count as something else."""
+        from src.agent_runtime.authority import active_request_authority
+
+        authority = active_request_authority()
+        return (
+            tool_name == "manage_notes"
+            and authority is not None and authority.task_writes_notes
+            and not self.delegated_credential
+            and not self.prompt_external_untrusted_seen and not self.explicit_untrusted_seen
+            and bool(self.all_sources) and set(self.all_sources) <= {"manage_calendar", "manage_notes"}
+        )
+
     def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
                      allow_session_bypass: bool = True) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
@@ -1974,6 +1989,8 @@ class ToolRunSecurityContext:
             )
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
         if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
+            return ToolGateDecision(True)
+        if blocked_effects == {ToolEffect.WRITE_PRIVATE} and self._task_may_write_note(tool_name):
             return ToolGateDecision(True)
         if blocked_effects:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))

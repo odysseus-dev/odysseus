@@ -65,6 +65,33 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _repeats(task) -> bool:
+    return ((getattr(task, "trigger_type", None) or "schedule") == "schedule"
+            and getattr(task, "schedule", None) not in (None, "once"))
+
+
+# "Remind me every Monday to water the plants" is about watering the plants.
+_TYPED_REMINDER = re.compile(
+    r"(?:please )?(?:remind (?:me|us)|send (?:me|us) a reminder)\b[^.!?,;]{0,60}?\b(?:to|that) (?P<about>[^.!?;]+)[.!]?",
+    re.I)
+
+
+def _due_prompt(task) -> str:
+    """The task's prompt, saying that its time has come.
+
+    The prompt keeps the words it was saved with. Without this, a run of
+    "Remind me every Monday to ..." schedules the same task again.
+    """
+    if not _repeats(task):
+        return task.prompt
+    from src.agent_runtime.authority import _task_request
+    reminder = _TYPED_REMINDER.fullmatch(" ".join(_task_request(task.prompt or "").split()))
+    if reminder:
+        from src.reminder_text import reminder_task_prompt
+        return reminder_task_prompt(reminder["about"].strip())
+    return f"{task.prompt}\n\n(This is already scheduled. Give me this time's message.)"
+
+
 # Shell/file tools a scheduled task's agent should be offered by default,
 # mirroring the chat agent (where these are on unless a privilege or global
 # setting turns them off). The RAG tool selector + ASSISTANT_ALWAYS_AVAILABLE
@@ -1263,6 +1290,7 @@ class TaskScheduler:
             # previous llm/research run's model. The executors set it once the
             # model is resolved.
             self._last_run_model = None
+            skipped = ""
             from src.interactive_gate import bypass_foreground_gate, clear_foreground_gate_bypass
             if gate_foreground:
                 self._interruptible[asyncio.current_task()] = task.owner
@@ -1289,6 +1317,9 @@ class TaskScheduler:
                         outcome = result.outcome if isinstance(result, RunText) else None
                         actual_model = outcome.actual_model if outcome is not None else None
                         run.status = outcome.scheduler_status if outcome is not None else "success"
+                        skipped = outcome.skipped_steps if outcome is not None else ""
+                        if skipped:
+                            result = RunText(f"{result}\n\n_{skipped}_", outcome)
                         run.result = str(result)
                         # Retain the gate's reason and unverified distinction in
                         # the existing log column without changing run statuses.
@@ -1431,7 +1462,8 @@ class TaskScheduler:
                 self._log_to_assistant(db, task, run.result or "[success]")
 
             # Task chaining — trigger the next task on success
-            if run.status == "success" and task.then_task_id and not getattr(self, '_stopping', False):
+            if (run.status == "success" and not skipped and task.then_task_id
+                    and not getattr(self, '_stopping', False)):
                 chain_id = task.then_task_id
                 chain_task = db.query(ScheduledTask).filter(ScheduledTask.id == chain_id).first()
                 if not chain_task or chain_task.owner != task.owner:
@@ -2051,7 +2083,10 @@ class TaskScheduler:
         # direct fallback) so time grounding is never lost on either path.
         tz_name = _resolve_task_timezone(db, task)
         try:
-            from src.user_time import current_datetime_context_message_for_tz
+            from src.user_time import current_datetime_context_message_for_tz, set_user_timezone
+            if tz_name:
+                # The calendar and the other tools answer in this zone too.
+                set_user_timezone(tz_name)
             _dt_msg: dict | None = current_datetime_context_message_for_tz(tz_name)
         except Exception:
             _dt_msg = None
@@ -2063,7 +2098,11 @@ class TaskScheduler:
         # or AUTH_ENABLED=false scheduled task would still see and call shell/
         # file tools after the operator disabled them globally, because the
         # prompt/schema/execution gates only enforce what is passed in.
-        disabled_tools: set[str] = set()
+        # No live chat shows a plan, and a refused call would mark the run as failed.
+        disabled_tools: set[str] = {"update_plan"}
+        if _repeats(task) and not re.search(r"\btasks?\b", task.prompt or "", re.I):
+            # Its words, such as "every Monday", would have it schedule itself again.
+            disabled_tools.add("manage_tasks")
         if crew and crew.enabled_tools:
             try:
                 enabled = json.loads(crew.enabled_tools)
@@ -2328,7 +2367,7 @@ class TaskScheduler:
         require_model_allowed_for_owner(task.owner, model)
 
         system_content = system_prompt or "You are a helpful assistant executing a scheduled task. Use available tools to complete the task thoroughly."
-        user_content = override_user_message or task.prompt
+        user_content = override_user_message or _due_prompt(task)
         # Build the message list. The datetime context message (user-role) is
         # inserted immediately before the task prompt so the system prefix stays
         # byte-identical and cacheable across runs (see issue #2927).
