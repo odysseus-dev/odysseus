@@ -2216,6 +2216,24 @@ def whole_email_family(picked, available):
     return {name for name in available if canonical(name) in family}
 
 
+def meant_tool(name, available):
+    """The one available tool that an invented name is about: calendar_list_events is manage_calendar."""
+    def words(value):
+        found = {word.rstrip('s') for word in re.split(r'[^a-z]+', canonical(str(value)).lower())}
+        return found - {'', 'tool', 'manage', 'list', 'get', 'read', 'create', 'add', 'new', 'update', 'edit',
+                        'delete', 'remove', 'search', 'find', 'open', 'use', 'run', 'do', 'set', 'file', 'web'}
+    asked = words(name)
+    about = [tool for tool in available if asked & words(tool)]
+    return about[0] if len(about) == 1 else None
+
+
+def put_on_menu(owner, session_id, name):
+    """A tool that the model asked for stays on this chat's menu."""
+    chat = (str(owner or ''), str(session_id))
+    if chat in _STEADY_MENUS and name not in _STEADY_MENUS[chat]:
+        _STEADY_MENUS[chat] += (name,)
+
+
 async def spec_router_narrow_round(
     round_offered, history, turn_contract, required_artifacts,
     endpoint_url, model, owner, headers, file_work=False, open_document=False,
@@ -3636,7 +3654,6 @@ def compact_schemas(schemas, *, model=None):
                 'Read known web pages. Requires url or urls. Not a search or writing tool. '
                 'query only selects passages within the supplied pages.'
             )
-            parameters['anyOf'] = [{'required': ['url']}, {'required': ['urls']}]
             if 'url' in properties:
                 properties['url']['minLength'] = 1
             if 'urls' in properties:
@@ -3942,9 +3959,24 @@ def normalize_preview_entity_anchor_args(name, args):
     return args
 
 
+def split_note_title(args, user_text):
+    """"Save a note called Cake: 8 candles" names the note Cake. The model put all of it in the title."""
+    title = ' '.join(str(args.get('title') or '').split())
+    name, colon, text = title.partition(': ')
+    if (not colon or not text.strip() or str(args.get('action') or '') not in {'add', 'create'}
+            or any(args.get(field) for field in ('content', 'text', 'body', 'items', 'checklist_items'))):
+        return args
+    said = ' '.join(str(user_text or '').split()).casefold()
+    if not re.search(r'\b(?:called|named|titled)\s+["\'“‘]?' + re.escape(name.casefold()) + r'["\'”’]?\s*:', said):
+        return args
+    return {**args, 'title': name, 'content': text.strip()}
+
+
 def normalize_preview_function_args(name, args, *, user_text=''):
     """Apply clean-v3 transport defaults after canonical normalization."""
     args = normalize_preview_entity_anchor_args(name, args)
+    if canonical(name) == 'manage_notes':
+        args = split_note_title(args, user_text)
     if canonical(name) == 'web_fetch' and isinstance(args.get('urls'), list):
         normalized_urls = []
         for item in args['urls']:
@@ -6134,6 +6166,9 @@ def evidence_tool_keeps_distinct_requests_available(name):
     return canonical(name) in {
         'web_search', 'web_fetch', 'private_browser', 'pdf_extract',
         'read_file', 'inspect_media', 'extract_text', 'transcribe_media',
+        # One tool both lists and changes these, so hiding it also refused the change that came next.
+        'manage_calendar', 'manage_notes', 'manage_tasks', 'manage_memory', 'manage_documents',
+        'list_emails', 'search_emails', 'read_email',
     }
 
 
@@ -9923,9 +9958,22 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     except Exception:
                                         pass
                         if schema is None or not turn_contract.permits(name):
-                            raise ValueError(
-                                turned_off_tool_help(canonical(name), owner)
-                                or 'Tool is not offered or permitted.')
+                            if name == 'ask_user' and name not in hard_disabled:
+                                raise ValueError(
+                                    'Ask the user that question in your reply, and end there. '
+                                    'Do not choose for them or act on a guess.')
+                            turned_off = turned_off_tool_help(canonical(name), owner)
+                            inventory = {
+                                s['function']['name']: s for s in [*offered, *_full_access_offered]
+                                if permitted_schema(s)
+                            }
+                            meant = None if turned_off or name in inventory else meant_tool(name, inventory)
+                            if meant:
+                                put_on_menu(owner, session_id, meant)
+                                raise ValueError(
+                                    f'There is no tool named {name}. Nothing was done. Call {meant} instead: '
+                                    'it is available now.')
+                            raise ValueError(turned_off or 'Tool is not offered or permitted.')
                         if canonical(name) == 'web_fetch' and not (
                             str(args.get('url') or '').strip() or args.get('urls')
                         ):

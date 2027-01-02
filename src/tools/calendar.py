@@ -451,6 +451,28 @@ async def do_manage_calendar(
         return note.id, None
 
     try:
+        def overlap_text(event):
+            """Name what else is at that time. The model said "that slot is free" about a taken one."""
+            if event.all_day or not event.dtend or event.dtend <= event.dtstart:
+                return ""
+            others = _event_query().filter(
+                CalendarEvent.uid != event.uid,
+                CalendarEvent.all_day.isnot(True),
+                CalendarEvent.is_utc.is_(bool(event.is_utc)),
+                CalendarEvent.dtstart < event.dtend,
+                or_(CalendarEvent.dtend > event.dtstart, CalendarEvent.rrule != ""),
+                CalendarEvent.status != "cancelled",
+            )
+            taken = [
+                f"[{date['summary']}](#event-{date['series_uid']}), {_user_clock(date['dtstart'])} -> {_user_clock(date['dtend'])}"
+                for other in others for date in _expand_rrule(other, event.dtstart, event.dtend, db=db, owner=owner)
+            ]
+            if not taken:
+                return ""
+            more = f" and {len(taken) - 3} more" if len(taken) > 3 else ""
+            return (f". This time is NOT free, it overlaps {'; '.join(taken[:3])}{more}. Tell the user. "
+                    "If they asked for a free time, move this event to one with update_event")
+
         if action == "list_calendars":
             _ensure_default_calendar(db, owner)
             # This read path intentionally persists the lazily-created default;
@@ -817,7 +839,7 @@ async def do_manage_calendar(
             # that opens the calendar on that day. See the markdown
             # anchor convention ([Name](#event-<uid>)).
             return {
-                "response": f"Created event [{summary}](#event-{uid}){tag_blurb} on {_user_clock(_saved_event_times(ev)['dtstart'])}{reminder_blurb}",
+                "response": f"Created event [{summary}](#event-{uid}){tag_blurb} on {_user_clock(_saved_event_times(ev)['dtstart'])}{reminder_blurb}{overlap_text(ev)}",
                 "uid": uid,
                 **_saved_event_times(ev),
                 "anchor": f"[{summary}](#event-{uid})",
@@ -962,8 +984,10 @@ async def do_manage_calendar(
             db.commit()
             if is_caldav:
                 await _push_caldav_event_after_commit(owner, base_uid, "update")
+            moved = args.get("dtstart") is not None or args.get("dtend") is not None
             return {
-                "response": f"Updated event [{ev.summary or uid}](#event-{base_uid}){end_only}{reminder_text}",
+                "response": f"Updated event [{ev.summary or uid}](#event-{base_uid}){end_only}{reminder_text}"
+                            f"{overlap_text(ev) if moved else ''}",
                 "uid": base_uid,
                 **_saved_event_times(ev),
                 "anchor": f"[{ev.summary or uid}](#event-{base_uid})",
