@@ -306,15 +306,6 @@ def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool
     return ctx, known
 
 
-def last_context_length(endpoint_url: str, model: str) -> int:
-    """The window found by the last lookup, or 0. Never waits for the network, so async code can call it."""
-    base = _normalize_base_for_compare(endpoint_url)
-    for (url, name), (_, (ctx, known)) in list(_recent_context_cache.items()):
-        if known and name == model and _normalize_base_for_compare(url) == base:
-            return ctx
-    return 0
-
-
 def _configured_context_window(endpoint_url: str, model: str) -> Optional[int]:
     """Admin-set Ollama ``num_ctx`` for this model, if any (Settings → Added Models).
 
