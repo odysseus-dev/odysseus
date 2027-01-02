@@ -77,6 +77,7 @@ def trim_route_request_messages(
     estimate_tokens: Callable[[Sequence[dict]], int],
     message_text: Callable[[dict], str],
     tool_schema_tokens: int = 0,
+    headers: Mapping[str, Any] | None = None,
 ) -> list[dict]:
     """Apply the candidate route's own context budget to its request."""
     try:
@@ -90,11 +91,19 @@ def trim_route_request_messages(
         )
         from src.model_context import budget_context_for_model
 
-        candidate_context = budget_context_for_model(
-            candidate_url,
-            candidate_model,
-            fallback=context_length,
-        )
+        if headers:
+            candidate_context = budget_context_for_model(
+                candidate_url,
+                candidate_model,
+                fallback=context_length,
+                headers=headers,
+            )
+        else:
+            candidate_context = budget_context_for_model(
+                candidate_url,
+                candidate_model,
+                fallback=context_length,
+            )
         # A proxy can serve a model under a familiar family name while
         # enforcing a smaller context window than the family default.
         # Native clients that know that transport limit may pass it in the

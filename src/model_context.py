@@ -5,13 +5,15 @@ Query and cache model context window sizes from OpenAI-compatible APIs.
 Provides token estimation for context usage tracking.
 """
 
+import hashlib
 import ipaddress
+import json
 import logging
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 
@@ -22,6 +24,7 @@ _PRIVATE_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
 )
 
 # Tailscale uses the CGNAT range 100.64.0.0/10, NOT all of 100.0.0.0/8.
@@ -46,6 +49,123 @@ def _is_private_ip_literal(host: str) -> bool:
     return any(ip in network for network in _PRIVATE_NETWORKS)
 
 
+def _is_local_host(host: str) -> bool:
+    normalized = (host or "").strip().lower()
+    if not normalized:
+        return False
+    return (
+        normalized in _LOCAL_HOSTS
+        or _is_private_ip_literal(normalized)
+        or _in_tailscale_range(normalized)
+    )
+
+
+_SERVING_BASE_SUFFIXES = (
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/models",
+    "/v1/responses",
+    "/v1/messages",
+    "/chat/completions",
+    "/completions",
+    "/models",
+    "/responses",
+    "/v1",
+)
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_REQUEST_ONLY_HEADERS = frozenset({"content-type", "content-length", "accept", "accept-encoding"})
+
+
+def _serving_base(endpoint_url: str) -> str:
+    """Derive the serving root URL from a chat/base endpoint URL.
+
+    Parses the URL and strips only known trailing endpoint suffixes so bare
+    host:port URLs, bracketed IPv6 literals, and reverse-proxy path prefixes
+    are preserved.
+    """
+    raw = (endpoint_url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return raw.rstrip("/")
+    path = (parsed.path or "").rstrip("/")
+    for suffix in _SERVING_BASE_SUFFIXES:
+        if path.endswith(suffix):
+            path = path[: -len(suffix)].rstrip("/")
+            break
+    return urlunparse(parsed._replace(path=path, params="", query="", fragment="")).rstrip("/")
+
+
+def _origin(url: str) -> Tuple[str, str, Optional[int]]:
+    parsed = urlparse(url or "")
+    scheme = parsed.scheme.lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return ("", "", None)
+    return (scheme, (parsed.hostname or "").lower(), port or _DEFAULT_PORTS.get(scheme))
+
+
+def _filter_probe_headers(headers: Optional[Mapping[str, Any]]) -> Dict[str, str]:
+    if not isinstance(headers, Mapping):
+        return {}
+    return {
+        str(name): str(value)
+        for name, value in headers.items()
+        if value is not None and str(name).lower() not in _REQUEST_ONLY_HEADERS
+    }
+
+
+def _probe_headers_for_origins(
+    trusted_origins,
+    target_url: str,
+    headers: Optional[Mapping[str, Any]],
+) -> Dict[str, str]:
+    origin = _origin(target_url)
+    if not headers or not origin[1] or origin not in trusted_origins:
+        return {}
+    return _filter_probe_headers(headers)
+
+
+def _scoped_probe_headers(
+    endpoint_url: str,
+    target_url: str,
+    headers: Optional[Mapping[str, Any]],
+) -> Optional[Dict[str, str]]:
+    filtered = _probe_headers_for_origins({_origin(endpoint_url)}, target_url, headers)
+    return filtered or None
+
+
+def _headers_fingerprint(headers: Optional[Mapping[str, Any]]) -> str:
+    filtered = _filter_probe_headers(headers)
+    if not filtered:
+        return ""
+    items = sorted((k.lower(), v) for k, v in filtered.items())
+    material = json.dumps(items, separators=(",", ":"))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
+
+def _local_probe_get(
+    url: str,
+    *,
+    headers: Optional[Dict[str, str]] = None,
+    timeout: Optional[float] = None,
+):
+    from src.endpoint_resolver import get_from_model_server
+    from src.tls_overrides import llm_verify
+
+    kwargs: Dict[str, Any] = {
+        "timeout": REQUEST_TIMEOUT if timeout is None else timeout,
+        "verify": llm_verify(),
+        "follow_redirects": False,
+    }
+    if headers:
+        kwargs["headers"] = headers
+    return get_from_model_server(url, **kwargs)
+
+
 def _normalize_base_for_compare(url: str) -> str:
     url = (url or "").strip().rstrip("/")
     for suffix in ("/chat/completions", "/models", "/completions", "/v1/messages"):
@@ -54,13 +174,13 @@ def _normalize_base_for_compare(url: str) -> str:
     return url
 
 
-def _configured_endpoint_kind(url: str) -> Optional[str]:
-    """Return configured endpoint kind for a chat/base URL when available."""
+def _configured_endpoint_kinds(url: str) -> Tuple[Optional[str], Optional[str]]:
+    """Return ``(explicit_kind, effective_kind)`` for a chat/base URL when available."""
     target = _normalize_base_for_compare(url)
     if not target:
-        return None
+        return None, None
     if "core.database" not in sys.modules:
-        return None
+        return None, None
     try:
         from core.database import SessionLocal, ModelEndpoint
         db = SessionLocal()
@@ -74,18 +194,55 @@ def _configured_endpoint_kind(url: str) -> Optional[str]:
                     continue
                 kind = (getattr(ep, "endpoint_kind", None) or "auto").strip().lower()
                 if kind in ("local", "api", "proxy"):
-                    return kind
+                    return kind, kind
                 if getattr(ep, "api_key", None):
                     parsed = urlparse(base)
                     host = (parsed.hostname or "").lower()
                     path = (parsed.path or "").rstrip("/")
                     if parsed.port != 11434 and "ollama" not in host and (path.endswith("/v1") or "/openai" in path):
-                        return "proxy"
-                return "auto"
+                        return "auto", "proxy"
+                return "auto", "auto"
         finally:
             db.close()
     except Exception:
-        return None
+        return None, None
+    return None, None
+
+
+def _configured_endpoint_kind(url: str) -> Optional[str]:
+    """Return configured endpoint kind for a chat/base URL when available."""
+    return _configured_endpoint_kinds(url)[1]
+
+
+def _explicit_endpoint_kind(url: str) -> Optional[str]:
+    """Return the explicit DB endpoint_kind before legacy proxy inference."""
+    return _configured_endpoint_kinds(url)[0]
+
+
+def should_probe_local_context(url: str) -> bool:
+    """Whether to probe local runtime context endpoints (/slots, /props, LM Studio).
+
+    Explicit ``api`` / ``proxy`` overrides stay authoritative. Auto-configured
+    endpoints on local, RFC1918, IPv6 ULA, or Tailscale hosts are probed even
+    when an API key is configured, without changing ``is_local_endpoint`` for
+    request-body hints or the local model gate.
+    """
+    explicit_kind = _explicit_endpoint_kind(url)
+    if explicit_kind == "local":
+        return True
+    if explicit_kind in ("api", "proxy"):
+        return False
+    if explicit_kind is None:
+        configured_kind = _configured_endpoint_kind(url)
+        if configured_kind == "local":
+            return True
+        if configured_kind in ("api", "proxy"):
+            return False
+    try:
+        host = urlparse(url).hostname or ""
+        return _is_local_host(host)
+    except Exception:
+        return False
 
 
 def is_local_endpoint(url: str) -> bool:
@@ -97,7 +254,7 @@ def is_local_endpoint(url: str) -> bool:
         return True
     try:
         host = urlparse(url).hostname or ""
-        return host in _LOCAL_HOSTS or _is_private_ip_literal(host) or _in_tailscale_range(host)
+        return _is_local_host(host)
     except Exception:
         return False
 
@@ -271,32 +428,40 @@ KNOWN_CONTEXT_WINDOWS = {
 # ---------------------------------------------------------------------------
 # Cache
 # ---------------------------------------------------------------------------
-_context_cache: Dict[Tuple[str, str], Tuple[int, bool]] = {}
+_context_cache: Dict[Tuple[str, ...], Tuple[int, bool]] = {}
 # A local server can restart with another window under the same model name, and a
 # server that did not answer may answer later. Those results are kept only long
 # enough to serve the lookups of one chat turn.
 _RECENT_CONTEXT_SECONDS = 5.0
-_recent_context_cache: Dict[Tuple[str, str], Tuple[float, Tuple[int, bool]]] = {}
+_recent_context_cache: Dict[Tuple[str, ...], Tuple[float, Tuple[int, bool]]] = {}
 
 
-def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool]:
+def _get_context_length_cached(
+    endpoint_url: str,
+    model: str,
+    headers: Optional[Mapping[str, Any]] = None,
+) -> Tuple[int, bool]:
     """Return (context_length, known). ``known`` is False only when the value is a
     bare DEFAULT_CONTEXT fallback (no endpoint report and not in the known table)."""
     configured_kind = _configured_endpoint_kind(endpoint_url)
-    is_local = is_local_endpoint(endpoint_url)
+    probe_local = should_probe_local_context(endpoint_url)
     # Key on (endpoint_url, model): the same model id can be served by two
     # different remote endpoints with different real context windows (e.g. a
     # capped proxy vs. the full provider), so caching by model id alone would
     # serve one endpoint's window for the other (issue #2603).
-    cache_key = (endpoint_url, model)
-    if not is_local and cache_key in _context_cache:
+    auth_fp = _headers_fingerprint(headers)
+    cache_key: Tuple[str, ...] = (endpoint_url, model, auth_fp) if auth_fp else (endpoint_url, model)
+    if not probe_local and cache_key in _context_cache:
         return _context_cache[cache_key]
     recent = _recent_context_cache.get(cache_key)
     if recent and time.monotonic() - recent[0] < _RECENT_CONTEXT_SECONDS:
         return recent[1]
 
-    ctx, known = _query_context_length(endpoint_url, model)
-    if not is_local and (ctx != DEFAULT_CONTEXT or configured_kind in ("api", "proxy")):
+    if headers:
+        ctx, known = _query_context_length(endpoint_url, model, headers=headers)
+    else:
+        ctx, known = _query_context_length(endpoint_url, model)
+    if not probe_local and (ctx != DEFAULT_CONTEXT or configured_kind in ("api", "proxy")):
         _context_cache[cache_key] = (ctx, known)
     else:
         if len(_recent_context_cache) > 256:
@@ -316,7 +481,11 @@ def _configured_context_window(endpoint_url: str, model: str) -> Optional[int]:
     return context_window_override(endpoint_url, model)
 
 
-def get_context_length(endpoint_url: str, model: str) -> int:
+def get_context_length(
+    endpoint_url: str,
+    model: str,
+    headers: Optional[Mapping[str, Any]] = None,
+) -> int:
     """Get the context window size for a model.
 
     Queries /v1/models on the endpoint and looks for context_length
@@ -330,10 +499,16 @@ def get_context_length(endpoint_url: str, model: str) -> int:
     override = _configured_context_window(endpoint_url, model)
     if override:
         return override
+    if headers:
+        return _get_context_length_cached(endpoint_url, model, headers=headers)[0]
     return _get_context_length_cached(endpoint_url, model)[0]
 
 
-def get_context_length_known(endpoint_url: str, model: str) -> Tuple[int, bool]:
+def get_context_length_known(
+    endpoint_url: str,
+    model: str,
+    headers: Optional[Mapping[str, Any]] = None,
+) -> Tuple[int, bool]:
     """Like ``get_context_length`` but also returns whether the window was actually
     discovered (endpoint-reported or in the known-models table) rather than the bare
     DEFAULT_CONTEXT fallback. Callers that *scale* a budget off the window must not
@@ -342,10 +517,18 @@ def get_context_length_known(endpoint_url: str, model: str) -> Tuple[int, bool]:
     override = _configured_context_window(endpoint_url, model)
     if override:
         return override, True
+    if headers:
+        return _get_context_length_cached(endpoint_url, model, headers=headers)
     return _get_context_length_cached(endpoint_url, model)
 
 
-def budget_context_for_model(endpoint_url: str, model: str, *, fallback: int = 0) -> int:
+def budget_context_for_model(
+    endpoint_url: str,
+    model: str,
+    *,
+    fallback: int = 0,
+    headers: Optional[Mapping[str, Any]] = None,
+) -> int:
     """Context window to scale the agent input budget against.
 
     Returns the *freshly discovered* window when it was actually proven
@@ -356,7 +539,10 @@ def budget_context_for_model(endpoint_url: str, model: str, *, fallback: int = 0
     unproven number (review on #4122). On probe error, returns ``fallback`` (the
     caller's best-known value) to preserve prior behaviour."""
     try:
-        ctx, known = get_context_length_known(endpoint_url, model)
+        if headers:
+            ctx, known = get_context_length_known(endpoint_url, model, headers=headers)
+        else:
+            ctx, known = get_context_length_known(endpoint_url, model)
         return ctx if known else 0
     except Exception:
         return fallback
@@ -445,17 +631,23 @@ def _proxy_catalog_context(endpoint_url: str, model: str) -> Optional[int]:
     return None
 
 
-def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
+def _query_context_length(
+    endpoint_url: str,
+    model: str,
+    headers: Optional[Mapping[str, Any]] = None,
+) -> Tuple[int, bool]:
     """Query the model API for context length. Returns (context_length, known) where
     ``known`` is False only for the bare DEFAULT_CONTEXT fallback."""
     known = _lookup_known(model)
     api_ctx = None
     configured_kind = _configured_endpoint_kind(endpoint_url)
+    probe_local = should_probe_local_context(endpoint_url)
 
     # Large OpenAI-compatible proxies can make /models expensive. If the
-    # endpoint is explicitly configured as API/proxy, prefer known context
-    # metadata (or the default) over downloading the full catalog.
-    if configured_kind in ("api", "proxy"):
+    # endpoint is configured as API/proxy (and not a local runtime eligible
+    # for loaded-context probing), prefer known context metadata (or the
+    # default) over downloading the full catalog.
+    if configured_kind in ("api", "proxy") and not probe_local:
         if known:
             logger.info(f"Using known context window for {model}: {known}")
             return known, True
@@ -469,38 +661,98 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
             return api_ctx, True
         return DEFAULT_CONTEXT, False
 
-    # Try llama.cpp /slots endpoint first — reports actual serving context
-    if is_local_endpoint(endpoint_url):
-        base = endpoint_url.split("/v1")[0] if "/v1" in endpoint_url else endpoint_url.rsplit("/", 1)[0]
-        try:
-            r = httpx.get(f"{base}/slots", timeout=REQUEST_TIMEOUT)
-            if r.is_success:
-                slots = r.json()
-                if isinstance(slots, list) and slots:
-                    n_ctx = slots[0].get("n_ctx")
-                    if n_ctx and isinstance(n_ctx, int) and n_ctx > 0:
-                        logger.info(f"llama.cpp /slots reports n_ctx={n_ctx} for {model}")
-                        return n_ctx, True
-        except (httpx.TimeoutException, httpx.ConnectError) as e:
-            # The other addresses are on the same server.
-            logger.info(f"No answer from {base} about the context window of {model}: {type(e).__name__}")
-            return (known, True) if known else (DEFAULT_CONTEXT, False)
-        except Exception:
-            pass
-        # llama-server only exposes /slots when started with --slots. Its
-        # /props endpoint still reports the active serving context, and is the
-        # authoritative value for single-slot servers.
-        try:
-            r = httpx.get(f"{base}/props", timeout=REQUEST_TIMEOUT)
-            if r.is_success:
-                props = r.json()
-                generation = props.get("default_generation_settings") if isinstance(props, dict) else None
-                n_ctx = generation.get("n_ctx") if isinstance(generation, dict) else None
-                if n_ctx and isinstance(n_ctx, (int, float)) and n_ctx > 0:
-                    logger.info(f"llama.cpp /props reports n_ctx={int(n_ctx)} for {model}")
-                    return int(n_ctx), True
-        except Exception:
-            pass
+    # Try local serving-runtime endpoints first — they report the actual loaded
+    # context window rather than an architectural maximum.
+    if probe_local:
+        base = _serving_base(endpoint_url)
+        if base:
+            try:
+                slots_url = f"{base}/slots"
+                r = _local_probe_get(
+                    slots_url,
+                    headers=_scoped_probe_headers(endpoint_url, slots_url, headers),
+                    timeout=REQUEST_TIMEOUT,
+                )
+                if r.is_success:
+                    slots = r.json()
+                    if isinstance(slots, list) and slots and isinstance(slots[0], dict):
+                        n_ctx = slots[0].get("n_ctx")
+                        if not isinstance(n_ctx, bool) and isinstance(n_ctx, int) and n_ctx > 0:
+                            logger.info(f"llama.cpp /slots reports n_ctx={n_ctx} for {model}")
+                            return n_ctx, True
+            except (httpx.TimeoutException, httpx.ConnectError) as e:
+                # The first probe failed to reach the server; the other paths
+                # sit on the same server, so do not block waiting on them.
+                logger.info(f"No answer from {base} about the context window of {model}: {type(e).__name__}")
+                return (known, True) if known else (DEFAULT_CONTEXT, False)
+            except Exception:
+                pass
+
+            # llama-server only exposes /slots when started with --slots. Its
+            # /props endpoint still reports the active serving context, and is
+            # the authoritative value for single-slot servers. Once /slots
+            # reached the server, a /props or LM Studio probe failure must
+            # still fall through to /v1/models rather than discarding it.
+            skip_lmstudio = False
+            try:
+                props_url = f"{base}/props"
+                r = _local_probe_get(
+                    props_url,
+                    headers=_scoped_probe_headers(endpoint_url, props_url, headers),
+                    timeout=REQUEST_TIMEOUT,
+                )
+                if r.is_success:
+                    props = r.json()
+                    generation = props.get("default_generation_settings") if isinstance(props, dict) else None
+                    n_ctx = generation.get("n_ctx") if isinstance(generation, dict) else None
+                    if not isinstance(n_ctx, bool) and isinstance(n_ctx, (int, float)) and n_ctx > 0:
+                        logger.info(f"llama.cpp /props reports n_ctx={int(n_ctx)} for {model}")
+                        return int(n_ctx), True
+            except (httpx.TimeoutException, httpx.ConnectError):
+                skip_lmstudio = True
+            except Exception:
+                pass
+
+            if not skip_lmstudio:
+                from src.model_capability_readers.lmstudio import (
+                    extract_lmstudio_v0_loaded_context,
+                    extract_lmstudio_v1_loaded_context,
+                )
+
+                confirmed_unloaded = False
+                skip_v0 = False
+                try:
+                    v1_url = f"{base}/api/v1/models"
+                    r = _local_probe_get(
+                        v1_url,
+                        headers=_scoped_probe_headers(endpoint_url, v1_url, headers),
+                        timeout=REQUEST_TIMEOUT,
+                    )
+                    if r.is_success:
+                        ctx, confirmed_unloaded = extract_lmstudio_v1_loaded_context(r.json(), model)
+                        if ctx:
+                            logger.info(f"LM Studio /api/v1/models reports loaded_context_length={ctx} for {model}")
+                            return ctx, True
+                except (httpx.TimeoutException, httpx.ConnectError):
+                    skip_v0 = True
+                except Exception:
+                    pass
+
+                if not confirmed_unloaded and not skip_v0:
+                    try:
+                        v0_url = f"{base}/api/v0/models"
+                        r = _local_probe_get(
+                            v0_url,
+                            headers=_scoped_probe_headers(endpoint_url, v0_url, headers),
+                            timeout=REQUEST_TIMEOUT,
+                        )
+                        if r.is_success:
+                            ctx = extract_lmstudio_v0_loaded_context(r.json(), model)
+                            if ctx:
+                                logger.info(f"LM Studio /api/v0/models reports loaded_context_length={ctx} for {model}")
+                                return ctx, True
+                    except Exception:
+                        pass
 
     # GitHub Copilot's /models requires auth + X-GitHub-Api-Version headers that
     # aren't available here; an unauthenticated probe just 400s. All Copilot
@@ -513,28 +765,29 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
             return known, True
         return DEFAULT_CONTEXT, False
 
-    from src.endpoint_resolver import build_models_url, get_from_model_server
+    from src.endpoint_resolver import build_models_url
 
     models_url = build_models_url(endpoint_url)
-    try:
-        r = get_from_model_server(models_url, timeout=REQUEST_TIMEOUT)
-        if r.is_success:
-            data = r.json()
-            models_list = data.get("data") or []
+    if models_url:
+        try:
+            models_headers = _scoped_probe_headers(endpoint_url, models_url, headers)
+            r = _local_probe_get(models_url, headers=models_headers, timeout=REQUEST_TIMEOUT)
+            if r.is_success:
+                data = r.json()
+                models_list = data.get("data") or []
 
-            for m in models_list:
-                mid = m.get("id", "")
-                if mid == model or mid.split("/")[-1] == model.split("/")[-1]:
-                    api_ctx = _model_ctx_from_entry(m)
-                    break
-    except Exception as e:
-        logger.debug(f"Failed to query context length for {model}: {e}")
+                for m in models_list:
+                    mid = m.get("id", "")
+                    if mid == model or mid.split("/")[-1] == model.split("/")[-1]:
+                        api_ctx = _model_ctx_from_entry(m)
+                        break
+        except Exception as e:
+            logger.debug(f"Failed to query context length for {model}: {e}")
 
     # For local/self-hosted endpoints, trust the API value (user set --max-model-len)
     # For cloud APIs, use the larger value (API can report low defaults)
     if api_ctx and known:
-        _is_local = is_local_endpoint(endpoint_url)
-        if _is_local and api_ctx < known:
+        if probe_local and api_ctx < known:
             logger.info(f"Local endpoint reports {api_ctx} for {model} (known max: {known}) — using API value")
             return api_ctx, True
         result = max(api_ctx, known)

@@ -41,6 +41,7 @@ ALLOWED_CALLERS = frozenset({
     "routes/model_routes.py",   # _probe_endpoint + _ping_endpoint
     "src/url_safety.py",        # configured image model APIs only, never image downloads
     "src/clean_agent_preview.py",                # Ajax completions + llama.cpp health check
+    "src/model_context.py",                      # synchronous context window probe of the model endpoint
     "src/agent_runtime/context_resolution.py",   # context window probe of the model endpoint
     "src/editor_agent_model.py",                 # photo editor planner completions + model list
 })

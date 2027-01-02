@@ -18,6 +18,7 @@ from src.agent_runtime.context_resolution import (
 REMOTE = "http://provider.test/v1/chat/completions"
 LOCAL = "http://127.0.0.1:8080/v1/chat/completions"
 AUTH = {"Authorization": "Bearer secret-token", "Content-Type": "application/json"}
+_REAL_SHOULD_PROBE_LOCAL_CONTEXT = model_context.should_probe_local_context
 
 # Opt out of the conftest guard; every test here installs a fake HTTP client.
 CONTEXT_PROBE_NETWORK = True
@@ -78,7 +79,7 @@ class _FakeNetwork:
 @pytest.fixture(autouse=True)
 def _fresh_cache(monkeypatch):
     cr.clear_probe_cache()
-    monkeypatch.setattr(model_context, "is_local_endpoint", lambda url: "127.0.0.1" in url)
+    monkeypatch.setattr(model_context, "should_probe_local_context", lambda url: "127.0.0.1" in url)
     # The real URL builder may resolve hosts; these tests stay off the network.
     monkeypatch.setattr(
         "src.endpoint_resolver.build_models_url", lambda base: base.split("/v1")[0] + "/v1/models",
@@ -496,4 +497,366 @@ async def test_probe_client_trusts_the_extra_ca_bundle(monkeypatch):
     await resolve_effective_context(REMOTE, "acme-model", headers=AUTH)
     assert network.client_kwargs and all(
         kwargs.get("verify") is model_trust for kwargs in network.client_kwargs
+    )
+
+
+# ---------------------------------------------------------------------------
+# LM Studio native loaded-context probing
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loaded_ctx", [32768, 262144])
+async def test_local_lmstudio_v1_runtime_confirmed_beats_known_table(monkeypatch, loaded_ctx):
+    network = _install(monkeypatch, _FakeNetwork({
+        "/api/v1/models": _Response(200, {
+            "models": [
+                {
+                    "type": "llm",
+                    "key": "qwen/qwen3-35b-a3b",
+                    "max_context_length": 262144,
+                    "loaded_instances": [
+                        {"id": "qwen/qwen3-35b-a3b", "config": {"context_length": loaded_ctx}},
+                    ],
+                }
+            ]
+        }),
+        "/v1/models": _catalog("qwen3-35b-a3b"),
+    }))
+    resolution = await resolve_effective_context(LOCAL, "qwen3-35b-a3b", headers=AUTH)
+    assert (resolution.effective, resolution.evidence, resolution.source) == (
+        loaded_ctx, ContextEvidence.RUNTIME_CONFIRMED, "lmstudio_api_v1",
+    )
+    assert resolution.mismatch
+    v1_calls = [(url, hdrs) for _, url, hdrs in network.calls if url.endswith("/api/v1/models")]
+    assert len(v1_calls) == 1
+    assert v1_calls[0][1] == {"Authorization": "Bearer secret-token"}
+    assert not any(url.endswith("/api/v0/models") for _, url, _ in network.calls)
+    assert all(kwargs.get("follow_redirects") is False for kwargs in network.client_kwargs)
+
+
+@pytest.mark.asyncio
+async def test_local_lmstudio_v0_fallback_when_v1_is_404(monkeypatch):
+    network = _install(monkeypatch, _FakeNetwork({
+        "/api/v0/models": _Response(200, {
+            "object": "list",
+            "data": [
+                {
+                    "id": "qwen3-35b-a3b",
+                    "type": "llm",
+                    "state": "loaded",
+                    "max_context_length": 131072,
+                    "loaded_context_length": 100000,
+                }
+            ],
+        }),
+        "/v1/models": _catalog("qwen3-35b-a3b"),
+    }))
+    resolution = await resolve_effective_context(LOCAL, "qwen3-35b-a3b", headers=AUTH)
+    assert (resolution.effective, resolution.evidence, resolution.source) == (
+        100000, ContextEvidence.RUNTIME_CONFIRMED, "lmstudio_api_v0",
+    )
+    assert resolution.mismatch
+    v0_calls = [(url, hdrs) for _, url, hdrs in network.calls if url.endswith("/api/v0/models")]
+    assert len(v0_calls) == 1
+    assert v0_calls[0][1] == {"Authorization": "Bearer secret-token"}
+
+
+@pytest.mark.asyncio
+async def test_local_lmstudio_unloaded_model_does_not_emit_max_context_and_skips_v0(monkeypatch):
+    network = _install(monkeypatch, _FakeNetwork({
+        "/api/v1/models": _Response(200, {
+            "models": [
+                {
+                    "type": "llm",
+                    "key": "qwen3-35b-a3b",
+                    "max_context_length": 262144,
+                    "loaded_instances": [],
+                }
+            ]
+        }),
+        "/api/v0/models": _Response(200, {
+            "data": [{"id": "qwen3-35b-a3b", "state": "loaded", "loaded_context_length": 49152}]
+        }),
+        "/v1/models": _catalog("qwen3-35b-a3b"),
+    }))
+    resolution = await resolve_effective_context(LOCAL, "qwen3-35b-a3b", headers=AUTH)
+    assert (resolution.effective, resolution.evidence) == (131072, ContextEvidence.KNOWN_TABLE)
+    assert not any(url.endswith("/api/v0/models") for _, url, _ in network.calls)
+
+
+@pytest.mark.asyncio
+async def test_local_lmstudio_unrelated_unloaded_entry_still_probes_v0(monkeypatch):
+    _install(monkeypatch, _FakeNetwork({
+        "/api/v1/models": _Response(200, {
+            "models": [{"key": "other-model", "loaded_instances": []}]
+        }),
+        "/api/v0/models": _Response(200, {
+            "data": [{"id": "qwen3-35b-a3b", "state": "loaded", "loaded_context_length": 40960}]
+        }),
+        "/v1/models": _catalog("qwen3-35b-a3b"),
+    }))
+    resolution = await resolve_effective_context(LOCAL, "qwen3-35b-a3b", headers=AUTH)
+    assert (resolution.effective, resolution.evidence, resolution.source) == (
+        40960, ContextEvidence.RUNTIME_CONFIRMED, "lmstudio_api_v0",
+    )
+
+
+@pytest.mark.asyncio
+async def test_local_transport_error_fast_fails_without_probing_lmstudio(monkeypatch):
+    network = _install(monkeypatch, _FakeNetwork(get_error=httpx.ConnectError("refused")))
+    resolution = await resolve_effective_context(LOCAL, "qwen3-35b-a3b", headers=AUTH)
+    assert (resolution.effective, resolution.evidence) == (131072, ContextEvidence.KNOWN_TABLE)
+    assert len(network.calls) == 1
+    assert network.calls[0][1].endswith("/slots")
+
+
+@pytest.mark.asyncio
+async def test_local_reverse_proxy_prefix_is_preserved_for_lmstudio_probe(monkeypatch):
+    endpoint = "http://127.0.0.1:8080/v1-proxy/v1/chat/completions"
+    network = _install(monkeypatch, _FakeNetwork({
+        "/v1-proxy/api/v1/models": _Response(200, {
+            "models": [
+                {
+                    "key": "qwen3-35b-a3b",
+                    "loaded_instances": [{"id": "qwen3-35b-a3b", "config": {"context_length": 24576}}],
+                }
+            ]
+        }),
+        "/v1-proxy/v1/models": _catalog("qwen3-35b-a3b"),
+    }))
+    monkeypatch.setattr(
+        "src.endpoint_resolver.build_models_url",
+        lambda base: "http://127.0.0.1:8080/v1-proxy/v1/models",
+    )
+    resolution = await resolve_effective_context(endpoint, "qwen3-35b-a3b", headers=AUTH)
+    assert (resolution.effective, resolution.evidence, resolution.source) == (
+        24576, ContextEvidence.RUNTIME_CONFIRMED, "lmstudio_api_v1",
+    )
+    assert any(url == "http://127.0.0.1:8080/v1-proxy/api/v1/models" for _, url, _ in network.calls)
+
+
+@pytest.mark.asyncio
+async def test_keyed_tailscale_lmstudio_auto_endpoint_is_uncached_and_observes_reload(monkeypatch):
+    import sys
+    import types
+
+    tailscale_base = "http://100.64.9.12:1234/v1"
+    tailscale_chat = f"{tailscale_base}/chat/completions"
+
+    class _Col:
+        def __init__(self, name):
+            self.name = name
+
+        def __eq__(self, value):
+            return ("eq", self.name, value)
+
+    class _Ep:
+        is_enabled = _Col("is_enabled")
+
+    class _Q:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def filter(self, *conds):
+            return self
+
+        def all(self):
+            return list(self.rows)
+
+    class _Db:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def query(self, _model):
+            return _Q(self.rows)
+
+        def close(self):
+            pass
+
+    ep_row = types.SimpleNamespace(
+        base_url=tailscale_base,
+        endpoint_kind="auto",
+        api_key="sk-tailscale-lmstudio",
+        is_enabled=True,
+    )
+    fake_db_mod = types.ModuleType("core.database")
+    fake_db_mod.ModelEndpoint = _Ep
+    fake_db_mod.SessionLocal = lambda: _Db([ep_row])
+    monkeypatch.setitem(sys.modules, "core.database", fake_db_mod)
+    # Restore the real should_probe_local_context over the autouse fixture stub.
+    monkeypatch.setattr(
+        model_context, "should_probe_local_context", _REAL_SHOULD_PROBE_LOCAL_CONTEXT
+    )
+
+    loaded = [32768]
+
+    class _DynamicNetwork(_FakeNetwork):
+        def client_factory(self):
+            network = self
+
+            class Client:
+                def __init__(self, **kwargs):
+                    network.client_kwargs.append(kwargs)
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def get(self, url, headers=None):
+                    network.calls.append(("get", url, dict(headers or {})))
+                    if url.endswith("/api/v1/models"):
+                        return _Response(200, {
+                            "models": [
+                                {
+                                    "key": "qwen3-35b-a3b",
+                                    "loaded_instances": [
+                                        {"id": "qwen3-35b-a3b", "config": {"context_length": loaded[0]}},
+                                    ],
+                                }
+                            ]
+                        })
+                    if url.endswith("/v1/models"):
+                        return _catalog("qwen3-35b-a3b")
+                    return _Response(404, None)
+
+            return Client
+
+    _install(monkeypatch, _DynamicNetwork())
+    first = await resolve_effective_context(tailscale_chat, "qwen3-35b-a3b", headers=AUTH)
+    assert (first.effective, first.evidence, first.source, first.cached) == (
+        32768, ContextEvidence.RUNTIME_CONFIRMED, "lmstudio_api_v1", False,
+    )
+    loaded[0] = 65536
+    second = await resolve_effective_context(tailscale_chat, "qwen3-35b-a3b", headers=AUTH)
+    assert (second.effective, second.evidence, second.source, second.cached) == (
+        65536, ContextEvidence.RUNTIME_CONFIRMED, "lmstudio_api_v1", False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_dropped_slots_and_props_timeout_still_read_v1_models(monkeypatch):
+    class _SelectiveErrorNetwork(_FakeNetwork):
+        def __init__(self, route_errors, routes):
+            super().__init__(routes=routes)
+            self.route_errors = route_errors
+
+        def client_factory(self):
+            network = self
+
+            class Client:
+                def __init__(self, **kwargs):
+                    network.client_kwargs.append(kwargs)
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def get(self, url, headers=None):
+                    network.calls.append(("get", url, dict(headers or {})))
+                    for suffix, err in network.route_errors.items():
+                        if url.endswith(suffix):
+                            raise err
+                    for suffix, response in network.routes.items():
+                        if url.endswith(suffix):
+                            return response
+                    return _Response(404, None)
+
+            return Client
+
+    # Server drops unknown /slots with RemoteProtocolError, advertises 8192 on /v1/models.
+    net1 = _install(monkeypatch, _SelectiveErrorNetwork(
+        {"/slots": httpx.RemoteProtocolError("Server disconnected without sending a response")},
+        {"/v1/models": _catalog("qwen3-35b-a3b", context_length=8192)},
+    ))
+    res1 = await resolve_effective_context(LOCAL, "qwen3-35b-a3b", headers=AUTH)
+    assert (res1.effective, res1.evidence, res1.source) == (
+        8192, ContextEvidence.PROVIDER_ADVERTISED, "models_catalog",
+    )
+    assert any(url.endswith("/v1/models") for _, url, _ in net1.calls)
+
+    # /slots returns 404, /props times out, /v1/models advertises 8192.
+    net2 = _install(monkeypatch, _SelectiveErrorNetwork(
+        {"/props": httpx.ReadTimeout("slow /props")},
+        {"/v1/models": _catalog("qwen3-35b-a3b", context_length=8192)},
+    ))
+    res2 = await resolve_effective_context(LOCAL, "qwen3-35b-a3b", headers=AUTH)
+    assert (res2.effective, res2.evidence, res2.source) == (
+        8192, ContextEvidence.PROVIDER_ADVERTISED, "models_catalog",
+    )
+    assert any(url.endswith("/v1/models") for _, url, _ in net2.calls)
+    assert not any(url.endswith("/api/v1/models") for _, url, _ in net2.calls)
+
+
+@pytest.mark.asyncio
+async def test_keyed_ipv6_ula_lmstudio_auto_endpoint_is_probed_and_uncached(monkeypatch):
+    import sys
+    import types
+
+    ula_base = "http://[fd00::1]:1234/v1"
+    ula_chat = f"{ula_base}/chat/completions"
+
+    class _Col:
+        def __init__(self, name):
+            self.name = name
+
+        def __eq__(self, value):
+            return ("eq", self.name, value)
+
+    class _Ep:
+        is_enabled = _Col("is_enabled")
+
+    class _Q:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def filter(self, *conds):
+            return self
+
+        def all(self):
+            return list(self.rows)
+
+    class _Db:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def query(self, _model):
+            return _Q(self.rows)
+
+        def close(self):
+            pass
+
+    ep_row = types.SimpleNamespace(
+        base_url=ula_base,
+        endpoint_kind="auto",
+        api_key="sk-ula-lmstudio",
+        is_enabled=True,
+    )
+    fake_db_mod = types.ModuleType("core.database")
+    fake_db_mod.ModelEndpoint = _Ep
+    fake_db_mod.SessionLocal = lambda: _Db([ep_row])
+    monkeypatch.setitem(sys.modules, "core.database", fake_db_mod)
+    monkeypatch.setattr(
+        model_context, "should_probe_local_context", _REAL_SHOULD_PROBE_LOCAL_CONTEXT
+    )
+
+    _install(monkeypatch, _FakeNetwork({
+        "/api/v1/models": _Response(200, {
+            "models": [
+                {
+                    "key": "qwen3-35b-a3b",
+                    "loaded_instances": [
+                        {"id": "qwen3-35b-a3b", "config": {"context_length": 24576}},
+                    ],
+                }
+            ]
+        }),
+        "/v1/models": _catalog("qwen3-35b-a3b"),
+    }))
+    res = await resolve_effective_context(ula_chat, "qwen3-35b-a3b", headers=AUTH)
+    assert (res.effective, res.evidence, res.source, res.cached) == (
+        24576, ContextEvidence.RUNTIME_CONFIRMED, "lmstudio_api_v1", False,
     )

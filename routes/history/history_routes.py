@@ -1033,7 +1033,15 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
 
             messages = session.get_context_messages()
             used = int(estimate_tokens(messages))
-            ctx_len = int(await asyncio.to_thread(get_context_length, session.endpoint_url, session.model) or 0)
+            sess_headers = getattr(session, "headers", None)
+            ctx_len = int(
+                (
+                    await asyncio.to_thread(get_context_length, session.endpoint_url, session.model, sess_headers)
+                    if sess_headers
+                    else await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
+                )
+                or 0
+            )
             thinking_supported = supports_user_thinking_toggle(session.model)
             stored_temperature = (lookup(session.endpoint_url, session.model) or {}).get("temperature")
             override_temperature = getattr(session, "temperature_override", None)
@@ -1274,7 +1282,12 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             if len(session.history) < 6:
                 return {"status": "ok", "message": "Not enough messages to compact"}
 
-            ctx_len = await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
+            sess_headers = getattr(session, "headers", None)
+            ctx_len = (
+                await asyncio.to_thread(get_context_length, session.endpoint_url, session.model, sess_headers)
+                if sess_headers
+                else await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
+            )
             messages_before = session.get_context_messages()
             used_before = estimate_tokens(messages_before)
             pct_before = round((used_before / ctx_len) * 100, 1) if ctx_len else 0

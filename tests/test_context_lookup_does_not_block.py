@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from src import context_compactor, llm_core, model_context
+from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
 
 URL = "http://127.0.0.1:9/v1"
 MESSAGES = [{"role": "user", "content": "hello"}]
@@ -15,6 +16,7 @@ MESSAGES = [{"role": "user", "content": "hello"}]
 @pytest.fixture(autouse=True)
 def silent_server(monkeypatch):
     """Every question about the context window waits, then times out."""
+    route_safe_requests_to_patched_httpx(monkeypatch)
     asked = []
 
     def get(url, timeout):
