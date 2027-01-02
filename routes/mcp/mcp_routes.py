@@ -17,6 +17,7 @@ from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN, require_a
 from core.platform_compat import safe_chmod
 from src.constants import DATA_DIR, MCP_OAUTH_DIR
 from src.mcp_manager import McpManager
+from src.mcp_toggle import set_mcp_enabled
 from src.path_confinement import confine
 
 logger = logging.getLogger(__name__)
@@ -358,34 +359,16 @@ def setup_mcp_routes(mcp_manager: McpManager):
         """Enable or disable an MCP server."""
         require_admin(request)
         _reject_internal_tool_mutation(request)
-        db = SessionLocal()
-        try:
-            srv = db.query(McpServer).filter(McpServer.id == server_id).first()
-            if not srv:
-                raise HTTPException(404, "Server not found")
-
-            enabled = str(is_enabled).lower() == "true"
-            srv.is_enabled = enabled
-            db.commit()
-
-            if enabled:
-                args = json.loads(srv.args) if srv.args else []
-                env = json.loads(srv.env) if srv.env else {}
-                await mcp_manager.connect_server(
-                    server_id=server_id,
-                    name=srv.name,
-                    transport=srv.transport,
-                    command=srv.command,
-                    args=args,
-                    env=env,
-                    url=srv.url,
-                )
-            else:
-                await mcp_manager.disconnect_server(server_id)
-
-            return {"id": server_id, "is_enabled": enabled}
-        finally:
-            db.close()
+        enabled = str(is_enabled).lower() == "true"
+        result = await set_mcp_enabled(mcp_manager, SessionLocal, server_id, enabled)
+        if result is None:
+            raise HTTPException(404, "Server not found")
+        _, status = result
+        if status == "invalid":
+            raise HTTPException(400, "Invalid saved MCP server configuration")
+        if status in ("failed", "unavailable", "interrupted"):
+            raise HTTPException(503, "MCP setting saved, but the live update did not complete")
+        return {"id": server_id, "is_enabled": enabled}
 
     @router.patch("/servers/{server_id}/trust")
     async def trust_server(server_id: str, request: Request, trusted: str = Form(...)):

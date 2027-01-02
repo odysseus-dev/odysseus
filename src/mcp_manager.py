@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.database import McpServer, SessionLocal
 
+from src.mcp_toggle import mcp_toggle_lock
 from src.prompt_security import server_text
 from src.runtime_paths import get_app_root
 from src.url_safety import check_outbound_url
@@ -117,7 +118,7 @@ class McpManager:
         self._stacks: Dict[str, Any] = {}
         # server_id -> background connect task (HTTP transport / OAuth)
         self._connect_tasks: Dict[str, Any] = {}
-        # Stdio owners keep their AsyncExitStack in the task that
+        # Transport owners keep their AsyncExitStack in the task that
         # entered it. AnyIO cancel scopes must be exited by that same task.
         self._owner_shutdown_events: Dict[str, asyncio.Event] = {}
         self._owner_tasks: Dict[str, asyncio.Task] = {}
@@ -197,9 +198,12 @@ class McpManager:
                     or str(effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
                 )
             if transport == "stdio":
-                res = await self._start_stdio(
-                    server_id, name, command, args or [], env or {},
-                    describe_env_identity=describe_env_identity,
+                res = await self.start_owned_connection(
+                    server_id,
+                    lambda: self._connect_stdio(
+                        server_id, name, command, args or [], env or {},
+                        describe_env_identity=describe_env_identity,
+                    ),
                 )
             elif transport == "sse":
                 res = await self._connect_sse(server_id, name, url)
@@ -218,16 +222,14 @@ class McpManager:
             self._generation += 1
             return False
 
-    async def _start_stdio(self, server_id, name, command, args, env, *, describe_env_identity=True):
+    async def start_owned_connection(self, server_id: str, connect) -> bool:
+        """Open and close the transport in the same task, independent of the caller."""
         ready = asyncio.get_running_loop().create_future()
 
         async def own_connection():
             connected = False
             try:
-                connected = await self._connect_stdio(
-                    server_id, name, command, args, env,
-                    describe_env_identity=describe_env_identity,
-                )
+                connected = await connect()
             except Exception as exc:
                 if not ready.done():
                     ready.set_exception(exc)
@@ -467,7 +469,7 @@ class McpManager:
         except Exception:
             pass
 
-        # Stdio transports are entered by a long-lived owner task.
+        # Owned transports are entered by a long-lived task.
         # Signal it and let that task close the stack; closing it here would
         # violate AnyIO cancel-scope task affinity and leak subprocesses.
         owner_event = self._owner_shutdown_events.get(server_id)
@@ -502,7 +504,7 @@ class McpManager:
         logger.info(f"MCP server disconnected: {server_id}")
 
     async def hold_owned_connection(self, server_id: str):
-        """Keep a stdio connection owner alive until it is disconnected.
+        """Keep a connection owner alive until it is disconnected.
 
         The caller must be the task that entered the transport's
         ``AsyncExitStack``. On shutdown this task closes the stack in its
@@ -527,16 +529,25 @@ class McpManager:
     async def connect_all_enabled(self):
         db = SessionLocal()
         try:
-            servers = db.query(McpServer).filter(McpServer.is_enabled == True).all()
-
-            tasks = [
-                asyncio.create_task(self._connect_with_timeout(srv))
-                for srv in servers
-            ]
-
-            await asyncio.gather(*tasks)
+            servers = db.query(McpServer.id).filter(McpServer.is_enabled == True).all()
         finally:
             db.close()
+
+        async def start(server_id):
+            # The web server accepts toggles while startup is still running.
+            async with mcp_toggle_lock(server_id):
+                if self.get_server_status(server_id)["status"] in ("connected", "connecting", "needs_auth"):
+                    return
+                db = SessionLocal()
+                try:
+                    server = db.get(McpServer, server_id)
+                    if not server or not server.is_enabled:
+                        return
+                finally:
+                    db.close()
+                await self._connect_with_timeout(server)
+
+        await asyncio.gather(*(start(row.id) for row in servers))
 
     async def _connect_with_timeout(self, srv):
         args = json.loads(srv.args) if srv.args else []
