@@ -20,7 +20,7 @@ def test_footer_placer_exists_and_is_mobile_scoped():
     assert "window.innerWidth > 700" in GE
     assert "document.querySelector('.ge-right-panel')" in WIRE_TOOLBAR
     # placed flush above the sheet top edge (no seam / dead space)
-    assert "Math.round(vh - r.top)" in QUICK_EDIT
+    assert "Math.round(vh - sheetTop)" in QUICK_EDIT
 
 
 def test_footer_watcher_reacts_to_sheet_resize():
