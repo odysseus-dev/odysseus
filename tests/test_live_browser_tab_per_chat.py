@@ -57,6 +57,39 @@ async def test_a_closed_tab_is_forgotten(browser):
     assert state["active"] == "t2" and "a" not in live._chat_tabs
 
 
+async def test_the_chat_stays_in_its_tab_while_the_user_looks_at_another(browser, monkeypatch):
+    live, state = browser
+    live._port = 1
+
+    async def nothing(**_kwargs):
+        return {}
+
+    monkeypatch.setattr(live, "_capture_frame", nothing)
+    monkeypatch.setattr(live, "navigate", nothing)
+    state["tabs"].append("t2")
+    await live.use_tab_of_chat("a", True)
+    await live.leave_agent_tab()
+    await live.tab_action("select", "t2")
+    assert (await live.tabs())["agent_tab"] == "t1"
+
+    await live.use_tab_of_chat("a", False)
+    assert state["active"] == "t1"
+    await live.leave_agent_tab()
+    assert state["active"] == "t2"
+
+    live.start_turn("a")
+    await live.use_tab_of_chat("a", False)
+    assert state["active"] == "t2"
+
+
+async def test_the_chat_goes_on_in_the_open_tab_when_its_own_is_closed(browser):
+    live, state = browser
+    live._chat, live._chat_used, live._agent_tab = "a", state["now"], "t9"
+    await live.use_tab_of_chat("a", False)
+    await live.leave_agent_tab()
+    assert state["active"] == "t1" and not live._agent_tab
+
+
 async def test_the_tool_runs_the_same_browser_program_as_the_panel(monkeypatch, tmp_path):
     from src import browser_tool
     from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
