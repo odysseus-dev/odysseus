@@ -24,6 +24,17 @@ WEB_ACCESS_TOOL_NAMES = frozenset({
 })
 
 
+def tools_denied_without_web(*, research_requested: bool) -> frozenset[str]:
+    """Tool names to deny on a turn without web access.
+
+    Research searches the web too, unless the user asked for it with the Deep
+    Research toggle.
+    """
+    if research_requested:
+        return WEB_TOOL_NAMES
+    return WEB_TOOL_NAMES | {"trigger_research"}
+
+
 def tool_toggle_enabled(value: object) -> bool:
     """Return true only for explicit true-like tool toggle values."""
 
